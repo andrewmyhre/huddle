@@ -16,10 +16,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestWoodpeckerPipeline pins the pull-request pipeline in .woodpecker.yml:
+// TestWoodpeckerPipeline pins the check pipeline in .woodpecker.yml:
 // it must exist at the repository root and keep a test step that runs the
 // Go tests and a lint step that runs gofmt and go vet. Its `when:` runs it on
-// every pull request and on pushes to main.
+// pushes to main (IMM-2984: pull requests run on GitHub Actions only).
 func TestWoodpeckerPipeline(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
@@ -29,7 +29,7 @@ func TestWoodpeckerPipeline(t *testing.T) {
 	s := string(data)
 	for _, want := range []string{
 		"steps:",
-		"- event: pull_request",
+		"- event: push",
 		"- event: manual",
 		"branch: main",
 		"name: test",
@@ -106,7 +106,7 @@ func pipelineStepNamed(t *testing.T, name string) pipelineStep {
 // TestCloneKeepsHistoryForManual pins IMM-2827's clone: deploy-prod checks
 // out the recorded commit, an ancestor of the manual run's commit, so the
 // manual clone must not be partial (plugin-git turns partial into depth 1).
-// The pull_request and push clone stays Woodpecker's default: the same
+// The push clone stays Woodpecker's default: the same
 // trusted image with only `depth: 0`. Exactly one clone runs per event.
 func TestCloneKeepsHistoryForManual(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
@@ -126,9 +126,8 @@ func TestCloneKeepsHistoryForManual(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]map[string]any{
-		"pull_request": {"depth": 0},
-		"push":         {"depth": 0},
-		"manual":       {"depth": 0, "partial": false},
+		"push":   {"depth": 0},
+		"manual": {"depth": 0, "partial": false},
 	}
 	seen := map[string]int{}
 	for _, c := range doc.Clone {
@@ -162,8 +161,7 @@ func TestCloneKeepsHistoryForManual(t *testing.T) {
 }
 
 // TestDeployDevStep pins the dev rollout: deploy-dev must run only on a push
-// to main (the workflow `when:` also admits pull_request, so this filter is
-// what keeps a pull request from deploying), wait for build-api and build-ui
+// to main (the filter keeps every other branch and event from deploying), wait for build-api and build-ui
 // so the images it rolls out exist, run as the narrow huddle-go-deployer
 // ServiceAccount rather than the namespace default, render the commit's tag
 // into the app manifests and apply them, wait for both rollouts, and fail
@@ -253,8 +251,8 @@ func TestDeployDevStep(t *testing.T) {
 // TestBuildAPIStep pins the image build: build-api must exist, wait for
 // test and lint, push huddle-go-api to the cluster registry tagged with the
 // commit, and carry a `when:` that matches a push to main and nothing else.
-// The workflow-level `when:` also admits pull_request, so this step filter
-// is the only thing keeping a pull request from pushing an image.
+// The step filter, with the workflow `when:`, keeps every other branch and
+// event from pushing an image.
 func TestBuildAPIStep(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
@@ -297,13 +295,13 @@ func TestBuildAPIStep(t *testing.T) {
 }
 
 // TestHarnessClaudeStep pins the Claude harness check that runs on every
-// pull request: install from the lockfile, then type check, test and build
-// dist/. Its `when:` admits pull requests and pushes but not the manual
+// push to main: install from the lockfile, then type check, test and build
+// dist/. Its `when:` admits pushes but not the manual
 // event, which runs deploy-prod alone (IMM-2226).
 func TestHarnessClaudeStep(t *testing.T) {
 	step := pipelineStepNamed(t, "harness-claude")
-	if w := []map[string]string{{"event": "pull_request"}, {"event": "push"}}; !reflect.DeepEqual(step.When, w) {
-		t.Errorf("harness-claude when = %v, want %v (pull requests and pushes, not manual)", step.When, w)
+	if w := []map[string]string{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
+		t.Errorf("harness-claude when = %v, want %v (pushes only, not manual)", step.When, w)
 	}
 	want := []string{
 		"sh scripts/ci-cache-guard.sh",
@@ -1444,64 +1442,77 @@ func TestCIGoShardCosts(t *testing.T) {
 	}
 }
 
-// TestPullRequestStepsExposure pins what a pull_request run can reach
-// (IMM-2818, docs/ci-fork-prs.md). The pull_request steps are exactly the
-// check steps; none of them names a secret other than the three throwaway
-// HUDDLE_TEST_* test-service credentials; and no build or deploy step runs on
-// a pull_request, so no deployer token, registry push or cluster apply is on
-// that path. The file is only a record for a fork: a fork PR ships its own
-// .woodpecker.yml, so the real gate is the server's fork approval.
-func TestPullRequestStepsExposure(t *testing.T) {
+// TestNoWoodpeckerPullRequestTrigger is the regression guard for IMM-2984:
+// pull request checks run on GitHub Actions only (docs/ci-fork-prs.md), so no
+// part of .woodpecker.yml may name a pull_request event. A fork PR ships its
+// own .woodpecker.yml, so this file cannot restrict one; the point is that
+// re-enabling PR events on the Woodpecker server would run nothing from this
+// file, and so no step with secrets or the ci-cache volume. The workflow
+// when:, every clone when: and every step when: are checked, and a step with
+// no when: is rejected because it would inherit the workflow's.
+func TestNoWoodpeckerPullRequestTrigger(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
 		t.Fatalf("read .woodpecker.yml: %v", err)
 	}
 	var doc struct {
+		When  []map[string]any `yaml:"when"`
+		Clone []struct {
+			Name string           `yaml:"name"`
+			When []map[string]any `yaml:"when"`
+		} `yaml:"clone"`
 		Steps []pipelineStep `yaml:"steps"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("parse .woodpecker.yml: %v", err)
 	}
-	wantPR := []string{"test-db-1", "test-db-2", "test-server-1", "test-server-2", "test", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "cline-scripts", "check-coding-image"}
-	var gotPR []string
-	for _, s := range doc.Steps {
-		// A step with no when: inherits the workflow when, which includes
-		// pull_request, so it counts as on a PR.
-		onPR := len(s.When) == 0
-		for _, w := range s.When {
-			if w["event"] == "pull_request" {
-				onPR = true
+	// admits reports whether any entry names pull_request, as a string or in a list.
+	admits := func(when []map[string]any) bool {
+		for _, w := range when {
+			switch ev := w["event"].(type) {
+			case string:
+				if ev == "pull_request" || ev == "pull_request_closed" {
+					return true
+				}
+			case []any:
+				for _, e := range ev {
+					if e == "pull_request" || e == "pull_request_closed" {
+						return true
+					}
+				}
 			}
 		}
-		isShip := strings.HasPrefix(s.Name, "build-") || strings.HasPrefix(s.Name, "deploy-")
-		if isShip && len(s.When) == 0 {
-			t.Errorf("step %s has no when:; it would inherit the workflow when and run on pull_request", s.Name)
+		return false
+	}
+	if admits(doc.When) {
+		t.Errorf("workflow when %v admits pull_request", doc.When)
+	}
+	for _, c := range doc.Clone {
+		if admits(c.When) {
+			t.Errorf("clone %s when %v admits pull_request", c.Name, c.When)
 		}
+	}
+	for _, s := range doc.Steps {
+		var when []map[string]any
+		for _, w := range s.When {
+			m := map[string]any{}
+			for k, v := range w {
+				m[k] = v
+			}
+			when = append(when, m)
+		}
+		if admits(when) {
+			t.Errorf("step %s when %v admits pull_request", s.Name, s.When)
+		}
+		if len(s.When) == 0 {
+			t.Errorf("step %s has no when:; it would inherit the workflow when", s.Name)
+		}
+		isShip := strings.HasPrefix(s.Name, "build-") || strings.HasPrefix(s.Name, "deploy-")
 		if isShip && slices.Contains(s.Volumes, "ci-cache:/ci-cache") {
 			t.Errorf("step %s mounts ci-cache; build and deploy steps must not", s.Name)
 		}
-		if !onPR {
-			continue
-		}
-		gotPR = append(gotPR, s.Name)
-		if strings.HasPrefix(s.Name, "build-") || strings.HasPrefix(s.Name, "deploy-") {
-			t.Errorf("step %s runs on pull_request; build and deploy steps must not", s.Name)
-		}
-		for k, v := range s.Environment {
-			m, ok := v.(map[string]any)
-			if !ok {
-				continue
-			}
-			secret, _ := m["from_secret"].(string)
-			if secret != "" && !strings.HasPrefix(secret, "HUDDLE_TEST_") {
-				t.Errorf("pull_request step %s reads secret %s via %s; only HUDDLE_TEST_* may", s.Name, secret, k)
-			}
-		}
-		if s.Backend.Kubernetes.ServiceAccountName != "" {
-			t.Errorf("pull_request step %s sets serviceAccountName %q", s.Name, s.Backend.Kubernetes.ServiceAccountName)
-		}
 	}
-	if !slices.Equal(gotPR, wantPR) {
-		t.Errorf("pull_request steps = %v, want %v", gotPR, wantPR)
+	if raw := string(data); strings.Contains(raw, "event: pull_request") || strings.Contains(raw, "[pull_request") {
+		t.Errorf(".woodpecker.yml still spells a pull_request event")
 	}
 }
