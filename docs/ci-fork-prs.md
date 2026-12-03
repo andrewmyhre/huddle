@@ -84,6 +84,11 @@ settings that nothing in the repo can do; 5 to 8 are follow-ups and checks.
    GitHub Actions to create and approve pull requests" off.
 4. **Branch protection on `main`:** require status checks, by job name: the 14
    jobs in the table above. Require branches up to date if wanted.
+   `.github/CODEOWNERS` names `andrewmyhre` as owner of every path, so with
+   "Require review from Code Owners" on, only that account's approval counts.
+   That rule also blocks the `kit-pai-app` bot's own merges, so either leave
+   reviews unrequired (CODEOWNERS then only requests the review) or add the
+   app to the rule's bypass list.
 5. **Follow-up PR:** remove the `pull_request` steps and the `event:
    pull_request` entries from `.woodpecker.yml` (and update `pipeline_test.go`,
    `TestPullRequestStepsExposure` and `TestWoodpeckerPipeline`, which pin them),

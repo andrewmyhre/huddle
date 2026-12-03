@@ -1,0 +1,4 @@
+# Every path is owned by the repo owner, so only andrewmyhre's approval counts
+# as a code owner review. It takes effect through the branch rule on main
+# ("Require review from Code Owners"); see docs/ci-fork-prs.md, step 4.
+* @andrewmyhre
