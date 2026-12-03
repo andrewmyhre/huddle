@@ -66,12 +66,15 @@ changing both the SHA and the comment.
 Do these before, or at the moment of, making the repo public. Items 1 to 4 are
 settings that nothing in the repo can do; 5 to 8 are follow-ups and checks.
 
-1. **Turn off pull request events for Woodpecker repo 9.** Woodpecker UI: repo 9,
-   Settings, Project, "Pipeline events" (the Pull request and Pull request
-   closed boxes). API: `PATCH /api/repos/9` with the repo's pull request flag
-   (`allow_pr` in 3.x) set false, then read it back with `GET /api/repos/9`.
-   The exact field name was not confirmed against 3.21 (nothing was run), so
-   read the repo JSON first. This is the real gate: a fork controls its own
+1. **Turn off pull request events for Woodpecker repo 9.** The 3.21 UI has no
+   "Pipeline events" section; the owner found none on 2026-12-03. Use the API:
+   `PATCH /api/repos/9` with `{"allow_pr": false}`, then read it back with
+   `GET /api/repos/9`. `GET` returned `"allow_pr": true` on 2026-12-03, so the
+   field exists under that name. Do this only once the GitHub Actions checks
+   are green, because until then the Woodpecker PR pipelines are the only PR
+   checks. Keep `require_approval` at `forks` or stricter; never `none`, which
+   would run a fork's PR with the test secrets unapproved. This is the real
+   gate: a fork controls its own
    `.woodpecker.yml`, so file-side `when:` filters protect nothing.
    Woodpecker has no variable telling a fork PR from a same-repo PR.
 2. **GitHub, Settings, Actions, General, "Fork pull request workflows from
