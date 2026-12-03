@@ -456,14 +456,14 @@ Run from this directory with an admin kubeconfig. Do nothing here before dev wor
    kubectl -n huddle-go-prod-agents get deployment huddle-files -o jsonpath='{.spec.template.spec.containers[0].image}'   # ...@sha256:...
    ```
 
-7. Put the broker deployer's token into the Woodpecker secret `huddle_go_prod_files_deployer_token`, which already exists with the placeholder value `unset` (created by the owner on 2026-11-19, with its event set and no image filter). PATCH replaces only the value, so the event stays as created. The token goes from the cluster to Woodpecker through pipes only: it is never an argument, a variable or in shell history. `$WP_TOKEN` is your own Woodpecker API token (already in your environment, not typed here); repo 6 is `andrewmyhre/huddle`:
+7. Put the broker deployer's token into the Woodpecker secret `huddle_go_prod_files_deployer_token`, which already exists with the placeholder value `unset` (created by the owner on 2026-11-19, with its event set and no image filter). PATCH replaces only the value, so the event stays as created. The token goes from the cluster to Woodpecker through pipes only: it is never an argument, a variable or in shell history. `$WP_TOKEN` is your own Woodpecker API token (already in your environment, not typed here); repo 9 is `andrewmyhre/huddle`:
 
    ```sh
    kubectl -n huddle-go-prod-agents get secret huddle-files-deployer-token -o jsonpath='{.data.token}' \
    | base64 -d \
    | jq -Rs '{value: .}' \
    | curl -sS -X PATCH -H "Authorization: Bearer $WP_TOKEN" -H 'Content-Type: application/json' \
-       -d @- http://192.168.77.10:30491/api/repos/6/secrets/huddle_go_prod_files_deployer_token
+       -d @- http://192.168.77.10:30491/api/repos/9/secrets/huddle_go_prod_files_deployer_token
    ```
 
    The secret is limited to the `manual` event (a human fires the prod pipeline). It has no image filter: Woodpecker applies image filters only to plugin steps, and `deploy-prod` is a `commands` step, so a filter makes the pipeline fail to compile (`secret ... is only allowed to be used by plugins`). To rotate it later, run the same command again. To turn the broker step off again, PATCH the value back to `unset`. In the Woodpecker UI: Repository, Secrets, edit `huddle_go_prod_files_deployer_token` (event Manual only, no image; leave the event as it is) and paste the value from `kubectl ... | base64 -d` over `unset`. A manual event is only fired by a human, so unlike the dev secret this one cannot be read by a pipeline someone pushed.
