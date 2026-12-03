@@ -1,0 +1,751 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"go.uber.org/zap"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
+	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
+)
+
+// Dispatch (IMM-2653, child B of IMM-2650; design docs/design/subagent-pods.md):
+// a harness's dispatch_agent tool sends DispatchRequested, and the server
+// runs the request as a child session in its own harness pod, waits for
+// it, and answers with DispatchResult carrying the child's final reply or an
+// error. A child that fails, is killed for memory, is refused by a cap or by
+// the cluster's quota, or is stopped, answers an error result: the parent's
+// tool call fails and the parent carries on. Nothing a child does fails its
+// parent.
+//
+// The caps are enforced here, on the server, not by the model:
+//
+//   - Fan-out: at most DispatchMaxFanOut live children per session.
+//   - Depth: a child may dispatch once more, so at most DispatchMaxDepth
+//     levels below the root: a depth-2 session cannot dispatch.
+//   - Per project: at most DispatchMaxPerProject live children across all of
+//     a project's sessions. One session's worst case is 1 + 5 + 25 = 31
+//     pods, more than the agents namespace's 20-pod quota (IMM-2651), so a
+//     cap that keeps the quota available is required. 8 is 40% of the quota:
+//     one project's sub-agents can never take it all, leaving at least 12
+//     pods for every root session of every project (one pod each) and for
+//     the other projects' sub-agents. It counts children only, because roots
+//     are the user's own starts and are not refused.
+//
+// The counts are of runs in flight on this server, taken under the runner's
+// mutex together with the launch's registration, so five simultaneous
+// requests cannot all pass a check of four. A session is in flight on
+// one server at a time and launches its children there, so a parent's
+// fan-out is exact; the per-project count sees only this server's children,
+// which is exact for the single api replica the deploy runs and an
+// undercount (never an overcount) with more.
+//
+// Provider and model: the parent's unless the request names others
+// (dispatchChoice), which createPlan then checks like a new session's.
+//
+// Rights: a child never gets more than its parent. It is built from the
+// parent's own row by the same checks a create makes (createPlan): the
+// parent's provider and model, which must still be allowed, the project's
+// secrets, egress and instructions, an image the project allows (the
+// parent's by default), the parent's author, the parent's unattended flag,
+// and the parent's permission mode, copied once at launch (a later change of
+// the parent's mode does not follow it). It is a single-reply session:
+// it runs its one prompt, then its run ends.
+
+// The dispatch caps. See the block above for the reasoning.
+const (
+	DispatchMaxFanOut     = 5
+	DispatchMaxDepth      = 2
+	DispatchMaxPerProject = 8
+)
+
+// dispatchLimits are the three caps; a zero field is its default above.
+type dispatchLimits struct{ fanOut, depth, perProject int }
+
+func (l dispatchLimits) withDefaults() dispatchLimits {
+	if l.fanOut <= 0 {
+		l.fanOut = DispatchMaxFanOut
+	}
+	if l.depth <= 0 {
+		l.depth = DispatchMaxDepth
+	}
+	if l.perProject <= 0 {
+		l.perProject = DispatchMaxPerProject
+	}
+	return l
+}
+
+// childLauncher starts the child session of a dispatch request: it
+// checks, writes the row and launches the run (SessionAPI.dispatchChild).
+type childLauncher func(ctx context.Context, parent *sessionRun, req *harnessv1.DispatchRequested) (*sessionRun, error)
+
+// dispatchReservations are the children being created (past their cap check,
+// not yet registered in c.active), counted with the live ones so two
+// requests racing cannot both take the last place. Guarded by the runner's
+// mu. A reservation ends exactly once, when its child registers (the launch
+// takes it, so the child is never counted twice) or when the request's
+// launch has failed or returned.
+type dispatchReservations struct {
+	byParent, byProject map[string]int
+	pending             map[string][]*childReservation
+}
+
+type childReservation struct {
+	parent, project string
+	// toolCall is the request's tool call id: the child's row carries it as
+	// parent_tool_call_id, which is how its registration finds its own
+	// reservation.
+	toolCall string
+	released bool
+}
+
+// releaseReservationLocked ends res; a second call does nothing. c.mu held.
+func (c *sessionRunner) releaseReservationLocked(res *childReservation) {
+	if res.released {
+		return
+	}
+	res.released = true
+	c.reserved.byParent[res.parent]--
+	c.reserved.byProject[res.project]--
+	q := c.reserved.pending[res.parent]
+	for i, x := range q {
+		if x == res {
+			c.reserved.pending[res.parent] = append(q[:i:i], q[i+1:]...)
+			break
+		}
+	}
+}
+
+// takeReservationLocked is called as a child registers in c.active: the
+// reservation of its parent made for its own tool call becomes the child
+// itself. A child with no matching one (no tool call id, or a repeated id)
+// takes the oldest of its parent's, which is only ever the same count.
+// c.mu held.
+func (c *sessionRunner) takeReservationLocked(parent, toolCall string) {
+	q := c.reserved.pending[parent]
+	for _, res := range q {
+		if res.toolCall == toolCall && toolCall != "" {
+			c.releaseReservationLocked(res)
+			return
+		}
+	}
+	if len(q) > 0 {
+		c.releaseReservationLocked(q[0])
+	}
+}
+
+// reserveChild checks the caps for one more child of parent and takes its
+// place. The caller calls release once its launch has returned. The error's
+// text is for the model.
+func (c *sessionRunner) reserveChild(parent *sessionRun, toolCall string) (release func(), err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	lim := c.dispatchLimits.withDefaults()
+	if parent.childrenClosed {
+		return nil, errParentEnded
+	}
+	if int(parent.depth) >= lim.depth {
+		return nil, fmt.Errorf("dispatch refused: this agent is already %d levels below the session's first agent, the deepest a sub-agent may go. Do this work yourself", parent.depth)
+	}
+	if n := len(c.activeChildrenLocked(parent.idStr)) + c.reserved.byParent[parent.idStr]; n >= lim.fanOut {
+		return nil, fmt.Errorf("dispatch refused: %d sub-agents of this session are already running, the most allowed at once. Wait for one to finish, or do the work yourself", n)
+	}
+	inProject := c.reserved.byProject[parent.projectID]
+	for _, r := range c.active {
+		if r.projectID == parent.projectID && r.parentID != "" {
+			inProject++
+		}
+	}
+	if inProject >= lim.perProject {
+		return nil, fmt.Errorf("dispatch refused: the project already has %d sub-agents running, the most allowed at once (the cluster has a limited number of pods). Try again later, or do the work yourself", inProject)
+	}
+	if c.reserved.byParent == nil {
+		c.reserved.byParent, c.reserved.byProject = map[string]int{}, map[string]int{}
+		c.reserved.pending = map[string][]*childReservation{}
+	}
+	res := &childReservation{parent: parent.idStr, project: parent.projectID, toolCall: toolCall}
+	c.reserved.byParent[res.parent]++
+	c.reserved.byProject[res.project]++
+	c.reserved.pending[res.parent] = append(c.reserved.pending[res.parent], res)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.releaseReservationLocked(res)
+	}, nil
+}
+
+// dispatchResponder is a session that can answer a DispatchRequested; the
+// hub's Session does.
+type dispatchResponder interface {
+	RespondDispatch(ctx context.Context, result *harnessv1.DispatchResult) error
+}
+
+// serveDispatch handles one DispatchRequested of the run's harness without
+// holding the drive loop: the loop keeps recording events, answering stops
+// and prompts while the child works. A repeat of a request id still pending
+// is ignored.
+func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchRequested) {
+	id := req.GetRequestId()
+	if id == "" {
+		r.log.Warn("session: a dispatch request with no request id was ignored")
+		return
+	}
+	r.mu.Lock()
+	if r.dispatching[id] != nil {
+		r.mu.Unlock()
+		return
+	}
+	if r.dispatching == nil {
+		r.dispatching = map[string]*dispatchCall{}
+	}
+	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{})}
+	r.mu.Unlock()
+	r.c.wg.Add(1)
+	go func() {
+		defer r.c.wg.Done()
+		res := r.dispatchOne(req)
+		r.mu.Lock()
+		delete(r.dispatching, id)
+		r.mu.Unlock()
+		responder, ok := sess.(dispatchResponder)
+		if !ok {
+			r.log.Warn("session: the harness session cannot be sent a dispatch result", zap.String("request_id", id))
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), labWriteTimeout)
+		defer cancel()
+		if err := responder.RespondDispatch(ctx, res); err != nil {
+			// The harness is gone or reconnecting: its tool call died with it.
+			r.log.Warn("session: a dispatch result was not delivered", zap.String("request_id", id), zap.Error(err))
+		}
+	}()
+}
+
+// dispatchCall is one request of this run's harness being served. Only this
+// run's own table holds it, so only the run that sent a request can cancel
+// it (IMM-2659).
+type dispatchCall struct {
+	cancelC chan struct{}
+	once    sync.Once
+}
+
+// cancelDispatch is the harness withdrawing request id because its tool call
+// was aborted (IMM-2659): the child it started is stopped, and the wait ends.
+// An unknown or finished id does nothing, and so does a repeat. It reports
+// whether a request in flight was cancelled.
+func (r *sessionRun) cancelDispatch(id string) bool {
+	r.mu.Lock()
+	call := r.dispatching[id]
+	r.mu.Unlock()
+	if call == nil {
+		return false
+	}
+	call.once.Do(func() { close(call.cancelC) })
+	return true
+}
+
+// dispatchCancelC is the channel that closes when request id is cancelled;
+// nil (never ready) for a request this run is not serving.
+func (r *sessionRun) dispatchCancelC(id string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if call := r.dispatching[id]; call != nil {
+		return call.cancelC
+	}
+	return nil
+}
+
+// dispatchOne runs one request to its result. It never returns without a
+// result, and never fails the run.
+func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.DispatchResult {
+	res := &harnessv1.DispatchResult{RequestId: req.GetRequestId()}
+	if strings.TrimSpace(req.GetPrompt()) == "" {
+		res.Error = "dispatch refused: the prompt is empty"
+		return res
+	}
+	if r.c.launchChild == nil {
+		res.Error = "dispatch refused: this server cannot start sub-agents"
+		return res
+	}
+	// A request from a session that runs under a profile is refused before
+	// anything is reserved (IMM-2883): the harness offers it no dispatch tool.
+	// The name a request carries is resolved in dispatchChild, which has the
+	// project's profiles (IMM-2892).
+	if r.spec.Env[ProfileEnv] != "" {
+		res.Error = "dispatch refused: a " + r.spec.Env[ProfileEnv] + " sub-agent cannot start sub-agents of its own"
+		return res
+	}
+	// An unattended session is offered no tools (IMM-2217), so a request
+	// from one is a harness that broke that rule: refused before anything is
+	// reserved, created or launched.
+	r.mu.Lock()
+	unattended := r.unattended
+	r.mu.Unlock()
+	if unattended {
+		res.Error = "dispatch refused: an unattended conversation cannot start sub-agents"
+		return res
+	}
+	release, err := r.c.reserveChild(r, req.GetToolCallId())
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	// The parent's turn stays open while its tool waits, so it gives its
+	// provider slot back for the wait (IMM-2654): with concurrency_limit 1
+	// the child could never run otherwise. Every yield is paired with one
+	// reacquire below, on every path, and the result is sent only after it.
+	if err := r.yieldSlot(r.ctx); err != nil {
+		release()
+		res.Error = "this conversation ended before the sub-agent could start"
+		return res
+	}
+	r.waitForChild(req, release, res)
+	if err := r.reacquireSlot(r.ctx); err != nil {
+		switch {
+		case errors.Is(err, errSlotTurnOver):
+			res.Text, res.Error = "", "your turn ended before the sub-agent finished, so its result cannot be used"
+		case errors.Is(err, errLabRunEnded), r.ctx.Err() != nil:
+			// The run is over: nobody reads the result. An error already
+			// set (the stop that ended the wait) says more, so it stays.
+			if res.Error == "" {
+				res.Text, res.Error = "", "this conversation ended before the sub-agent finished"
+			}
+		default:
+			r.log.Warn("session: taking the provider slot back after a dispatch failed", zap.Error(err))
+			res.Text, res.Error = "", "the provider slot could not be taken back after the sub-agent: "+err.Error()
+		}
+	}
+	return res
+}
+
+// waitForChild launches the child of req and waits for its result into res.
+// release ends the request's reservation once the launch has returned.
+func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func(), res *harnessv1.DispatchResult) {
+	child, err := r.c.launchChild(r.ctx, r, req)
+	release()
+	if err != nil {
+		r.log.Warn("session: a sub-agent was refused", zap.String("request_id", req.GetRequestId()), zap.Error(err))
+		res.Error = "the sub-agent could not be started: " + dispatchErrorText(err)
+		return
+	}
+	// The wait ends when the child's run does, or when this run is asked to
+	// stop, is cancelled or superseded: a session that is itself a
+	// child answers its own stop here, so its parent's bounded stopChildren
+	// never waits on a goroutine that waits on a grandchild (IMM-2652). The
+	// grandchild is stopped by the cascade, not by this wait.
+	select {
+	case <-child.finished:
+	case <-r.dispatchCancelC(req.GetRequestId()):
+		// The harness aborted the call (IMM-2659): stop the child as a
+		// parent's stop does, and wait for it, so its slot and counters are
+		// released and its worktree has been reported before the answer.
+		// The bound is stopChildren's.
+		child.requestStop()
+		t := time.NewTimer(2 * r.c.stopTimeout)
+		defer t.Stop()
+		select {
+		case <-child.finished:
+		case <-t.C:
+			child.cancel()
+			r.log.Error("session: a cancelled sub-agent did not stop in time", zap.String("child_id", child.idStr))
+		}
+		res.Error = "the dispatch was cancelled, so the sub-agent was stopped"
+		child.worktreeOutcome(res)
+		return
+	case <-r.stopReq:
+		res.Error = "this conversation was stopped before the sub-agent finished"
+		return
+	case <-r.ctx.Done():
+		res.Error = "this conversation ended before the sub-agent finished"
+		return
+	case <-r.supersededC:
+		res.Error = "this conversation was taken over by a newer launch before the sub-agent finished"
+		return
+	}
+	child.dispatchOutcome(res)
+	child.worktreeOutcome(res)
+}
+
+// NoticeWorktreeKept is the notice of a dispatched child whose git worktree
+// was not removed (IMM-2656): it holds uncommitted or untracked files or
+// commits, or could not be checked. The text names its path and branch.
+const NoticeWorktreeKept = "worktree_kept"
+
+// NoticeWorktreeShared is the notice of a dispatched child that could not get
+// a git worktree (no repository, no commits, the add failed; IMM-2935) and so
+// works in its parent's directory, where its commits land in the parent's
+// checkout. The harness says why in the report's error, at the child's start.
+const NoticeWorktreeShared = "worktree_shared"
+
+// recordWorktree folds the harness's end-of-run word on its git worktree
+// into the run (IMM-2656). A report from a run with no parent is ignored:
+// only a dispatched child is told to make a worktree. "removed" and
+// "shared" are only noted as received (the child cleaned up, so nothing
+// needs saying); a kept one is stored for the dispatch result and the user
+// is told where it is. Every field is scrubbed: the text came from a pod.
+func (r *sessionRun) recordWorktree(w *harnessv1.WorktreeReport) {
+	if r.parentID == "" {
+		r.log.Warn("session: a worktree report from a session with no parent was ignored")
+		return
+	}
+	r.mu.Lock()
+	r.worktreeReported = true
+	if w.GetState() == "shared" && w.GetError() != "" {
+		r.mu.Unlock()
+		r.notice(SessionNotice{Code: NoticeWorktreeShared, Text: r.scrub.text("The sub-agent has no git worktree of its own (" + w.GetError() + "), so it works in its parent's directory and its commits land in the parent's checkout.")})
+		return
+	}
+	if w.GetState() == "removed" || w.GetState() == "shared" {
+		r.mu.Unlock()
+		return
+	}
+	r.worktree = w
+	r.mu.Unlock()
+	r.notice(SessionNotice{Code: NoticeWorktreeKept, Text: r.scrub.text(worktreeText(w))})
+}
+
+// worktreeRoot is where a child's worktrees live in the workspace as the
+// kube driver mounts it; the harness derives the same path.
+const worktreeRoot = "/workspace/.huddle/worktrees"
+
+// worktreeExpected is whether this child's harness was told to make a
+// worktree, so it owes the server a report at its end.
+func (r *sessionRun) worktreeExpected() bool {
+	return r.parentID != "" && r.spec.Env[WorktreeIDEnv] != ""
+}
+
+// orphanedWorktreeText is the note for a child that ended with no word on
+// its worktree: it was killed (out of memory, a lost pod) before it could
+// clean up, so a worktree may remain. The id and so the path and branch are
+// deterministic. It says "may": a workspace with no repository has none.
+func (r *sessionRun) orphanedWorktreeText() string {
+	id := r.spec.Env[WorktreeIDEnv]
+	return fmt.Sprintf("the sub-agent ended without cleanup; its worktree may remain at %s/%s on branch huddle/%s", worktreeRoot, id, id)
+}
+
+// noteMissingWorktreeReport is called when the harness's stream has ended:
+// a dispatched child that never reported gets a notice.
+func (r *sessionRun) noteMissingWorktreeReport() {
+	r.mu.Lock()
+	orphan := r.worktreeExpected() && !r.worktreeReported
+	r.worktreeOrphan = orphan
+	r.mu.Unlock()
+	if orphan {
+		r.notice(SessionNotice{Code: NoticeWorktreeKept, Text: r.orphanedWorktreeText() + "."})
+	}
+}
+
+// worktreeText says where a kept worktree is and why it was kept.
+func worktreeText(w *harnessv1.WorktreeReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The sub-agent's git worktree was kept at %s on branch %s", w.GetPath(), w.GetBranch())
+	if h := w.GetHead(); h != "" {
+		fmt.Fprintf(&b, " (head %s)", h)
+	}
+	var why []string
+	if w.GetDirty() {
+		why = append(why, "it has uncommitted or untracked changes")
+	}
+	if w.GetHasCommits() {
+		why = append(why, "it has commits the main branch lacks")
+	}
+	if e := w.GetError(); e != "" {
+		why = append(why, e)
+	}
+	if len(why) > 0 {
+		b.WriteString(": " + strings.Join(why, "; "))
+	}
+	b.WriteString(".")
+	return b.String()
+}
+
+// worktreeOutcome adds this finished child's kept worktree to res, so the
+// parent (a reply or an error alike) and through it the user can find the
+// work. A removed or absent worktree adds nothing. Branch and head are set
+// only when the branch holds commits: the harness words them as committed
+// work.
+func (r *sessionRun) worktreeOutcome(res *harnessv1.DispatchResult) {
+	r.mu.Lock()
+	w, orphan := r.worktree, r.worktreeOrphan
+	r.mu.Unlock()
+	if w == nil && !orphan {
+		return
+	}
+	note := r.orphanedWorktreeText()
+	if w != nil {
+		note = worktreeText(w)
+	}
+	note = r.scrub.text(note)
+	if w == nil {
+		w = &harnessv1.WorktreeReport{}
+	}
+	if w.GetHasCommits() {
+		res.Branch, res.Head = r.scrub.text(w.GetBranch()), r.scrub.text(w.GetHead())
+	}
+	if res.Error != "" {
+		res.Error += "\n\n[" + note + "]"
+		return
+	}
+	res.Text += "\n\n[" + note + "]"
+}
+
+// dispatchOutcome fills res from this finished child run: its first
+// message's reply, or why there is none. The text is scrubbed already (the
+// reply by replyText, errors by the counter).
+func (r *sessionRun) dispatchOutcome(res *harnessv1.DispatchResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var first *labPrompt
+	if len(r.prompts) > 0 {
+		first = &r.prompts[0]
+	}
+	switch {
+	case first != nil && first.done && first.ok:
+		res.Text = first.reply
+	case r.endReason == SessionEndOutOfMemory:
+		res.Error = "the sub-agent ran out of memory and was killed, so its work is lost. Your own pod was not affected. Try a smaller task"
+	case first != nil && first.done && first.turnError != "":
+		// Before userStopped: a single-reply run stops itself once its turn
+		// has completed, failed or not.
+		res.Error = "the sub-agent's turn failed: " + first.turnError
+	case r.userStopped:
+		res.Error = "the sub-agent was stopped before it finished"
+	case len(r.counter.s.Errors) > 0:
+		res.Error = "the sub-agent failed: " + r.counter.s.Errors[0]
+	default:
+		res.Error = "the sub-agent ended without a reply"
+	}
+}
+
+// dispatchErrorText is err as a sentence for the model.
+func dispatchErrorText(err error) string {
+	var se huma.StatusError
+	if errors.As(err, &se) {
+		return se.Error()
+	}
+	return err.Error()
+}
+
+// singleLine turns each control character (a newline, a tab, a NUL) into a
+// space and collapses every run of whitespace to one space, so the result
+// has no control character and no doubled or edge space.
+func singleLine(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+}
+
+// dispatchTitle is the title of a dispatched child: the agent type when the
+// request gave one, else the prompt's first line, cut short.
+func dispatchTitle(req *harnessv1.DispatchRequested) string {
+	// What the model sent is untrusted text: control characters become
+	// spaces, and the result must pass the rule a rename's title does
+	// (validSessionTitle); a title that cannot is the generic one.
+	t := singleLine(req.GetAgentType())
+	if t == "" {
+		first, _, _ := strings.Cut(strings.TrimSpace(req.GetPrompt()), "\n")
+		t = singleLine(first)
+	}
+	if v, why := validSessionTitle(truncateRunes(t, 80)); why == "" {
+		return v
+	}
+	return "Sub-agent"
+}
+
+// dispatchSubscriptionChoice is the choice of a child of a conversation on a
+// Claude subscription (IMM-2958): the parent's subscription, owned by the
+// parent's starter, with the model the request names or the parent's. A request
+// that names a provider is refused: the child spends the same plan, and moving
+// it to a provider would be a different bill the owner did not choose.
+func dispatchSubscriptionChoice(req *harnessv1.DispatchRequested, prow sqlc.Session) (sessionChoice, error) {
+	if strings.TrimSpace(req.GetProvider()) != "" {
+		return sessionChoice{}, errors.New("dispatch refused: a sub-agent of a conversation on a Claude subscription runs on that subscription, not a provider")
+	}
+	model := strings.TrimSpace(req.GetModel())
+	if model == "" {
+		model = prow.Model
+	}
+	return sessionChoice{subscription: uuidString(prow.SubscriptionID), model: model, owner: prow.CreatedBy}, nil
+}
+
+// dispatchChoice is the provider and model of a child (IMM-2882). Nothing
+// named: the parent's, as ever. Only a model: the parent's provider with that
+// model. A provider needs a model, as a create does (createChoice), since a
+// model on one provider says nothing about another. A named choice is then
+// checked by createPlan like a new session's: the provider must exist and be
+// listed for the project, and the project must allow the model. A child of a
+// child is built from its own parent's row, so it follows the same rule and
+// inherits that parent's choice, not the root's.
+//
+// A profile (IMM-2892) sets the choice a request leaves open. An explicit
+// provider and model on the request win over the profile's, as they win over
+// the parent's (IMM-2882: the call names what it wants, and createPlan allows
+// it or refuses it): the profile is the default for the role, not a lock, and
+// refusing the combination would make "this role, on that model, for this one
+// task" impossible without editing the profile. A request with only a model
+// keeps the profile's provider when the profile has one, else the parent's.
+// The choice either way passes through createPlan, so the project's allowance
+// is checked for what actually runs, and a refusal of the profile's own choice
+// names the profile (sessionChoice.profile).
+func dispatchChoice(req *harnessv1.DispatchRequested, prow sqlc.Session, prof *sqlc.ListEffectiveProfilesRow) (sessionChoice, error) {
+	provider, model := strings.TrimSpace(req.GetProvider()), strings.TrimSpace(req.GetModel())
+	if prof != nil && prof.Model.Valid && (provider == "" || model == "") {
+		if !prof.ProviderID.Valid {
+			return sessionChoice{}, fmt.Errorf("dispatch refused: profile %q (%s tier) names model %q but its provider has been deleted; ask a manager to pick a new provider for it", prof.Name, prof.Tier, prof.Model.String)
+		}
+		switch {
+		case provider == "" && model == "":
+			return sessionChoice{provider: uuidString(prof.ProviderID), model: prof.Model.String, profile: prof.Name, profileTier: prof.Tier}, nil
+		case provider == "":
+			// Only a model: the profile's provider, since the profile says which provider the role runs on.
+			return sessionChoice{provider: uuidString(prof.ProviderID), model: model}, nil
+		}
+	}
+	if provider == "" && model == "" {
+		return sessionChoice{provider: uuidString(prow.ProviderID), model: prow.Model}, nil
+	}
+	if provider == "" {
+		return sessionChoice{provider: uuidString(prow.ProviderID), model: model}, nil
+	}
+	if model == "" {
+		return sessionChoice{}, huma.Error422UnprocessableEntity("model is required when provider is given")
+	}
+	return sessionChoice{provider: provider, model: model}, nil
+}
+
+// dispatchChild starts the child session of a dispatch request
+// (sessionRunner.launchChild). It reads the parent's row and builds the
+// child from it through the checks a create makes, so the child has nothing
+// the parent lacks (see the block at the top of this file). Any refusal
+// leaves no session, or one marked failed when the run could not
+// launch.
+func (a *SessionAPI) dispatchChild(ctx context.Context, parent *sessionRun, req *harnessv1.DispatchRequested) (*sessionRun, error) {
+	prow, err := a.q.GetSession(ctx, parent.id)
+	if err != nil {
+		return nil, fmt.Errorf("read the parent conversation: %w", err)
+	}
+	switch {
+	case prow.SubscriptionID.Valid:
+		// A sub-agent runs on its parent's subscription (IMM-2958), opened for
+		// the owner again below: it is the same plan being spent.
+	case !prow.ProviderID.Valid:
+		return nil, errors.New("the parent's provider has been deleted (or its Claude subscription)")
+	}
+	// The lists show the new child once it is stored (IMM-2649); its end is
+	// woken by the run's own final write.
+	defer a.listingChanged(prow.ProjectID, prow.CreatedBy)
+	project, err := a.project(ctx, parent.projectID)
+	if err != nil {
+		return nil, err
+	}
+	// The profile the request named, resolved now through the project's
+	// effective profiles (IMM-2892), before anything is created.
+	var prof *sqlc.ListEffectiveProfilesRow
+	if name := strings.TrimSpace(req.GetProfile()); name != "" {
+		row, err := a.resolveProfile(ctx, prow.ProjectID, name)
+		if err != nil {
+			return nil, err
+		}
+		prof = &row
+	}
+	var choice sessionChoice
+	if prow.SubscriptionID.Valid {
+		choice, err = dispatchSubscriptionChoice(req, prow)
+	} else {
+		choice, err = dispatchChoice(req, prow, prof)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The parent's own image unless the request names another, which the
+	// project must allow (createImage).
+	image := strings.TrimSpace(req.GetImage())
+	if image == "" && prow.ImageID.Valid {
+		image = uuidString(prow.ImageID)
+	}
+	p, launched, imageID, err := a.createPlan(ctx, project, prow.HarnessKind, choice, nil, image,
+		// A child takes its parent's starter and its parent's unattended flag,
+		// so it never has more than its parent (IMM-2747).
+		mcpLaunch{starter: prow.CreatedBy, unattended: prow.Unattended})
+	if err != nil {
+		return nil, err
+	}
+	// The child's skills are its parent's, as the parent launched with them
+	// (IMM-2878): not a fresh resolution, so a switch-off or an upload since
+	// then cannot give a child a skill its parent does not have.
+	p.skills = parent.skills
+	// The launch profile the request named, as resolved above (IMM-2883,
+	// IMM-2892).
+	if prof != nil {
+		p.profile = profileLaunch(*prof)
+	}
+	// Its personal-server calls act for whoever asked for the parent's turn
+	// that dispatched it, and the child's own message changes nothing
+	// (IMM-2782).
+	p.mcpRequester = parent.requesterNow(ctx)
+	p.mcpRequester.fixed = true
+	mode, err := a.storedPermissionMode(ctx, parent.id)
+	if err != nil {
+		// An unreadable mode is Ask, the safe side.
+		a.log.Warn("session: read the parent's permission mode failed; the sub-agent starts in Ask mode", zap.Error(err))
+		mode = PermissionModeAsk
+	}
+	id, err := newUUID()
+	if err != nil {
+		return nil, fmt.Errorf("mint conversation id: %w", err)
+	}
+	created, err := a.q.CreateChildSession(ctx, sqlc.CreateChildSessionParams{
+		ID: id, ProjectID: prow.ProjectID, CreatedBy: prow.CreatedBy, Title: dispatchTitle(req),
+		HarnessKind: p.cfg.Harness, ProviderID: p.provider.ID, ProviderName: p.provider.Name, SubscriptionID: subscriptionUUID(p),
+		Model: p.cfg.Model, Status: SessionRunning, SingleReply: true, Unattended: prow.Unattended,
+		ImageID: imageID, ImageReference: launched.Reference,
+		ParentToolCallID: pgtype.Text{String: req.GetToolCallId(), Valid: req.GetToolCallId() != ""},
+		ParentID:         prow.ID,
+		// Stored in the same statement as the row (IMM-2883): a crash between
+		// the two would relaunch the child with no profile.
+		Profile: p.profile.Name, ProfileTier: p.profile.Tier,
+		ProfileAllowedTools: p.profile.AllowedTools, ProfileSystemPrompt: p.profile.SystemPrompt,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errors.New("the parent conversation no longer exists")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create the sub-agent's conversation: %w", err)
+	}
+	row := sqlc.Session(created)
+	if mode != PermissionModeAsk {
+		// The parent's mode, never wider: copied from the parent, not read
+		// from the project's default.
+		auditID, aerr := newUUID()
+		if aerr == nil {
+			_, aerr = a.q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
+				SessionID: row.ID, Mode: mode, SetBy: "dispatch", AuditID: auditID, ProjectID: row.ProjectID,
+				Subject: "conversation " + uuidString(row.ID), // stored audit subject text: kept as written
+			})
+		}
+		if aerr != nil {
+			// Ask is the safe side: the child asks where the parent would not.
+			a.log.Warn("session: copy the parent's permission mode to a sub-agent failed; it starts in Ask mode", zap.Error(aerr))
+		}
+	}
+	r, _, err := a.runner.launchSession(row, p, req.GetPrompt(), nil, nil, false, nil)
+	if err != nil {
+		if _, serr := a.q.SetSessionStatus(context.WithoutCancel(ctx), sqlc.SetSessionStatusParams{ID: row.ID, Generation: row.Generation, Status: SessionFailed}); serr != nil {
+			a.log.Warn("session: mark an unstarted sub-agent failed", zap.Error(serr))
+		}
+		return nil, err
+	}
+	return r, nil
+}

@@ -1,0 +1,14 @@
+# Sealed 2026-11-19 by the owner (4-prod-broker-setup.sh); unsealed by the controller at apply.
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: huddle-files-token
+  namespace: huddle-go-prod
+spec:
+  encryptedData:
+    token: AgATlR5Jty+eMAo7erUiLp7FKJvvq2VSjUSoUSkTtqblyZC45h7GpKFzumnqbC6nM1Tij86UyUw4tlmacnl+WVdPU/GHWgF6vMQt12uPJzWkoF6KSoSXpV6Xm4/sTv6orPc+Uk3y8SIsVKT56sqBP/4A2Kq73B9M+vpbp1N3Tpkn6UlXg8iBsuelGQPrUsX5ZiieVdWMVOAKbf0eGz1JmRzY637QIJy167wG+YvivdvVOH/Dt8+8oucWEoh7XX9Ff4yaU6fzMmRHBmhRe4Ovjg6nCEJKdGUoRNtTi9CmX34cvYfkxiMDJotaocMCnRkb3rUxebZnZxpyOiHHzgDDVzPK2E5e0H9T6XqNiIwFuRoRzaZaGoGprxtMhehAmDHMGAto4fg144XZgtIgi+RnSo6YRB9W/Sf0U8d3NBr6ArDmT+EZznkxzqE1lQ7/EAhh7YvJ7Hp9tOr2AmqkizyLr5Sy5OCkCHM8qzuwBj/w7CEEShgN0yb5WSFvrttHcIBqHw6mAkDbMiE14jXBKLa+kXQ4w4pH+XybkZ8ODGkvh5tgxYv8H9WEs1heYXBnZzHF1lqlFje0A9fedhzGLrSZDqm4IPJieIl2E7ndq7YsFBNaChN3qhfO8FP/aK9RMPYMKyAfXyqGq6wA44smRNg94kZrHTq4h5fkhVUsE247CZs48tbq31RG8dYZ1im71Vws4xav+jkhDxUI1U2ADefhoIqQAZ/PCSorc4jQK6iXIRwofLKDMCXJX58oMNpQ2Pi+CyzgH+DJO3eAx2Y33vtUpiCl
+  template:
+    metadata:
+      name: huddle-files-token
+      namespace: huddle-go-prod

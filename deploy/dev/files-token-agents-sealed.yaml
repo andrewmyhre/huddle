@@ -1,0 +1,16 @@
+# SealedSecret huddle-files-token for namespace huddle-go-agents (strict scope). Key: token.
+# The files broker bearer token (IMM-2423), one value in both namespaces. Sealed by the
+# owner on 2026-11-19 with ~/huddle-owner/2-dev-broker-setup.sh; the controller unsealed it
+# the same day and the dev API logged "project files broker is enabled".
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: huddle-files-token
+  namespace: huddle-go-agents
+spec:
+  encryptedData:
+    token: AgCBws/m5ip9DrIcRzUXkTKFeOHke8ca+iWRX3heJBMViuqg3OwKGZP+2cy3Ha+lwGOwk/ZUpxNURZWuskbPQoFUOIHfOFGjafpYUEsJRvx1Q5hTfzH8ZlD3q6zkSDh8MMdZ4uVOuJnFrZbImxprikocFggP13iSy4pOeKxaajgrmu1lCQoyido8jGwHGbau0kElt0edqoN6KFQMzfxeXmdNIylbVKMN9UKys4UgXCBhJrDC8UssEHCr2ML7+HGdk25yiu5bELj4dfmVJHtccXC1LvA0ZW08GN1dcILMcd9ZY0upOt34MvBEtjwy9dnlgy8r9Q35F3Qy4fQeoLXS/ot4hKJoj6pYF1KFc3QIgqVWLEIfcpiNSNvM6SfN3YvvDFXKSyTHQJpQiQJgCy68LCNR4rlcIriPwop0NYGX803zgl2K2NguLSlWmiGOxXMJtkUj+Y/RfiOStBWPaZPiIo6rfEYAjkicPTrGIRVRYBusE5NUqIUcBh2aKbde51KJXgCjyhN0T1+wGvVIAwGmUxyqu2ThndIFex0ZETs6vsKMI3UjwjMhN3+5F2cZF64aZo3uPc5cPetwWngk4odEaaMwn9t/XJrBiyG/yLGXNLPWW+w49BJRnw+G3tWDGv+fIsQCC2brQpW3hABnFVSmS3ALKb+91s5rYUiUDyJ8ICQRQOPCUHQzsIfqqQjjAaeZpm0vDOZv6CJfPPebDP1EhFeQYIr7z3QuPIg6qZYNxouybH9mjWME7/Q00OvpKTgJSyPwC3uHmVeQio/usCZAey7+
+  template:
+    metadata:
+      name: huddle-files-token
+      namespace: huddle-go-agents

@@ -1,0 +1,8 @@
+# The huddle-go dev environment (IMM-2037), served at
+# huddle-dev.immutablesoftware.dev. Applied once by hand; see README.md.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: huddle-go-dev
+  labels:
+    app.kubernetes.io/part-of: huddle-go

@@ -1,0 +1,14 @@
+.git
+.woodpecker.yml
+*.md
+docs
+!docs/public
+deploy/test-services
+ui/node_modules
+ui/build
+ui/.svelte-kit
+ui/.client-check
+harnesses/claude/node_modules
+harnesses/claude/dist
+go.work
+go.work.sum

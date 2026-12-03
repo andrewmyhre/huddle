@@ -1,0 +1,16 @@
+# SealedSecret for the huddle-go test Postgres and Redis (key: password).
+# Sealed 2026-11-10 against the kube-system sealed-secrets-controller; verified by
+# the controller unsealing it into Secret huddle-go-test/test-services.
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: test-services
+  namespace: huddle-go-test
+spec:
+  encryptedData:
+    password: AgAUpxJp3tPpoA6dOBSIZN2ciizYFW49w40OKSuZ/MCYmjHqIcoGv2/ODDWe7m2BqMm5sg3IWuLqRUlnL/RyvLDb+y9u6CWWRy6o7ecpVxFFIfwgZdGOyVUi9MiS+h3c8JbZ9OaU5+YBzrPc3s7EzyHroQaGuTUAeT0W0sCHpb2zW1b179RxJusZQqMRkGhGV52zVUxcZtkqqiim/i3ZK5zXfYw4w8nAKF9pjvVJQyg/DT+zhqYYlRLZ5Lpnh9gGUO64i+tCePzXWPKNite6RjsdqHLsaZXK+vzy5kfdYyFqSZHBFORHd4dTher9JmDpvwSanjXvtAYcb3828pL7DHhzte0PDIkytM9vQka58NJCJtC6tGJJNrHxKsGfua4ykUR8R/UGyc23kvQ1/Bru7U2YX4mNO99APbq9qVj25RDwJ8mmf7YMs5BC/x91G4ZLyfPIBEB8myodU5ycBZp5BTN0M9I6kOa5aSZo5dkVtmljvzevxnr92KkKdBxPe9Q1VR6en9E6jSCP/2dwWUZFp2OwycanFEThHKrPkibf/fHEnP5xKQyXjHnn+zIURAmuoaWxEGPoj7WZ2KwMda+FtdVXicxe9qQ6Wy4Pw1jxVPsex310bK93sW4w8G3lOImNzQo/dhIH2pk5W95S9iQb0xP4Y3ti1+xDSNfCJc12R8qNhNSHvhRtj4zbiU0a2eLHIHVRd5pN0Z2gfGIK0obuJ9eYOJyfgLyJ9WmwF45kWBUc04wuQswGi4a3DbmArUzVud4=
+  template:
+    metadata:
+      name: test-services
+      namespace: huddle-go-test

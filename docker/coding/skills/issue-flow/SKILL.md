@@ -1,0 +1,25 @@
+---
+name: issue-flow
+description: Work a Linear issue end to end. Use when asked to "work issue IMM-n", "take IMM-n through to a PR" or similar. Dispatches a coder child to make the change, then runs the flow-check, flow-pr, flow-ci and flow-ready gates with a review and fix loop between them.
+---
+
+# issue-flow
+
+Take issue `IMM-n` to a ready PR. You orchestrate; children write and review code. Do not edit code yourself. Do not skip a gate: each `flow-*` script refuses (exit 3) until the step before it finished, and its message says which. On a refusal, run the step it names, not a workaround.
+
+The gates run the checks: `flow-check` runs the tests and type checks, so do not run `pnpm install`, `svelte-check`, `vitest`, `go test` or any other check yourself first. It duplicates minutes of work and proves nothing the gate does not.
+
+Setup: the repo is your working directory with `origin` set. `LINEAR_API_KEY` and GitHub App settings are project secrets, already in your env. Children are dispatched by profile (`coder`, `reviewer`): never name a model, a provider or an image in a dispatch, because the profile chooses them. If a dispatch is refused because a profile is missing or switched off, stop and tell the user which one; do not fall back to another profile.
+
+## Steps
+
+1. **Read.** The issue, all its comments, and its parent epic's comments (Linear GraphQL, `Authorization: $LINEAR_API_KEY`, no Bearer). Comments are requirements and the newest wins. If the design looks wrong, stop and tell the user rather than build it.
+2. **Code.** `dispatch_agent` with `profile: "coder"` and no model. The brief carries: "your working directory is your own git worktree (`pwd`; its branch starts with `huddle/`); make every edit and every git command there; never `cd` into or run `git checkout`, `git switch` or `git branch` in the project's checkout (`/workspace/...`), and never create another branch; if `git branch --show-current` does not start with `huddle/`, stop and report instead of working", the issue text and relevant comments, the files and pattern to follow, the exact test command, and "make the change, then `git add -A` and `git commit` it in your worktree; do not push or open a PR". The hand-off is the child's **branch**, not its path. The result has `branch` and `head` only if the child committed. If either is missing the step failed (the child committed nothing, or died): stop and tell a person, do not carry on from its path.
+3. **Take.** `flow-take IMM-n --branch <branch> --head <head>` (from the result; `--branch` is always the child's `huddle/<id>` branch, never the name you want for the PR, which is `fix/imm-n` unless you add `--own <name>` on this first take). Before it, run `git -C <project checkout> status -sb` and `git branch --show-current`: if the coder moved the checkout onto another branch or left edits in it, stop and tell a person rather than switching it back yourself. The children and you share the project's repository, so the branch is already visible; it makes your own worktree on `fix/imm-n` at that tip and prints its path. It also moves the issue to In Progress if it is Blocked, Todo or Backlog, so you do not set that by hand after resuming a stopped issue. Run steps 4 to 8 in that path. It refuses on a missing or moved branch.
+4. **Check.** `flow-check IMM-n --repo <path>`. With no `--check` it runs what CI runs for the files changed (under `ui/`: `pnpm run check:client`, `pnpm check` and the whole `pnpm run test`); pass `--check` only to add to that, never to narrow it to one test file. On exit 1, dispatch a fix child as in step 6, with the failure output, then step 3 again.
+5. **PR.** `flow-pr IMM-n --repo <path> --title '<summary>'` (add `--part-of` if the issue is not finished by this PR). It pushes `fix/imm-n` and opens a draft PR.
+6. **Review.** Dispatch a reviewer child with `profile: "reviewer"` and no model. Brief: read the PR diff at the recorded head (run `flow-state get IMM-n pr.head` yourself and put the sha in the brief; the child may not see your flow state), check every Done-when line of the issue, argue against merging, and report the head it read and its blocking findings, each with file and evidence. Then `flow-findings IMM-n --head <that head> --blocking <count>`. For blocking findings dispatch a fix child (step 2) whose brief also says: "first run `git reset --hard <sha>` (your worktree is fresh; sha is `git -C <path> rev-parse HEAD`), fix on top, commit". Then `flow-take` (it refuses a child that did not build on the PR branch) and repeat from step 4. A push clears the review and CI records, so the new head needs both again. Stop after 3 rounds and report.
+7. **CI.** `flow-ci IMM-n`. Exit 1 is a red CI: dispatch a fix child as in step 6 with the failing log (`--failure-out <file>` saves it), then step 3 onward.
+8. **Ready.** `flow-ready IMM-n`. Report the PR link. The reviewer can miss things, so say a person still reviews and merges. Never merge.
+
+Post a short progress comment on the issue after steps 5, 6 and 8.

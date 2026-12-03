@@ -1,0 +1,202 @@
+package main
+
+import (
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/andrewmyhre/go-web-base/core/app"
+	"github.com/andrewmyhre/huddle/db"
+	"github.com/andrewmyhre/huddle/roles"
+	"github.com/andrewmyhre/huddle/server"
+)
+
+// TestWorkflowRoutesPermissionMatrix (IMM-2028): who may call which of the
+// five workflow routes, decided by the real route table, the real role
+// definitions and a memory enforcer. Each row is a person bound to one role.
+// Workflows is organization-scoped here (docs/roles.md, IMM-2254), so a
+// project-scoped Contributor reaches none of them even though that role holds
+// Workflows: Read for the later run routes.
+func TestWorkflowRoutesPermissionMatrix(t *testing.T) {
+	workflowMatrix(t, "workflows")
+}
+
+// TestWorkflowStepRoutesPermissionMatrix (IMM-2029): the same table for the
+// five step routes, which hold WorkflowSteps and not Workflows. A workflow
+// route is no step route and the reverse, so each matrix sees only its own
+// five.
+func TestWorkflowStepRoutesPermissionMatrix(t *testing.T) {
+	workflowMatrix(t, "steps")
+}
+
+// TestWorkflowLinkRoutesPermissionMatrix (IMM-2030): the three link routes.
+// Reading holds WorkflowSteps: Read (so the Organization Manager and Admin
+// read), creating and deleting hold WorkflowLink, which only the Workflow
+// Manager and the Owner have.
+func TestWorkflowLinkRoutesPermissionMatrix(t *testing.T) {
+	workflowMatrix(t, "links")
+}
+
+// workflowMatrix checks the five routes of one family: the workflows (steps
+// false) or the steps under them (steps true).
+func workflowMatrix(t *testing.T, family string) {
+	const (
+		orgA  = "a0000000-0000-4000-8000-0000000000a0"
+		orgB  = "b0000000-0000-4000-8000-0000000000b0"
+		projA = "a1000000-0000-4000-8000-0000000000a1"
+	)
+	uid := func(s string) pgtype.UUID {
+		var u pgtype.UUID
+		if err := u.Scan(s); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	e, err := db.NewMemoryEnforcer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authz := server.CasbinAuthorizer{Enforcer: e, Personal: db.NoPersonalDomains{}}
+	orgADomain := db.OrganizationDomain(uid(orgA))
+	for _, b := range []struct{ sub, role, domain string }{
+		{"contributor", roles.Contributor, projA},
+		{"pm", roles.ProjectManager, projA},
+		{"workflow-manager", roles.WorkflowManager, orgADomain},
+		{"org-manager", db.OrganizationManagerRole, orgADomain},
+		{"org-admin", db.OrganizationAdminRole, orgADomain},
+		{"provider-manager", db.ProviderManagerRole, orgADomain},
+		{"org-owner", db.OrganizationOwnerRole, orgADomain},
+		{"admin", db.AdminRole, db.Global},
+	} {
+		if _, err := e.AddGroupingPolicy(b.sub, b.role, b.domain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router, err := newRouter(specDeps(app.Deps{Sessions: specOnlyStore{}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string]server.RouteInfo{}
+	for _, r := range router.Routes() {
+		if !strings.Contains(r.Path, "/workflows") {
+			continue
+		}
+		in := "workflows"
+		if strings.Contains(r.Path, "/steps") {
+			in = "steps"
+		} else if strings.Contains(r.Path, "/links") {
+			in = "links"
+		}
+		if in == family {
+			routes[r.OperationID] = r
+		}
+	}
+	wantRoutes := 5
+	if family == "links" {
+		wantRoutes = 3
+	}
+	if len(routes) != wantRoutes {
+		t.Fatalf("%d %s routes, want %d: the control is broken", len(routes), family, wantRoutes)
+	}
+	// Each route holds exactly the permission its verb names, in the organization.
+	resource, names := server.Workflows, map[string]server.Verb{
+		"list-workflows": server.Read, "get-workflow": server.Read, "create-workflow": server.Create,
+		"patch-workflow": server.Patch, "delete-workflow": server.Delete,
+	}
+	if family == "steps" {
+		resource, names = server.WorkflowSteps, map[string]server.Verb{
+			"list-workflow-steps": server.Read, "get-workflow-step": server.Read, "create-workflow-step": server.Create,
+			"patch-workflow-step": server.Patch, "delete-workflow-step": server.Delete,
+		}
+	}
+	// The links are read with WorkflowSteps: Read and written with WorkflowLink.
+	perms := map[string]server.Resource{}
+	if family == "links" {
+		names = map[string]server.Verb{"list-workflow-links": server.Read, "create-workflow-link": server.Create, "delete-workflow-link": server.Delete}
+		perms = map[string]server.Resource{"list-workflow-links": server.WorkflowSteps, "create-workflow-link": server.WorkflowLink, "delete-workflow-link": server.WorkflowLink}
+	}
+	for id, verb := range names {
+		if res, ok := perms[id]; ok {
+			resource = res
+		}
+		r, ok := routes[id]
+		if !ok {
+			t.Errorf("no route %s", id)
+			continue
+		}
+		if r.Permission.Resource != resource || r.Permission.Verb != verb {
+			t.Errorf("%s needs %s: %s, want %s: %s", id, r.Permission.Resource, r.Permission.Verb, resource, verb)
+		}
+		if !server.IsOrganizationScoped(r.Permission) || server.IsProjectScoped(r.Permission) {
+			t.Errorf("%s is not organization-scoped", id)
+		}
+	}
+	reads := []string{"list-workflows", "get-workflow"}
+	writes := []string{"create-workflow", "patch-workflow", "delete-workflow"}
+	switch family {
+	case "steps":
+		reads = []string{"list-workflow-steps", "get-workflow-step"}
+		writes = []string{"create-workflow-step", "patch-workflow-step", "delete-workflow-step"}
+	case "links":
+		reads = []string{"list-workflow-links"}
+		writes = []string{"create-workflow-link", "delete-workflow-link"}
+	}
+	all := append(append([]string{}, reads...), writes...)
+	// The Organization Admin holds Workflows: Read (it inherits Contributor)
+	// but none of the writes: those are the Workflow Manager's and the Owner's.
+	want := map[string][]string{
+		"contributor":      nil,
+		"pm":               nil,
+		"workflow-manager": all,
+		"org-manager":      reads,
+		"org-admin":        reads,
+		"provider-manager": nil,
+		"org-owner":        all,
+		"admin":            nil,
+	}
+	scopeOf := func(org string) db.Scope { return db.Scope{Organization: db.OrganizationDomain(uid(org))} }
+	for sub, w := range want {
+		got := []string{}
+		for id, r := range routes {
+			ok, err := authz.Authorize(sub, scopeOf(orgA), string(r.Permission.Resource), string(r.Permission.Verb))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok {
+				got = append(got, id)
+			}
+		}
+		sort.Strings(got)
+		w = append([]string{}, w...)
+		sort.Strings(w)
+		if strings.Join(got, ",") != strings.Join(w, ",") {
+			t.Errorf("%s may call\n %v\nwant\n %v", sub, got, w)
+		}
+		// Every binding is in organization A (or project A), so none reaches organization B.
+		for id, r := range routes {
+			if ok, _ := authz.Authorize(sub, scopeOf(orgB), string(r.Permission.Resource), string(r.Permission.Verb)); ok {
+				t.Errorf("%s may call %s in organization B", sub, id)
+			}
+		}
+	}
+}
+
+// No token allow-list, for any kind of token, holds a workflow permission
+// (IMM-2028): the workflow handlers refuse a token, and no allow-list could
+// grant one.
+func TestNoTokenAllowListHoldsAWorkflowPermission(t *testing.T) {
+	n := 0
+	for _, scope := range []db.TokenScope{db.TokenScopeProject, db.TokenScopeOrganization, db.TokenScopeInstall, db.TokenScopeUser} {
+		for _, p := range db.GrantableTokenPermissionsFor(scope) {
+			n++
+			if strings.Contains(p, "Workflow") {
+				t.Errorf("the %s token allow-list holds %s", scope, p)
+			}
+		}
+	}
+	if n < 20 {
+		t.Fatalf("only %d grantable permissions seen: the control is broken", n)
+	}
+}

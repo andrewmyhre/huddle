@@ -1,0 +1,154 @@
+/*
+ * Styles the organization tab pages share (IMM-2365), scoped under
+ * .org-section (the layout's wrapper) so none of it leaks to other routes.
+ * They were scoped to the one page before it became tabs.
+ */
+.org-section section {
+	display: grid;
+	gap: var(--space-s);
+	max-width: 44rem;
+	min-width: 0;
+}
+
+.org-section h1,
+.org-section .lede {
+	overflow-wrap: anywhere;
+}
+
+.org-section h2 {
+	margin: 0;
+}
+
+.org-section .lede {
+	margin: var(--space-xs) 0 0;
+	color: var(--ink-dim);
+}
+
+.org-section .empty,
+.org-section .field-note {
+	color: var(--ink-dim);
+}
+
+.org-section .field-note {
+	margin: 0;
+	font-size: var(--text-s);
+}
+
+.org-section .error {
+	color: var(--red);
+}
+
+.org-section .notice {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.org-section .rows {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: var(--space-xs);
+}
+
+.org-section .row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-m);
+	padding: var(--space-s) var(--space-m);
+	border: var(--edge-width) solid var(--border);
+	box-shadow: var(--shadow-card);
+	border-radius: var(--radius-m);
+	background: var(--surface);
+	min-width: 0;
+}
+
+/* Name, then slug, then meta. Flex rather than a grid of columns: an item
+   that does not fit on the line takes a line of its own at full width, so
+   a long slug wraps at its hyphens instead of becoming a narrow column. */
+.org-section .main {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 var(--space-s);
+	min-width: 0;
+	flex: 1 1 12rem;
+}
+
+.org-section .main > * {
+	min-width: 0;
+	max-width: 100%;
+}
+
+.org-section .name {
+	font-weight: var(--font-semibold);
+	overflow-wrap: anywhere;
+}
+
+/* The same as the project form's inputs, and never wider than the screen. */
+.org-section input[type='text'],
+.org-section input[type='password'],
+.org-section input[type='number'],
+.org-section select {
+	font: inherit;
+	padding: 8px 10px;
+	border: var(--edge-control) solid var(--border);
+	border-radius: var(--radius-xs);
+	background: var(--surface);
+	color: inherit;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 30rem;
+	min-width: 0;
+}
+
+.org-section input[type='text']:focus,
+.org-section input[type='password']:focus,
+.org-section input[type='number']:focus,
+.org-section select:focus {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 1px;
+}
+
+.org-section .mono {
+	color: var(--ink-dim);
+	font-family: var(--font-mono);
+	overflow-wrap: anywhere;
+}
+
+.org-section .meta {
+	flex-basis: 100%;
+	font-size: var(--text-s);
+	color: var(--ink-dim);
+}
+
+.org-section .bind {
+	display: grid;
+	gap: var(--space-s);
+	max-width: 26rem;
+}
+
+.org-section .field {
+	display: grid;
+	gap: var(--space-xxs);
+	min-width: 0;
+}
+
+/* Below about 520px the actions go under the text rather than beside it,
+   so the text has the card's full width. */
+@media (max-width: 520px) {
+	.org-section .row {
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.org-section .main {
+		flex: 0 0 auto;
+	}
+
+	.org-section .row > button {
+		align-self: flex-start;
+	}
+}

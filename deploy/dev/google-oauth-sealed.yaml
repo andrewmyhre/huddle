@@ -1,0 +1,18 @@
+# SealedSecret huddle-go-google-oauth for namespace huddle-go-dev (strict scope).
+# Keys: client-id, client-secret. Google OAuth Web client 'huddle-go dev' in the Huddle GCP project.
+# Verified at seal time (2026-11-10): redirect URIs https://huddle-dev.immutablesoftware.dev/auth/google/callback
+# and http://localhost:8080/auth/google/callback; JS origin https://huddle-dev.immutablesoftware.dev.
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: huddle-go-google-oauth
+  namespace: huddle-go-dev
+spec:
+  encryptedData:
+    client-id: AgB5iqLG9k7IRgWA/2mEJUMPIKA+otRhsXeDyf6OP/m85Huu6su7LRaHAri/ngyFqQvkM62sWlxpXHwcUKiWiXw3x6E3rQqAa18Rg9/UxdsbHvUVLfUi41vmnXBWTcU9SsMyC1lXQUiMFSSJbD0PPcLNEzsghM0bnoTwvREUqqb/BX4/h3hZ3UjX3U3gwUmIbOyQfFSYXwpGEzEOrO43c+oBgPG0e/xnKDi2EWkAk1tA9caSqq9KAB2E+AVysh6fnzd/PKfGdQcundYo6xEPtYHPISn0RdCAyrE9U1OHqHsjFbcpYy9SyNMBeA2sdIfScGGSkUT7h67fyB9xCXwdPaEQpO7med3eYazm+r2q285DfHKuLat/JjjlgzYe7lLMzyPTjngB4fAeRrH+zGWuKE+ByEvjZAPhi7pU+z/WlDeDdmlJXBRGBzWomUUbLe+Azy5AeZYjxQT5Rrn1xz32g+fz7liyLYGp1aSLh9kcPPT0SGFHzgBfVfAN7grCITE3pjHPxie1LqlLZpFfFFjFSfeNZjx/iy5Db9rAS2HD2QiBCAk+/NNypl+DXjfm1qH7M8GGJexGpfAUQ2zW50VLC37VmQe7Wi239pAvkPHBXWSiA6HVX8pKeTqhd9VhPWzdZtSjyGrA3T+DOIfRoWfp+3MbNgi5sr7cxVKP/LaIkYtogWJDJjnOH7PRIVJu7xeEo+CbNgDUST2jbDGHKebd1sjv/x6T4+GEspeZ9ppAGuUmaUIk+TGSlN0cUspN2pq2hrQeJBVJ4zrGpe27ZTZaJjwrzJOMQCrDUmQ=
+    client-secret: AgAs7R002Vhao41Vo7oeh2yvC6X9tV1q7NZAaQLi8NmZy5u+to7GDFVxknhJQkQE5qBfh50UfBx/+9KYhLwstMmSuLCqbwmGhiNzuFUb82At9Qjdxg0D8fnf7ZW4beFsJyPSPnq8dfuL+4xOZdbC8oSVeAX+SUjOkr42m9ioPPp0EEhzhovb2fpbExTT3i78SNHNUhdWhEBLtJ2ZMgtKsg5o+OG2SzdVi4QBXuMOTHCIt9SOJ/N7JprWzxPUklzV9V0CqckFh5IaQ9OKiJtIavTGaM8l8e8qrq6NE2dn2/yYl21zG/gc43pXXPe7280t4TD4nKM4Hta6Y9gescj6QO7a8+PQKlH26UA5iSa1ko1n+PXIiXWgrTqhMbDAkOgwOhXyLYCZWjTdOwaDvG2aRX2EtHH8CuRCJ7h6B8brL91yC5oXUMFlhie8F1ugQuTsHLffoEmBtC2CYcPm6gzFS03NnIfOmd5KZop7N5r0Lb2CuizYudxUrpjmA9TiLCvp2CkFuthyG0rX1QRDw92dpmZ/I51kdfA6KIFCOy+9HxQz/deNObue78msM4CBa5bREKa3invvrCtLyRZATZ2ch43rSM6PScfHsHK56ydmx2WNHSHXkYvuUoZ2uxwL91KLGXAvfS0aoZPOYtgnSxBoNZyzL5MjTSEQv1numOjanpygSw/nq+hI3XAXhX9Hn80+4/TBN9kwbKQcf1yNNtOZnGBaOo7qzn8m5VPPqTa3jDsHsj4GnQ==
+  template:
+    metadata:
+      name: huddle-go-google-oauth
+      namespace: huddle-go-dev

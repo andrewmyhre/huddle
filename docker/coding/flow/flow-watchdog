@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""flow-watchdog - stop a Cline run that is going in circles.
+
+  flow-watchdog <log> <worktree> <max-calls-before-first-edit, 0 for no limit> <max-repeats>
+
+Runs beside Cline and reads its --json log. It stops the run when the same tool
+call repeats too often with no edit in between, or when too many calls pass with
+no edit at all. An edit is an editing tool in the log, or any change in the
+worktree, so edits made through a shell command count too.
+
+Measured 2026-11-04 on the local model's successful runs: the first edit came as
+late as call 48 and no call repeated more than twice between edits. The stuck
+IMM-1824 run made 161 calls and no edits.
+
+The reason goes to <worktree>.watchdog. Exits when the log shows the run finished
+or the calling script has gone.
+"""
+import hashlib, json, os, re, signal, subprocess, sys, time
+from collections import Counter
+
+
+def _env(new, old, default):
+    """The FLOW_* name first; the old CLINE_* name still works for one release (IMM-2884)."""
+    if new in os.environ:
+        return os.environ[new]
+    if old in os.environ:
+        print(f"{os.path.basename(sys.argv[0])}: {old} is deprecated, use {new}", file=sys.stderr)
+        return os.environ[old]
+    return default
+
+log_path, worktree, max_no_edit, max_repeat = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+POLL = float(_env("FLOW_WATCHDOG_POLL", "CLINE_WATCHDOG_POLL", "10"))
+EDIT_TOOLS = {"editor", "write_files", "write_file", "write_to_file", "edit_file", "apply_patch", "replace_in_file"}
+parent = os.getppid()
+
+
+def fingerprint():
+    """A hash of the worktree's changes, leaving out the scripts' own .flow-* folders (and older .cline-* ones)."""
+    spec = ["--", ".", ":(exclude).flow-*", ":(exclude).cline-*"]
+    h = hashlib.sha1()
+    try:
+        for args in (["status", "--porcelain", "-uall"], ["diff", "HEAD"]):
+            h.update(subprocess.run(["git", "-C", worktree, *args, *spec], capture_output=True, timeout=30).stdout)
+        names = subprocess.run(["git", "-C", worktree, "ls-files", "-o", "--exclude-standard", *spec],
+                               capture_output=True, text=True, timeout=30).stdout.split("\n")
+        for name in filter(None, names):
+            try:
+                h.update(open(os.path.join(worktree, name), "rb").read())
+            except OSError:
+                pass
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return h.hexdigest()
+
+
+def stop_run(reason):
+    with open(worktree + ".watchdog", "w") as f:
+        f.write(reason)
+    print(f"\n== watchdog: {reason}", flush=True)
+    # The bracket stops pgrep matching a shell whose own arguments quote this pattern.
+    pattern = "[-]-data-dir " + re.escape(worktree + ".data")
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
+        for pid in out:
+            try:
+                os.kill(int(pid), sig)
+            except OSError:
+                pass
+        if not out:
+            return
+        time.sleep(5 if POLL >= 1 else 0.2)
+
+
+while not os.path.exists(log_path):
+    if os.getppid() != parent:
+        sys.exit(0)
+    time.sleep(min(POLL, 1))
+
+calls, edited, repeats = 0, False, Counter()
+baseline = last = fingerprint()
+position, partial = 0, b""
+while True:
+    if os.getppid() != parent:
+        sys.exit(0)
+    with open(log_path, "rb") as f:
+        f.seek(position)
+        chunk = f.read()
+        position = f.tell()
+    lines = (partial + chunk).split(b"\n")
+    partial = lines.pop()
+    now = fingerprint()
+    if now != last:
+        last, edited = now, True
+        repeats.clear()
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if item.get("type") == "run_result":
+            sys.exit(0)
+        event = item.get("event") or {}
+        if item.get("type") != "agent_event" or event.get("type") != "content_start" or event.get("contentType") != "tool":
+            continue
+        calls += 1
+        if event.get("toolName") in EDIT_TOOLS:
+            edited = True
+            repeats.clear()
+            continue
+        key = event.get("toolName", "") + json.dumps(event.get("input"), sort_keys=True)
+        repeats[key] += 1
+        if repeats[key] >= max_repeat:
+            stop_run(f"stopped the agent: it made the same call {max_repeat} times with no edit in between: {key[:160]}")
+            sys.exit(0)
+        if max_no_edit and not edited and calls >= max_no_edit:
+            stop_run(f"stopped the agent: {calls} tool calls and no file edited")
+            sys.exit(0)
+    time.sleep(POLL)

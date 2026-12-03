@@ -1,0 +1,77 @@
+# The record of what dev runs, which deploy-prod deploys (IMM-2444).
+#
+# deploy-dev, once the images it rolled out answer the smoke checks, patches
+# ConfigMap huddle-go-image-digests with the commit and the digests of the
+# API, UI and Claude harness images the main push pipeline built. deploy-prod
+# reads it and deploys that commit, the latest build that reached dev
+# (IMM-2827), whatever commit the manual run was started on: it refuses only
+# no record, a record that is not an ancestor of the run's commit, or one
+# older than what prod runs unless DEPLOY_COMMIT names it. It checks that
+# commit out and renders the prod manifests by those digests. A pull request's pipeline cannot write it: only
+# the dev deployer's token can, and that token is limited to the push event.
+#
+# The ConfigMap is created empty here, once, by an admin (README.md, "Deploy
+# by digest"); the deployer may only get and patch it, never create or
+# delete it. The prod deployer (a ServiceAccount in huddle-go-prod) may only
+# get it, through the second Role. Its data is written by the pipeline and
+# not committed, so this file carries none.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: huddle-go-image-digests
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-go-image-digests-writer
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [huddle-go-image-digests]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-go-image-digests-writer
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-go-image-digests-writer
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-deployer
+    namespace: huddle-go-dev
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-go-image-digests-reader
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [huddle-go-image-digests]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-go-image-digests-reader
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-go-image-digests-reader
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-prod-deployer
+    namespace: huddle-go-prod

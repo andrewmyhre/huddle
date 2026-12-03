@@ -1,0 +1,83 @@
+#!/bin/bash
+# flow-pr - gate 2 of the issue-flow skill: commit the checked tree, push it and
+# open the draft PR (or update the one already open).
+#
+#   flow-pr IMM-n --title '<summary>' [--repo <worktree>] [--branch <name>]
+#                 [--body-file <f>] [--part-of]
+#
+# Refuses unless flow-check passed on the tree being committed: the worktree is
+# staged again and its tree hash must equal the one flow-check recorded, so an edit
+# after the check (a fix child's, say) needs a new flow-check. The commit is
+# "IMM-n: <title>" by the bot identity, pushed without force to --branch (default
+# fix/imm-n). The PR body starts "Fixes IMM-n." (--part-of: "Part of IMM-n."), or
+# is --body-file as given. With a PR already recorded for the issue it pushes to
+# that PR's branch instead. Either way it records the PR number and head, and clears
+# the review, CI and ready records, because they described an older head.
+#
+# FLOW_PUSH_URL replaces the github.com push URL (the model-free checks use it).
+#
+# Exit: 0 PR open at the recorded head. 2 could not run. 3 refused.
+. "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/flow-gate"
+. "$SCRIPTS/flow-git-auth"
+set -uo pipefail
+
+ISSUE="" REPO="" TITLE="" BRANCH="" BODYFILE="" PARTOF=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) REPO=$2; shift 2 ;;
+    --title) TITLE=$2; shift 2 ;;
+    --branch) BRANCH=$2; shift 2 ;;
+    --body-file) BODYFILE=$2; shift 2 ;;
+    --part-of) PARTOF=1; shift ;;
+    IMM-[0-9]*) ISSUE=$1; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+[ -n "$ISSUE" ] && [ -n "$TITLE" ] || die "usage: flow-pr IMM-n --title '<summary>' [--repo <worktree>] [--branch <name>] [--body-file <f>] [--part-of]"
+REPO=$(git -C "${REPO:-.}" rev-parse --show-toplevel) || die "not a git repo"
+cd "$REPO" || die "cannot enter $REPO"
+
+[ "$(stget check.result)" = pass ] || refuse "flow-check has not passed for $ISSUE; run flow-check $ISSUE first"
+git add -A || die "git add failed"
+TREE=$(git write-tree) || die "git write-tree failed"
+[ "$TREE" = "$(stget check.tree)" ] \
+  || refuse "the tree changed since flow-check passed (now ${TREE:0:9}, checked $(stget check.tree | cut -c1-9)); run flow-check $ISSUE again"
+
+PRN=$(stget pr.number)
+LOWER=$(tr '[:upper:]' '[:lower:]' <<<"$ISSUE")
+if [ -n "$PRN" ]; then
+  [ -z "$BRANCH" ] || [ "$BRANCH" = "$(stget pr.branch)" ] || refuse "$ISSUE already has PR #$PRN on $(stget pr.branch), not $BRANCH"
+  BRANCH=$(stget pr.branch)
+else
+  BRANCH=${BRANCH:-$(stget take.branch)}
+  BRANCH=${BRANCH:-fix/$LOWER}
+fi
+case "$BRANCH" in main|master|"") refuse "will not push to '$BRANCH'" ;; esac
+
+export GIT_AUTHOR_NAME="${FLOW_GIT_NAME:-kit-pai-app[bot]}" GIT_AUTHOR_EMAIL="${FLOW_GIT_EMAIL:-259931674+kit-pai-app[bot]@users.noreply.github.com}"
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+LINK="Fixes $ISSUE."; [ "$PARTOF" = 0 ] || LINK="Part of $ISSUE."
+if ! git diff --cached --quiet HEAD; then
+  git commit -q -m "$ISSUE: $TITLE" -m "$LINK" || die "git commit failed"
+fi
+HEAD=$(git rev-parse HEAD) || die "no HEAD"
+
+NWO=$(nwo_of "$REPO")
+PUSH_URL=${FLOW_PUSH_URL:-https://github.com/$NWO.git}
+flow_git --always push -q "$PUSH_URL" "HEAD:refs/heads/$BRANCH" || die "push of $BRANCH failed; the commit is local in $REPO"
+
+if [ -z "$PRN" ]; then
+  BODY=$BODYFILE
+  if [ -z "$BODY" ]; then
+    BODY=$(mktemp) || die "no temp file"
+    trap 'rm -f "$BODY"' EXIT
+    printf '%s\n\n%s\n' "$LINK" "$TITLE" > "$BODY"
+  fi
+  URL=$(ghx pr create --draft --repo "$NWO" --base main --head "$BRANCH" --title "$ISSUE: $TITLE" --body-file "$BODY") \
+    || die "gh pr create failed; $BRANCH is pushed"
+  PRN=$(grep -oE '[0-9]+$' <<<"$URL" | tail -1)
+  [ -n "$PRN" ] || die "gh pr create printed no PR number: ${URL:0:200}"
+fi
+st unset "$ISSUE" review ci ready || die "could not clear the old records"
+st set "$ISSUE" "pr.number=$PRN" "pr.head=$HEAD" "pr.branch=$BRANCH" "pr.nwo=$NWO" || die "could not record the PR"
+echo "$ME: $ISSUE PR #$PRN is open as a draft at ${HEAD:0:9} on $BRANCH"

@@ -1,0 +1,521 @@
+:root {
+	color-scheme: light dark;
+	font-family: var(--font-body);
+
+	--space-xxs: 0.25rem;
+	--space-xs: 0.4rem;
+	--space-s: 0.5rem;
+	--space-m: 1rem;
+	--space-l: 1.5rem;
+	--space-xl: 2rem;
+
+	--text-s: 0.85rem;
+
+	/* The smallest touch target (WCAG 2.5.5, Apple HIG), used by the phone rules
+	   below and in the session components. The phone breakpoint is 640px
+	   everywhere: a custom property cannot sit in a media query, so it is repeated. */
+	--touch: 44px;
+
+	--font-medium: 500;
+	--font-semibold: 600;
+
+	/* The primary action: what .button.primary paints, for components whose own scoped .button needs it. */
+	--accent: #3b5ce0;
+	--accent-hover: #3355d6;
+	/* White on --accent is 5.54:1 (WCAG AA needs 4.5:1); the old #4b6ef5 was 4.33:1. */
+	--text-on-accent: #ffffff;
+
+	/* The palette (IMM-2595, IMM-2710): ONE declaration per colour token, `light-dark(light value, dark value)`, so
+	   the two palettes cannot drift apart and nothing is copied for a forced theme. Which half a token takes is
+	   decided by `color-scheme` alone: `light dark` follows the system setting, and the user's choice (Settings,
+	   IMM-2710) forces one by putting data-theme on <html>, see the two rules after this block. A token with one
+	   plain value reads the same in both modes. Ratios for both halves are computed in theme.test.ts (WCAG AA: 4.5:1
+	   text, 3:1 controls). */
+	--page: light-dark(#ffffff, #121212);
+	/* A card, field or row painted on the page. */
+	--surface: light-dark(#f3f4f6, #23262d);
+	/* A menu, popout or dialog floating above the page. */
+	--surface-raised: light-dark(#ffffff, #2b2f38);
+	--ink: light-dark(#1f2430, #e6e6e6);
+	--ink-dim: light-dark(#596273, #a7aebb);
+	/* A control's edge (an input, a button): 3:1 against the page and surfaces. */
+	--border: light-dark(#848b98, #7a828f);
+	/* A decorative rule between rows or panes: no contrast requirement. */
+	--divider: light-dark(#dfe2e8, #3a3f49);
+	/* Hover wash and soft fills; translucent so it sits on any surface. */
+	--hover: rgba(127, 127, 127, 0.15);
+	--selected: rgba(127, 127, 127, 0.2);
+	/* The accent as text, an icon or an outline on the page. */
+	--accent-text: light-dark(#3b5ce0, #93a8ff);
+	--focus-ring: light-dark(#1d4ed8, #93a8ff);
+	--red: light-dark(#b3261e, #f2918a);
+	/* A filled danger surface and its label. */
+	--red-solid: #b3261e;
+	--text-on-red: #ffffff;
+	/* Backdrop behind a modal, and a floating surface's shadow. */
+	--scrim: light-dark(rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.6));
+	--shadow: light-dark(rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.5));
+
+	/* Tones for colour-coded labels (a session's stream types, agent
+	   states). Each reads as text on the page background in its mode. */
+	--tone-blue: light-dark(#1d4ed8, #93c5fd);
+	--tone-green: light-dark(#15803d, #86efac);
+	--tone-amber: light-dark(#946205, #fcd34d);
+	--tone-purple: light-dark(#7e22ce, #d8b4fe);
+	--tone-teal: light-dark(#0f766e, #5eead4);
+	--tone-pink: light-dark(#be185d, #f9a8d4);
+	--tone-gray: light-dark(#4b5563, #cbd5e1);
+	--tone-red: light-dark(#b3261e, #fca5a5);
+	--tone-orange: light-dark(#c2410c, #fdba74);
+
+	--radius-s: 8px;
+	--radius-m: 12px;
+	--radius-l: 14px;
+
+	/* What a palette (IMM-2802, palettes.css) may override besides colours; these are the Baseline values, so with
+	   no palette block the page is as it was. --font-mono was read by many rules but never defined, so code, ids
+	   and paths fell back to the body font: defining it here is the one visible change to Baseline. */
+	--font-head: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	--font-body: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	--font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	/* The edge of a floating surface (a menu, popout or dialog) and its lift. */
+	--edge-width: 1px;
+	/* Never `none`: it is one item of a comma list on the floating surfaces (a menu's own shadow, then this), where
+	   `none` would drop the whole declaration. A zero, transparent shadow paints nothing. */
+	--shadow-card: 0 0 0 transparent;
+	/* A control's edge (an input, a button, a chip): the palette's edge width, but never thinner than 1px, because
+	   the 3:1 control edge is what makes a field findable. A palette with 0px edges (Soft) keeps 1px controls and
+	   borderless cards. */
+	--edge-control: max(1px, var(--edge-width));
+	/* The radii the components wrote as 6px and 4px, in step with --radius-s (8px at Baseline), so they follow a
+	   palette's corners without every rule choosing a size. */
+	--radius-xs: calc(var(--radius-s) * 0.75);
+	--radius-xxs: calc(var(--radius-s) * 0.5);
+}
+
+/* The user's choice (IMM-2710): ui/src/lib/theme.ts sets data-theme="light" or "dark" on <html>; "system" removes
+   it, which leaves `light dark` above and so follows the device. */
+:root[data-theme='light'] {
+	color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+/* One keyboard focus ring for everything that does not draw its own: 3:1 on the page and every surface in both modes. */
+:focus-visible {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 2px;
+}
+
+body {
+	margin: 0;
+	min-height: 100vh;
+	background: var(--page);
+	color: var(--ink);
+	font-family: var(--font-body);
+}
+
+/* The palette's heading and code faces (IMM-2802). Controls do not inherit a font by default, and most of the app's
+   buttons and fields set `font: inherit` themselves, so this reaches the text a person reads. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+	font-family: var(--font-head);
+}
+
+code,
+pre,
+kbd,
+samp {
+	font-family: var(--font-mono);
+}
+
+/* Read by a screen reader, not shown: a page's heading where the page shows
+   its name another way (a project tab, IMM-2490). */
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* The notice for an invitation that arrives while the app is open (IMM-2609). A polite live region at the top. */
+.toast-region {
+	position: fixed;
+	top: 8px;
+	left: 8px;
+	right: 8px;
+	z-index: 30;
+	display: flex;
+	justify-content: center;
+	pointer-events: none;
+}
+
+.toast-region.org-notice {
+	/* Below the invitation toast's slot, so the two never overlap (IMM-2796). */
+	top: calc(8px + 4.5rem);
+}
+
+.toast-region .toast {
+	pointer-events: auto;
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	max-width: 24rem;
+	padding: 0.4rem 0.5rem 0.4rem 0.75rem;
+	border: 1px solid var(--accent-text);
+	border-radius: var(--radius-s);
+	background: var(--surface-raised);
+	color: inherit;
+	box-shadow: 0 6px 20px var(--shadow);
+}
+
+.toast-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.toast-view,
+.toast-close {
+	min-height: var(--touch, 44px);
+	min-width: var(--touch, 44px);
+	font: inherit;
+	border: var(--edge-control) solid var(--border);
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+
+/* The organization switcher, first in the left pane's navigation (IMM-2599). The list is a popover (the top layer), so the pane's overflow never clips it. */
+.org-switcher {
+	margin-bottom: var(--space-s);
+}
+
+.org-button {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	width: 100%;
+	min-height: var(--touch);
+	padding: 0.35rem 0.5rem;
+	border: var(--edge-control) solid var(--border);
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-weight: 600;
+	text-align: left;
+	cursor: pointer;
+}
+
+.org-button.choose {
+	border-color: currentColor;
+}
+
+.org-mark {
+	display: inline-flex;
+	flex: none;
+	width: 1.6rem;
+	height: 1.6rem;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-xs);
+	background: var(--divider);
+}
+
+.org-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.org-list {
+	position: fixed;
+	inset: auto;
+	margin: 0;
+	min-width: 12rem;
+	max-width: calc(100vw - 16px);
+	max-height: 60vh;
+	overflow-y: auto;
+	padding: 0.25rem;
+	border: var(--edge-width) solid var(--border);
+	border-radius: var(--radius-s);
+	background: var(--surface-raised);
+	color: inherit;
+	box-shadow: 0 6px 20px var(--shadow), var(--shadow-card);
+}
+
+.org-list button,
+.org-list a {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-height: var(--touch);
+	padding: 0 0.6rem;
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+}
+
+.org-list button:hover,
+.org-list a:hover {
+	background: var(--hover);
+}
+
+.org-list .org-divider {
+	margin: 0.25rem 0.4rem;
+	border: 0;
+	border-top: 1px solid var(--border);
+}
+
+.org-list [aria-checked='true'] {
+	font-weight: 700;
+	box-shadow: inset 3px 0 0 currentColor;
+}
+
+.org-create {
+	display: block;
+	padding: 0.35rem 0.5rem;
+}
+
+.content {
+	/* The page's padding, as properties: the page bar takes it back to span the column (IMM-2668). */
+	--content-pad-x: 2rem;
+	--content-pad-y: 1.5rem;
+	padding: var(--content-pad-y) var(--content-pad-x);
+	/* A grid item is as wide as its content by default: let it shrink, so a
+	   long name wraps inside the page instead of widening it. */
+	min-width: 0;
+}
+
+.user {
+	display: flex;
+	align-items: center;
+	gap: 1rem;
+}
+
+.avatar {
+	width: 48px;
+	height: 48px;
+	border-radius: 50%;
+	object-fit: cover;
+}
+
+.avatar.placeholder {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+.button {
+	display: inline-block;
+	padding: 0.5rem 1rem;
+	border: var(--edge-control) solid var(--border);
+	border-radius: var(--radius-s);
+	background: none;
+	color: inherit;
+	text-decoration: none;
+	cursor: pointer;
+	font: inherit;
+}
+
+.button:hover {
+	background: var(--hover);
+}
+
+.button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.button.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--text-on-accent);
+	box-shadow: var(--shadow-card);
+}
+
+.button.primary:hover {
+	background: var(--accent-hover);
+	border-color: var(--accent-hover);
+}
+
+.button.danger {
+	border-color: var(--red);
+	color: var(--red);
+}
+
+.button.danger:hover {
+	background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+
+.name {
+	margin: 0;
+	font-weight: 600;
+}
+
+main {
+	display: grid;
+	gap: 1rem;
+	justify-items: start;
+}
+
+/* Phone width: the page and its buttons. */
+@media (max-width: 640px) {
+	.content {
+		--content-pad-x: 1rem;
+		--content-pad-y: 1rem;
+	}
+
+	/* The page's own buttons and links-as-buttons are touch targets. */
+	.button {
+		min-height: var(--touch);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+}
+
+.topbar {
+	display: flex;
+	justify-content: flex-end;
+	margin-bottom: 1rem;
+}
+
+.account-menu {
+	position: relative;
+}
+
+.avatar-button {
+	display: inline-flex;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: none;
+	cursor: pointer;
+	min-width: 44px;
+	min-height: 44px;
+	align-items: center;
+	justify-content: center;
+}
+
+.avatar-button:focus-visible,
+.account-menu-items button:focus-visible,
+.account-modal .button:focus-visible {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 2px;
+}
+
+.account-menu-items {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 0.25rem);
+	z-index: 10;
+	list-style: none;
+	margin: 0;
+	padding: 0.25rem;
+	min-width: 10rem;
+	border: var(--edge-width) solid var(--border);
+	border-radius: var(--radius-s);
+	background: var(--surface-raised);
+	color: var(--ink);
+	box-shadow: var(--shadow-card);
+}
+
+.account-menu-items button {
+	display: block;
+	width: 100%;
+	min-height: 44px;
+	padding: 0.5rem 0.75rem;
+	border: none;
+	border-radius: var(--radius-xs);
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.account-menu-items button:hover {
+	background: var(--hover);
+}
+
+.account-modal {
+	width: min(24rem, calc(100vw - 2rem));
+	border: var(--edge-width) solid var(--border);
+	border-radius: var(--radius-m);
+	padding: 1.25rem;
+	background: var(--surface-raised);
+	color: var(--ink);
+	box-shadow: var(--shadow-card);
+}
+
+.account-modal::backdrop {
+	background: var(--scrim);
+}
+
+.account-modal h2 {
+	margin-top: 0;
+}
+
+.account-identity {
+	display: flex;
+	align-items: center;
+	gap: 1rem;
+}
+
+.email {
+	margin: 0.25rem 0 0;
+	opacity: 0.8;
+}
+
+.roles {
+	margin: 0 0 1rem;
+	padding-left: 1.25rem;
+}
+
+/* The wrapper src/app.html puts around the app. It is a class and not an
+   inline style attribute so the Content-Security-Policy needs no
+   style-src-attr allowance (deploy/ui-security-headers.conf). */
+.app-root {
+	display: contents;
+}
+
+/* On a phone the top is the shell's menu bar: the notice sits at the bottom, above the safe area. */
+@media (max-width: 640px) {
+	.toast-region {
+		top: auto;
+		bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+	}
+
+	.toast-region.org-notice {
+		top: auto;
+		bottom: calc(8px + 4.5rem + env(safe-area-inset-bottom, 0px));
+	}
+}

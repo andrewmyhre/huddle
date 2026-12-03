@@ -1,0 +1,13 @@
+# Run from proto/ (harness/gen/generate.go does). The plugins are Go tools
+# pinned in the separate tools module, so nothing is installed system wide
+# and the main module's go.mod carries none of buf's dependencies.
+# opt module= strips the go_package prefix, so the package lands directly
+# in harness/gen/harnessv1 with no move step afterwards.
+version: v2
+plugins:
+  - local: ["go", "tool", "-modfile=../tools/go.mod", "protoc-gen-go"]
+    out: ../harness/gen
+    opt: module=github.com/andrewmyhre/huddle/harness/gen
+  - local: ["go", "tool", "-modfile=../tools/go.mod", "protoc-gen-go-grpc"]
+    out: ../harness/gen
+    opt: module=github.com/andrewmyhre/huddle/harness/gen

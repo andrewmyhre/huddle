@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fixture shop</title></head>
+<body>
+<h1>Fixture shop</h1>
+<form role="search" action="results.html" method="get">
+  <input type="hidden" name="src" value="fixture">
+  <input type="text" name="q" aria-label="Find products">
+  <button type="submit">Go find</button>
+</form>
+<form role="search" action="results.html" method="post"><input type="text" aria-label="Post search"></form>
+<form role="search" action="results.html"><input type="text" aria-label="Search with extra"><input type="text" aria-label="Coupon code"></form>
+<input type="password" role="searchbox" aria-label="Secret search">
+<input type="search" id="bare-search" aria-label="Site search">
+<div role="searchbox" contenteditable="true" aria-label="Aria search"></div>
+<h2>Products</h2>
+<a href="product.html">Blue Widget</a>
+<a href="mailto:x@example.com">Email us</a>
+<a href="javascript:void(0)">Script link</a>
+<a role="button" href="product.html">Link acting as button</a>
+<a>Anchor without href</a>
+<button id="add" onclick="document.getElementById('cart').textContent='In cart'">Add to cart</button>
+<p id="cart">Empty</p>
+<h2>Account</h2>
+<input type="text" aria-label="Nickname" id="nick">
+<input type="password" aria-label="Password">
+<select aria-label="Sort by"><option>Relevance</option><option>Price low</option></select>
+<p style="display:none"><a href="hidden.html">Hidden link</a></p>
+<p>Cafe 日本語 😀</p>
+</body></html>

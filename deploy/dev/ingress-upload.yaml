@@ -1,0 +1,47 @@
+# The file upload routes of huddle-dev.immutablesoftware.dev (IMM-2427): POST and PUT
+# /api/v1/projects/{projectID}/files/content stream a body of up to 25 MiB,
+# for as long as 430s (the files broker's cap on one upload), to the API.
+# ingress-nginx defaults would refuse a body over 1m, buffer the whole of it
+# on the ingress first and cut a slow one at 60s, so this Ingress carries the
+# limits for the paths below and nothing else; the main Ingress (ingress.yaml)
+# keeps the defaults for every other route.
+#
+# It also carries the zip download routes (IMM-2428), GET
+# /api/v1/projects/{projectID}/files/zip and .../zip/preflight, for their
+# read timeout only. nginx's proxy-read-timeout is the gap between two reads
+# from the API, not the length of the response, so a zip that keeps flowing
+# is never cut at 60s; the gap that could be is the walk of a large tree
+# before the first byte (the files broker walks up to 10000 entries first),
+# and a slow one on NFS can pass 60s. The body and buffering annotations are
+# harmless on a GET.
+#
+# use-regex makes ingress-nginx treat paths as regular expressions for every
+# Ingress of this host, not only this one (the annotation is per host). The
+# main Ingress's paths (/api, /auth, /, none with a regex metacharacter) then
+# match as case-insensitive regex prefixes rather than path-segment prefixes;
+# see deploy/dev/README.md.
+#
+# The deploy step does not create this object: the deployer may only get and
+# patch it (create cannot be limited by name). An admin creates it once
+# (deploy/dev/README.md); the deploy step patches it from then on and skips
+# it with a message while it does not exist.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: huddle-go-files-upload
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: 26m
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "450"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "450"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: huddle-dev.immutablesoftware.dev
+      http:
+        paths:
+          - { path: "/api/v1/projects/[^/]+/files/content", pathType: ImplementationSpecific, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: "/api/v1/projects/[^/]+/files/zip", pathType: ImplementationSpecific, backend: { service: { name: huddle-go-api, port: { name: http } } } }

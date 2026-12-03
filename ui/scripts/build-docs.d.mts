@@ -1,0 +1,13 @@
+export const DOCS_PREFIX: string;
+export function escapeHtml(s: string): string;
+export function rewriteLinks(md: string, page: { slug: string; source: string }, bySource: Map<string, string>, ext: 'md' | 'html'): string;
+export function renderHtml(md: string): string;
+export function pageHtml(p: { title: string; body: string; slug?: string }): string;
+export const CSS: string;
+export type Page = { slug: string; title: string; description: string; section: string; source: string };
+export type Manifest = { title: string; summary: string; sections: string[]; pages: Page[] };
+export function llmsTxt(m: Manifest): string;
+export function indexBody(m: Manifest): string;
+export function buildDocs(o: { repoRoot: string; outDir: string; openapiPath?: string }): Page[];
+export function stripInternal(text: string): string;
+export function filterSpec(spec: any): any;

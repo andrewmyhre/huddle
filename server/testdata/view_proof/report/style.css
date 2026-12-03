@@ -1,0 +1,2 @@
+#css { color: rgb(0, 128, 0); }
+#css::after { content: " (css applied)"; }

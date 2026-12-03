@@ -1,0 +1,66 @@
+#!/bin/bash
+# flow-git-auth - sourced by the flow-* scripts: `flow_git [--always] [-C dir] <git args>`
+# runs git with a GitHub App token for github.com (IMM-2856). Source it after
+# SCRIPTS is set: . "$SCRIPTS/flow-git-auth"
+#
+# Every git network operation (fetch, ls-remote, push) in these scripts goes
+# through flow_git, because a pod has no host git credential and a fetch of a
+# private repo fails with "could not read Username". cline-check.sh fails CI on a
+# bare one.
+#
+# The token is minted per call (it lasts an hour and a flow can run longer), is
+# passed to that one git process as GIT_CONFIG_* env (git applies the header only
+# to https://github.com/ URLs), and appears in no argument, file, remote URL or
+# log line. It is never exported into the calling script, so no later model run
+# inherits it; the three GIT_CONFIG names are also in scrub-names.
+#
+# Without --always the call is left unauthenticated when another credential is
+# configured (a credential.helper or GIT_ASKPASS: the host's own git) or when
+# gh-app-token has no identity, so host behaviour is unchanged. --always (push)
+# authenticates whenever a token can be minted.
+# shared env names (IMM-2884): reads FLOW_* and falls back to the old CLINE_* names
+. "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/flow-env"
+flow_git() {
+  local always=0 c=()
+  [ "${1:-}" = --always ] && { always=1; shift; }
+  [ "${1:-}" = -C ] && { c=(-C "$2"); shift 2; }
+  local token=""
+  if [ "$always" = 1 ] || { [ -z "$(git "${c[@]}" config --get-all credential.helper 2>/dev/null)" ] && [ -z "${GIT_ASKPASS:-}" ]; }; then
+    token=$(cd / && "${SCRIPTS:?}/gh-app-token" 2>/dev/null) || token=""
+  fi
+  if [ -z "$token" ]; then
+    git "${c[@]}" "$@"
+    return
+  fi
+  (
+    n=${GIT_CONFIG_COUNT:-0}
+    export GIT_CONFIG_COUNT=$((n + 1))
+    export "GIT_CONFIG_KEY_$n=http.https://github.com/.extraheader"
+    export "GIT_CONFIG_VALUE_$n=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 -w0)"
+    # A repo can set config that hands this process's env to something else, so
+    # command-line -c (which beats every config file) turns off the ones that would
+    # see the token: hooks (they inherit GIT_CONFIG_VALUE_*), fsmonitor, a proxy for
+    # github.com (also overrides proxy env vars), and certificate checking.
+    exec git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true \
+      -c http.https://github.com/.sslVerify=true -c http.https://github.com/.proxy= \
+      "${c[@]}" "$@"
+  )
+}
+
+# flow_corepack_home: point corepack at a writable home before a pnpm install.
+# The coding image's pod root is read-only and a repo's `packageManager` pin can
+# differ from the pnpm baked into the image, so corepack must download into a
+# writable COREPACK_HOME (EROFS on /opt/corepack otherwise, IMM-2856). Keeps
+# COREPACK_HOME when it is writable, else uses $HOME/.cache/corepack, then copies in
+# whatever the image prepared (/opt/corepack-seed, or the old read-only home) without
+# overwriting, so the pinned pnpm needs no download. Never fails the caller.
+flow_corepack_home() {
+  local want=${COREPACK_HOME:-$HOME/.cache/corepack} seed=""
+  mkdir -p "$want" 2>/dev/null && [ -w "$want" ] || want=$HOME/.cache/corepack
+  mkdir -p "$want" 2>/dev/null || return 0
+  for s in /opt/corepack-seed "${COREPACK_HOME:-}"; do
+    [ -n "$s" ] && [ -d "$s" ] && [ "$s" != "$want" ] && { seed=$s; break; }
+  done
+  [ -z "$seed" ] || cp -rn "$seed"/. "$want"/ 2>/dev/null || true
+  export COREPACK_HOME=$want COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+}

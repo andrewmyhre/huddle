@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: huddle-go-test
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      # Kept off so-much-for-subtlety at the owner's request, and given a
+      # 3 CPU request so concurrent CI suites are not starved (IMM-2523:
+      # median test step 519s alone against 1304s with five others running).
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - { key: kubernetes.io/hostname, operator: NotIn, values: [so-much-for-subtlety] }
+      containers:
+        - name: postgres
+          image: postgres:18.6-alpine
+          # Parallel db and server suites from several pipelines share this
+          # server (IMM-2525); the default of 100 clients is not enough.
+          args: ["-c", "max_connections=300"]
+          env:
+            - { name: POSTGRES_USER, value: huddle }
+            - { name: POSTGRES_DB, value: huddle_test }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: test-services, key: password } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "huddle", "-d", "huddle_test"] }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "3", memory: 512Mi }
+            limits: { cpu: "4", memory: 2Gi }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+      volumes: [{ name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: huddle-go-test
+spec:
+  type: NodePort
+  selector: { app: postgres }
+  ports: [{ port: 5432, targetPort: 5432, nodePort: 30543 }]

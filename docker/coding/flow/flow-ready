@@ -1,0 +1,43 @@
+#!/bin/bash
+# flow-ready - the last gate of the issue-flow skill: mark the PR ready for review.
+#
+#   flow-ready IMM-n
+#
+# Refuses unless the issue's state file shows, all for the PR head it records:
+#   - a PR (flow-pr),
+#   - CI passed on that head (flow-ci IMM-n),
+#   - a review of that head with no blocking finding left (flow-findings).
+# It also reads the PR from GitHub and refuses if its head is no longer the
+# recorded one, then marks it ready and reads the draft flag back. Never merges.
+#
+# Exit: 0 the PR is ready. 2 could not run. 3 refused.
+. "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/flow-gate"
+set -uo pipefail
+
+ISSUE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    IMM-[0-9]*) ISSUE=$1; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+[ -n "$ISSUE" ] || die "usage: flow-ready IMM-n"
+
+PRN=$(stget pr.number); PRHEAD=$(stget pr.head); NWO=$(stget pr.nwo)
+[ -n "$PRN" ] && [ -n "$PRHEAD" ] || refuse "no PR is recorded for $ISSUE; run flow-pr first"
+[ "$(stget ci.result)" = pass ] || refuse "CI has not passed for $ISSUE; run flow-ci $ISSUE"
+[ "$(stget ci.head)" = "$PRHEAD" ] || refuse "the CI record is for $(stget ci.head | cut -c1-9), not the PR head ${PRHEAD:0:9}; run flow-ci $ISSUE"
+[ -n "$(stget review.head)" ] || refuse "no review is recorded for $ISSUE; review the PR and run flow-findings"
+[ "$(stget review.head)" = "$PRHEAD" ] || refuse "the review is of $(stget review.head | cut -c1-9), not the PR head ${PRHEAD:0:9}; review again"
+BLOCKING=$(stget review.blocking)
+[ "$BLOCKING" = 0 ] || refuse "$BLOCKING blocking finding(s) are unresolved; fix them, run flow-pr and review again"
+
+view=$(ghx pr view "$PRN" --repo "$NWO" --json headRefOid,isDraft) || die "could not read PR #$PRN"
+[ "$(python3 -Ic 'import json,sys; print(json.load(sys.stdin)["headRefOid"])' <<<"$view" 2>/dev/null)" = "$PRHEAD" ] \
+  || refuse "PR #$PRN is no longer at ${PRHEAD:0:9} on GitHub; it moved since the checks"
+ghx pr ready "$PRN" --repo "$NWO" || die "gh pr ready failed on PR #$PRN"
+view=$(ghx pr view "$PRN" --repo "$NWO" --json isDraft) || die "could not read PR #$PRN back"
+[ "$(python3 -Ic 'import json,sys; print(json.load(sys.stdin)["isDraft"])' <<<"$view" 2>/dev/null)" = False ] \
+  || die "PR #$PRN still reads as a draft after gh pr ready"
+st set "$ISSUE" "ready.head=$PRHEAD" || die "could not record ready"
+echo "$ME: PR #$PRN is ready for review at ${PRHEAD:0:9}. The local reviewer misses things, so a person still reads it and merges."

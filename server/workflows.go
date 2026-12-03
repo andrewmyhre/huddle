@@ -1,0 +1,410 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.uber.org/zap"
+
+	"github.com/andrewmyhre/go-web-base/core/logging"
+	"github.com/andrewmyhre/huddle/db"
+	"github.com/andrewmyhre/huddle/db/sqlc"
+)
+
+// The workflows API (IMM-2028, epic IMM-1997): list, read, create, edit and
+// delete an organization's workflows. A workflow here is a name and a
+// description; its steps (IMM-2029) and the links between them (IMM-2030) are
+// later issues and add routes under .../workflows/{workflowID}.
+//
+// A workflow belongs to an organization, not a project and not the
+// installation: docs/roles.md scopes the Workflow Manager role to an
+// organization (IMM-2254) and says why, so the routes are under /orgs/{orgID}
+// and need Workflows in that organization. The roles that hold them:
+//
+//   - Read: the Workflow Manager, the Organization Owner, and the Organization
+//     Manager and Admin (which inherit Contributor's Workflows: Read).
+//   - Create, Patch and Delete: the Workflow Manager and the Owner alone.
+//
+// A Contributor bound in a project holds Workflows: Read and Run only for
+// that project's later run routes, so it cannot read this list.
+//
+// Every route is for people: a token is refused by every handler, since no
+// token allow-list holds a workflow permission and this keeps it that way if
+// one ever does.
+
+const (
+	maxWorkflowName        = 100
+	maxWorkflowDescription = 2000
+)
+
+var (
+	errWorkflowNameTaken = errors.New("workflow name taken")
+	errWorkflowNotFound  = errors.New("workflow not found")
+)
+
+// workflowStore is what the API reads and writes through. pgWorkflowStore is
+// Postgres; a test uses a fake.
+type workflowStore interface {
+	GetOrganization(ctx context.Context, id pgtype.UUID) (sqlc.Organization, error)
+	List(ctx context.Context, org pgtype.UUID) ([]sqlc.Workflow, error)
+	Get(ctx context.Context, org, id pgtype.UUID) (sqlc.Workflow, error)
+	Create(ctx context.Context, p sqlc.InsertWorkflowParams) (sqlc.Workflow, error)
+	// Update changes the name and description of the workflow in org, the
+	// values to keep included.
+	Update(ctx context.Context, p sqlc.UpdateWorkflowParams) (sqlc.Workflow, error)
+	Delete(ctx context.Context, org, id pgtype.UUID) error
+}
+
+type pgWorkflowStore struct{ *sqlc.Queries }
+
+func (s pgWorkflowStore) List(ctx context.Context, org pgtype.UUID) ([]sqlc.Workflow, error) {
+	return s.Queries.ListWorkflows(ctx, org)
+}
+
+func (s pgWorkflowStore) Get(ctx context.Context, org, id pgtype.UUID) (sqlc.Workflow, error) {
+	w, err := s.Queries.GetWorkflow(ctx, sqlc.GetWorkflowParams{ID: id, OrganizationID: org})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return w, errWorkflowNotFound
+	}
+	return w, err
+}
+
+func (s pgWorkflowStore) Create(ctx context.Context, p sqlc.InsertWorkflowParams) (sqlc.Workflow, error) {
+	w, err := s.Queries.InsertWorkflow(ctx, p)
+	if isUniqueViolation(err) {
+		return w, errWorkflowNameTaken
+	}
+	return w, err
+}
+
+func (s pgWorkflowStore) Update(ctx context.Context, p sqlc.UpdateWorkflowParams) (sqlc.Workflow, error) {
+	w, err := s.Queries.UpdateWorkflow(ctx, p)
+	switch {
+	case isUniqueViolation(err):
+		return w, errWorkflowNameTaken
+	case errors.Is(err, pgx.ErrNoRows):
+		return w, errWorkflowNotFound
+	}
+	return w, err
+}
+
+func (s pgWorkflowStore) Delete(ctx context.Context, org, id pgtype.UUID) error {
+	n, err := s.Queries.DeleteWorkflow(ctx, sqlc.DeleteWorkflowParams{ID: id, OrganizationID: org})
+	if err == nil && n == 0 {
+		return errWorkflowNotFound
+	}
+	return err
+}
+
+// WorkflowAPI serves the workflow routes.
+type WorkflowAPI struct {
+	store workflowStore
+	log   *zap.Logger
+}
+
+// NewWorkflowAPI returns the handlers. pool is used only when a handler runs,
+// so the OpenAPI command passes nil.
+func NewWorkflowAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowAPI {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	a := &WorkflowAPI{log: log.With(zap.String("scope", logging.ScopeAPI))}
+	if pool != nil {
+		a.store = pgWorkflowStore{Queries: sqlc.New(pool)}
+	}
+	return a
+}
+
+// Workflow is a workflow as the API shows it.
+type Workflow struct {
+	ID             string    `json:"id" format:"uuid"`
+	OrganizationID string    `json:"organization_id" format:"uuid" doc:"The organization the workflow belongs to."`
+	Name           string    `json:"name" doc:"A human name such as \"Issue flow\": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case."`
+	Description    string    `json:"description" doc:"What the workflow is for, at most 2000 characters; empty when none."`
+	CreatedBy      string    `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy      string    `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+func workflowOut(w sqlc.Workflow) Workflow {
+	return Workflow{
+		ID: uuidString(w.ID), OrganizationID: uuidString(w.OrganizationID), Name: w.Name, Description: w.Description,
+		CreatedBy: w.CreatedBy, UpdatedBy: w.UpdatedBy, CreatedAt: w.CreatedAt.Time, UpdatedAt: w.UpdatedAt.Time,
+	}
+}
+
+// WorkflowOutput is one workflow.
+type WorkflowOutput struct {
+	Status int
+	Body   struct {
+		Workflow Workflow `json:"workflow"`
+	}
+}
+
+// ListWorkflowsOutput is an organization's workflows by name.
+type ListWorkflowsOutput struct {
+	Body struct {
+		Workflows []Workflow `json:"workflows"`
+	}
+}
+
+// WorkflowsInput names an organization's workflows.
+type WorkflowsInput struct {
+	OrgID string `path:"orgID" doc:"The organization's id or its slug."`
+}
+
+// WorkflowInput names one workflow.
+type WorkflowInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+}
+
+// CreateWorkflowInput is the request of POST .../workflows.
+type CreateWorkflowInput struct {
+	OrgID string `path:"orgID" doc:"The organization's id or its slug."`
+	Body  struct {
+		Name        string `json:"name" doc:"The workflow's name: 1 to 100 characters once trimmed. 409 if the organization already has one of that name, ignoring case."`
+		Description string `json:"description,omitempty" required:"false" doc:"At most 2000 characters. Omitted is empty."`
+	}
+}
+
+// PatchWorkflowInput is the request of PATCH .../workflows/{workflowID}.
+type PatchWorkflowInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+	Body       struct {
+		Name        Omittable[string] `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
+		Description Omittable[string] `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+	}
+}
+
+func errNoSuchWorkflow() error { return huma.Error404NotFound("no such workflow") }
+
+func (a *WorkflowAPI) internal(ctx context.Context, what string, err error) error {
+	a.log.Warn(what+" failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+	return huma.Error500InternalServerError("the workflow store failed; try again")
+}
+
+// workflowOrg resolves an organization route's id, as the profiles' orgRealm
+// does: the install organization is no organization to a workflow route.
+func (a *WorkflowAPI) workflowOrg(ctx context.Context, raw string) (pgtype.UUID, error) {
+	id, err := parseUUID(raw)
+	if err != nil || !id.Valid || uuidString(id) == db.InstallOrganizationID {
+		return id, errNoSuchOrganization()
+	}
+	if _, err := a.store.GetOrganization(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+		return id, errNoSuchOrganization()
+	} else if err != nil {
+		return id, a.internal(ctx, "read organization", err)
+	}
+	return id, nil
+}
+
+func parseWorkflowID(raw string) (pgtype.UUID, error) {
+	u, err := parseUUID(raw)
+	if err != nil || !u.Valid {
+		return u, errNoSuchWorkflow()
+	}
+	return u, nil
+}
+
+// workflowActor is the signed-in person, or the refusal.
+func workflowActor(ctx context.Context, what string) (string, error) {
+	if err := refuseToken(ctx, what); err != nil {
+		return "", err
+	}
+	s, ok := SessionFromContext(ctx)
+	if !ok {
+		return "", huma.Error403Forbidden("only a signed-in user can " + what)
+	}
+	return s.UserID, nil
+}
+
+// hasNULChar reports a NUL character, which a Postgres text value cannot hold:
+// it would be a 500 from the driver, so it is the caller's 422.
+func hasNULChar(s string) bool { return strings.ContainsRune(s, 0) }
+
+// cleanWorkflowName trims name and refuses a blank or over-long one.
+func cleanWorkflowName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	switch n := utf8.RuneCountInString(name); {
+	case n == 0:
+		return "", huma.Error422UnprocessableEntity("name must not be blank")
+	case n > maxWorkflowName:
+		return "", huma.Error422UnprocessableEntity("name must be at most 100 characters")
+	case hasNULChar(name):
+		return "", huma.Error422UnprocessableEntity("name must not contain a NUL character")
+	}
+	return name, nil
+}
+
+func cleanWorkflowDescription(d string) (string, error) {
+	switch {
+	case utf8.RuneCountInString(d) > maxWorkflowDescription:
+		return "", huma.Error422UnprocessableEntity("description must be at most 2000 characters")
+	case hasNULChar(d):
+		return "", huma.Error422UnprocessableEntity("description must not contain a NUL character")
+	}
+	return d, nil
+}
+
+func (a *WorkflowAPI) storeErr(ctx context.Context, what string, err error) error {
+	switch {
+	case errors.Is(err, errWorkflowNameTaken):
+		return huma.Error409Conflict("a workflow with that name already exists in this organization")
+	case errors.Is(err, errWorkflowNotFound):
+		return errNoSuchWorkflow()
+	}
+	return a.internal(ctx, what, err)
+}
+
+// List is GET /api/v1/orgs/{orgID}/workflows.
+func (a *WorkflowAPI) List(ctx context.Context, in *WorkflowsInput) (*ListWorkflowsOutput, error) {
+	if err := refuseToken(ctx, "read workflows"); err != nil {
+		return nil, err
+	}
+	org, err := a.workflowOrg(ctx, in.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := a.store.List(ctx, org)
+	if err != nil {
+		return nil, a.internal(ctx, "list workflows", err)
+	}
+	out := &ListWorkflowsOutput{}
+	out.Body.Workflows = make([]Workflow, 0, len(rows))
+	for _, w := range rows {
+		out.Body.Workflows = append(out.Body.Workflows, workflowOut(w))
+	}
+	return out, nil
+}
+
+// Get is GET /api/v1/orgs/{orgID}/workflows/{workflowID}.
+func (a *WorkflowAPI) Get(ctx context.Context, in *WorkflowInput) (*WorkflowOutput, error) {
+	if err := refuseToken(ctx, "read workflows"); err != nil {
+		return nil, err
+	}
+	org, err := a.workflowOrg(ctx, in.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseWorkflowID(in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	w, err := a.store.Get(ctx, org, id)
+	if err != nil {
+		return nil, a.storeErr(ctx, "read workflow", err)
+	}
+	out := &WorkflowOutput{}
+	out.Body.Workflow = workflowOut(w)
+	return out, nil
+}
+
+// Create is POST /api/v1/orgs/{orgID}/workflows.
+func (a *WorkflowAPI) Create(ctx context.Context, in *CreateWorkflowInput) (*WorkflowOutput, error) {
+	actor, err := workflowActor(ctx, "create workflows")
+	if err != nil {
+		return nil, err
+	}
+	org, err := a.workflowOrg(ctx, in.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	name, err := cleanWorkflowName(in.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := cleanWorkflowDescription(in.Body.Description)
+	if err != nil {
+		return nil, err
+	}
+	id, err := newUUID()
+	if err != nil {
+		return nil, a.internal(ctx, "mint workflow id", err)
+	}
+	w, err := a.store.Create(ctx, sqlc.InsertWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, CreatedBy: actor})
+	if err != nil {
+		return nil, a.storeErr(ctx, "store workflow", err)
+	}
+	a.log.Info("workflow created", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(w.ID)), zap.String("by", actor))
+	out := &WorkflowOutput{}
+	out.Body.Workflow = workflowOut(w)
+	return out, nil
+}
+
+// Patch is PATCH /api/v1/orgs/{orgID}/workflows/{workflowID}: the name and the
+// description, each kept when omitted.
+func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*WorkflowOutput, error) {
+	actor, err := workflowActor(ctx, "change workflows")
+	if err != nil {
+		return nil, err
+	}
+	if in.Body.Name.Null {
+		return nil, huma.Error422UnprocessableEntity("name may be left out but not null")
+	}
+	org, err := a.workflowOrg(ctx, in.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseWorkflowID(in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := a.store.Get(ctx, org, id)
+	if err != nil {
+		return nil, a.storeErr(ctx, "read workflow", err)
+	}
+	name, desc := cur.Name, cur.Description
+	if in.Body.Name.Sent {
+		if name, err = cleanWorkflowName(in.Body.Name.Value); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Description.Sent {
+		d := in.Body.Description.Value
+		if in.Body.Description.Null {
+			d = ""
+		}
+		if desc, err = cleanWorkflowDescription(d); err != nil {
+			return nil, err
+		}
+	}
+	w, err := a.store.Update(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, UpdatedBy: actor})
+	if err != nil {
+		return nil, a.storeErr(ctx, "change workflow", err)
+	}
+	a.log.Info("workflow changed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(w.ID)), zap.String("by", actor))
+	out := &WorkflowOutput{}
+	out.Body.Workflow = workflowOut(w)
+	return out, nil
+}
+
+// Delete is DELETE /api/v1/orgs/{orgID}/workflows/{workflowID}.
+func (a *WorkflowAPI) Delete(ctx context.Context, in *WorkflowInput) (*struct{}, error) {
+	actor, err := workflowActor(ctx, "delete workflows")
+	if err != nil {
+		return nil, err
+	}
+	org, err := a.workflowOrg(ctx, in.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseWorkflowID(in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.store.Delete(ctx, org, id); err != nil {
+		return nil, a.storeErr(ctx, "delete workflow", err)
+	}
+	a.log.Info("workflow deleted", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(id)), zap.String("by", actor))
+	return &struct{}{}, nil
+}

@@ -1,0 +1,23 @@
+{
+ "floor": [
+  "kube-system",
+  "kube-public",
+  "kube-node-lease",
+  "ingress-nginx",
+  "registry",
+  "woodpecker",
+  "argocd",
+  "longhorn-system",
+  "crossplane-system",
+  "cilium-secrets",
+  "common-secrets",
+  "pai"
+ ],
+ "prefixes": [
+  "huddle",
+  "proj"
+ ],
+ "generic": [
+  "registry"
+ ]
+}

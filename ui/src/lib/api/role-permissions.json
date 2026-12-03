@@ -1,0 +1,149 @@
+{
+	"ActivityCounts: Read": [
+		"Admin"
+	],
+	"AgentConversations: Delete": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"AgentConversations: Read": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"AgentMessages: Create": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"HarnessLab: Run": [
+		"Organization Owner",
+		"Provider Manager"
+	],
+	"OrganizationEmail: Patch": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationEmail: Read": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationMCPServers: Patch": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationMCPServers: Read": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationPermissionRules: Create": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationPermissionRules: Delete": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationPermissionRules: Read": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationProfiles: Patch": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationProfiles: Read": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationSkills: Patch": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationSkills: Read": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"Organizations: Patch": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"ProjectFiles: Read": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"ProjectImages: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"ProjectMCPServers: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"ProjectProfiles: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"ProjectSkills: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"Projects: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner"
+	],
+	"Providers: Create": [
+		"Organization Owner",
+		"Provider Manager"
+	],
+	"Providers: Read": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Provider Manager"
+	],
+	"Requests: Read": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"Workflows: Patch": [
+		"Organization Owner",
+		"Workflow Manager"
+	],
+	"Workflows: Read": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager",
+		"Workflow Manager"
+	],
+	"scope: organization": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Provider Manager",
+		"Workflow Manager"
+	]
+}

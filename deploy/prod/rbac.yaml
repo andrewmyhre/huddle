@@ -1,0 +1,95 @@
+# The identity deploy-prod in .woodpecker.yml deploys as (IMM-2226).
+#
+# Unlike dev's deployer, this ServiceAccount lives in huddle-go-prod, NOT in
+# `woodpecker`, and no step names it. The Woodpecker agent here is v3.20.1
+# with WOODPECKER_BACKEND_K8S_SERVICE_ACCOUNT_NAME_ALLOW_FROM_STEP=true, so
+# any step of any repo on any event (a pull request included) may set
+# backend_options.kubernetes.serviceAccountName to any ServiceAccount in
+# `woodpecker`; the linter's trusted checks do not cover it. A deployer
+# there would let any pipeline patch prod. A step can only name an account
+# in its own namespace, so one in huddle-go-prod is out of its reach.
+#
+# deploy-prod instead authenticates with this account's token
+# (deployer-token.yaml), which an admin copies into a Woodpecker repo secret
+# limited to the manual event (README.md). Keeping the token Secret in
+# huddle-go-prod keeps it from the accounts that may read Secrets in
+# `woodpecker` only (ClusterRole woodpecker-manager is bound there for
+# several agent accounts), though not from the agent accounts that read
+# Secrets cluster-wide (deployer-token.yaml). deployer-guard-policy.yaml refuses any pod that
+# runs as this account, in either namespace, and is applied before this
+# file.
+#
+# The grant is the smallest that `kubectl apply` of the three app manifests
+# (api.yaml, ui.yaml, ingress.yaml) and `kubectl rollout status` need: read
+# and create Deployments, Services and Ingresses in huddle-go-prod, patch only
+# the ones named below, and read ReplicaSets and Pods. Nothing on Secrets,
+# PersistentVolumeClaims, Roles, RoleBindings or Namespaces, and nothing in
+# any other namespace (pipeline_deploy_test.go pins it).
+#
+# That is still a lot: patching deployment/huddle-go-api can set any image
+# and pod spec, and so run code that mounts every Secret in huddle-go-prod as
+# ServiceAccount huddle-go-api. `create` cannot be limited by resourceNames,
+# so it can also create any Deployment, Service or Ingress in huddle-go-prod,
+# and an Ingress can claim paths on any hostname ingress-nginx serves. Hence
+# the token, not the account name, is the thing to protect (README.md, "The
+# deployer's reach").
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: huddle-go-prod-deployer
+  namespace: huddle-go-prod
+  labels: { app.kubernetes.io/part-of: huddle-go }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-go-prod-deployer
+  namespace: huddle-go-prod
+  labels: { app.kubernetes.io/part-of: huddle-go }
+rules:
+  # kubectl apply reads each object, creates it if missing, else patches it.
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [huddle-go-api, huddle-go-ui]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, watch, create]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [huddle-go-api, huddle-go-ui]
+    verbs: [patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    # huddle-go-files-upload (IMM-2427) is created once by an admin: the
+    # deploy step can only get and patch it, never create it.
+    resourceNames: [huddle-go, huddle-go-files-upload]
+    verbs: [patch]
+  # kubectl rollout status follows the ReplicaSets and Pods.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-go-prod-deployer
+  namespace: huddle-go-prod
+  labels: { app.kubernetes.io/part-of: huddle-go }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-go-prod-deployer
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-prod-deployer
+    namespace: huddle-go-prod

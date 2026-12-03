@@ -1,0 +1,17 @@
+# SealedSecret prod-services for huddle-go-prod (strict scope). Keys: postgres-password, redis-password (random hex, openssl rand -hex 24).
+# Sealed 2026-11-15 (IMM-2226) offline against the kube-system/sealed-secrets-controller certificate (kubeseal --fetch-cert).
+# The plaintext only existed in the pipe. Applied 2026-11-16: the controller unsealed it (the Secret exists in huddle-go-prod).
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: prod-services
+  namespace: huddle-go-prod
+spec:
+  encryptedData:
+    postgres-password: AgCbEUXTrqtWeFlsnM1a1TM1IqnVyayITMblthTy0g/5P8yOCnir/DSgYXoyNBZSkhuCP8AB1vwWXFEAiyCErzRSo+H5ZhuWtL+/UJfCd6lbahhKvHnqLgBVIwaNXdKnBwYLv76WiwQZ3/50g+EKIVlWPMgqUVZnjtbULY+6fFyGtyVQu0irH59uzMfPbaXhsNaQDLbHgT4T3uGUqlzdkxt3qDAkQ0kkKFEHNt4Zd3bcb5Ze9BgyBLR/8uluPyniuX9ikBJ+wsttHazk6HTg3dKvVjw0Gyhuz3zAjJ9+/yQur+3d4cFgpsWIez/BL+LLwtho6wP/r+dflPEQXz/FSEOHL+u3yZHSafN1IxwFAiaLyJDs52oS4Q2vEk0FnPHb5xugtlxL4pPtah/srUyl9H2R+/poBNtmtMWcmbcRavxuAGx3r6QfgGYLAGeXTkMvxl+QWYwYSs+3Yk26v5zaR2pUBE/GWX+RACPbNxuKF5YVM2i43aF18sK3q48xDT0jeT+YSCowPkORgHJQaYgmOJ8jD2bdU6dsLRSmmrRkJ7qJSzHTjg0y36eh43b1pVxcZ89G6INVzRV3kc0bjzJSk/qMWHuX83N27cAM/2wTI6CEYUDjZ91Onk6rxf98RHv+I2r2/bun2/zKNo/BjUHoV6w/s41etwhGPcsxaYB3gZzqEJ0uYw+lXLI8Vl5xjI6jl0t1pdLQKFFbnIZ8A0iH6DdVxcxuysqDpwDGNiiRkPhM4Q6t7WmwojptiWiAg7bP7jI=
+    redis-password: AgBRnD/5mxbDMD0OEct3R/ldEAzFZxspf+lZxvuNVWp+jpZmHCwKRI3hQi5+djk5igpopyB18srmu9Fsb7fp62EOVa873gxcELrLHU2zHSPeXXGUhS1pkUhtJT1oDROzw+EdoyBskYkLYaMR3439h03DEL8KSeMQ4obXdOiuwOP2nw35277wlHZG9p4wAPPi2YZE7iC5Z4nZLtQPi6hG6iJmydHpQwnqXU0k8SnGNi+YzyQWNuvpcZlyrtC/G6dymVaWgaG2ueUAKOM04Pb9iQCfL7qQO1VTAm+Pm5IhuGLJvdgoOL5LXepowbuOxxoNCmf0BwEB+hvSkFepDdP6DPF8CG8HvEavx+AWEXFXMdesuSNbJSj0ptJ8Kyj+mmjawLr4bqTvVQnywJsz6vG/gstBH92Snip619xeZTBSHNn7aGvJ6mOI66TyXr0BkWvKo1aLKc6doTFcsmBEx11qP+x39+Tcg4shZ1RNtU6XkssLMNUOHu0QNYHSmSykaUlUfT3WKILbZhs987KR6VeI4tM+od/C1DJi88w9r1JgHAhyhES3lzRYuXUtW+k9ELk6418QoEBq53HW+CGD0JPpdo54wjY98ka5ZLcjPJxnCSKFvfvaIWp3R0rUa7gpXmsA/6xmEdnPz+XSUpEkXxu8SF8KF1j3Ee4fBWpXVJ6bx0E079AMNt2dBCgoz9QQRpXIRXPcJhJOZCcDImiThdPFZKernsrVh1mYWcgUcN3GVnMgxwQf9rpviyu6YhEXhIV7i6M=
+  template:
+    metadata:
+      name: prod-services
+      namespace: huddle-go-prod

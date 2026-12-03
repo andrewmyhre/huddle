@@ -1,0 +1,42 @@
+#!/bin/bash
+# flow-config - write the isolated Cline provider config the flow-* scripts read
+# (IMM-2856). Built from env at run time, so the image holds no secret and no
+# per-project value.
+#
+#   flow-config --ensure   write $FLOW_HOME/data/settings/providers.json unless it
+#                           already holds ollama.settings.contextWindow (the host's
+#                           real file is never touched). Prints the path.
+#   flow-config --print    print the JSON, write nothing
+#
+# Env: FLOW_HOME (default ~/.cline), FLOW_MODEL_URL (the llama-swap server,
+# required, http://<host>:9100/v1), FLOW_MODEL (default qwen38-27b-general),
+# FLOW_CONTEXT_WINDOW (default 64000). The flow-* scripts read only the version and the
+# context window from this file and build the real provider entry per run, with
+# apiKey "none": llama-swap takes no key, so nothing secret is written.
+# shared env names (IMM-2884): reads FLOW_* and falls back to the old CLINE_* names
+. "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/flow-env"
+set -uo pipefail
+FLOW_HOME=${FLOW_HOME:-$HOME/.cline}
+BASE_URL=${FLOW_MODEL_URL:-}
+MODEL=${FLOW_MODEL:-qwen38-27b-general}
+CTX=${FLOW_CONTEXT_WINDOW:-64000}
+die() { echo "flow-config: $*" >&2; exit 2; }
+[ -n "$BASE_URL" ] || die "set FLOW_MODEL_URL to the llama-swap server, http://<host>:9100/v1"
+# Values go into JSON by hand (no jq needed), so they are held to a safe alphabet.
+[[ $BASE_URL =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "FLOW_MODEL_URL must be a plain http(s) URL, got: $BASE_URL"
+[[ $MODEL =~ ^[A-Za-z0-9._:/-]+$ ]] || die "FLOW_MODEL has characters outside A-Za-z0-9._:/-: $MODEL"
+[[ $CTX =~ ^[0-9]{3,7}$ ]] || die "FLOW_CONTEXT_WINDOW must be a number, got: $CTX"
+json() {
+  printf '{\n  "version": 1,\n  "lastUsedProvider": "ollama",\n  "modes": {},\n  "providers": {\n    "ollama": {\n      "settings": {\n        "provider": "ollama",\n        "model": "%s",\n        "baseUrl": "%s",\n        "contextWindow": %s\n      },\n      "tokenSource": "manual"\n    }\n  }\n}\n' "$MODEL" "$BASE_URL" "$CTX"
+}
+case "${1:-}" in
+  --print) json ;;
+  --ensure)
+    F=$FLOW_HOME/data/settings/providers.json
+    if [ -s "$F" ] && command -v jq >/dev/null && jq -e '.providers.ollama.settings.contextWindow' "$F" >/dev/null 2>&1; then echo "$F"; exit 0; fi
+    [ ! -s "$F" ] || die "$F exists without providers.ollama.settings.contextWindow; not overwriting it"
+    mkdir -p "$(dirname "$F")" || die "cannot create $(dirname "$F")"
+    umask 077; json > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || die "cannot write $F"
+    echo "$F" ;;
+  *) echo "usage: flow-config --ensure | --print" >&2; exit 2 ;;
+esac

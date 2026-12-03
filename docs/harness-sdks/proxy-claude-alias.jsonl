@@ -1,0 +1,4 @@
+{"t":"2026-11-11T11:36:36.202Z","provider":"A","port":18401,"method":"POST","path":"/v1/messages?beta=true","model":"qwen3.8:27b","auth":{"header":"authorization","token":"dummy-A"}}
+{"t":"2026-11-11T11:36:41.638Z","provider":"B-via-router","port":18401,"method":"POST","path":"/v1/messages?beta=true","model":"route-b/gpt-oss:20b","auth":{"header":"authorization","token":"dummy-A"}}
+{"t":"2026-11-11T11:36:48.800Z","provider":"B-via-router","port":18401,"method":"POST","path":"/v1/messages?beta=true","model":"route-b/gpt-oss:20b","auth":{"header":"authorization","token":"dummy-A"}}
+{"t":"2026-11-11T11:36:50.739Z","provider":"A","port":18401,"method":"POST","path":"/v1/messages?beta=true","model":"qwen3.8:27b","auth":{"header":"authorization","token":"dummy-A"}}

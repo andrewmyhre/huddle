@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Release notes</title>
+<style>
+:root{color-scheme:light dark;--fg:#1f2328;--bg:#fff;--muted:#59636e;--rule:#d1d9e0;--code:#f6f8fa;--link:#0969da}
+@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--bg:#0d1117;--muted:#9198a1;--rule:#3d444d;--code:#151b23;--link:#4493f8}}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{padding:1rem max(1rem,env(safe-area-inset-right,0px)) 3rem max(1rem,env(safe-area-inset-left,0px));overflow-wrap:anywhere}
+h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .6em}
+h1,h2{padding-bottom:.3em;border-bottom:1px solid var(--rule)}
+a{color:var(--link)}
+img{max-width:100%;height:auto}
+pre,code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+code{background:var(--code);padding:.15em .35em;border-radius:4px}
+pre{background:var(--code);padding:.8rem 1rem;border-radius:6px;overflow:auto}
+pre code{background:none;padding:0}
+span.removed{color:var(--muted);font-style:italic}
+blockquote{margin:1em 0;padding:0 1em;color:var(--muted);border-left:.25em solid var(--rule)}
+table{border-collapse:collapse;display:block;overflow:auto;max-width:100%}
+th,td{border:1px solid var(--rule);padding:.35em .7em}
+hr{border:0;border-top:1px solid var(--rule)}
+ul.contains-task-list,li.task-list-item{list-style:none}
+input[type=checkbox]{margin-right:.4em}
+</style>
+</head>
+<body>
+<main>
+<h1 id="release-notes">Release notes</h1>
+<p>A paragraph with <strong>bold</strong>, <em>italic</em>, <del>strikethrough</del> and <code>code</code>.
+Autolink: <a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">https://example.com/docs</a> and <a href="https://example.org/a?b=1" target="_blank" rel="noopener noreferrer">external</a>.</p>
+<h2 id="relative-links">Relative links</h2>
+<ul>
+<li><a href="other.md">Sibling page</a></li>
+<li><a href="sub/page.md#part">Deeper</a></li>
+<li><a href="../up.md">Parent folder</a></li>
+<li><span class="removed" title="link removed">Climb out (link removed)</span></li>
+<li><span class="removed" title="link removed">Encoded climb (link removed)</span></li>
+<li><a href="#release-notes">Anchor</a></li>
+<li><img src="img/diagram.png" alt="Diagram"/></li>
+</ul>
+<h2 id="escapes-that-must-not-work">Escapes that must not work</h2>
+<ul>
+<li><span class="removed" title="link removed">App API (link removed)</span></li>
+<li><span class="removed" title="link removed">Protocol relative (link removed)</span></li>
+<li>Script</li>
+<li>Data</li>
+<li><span class="removed" title="image removed">Tracker (image removed)</span></li>
+</ul>
+<h2 id="table">Table</h2>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Done</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>two</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<h2 id="tasks">Tasks</h2>
+<ul>
+<li><input checked="" disabled="" type="checkbox"/> shipped</li>
+<li><input disabled="" type="checkbox"/> pending</li>
+</ul>
+<pre><code class="language-go">fmt.Println(&#34;hi &lt;b&gt;&#34;)
+</code></pre>
+<blockquote>
+<p>quoted</p>
+</blockquote>
+<details><summary>More</summary>Inside </details>
+
+</main>
+</body>
+</html>

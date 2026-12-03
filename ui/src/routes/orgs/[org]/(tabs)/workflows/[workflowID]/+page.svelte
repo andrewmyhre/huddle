@@ -1,0 +1,113 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { page } from '$app/state';
+	import { ApiError, organizationAccess } from '$lib/api';
+	import { getOrgContext } from '$lib/components/orgContext';
+	import { organizationHref } from '$lib/routing';
+	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
+	import { skillsRegistry } from '$lib/api/skills';
+	import WorkflowSteps from '$lib/components/WorkflowSteps.svelte';
+
+	/**
+	 * One workflow (IMM-2028, epic IMM-1997). Today it shows the name and the
+	 * description and the step editor (IMM-2029) in the "Steps" section below.
+	 * The links between steps (IMM-2030) mount in the same section.
+	 */
+	const ctx = getOrgContext();
+	const org = $derived(ctx.org);
+	const canRead = $derived(organizationAccess(ctx.me).canReadWorkflows(ctx.org.id));
+	const canManage = $derived(organizationAccess(ctx.me).canManageWorkflows(ctx.org.id));
+	const globalAdmin = $derived((ctx.me?.roles ?? []).some((r) => r.role === 'Admin' && r.domain === 'global'));
+	/**
+	 * The names a step's skill picker offers: the organization's skills (for a
+	 * person who may read them) and the install's (for the global Admin). A
+	 * Workflow Manager holds neither right, so that list is empty and the typed
+	 * name is the way in; a project's own skills resolve at run time.
+	 */
+	async function loadSkills(): Promise<string[]> {
+		const tiers = [
+			...(organizationAccess(ctx.me).canManageSkills(ctx.org.id) ? [skillsRegistry({ tier: 'organization', id: ctx.org.id })] : []),
+			...(globalAdmin ? [skillsRegistry({ tier: 'install' })] : [])
+		];
+		const lists = await Promise.all(tiers.map((r) => r.list().catch(() => [])));
+		return lists.flat().map((s) => s.name);
+	}
+	const back = $derived(`${organizationHref(org)}/workflows`);
+
+	type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; message: string } | { kind: 'ready'; workflow: Workflow };
+	let view: View = $state({ kind: 'loading' });
+
+	onMount(async () => {
+		if (!canRead) return;
+		try {
+			view = { kind: 'ready', workflow: await workflowsRegistry(org.id).get(page.params.workflowID ?? '') };
+		} catch (e) {
+			view =
+				e instanceof ApiError && (e.status === 404 || e.status === 422)
+					? { kind: 'missing' }
+					: { kind: 'error', message: 'Could not load the workflow. Please try again.' };
+		}
+	});
+</script>
+
+{#if !canRead}
+	<p role="alert">Seeing an organization’s workflows needs a Workflow Manager, Organization Manager, Organization Admin or Owner.</p>
+{:else if view.kind === 'loading'}
+	<p role="status">Loading workflow…</p>
+{:else if view.kind === 'error'}
+	<p class="error" role="alert">{view.message}</p>
+{:else if view.kind === 'missing'}
+	<div class="stack">
+		<h2>Not found</h2>
+		<p>There is no such workflow in this organization.</p>
+		<p><a class="back" href={back}>Back to workflows</a></p>
+	</div>
+{:else}
+	<div class="stack">
+		<p><a class="back" href={back}>Back to workflows</a></p>
+		<h2>{view.workflow.name}</h2>
+		{#if view.workflow.description}<p class="description">{view.workflow.description}</p>{/if}
+
+		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
+			<h3 id="workflow-steps-heading">Steps</h3>
+			<WorkflowSteps orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} />
+		</section>
+	</div>
+{/if}
+
+<style>
+	.stack {
+		display: grid;
+		gap: var(--space-s, 0.5rem);
+		margin-top: var(--space-l, 1.5rem);
+		min-width: 0;
+	}
+
+	h2,
+	h3,
+	p {
+		margin: 0;
+	}
+
+	.description {
+		overflow-wrap: anywhere;
+	}
+
+	.error {
+		color: var(--tone-red);
+	}
+
+	.back {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+	}
+
+	.steps {
+		display: grid;
+		gap: var(--space-xs, 0.25rem);
+		padding: var(--space-s, 0.5rem);
+		border: var(--edge-width) dashed var(--border);
+		border-radius: var(--radius-xs);
+	}
+</style>

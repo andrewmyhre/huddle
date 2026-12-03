@@ -1,0 +1,26 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    schema:
+      - "db/schema"
+      - "db/migrations"
+    queries: "db/query"
+    gen:
+      go:
+        package: "sqlc"
+        out: "db/sqlc"
+        emit_interface: true
+        sql_package: "pgx/v5"
+        # Columns added by a later ALTER come after created_at and updated_at
+        # in the table, so the queries list them in that order too; otherwise
+        # sqlc emits a per-query Row type instead of Provider. A nullable
+        # integer is a *int32 rather than pgtype.Int4.
+        overrides:
+          - column: "providers.concurrency_limit"
+            go_type:
+              type: "int32"
+              pointer: true
+          - column: "providers.run_cap_seconds"
+            go_type:
+              type: "int32"
+              pointer: true

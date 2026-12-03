@@ -1,0 +1,794 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.uber.org/zap"
+
+	"github.com/andrewmyhre/go-web-base/core/logging"
+	"github.com/andrewmyhre/huddle/db"
+	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/skills"
+)
+
+// The workflow steps API (IMM-2029, epic IMM-1997): list, read, create, edit,
+// reorder and delete the steps of an organization's workflow, under
+// /orgs/{orgID}/workflows/{workflowID}/steps. A step sends one prompt to an
+// agent harness and returns one of the answers it declares; the links between
+// steps (IMM-2030) are workflow_links.go.
+//
+// A step belongs to a workflow and so, through it, to the organization: every
+// store call names both, so another organization's workflow, or another
+// workflow of the same organization, never yields a step. The permissions are
+// WorkflowSteps in the organization (docs/roles.md): Read is the Workflow
+// Manager's, the Owner's and what the Organization Manager and Admin inherit
+// from Contributor; Create, Patch and Delete are the Workflow Manager's and
+// the Owner's alone. No token holds any of it and every handler refuses one.
+//
+// Every step has an implicit "Any" output, the fall-through when no declared
+// answer is chosen. It is not stored, so a declared answer may not be named
+// "Any" (in any case): it would be a second output of the same name.
+//
+// A step may name a skill, by name, and the name is resolved when the workflow
+// runs, against the running project's skill tiers. The server cannot check
+// that a skill of that name exists: no project is in context while a workflow
+// is edited, and the skill may be one a project adds later.
+
+const (
+	maxStepName      = 100
+	maxStepPrompt    = 20000
+	maxStepAnswers   = 20
+	maxStepAnswerLen = 50
+	// anyAnswer is the implicit output every step has.
+	anyAnswer = "Any"
+)
+
+var (
+	errStepNameTaken = errors.New("workflow step name taken")
+	errStepNotFound  = errors.New("workflow step not found")
+	// errStepPosition is a move to a place the workflow does not have.
+	errStepPosition = errors.New("workflow step position out of range")
+	// errAnswerID is an answer id that is not one of the step's answers.
+	errAnswerID = errors.New("answer id is not an answer of this step")
+)
+
+// answerIn is one entry of a step's answers as the caller sends them: an entry
+// with an id keeps that answer (its label and place may change), one without
+// is new.
+type answerIn struct {
+	ID    pgtype.UUID
+	Label string
+}
+
+// stepRow is a step with its answers in order.
+type stepRow struct {
+	sqlc.WorkflowStep
+	Answers []sqlc.WorkflowStepAnswer
+}
+
+type createStepIn struct {
+	ID, Organization, Workflow pgtype.UUID
+	Name, Prompt, Skill, Actor string
+	Answers                    []answerIn
+}
+
+type changeStepIn struct {
+	ID, Organization, Workflow pgtype.UUID
+	Name, Prompt, Skill, Actor string
+	// SetAnswers replaces the answers with Answers; false keeps them.
+	SetAnswers bool
+	Answers    []answerIn
+	// Position, when not nil, moves the step to that place.
+	Position *int
+}
+
+// workflowStepStore is what the API reads and writes through. Every write of
+// positions (create, update, delete) runs under the workflow's row lock, so two
+// of them never interleave. pgWorkflowStepStore is Postgres; a test uses a fake.
+type workflowStepStore interface {
+	GetOrganization(ctx context.Context, id pgtype.UUID) (sqlc.Organization, error)
+	// GetWorkflow finds the workflow in the organization, or errWorkflowNotFound.
+	GetWorkflow(ctx context.Context, org, id pgtype.UUID) (sqlc.Workflow, error)
+	// List is the workflow's steps in order.
+	List(ctx context.Context, org, workflow pgtype.UUID) ([]stepRow, error)
+	Get(ctx context.Context, org, workflow, id pgtype.UUID) (stepRow, error)
+	// Create appends the step with its answers (all new).
+	Create(ctx context.Context, in createStepIn) (stepRow, error)
+	// Update changes the step, moves it and replaces its answers as asked, in
+	// one transaction. errStepPosition and errAnswerID are the caller's mistakes.
+	Update(ctx context.Context, in changeStepIn) (stepRow, error)
+	// Delete removes the step and closes the gap it leaves in the positions.
+	Delete(ctx context.Context, org, workflow, id pgtype.UUID, actor string) error
+	// The links between the steps (workflow_links.go).
+	workflowLinkStore
+}
+
+type pgWorkflowStepStore struct {
+	pool *pgxpool.Pool
+	*sqlc.Queries
+}
+
+// locked runs f in a transaction that holds the workflow's row lock, which
+// every write of the workflow's step positions takes first.
+func (s pgWorkflowStepStore) locked(ctx context.Context, org, workflow pgtype.UUID, f func(q *sqlc.Queries) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := sqlc.New(tx)
+	if _, err := q.LockWorkflowForUpdate(ctx, sqlc.LockWorkflowForUpdateParams{WorkflowID: workflow, OrganizationID: org}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errWorkflowNotFound
+		}
+		return err
+	}
+	if err := f(q); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// stepErr maps a store error to the package's own.
+func stepErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case isUniqueViolation(err):
+		return errStepNameTaken
+	case errors.Is(err, pgx.ErrNoRows):
+		return errStepNotFound
+	}
+	return err
+}
+
+func (s pgWorkflowStepStore) GetWorkflow(ctx context.Context, org, id pgtype.UUID) (sqlc.Workflow, error) {
+	w, err := s.Queries.GetWorkflow(ctx, sqlc.GetWorkflowParams{ID: id, OrganizationID: org})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return w, errWorkflowNotFound
+	}
+	return w, err
+}
+
+// rows joins steps to their answers.
+func rows(steps []sqlc.WorkflowStep, answers []sqlc.WorkflowStepAnswer) []stepRow {
+	by := map[pgtype.UUID][]sqlc.WorkflowStepAnswer{}
+	for _, a := range answers {
+		by[a.StepID] = append(by[a.StepID], a)
+	}
+	out := make([]stepRow, 0, len(steps))
+	for _, st := range steps {
+		out = append(out, stepRow{WorkflowStep: st, Answers: by[st.ID]})
+	}
+	return out
+}
+
+func readSteps(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID) ([]stepRow, error) {
+	steps, err := q.ListWorkflowSteps(ctx, sqlc.ListWorkflowStepsParams{WorkflowID: workflow, OrganizationID: org})
+	if err != nil {
+		return nil, err
+	}
+	answers, err := q.ListWorkflowStepAnswers(ctx, sqlc.ListWorkflowStepAnswersParams{WorkflowID: workflow, OrganizationID: org})
+	if err != nil {
+		return nil, err
+	}
+	return rows(steps, answers), nil
+}
+
+func readStep(ctx context.Context, q *sqlc.Queries, org, workflow, id pgtype.UUID) (stepRow, error) {
+	all, err := readSteps(ctx, q, org, workflow)
+	if err != nil {
+		return stepRow{}, err
+	}
+	for _, r := range all {
+		if r.ID == id {
+			return r, nil
+		}
+	}
+	return stepRow{}, errStepNotFound
+}
+
+func (s pgWorkflowStepStore) List(ctx context.Context, org, workflow pgtype.UUID) ([]stepRow, error) {
+	return readSteps(ctx, s.Queries, org, workflow)
+}
+
+func (s pgWorkflowStepStore) Get(ctx context.Context, org, workflow, id pgtype.UUID) (stepRow, error) {
+	return readStep(ctx, s.Queries, org, workflow, id)
+}
+
+// moveOrder is ids with id taken out and put back at place to, the others
+// keeping their order: errStepPosition if to is not a place of the list.
+func moveOrder(ids []pgtype.UUID, id pgtype.UUID, to int) ([]pgtype.UUID, error) {
+	if to < 0 || to >= len(ids) {
+		return nil, errStepPosition
+	}
+	rest := make([]pgtype.UUID, 0, len(ids))
+	found := false
+	for _, x := range ids {
+		if x == id {
+			found = true
+			continue
+		}
+		rest = append(rest, x)
+	}
+	if !found {
+		return nil, errStepNotFound
+	}
+	return append(rest[:to], append([]pgtype.UUID{id}, rest[to:]...)...), nil
+}
+
+func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepRow, error) {
+	var out stepRow
+	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
+		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, CreatedBy: in.Actor})
+		if err != nil {
+			return err
+		}
+		if err := insertAnswers(ctx, q, in.Organization, in.Workflow, st.ID, in.Answers, 0); err != nil {
+			return err
+		}
+		if err := q.TouchWorkflow(ctx, sqlc.TouchWorkflowParams{ID: in.Workflow, OrganizationID: in.Organization, UpdatedBy: in.Actor}); err != nil {
+			return err
+		}
+		out, err = readStep(ctx, q, in.Organization, in.Workflow, st.ID)
+		return err
+	})
+	return out, stepErr(err)
+}
+
+// insertAnswers adds the entries as new answers, at their index in the list
+// (first is the index of the first entry given).
+func insertAnswers(ctx context.Context, q *sqlc.Queries, org, workflow, step pgtype.UUID, in []answerIn, first int) error {
+	for i, a := range in {
+		id, err := newUUID()
+		if err != nil {
+			return err
+		}
+		if _, err := q.InsertWorkflowStepAnswer(ctx, sqlc.InsertWorkflowStepAnswerParams{ID: id, StepID: step, WorkflowID: workflow, OrganizationID: org, Label: a.Label, Position: int32(first + i)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepRow, error) {
+	var out stepRow
+	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
+		// Read under the lock: the order a move is computed from is the one
+		// nothing else can change before this commits.
+		all, err := readSteps(ctx, q, in.Organization, in.Workflow)
+		if err != nil {
+			return err
+		}
+		var cur *stepRow
+		ids := make([]pgtype.UUID, 0, len(all))
+		for i := range all {
+			ids = append(ids, all[i].ID)
+			if all[i].ID == in.ID {
+				cur = &all[i]
+			}
+		}
+		if cur == nil {
+			return errStepNotFound
+		}
+		if in.Position != nil {
+			order, err := moveOrder(ids, in.ID, *in.Position)
+			if err != nil {
+				return err
+			}
+			if _, err := q.ReorderWorkflowSteps(ctx, sqlc.ReorderWorkflowStepsParams{Ids: order, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
+				return err
+			}
+		}
+		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, UpdatedBy: in.Actor}); err != nil {
+			return err
+		}
+		if in.SetAnswers {
+			if err := setAnswers(ctx, q, in.Organization, in.Workflow, *cur, in.Answers); err != nil {
+				return err
+			}
+		}
+		if err := q.TouchWorkflow(ctx, sqlc.TouchWorkflowParams{ID: in.Workflow, OrganizationID: in.Organization, UpdatedBy: in.Actor}); err != nil {
+			return err
+		}
+		out, err = readStep(ctx, q, in.Organization, in.Workflow, in.ID)
+		return err
+	})
+	return out, stepErr(err)
+}
+
+// setAnswers makes the step's answers the list given: an entry with an id keeps
+// that answer under a new label and place, one without is added, and an answer
+// the list leaves out is removed. An id that is not one of the step's is
+// errAnswerID.
+func setAnswers(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID, step stepRow, in []answerIn) error {
+	have := map[pgtype.UUID]bool{}
+	for _, a := range step.Answers {
+		have[a.ID] = true
+	}
+	var keep []pgtype.UUID
+	var labels []string
+	var places []int32
+	var added []answerIn
+	var addedAt []int
+	for i, a := range in {
+		if !a.ID.Valid {
+			added, addedAt = append(added, a), append(addedAt, i)
+			continue
+		}
+		if !have[a.ID] {
+			return errAnswerID
+		}
+		keep, labels, places = append(keep, a.ID), append(labels, a.Label), append(places, int32(i))
+	}
+	if keep == nil {
+		keep = []pgtype.UUID{}
+	}
+	if err := q.DeleteWorkflowStepAnswersExcept(ctx, sqlc.DeleteWorkflowStepAnswersExceptParams{StepID: step.ID, Keep: keep, WorkflowID: workflow, OrganizationID: org}); err != nil {
+		return err
+	}
+	if len(keep) > 0 {
+		// The label index is checked per row, so park the labels first: two
+		// answers may swap names.
+		if err := q.ParkWorkflowStepAnswers(ctx, sqlc.ParkWorkflowStepAnswersParams{StepID: step.ID, WorkflowID: workflow, OrganizationID: org}); err != nil {
+			return err
+		}
+		if _, err := q.SetWorkflowStepAnswers(ctx, sqlc.SetWorkflowStepAnswersParams{StepID: step.ID, WorkflowID: workflow, OrganizationID: org, Ids: keep, Labels: labels, Positions: places}); err != nil {
+			return err
+		}
+	}
+	for j, a := range added {
+		if err := insertAnswers(ctx, q, org, workflow, step.ID, []answerIn{a}, addedAt[j]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s pgWorkflowStepStore) Delete(ctx context.Context, org, workflow, id pgtype.UUID, actor string) error {
+	return stepErr(s.locked(ctx, org, workflow, func(q *sqlc.Queries) error {
+		n, err := q.DeleteWorkflowStep(ctx, sqlc.DeleteWorkflowStepParams{ID: id, WorkflowID: workflow, OrganizationID: org})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errStepNotFound
+		}
+		if err := q.CompactWorkflowSteps(ctx, sqlc.CompactWorkflowStepsParams{WorkflowID: workflow, OrganizationID: org}); err != nil {
+			return err
+		}
+		return q.TouchWorkflow(ctx, sqlc.TouchWorkflowParams{ID: workflow, OrganizationID: org, UpdatedBy: actor})
+	}))
+}
+
+// WorkflowStepAPI serves the workflow step routes.
+type WorkflowStepAPI struct {
+	store workflowStepStore
+	log   *zap.Logger
+}
+
+// NewWorkflowStepAPI returns the handlers. pool is used only when a handler
+// runs, so the OpenAPI command passes nil.
+func NewWorkflowStepAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowStepAPI {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	a := &WorkflowStepAPI{log: log.With(zap.String("scope", logging.ScopeAPI))}
+	if pool != nil {
+		a.store = pgWorkflowStepStore{pool: pool, Queries: sqlc.New(pool)}
+	}
+	return a
+}
+
+// WorkflowStep is a step as the API shows it.
+type WorkflowStep struct {
+	ID         string       `json:"id" format:"uuid"`
+	WorkflowID string       `json:"workflow_id" format:"uuid" doc:"The workflow the step belongs to."`
+	Name       string       `json:"name" doc:"The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case."`
+	Prompt     string       `json:"prompt" doc:"The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft."`
+	Answers    []StepAnswer `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
+	Skill      string       `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
+	Position   int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
+	CreatedBy  string       `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy  string       `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
+	CreatedAt  time.Time    `json:"created_at"`
+	UpdatedAt  time.Time    `json:"updated_at"`
+}
+
+// StepAnswer is one declared answer. Its id is stable: a rename keeps it, and
+// the links between steps (IMM-2030) refer to it.
+type StepAnswer struct {
+	ID    string `json:"id" format:"uuid"`
+	Label string `json:"label" doc:"1 to 50 characters, no leading or trailing space, never Any (in any case), unique in the step ignoring case."`
+}
+
+// AnswerInput is one entry of the answers a caller sends.
+type AnswerInput struct {
+	ID    string `json:"id,omitempty" required:"false" format:"uuid" doc:"The id of an existing answer of this step, to keep it under this label and at this place in the list; 422 for an id that is not one of the step's. Omit for a new answer."`
+	Label string `json:"label" doc:"The answer's label: 1 to 50 characters once trimmed, never Any (in any case), no two alike in the list ignoring case."`
+}
+
+func workflowStepOut(s stepRow) WorkflowStep {
+	answers := make([]StepAnswer, 0, len(s.Answers))
+	for _, a := range s.Answers {
+		answers = append(answers, StepAnswer{ID: uuidString(a.ID), Label: a.Label})
+	}
+	return WorkflowStep{
+		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
+		Skill: s.SkillName, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
+		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
+	}
+}
+
+// WorkflowStepOutput is one step.
+type WorkflowStepOutput struct {
+	Status int
+	Body   struct {
+		Step WorkflowStep `json:"step"`
+	}
+}
+
+// ListWorkflowStepsOutput is a workflow's steps in order.
+type ListWorkflowStepsOutput struct {
+	Body struct {
+		Steps []WorkflowStep `json:"steps"`
+	}
+}
+
+// WorkflowStepsInput names a workflow's steps.
+type WorkflowStepsInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+}
+
+// WorkflowStepInput names one step.
+type WorkflowStepInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+	StepID     string `path:"stepID" format:"uuid" doc:"The step's id."`
+}
+
+// CreateWorkflowStepInput is the request of POST .../workflows/{workflowID}/steps.
+type CreateWorkflowStepInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+	Body       struct {
+		Name    string        `json:"name" doc:"The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case."`
+		Prompt  string        `json:"prompt,omitempty" required:"false" doc:"At most 20000 characters. Omitted is empty."`
+		Answers []AnswerInput `json:"answers,omitempty" required:"false" doc:"The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none."`
+		Skill   string        `json:"skill,omitempty" required:"false" doc:"The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none."`
+	}
+}
+
+// PatchWorkflowStepInput is the request of PATCH .../steps/{stepID}.
+type PatchWorkflowStepInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+	StepID     string `path:"stepID" format:"uuid" doc:"The step's id."`
+	Body       struct {
+		Name     Omittable[string]         `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
+		Prompt   OmittableNullable[string] `json:"prompt,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Answers  Omittable[[]AnswerInput]  `json:"answers,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create."`
+		Skill    OmittableNullable[string] `json:"skill,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Position Omittable[int]            `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
+	}
+}
+
+func errNoSuchWorkflowStep() error { return huma.Error404NotFound("no such workflow step") }
+
+func (a *WorkflowStepAPI) internal(ctx context.Context, what string, err error) error {
+	a.log.Warn(what+" failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+	return huma.Error500InternalServerError("the workflow store failed; try again")
+}
+
+// route resolves an organization's workflow: the install organization is no
+// organization to a workflow route, and a workflow of another organization is
+// no workflow.
+func (a *WorkflowStepAPI) route(ctx context.Context, rawOrg, rawWorkflow string) (org, workflow pgtype.UUID, err error) {
+	org, err = parseUUID(rawOrg)
+	if err != nil || !org.Valid || uuidString(org) == db.InstallOrganizationID {
+		return org, workflow, errNoSuchOrganization()
+	}
+	if _, err := a.store.GetOrganization(ctx, org); errors.Is(err, pgx.ErrNoRows) {
+		return org, workflow, errNoSuchOrganization()
+	} else if err != nil {
+		return org, workflow, a.internal(ctx, "read organization", err)
+	}
+	if workflow, err = parseWorkflowID(rawWorkflow); err != nil {
+		return org, workflow, err
+	}
+	if _, err := a.store.GetWorkflow(ctx, org, workflow); errors.Is(err, errWorkflowNotFound) {
+		return org, workflow, errNoSuchWorkflow()
+	} else if err != nil {
+		return org, workflow, a.internal(ctx, "read workflow", err)
+	}
+	return org, workflow, nil
+}
+
+func parseStepID(raw string) (pgtype.UUID, error) {
+	u, err := parseUUID(raw)
+	if err != nil || !u.Valid {
+		return u, errNoSuchWorkflowStep()
+	}
+	return u, nil
+}
+
+func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) error {
+	switch {
+	case errors.Is(err, errStepNameTaken):
+		return huma.Error409Conflict("a step with that name already exists in this workflow")
+	case errors.Is(err, errStepPosition):
+		return huma.Error422UnprocessableEntity("position must be one of the workflow's places, from 0 to the number of steps less one")
+	case errors.Is(err, errAnswerID):
+		return huma.Error422UnprocessableEntity("an answer id is not one of this step's answers")
+	case errors.Is(err, errStepNotFound):
+		return errNoSuchWorkflowStep()
+	case errors.Is(err, errWorkflowNotFound):
+		return errNoSuchWorkflow()
+	}
+	return a.internal(ctx, what, err)
+}
+
+// cleanStepName trims name and refuses a blank or over-long one.
+func cleanStepName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	switch n := utf8.RuneCountInString(name); {
+	case n == 0:
+		return "", huma.Error422UnprocessableEntity("name must not be blank")
+	case n > maxStepName:
+		return "", huma.Error422UnprocessableEntity("name must be at most 100 characters")
+	case hasNULChar(name):
+		return "", huma.Error422UnprocessableEntity("name must not contain a NUL character")
+	}
+	return name, nil
+}
+
+func cleanStepPrompt(p string) (string, error) {
+	switch {
+	case utf8.RuneCountInString(p) > maxStepPrompt:
+		return "", huma.Error422UnprocessableEntity("prompt must be at most 20000 characters")
+	case hasNULChar(p):
+		return "", huma.Error422UnprocessableEntity("prompt must not contain a NUL character")
+	}
+	return p, nil
+}
+
+// cleanStepAnswers trims each label and refuses the list if one is blank,
+// over-long, "Any" in any case (every step already has that output) or
+// repeats another ignoring case, if the list is over 20, or if an id is
+// malformed or listed twice. The result is never nil. allowIDs false (a new
+// step) refuses an id outright.
+func cleanStepAnswers(raw []AnswerInput, allowIDs bool) ([]answerIn, error) {
+	if len(raw) > maxStepAnswers {
+		return nil, huma.Error422UnprocessableEntity("a step may declare at most 20 answers")
+	}
+	out := make([]answerIn, 0, len(raw))
+	seen, ids := map[string]bool{}, map[pgtype.UUID]bool{}
+	for _, in := range raw {
+		a := strings.TrimSpace(in.Label)
+		switch n := utf8.RuneCountInString(a); {
+		case n == 0:
+			return nil, huma.Error422UnprocessableEntity("an answer must not be blank")
+		case n > maxStepAnswerLen:
+			return nil, huma.Error422UnprocessableEntity("an answer must be at most 50 characters")
+		case hasNULChar(a):
+			return nil, huma.Error422UnprocessableEntity("an answer must not contain a NUL character")
+		case strings.EqualFold(a, anyAnswer):
+			return nil, huma.Error422UnprocessableEntity("\"Any\" is reserved: every step already has an Any output, so it is not declared as an answer")
+		}
+		key := strings.ToLower(a)
+		if seen[key] {
+			return nil, huma.Error422UnprocessableEntity("the answer " + a + " is declared twice (answers are compared ignoring case)")
+		}
+		seen[key] = true
+		e := answerIn{Label: a}
+		if in.ID != "" {
+			id, err := parseUUID(in.ID)
+			switch {
+			case !allowIDs:
+				return nil, huma.Error422UnprocessableEntity("a new step has no answers yet, so an answer id is not one of its answers")
+			case err != nil || !id.Valid:
+				return nil, huma.Error422UnprocessableEntity("an answer id is not a uuid")
+			case ids[id]:
+				return nil, huma.Error422UnprocessableEntity("an answer id is listed twice")
+			}
+			ids[id], e.ID = true, id
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// cleanStepSkill trims the skill name and refuses one that is not a skill name.
+func cleanStepSkill(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s != "" && skills.ValidateName(s) != nil {
+		return "", huma.Error422UnprocessableEntity("skill must be a skill name: 1 to 64 lowercase letters, digits and single hyphens, or empty for none")
+	}
+	return s, nil
+}
+
+// List is GET .../workflows/{workflowID}/steps.
+func (a *WorkflowStepAPI) List(ctx context.Context, in *WorkflowStepsInput) (*ListWorkflowStepsOutput, error) {
+	if err := refuseToken(ctx, "read workflow steps"); err != nil {
+		return nil, err
+	}
+	org, wf, err := a.route(ctx, in.OrgID, in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := a.store.List(ctx, org, wf)
+	if err != nil {
+		return nil, a.internal(ctx, "list workflow steps", err)
+	}
+	out := &ListWorkflowStepsOutput{}
+	out.Body.Steps = make([]WorkflowStep, 0, len(rows))
+	for _, s := range rows {
+		out.Body.Steps = append(out.Body.Steps, workflowStepOut(s))
+	}
+	return out, nil
+}
+
+// Get is GET .../steps/{stepID}.
+func (a *WorkflowStepAPI) Get(ctx context.Context, in *WorkflowStepInput) (*WorkflowStepOutput, error) {
+	if err := refuseToken(ctx, "read workflow steps"); err != nil {
+		return nil, err
+	}
+	org, wf, err := a.route(ctx, in.OrgID, in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseStepID(in.StepID)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.store.Get(ctx, org, wf, id)
+	if err != nil {
+		return nil, a.storeErr(ctx, "read workflow step", err)
+	}
+	out := &WorkflowStepOutput{}
+	out.Body.Step = workflowStepOut(s)
+	return out, nil
+}
+
+// Create is POST .../workflows/{workflowID}/steps: the step goes last.
+func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInput) (*WorkflowStepOutput, error) {
+	actor, err := workflowActor(ctx, "create workflow steps")
+	if err != nil {
+		return nil, err
+	}
+	org, wf, err := a.route(ctx, in.OrgID, in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	name, err := cleanStepName(in.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+	prompt, err := cleanStepPrompt(in.Body.Prompt)
+	if err != nil {
+		return nil, err
+	}
+	answers, err := cleanStepAnswers(in.Body.Answers, false)
+	if err != nil {
+		return nil, err
+	}
+	skill, err := cleanStepSkill(in.Body.Skill)
+	if err != nil {
+		return nil, err
+	}
+	id, err := newUUID()
+	if err != nil {
+		return nil, a.internal(ctx, "mint workflow step id", err)
+	}
+	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Name: name, Prompt: prompt, Skill: skill, Answers: answers, Actor: actor})
+	if err != nil {
+		return nil, a.storeErr(ctx, "store workflow step", err)
+	}
+	a.log.Info("workflow step created", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(wf)), zap.String("step", uuidString(s.ID)), zap.String("by", actor))
+	out := &WorkflowStepOutput{}
+	out.Body.Step = workflowStepOut(s)
+	return out, nil
+}
+
+// Patch is PATCH .../steps/{stepID}: each field is kept when omitted, and a
+// position moves the step within the list. The kept fields are read first and
+// written back with the changed ones, so two people patching different fields
+// at once is last write wins for the fields the later one did not send: the
+// answers and the position are decided inside the transaction and are not.
+func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput) (*WorkflowStepOutput, error) {
+	actor, err := workflowActor(ctx, "change workflow steps")
+	if err != nil {
+		return nil, err
+	}
+	for field, null := range map[string]bool{"name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null} {
+		if null {
+			return nil, huma.Error422UnprocessableEntity(field + " may be left out but not null")
+		}
+	}
+	org, wf, err := a.route(ctx, in.OrgID, in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseStepID(in.StepID)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := a.store.Get(ctx, org, wf, id)
+	if err != nil {
+		return nil, a.storeErr(ctx, "read workflow step", err)
+	}
+	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Actor: actor}
+	if in.Body.Name.Sent {
+		if c.Name, err = cleanStepName(in.Body.Name.Value); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Prompt.Sent {
+		v := in.Body.Prompt.Value
+		if in.Body.Prompt.Null {
+			v = ""
+		}
+		if c.Prompt, err = cleanStepPrompt(v); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Answers.Sent {
+		c.SetAnswers = true
+		if c.Answers, err = cleanStepAnswers(in.Body.Answers.Value, true); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Skill.Sent {
+		v := in.Body.Skill.Value
+		if in.Body.Skill.Null {
+			v = ""
+		}
+		if c.Skill, err = cleanStepSkill(v); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Position.Sent {
+		pos := in.Body.Position.Value
+		c.Position = &pos
+	}
+	s, err := a.store.Update(ctx, c)
+	if err != nil {
+		return nil, a.storeErr(ctx, "change workflow step", err)
+	}
+	a.log.Info("workflow step changed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(wf)), zap.String("step", uuidString(s.ID)), zap.String("by", actor))
+	out := &WorkflowStepOutput{}
+	out.Body.Step = workflowStepOut(s)
+	return out, nil
+}
+
+// Delete is DELETE .../steps/{stepID}.
+func (a *WorkflowStepAPI) Delete(ctx context.Context, in *WorkflowStepInput) (*struct{}, error) {
+	actor, err := workflowActor(ctx, "delete workflow steps")
+	if err != nil {
+		return nil, err
+	}
+	org, wf, err := a.route(ctx, in.OrgID, in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseStepID(in.StepID)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.store.Delete(ctx, org, wf, id, actor); err != nil {
+		return nil, a.storeErr(ctx, "delete workflow step", err)
+	}
+	a.log.Info("workflow step deleted", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(wf)), zap.String("step", uuidString(id)), zap.String("by", actor))
+	return &struct{}{}, nil
+}

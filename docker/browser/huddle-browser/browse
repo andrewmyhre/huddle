@@ -1,0 +1,569 @@
+#!/usr/bin/env node
+// browse: read the web the way a person does. One long-lived Chromium per
+// session (new headless mode, normal user agent), reached over CDP on
+// 127.0.0.1. Every call connects, does one verb and exits; the browser, its
+// profile and the current page persist in $HOME/.browser.
+//
+//   browse open <url> | back | scroll [up|down]
+//   browse snapshot | text | screenshot <path>
+//   browse go <ref> | search <ref> <text...>
+//   browse press <ref> | fill <ref> <text...> | select <ref> <option...>
+//
+// Written in Node because the stock harness image already carries Node 22 and
+// Playwright's own driver is Node, so the CLI adds no second runtime and
+// starts fast. No stealth, fingerprint spoofing or CAPTCHA solving, on purpose.
+//
+// Exit codes: 0 ok, 1 error, 2 refused (the verb is not allowed for that
+// element; use the verb that prompts the owner instead).
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+process.env.PLAYWRIGHT_BROWSERS_PATH ??= "/opt/ms-playwright";
+const { chromium } = await import("playwright");
+
+const HOME = process.env.HOME || os.homedir();
+const DIR = path.join(HOME, ".browser");
+const PROFILE = path.join(DIR, "profile");
+const STATE = path.join(DIR, "state.json");
+const REFS = path.join(DIR, "refs.json");
+const LOCK = path.join(DIR, "launch.lock");
+const LOCALE = process.env.BROWSE_LOCALE || "en-US";
+const PACE_MS = Number(process.env.BROWSE_PACE_MS ?? 600);
+const MAX_SNAPSHOT = Number(process.env.BROWSE_MAX_SNAPSHOT ?? 15000);
+const MAX_TEXT = Number(process.env.BROWSE_MAX_TEXT ?? 20000);
+const NAV_TIMEOUT = 30000;
+
+class Refused extends Error {}
+class Fail extends Error {}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pace = () => (PACE_MS > 0 ? sleep(PACE_MS * (0.5 + Math.random())) : null);
+const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "~" : s);
+
+// ---------- pure decisions (also exercised by the smoke test) ----------
+
+// info comes from the page: { tag, ns, hasHref, href, role }.
+export function goVerdict(info) {
+  const what = `${info.tag.toLowerCase()}${info.role ? ` role=${info.role}` : ""}`;
+  if (info.tag !== "A" || info.ns !== "http://www.w3.org/1999/xhtml" || !info.hasHref) {
+    return `it is ${what}, not a link with an href. go only follows a real link; use press (the owner is asked first)`;
+  }
+  if (info.role && info.role !== "link") {
+    return `it is a link marked role=${info.role}, so it acts as a control. use press (the owner is asked first)`;
+  }
+  let u;
+  try {
+    u = new URL(info.href);
+  } catch {
+    return "its href is not a valid URL";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    return `its href is ${u.protocol}, not http or https`;
+  }
+  return null;
+}
+
+// info: { tag, type, role, inSearch, disabled, readOnly, formMethod, extraFields }.
+// formMethod is null when the field has no enclosing form; extraFields counts the
+// other user-editable fields in that form (hidden inputs and buttons excluded).
+export function searchVerdict(info) {
+  if (info.tag === "INPUT" && info.type === "password") return "it is a password field";
+  if (info.disabled || info.readOnly) return "the field is disabled or read-only";
+  const isSearchType = info.tag === "INPUT" && info.type === "search";
+  const isSearchRole = info.role === "searchbox";
+  const textInSearchRegion = info.tag === "INPUT" && info.type === "text" && info.inSearch;
+  if (!(isSearchType || isSearchRole || textInSearchRegion)) {
+    const what = info.tag === "INPUT" ? `input type=${info.type}` : info.tag.toLowerCase();
+    return `it is ${what}, not a search box (role searchbox, input type=search, or a text input inside a role=search form). use fill (the owner is asked first)`;
+  }
+  // Enter in a field submits its form, so the form must be a plain GET lookup.
+  // With no form at all, Enter is left to the page's own script (residual risk,
+  // see docker/README.md).
+  if (info.formMethod !== null && info.formMethod !== "get") {
+    return `its form submits with ${info.formMethod.toUpperCase()}, not GET. use fill and press (the owner is asked first)`;
+  }
+  if (info.extraFields > 0) {
+    return "its form has other editable fields, so Enter would submit more than a search. use fill and press (the owner is asked first)";
+  }
+  return null;
+}
+
+// ---------- page-side code: serialised by Playwright, so self-contained ----------
+
+function inpage([mode, selector]) {
+  const XHTML = "http://www.w3.org/1999/xhtml";
+  const text = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const rendered = (el) => {
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const cssPath = (el) => {
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+      if (n.id && document.querySelectorAll("#" + CSS.escape(n.id)).length === 1) {
+        parts.unshift("#" + CSS.escape(n.id));
+        return parts.join(" > ");
+      }
+      let i = 1;
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === n.localName) i++;
+      parts.unshift(`${n.localName}:nth-of-type(${i})`);
+    }
+    return "html > " + parts.join(" > ");
+  };
+  const roleOf = (el) => {
+    const explicit = (el.getAttribute("role") || "").split(/\s+/)[0];
+    const tag = el.localName;
+    if (explicit) return explicit;
+    if (tag === "a" && el.hasAttribute("href")) return "link";
+    if (tag === "button") return "button";
+    if (tag === "select") return "combobox";
+    if (tag === "textarea") return "textbox";
+    if (tag === "input") {
+      const t = el.type;
+      if (t === "search") return "searchbox";
+      if (["submit", "button", "reset", "image"].includes(t)) return "button";
+      if (t === "checkbox" || t === "radio") return t;
+      if (t === "range") return "slider";
+      if (t === "hidden") return null;
+      return "textbox";
+    }
+    if (el.isContentEditable && el.getAttribute("contenteditable") !== null) return "textbox";
+    return null;
+  };
+  const nameOf = (el) => {
+    const aria = el.getAttribute("aria-label");
+    if (aria) return text(aria);
+    const by = el.getAttribute("aria-labelledby");
+    if (by) {
+      const t = by.split(/\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" ");
+      if (text(t)) return text(t);
+    }
+    if (el.labels && el.labels.length) return text([...el.labels].map((l) => l.textContent).join(" "));
+    const tag = el.localName;
+    if (tag === "input" && ["submit", "button", "reset"].includes(el.type)) return text(el.value);
+    if (tag === "input" && el.type === "image") return text(el.alt);
+    const inner = text(el.innerText || el.textContent);
+    if (inner) return inner;
+    return text(el.getAttribute("alt") || el.getAttribute("title") || el.getAttribute("placeholder") || el.querySelector("img[alt]")?.alt);
+  };
+  const describe = (el) => {
+    const role = roleOf(el);
+    const d = { role, name: nameOf(el).slice(0, 100), tag: el.localName };
+    if (el.localName === "a") d.href = el.href;
+    if (el.localName === "input") {
+      d.type = el.type;
+      if (!["password", "hidden", "file"].includes(el.type) && el.value) d.value = el.value.slice(0, 60);
+      if (el.type === "checkbox" || el.type === "radio") d.checked = el.checked;
+    }
+    if (el.localName === "textarea" && el.value) d.value = el.value.slice(0, 60);
+    if (el.localName === "select") d.options = [...el.options].slice(0, 12).map((o) => text(o.label || o.textContent).slice(0, 40));
+    return d;
+  };
+
+  if (mode === "describe") {
+    const el = document.querySelector(selector);
+    return el ? describe(el) : null;
+  }
+  const formFacts = (el) => {
+    const form = el.localName === "input" || el.localName === "textarea" ? el.form : el.closest("form");
+    if (!form) return { formMethod: null, extraFields: 0 };
+    // Enter runs the form's default button, whose formmethod overrides the form's.
+    const def = form.querySelector("button:not([type]),button[type=submit],input[type=submit],input[type=image]");
+    const method = (def && def.getAttribute("formmethod")) || form.method || "get";
+    const fields = [...form.querySelectorAll("input,select,textarea,[contenteditable=''],[contenteditable=true]")].filter((f) => {
+      if (f === el || el.contains(f)) return false;
+      if (f.localName === "input" && ["hidden", "submit", "button", "reset", "image"].includes(f.type)) return false;
+      return true;
+    });
+    return { formMethod: method.toLowerCase(), extraFields: fields.length };
+  };
+
+  if (mode === "facts") {
+    const el = document.querySelector(selector);
+    if (!el) return null;
+    return {
+      tag: el.tagName,
+      ns: el.namespaceURI,
+      hasHref: el.hasAttribute("href"),
+      href: el.href && typeof el.href === "string" ? el.href : "",
+      role: (el.getAttribute("role") || "").split(/\s+/)[0] || "",
+      type: el.localName === "input" ? el.type : "",
+      inSearch: !!el.closest("form[role=search], [role=search], search"),
+      disabled: !!el.disabled,
+      readOnly: !!el.readOnly,
+      ...formFacts(el),
+    };
+  }
+
+  // snapshot
+  const items = [];
+  const interactive = "a[href],button,input,select,textarea,[role=button],[role=link],[role=searchbox],[role=textbox],[role=combobox],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=switch],[contenteditable]";
+  const walk = (el) => {
+    if (!rendered(el)) return;
+    if (/^h[1-6]$/.test(el.localName) || el.getAttribute("role") === "heading") {
+      const t = text(el.innerText);
+      if (t) items.push({ heading: Number(el.localName[1]) || 2, name: t.slice(0, 120) });
+    } else if (el.matches(interactive)) {
+      const role = roleOf(el);
+      if (role) items.push({ ...describe(el), selector: cssPath(el) });
+    }
+    for (const c of el.children) walk(c);
+  };
+  if (document.body) walk(document.body);
+  return { title: document.title, url: location.href, items };
+}
+
+// ---------- browser lifecycle ----------
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function cdpReady(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+function readJSON(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function withLock(fn) {
+  fs.mkdirSync(DIR, { recursive: true });
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      fs.mkdirSync(LOCK);
+      break;
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(LOCK).mtimeMs > 60000) fs.rmdirSync(LOCK);
+      } catch {}
+      if (Date.now() - t0 > 30000) throw new Fail("timed out waiting for another browse call to start the browser");
+      await sleep(150);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      fs.rmdirSync(LOCK);
+    } catch {}
+  }
+}
+
+async function ensureBrowser() {
+  return withLock(async () => {
+    const st = readJSON(STATE);
+    if (st && alive(st.pid) && (await cdpReady(st.port))) return st.port;
+    if (st && alive(st.pid)) {
+      try {
+        process.kill(st.pid, "SIGKILL");
+      } catch {}
+      await sleep(300);
+    }
+    fs.mkdirSync(PROFILE, { recursive: true });
+    for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort"]) {
+      fs.rmSync(path.join(PROFILE, f), { force: true });
+    }
+    const log = fs.openSync(path.join(DIR, "chromium.log"), "a");
+    // --no-sandbox: Chromium's own sandbox needs user namespaces or a setuid
+    // helper, and this pod runs as non-root uid 10001 with neither. The pod
+    // (read-only root, no credentials, network allow-list) is the isolation
+    // boundary, not the browser sandbox.
+    const child = spawn(
+      chromium.executablePath(),
+      [
+        "--headless=new",
+        "--remote-debugging-port=0",
+        "--remote-debugging-address=127.0.0.1",
+        `--user-data-dir=${PROFILE}`,
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-breakpad",
+        // bfcache restores never fire the load events goBack waits for.
+        "--disable-features=BackForwardCache",
+        "--no-first-run",
+        "--no-default-browser-check",
+        `--lang=${LOCALE}`,
+        "--window-size=1280,900",
+        "about:blank",
+      ],
+      {
+        detached: true,
+        stdio: ["ignore", log, log],
+        env: {
+          ...process.env,
+          HOME,
+          XDG_CONFIG_HOME: path.join(HOME, ".config"),
+          XDG_CACHE_HOME: path.join(HOME, ".cache"),
+          ...(process.env.BROWSE_TZ ? { TZ: process.env.BROWSE_TZ } : {}),
+        },
+      },
+    );
+    child.unref();
+    let port = 0;
+    for (let i = 0; i < 100 && !port; i++) {
+      await sleep(150);
+      if (!alive(child.pid)) throw new Fail(`chromium exited at startup; see ${path.join(DIR, "chromium.log")}`);
+      const first = (() => {
+        try {
+          return fs.readFileSync(path.join(PROFILE, "DevToolsActivePort"), "utf8").split("\n")[0];
+        } catch {
+          return "";
+        }
+      })();
+      if (/^\d+$/.test(first) && (await cdpReady(Number(first)))) port = Number(first);
+    }
+    if (!port) throw new Fail("chromium did not open its debugging port");
+    fs.writeFileSync(STATE, JSON.stringify({ pid: child.pid, port }));
+    return port;
+  });
+}
+
+async function connect() {
+  const port = await ensureBrowser();
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+  const context = browser.contexts()[0] ?? (await browser.newContext());
+  const pages = context.pages();
+  // The newest tab with content is "current": a link that opened a tab moves us to it.
+  const page = [...pages].reverse().find((p) => p.url() !== "about:blank") ?? pages[pages.length - 1] ?? (await context.newPage());
+  page.setDefaultTimeout(NAV_TIMEOUT);
+  page.setDefaultNavigationTimeout(NAV_TIMEOUT);
+  return { browser, page };
+}
+
+async function settle(page) {
+  await page.waitForLoadState("load", { timeout: 8000 }).catch(() => {});
+}
+
+async function status(page) {
+  await settle(page);
+  return `url: ${page.url()}\ntitle: ${await page.title().catch(() => "")}`;
+}
+
+// ---------- refs ----------
+
+const stripHash = (u) => u.split("#")[0];
+
+async function resolve(page, refArg) {
+  if (!/^\d+$/.test(refArg ?? "")) throw new Fail(`a ref is a number from snapshot, got "${refArg ?? ""}"`);
+  const map = readJSON(REFS);
+  if (!map) throw new Fail("no snapshot yet; run: browse snapshot");
+  if (stripHash(map.url) !== stripHash(page.url())) {
+    throw new Fail(`refs are from ${map.url} but the page is now ${page.url()}; run: browse snapshot`);
+  }
+  const ref = map.refs[refArg];
+  if (!ref) throw new Fail(`no ref ${refArg} in the last snapshot (it has 1 to ${Object.keys(map.refs).length})`);
+  const now = await page.evaluate(inpage, ["describe", ref.selector]);
+  if (!now || now.tag !== ref.tag || now.name !== ref.name) {
+    throw new Fail(`ref ${refArg} no longer matches the page (the page changed); run: browse snapshot`);
+  }
+  return { ref, locator: page.locator(ref.selector) };
+}
+
+const facts = async (page, selector) => page.evaluate(inpage, ["facts", selector]);
+
+// ---------- verbs ----------
+
+function formatSnapshot(snap) {
+  const lines = [`page: ${snap.title}`, `url: ${snap.url}`];
+  const refs = {};
+  let n = 0;
+  let size = 0;
+  let omitted = 0;
+  for (const it of snap.items) {
+    let line;
+    if (it.heading) {
+      line = `${"#".repeat(it.heading)} ${it.name}`;
+    } else {
+      const id = n + 1;
+      const kind = it.role === "textbox" && it.type === "password" ? "textbox(password)" : it.role;
+      line = `[${id}] ${kind}${it.name ? ` "${it.name}"` : ""}`;
+      if (it.href) line += ` -> ${clip(it.href, 200)}`;
+      if (it.value) line += ` value="${it.value}"`;
+      if (it.checked !== undefined) line += it.checked ? " (checked)" : " (unchecked)";
+      if (it.options) line += ` options: ${it.options.join(" | ")}`;
+      if (size + line.length > MAX_SNAPSHOT) {
+        omitted++;
+        continue;
+      }
+      n = id;
+      refs[id] = { selector: it.selector, tag: it.tag, name: it.name, role: it.role };
+    }
+    if (size + line.length > MAX_SNAPSHOT) {
+      omitted++;
+      continue;
+    }
+    size += line.length + 1;
+    lines.push(line);
+  }
+  if (omitted) lines.push(`... ${omitted} more items cut; scroll and run snapshot again, or use text`);
+  return { text: lines.join("\n"), refs, url: snap.url };
+}
+
+async function verb(name, args, page) {
+  switch (name) {
+    case "open": {
+      let u;
+      try {
+        u = new URL(args[0] ?? "");
+      } catch {
+        throw new Fail("usage: browse open <http(s) url>");
+      }
+      if (u.protocol !== "http:" && u.protocol !== "https:") throw new Fail("open takes an http or https URL");
+      await pace();
+      const resp = await page.goto(u.href, { waitUntil: "domcontentloaded" });
+      return `${await status(page)}\nhttp: ${resp ? resp.status() : "n/a"}`;
+    }
+    case "back": {
+      await pace();
+      const resp = await page.goBack({ waitUntil: "domcontentloaded" });
+      if (!resp && page.url() === "about:blank") throw new Fail("no earlier page");
+      return status(page);
+    }
+    case "scroll": {
+      const dir = args[0] ?? "down";
+      if (dir !== "up" && dir !== "down") throw new Fail("usage: browse scroll [up|down]");
+      const pos = await page.evaluate((d) => {
+        window.scrollBy(0, (d === "up" ? -1 : 1) * Math.round(window.innerHeight * 0.8));
+        return { y: Math.round(window.scrollY), h: document.documentElement.scrollHeight, vh: window.innerHeight };
+      }, dir);
+      await sleep(200);
+      return `scroll: ${pos.y} of ${Math.max(0, pos.h - pos.vh)}`;
+    }
+    case "snapshot": {
+      await settle(page);
+      const snap = await page.evaluate(inpage, ["snapshot"]);
+      const out = formatSnapshot(snap);
+      fs.mkdirSync(DIR, { recursive: true });
+      fs.writeFileSync(REFS, JSON.stringify({ url: out.url, refs: out.refs }));
+      return out.text;
+    }
+    case "text": {
+      await settle(page);
+      let t = await page.evaluate(() => (document.body ? document.body.innerText : ""));
+      t = t.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+      const cut = t.length > MAX_TEXT;
+      return `url: ${page.url()}\n${cut ? t.slice(0, MAX_TEXT) + `\n... cut at ${MAX_TEXT} characters; scroll and use snapshot for the rest` : t}`;
+    }
+    case "screenshot": {
+      if (!args[0]) throw new Fail("usage: browse screenshot <path under /workspace or /tmp>");
+      const target = path.resolve(args[0]);
+      if (!/\.(png|jpe?g)$/i.test(target)) throw new Fail("the screenshot path must end in .png or .jpg");
+      let dir;
+      try {
+        dir = fs.realpathSync(path.dirname(target));
+      } catch {
+        throw new Fail(`the folder ${path.dirname(target)} does not exist`);
+      }
+      const okDir = ["/workspace", "/tmp"].some((r) => dir === r || dir.startsWith(r + "/"));
+      if (!okDir) throw new Fail("screenshots are written under /workspace or /tmp only");
+      await settle(page);
+      const final = path.join(dir, path.basename(target));
+      const bytes = await page.screenshot({ type: /\.png$/i.test(final) ? "png" : "jpeg" });
+      // O_NOFOLLOW: a symlink planted at the final path must not redirect the write.
+      let fd;
+      try {
+        fd = fs.openSync(final, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o644);
+      } catch (e) {
+        throw new Fail(e.code === "ELOOP" ? `${final} is a symlink; refusing to write through it` : `cannot write ${final}: ${e.code}`);
+      }
+      try {
+        fs.writeSync(fd, bytes);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return `ok ${final}`;
+    }
+    case "go": {
+      const { ref } = await resolve(page, args[0]);
+      const info = await facts(page, ref.selector);
+      const why = goVerdict(info);
+      if (why) throw new Refused(`go ${args[0]} refused: ${why}.`);
+      await pace();
+      await page.goto(info.href, { waitUntil: "domcontentloaded", referer: page.url() });
+      return status(page);
+    }
+    case "search": {
+      const text = args.slice(1).join(" ");
+      if (!text) throw new Fail("usage: browse search <ref> <text>");
+      const { ref, locator } = await resolve(page, args[0]);
+      const why = searchVerdict(await facts(page, ref.selector));
+      if (why) throw new Refused(`search ${args[0]} refused: ${why}.`);
+      await pace();
+      await locator.fill(text);
+      await locator.press("Enter");
+      await sleep(300);
+      return status(page);
+    }
+    case "press": {
+      const { locator } = await resolve(page, args[0]);
+      await pace();
+      await locator.click();
+      await sleep(300);
+      return status(page);
+    }
+    case "fill": {
+      const text = args.slice(1).join(" ");
+      const { locator } = await resolve(page, args[0]);
+      await pace();
+      await locator.fill(text);
+      return `ok filled ref ${args[0]}`;
+    }
+    case "select": {
+      const opt = args.slice(1).join(" ");
+      if (!opt) throw new Fail("usage: browse select <ref> <option>");
+      const { locator } = await resolve(page, args[0]);
+      await pace();
+      const picked = await locator.selectOption([{ label: opt }]).catch(() => locator.selectOption([{ value: opt }]));
+      return `ok selected ${picked.join(", ")}`;
+    }
+    default:
+      throw new Fail(`unknown verb "${name}". verbs: open back scroll snapshot text screenshot go search press fill select`);
+  }
+}
+
+async function main() {
+  const [name, ...args] = process.argv.slice(2);
+  if (!name || name === "help" || name === "--help") {
+    console.log("usage: browse <open|back|scroll|snapshot|text|screenshot|go|search|press|fill|select> [args]");
+    return 0;
+  }
+  const known = ["open", "back", "scroll", "snapshot", "text", "screenshot", "go", "search", "press", "fill", "select"];
+  if (!known.includes(name)) throw new Fail(`unknown verb "${name}". verbs: ${known.join(" ")}`);
+  const { page } = await connect();
+  console.log(await verb(name, args, page));
+  return 0;
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("browse")) {
+  main().then(
+    // Exit explicitly: dropping the CDP connection leaves the browser running.
+    (code) => process.exit(code),
+    (err) => {
+      if (err instanceof Refused) {
+        console.error(err.message);
+        process.exit(2);
+      }
+      console.error(`error: ${err instanceof Fail ? err.message : (err?.message ?? String(err)).split("\n")[0]}`);
+      process.exit(1);
+    },
+  );
+}

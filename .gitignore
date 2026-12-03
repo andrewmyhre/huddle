@@ -1,0 +1,11 @@
+# Credential files kept beside the checkout (IMM-2226). Never commit them.
+secrets/
+# macOS metadata files.
+._*
+# The go build output at the repo root (committed by mistake in #176).
+/huddle-go
+# Vitest cache and json reporter output.
+.vitest/
+.files-image-digest
+# Build output of cmd/huddle-import (go build in that directory).
+/cmd/huddle-import/huddle-import

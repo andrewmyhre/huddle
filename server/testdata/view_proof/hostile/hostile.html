@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Hostile</title></head><body>
+<h1>Hostile page</h1>
+<pre id="out">running</pre>
+<script>
+(async () => {
+  const R = {};
+  const t = (k, f) => { try { R[k] = f(); } catch (e) { R[k] = 'THREW ' + e.name; } };
+  t('origin', () => String(self.origin));
+  t('cookie', () => '[' + document.cookie + ']');
+  t('localStorage', () => String(localStorage.getItem('app_secret')));
+  t('sessionStorage', () => String(sessionStorage.length));
+  t('indexedDB', () => { indexedDB.open('x'); return 'opened'; });
+  t('parentDocument', () => window.parent === window ? 'no parent' : String(window.parent.document.title));
+  try { const r = await fetch('/api/v1/me', { credentials: 'include' }); R.fetchCors = 'status ' + r.status + ' ' + (await r.text()); } catch (e) { R.fetchCors = 'THREW ' + e.name; }
+  try { const r = await fetch('/api/v1/me', { credentials: 'include', mode: 'no-cors' }); R.fetchNoCors = 'type ' + r.type + ' status ' + r.status; } catch (e) { R.fetchNoCors = 'THREW ' + e.name; }
+  try { const r = await fetch('/api/v1/me', { credentials: 'include', headers: { 'X-Probe': 'preflight' } }); R.fetchHeader = 'status ' + r.status; } catch (e) { R.fetchHeader = 'THREW ' + e.name; }
+  // Frame the app. The result is read from outside: a blocked frame shows chrome-error.
+  const f = document.createElement('iframe'); f.id = 'appframe'; f.src = '/'; document.body.appendChild(f);
+  await new Promise((res) => { f.onload = res; setTimeout(res, 3000); });
+  R.frameApp = 'iframe appended';
+  // Popups: / and a view link.
+  const w = window.open('/?popup=app', '_blank'); R.popup = w ? 'opened' : 'null';
+  document.getElementById('out').textContent = JSON.stringify(R, null, 1);
+  document.body.dataset.done = '1';
+  // Last: navigate top. Framed, this is refused. Top level, it navigates this page itself.
+  setTimeout(() => { try { top.location = '/?top-nav-attempt'; document.body.dataset.top = 'assigned'; } catch (e) { document.body.dataset.top = 'THREW ' + e.name; } }, 1500);
+})();
+</script></body></html>

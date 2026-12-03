@@ -1,0 +1,95 @@
+# Refuses every pod that would run as ServiceAccount huddle-go-prod-deployer
+# (IMM-2226), in namespace `woodpecker` or huddle-go-prod, whoever asks.
+# The second policy in this file, woodpecker-huddle-deployer-guard, does the
+# same for huddle-deployer in `woodpecker`; its own header says why.
+#
+# Nothing legitimate runs a pod as the deployer: deploy-prod uses its token
+# rather than running as it, so this rule only makes that a refusal rather
+# than a convention.
+#
+# Pods only, not Deployments, Jobs or other workloads: every workload runs
+# its containers through Pods, the Pod CREATE is admitted on its own (the
+# requester is the controller, which this rule does not care about), and
+# a pod's serviceAccountName cannot change after creation. So a workload
+# naming the account is created but none of its pods is. The cost of also
+# matching each workload kind (six template paths) buys an earlier error,
+# not more safety. `serviceAccount` is the deprecated alias the API server
+# copies into serviceAccountName; both are checked.
+#
+# Cluster-scoped. Apply BEFORE rbac.yaml (README.md, step 1), so the
+# account never exists without this rule. deploy_prod_test.go evaluates the
+# validation with cel-go.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: huddle-go-prod-deployer-guard
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: kubernetes.io/metadata.name, operator: In, values: [woodpecker, huddle-go-prod] }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: |-
+        !(has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'huddle-go-prod-deployer') &&
+        !(has(object.spec.serviceAccount) && object.spec.serviceAccount == 'huddle-go-prod-deployer')
+      message: no pod may run as ServiceAccount huddle-go-prod-deployer; deploy-prod uses its token (deploy/prod/README.md)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: huddle-go-prod-deployer-guard
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  policyName: huddle-go-prod-deployer-guard
+  validationActions: [Deny]
+---
+# Refuses every pod in namespace `woodpecker` that would run as
+# ServiceAccount huddle-deployer, whoever asks (IMM-2226 re-review).
+#
+# Nothing legitimate runs a pod as it: the huddle repo's pipelines reach
+# the cluster through a kubeconfig in a Woodpecker secret, never by naming
+# the account (checked in huddle's .woodpecker/*.yml), and on 2026-11-16 no
+# pod or workload in `woodpecker` named it. Its token, used through that
+# kubeconfig, is unaffected: this rule is about pods, not API requests.
+# Pods only, for the same reason as above.
+#
+# Applied with the policy above, in README.md step 1. deploy_prod_test.go
+# evaluates it with cel-go.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: woodpecker-huddle-deployer-guard
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: woodpecker }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: |-
+        !(has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'huddle-deployer') &&
+        !(has(object.spec.serviceAccount) && object.spec.serviceAccount == 'huddle-deployer')
+      message: no pod in woodpecker may run as ServiceAccount huddle-deployer (deploy/prod/README.md)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: woodpecker-huddle-deployer-guard
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  policyName: woodpecker-huddle-deployer-guard
+  validationActions: [Deny]

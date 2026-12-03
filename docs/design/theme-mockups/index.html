@@ -1,0 +1,1894 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>huddle-go theme mockups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=system-ui:wght@400;500;600;700&family=ui-monospace:wght@400;500;600;700&family=Source+Serif+4:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Source+Code+Pro:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Atkinson+Hyperlegible:wght@400;500;600;700&family=Nunito:wght@400;500;600;700&family=Fira+Mono:wght@400;500;600;700&family=Merriweather:wght@400;500;600;700&family=Lato:wght@400;500;600;700&family=Courier+Prime:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500;600;700&family=Poppins:wght@400;500;600;700&family=Space+Mono:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600;700&family=Libre+Franklin:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&family=Fira+Code:wght@400;500;600;700&family=Work+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Figtree:wght@400;500;600;700&family=Lora:wght@400;500;600;700&family=Karla:wght@400;500;600;700&family=Inconsolata:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eceef2,#0c0d10);--fg:light-dark(#15171c,#eceef2);--fgd:light-dark(#4a505c,#a9afbb)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:16px;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid light-dark(#cfd3db,#2a2d35)}
+.top h1{font-size:18px;margin:0}.top p{margin:0;color:var(--fgd);font-size:13px}
+#tg{font:inherit;padding:10px 16px;min-height:44px;border-radius:8px;border:2px solid var(--fg);background:var(--bg);color:var(--fg);cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:16px;padding:16px;max-width:1700px;margin:0 auto}
+.card{background:var(--page);color:var(--ink);font-family:var(--font-body);border-radius:var(--radius-l);border:1px solid var(--divider);padding:12px;min-width:0;overflow:hidden;color-scheme:inherit}
+.t1 {
+  --font-head: 'system-ui', system-ui, sans-serif;
+  --font-body: 'system-ui', system-ui, sans-serif;
+  --font-mono: 'ui-monospace', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #121212);
+  --surface: light-dark(#f3f4f6, #23262d);
+  --surface-raised: light-dark(#ffffff, #2b2f38);
+  --ink: light-dark(#1f2430, #e6e6e6);
+  --ink-dim: light-dark(#596273, #a7aebb);
+  --border: light-dark(#848b98, #7a828f);
+  --divider: light-dark(#dfe2e8, #3a3f49);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#3b5ce0, #5b7bff);
+  --accent-hover: light-dark(#3451c5, #6f8bff);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#3b5ce0, #93a8ff);
+  --focus-ring: light-dark(#3b5ce0, #93a8ff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#15803d, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 14px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t2 {
+  --font-head: 'Source Serif 4', system-ui, sans-serif;
+  --font-body: 'Source Sans 3', system-ui, sans-serif;
+  --font-mono: 'Source Code Pro', ui-monospace, monospace;
+  --page: light-dark(#faf5ea, #1c1814);
+  --surface: light-dark(#f1e9d8, #2a241d);
+  --surface-raised: light-dark(#fffdf7, #342d25);
+  --ink: light-dark(#2b2118, #efe6d6);
+  --ink-dim: light-dark(#6b5a48, #b5a58e);
+  --border: light-dark(#8a7860, #85755f);
+  --divider: light-dark(#e3d8c1, #40372b);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#b4472a, #d9764f);
+  --accent-hover: light-dark(#9e3e25, #de8664);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#b04629, #eb9a76);
+  --focus-ring: light-dark(#b04629, #eb9a76);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --shadow-card: 0 1px 2px rgba(80,50,20,.15);
+  --edge-width: 1px;
+}
+.t3 {
+  --font-head: 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --page: light-dark(#f5f7fa, #0f1623);
+  --surface: light-dark(#e9edf3, #182133);
+  --surface-raised: light-dark(#ffffff, #1f2a40);
+  --ink: light-dark(#172033, #e5eaf3);
+  --ink-dim: light-dark(#52607a, #9aa8c2);
+  --border: light-dark(#7b88a1, #6c7a96);
+  --divider: light-dark(#d6dce7, #2a364d);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#2563eb, #3b82f6);
+  --accent-hover: light-dark(#2157cf, #5391f7);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#2461e6, #7db0ff);
+  --focus-ring: light-dark(#2461e6, #7db0ff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 5px;
+  --radius-m: 7px;
+  --radius-l: 9px;
+  --shadow-card: 0 1px 3px rgba(15,25,50,.22);
+  --edge-width: 0px;
+}
+.t4 {
+  --font-head: 'JetBrains Mono', system-ui, sans-serif;
+  --font-body: 'JetBrains Mono', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --page: light-dark(#f4f7f2, #050805);
+  --surface: light-dark(#e4ece0, #0d140d);
+  --surface-raised: light-dark(#ffffff, #131c13);
+  --ink: light-dark(#0e1a0e, #c8f5c8);
+  --ink-dim: light-dark(#3f5a3f, #7fb37f);
+  --border: light-dark(#5d7a5d, #3f7a3f);
+  --divider: light-dark(#c9d6c4, #1b2b1b);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#15692a, #22c55e);
+  --accent-hover: light-dark(#125c25, #3dcc71);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#15692a, #4ade80);
+  --focus-ring: light-dark(#15692a, #4ade80);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 0px;
+  --radius-m: 0px;
+  --radius-l: 0px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t5 {
+  --font-head: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --font-body: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --font-mono: 'Atkinson Hyperlegible', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #000000);
+  --surface: light-dark(#f0f0f0, #141414);
+  --surface-raised: light-dark(#ffffff, #1c1c1c);
+  --ink: light-dark(#000000, #ffffff);
+  --ink-dim: light-dark(#2e2e2e, #e0e0e0);
+  --border: light-dark(#000000, #ffffff);
+  --divider: light-dark(#767676, #8c8c8c);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#0000cc, #ffd400);
+  --accent-hover: light-dark(#0000b4, #ffd91f);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#0000cc, #ffd400);
+  --focus-ring: light-dark(#0000cc, #ffd400);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --shadow-card: none;
+  --edge-width: 2px;
+}
+.t6 {
+  --font-head: 'Nunito', system-ui, sans-serif;
+  --font-body: 'Nunito', system-ui, sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, monospace;
+  --page: light-dark(#f2faf6, #14201b);
+  --surface: light-dark(#e1f3ea, #1d2d26);
+  --surface-raised: light-dark(#ffffff, #253a31);
+  --ink: light-dark(#1d3a30, #e0f2ea);
+  --ink-dim: light-dark(#4c6b5f, #a3c4b6);
+  --border: light-dark(#6e8f80, #6b9885);
+  --divider: light-dark(#cfe7db, #2f4a3f);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#338c6b, #58c7a0);
+  --accent-hover: light-dark(#4b9a7d, #6cceab);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#29795c, #7fe0bc);
+  --focus-ring: light-dark(#29795c, #7fe0bc);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 12px;
+  --radius-m: 18px;
+  --radius-l: 22px;
+  --shadow-card: 0 2px 8px rgba(30,90,70,.14);
+  --edge-width: 0px;
+}
+.t7 {
+  --font-head: 'Merriweather', system-ui, sans-serif;
+  --font-body: 'Lato', system-ui, sans-serif;
+  --font-mono: 'Courier Prime', ui-monospace, monospace;
+  --page: light-dark(#f3eee3, #1a1c14);
+  --surface: light-dark(#e7dfcc, #262a1c);
+  --surface-raised: light-dark(#fbf8f0, #2f3423);
+  --ink: light-dark(#2a2a1c, #e8e6d2);
+  --ink-dim: light-dark(#5e5a43, #b2af92);
+  --border: light-dark(#847d5f, #7f7d5f);
+  --divider: light-dark(#d8cfb5, #3a3f2b);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#6b7d2c, #a9bd5a);
+  --accent-hover: light-dark(#5e6e27, #b3c56e);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#56661f, #bccf72);
+  --focus-ring: light-dark(#56661f, #bccf72);
+  --red: light-dark(#a93e28, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#127136, #86efac);
+  --tone-amber: light-dark(#885a05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0e6f67, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#af3b0b, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t8 {
+  --font-head: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-body: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --page: light-dark(#fafafa, #0b0b0b);
+  --surface: light-dark(#efefef, #171717);
+  --surface-raised: light-dark(#ffffff, #1f1f1f);
+  --ink: light-dark(#111111, #f0f0f0);
+  --ink-dim: light-dark(#555555, #a0a0a0);
+  --border: light-dark(#888888, #707070);
+  --divider: light-dark(#dddddd, #2c2c2c);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#e8431c, #ff6a3d);
+  --accent-hover: light-dark(#eb5a37, #ff7c54);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#c2370f, #ff8a63);
+  --focus-ring: light-dark(#c2370f, #ff8a63);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 2px;
+  --radius-m: 3px;
+  --radius-l: 4px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t9 {
+  --font-head: 'DM Sans', system-ui, sans-serif;
+  --font-body: 'DM Sans', system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+  --page: light-dark(#eceff4, #2e3440);
+  --surface: light-dark(#e5e9f0, #3b4252);
+  --surface-raised: light-dark(#ffffff, #434c5e);
+  --ink: light-dark(#2e3440, #eceff4);
+  --ink-dim: light-dark(#4c566a, #bcc5d6);
+  --border: light-dark(#79859e, #909bb0);
+  --divider: light-dark(#d8dee9, #4c566a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#5e81ac, #88c0d0);
+  --accent-hover: light-dark(#7190b6, #96c8d6);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#456289, #8fc4d3);
+  --focus-ring: light-dark(#456289, #8fc4d3);
+  --red: light-dark(#b3261e, #edabb1);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 12px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t10 {
+  --font-head: 'Source Sans 3', system-ui, sans-serif;
+  --font-body: 'Source Sans 3', system-ui, sans-serif;
+  --font-mono: 'Source Code Pro', ui-monospace, monospace;
+  --page: light-dark(#fdf6e3, #002b36);
+  --surface: light-dark(#eee8d5, #073642);
+  --surface-raised: light-dark(#fffdf4, #0d3f4c);
+  --ink: light-dark(#073642, #eee8d5);
+  --ink-dim: light-dark(#566c73, #99a7a7);
+  --border: light-dark(#79888a, #74888f);
+  --divider: light-dark(#e0dac4, #12485a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#268bd2, #268bd2);
+  --accent-hover: light-dark(#4099d7, #4099d7);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#1c6aa3, #5aaee8);
+  --focus-ring: light-dark(#1c6aa3, #5aaee8);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t11 {
+  --font-head: 'Poppins', system-ui, sans-serif;
+  --font-body: 'Poppins', system-ui, sans-serif;
+  --font-mono: 'Space Mono', ui-monospace, monospace;
+  --page: light-dark(#fff4ee, #1f1210);
+  --surface: light-dark(#ffe5d9, #2e1c18);
+  --surface-raised: light-dark(#ffffff, #3a241f);
+  --ink: light-dark(#3a1f1a, #ffe9e0);
+  --ink-dim: light-dark(#7a4a3c, #e5b9a8);
+  --border: light-dark(#b0796a, #a67463);
+  --divider: light-dark(#f6d3c3, #4a2e27);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#e0502d, #ff7a50);
+  --accent-hover: light-dark(#e46546, #ff8a65);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#b83a1a, #ff9d7a);
+  --focus-ring: light-dark(#b83a1a, #ff9d7a);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 10px;
+  --radius-m: 14px;
+  --radius-l: 18px;
+  --shadow-card: 0 3px 10px rgba(180,70,40,.18);
+  --edge-width: 0px;
+}
+.t12 {
+  --font-head: 'Manrope', system-ui, sans-serif;
+  --font-body: 'Manrope', system-ui, sans-serif;
+  --font-mono: 'Roboto Mono', ui-monospace, monospace;
+  --page: light-dark(#f3fafa, #0a1719);
+  --surface: light-dark(#e0f1f1, #112427);
+  --surface-raised: light-dark(#ffffff, #183135);
+  --ink: light-dark(#0f2a2e, #dcf1f2);
+  --ink-dim: light-dark(#436569, #9fc4c7);
+  --border: light-dark(#6b8f93, #5f8f93);
+  --divider: light-dark(#cde6e6, #244246);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#0f7c86, #2cb5c0);
+  --accent-hover: light-dark(#0d6d76, #45bec8);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#0e7781, #58d3dd);
+  --focus-ring: light-dark(#0e7781, #58d3dd);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 7px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t13 {
+  --font-head: 'Outfit', system-ui, sans-serif;
+  --font-body: 'Outfit', system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+  --page: light-dark(#f7f4fd, #14111f);
+  --surface: light-dark(#ece6fa, #1e1a30);
+  --surface-raised: light-dark(#ffffff, #271f3d);
+  --ink: light-dark(#241b3d, #ece6fb);
+  --ink-dim: light-dark(#5b4f80, #b5a9d9);
+  --border: light-dark(#8878b5, #7b6ba8);
+  --divider: light-dark(#ddd3f3, #322a4d);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#6d4ccf, #9b7df0);
+  --accent-hover: light-dark(#6043b6, #a78df2);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#5a3bb8, #b9a3ff);
+  --focus-ring: light-dark(#5a3bb8, #b9a3ff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 10px;
+  --radius-m: 14px;
+  --radius-l: 18px;
+  --shadow-card: 0 2px 8px rgba(80,50,160,.16);
+  --edge-width: 0px;
+}
+.t14 {
+  --font-head: 'Playfair Display', system-ui, sans-serif;
+  --font-body: 'Libre Franklin', system-ui, sans-serif;
+  --font-mono: 'Courier Prime', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #121212);
+  --surface: light-dark(#f2f2f0, #1c1c1a);
+  --surface-raised: light-dark(#ffffff, #222222);
+  --ink: light-dark(#111111, #f4f4ef);
+  --ink-dim: light-dark(#4d4d4d, #b8b8b0);
+  --border: light-dark(#111111, #e8e8e0);
+  --divider: light-dark(#bbbbbb, #444444);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#9b1111, #d94a4a);
+  --accent-hover: light-dark(#880f0f, #de6060);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#9b1111, #ff8d8d);
+  --focus-ring: light-dark(#9b1111, #ff8d8d);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 0px;
+  --radius-m: 0px;
+  --radius-l: 0px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t15 {
+  --font-head: 'Fira Sans', system-ui, sans-serif;
+  --font-body: 'Fira Sans', system-ui, sans-serif;
+  --font-mono: 'Fira Code', ui-monospace, monospace;
+  --page: light-dark(#f8f7fc, #282a36);
+  --surface: light-dark(#ecebf5, #343746);
+  --surface-raised: light-dark(#ffffff, #3d4055);
+  --ink: light-dark(#282a36, #f8f8f2);
+  --ink-dim: light-dark(#5a5d78, #bdc0d6);
+  --border: light-dark(#8085a8, #868aa9);
+  --divider: light-dark(#dcdbec, #44475a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#a3338f, #bd93f9);
+  --accent-hover: light-dark(#8f2d7e, #c5a0fa);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#8e2b7c, #c29cf9);
+  --focus-ring: light-dark(#8e2b7c, #c29cf9);
+  --red: light-dark(#b3261e, #ff8c83);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t16 {
+  --font-head: 'Work Sans', system-ui, sans-serif;
+  --font-body: 'Work Sans', system-ui, sans-serif;
+  --font-mono: 'Roboto Mono', ui-monospace, monospace;
+  --page: light-dark(#f1f6f1, #0d1a11);
+  --surface: light-dark(#e0ebe0, #15271a);
+  --surface-raised: light-dark(#ffffff, #1c3322);
+  --ink: light-dark(#14291a, #e2f0e4);
+  --ink-dim: light-dark(#46614b, #a0bfa6);
+  --border: light-dark(#6d8c73, #5f8a68);
+  --divider: light-dark(#ccdccd, #264030);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#1f6b3a, #46b36b);
+  --accent-hover: light-dark(#1b5e33, #5cbc7d);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#1f6b3a, #6fd18f);
+  --focus-ring: light-dark(#1f6b3a, #6fd18f);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t17 {
+  --font-head: 'Space Grotesk', system-ui, sans-serif;
+  --font-body: 'Space Grotesk', system-ui, sans-serif;
+  --font-mono: 'Space Mono', ui-monospace, monospace;
+  --page: light-dark(#fffbe6, #111111);
+  --surface: light-dark(#fff1a8, #1d1d1d);
+  --surface-raised: light-dark(#ffffff, #262626);
+  --ink: light-dark(#000000, #ffffff);
+  --ink-dim: light-dark(#333333, #d0d0d0);
+  --border: light-dark(#000000, #ffffff);
+  --divider: light-dark(#000000, #ffffff);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#ffd60a, #ffd60a);
+  --accent-hover: light-dark(#ffdb27, #ffdb27);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#000000, #ffd60a);
+  --focus-ring: light-dark(#000000, #ffd60a);
+  --red: light-dark(#c00000, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 0px;
+  --radius-m: 0px;
+  --radius-l: 0px;
+  --shadow-card: 3px 3px 0 var(--ink);
+  --edge-width: 2px;
+}
+.t18 {
+  --font-head: 'Figtree', system-ui, sans-serif;
+  --font-body: 'Figtree', system-ui, sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, monospace;
+  --page: light-dark(#e8ecf1, #1e222b);
+  --surface: light-dark(#eef1f5, #252a35);
+  --surface-raised: light-dark(#f6f8fb, #2b313e);
+  --ink: light-dark(#2a3140, #e4e8f0);
+  --ink-dim: light-dark(#5a6478, #a5aec0);
+  --border: light-dark(#7d8697, #717b8c);
+  --divider: light-dark(#d5dae3, #303644);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#5e6ff0, #7c8cff);
+  --accent-hover: light-dark(#7180f2, #8c9aff);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#4757d6, #a0abff);
+  --focus-ring: light-dark(#4757d6, #a0abff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 12px;
+  --radius-m: 18px;
+  --radius-l: 24px;
+  --shadow-card: 0 6px 16px rgba(60,70,100,.22);
+  --edge-width: 0px;
+}
+.t19 {
+  --font-head: 'Lora', system-ui, sans-serif;
+  --font-body: 'Karla', system-ui, sans-serif;
+  --font-mono: 'Inconsolata', ui-monospace, monospace;
+  --page: light-dark(#fdf3f5, #1d1014);
+  --surface: light-dark(#f8e3e8, #2b1920);
+  --surface-raised: light-dark(#ffffff, #36212a);
+  --ink: light-dark(#35161f, #fbe6ec);
+  --ink-dim: light-dark(#7a4352, #e3b3c1);
+  --border: light-dark(#ac7687, #a8697e);
+  --divider: light-dark(#f0cfd7, #452a34);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#c2305a, #f0668f);
+  --accent-hover: light-dark(#ab2a4f, #f2789c);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#a8234a, #ff8fb0);
+  --focus-ring: light-dark(#a8234a, #ff8fb0);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 16px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.t20 {
+  --font-head: 'IBM Plex Mono', system-ui, sans-serif;
+  --font-body: 'IBM Plex Mono', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --page: light-dark(#f7f0dc, #0c0a04);
+  --surface: light-dark(#ede2c2, #17130a);
+  --surface-raised: light-dark(#fffaea, #1f190c);
+  --ink: light-dark(#2a1d00, #ffcf66);
+  --ink-dim: light-dark(#6b5200, #cfa24a);
+  --border: light-dark(#8a6d1a, #8a6a22);
+  --divider: light-dark(#dccfa6, #2c240f);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#a86200, #ffb000);
+  --accent-hover: light-dark(#945600, #ffb91f);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#8a5000, #ffb000);
+  --focus-ring: light-dark(#8a5000, #ffb000);
+  --red: light-dark(#b3261e, #ff8a65);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#137337, #86efac);
+  --tone-amber: light-dark(#885a05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0e716a, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#b23c0b, #fdba74);
+  --radius-s: 2px;
+  --radius-m: 3px;
+  --radius-l: 4px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}
+.meta h2{font:600 17px var(--font-head);margin:0 0 2px}.num{color:var(--accent-text)}
+.meta p{margin:0;font-size:13px;color:var(--ink-dim)}.meta .fonts{font:11px var(--font-mono);margin:2px 0 8px}
+.screen{display:grid;grid-template-columns:92px minmax(0,1fr);background:var(--surface);border:var(--edge-width) solid var(--border);border-radius:var(--radius-m);box-shadow:var(--shadow-card);overflow:hidden;font-size:12px;min-height:340px}
+.screen:not([style*="x"]){}
+.side{display:flex;flex-direction:column;gap:2px;padding:var(--pad);border-right:1px solid var(--divider);background:var(--surface-raised)}
+.side b{font:700 13px var(--font-head);margin-bottom:4px}
+.grp{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-dim);margin-top:6px}
+.side a{padding:calc(var(--pad)*.6) calc(var(--pad)*.8);border-radius:var(--radius-s);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side a.sel{background:var(--selected);color:var(--accent-text);font-weight:600}
+.main{display:flex;flex-direction:column;gap:var(--pad);padding:var(--pad);min-width:0}
+h3{font:600 13px var(--font-head);margin:0 0 4px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:calc(var(--pad)*.55) 0;border-bottom:1px solid var(--divider)}
+.row span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{display:inline-flex;align-items:center;gap:4px;color:var(--tone);border:1px solid currentColor;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:600;white-space:nowrap}
+.chip i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.msg{margin:0 0 5px;padding:calc(var(--pad)*.7) var(--pad);border-radius:var(--radius-m);max-width:92%}
+.msg.user{background:var(--accent);color:var(--text-on-accent);margin-left:auto}
+.msg.agent{background:var(--surface-raised);border:1px solid var(--divider)}
+.tool{margin:0;font:11px/1.4 var(--font-mono);background:var(--page);color:var(--ink);border:1px solid var(--border);border-radius:var(--radius-s);padding:calc(var(--pad)*.7) var(--pad);overflow:hidden;white-space:pre-wrap}
+.bar{display:flex;gap:5px;margin-top:auto;flex-wrap:wrap}
+input{flex:1 1 90px;min-width:0;font:inherit;color:var(--ink);background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--radius-s);padding:calc(var(--pad)*.8) var(--pad)}
+input::placeholder{color:var(--ink-dim);opacity:1}
+button.primary,button.danger{font:600 12px var(--font-body);border:var(--edge-width) solid transparent;border-radius:var(--radius-s);padding:calc(var(--pad)*.8) calc(var(--pad)*1.5);cursor:pointer;box-shadow:var(--shadow-card)}
+button.primary{background:var(--accent);color:var(--text-on-accent)}button.primary:hover{background:var(--accent-hover)}
+button.danger{background:var(--red-solid);color:var(--text-on-red)}
+.t5 button,.t17 button,.t14 button{border-color:var(--border)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+details{margin-top:8px;font-size:12px;color:var(--ink-dim)}summary{cursor:pointer;min-height:24px}
+table{border-collapse:collapse;width:100%;font-size:10.5px;margin:6px 0}th,td{border:1px solid var(--divider);padding:2px 3px;text-align:left}
+.code{max-height:220px;overflow:auto;background:var(--surface);color:var(--ink);padding:8px;border-radius:var(--radius-s);font:10.5px/1.4 ui-monospace,monospace;user-select:all}
+@media(max-width:420px){.grid{padding:12px}}
+</style></head><body>
+<div class="top"><div><h1>huddle-go theme mockups</h1><p>20 themes, each with light and dark. Token names match ui/src/app.css.</p></div><button id="tg" type="button">Mode: system (tap to change)</button></div>
+<main class="grid">
+<article class="card t1">
+<header class="meta"><h2><span class="num">1</span> Baseline</h2><p>Current app palette, system sans, flat</p><p class="fonts">Fonts: system-ui, ui-monospace | radius 12px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>15.52</td><td>5.58</td><td>5.54</td><td>5.54</td><td>6.71</td><td>15.52</td><td>6.14</td><td>3.43</td><td>4.56</td></tr><tr><td>dark</td><td>15.01</td><td>6.79</td><td>8.28</td><td>5.15</td><td>6.13</td><td>10.74</td><td>6.01</td><td>4.83</td><td>7.98</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'system-ui', system-ui, sans-serif;
+  --font-body: 'system-ui', system-ui, sans-serif;
+  --font-mono: 'ui-monospace', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #121212);
+  --surface: light-dark(#f3f4f6, #23262d);
+  --surface-raised: light-dark(#ffffff, #2b2f38);
+  --ink: light-dark(#1f2430, #e6e6e6);
+  --ink-dim: light-dark(#596273, #a7aebb);
+  --border: light-dark(#848b98, #7a828f);
+  --divider: light-dark(#dfe2e8, #3a3f49);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#3b5ce0, #5b7bff);
+  --accent-hover: light-dark(#3451c5, #6f8bff);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#3b5ce0, #93a8ff);
+  --focus-ring: light-dark(#3b5ce0, #93a8ff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#15803d, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 14px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t2">
+<header class="meta"><h2><span class="num">2</span> Paper</h2><p>Warm cream, serif headings, terracotta</p><p class="fonts">Fonts: Source Serif 4, Source Sans 3, Source Code Pro | radius 10px | 1px edges</p></header>
+<div class="screen" style="--pad:8px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>14.48</td><td>5.47</td><td>5.14</td><td>5.42</td><td>6.63</td><td>15.48</td><td>6.49</td><td>3.91</td><td>4.53</td></tr><tr><td>dark</td><td>14.25</td><td>6.38</td><td>7.91</td><td>5.98</td><td>6.92</td><td>10.96</td><td>5.64</td><td>3.96</td><td>8.08</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Source Serif 4', system-ui, sans-serif;
+  --font-body: 'Source Sans 3', system-ui, sans-serif;
+  --font-mono: 'Source Code Pro', ui-monospace, monospace;
+  --page: light-dark(#faf5ea, #1c1814);
+  --surface: light-dark(#f1e9d8, #2a241d);
+  --surface-raised: light-dark(#fffdf7, #342d25);
+  --ink: light-dark(#2b2118, #efe6d6);
+  --ink-dim: light-dark(#6b5a48, #b5a58e);
+  --border: light-dark(#8a7860, #85755f);
+  --divider: light-dark(#e3d8c1, #40372b);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#b4472a, #d9764f);
+  --accent-hover: light-dark(#9e3e25, #de8664);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#b04629, #eb9a76);
+  --focus-ring: light-dark(#b04629, #eb9a76);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --shadow-card: 0 1px 2px rgba(80,50,20,.15);
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t3">
+<header class="meta"><h2><span class="num">3</span> Slate Pro</h2><p>Cool blue-grey, compact, soft shadows</p><p class="fonts">Fonts: Inter, JetBrains Mono | radius 7px | shadow</p></header>
+<div class="screen" style="--pad:5px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>15.16</td><td>5.39</td><td>4.98</td><td>5.17</td><td>6.31</td><td>16.27</td><td>6.34</td><td>3.33</td><td>4.55</td></tr><tr><td>dark</td><td>15.00</td><td>6.71</td><td>8.22</td><td>5.13</td><td>6.08</td><td>11.89</td><td>5.98</td><td>4.19</td><td>8.48</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --page: light-dark(#f5f7fa, #0f1623);
+  --surface: light-dark(#e9edf3, #182133);
+  --surface-raised: light-dark(#ffffff, #1f2a40);
+  --ink: light-dark(#172033, #e5eaf3);
+  --ink-dim: light-dark(#52607a, #9aa8c2);
+  --border: light-dark(#7b88a1, #6c7a96);
+  --divider: light-dark(#d6dce7, #2a364d);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#2563eb, #3b82f6);
+  --accent-hover: light-dark(#2157cf, #5391f7);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#2461e6, #7db0ff);
+  --focus-ring: light-dark(#2461e6, #7db0ff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 5px;
+  --radius-m: 7px;
+  --radius-l: 9px;
+  --shadow-card: 0 1px 3px rgba(15,25,50,.22);
+  --edge-width: 0px;
+}</pre></details>
+</article>
+<article class="card t4">
+<header class="meta"><h2><span class="num">4</span> Terminal</h2><p>Monospace, black and phosphor green</p><p class="fonts">Fonts: JetBrains Mono | radius 0px | 1px edges</p></header>
+<div class="screen" style="--pad:6px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>16.57</td><td>6.33</td><td>6.30</td><td>6.81</td><td>8.13</td><td>17.91</td><td>7.65</td><td>4.41</td><td>4.53</td></tr><tr><td>dark</td><td>16.63</td><td>7.71</td><td>11.55</td><td>8.29</td><td>9.06</td><td>14.42</td><td>7.19</td><td>3.90</td><td>9.85</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'JetBrains Mono', system-ui, sans-serif;
+  --font-body: 'JetBrains Mono', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --page: light-dark(#f4f7f2, #050805);
+  --surface: light-dark(#e4ece0, #0d140d);
+  --surface-raised: light-dark(#ffffff, #131c13);
+  --ink: light-dark(#0e1a0e, #c8f5c8);
+  --ink-dim: light-dark(#3f5a3f, #7fb37f);
+  --border: light-dark(#5d7a5d, #3f7a3f);
+  --divider: light-dark(#c9d6c4, #1b2b1b);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#15692a, #22c55e);
+  --accent-hover: light-dark(#125c25, #3dcc71);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#15692a, #4ade80);
+  --focus-ring: light-dark(#15692a, #4ade80);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 0px;
+  --radius-m: 0px;
+  --radius-l: 0px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t5">
+<header class="meta"><h2><span class="num">5</span> High Contrast</h2><p>Pure black and white, thick edges</p><p class="fonts">Fonts: Atkinson Hyperlegible | radius 6px | 2px edges</p></header>
+<div class="screen" style="--pad:9px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>21.00</td><td>11.92</td><td>11.22</td><td>11.22</td><td>12.66</td><td>21.00</td><td>13.58</td><td>21.00</td><td>4.54</td></tr><tr><td>dark</td><td>21.00</td><td>13.96</td><td>14.67</td><td>13.19</td><td>13.66</td><td>17.04</td><td>12.91</td><td>21.00</td><td>9.71</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --font-body: 'Atkinson Hyperlegible', system-ui, sans-serif;
+  --font-mono: 'Atkinson Hyperlegible', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #000000);
+  --surface: light-dark(#f0f0f0, #141414);
+  --surface-raised: light-dark(#ffffff, #1c1c1c);
+  --ink: light-dark(#000000, #ffffff);
+  --ink-dim: light-dark(#2e2e2e, #e0e0e0);
+  --border: light-dark(#000000, #ffffff);
+  --divider: light-dark(#767676, #8c8c8c);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#0000cc, #ffd400);
+  --accent-hover: light-dark(#0000b4, #ffd91f);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#0000cc, #ffd400);
+  --focus-ring: light-dark(#0000cc, #ffd400);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --shadow-card: none;
+  --edge-width: 2px;
+}</pre></details>
+</article>
+<article class="card t6">
+<header class="meta"><h2><span class="num">6</span> Pastel Mint</h2><p>Muted mint pastels, round and friendly</p><p class="fonts">Fonts: Nunito, Fira Mono | radius 18px | shadow</p></header>
+<div class="screen" style="--pad:9px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>11.63</td><td>5.09</td><td>4.97</td><td>4.59</td><td>5.59</td><td>12.35</td><td>5.87</td><td>3.35</td><td>4.52</td></tr><tr><td>dark</td><td>14.42</td><td>7.65</td><td>10.61</td><td>9.07</td><td>9.94</td><td>10.45</td><td>6.44</td><td>5.16</td><td>7.60</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Nunito', system-ui, sans-serif;
+  --font-body: 'Nunito', system-ui, sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, monospace;
+  --page: light-dark(#f2faf6, #14201b);
+  --surface: light-dark(#e1f3ea, #1d2d26);
+  --surface-raised: light-dark(#ffffff, #253a31);
+  --ink: light-dark(#1d3a30, #e0f2ea);
+  --ink-dim: light-dark(#4c6b5f, #a3c4b6);
+  --border: light-dark(#6e8f80, #6b9885);
+  --divider: light-dark(#cfe7db, #2f4a3f);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#338c6b, #58c7a0);
+  --accent-hover: light-dark(#4b9a7d, #6cceab);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#29795c, #7fe0bc);
+  --focus-ring: light-dark(#29795c, #7fe0bc);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 12px;
+  --radius-m: 18px;
+  --radius-l: 22px;
+  --shadow-card: 0 2px 8px rgba(30,90,70,.14);
+  --edge-width: 0px;
+}</pre></details>
+</article>
+<article class="card t7">
+<header class="meta"><h2><span class="num">7</span> Earth</h2><p>Olive and clay, serif headings</p><p class="fonts">Fonts: Merriweather, Lato, Courier Prime | radius 8px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>12.55</td><td>5.24</td><td>5.47</td><td>4.57</td><td>5.62</td><td>13.68</td><td>6.55</td><td>3.57</td><td>4.51</td></tr><tr><td>dark</td><td>13.67</td><td>6.60</td><td>10.09</td><td>9.09</td><td>10.01</td><td>10.19</td><td>5.77</td><td>4.10</td><td>7.74</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Merriweather', system-ui, sans-serif;
+  --font-body: 'Lato', system-ui, sans-serif;
+  --font-mono: 'Courier Prime', ui-monospace, monospace;
+  --page: light-dark(#f3eee3, #1a1c14);
+  --surface: light-dark(#e7dfcc, #262a1c);
+  --surface-raised: light-dark(#fbf8f0, #2f3423);
+  --ink: light-dark(#2a2a1c, #e8e6d2);
+  --ink-dim: light-dark(#5e5a43, #b2af92);
+  --border: light-dark(#847d5f, #7f7d5f);
+  --divider: light-dark(#d8cfb5, #3a3f2b);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#6b7d2c, #a9bd5a);
+  --accent-hover: light-dark(#5e6e27, #b3c56e);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#56661f, #bccf72);
+  --focus-ring: light-dark(#56661f, #bccf72);
+  --red: light-dark(#a93e28, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#127136, #86efac);
+  --tone-amber: light-dark(#885a05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0e6f67, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#af3b0b, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t8">
+<header class="meta"><h2><span class="num">8</span> Ink Mono</h2><p>Greyscale with one vermilion accent</p><p class="fonts">Fonts: IBM Plex Sans, IBM Plex Mono | radius 3px | 1px edges</p></header>
+<div class="screen" style="--pad:6px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>18.09</td><td>6.48</td><td>5.23</td><td>4.72</td><td>5.44</td><td>18.88</td><td>7.46</td><td>3.40</td><td>4.50</td></tr><tr><td>dark</td><td>17.27</td><td>6.86</td><td>8.50</td><td>6.64</td><td>7.43</td><td>14.46</td><td>6.30</td><td>3.97</td><td>9.45</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-body: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --page: light-dark(#fafafa, #0b0b0b);
+  --surface: light-dark(#efefef, #171717);
+  --surface-raised: light-dark(#ffffff, #1f1f1f);
+  --ink: light-dark(#111111, #f0f0f0);
+  --ink-dim: light-dark(#555555, #a0a0a0);
+  --border: light-dark(#888888, #707070);
+  --divider: light-dark(#dddddd, #2c2c2c);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#e8431c, #ff6a3d);
+  --accent-hover: light-dark(#eb5a37, #ff7c54);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#c2370f, #ff8a63);
+  --focus-ring: light-dark(#c2370f, #ff8a63);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 2px;
+  --radius-m: 3px;
+  --radius-l: 4px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t9">
+<header class="meta"><h2><span class="num">9</span> Nordic</h2><p>Frosty blue-grey, calm and quiet</p><p class="fonts">Fonts: DM Sans, DM Mono | radius 10px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>10.84</td><td>6.06</td><td>5.42</td><td>4.69</td><td>5.73</td><td>12.49</td><td>7.38</td><td>3.22</td><td>4.56</td></tr><tr><td>dark</td><td>10.84</td><td>5.80</td><td>6.54</td><td>9.44</td><td>10.37</td><td>7.49</td><td>4.97</td><td>4.46</td><td>5.30</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'DM Sans', system-ui, sans-serif;
+  --font-body: 'DM Sans', system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+  --page: light-dark(#eceff4, #2e3440);
+  --surface: light-dark(#e5e9f0, #3b4252);
+  --surface-raised: light-dark(#ffffff, #434c5e);
+  --ink: light-dark(#2e3440, #eceff4);
+  --ink-dim: light-dark(#4c566a, #bcc5d6);
+  --border: light-dark(#79859e, #909bb0);
+  --divider: light-dark(#d8dee9, #4c566a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#5e81ac, #88c0d0);
+  --accent-hover: light-dark(#7190b6, #96c8d6);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#456289, #8fc4d3);
+  --focus-ring: light-dark(#456289, #8fc4d3);
+  --red: light-dark(#b3261e, #edabb1);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 12px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t10">
+<header class="meta"><h2><span class="num">10</span> Solar</h2><p>Solarized cream and teal-ink</p><p class="fonts">Fonts: Source Sans 3, Source Code Pro | radius 6px | 1px edges</p></header>
+<div class="screen" style="--pad:6px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>12.05</td><td>4.52</td><td>5.35</td><td>5.13</td><td>6.07</td><td>12.76</td><td>5.44</td><td>3.41</td><td>4.53</td></tr><tr><td>dark</td><td>12.25</td><td>5.22</td><td>6.19</td><td>5.13</td><td>6.07</td><td>9.35</td><td>4.61</td><td>4.05</td><td>6.85</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Source Sans 3', system-ui, sans-serif;
+  --font-body: 'Source Sans 3', system-ui, sans-serif;
+  --font-mono: 'Source Code Pro', ui-monospace, monospace;
+  --page: light-dark(#fdf6e3, #002b36);
+  --surface: light-dark(#eee8d5, #073642);
+  --surface-raised: light-dark(#fffdf4, #0d3f4c);
+  --ink: light-dark(#073642, #eee8d5);
+  --ink-dim: light-dark(#566c73, #99a7a7);
+  --border: light-dark(#79888a, #74888f);
+  --divider: light-dark(#e0dac4, #12485a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#268bd2, #268bd2);
+  --accent-hover: light-dark(#4099d7, #4099d7);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#1c6aa3, #5aaee8);
+  --focus-ring: light-dark(#1c6aa3, #5aaee8);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t11">
+<header class="meta"><h2><span class="num">11</span> Sunset</h2><p>Peach and coral, geometric, rounded</p><p class="fonts">Fonts: Poppins, Space Mono | radius 14px | shadow</p></header>
+<div class="screen" style="--pad:9px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>13.97</td><td>6.08</td><td>5.31</td><td>4.82</td><td>5.62</td><td>15.10</td><td>7.31</td><td>3.36</td><td>4.50</td></tr><tr><td>dark</td><td>15.61</td><td>9.14</td><td>8.99</td><td>7.33</td><td>8.16</td><td>12.39</td><td>8.15</td><td>4.60</td><td>8.54</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Poppins', system-ui, sans-serif;
+  --font-body: 'Poppins', system-ui, sans-serif;
+  --font-mono: 'Space Mono', ui-monospace, monospace;
+  --page: light-dark(#fff4ee, #1f1210);
+  --surface: light-dark(#ffe5d9, #2e1c18);
+  --surface-raised: light-dark(#ffffff, #3a241f);
+  --ink: light-dark(#3a1f1a, #ffe9e0);
+  --ink-dim: light-dark(#7a4a3c, #e5b9a8);
+  --border: light-dark(#b0796a, #a67463);
+  --divider: light-dark(#f6d3c3, #4a2e27);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#e0502d, #ff7a50);
+  --accent-hover: light-dark(#e46546, #ff8a65);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#b83a1a, #ff9d7a);
+  --focus-ring: light-dark(#b83a1a, #ff9d7a);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 10px;
+  --radius-m: 14px;
+  --radius-l: 18px;
+  --shadow-card: 0 3px 10px rgba(180,70,40,.18);
+  --edge-width: 0px;
+}</pre></details>
+</article>
+<article class="card t12">
+<header class="meta"><h2><span class="num">12</span> Ocean</h2><p>Deep teal, clean humanist sans</p><p class="fonts">Fonts: Manrope, Roboto Mono | radius 10px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>14.28</td><td>5.45</td><td>5.00</td><td>4.94</td><td>6.06</td><td>15.10</td><td>6.36</td><td>3.32</td><td>4.59</td></tr><tr><td>dark</td><td>15.58</td><td>8.58</td><td>10.25</td><td>7.62</td><td>8.50</td><td>11.71</td><td>7.32</td><td>5.08</td><td>8.48</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Manrope', system-ui, sans-serif;
+  --font-body: 'Manrope', system-ui, sans-serif;
+  --font-mono: 'Roboto Mono', ui-monospace, monospace;
+  --page: light-dark(#f3fafa, #0a1719);
+  --surface: light-dark(#e0f1f1, #112427);
+  --surface-raised: light-dark(#ffffff, #183135);
+  --ink: light-dark(#0f2a2e, #dcf1f2);
+  --ink-dim: light-dark(#436569, #9fc4c7);
+  --border: light-dark(#6b8f93, #5f8f93);
+  --divider: light-dark(#cde6e6, #244246);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#0f7c86, #2cb5c0);
+  --accent-hover: light-dark(#0d6d76, #45bec8);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#0e7781, #58d3dd);
+  --focus-ring: light-dark(#0e7781, #58d3dd);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 7px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t13">
+<header class="meta"><h2><span class="num">13</span> Lavender</h2><p>Soft purple pastel, geometric sans</p><p class="fonts">Fonts: Outfit, DM Mono | radius 14px | shadow</p></header>
+<div class="screen" style="--pad:8px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>14.87</td><td>6.01</td><td>7.02</td><td>5.86</td><td>7.06</td><td>16.16</td><td>7.30</td><td>3.58</td><td>4.57</td></tr><tr><td>dark</td><td>15.29</td><td>7.74</td><td>8.63</td><td>5.92</td><td>6.96</td><td>12.80</td><td>7.14</td><td>3.99</td><td>8.88</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Outfit', system-ui, sans-serif;
+  --font-body: 'Outfit', system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+  --page: light-dark(#f7f4fd, #14111f);
+  --surface: light-dark(#ece6fa, #1e1a30);
+  --surface-raised: light-dark(#ffffff, #271f3d);
+  --ink: light-dark(#241b3d, #ece6fb);
+  --ink-dim: light-dark(#5b4f80, #b5a9d9);
+  --border: light-dark(#8878b5, #7b6ba8);
+  --divider: light-dark(#ddd3f3, #322a4d);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#6d4ccf, #9b7df0);
+  --accent-hover: light-dark(#6043b6, #a78df2);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#5a3bb8, #b9a3ff);
+  --focus-ring: light-dark(#5a3bb8, #b9a3ff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 10px;
+  --radius-m: 14px;
+  --radius-l: 18px;
+  --shadow-card: 0 2px 8px rgba(80,50,160,.16);
+  --edge-width: 0px;
+}</pre></details>
+</article>
+<article class="card t14">
+<header class="meta"><h2><span class="num">14</span> Newsprint</h2><p>Editorial serif, hairlines, no radius</p><p class="fonts">Fonts: Playfair Display, Libre Franklin, Courier Prime | radius 0px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>18.88</td><td>7.54</td><td>8.46</td><td>8.46</td><td>9.90</td><td>18.88</td><td>8.45</td><td>18.88</td><td>4.62</td></tr><tr><td>dark</td><td>16.98</td><td>8.55</td><td>8.43</td><td>4.52</td><td>5.35</td><td>14.42</td><td>7.97</td><td>15.21</td><td>8.99</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Playfair Display', system-ui, sans-serif;
+  --font-body: 'Libre Franklin', system-ui, sans-serif;
+  --font-mono: 'Courier Prime', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #121212);
+  --surface: light-dark(#f2f2f0, #1c1c1a);
+  --surface-raised: light-dark(#ffffff, #222222);
+  --ink: light-dark(#111111, #f4f4ef);
+  --ink-dim: light-dark(#4d4d4d, #b8b8b0);
+  --border: light-dark(#111111, #e8e8e0);
+  --divider: light-dark(#bbbbbb, #444444);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#9b1111, #d94a4a);
+  --accent-hover: light-dark(#880f0f, #de6060);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#9b1111, #ff8d8d);
+  --focus-ring: light-dark(#9b1111, #ff8d8d);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 0px;
+  --radius-m: 0px;
+  --radius-l: 0px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t15">
+<header class="meta"><h2><span class="num">15</span> Vampire</h2><p>Purple and pink on charcoal</p><p class="fonts">Fonts: Fira Sans, Fira Code | radius 8px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>13.36</td><td>5.43</td><td>7.07</td><td>6.13</td><td>7.38</td><td>14.24</td><td>6.42</td><td>3.37</td><td>4.52</td></tr><tr><td>dark</td><td>13.36</td><td>6.56</td><td>6.39</td><td>7.83</td><td>8.80</td><td>9.55</td><td>5.66</td><td>4.22</td><td>6.21</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Fira Sans', system-ui, sans-serif;
+  --font-body: 'Fira Sans', system-ui, sans-serif;
+  --font-mono: 'Fira Code', ui-monospace, monospace;
+  --page: light-dark(#f8f7fc, #282a36);
+  --surface: light-dark(#ecebf5, #343746);
+  --surface-raised: light-dark(#ffffff, #3d4055);
+  --ink: light-dark(#282a36, #f8f8f2);
+  --ink-dim: light-dark(#5a5d78, #bdc0d6);
+  --border: light-dark(#8085a8, #868aa9);
+  --divider: light-dark(#dcdbec, #44475a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#a3338f, #bd93f9);
+  --accent-hover: light-dark(#8f2d7e, #c5a0fa);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#8e2b7c, #c29cf9);
+  --focus-ring: light-dark(#8e2b7c, #c29cf9);
+  --red: light-dark(#b3261e, #ff8c83);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t16">
+<header class="meta"><h2><span class="num">16</span> Forest</h2><p>Deep greens, sturdy grotesk</p><p class="fonts">Fonts: Work Sans, Roboto Mono | radius 8px | 1px edges</p></header>
+<div class="screen" style="--pad:7px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>14.09</td><td>5.58</td><td>5.96</td><td>6.52</td><td>7.79</td><td>15.42</td><td>6.84</td><td>3.40</td><td>4.53</td></tr><tr><td>dark</td><td>15.19</td><td>7.85</td><td>9.54</td><td>7.12</td><td>8.04</td><td>11.53</td><td>6.79</td><td>4.54</td><td>8.28</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Work Sans', system-ui, sans-serif;
+  --font-body: 'Work Sans', system-ui, sans-serif;
+  --font-mono: 'Roboto Mono', ui-monospace, monospace;
+  --page: light-dark(#f1f6f1, #0d1a11);
+  --surface: light-dark(#e0ebe0, #15271a);
+  --surface-raised: light-dark(#ffffff, #1c3322);
+  --ink: light-dark(#14291a, #e2f0e4);
+  --ink-dim: light-dark(#46614b, #a0bfa6);
+  --border: light-dark(#6d8c73, #5f8a68);
+  --divider: light-dark(#ccdccd, #264030);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#1f6b3a, #46b36b);
+  --accent-hover: light-dark(#1b5e33, #5cbc7d);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#1f6b3a, #6fd18f);
+  --focus-ring: light-dark(#1f6b3a, #6fd18f);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t17">
+<header class="meta"><h2><span class="num">17</span> Brutalist</h2><p>Hard borders, offset shadows, yellow</p><p class="fonts">Fonts: Space Grotesk, Space Mono | radius 0px | 2px edges</p></header>
+<div class="screen" style="--pad:8px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>20.19</td><td>11.07</td><td>20.19</td><td>13.38</td><td>13.86</td><td>21.00</td><td>12.63</td><td>20.19</td><td>4.54</td></tr><tr><td>dark</td><td>18.88</td><td>10.93</td><td>13.38</td><td>13.38</td><td>13.86</td><td>15.13</td><td>9.81</td><td>18.88</td><td>8.88</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Space Grotesk', system-ui, sans-serif;
+  --font-body: 'Space Grotesk', system-ui, sans-serif;
+  --font-mono: 'Space Mono', ui-monospace, monospace;
+  --page: light-dark(#fffbe6, #111111);
+  --surface: light-dark(#fff1a8, #1d1d1d);
+  --surface-raised: light-dark(#ffffff, #262626);
+  --ink: light-dark(#000000, #ffffff);
+  --ink-dim: light-dark(#333333, #d0d0d0);
+  --border: light-dark(#000000, #ffffff);
+  --divider: light-dark(#000000, #ffffff);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#ffd60a, #ffd60a);
+  --accent-hover: light-dark(#ffdb27, #ffdb27);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#000000, #ffd60a);
+  --focus-ring: light-dark(#000000, #ffd60a);
+  --red: light-dark(#c00000, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#157d3c, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 0px;
+  --radius-m: 0px;
+  --radius-l: 0px;
+  --shadow-card: 3px 3px 0 var(--ink);
+  --edge-width: 2px;
+}</pre></details>
+</article>
+<article class="card t18">
+<header class="meta"><h2><span class="num">18</span> Soft</h2><p>Low-edge surfaces lifted by big shadows</p><p class="fonts">Fonts: Figtree, Fira Mono | radius 18px | shadow</p></header>
+<div class="screen" style="--pad:10px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>10.98</td><td>5.25</td><td>4.91</td><td>4.50</td><td>5.46</td><td>12.25</td><td>5.59</td><td>3.09</td><td>4.51</td></tr><tr><td>dark</td><td>12.97</td><td>6.44</td><td>7.40</td><td>6.34</td><td>7.36</td><td>10.61</td><td>5.84</td><td>3.73</td><td>7.57</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Figtree', system-ui, sans-serif;
+  --font-body: 'Figtree', system-ui, sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, monospace;
+  --page: light-dark(#e8ecf1, #1e222b);
+  --surface: light-dark(#eef1f5, #252a35);
+  --surface-raised: light-dark(#f6f8fb, #2b313e);
+  --ink: light-dark(#2a3140, #e4e8f0);
+  --ink-dim: light-dark(#5a6478, #a5aec0);
+  --border: light-dark(#7d8697, #717b8c);
+  --divider: light-dark(#d5dae3, #303644);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#5e6ff0, #7c8cff);
+  --accent-hover: light-dark(#7180f2, #8c9aff);
+  --text-on-accent: light-dark(#111111, #111111);
+  --accent-text: light-dark(#4757d6, #a0abff);
+  --focus-ring: light-dark(#4757d6, #a0abff);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147b3b, #86efac);
+  --tone-amber: light-dark(#916005, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#be400c, #fdba74);
+  --radius-s: 12px;
+  --radius-m: 18px;
+  --radius-l: 24px;
+  --shadow-card: 0 6px 16px rgba(60,70,100,.22);
+  --edge-width: 0px;
+}</pre></details>
+</article>
+<article class="card t19">
+<header class="meta"><h2><span class="num">19</span> Rose</h2><p>Dusty rose, serif heads, warm</p><p class="fonts">Fonts: Lora, Karla, Inconsolata | radius 12px | 1px edges</p></header>
+<div class="screen" style="--pad:8px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>15.02</td><td>6.23</td><td>6.43</td><td>5.43</td><td>6.61</td><td>16.33</td><td>7.63</td><td>3.39</td><td>4.53</td></tr><tr><td>dark</td><td>15.51</td><td>9.10</td><td>8.63</td><td>6.30</td><td>7.14</td><td>12.52</td><td>8.16</td><td>4.39</td><td>8.76</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Lora', system-ui, sans-serif;
+  --font-body: 'Karla', system-ui, sans-serif;
+  --font-mono: 'Inconsolata', ui-monospace, monospace;
+  --page: light-dark(#fdf3f5, #1d1014);
+  --surface: light-dark(#f8e3e8, #2b1920);
+  --surface-raised: light-dark(#ffffff, #36212a);
+  --ink: light-dark(#35161f, #fbe6ec);
+  --ink-dim: light-dark(#7a4352, #e3b3c1);
+  --border: light-dark(#ac7687, #a8697e);
+  --divider: light-dark(#f0cfd7, #452a34);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#c2305a, #f0668f);
+  --accent-hover: light-dark(#ab2a4f, #f2789c);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#a8234a, #ff8fb0);
+  --focus-ring: light-dark(#a8234a, #ff8fb0);
+  --red: light-dark(#b3261e, #f2918a);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#147839, #86efac);
+  --tone-amber: light-dark(#8e5e05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f746c, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#ba3e0c, #fdba74);
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 16px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t20">
+<header class="meta"><h2><span class="num">20</span> Amber</h2><p>Amber console on black, parchment light</p><p class="fonts">Fonts: IBM Plex Mono | radius 3px | 1px edges</p></header>
+<div class="screen" style="--pad:5px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>14.48</td><td>5.74</td><td>5.72</td><td>4.76</td><td>5.85</td><td>15.79</td><td>7.10</td><td>4.31</td><td>4.53</td></tr><tr><td>dark</td><td>13.55</td><td>7.87</td><td>10.81</td><td>10.31</td><td>10.98</td><td>11.95</td><td>7.42</td><td>3.93</td><td>9.76</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'IBM Plex Mono', system-ui, sans-serif;
+  --font-body: 'IBM Plex Mono', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --page: light-dark(#f7f0dc, #0c0a04);
+  --surface: light-dark(#ede2c2, #17130a);
+  --surface-raised: light-dark(#fffaea, #1f190c);
+  --ink: light-dark(#2a1d00, #ffcf66);
+  --ink-dim: light-dark(#6b5200, #cfa24a);
+  --border: light-dark(#8a6d1a, #8a6a22);
+  --divider: light-dark(#dccfa6, #2c240f);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#a86200, #ffb000);
+  --accent-hover: light-dark(#945600, #ffb91f);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#8a5000, #ffb000);
+  --focus-ring: light-dark(#8a5000, #ffb000);
+  --red: light-dark(#b3261e, #ff8a65);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#137337, #86efac);
+  --tone-amber: light-dark(#885a05, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0e716a, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#b23c0b, #fdba74);
+  --radius-s: 2px;
+  --radius-m: 3px;
+  --radius-l: 4px;
+  --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+</main>
+<script>
+(function(){var m=['system','light','dark'],i=0,b=document.getElementById('tg'),r=document.documentElement;
+b.addEventListener('click',function(){i=(i+1)%3;if(m[i]=='system')r.removeAttribute('data-theme');else r.setAttribute('data-theme',m[i]);b.textContent='Mode: '+m[i]+' (tap to change)'})})();
+</script></body></html>

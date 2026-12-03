@@ -1,0 +1,307 @@
+// The harness entry point: wire the mapper, the hub stream and the runner
+// into one process. Prompts flow hub to runner; AgentEvents flow runner to
+// hub. SIGTERM stops the SDK session, finishes every agent, and exits clean.
+
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import type { AgentEvent, DispatchRequested, SkillFetch } from './gen/huddle/harness/v1/harness_pb.js';
+import { readEnv, secretValues } from './env.js';
+import { redactionValues } from './redact-values.js';
+import { once } from './finish.js';
+import { DispatchBroker } from './dispatch.js';
+import { MCP_SERVERS_ENV, MCP_TOOLS_ENV, brokerFor, type McpSender } from './mcp.js';
+import { HubClient } from './hub.js';
+import { bundledCli, MODE_ENV, runLoginMode } from './loginMain.js';
+import { claudeConfigDir, loadSkills, SKILLS_ENV, SkillBroker, skillsLoadedMessage } from './skills.js';
+import { applyFilesUmask } from './umask.js';
+import { sdkEnv, startAccountScrub } from './subscription.js';
+import { Mapper } from './mapper.js';
+import { ALLOWED_TOOLS_ENV, answerFromWire, decisionFromWire, HOOK_NAMES, Runner } from './runner.js';
+import { SESSION_CONTEXT_ENV, refreshSessionContext, writeSessionContext } from './sessionContext.js';
+import { chooseSession } from './session.js';
+import { BranchWatcher } from './branch.js';
+import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
+import { create } from '@bufbuild/protobuf';
+import { WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
+import { dispatchHandlers, helloCapabilities, mcpHandlers, promptHandler, runnerOptions, skillHandlers } from './wiring.js';
+import type { BranchReport, Prompt } from './gen/huddle/harness/v1/harness_pb.js';
+
+// Secret values that must never reach this process's stdout/stderr.
+// Whole values, then the long lines of multi-line ones (IMM-2611).
+const SECRETS = redactionValues(secretValues());
+
+// The SDK's exports map does not expose package.json, so resolve the
+// package's entry the way Node will load it and read the package.json beside
+// it (sdk.mjs sits at the package root). An unreadable version is reported as
+// empty rather than failing the launch.
+function sdkVersion(): string {
+  try {
+    const entry = createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk');
+    const pkg = JSON.parse(readFileSync(join(dirname(entry), 'package.json'), 'utf8')) as {
+      name?: unknown;
+      version?: unknown;
+    };
+    if (pkg.name !== '@anthropic-ai/claude-agent-sdk') return '';
+    return typeof pkg.version === 'string' ? pkg.version : '';
+  } catch {
+    return '';
+  }
+}
+
+// Replace every secret value in a log message before it hits stderr.
+function scrub(message: string): string {
+  let out = message;
+  for (const secret of SECRETS) out = out.split(secret).join('[redacted]');
+  return out;
+}
+
+function report(err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  process.stderr.write(`harness: ${scrub(message)}\n`);
+}
+
+// The login mode (IMM-2961): a claude-login launch relays the CLI's own
+// sign-in and runs no SDK session. A signal cancels the relay, which still
+// reports its LoginResult before the process exits.
+async function loginMode(): Promise<number> {
+  let cancel: (reason: string) => void = () => undefined;
+  const onSignal = (signal: string): void => {
+    process.stderr.write(`harness: ${signal} received, cancelling the sign-in\n`);
+    cancel('the sign-in was cancelled');
+  };
+  process.on('SIGTERM', () => onSignal('SIGTERM'));
+  process.on('SIGINT', () => onSignal('SIGINT'));
+  return runLoginMode({
+    cliPath: bundledCli(),
+    env: process.env,
+    log: (line) => process.stderr.write(`harness: ${scrub(line)}\n`),
+    onRelay: (c) => (cancel = c),
+  });
+}
+
+async function main(): Promise<number> {
+  if (process.env[MODE_ENV] === 'login') return loginMode();
+  // Before anything creates a file: group-writable files for the owner (IMM-2463).
+  applyFilesUmask();
+  const config = readEnv();
+  // A session on a subscription keeps the account out of the project's shared
+  // .claude.json (IMM-2958); a no-op for any other launch.
+  const stopAccountScrub = startAccountScrub(process.env, claudeConfigDir(), report);
+  // IMM-2766: the facts of this session, for the agent's Read tool.
+  writeSessionContext(process.env[SESSION_CONTEXT_ENV], undefined, report);
+  if (config.ignoredTools.length > 0) {
+    // Logged, not fatal: the allowlist only narrows, so an unknown name can
+    // only fail to add a tool.
+    report(new Error(`${ALLOWED_TOOLS_ENV}: ignoring names outside the default allowlist: ${config.ignoredTools.join(', ')}`));
+  }
+  // A dispatched child works in its own git worktree when the workspace is a
+  // repository (IMM-2656); otherwise it shares the parent's directory.
+  // A child that could not get one says why (IMM-2935), sent as soon as the stream is up.
+  let sharedReason = '';
+  const worktree = config.worktreeId
+    ? await createWorktree(config.workdir, config.worktreeId, { onError: report, onShared: (r) => (sharedReason = r) })
+    : undefined;
+  // In the matching subfolder when the workspace is below the repository's root.
+  if (worktree) config.workdir = worktree.cwd;
+  // Before the hub connects, so the first prompt (sent on Hello) runs in the
+  // right session.
+  const session = await chooseSession(config.sessionId, config.workdir, report);
+
+  const mapper = new Mapper({
+    model: config.model ?? '',
+    provider: config.provider,
+    secrets: SECRETS,
+    // A resumed session's first result carries earlier containers' usage.
+    resumed: session?.resume === true,
+  });
+
+  let hubSend: (ev: AgentEvent) => void = (_ev) => undefined;
+  // dispatch_agent's requests go out on the hub stream (IMM-2655); the hub
+  // is made below, so the broker reaches it through this late binding.
+  let hubDispatch: (req: DispatchRequested) => boolean = () => false;
+  let hubDispatchCancel: (requestId: string) => boolean = () => false;
+  const dispatch = new DispatchBroker(
+    (req) => hubDispatch(req),
+    undefined,
+    (id) => hubDispatchCancel(id),
+  );
+  // The project's MCP servers (IMM-2676): a broker whenever the session is attended (a
+  // push can add servers to a launch that named none, IMM-2773), so an unattended session does no MCP work.
+  if (config.ignoredMcpServers.length > 0) {
+    report(new Error(`${MCP_SERVERS_ENV}: ignoring names that are not valid server names: ${config.ignoredMcpServers.join(', ')}`));
+  }
+  if (config.ignoredMcpToolSelections.length > 0) {
+    report(new Error(`${MCP_TOOLS_ENV}: ignoring entries that could not be read: ${config.ignoredMcpToolSelections.map((n) => n || '(the whole value)').join(', ')}`));
+  }
+  let hubMcp: McpSender = { list: () => false, call: () => false, cancel: () => false };
+  const mcp =
+    !config.unattended
+      ? brokerFor(config, { list: (r) => hubMcp.list(r), call: (r) => hubMcp.call(r), cancel: (id) => hubMcp.cancel(id) }, (line) => process.stderr.write(`harness: ${scrub(line)}\n`))
+      : undefined;
+  // The session's skills (IMM-2879): fetched over the hub stream once it is up
+  // and placed before the first query starts, so the broker reaches the hub
+  // through a late binding like the others.
+  if (config.ignoredSkills.length > 0) {
+    report(new Error(`${SKILLS_ENV}: ignoring entries that could not be read: ${config.ignoredSkills.join(', ')}`));
+  }
+  let hubSkillFetch: (r: SkillFetch) => boolean = () => false;
+  const skillBroker = new SkillBroker((r) => hubSkillFetch(r));
+  let skillsPluginDir: string | undefined;
+  // The session's git branch (IMM-2952), reported when it changes.
+  let hubBranch: (r: BranchReport) => boolean = () => false;
+  const branchWatcher = new BranchWatcher(config.workdir, { send: (r) => hubBranch(r), onError: report });
+  const runner = new Runner(
+    mapper,
+    runnerOptions(config, { env: sdkEnv(), onError: report, session, dispatch, mcp, skillsPlugin: () => skillsPluginDir }),
+    branchWatcher.tap((ev) => hubSend(ev)),
+  );
+  const onPrompt = promptHandler(runner);
+  const early: Prompt[] = [];
+  let runnerStarted = false;
+  const hub = new HubClient({
+    addr: config.hubAddr,
+    token: config.hubToken,
+    launchId: config.launchId,
+    harnessId: config.launchId,
+    harnessVersion: sdkVersion(),
+    hookNames: [...HOOK_NAMES],
+    // What the Hello advertises comes from the runner (wiring.ts).
+    ...helloCapabilities(runner),
+    // The server sends the first prompt with its Hello, before the skills are
+    // placed and the runner has started: it waits here and goes in order.
+    onPrompt: (p) => {
+      if (runnerStarted) onPrompt(p);
+      else early.push(p);
+    },
+    onSnapshotRequest: (r) => mapper.snapshot(r.requestId),
+    onPermissionDecision: (d) => {
+      runner.resolvePermission(d.requestId, decisionFromWire(d));
+    },
+    onQuestionAnswer: (a) => {
+      runner.resolveQuestion(a.requestId, answerFromWire(a));
+    },
+    // A result settles its call (wiring.ts); a stream ending fails none.
+    ...dispatchHandlers(dispatch),
+    ...(mcp ? mcpHandlers(mcp) : {}),
+    ...skillHandlers(skillBroker),
+    onPermissionRules: (r) => {
+      runner.setProjectRules(r.rules);
+    },
+    // The whole re-rendered session.md (IMM-2776), written atomically; the
+    // system prompt keeps what the query started with until the next query.
+    onSessionContext: (c) => {
+      refreshSessionContext(c.markdown, undefined, report);
+    },
+    // The session's whole MCP server list (IMM-2773); the runner applies it between turns.
+    onMcpServers: (m) => {
+      runner.setMcpServers(m.servers.map((s) => ({ name: s.name, tier: s.tier })));
+    },
+    onInterruptTurn: (i) => {
+      // Fire and forget: the turn's outcome is its TurnCompleted. An id
+      // that is not the running turn is ignored by the runner.
+      runner.interruptTurn(i.turnId).catch(report);
+    },
+    onCompactContext: (c) => {
+      // The runner answers with Compaction events carrying the request id,
+      // a refusal included (IMM-2455).
+      runner.compactContext(c.requestId);
+    },
+  });
+  hubSend = (ev) => hub.send(ev);
+  hubBranch = (r) => hub.sendBranchReport(r);
+  hubDispatch = (req) => hub.sendDispatch(req);
+  hubDispatchCancel = (id) => hub.sendDispatchCancel(id);
+  hubSkillFetch = (r) => hub.sendSkillFetch(r);
+  hubMcp = { list: (r) => hub.sendMcpListTools(r), call: (r) => hub.sendMcpCallTool(r), cancel: (id) => hub.sendMcpCancel(id) };
+
+  // hub.run() resolves only after hub.close() has flushed the stream, and
+  // rejects when the hub has been unreachable for too long.
+  const hubDone = hub.run().then(
+    () => 0,
+    (err: unknown) => {
+      report(err);
+      return 1;
+    },
+  );
+
+  // Every way out ends the session, finishes open agents and flushes them
+  // before the stream closes. The first reason wins, and every caller waits
+  // for the flush before it may exit (see finish.ts).
+  let stopping = false;
+  const finish = once(async () => {
+    stopping = true;
+    await runner.stop();
+    stopAccountScrub();
+    if (worktree) {
+      // The same rule however the child ended (done, stopped, failed): clean
+      // is removed, anything else is kept. Either way the server is told, so
+      // a child that ended with no word was killed before it could clean up.
+      await endWorktree(
+        worktree,
+        (k) =>
+          hub.sendWorktreeReport(
+            k.removed
+              ? create(WorktreeReportSchema, { state: 'removed', path: worktree.path, branch: worktree.branch })
+              : create(WorktreeReportSchema, { state: 'kept', path: k.path, branch: k.branch, head: k.head, hasCommits: k.hasCommits, dirty: k.dirty, error: k.error }),
+          ),
+        { onError: report },
+      );
+    } else if (config.worktreeId) {
+      // Told to make one, and shared the workspace instead.
+      hub.sendWorktreeReport(create(WorktreeReportSchema, { state: 'shared' }));
+    }
+    dispatch.failAll();
+    mcp?.failAll();
+    skillBroker.failAll();
+    for (const ev of mapper.finishAll()) hub.send(ev);
+    hub.close();
+    await hubDone;
+  });
+
+  const onSignal = (signal: string): void => {
+    process.stderr.write(`harness: ${signal} received, stopping\n`);
+    void finish(0).then((code) => process.exit(code));
+  };
+  process.on('SIGTERM', () => onSignal('SIGTERM'));
+  process.on('SIGINT', () => onSignal('SIGINT'));
+
+  // Place the session's skills before the first query: the folder is rebuilt at
+  // every start, so a skill switched off since the last one is gone. A skill
+  // that fails is skipped and reported; nothing here ends the session.
+  const skills = await loadSkills(config.skills, {
+    configDir: claudeConfigDir(),
+    fetcher: skillBroker,
+    log: (line) => process.stderr.write(`harness: ${scrub(line)}\n`),
+  });
+  skillsPluginDir = skills.pluginDir;
+  if (config.skills.length > 0) {
+    const msg = skillsLoadedMessage(skills);
+    // Best effort: the stream is normally up, as the fetches just used it.
+    for (let i = 0; i < 50 && !hub.sendSkillsLoaded(msg) && !stopping; i++) await new Promise((r) => setTimeout(r, 100));
+  }
+  await reportSharedEarly(sharedReason, (m) => hub.sendWorktreeReport(m), () => stopping);
+  // At start, beside the session and never awaited: a slow git must not hold up its start. The stream
+  // may not be up yet, so it retries until a report is out.
+  void branchWatcher.reportAtStart(() => stopping);
+  if (stopping) return finish(0);
+  const sessionDone = runner.start().then(() => 'session' as const);
+  runnerStarted = true;
+  for (const p of early.splice(0)) onPrompt(p);
+  const first = await Promise.race([sessionDone, hubDone]);
+  if (first === 'session') {
+    // The SDK session ended without stop(): nothing can answer prompts now.
+    if (!stopping) report(new Error('SDK session ended'));
+    return finish(1);
+  }
+  // The hub gave up (or was closed by a signal, which owns the exit).
+  return finish(first);
+}
+
+main().then(
+  (code) => process.exit(code),
+  (err: unknown) => {
+    report(err);
+    process.exit(1);
+  },
+);

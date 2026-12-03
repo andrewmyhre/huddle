@@ -1,0 +1,12 @@
+# The digest of the huddle-go-files image prod runs (IMM-2423), one line of
+# the form sha256:<64 hex>, read by deploy-prod from the checked-out commit.
+# Prod never takes the image from a tag: the registry accepts pushes from any
+# pipeline, so a tag can be re-pushed, and nothing outside the main-push
+# pipeline's own workspace records the digest build-files measured. A person
+# reviews the digest into git instead: copy it from the "Pushed ... @sha256:"
+# line of the build-files step of the main push pipeline you trust, in a pull
+# request (deploy/prod/README.md, "Files broker").
+#
+# No digest line means prod has none pinned yet, and deploy-prod leaves the
+# broker alone.
+sha256:3c03a89f77757dcd76b39ff5a332a9b86a1c5c3faf4c311ffe261b80aca50daf

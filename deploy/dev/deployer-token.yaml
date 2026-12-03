@@ -1,0 +1,22 @@
+# A long-lived token for ServiceAccount huddle-go-deployer (rbac.yaml),
+# which deploy-dev authenticates with (IMM-2444). This manifest holds no
+# credential: the token controller fills in `token` and `ca.crt` once it is
+# applied. An admin then copies the token into the Woodpecker repo secret
+# huddle_go_deployer_token, limited to the push event (README.md, "Deploy by
+# digest"), and never commits it.
+#
+# It lives in huddle-go-dev rather than `woodpecker`. Rotate by deleting and
+# re-applying this Secret (the old token stops working at once), then
+# updating the Woodpecker secret.
+#
+# Apply after rbac.yaml: the controller only fills a token for an existing
+# ServiceAccount.
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: huddle-go-deployer-token
+  namespace: huddle-go-dev
+  labels: { app.kubernetes.io/part-of: huddle-go }
+  annotations:
+    kubernetes.io/service-account.name: huddle-go-deployer

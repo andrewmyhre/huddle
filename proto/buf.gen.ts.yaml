@@ -1,0 +1,12 @@
+# TypeScript codegen for the harness SDKs, run from harnesses/claude/
+# (pnpm gen). The plugin is the local protoc-gen-es from the harness's own
+# node_modules, so nothing is installed system-wide and the Go module carries
+# none of buf's dependencies. Output lands in the harness's src/gen and is
+# committed, so a CI or container build never needs to regenerate it.
+version: v2
+plugins:
+  - local: ["../harnesses/claude/node_modules/.bin/protoc-gen-es"]
+    out: ../harnesses/claude/src/gen
+    opt:
+      - target=ts
+      - import_extension=js

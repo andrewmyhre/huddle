@@ -1,0 +1,51 @@
+# Refuses every pod that would run as ServiceAccount huddle-go-deployer
+# (IMM-2444), in namespace `woodpecker` or huddle-go-dev, whoever asks.
+#
+# Why: Woodpecker here lets any step name any ServiceAccount in `woodpecker`
+# (WOODPECKER_BACKEND_K8S_SERVICE_ACCOUNT_NAME_ALLOW_FROM_STEP is true for
+# every repo). The dev deployer used to live there, so a pull request's
+# pipeline could run a step as it and roll the dev API or UI to an image it
+# had pushed itself. The deployer now lives in huddle-go-dev, out of a step's
+# reach, and deploy-dev uses its token rather than running as it, so no
+# legitimate pod ever runs as it. This rule makes that a refusal rather than
+# a convention, and it also holds if the old woodpecker/huddle-go-deployer
+# account is ever recreated or never deleted: a pod naming it is refused.
+#
+# Pods only, for the reasons in deploy/prod/deployer-guard-policy.yaml.
+# `serviceAccount` is the deprecated alias the API server copies into
+# serviceAccountName; both are checked.
+#
+# Cluster-scoped. Apply BEFORE rbac.yaml (README.md, "Deploy by digest"), so
+# the account never exists without this rule. deploy_prod_test.go evaluates
+# the validation with cel-go.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: huddle-go-dev-deployer-guard
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: kubernetes.io/metadata.name, operator: In, values: [woodpecker, huddle-go-dev] }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: |-
+        !(has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'huddle-go-deployer') &&
+        !(has(object.spec.serviceAccount) && object.spec.serviceAccount == 'huddle-go-deployer')
+      message: no pod may run as ServiceAccount huddle-go-deployer; deploy-dev uses its token (deploy/dev/README.md)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: huddle-go-dev-deployer-guard
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  policyName: huddle-go-dev-deployer-guard
+  validationActions: [Deny]

@@ -1,0 +1,66 @@
+# Lets the API's ServiceAccount (huddle-go-dev/huddle-go-api, api-rbac.yaml)
+# run harness pods in huddle-go-agents through the Kubernetes runtime driver
+# (harness/runtime/kube, IMM-2061), and keep the project claims there. The
+# verbs are exactly the calls the driver and volumes/ make:
+#
+# - pods: create (Start), get (Status and the exit watch), list (Cleanup at
+#   hub start, and LiveHarnesses before a conversation resumes), delete
+#   (Stop, exit, Cleanup).
+# - secrets: create (the per-launch Secret), delete (Stop, exit). No get or
+#   list, so the API cannot read a Secret back.
+# - networkpolicies: create (the per-launch policy), get and update (a live
+#   network-rule change reads the policy, then replaces it, IMM-2767), delete.
+# - persistentvolumeclaims: create (project create, and re-provision before
+#   a launch), get (re-provision reads an existing files claim to check its
+#   class and access mode, IMM-2422), delete (project delete).
+#
+# - serviceaccounts: create (a project's Kubernetes API account, IMM-2763:
+#   proj-<project id>, made before every launch) and delete (project delete). No get, update or patch, so it never reads or edits
+#   one, and no bind, escalate or token create: the owner binds roles to the
+#   accounts by hand. agents-policy.yaml narrows what it may make.
+#
+# No patch or watch on anything, no update except on networkpolicies, and
+# nothing outside this namespace.
+# agents-policy.yaml narrows the pods and claims it may create; apply it
+# right after this file on a first install. For IMM-2770 (the `get` and `update` verbs on
+# networkpolicies) apply agents-policy.yaml FIRST and this file second: until
+# admission matches UPDATE, an update would be unchecked. deploy_agents_test.go pins the rules.
+#
+# Applied once by an admin (README.md); deploy-dev cannot apply it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-go-api
+  namespace: huddle-go-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, get, update, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-go-api
+  namespace: huddle-go-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-go-api
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-api
+    namespace: huddle-go-dev

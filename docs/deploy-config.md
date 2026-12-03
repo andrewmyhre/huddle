@@ -1,0 +1,73 @@
+# Deploy-time configuration (IMM-2829)
+
+This repository names no real registry, node address, admin account or
+project namespace. The files under `deploy/dev` and `deploy/prod`, and
+`docker/buildkitd.toml`, carry `${HUDDLE_...}` placeholders.
+`scripts/render-deploy.sh SRC [DST]` fills them from the environment, with plain
+`sed` (no `envsubst`), and **fails, writing nothing, when**:
+
+- a placeholder the file uses has no value, an empty value, or the value `unset`;
+- a value holds a character outside `[A-Za-z0-9._:/,@=-]`;
+- the file holds a `${HUDDLE_...}` the script does not know (a typo).
+
+A variable the file does not use is not required, so deploy-dev needs no
+namespace list. `deploy_render_test.go` runs the same script over every deploy
+file with made-up fixture values, and every deploy test reads the manifests
+through it.
+
+## Variables
+
+| variable | meaning | used by |
+|---|---|---|
+| `HUDDLE_REGISTRY` | image registry `host:port` | `api.yaml`, `ui.yaml`, `files-broker.yaml`, `agents-policy.yaml`, `docker/buildkitd.toml` |
+| `HUDDLE_HOST_IP` | the control host: Kubernetes API server endpoint and NFS server | `api.yaml`, `agents-policy.yaml`, `files-broker-infra.yaml` |
+| `HUDDLE_NODE_CIDRS` | comma list of every node address as `/32` | `api.yaml` (egress floor), `agents-policy.yaml` (as a CEL list, derived) |
+| `HUDDLE_PROVIDER_IP` | the private model provider's address | `api.yaml`, `agents-policy.yaml` |
+| `HUDDLE_ADMIN_SUB` | the first Admin's Google account ID | `api.yaml` |
+| `HUDDLE_ATTACHMENT_ORIGINS` | comma list of attachment store origins | `api.yaml` |
+| `HUDDLE_PROJECT_NAMESPACES` | comma list of the existing `proj-*` namespaces | `agents-policy.yaml` (as a CEL list, derived) |
+
+## Woodpecker repo secrets
+
+The pipeline reads the first six. Create each with the `push` and `manual`
+events only, never `pull_request` (a fork's pull request must not see them;
+`TestPullRequestStepsExposure` pins that no PR step reads one).
+
+| secret | variable | read by | events |
+|---|---|---|---|
+| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_host_ip` | `HUDDLE_HOST_IP` | `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_node_cidrs` | `HUDDLE_NODE_CIDRS` | `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_provider_ip` | `HUDDLE_PROVIDER_IP` | `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_admin_sub` | `HUDDLE_ADMIN_SUB` | `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_attachment_origins` | `HUDDLE_ATTACHMENT_ORIGINS` | `deploy-dev`, `deploy-prod` | push, manual |
+
+The build steps and `deploy-dev` run on a push to `main`; `deploy-prod` runs on
+a manual event. The existing deployer token secrets are unchanged.
+
+Without them the deploy fails, loudly: a build step stops with
+`REGISTRY is empty or the placeholder unset`, and a deploy step stops in
+`render-deploy.sh` naming the variable, before anything is applied.
+
+## One-time admin applies
+
+The manifests the pipeline never applies (`agents-policy.yaml`,
+`files-broker-infra.yaml` and the rest in the README tables) are rendered by hand
+with the same script, with all variables in the environment:
+
+```sh
+export HUDDLE_REGISTRY=<host:port> HUDDLE_HOST_IP=<ip> HUDDLE_NODE_CIDRS=<ip/32,...> \
+  HUDDLE_PROVIDER_IP=<ip> HUDDLE_PROJECT_NAMESPACES=<proj-a,proj-b,...>
+sh scripts/render-deploy.sh deploy/dev/agents-policy.yaml | kubectl apply -f -
+```
+
+`docker/build.sh` needs `HUDDLE_REGISTRY` and renders `docker/buildkitd.toml`
+itself.
+
+## Not covered
+
+`settings.DefaultKubeImageRepo` is now `registry.example.com:30500/...`, a
+neutral default; the manifests always set `HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO`.
+`.copier-answers.yml` holds a neutral registry: nothing reads it at build or
+deploy time (only `copier update`, which `scripts/copier-update.sh` runs with
+`deploy/dev` and `deploy/prod` excluded).

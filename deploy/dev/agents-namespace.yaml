@@ -1,0 +1,76 @@
+# Namespace huddle-go-agents (IMM-2061): where the Kubernetes runtime driver
+# (harness/runtime/kube) runs one harness pod per launch, and where every
+# project's claims live (HUDDLE_AGENTS_NAMESPACE=huddle-go-agents; a pod can
+# only mount claims in its own namespace). One namespace for all projects is
+# the owner's decision; per-project namespaces were rejected.
+#
+# The ResourceQuota caps the namespace at 20 harness pods plus the files
+# broker (IMM-2423): its pod count is 21, and its requests totals are exactly
+# 20 times the driver's per-pod requests (harness/runtime/kube Default*) plus
+# the broker's own (files-broker.yaml, 50m/64Mi), so 20 harness pods and the
+# broker fit and a 21st harness pod is refused. The quota carries no limits
+# totals (IMM-2651): limits overcommit by design, and each pod's memory limit
+# is bounded by the LimitRange instead. The LimitRange fills in the driver's
+# default limits if a pod ever omits them (memory 2Gi, IMM-2655) and holds a
+# container to the most an image may be given (runtime.MaxMemoryLimit 8Gi,
+# runtime.MaxCPULimit 4, IMM-2619), so the API refuses first.
+# deploy_agents_cel_test.go pins both against the driver's constants and the
+# broker manifest.
+#
+# Rollout order (IMM-2655, owner; the reverse of IMM-2651): deploy the api
+# FIRST, then apply this manifest. The api sets each pod's limits itself, and
+# the 2Gi driver default (back from 4Gi, now that sub-agents run in pods of
+# their own) takes effect on the first launch after the api deploy; this
+# LimitRange default only fills in a pod that omits them, so it follows.
+#
+# Pod Security Admission enforces the restricted profile, so a harness pod
+# that is root, escalates privilege, keeps a capability or lacks a seccomp
+# profile is refused before agents-policy.yaml is even consulted. The
+# default-deny NetworkPolicy leaves every pod with no traffic at all unless
+# its own per-launch policy (made by the driver) opens egress to the hub,
+# the provider endpoints and DNS.
+#
+# Applied once by an admin (README.md); deploy-dev cannot apply it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: huddle-go-agents
+  labels:
+    app.kubernetes.io/part-of: huddle-go
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: huddle-go-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: harness
+  namespace: huddle-go-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  hard:
+    pods: "21"
+    requests.cpu: 5050m
+    requests.memory: 10304Mi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: harness
+  namespace: huddle-go-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  limits:
+    - type: Container
+      default: { cpu: "2", memory: 2Gi }
+      defaultRequest: { cpu: 250m, memory: 512Mi }
+      max: { cpu: "4", memory: 8Gi }

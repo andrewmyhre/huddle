@@ -1,0 +1,52 @@
+# Narrows what the API's ServiceAccount (api-rbac.yaml) may do with
+# PersistentVolumeClaims: RBAC cannot pin per-project names, so on its own
+# the Role would let anything running as huddle-go-api create or delete ANY
+# claim in huddle-go-dev, Postgres's included. This policy denies every
+# claim create or delete by that ServiceAccount unless the claim is a
+# project claim: named project-<uuid>-files or project-<uuid>-sessions, with
+# label huddle-go/project equal to that uuid. For a delete the stored claim
+# (oldObject) is checked, so the label cannot be forged by the request.
+#
+# Applied once by an admin, after api-rbac.yaml (README.md); deploy-dev
+# cannot apply it. pipeline_deploy_test.go pins the match and the binding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: huddle-go-api-project-claims
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: huddle-go-dev }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, DELETE]
+        resources: [persistentvolumeclaims]
+  matchConditions:
+    - name: requester-is-huddle-go-api
+      expression: request.userInfo.username == 'system:serviceaccount:huddle-go-dev:huddle-go-api'
+  variables:
+    - name: claim
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: |-
+        variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions)$') &&
+        has(variables.claim.metadata.labels) &&
+        'huddle-go/project' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/project'] == variables.claim.metadata.name.substring(8, 44)
+      messageExpression: |-
+        'huddle-go-api may only ' + request.operation.lowerAscii() +
+        ' project claims (project-<uuid>-files or -sessions, labelled huddle-go/project=<uuid>), not ' +
+        variables.claim.metadata.name
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: huddle-go-api-project-claims
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  policyName: huddle-go-api-project-claims
+  validationActions: [Deny]

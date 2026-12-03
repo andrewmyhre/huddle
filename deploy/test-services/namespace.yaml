@@ -1,0 +1,9 @@
+# Throwaway Postgres and Redis for huddle-go tests (IMM-2039, IMM-2040).
+# No persistent volumes: a pod restart wipes all data, so tests must create
+# what they need and never rely on leftovers.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: huddle-go-test
+  labels:
+    app.kubernetes.io/part-of: huddle-go

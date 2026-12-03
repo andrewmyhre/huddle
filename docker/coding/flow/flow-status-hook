@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""flow-status-hook - a Cline PostToolUse hook that asks the model for a one-line status on an interval.
+
+Installed as PostToolUse.py in a hooks directory Cline scans. After a tool call,
+if at least FLOW_STATUS_MIN minutes (default 15) have passed since the last ask,
+it returns a contextModification asking the model to start its next message with
+one PROGRESS line, then carry on. flow-progress posts that line to Linear.
+
+Configured only through the environment that flow-issue sets:
+  FLOW_STATUS_STAMP  file whose mtime records the last ask (required; no ask without it)
+  FLOW_STATUS_MIN    minutes between asks, 0 for none
+It never blocks or cancels a tool and always exits 0.
+"""
+import json, os, sys, time
+
+
+def _env(new, old, default):
+    """The FLOW_* name first; the old CLINE_* name still works for one release (IMM-2884)."""
+    if new in os.environ:
+        return os.environ[new]
+    if old in os.environ:
+        print(f"{os.path.basename(sys.argv[0])}: {old} is deprecated, use {new}", file=sys.stderr)
+        return os.environ[old]
+    return default
+
+ASK = ("Status check from the run supervisor: begin your next message with exactly one line in this form, "
+       "then continue your work as before:\n"
+       "PROGRESS: <what you did since the last status line, under 20 words>; next: <what you will do next, under 15 words>")
+
+
+def main():
+    try:
+        sys.stdin.read()
+    except Exception:
+        pass
+    stamp = _env("FLOW_STATUS_STAMP", "CLINE_STATUS_STAMP", "")
+    try:
+        minutes = float(_env("FLOW_STATUS_MIN", "CLINE_STATUS_MIN", "15"))
+    except ValueError:
+        minutes = 0
+    if not stamp or minutes <= 0:
+        print("{}")
+        return
+    now = time.time()
+    try:
+        last = os.path.getmtime(stamp)
+    except OSError:
+        # First tool call of the run: start the clock, do not ask yet.
+        open(stamp, "a").close()
+        print("{}")
+        return
+    if now - last < minutes * 60:
+        print("{}")
+        return
+    os.utime(stamp, (now, now))
+    print(json.dumps({"contextModification": ASK}))
+
+
+try:
+    main()
+except Exception:
+    print("{}")
+sys.exit(0)

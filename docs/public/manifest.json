@@ -1,0 +1,152 @@
+{
+  "title": "Huddle",
+  "summary": "Huddle runs agent sessions for projects: a Go API, a web app, and one harness pod per session with the project's files, tools, MCP servers and permissions. Start with the overview if you are deciding whether to adopt it instead of calling an OpenAI-compatible inference proxy such as llama-swap directly.",
+  "sections": [
+    "Overview",
+    "Go client",
+    "Inside a session",
+    "Reference"
+  ],
+  "pages": [
+    {
+      "slug": "overview",
+      "section": "Overview",
+      "title": "Huddle overview",
+      "description": "What Huddle is, how it works, what it adds over calling llama-swap directly, what it costs, and when not to use it.",
+      "source": "docs/public/overview.md"
+    },
+    {
+      "slug": "client",
+      "section": "Go client",
+      "title": "Client overview",
+      "description": "The Go client for the session API: send a message, wait for the reply or watch events; standard library only.",
+      "source": "client/README.md"
+    },
+    {
+      "slug": "client/getting-started",
+      "section": "Go client",
+      "title": "Getting started",
+      "description": "Install, New and its options, project tokens, organizations, projects and providers, a first message.",
+      "source": "client/docs/getting-started.md"
+    },
+    {
+      "slug": "client/sending-messages",
+      "section": "Go client",
+      "title": "Sending messages",
+      "description": "SendMessage, the MessageBuilder, starting and continuing sessions, queued messages, listing and stopping.",
+      "source": "client/docs/sending-messages.md"
+    },
+    {
+      "slug": "client/structured-output",
+      "section": "Go client",
+      "title": "Structured replies",
+      "description": "SendStructured[T], JSON Schema output and the schemas the server refuses.",
+      "source": "client/docs/structured-output.md"
+    },
+    {
+      "slug": "client/waiting-and-watching",
+      "section": "Go client",
+      "title": "Waiting and watching",
+      "description": "WaitForReply, Watch and its handlers, event kinds, and when a watch ends.",
+      "source": "client/docs/waiting-and-watching.md"
+    },
+    {
+      "slug": "client/session-modes",
+      "section": "Go client",
+      "title": "Session modes",
+      "description": "Single-reply, unattended and fresh turns, and temperature.",
+      "source": "client/docs/session-modes.md"
+    },
+    {
+      "slug": "client/attachments",
+      "section": "Go client",
+      "title": "Attachments",
+      "description": "Files on a message, by URL, and the server's caps.",
+      "source": "client/docs/attachments.md"
+    },
+    {
+      "slug": "client/idempotency",
+      "section": "Go client",
+      "title": "Idempotency keys",
+      "description": "Sending at most once with WithIdempotencyKey.",
+      "source": "client/docs/idempotency.md"
+    },
+    {
+      "slug": "client/questions-and-permissions",
+      "section": "Go client",
+      "title": "Questions and permissions",
+      "description": "What the agent asks a person, the events that carry it, and how to answer.",
+      "source": "client/docs/questions-and-permissions.md"
+    },
+    {
+      "slug": "client/errors",
+      "section": "Go client",
+      "title": "Errors",
+      "description": "Every error the client returns and the status codes the server answers.",
+      "source": "client/docs/errors.md"
+    },
+    {
+      "slug": "client/logging",
+      "section": "Go client",
+      "title": "Logging",
+      "description": "WithLogger with slog, zaplog for zap, the levels, and what is never logged.",
+      "source": "client/docs/logging.md"
+    },
+    {
+      "slug": "agent",
+      "section": "Inside a session",
+      "title": "Agent environment index",
+      "description": "The index of pages every harness carries about its own environment.",
+      "source": "agentdocs/pages/llms.txt"
+    },
+    {
+      "slug": "agent/files",
+      "section": "Inside a session",
+      "title": "Files and sync",
+      "description": "/workspace, the project's Files tab, what persists.",
+      "source": "agentdocs/pages/llms/files.md"
+    },
+    {
+      "slug": "agent/mcp",
+      "section": "Inside a session",
+      "title": "MCP servers",
+      "description": "Project, organization, install and personal tools, and who can add one.",
+      "source": "agentdocs/pages/llms/mcp.md"
+    },
+    {
+      "slug": "agent/network",
+      "section": "Inside a session",
+      "title": "Network",
+      "description": "What a session can reach and how a person widens it.",
+      "source": "agentdocs/pages/llms/network.md"
+    },
+    {
+      "slug": "agent/kubernetes",
+      "section": "Inside a session",
+      "title": "Kubernetes access",
+      "description": "The pod's ServiceAccount, the roles it holds, and how access is requested by pull request.",
+      "source": "agentdocs/pages/llms/kubernetes.md"
+    },
+    {
+      "slug": "agent/secrets",
+      "section": "Inside a session",
+      "title": "Secrets",
+      "description": "Project secrets as environment variables, and how to treat them.",
+      "source": "agentdocs/pages/llms/secrets.md"
+    },
+    {
+      "slug": "agent/participants",
+      "section": "Inside a session",
+      "title": "Participants and approvals",
+      "description": "Who is in a session, held tool calls, who can answer them.",
+      "source": "agentdocs/pages/llms/participants.md"
+    },
+    {
+      "slug": "agent/humans",
+      "section": "Inside a session",
+      "title": "What needs a human",
+      "description": "Every change an agent cannot make itself and who can make it.",
+      "source": "agentdocs/pages/llms/humans.md"
+    }
+  ]
+}

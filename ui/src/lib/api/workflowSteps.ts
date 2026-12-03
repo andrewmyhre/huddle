@@ -1,0 +1,90 @@
+import { ApiError, createApiClient, problemText, type ApiClient } from './index';
+import type { components, paths } from './openapi';
+
+/**
+ * A workflow's steps (IMM-2029, epic IMM-1997): the client the step editor
+ * calls. A step sends one prompt and declares the answers it can return; every
+ * step also has an implicit "Any" output that the server never stores, so it is
+ * not in `answers` and may not be declared. A step may name a skill, by name,
+ * which resolves when the workflow runs. The routes:
+ *
+ *   GET, POST               /api/v1/orgs/{orgID}/workflows/{workflowID}/steps
+ *   GET, PATCH, DELETE      .../steps/{stepID}
+ *
+ * A PATCH sends only what changes; `position` moves the step (0 is first). `answers` is the whole list, and an entry keeps its answer through its id.
+ */
+export type WorkflowStep = components['schemas']['WorkflowStep'];
+/** One declared answer of a step. Its id is stable: a rename keeps it, and links (IMM-2030) will key on it. */
+export type StepAnswer = components['schemas']['StepAnswer'];
+/** An answer as sent: with an id it keeps that answer (a rename or a move), without one it is new, and a step's answer left out of the list is removed. */
+export type AnswerInput = components['schemas']['AnswerInput'];
+
+export const WORKFLOW_STEPS_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}/steps' satisfies keyof paths;
+export const WORKFLOW_STEP_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}' satisfies keyof paths;
+
+/** The implicit output every step has. Shown, never sent. */
+export const ANY_ANSWER = 'Any';
+
+type Problem = ConstructorParameters<typeof ApiError>[2];
+const problemOf = (error: unknown): Problem => (error && typeof error === 'object' ? (error as Problem) : undefined);
+
+export interface StepFields {
+	name: string;
+	prompt: string;
+	answers: AnswerInput[];
+	skill: string;
+}
+
+export interface WorkflowStepsRegistry {
+	list(): Promise<WorkflowStep[]>;
+	create(body: Partial<StepFields> & { name: string }): Promise<WorkflowStep>;
+	patch(stepID: string, body: Partial<StepFields> & { position?: number }): Promise<WorkflowStep>;
+	remove(stepID: string): Promise<void>;
+}
+
+/** The operations over one workflow's steps. */
+export function workflowStepsRegistry(orgID: string, workflowID: string, client?: ApiClient): WorkflowStepsRegistry {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const c = (client ?? createApiClient()) as any;
+	const where = `/api/v1/orgs/${orgID}/workflows/${workflowID}/steps`;
+	const fail = (what: string, response: Response, error: unknown) => new ApiError(response.status, `${what} ${where}`, problemOf(error));
+	const ids = (stepID?: string) => ({ params: { path: { orgID, workflowID, ...(stepID ? { stepID } : {}) } } });
+	return {
+		async list() {
+			const { data, error, response } = await c.GET(WORKFLOW_STEPS_PATH, ids());
+			if (!response.ok || !data) throw fail('GET', response, error);
+			return (data.steps ?? []) as WorkflowStep[];
+		},
+		async create(body) {
+			const { data, error, response } = await c.POST(WORKFLOW_STEPS_PATH, { ...ids(), body });
+			if (!response.ok || !data) throw fail('POST', response, error);
+			return data.step as WorkflowStep;
+		},
+		async patch(stepID, body) {
+			const { data, error, response } = await c.PATCH(WORKFLOW_STEP_PATH, { ...ids(stepID), body });
+			if (!response.ok || !data) throw fail('PATCH', response, error);
+			return data.step as WorkflowStep;
+		},
+		async remove(stepID) {
+			const { error, response } = await c.DELETE(WORKFLOW_STEP_PATH, ids(stepID));
+			if (!response.ok) throw fail('DELETE', response, error);
+		}
+	};
+}
+
+/**
+ * Plain words for a failed step call, by status. A 422 and a 409 carry the
+ * server's own text, shown as text only. `what` is the verb for a 403.
+ */
+export function workflowStepErrorText(e: unknown, what = 'change'): string {
+	if (e instanceof ApiError) {
+		const detail = problemText(e.problem);
+		if (e.status === 422) return detail !== '' ? `That step was not saved: ${detail}` : 'That step was not saved: the server refused its fields.';
+		if (e.status === 409) return detail !== '' ? detail : 'A step with that name already exists in this workflow.';
+		if (e.status === 403) return `You do not have permission to ${what} this workflow’s steps.`;
+		if (e.status === 404) return 'That step or workflow is already gone.';
+		if (detail !== '') return detail;
+		return `The server refused that (${e.status}). Please try again.`;
+	}
+	return 'Something went wrong. Please try again.';
+}

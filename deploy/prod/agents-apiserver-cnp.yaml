@@ -1,0 +1,45 @@
+# Lets every harness pod in huddle-go-prod-agents reach the Kubernetes API server
+# (IMM-2912). Admin-applied, like agents-policy.yaml; the API's Role holds no
+# right on CiliumNetworkPolicies, so it cannot make or change one.
+#
+# Why this exists. Every launch's NetworkPolicy already carries one rule to the
+# API server (an ipBlock of HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS, TCP
+# 6443; IMM-2763). Under Cilium that rule matches nothing: Cilium gives the API
+# server's address the reserved `kube-apiserver` identity, and a Kubernetes
+# NetworkPolicy ipBlock cannot select that identity, even with Cilium's
+# policy-cidr-match-mode set to nodes. Hubble showed the calls as
+# huddle-go-prod-agents -> reserved:kube-apiserver POLICY_DENIED.
+#
+# What it grants. Nothing the per-launch rule did not already intend: the
+# same destination (the API server) on the same port (TCP 6443), for the same
+# pods (harness pods). Cilium unions allow rules across NetworkPolicy and
+# CiliumNetworkPolicy, so this one allow is enough and the per-launch rule
+# stays as it is (it is what admission pins, and what keeps the setting
+# visible in the Network tab). It does not widen egress to any node, pod, the
+# host or the LAN: `kube-apiserver` is the one entity.
+#
+# Off switch: emptying HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS only drops the
+# per-launch rule; this policy still allows the API server. To turn sessions'
+# API server access off, delete it:
+#   kubectl delete ciliumnetworkpolicy harness-apiserver-egress -n huddle-go-prod-agents
+#
+# Selector: component=harness, the label the driver sets on every harness pod
+# and admission requires (huddle-go-api-harness-pods). Not per project.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: harness-apiserver-egress
+  namespace: huddle-go-prod-agents
+  labels:
+    app.kubernetes.io/part-of: huddle-go
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/component: harness
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP

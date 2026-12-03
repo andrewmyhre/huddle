@@ -1,0 +1,38 @@
+# StorageClass read (IMM-2965, epic IMM-2955): a one-rule ClusterRole for the
+# API's own ServiceAccount: get on storageclasses, nothing else (no list, no
+# watch, no write verb, no other resource). StorageClasses are cluster-scoped,
+# so a namespaced Role cannot grant it.
+#
+# At startup the API reads its Claude auth storage class
+# (HUDDLE_CLAUDE_AUTH_STORAGE_CLASS, default longhorn) and refuses one
+# whose reclaim policy is not Delete, since a Retain class would leave a
+# subscription's credential on disk after the claim is deleted
+# (volumes.CheckClaudeAuthClass). Without this role that check can only warn
+# that the class was not verified.
+#
+# Cluster-scoped, so deploy-prod cannot apply it: an admin applies it once
+# (README.md, "Claude subscriptions"), before IMM-2956's API deploys.
+# pipeline_deploy_test.go pins it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: huddle-go-prod-api-storageclass-read
+  labels: { app.kubernetes.io/part-of: huddle-go }
+rules:
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: huddle-go-prod-api-storageclass-read
+  labels: { app.kubernetes.io/part-of: huddle-go }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: huddle-go-prod-api-storageclass-read
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-api
+    namespace: huddle-go-prod

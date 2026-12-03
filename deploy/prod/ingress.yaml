@@ -1,0 +1,46 @@
+# huddle.immutablesoftware.dev: the API's paths go to the API and
+# everything else to the UI, on one origin so the session cookie (HttpOnly,
+# SameSite=Lax, Path /) reaches the API from the UI. TLS ends at Cloudflare's
+# edge (there is no cert-manager here), so there is deliberately no tls:
+# block; the Cloudflare tunnel on the host sends every hostname to
+# ingress-nginx on 127.0.0.1:30080 and this rule matches on the Host header.
+#
+# /files/ (IMM-2447) is the link form of a project file, /files/{project}/{path},
+# which the API answers like the content route. It has the trailing slash on
+# purpose: the upload Ingress turns on use-regex for this host, which makes
+# every Prefix path here a regex prefix, and /files without the slash would
+# also send /filesystem... to the API. "files" is a reserved slug, so no UI
+# route starts with /files/ (server/reserved_slugs.go).
+#
+# /view/ (IMM-2685) is the sandboxed view of a project file,
+# /view/{token}/{path}, which the API serves with a CSP sandbox. It follows the
+# same rule as /files/: the trailing slash is there because of use-regex, and
+# "view" is a reserved slug.
+#
+# Prefix matches whole path segments, so /api covers /api/v1/... but not
+# /apiary. The JSON API lives under /api/v1, so a new API route needs no
+# change here. Only a new path outside /api, /auth and /health would, and it
+# would also need adding to the UI service worker's bypass list
+# (ui/src/lib/sw-policy.ts). deploy-prod applies this file on every manual
+# prod deploy.
+# The conversation event stream (SSE, IMM-2407) needs no annotation here: the API
+# answers it with X-Accel-Buffering: no, which ingress-nginx honours, and sends a
+# keep-alive every 15s, under the 60s default proxy-read-timeout.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: huddle-go
+  namespace: huddle-go-prod
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: huddle.immutablesoftware.dev
+      http:
+        paths:
+          - { path: /api, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /auth, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /health, pathType: Exact, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /files/, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /view/, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: huddle-go-ui, port: { name: http } } } }

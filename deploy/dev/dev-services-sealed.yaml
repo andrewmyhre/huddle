@@ -1,0 +1,16 @@
+# SealedSecret dev-services for huddle-go-dev (strict scope). Keys: postgres-password, redis-password (random hex).
+# Verified at seal time (2026-11-10): applied and the controller unsealed it into Secret dev-services.
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: dev-services
+  namespace: huddle-go-dev
+spec:
+  encryptedData:
+    postgres-password: AgB5HZa5W1iqrAILEABRQgcUIzf9221QaCZsBwpFCJikL8ToJgonKsQTXSME4dE42THspa7hPcSS86mmzJqwqFfznB9U+sWDVZ8a8ABrPX4kinMNFgc+DFtnS/9SsTqmzPPGT/tSL7L4O4rXo+Szzcv5fN+UbP1gVOSLcyrGlip33wsjqaNWrXFCojIHIxOGNffq5XIwyL4yA7Xio7ujboclFX0LVRfUBZVcY8YDBAsXaE9YDkJ9PMabjN7ktByjIev1cMKPkKbIBkkrWFk/plbZ6p5sXNHKLVaSz1lJOnTYAuAFeoMEF60InDjYRs21IJCaPQb7ijKcSztIi+Symq74f0t9bUeFewIA+HG+MZLboa67FtTYjJp/toQl/dKn0A8+tjVQ3T964q5OkfsJg0B47WTmzhf7GxUj/pzAnX/TOQOEPfsx50d0DULKp8zPGD+OM0LACJ+FmR2NFOsxMXp5R686qJKNNO2GMp6OXW+tisGu3KbwWYjdrapq3joulqGKSFzasuqs0ON06gtAwdSFx4fQ71yEG23nKilXxv1K6RExoqomxZyR2/wwncaRbsw/MiowY4DcB5UrAprOvZzJ7UuutXPqaeY749VpbbiHaL6gc732iyd9qSa3eLXjAG0dev2UC2qBmML71D2uXUWEeWzhSySiEXRnPIQYzKtXF6LeKG96BXpmw+mjktgNP5Oqr//nt52HBcXt7gZ0YWY6U8ykiv7i9Ipk9o8khg1q9uhbBvSa7wPofrfW+8EY8Ow=
+    redis-password: AgAN27ZhU+SfB4vUIr0T9Dhia8uvaKPPZi4FjnEASdbDI+Q0OSGeynTAerD15emJVJxnDc9q2hHxhSt6iCphNzx/tYd4wmeGMv34E/IOIwbAkJjljwgcr2EtNJKldpnwh6VIL/kULlvCCWTk1heE06GlJaf9XQ+NpZJfegZ111voNkgFL6HT63ksPaFPLDlR3YXiNJHwggX+O6Y+N3EAFr1XnFOFQuUFIAAV+pmEVF2fJ4bqGYD/2E5JT0a9u4ey3Y6wdXGGtbJGPNwhqpSlQ7zYWFCj4RhRCHidMewAOecidPe6CmgedSlPbiXganwTnq+tBkB9YIuLVRtopC/RP4gBubB/hVONlk7EomLo+A1jq/NbtbUPEhxJZ8HSRSFMu4Go4UGLKZBKNjwgjAYJjMjKPKnOY+AxiWMfrn6KoFBggNMGYK1sCWrckZBNtXFqZj7K4tjTK/8kO4pqIL+DDP4ccF7gynKz05ChiKFUSngtFhMrgINLry3XCKtTKKMXqepG5zdmUIj2AlJDj7y+MEr3tWvt0PAUm55/SvEWeO6zicsoS8tCoqjnRlLFAIfO016Ro2p0pOzs+QW+1IBvdK8OOgB97wG74CGsWHCUvlIFdI94xPUIJi6/ZSLHJr9FBZKBuwaSkX/mZEw8MA0y5cJiIqU+Ew1/hmzCGFbDC9EYU70cZmfdnr0wEAjCWeKNCRWHuUTi0o/KNkYg+1qoFy/Iw/xuCSOQeXFm/kFc33HEuHBWLdIyMiV5uPYdS90Aga0=
+  template:
+    metadata:
+      name: dev-services
+      namespace: huddle-go-dev

@@ -1,0 +1,12 @@
+# Huddle agent docs
+
+> You are an agent in a Huddle session. These short pages say what your environment is, what you can do yourself, and what needs a person. Read only the page you need.
+
+- This session: Read /tmp/huddle-agent/session.md first. It lists what THIS session has (MCP servers, network, secrets by name), MCP servers update live; other facts are as of its start, and a change to them needs a Restart.
+- [Files and sync](llms/files.md): /workspace, the project's Files tab, what persists, what you cannot mount.
+- [MCP servers](llms/mcp.md): project, organization, install and personal tools, and who can add one.
+- [Network](llms/network.md): what you can reach, how a person widens it (the Network tab), Kubernetes access if enabled.
+- [Kubernetes access](llms/kubernetes.md): the pod's ServiceAccount token, namespaces and roles, checking permissions with kubectl auth can-i, the API without kubectl, and what to ask an Organization Admin for.
+- [Secrets](llms/secrets.md): project secrets as environment variables, and how to treat them.
+- [Participants and approvals](llms/participants.md): who is in the session, held tool calls, who can answer them.
+- [What needs a human](llms/humans.md): every change you cannot make yourself, with the exact place in the UI and the role needed.

@@ -1,0 +1,13 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v0.7.0
+_src_path: gh:andrewmyhre/go-web-base
+admin_sub: ''
+dev_host: huddle-dev.immutablesoftware.dev
+dev_namespace: huddle-go-dev
+env_prefix: HUDDLE
+feature_example: false
+github_repo: andrewmyhre/huddle
+go_module: github.com/andrewmyhre/huddle
+project_name: Huddle
+project_slug: huddle-go
+registry: registry.example.com:30500

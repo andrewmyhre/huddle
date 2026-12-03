@@ -1,0 +1,475 @@
+{
+ "portable": [
+  {
+   "pattern": "^[a-z]+$",
+   "match": [
+    "abc"
+   ],
+   "nomatch": [
+    "",
+    "aB",
+    "a\nb"
+   ]
+  },
+  {
+   "pattern": "^\\d{3}-\\d{4}$",
+   "match": [
+    "555-1234"
+   ],
+   "nomatch": [
+    "5551234",
+    "\u0663\u0663\u0663-1234"
+   ]
+  },
+  {
+   "pattern": "^\\w+@\\w+$",
+   "match": [
+    "a_b@c1"
+   ],
+   "nomatch": [
+    "\u00e9@x"
+   ]
+  },
+  {
+   "pattern": "\\bcat\\b",
+   "match": [
+    "a cat."
+   ],
+   "nomatch": [
+    "concat"
+   ]
+  },
+  {
+   "pattern": "\\Bcat",
+   "match": [
+    "concat"
+   ],
+   "nomatch": [
+    "cat"
+   ]
+  },
+  {
+   "pattern": "^(?:ab|cd)*$",
+   "match": [
+    "",
+    "abcd"
+   ],
+   "nomatch": [
+    "ac"
+   ]
+  },
+  {
+   "pattern": "^(?<year>\\d{4})-\\d{2}$",
+   "match": [
+    "2026-11"
+   ],
+   "nomatch": [
+    "26-11"
+   ]
+  },
+  {
+   "pattern": "^a{2,}$",
+   "match": [
+    "aa",
+    "aaaa"
+   ],
+   "nomatch": [
+    "a"
+   ]
+  },
+  {
+   "pattern": "^a{2,3}?b$",
+   "match": [
+    "aab",
+    "aaab"
+   ],
+   "nomatch": [
+    "ab",
+    "aaaab"
+   ]
+  },
+  {
+   "pattern": "^x*?y+?z??$",
+   "match": [
+    "yz",
+    "xxy"
+   ],
+   "nomatch": [
+    "xz"
+   ]
+  },
+  {
+   "pattern": "^[\\t\\n\\r\\f\\v ]*$",
+   "match": [
+    " \t\n\u000b\f\r"
+   ],
+   "nomatch": [
+    "\u00a0",
+    "\ufeff",
+    "\u2003"
+   ]
+  },
+  {
+   "pattern": "^\\x41\\x7a$",
+   "match": [
+    "Az"
+   ],
+   "nomatch": [
+    "az"
+   ]
+  },
+  {
+   "pattern": "^\\p{Lu}\\p{Ll}*$",
+   "match": [
+    "\u00c9lan"
+   ],
+   "nomatch": [
+    "\u00e9lan"
+   ]
+  },
+  {
+   "pattern": "^[^\\n\\r]*$",
+   "match": [
+    "a b"
+   ],
+   "nomatch": [
+    "a\rb",
+    "a\nb"
+   ]
+  },
+  {
+   "pattern": "^[-a-c]+$",
+   "match": [
+    "-ab"
+   ],
+   "nomatch": [
+    "d"
+   ]
+  },
+  {
+   "pattern": "^[a-c-]$",
+   "match": [
+    "-",
+    "b"
+   ],
+   "nomatch": [
+    "d"
+   ]
+  },
+  {
+   "pattern": "^[\\]\\[\\-\\\\\\/]+$",
+   "match": [
+    "]-[\\/"
+   ],
+   "nomatch": [
+    "a"
+   ]
+  },
+  {
+   "pattern": "^\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\/\\^\\$\\\\$",
+   "match": [
+    ".*+?()[]{}|/^$\\"
+   ],
+   "nomatch": [
+    "a"
+   ]
+  },
+  {
+   "pattern": "^[\\d\\w]+$",
+   "match": [
+    "a1_"
+   ],
+   "nomatch": [
+    "-"
+   ]
+  },
+  {
+   "pattern": "^[\\P{L}]+$",
+   "match": [
+    "123"
+   ],
+   "nomatch": [
+    "a"
+   ]
+  },
+  {
+   "pattern": "^\\D\\W$",
+   "match": [
+    "a-"
+   ],
+   "nomatch": [
+    "1-"
+   ]
+  },
+  {
+   "pattern": "^\ud83d\ude00+$",
+   "match": [
+    "\ud83d\ude00\ud83d\ude00"
+   ],
+   "nomatch": [
+    "\ud83d\ude01"
+   ]
+  },
+  {
+   "pattern": "^[\ud83d\ude00-\ud83d\ude02]$",
+   "match": [
+    "\ud83d\ude01"
+   ],
+   "nomatch": [
+    "\ud83d\ude03"
+   ]
+  },
+  {
+   "pattern": "a|^b",
+   "match": [
+    "xa",
+    "b"
+   ],
+   "nomatch": [
+    "xb"
+   ]
+  },
+  {
+   "pattern": "^$",
+   "match": [
+    ""
+   ],
+   "nomatch": [
+    "\n"
+   ]
+  },
+  {
+   "pattern": "^[^a]$",
+   "match": [
+    "\n",
+    "b"
+   ],
+   "nomatch": [
+    "a"
+   ]
+  },
+  {
+   "pattern": "^(a+)+$",
+   "match": [
+    "aaa"
+   ],
+   "nomatch": [
+    "aab"
+   ]
+  },
+  {
+   "pattern": "^\\t\\n\\r\\f\\v$",
+   "match": [
+    "\t\n\r\f\u000b"
+   ],
+   "nomatch": [
+    "\t\n\r\f "
+   ]
+  },
+  {
+   "pattern": "^(a)(b)?$",
+   "match": [
+    "a",
+    "ab"
+   ],
+   "nomatch": [
+    "b"
+   ]
+  },
+  {
+   "pattern": "^(?<a>x)(?<b>y)(?:z)$",
+   "match": [
+    "xyz"
+   ],
+   "nomatch": [
+    "xy"
+   ]
+  }
+ ],
+ "refused": [
+  {
+   "pattern": "\\s",
+   "why": "\\s and \\S"
+  },
+  {
+   "pattern": "[\\S]",
+   "why": "\\s and \\S"
+  },
+  {
+   "pattern": "^.$",
+   "why": "does not mean the same: ECMA-262's excludes"
+  },
+  {
+   "pattern": "^[]a]$",
+   "why": "[] and [^] are empty classes"
+  },
+  {
+   "pattern": "^.+$",
+   "why": "does not mean the same: ECMA-262's excludes"
+  },
+  {
+   "pattern": "(?i)a",
+   "why": "flags such as (?i)"
+  },
+  {
+   "pattern": "(?P<n>a)",
+   "why": "flags such as (?i)"
+  },
+  {
+   "pattern": "(?=a)",
+   "why": "flags such as (?i)"
+  },
+  {
+   "pattern": "(?<1a>x)",
+   "why": "flags such as (?i)"
+  },
+  {
+   "pattern": "\\Aa",
+   "why": "\\A: this is not in the syntax"
+  },
+  {
+   "pattern": "a\\z",
+   "why": "\\z: this is not in the syntax"
+  },
+  {
+   "pattern": "\\Qa\\E",
+   "why": "\\Q: this is not in the syntax"
+  },
+  {
+   "pattern": "\\101",
+   "why": "\\1: this is not in the syntax"
+  },
+  {
+   "pattern": "\\a",
+   "why": "\\a: this is not in the syntax"
+  },
+  {
+   "pattern": "[[:alpha:]]",
+   "why": "a [ inside a class"
+  },
+  {
+   "pattern": "\\pL",
+   "why": "\\p{...} a Unicode general category"
+  },
+  {
+   "pattern": "\\p{Greek}",
+   "why": "\\p{...} a Unicode general category"
+  },
+  {
+   "pattern": "[\\p{Greek}]",
+   "why": "\\p{...} takes a Unicode general category"
+  },
+  {
+   "pattern": "a{,3}",
+   "why": "a literal { must be escaped"
+  },
+  {
+   "pattern": "a{2",
+   "why": "a literal { must be escaped"
+  },
+  {
+   "pattern": "a{x}",
+   "why": "a literal { must be escaped"
+  },
+  {
+   "pattern": "]",
+   "why": "a literal ] must be escaped as \\]"
+  },
+  {
+   "pattern": "}",
+   "why": "a literal } must be escaped as \\}"
+  },
+  {
+   "pattern": "[]a]",
+   "why": "[] and [^] are empty classes"
+  },
+  {
+   "pattern": "[^]",
+   "why": "[] and [^] are empty classes"
+  },
+  {
+   "pattern": "\\-",
+   "why": "\\-: this is not in the syntax"
+  },
+  {
+   "pattern": "\\@",
+   "why": "\\@: this is not in the syntax"
+  },
+  {
+   "pattern": "[\\b]",
+   "why": "\\b inside a class"
+  },
+  {
+   "pattern": "^*",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "$+",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "|?",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "(*)",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "\\b+",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "a**",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "a*{2}",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "a+??",
+   "why": "a quantifier must follow"
+  },
+  {
+   "pattern": "[a-\\d]",
+   "why": "a range's ends must be single characters"
+  },
+  {
+   "pattern": "[\\w-z]",
+   "why": "a range's ends must be single characters"
+  },
+  {
+   "pattern": "[a-b-c]",
+   "why": "a - inside a class must be first, last"
+  },
+  {
+   "pattern": "\\x4",
+   "why": "\\x takes exactly two hex digits"
+  },
+  {
+   "pattern": "[\\x4]",
+   "why": "\\x takes exactly two hex digits"
+  },
+  {
+   "pattern": "\\x{41}",
+   "why": "\\x takes exactly two hex digits"
+  },
+  {
+   "pattern": "a\\",
+   "why": "a trailing backslash"
+  },
+  {
+   "pattern": "[a\\",
+   "why": "a trailing backslash"
+  },
+  {
+   "pattern": "[a",
+   "why": "the class is not closed"
+  },
+  {
+   "pattern": "(?<a>x)(?<a>y)",
+   "why": "the group name \"a\" is used twice"
+  }
+ ]
+}

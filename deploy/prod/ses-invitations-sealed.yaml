@@ -1,0 +1,18 @@
+# SealedSecret huddle-go-ses-invitations for namespace huddle-go-prod (strict scope). IMM-2690.
+# Keys: access-key-id, secret-access-key. IAM user email-sender (group emailer, ses:SendEmail), created by the owner 2026-12-02.
+# Verified at seal time (2026-12-02): access key id is 20 chars with the AKIA prefix, secret is 40 chars. Read by api.yaml as HUDDLE_SES_* (optional).
+---
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: huddle-go-ses-invitations
+  namespace: huddle-go-prod
+spec:
+  encryptedData:
+    access-key-id: AgBIydvuk1ZYEEucAT3sYyjpgxZ4h7+zSqJwSvvj71j38LamyPCnIuspWhAynjrxdsL3IiB8ne00ZpsXbKJnRT2WCzrlm60mSb87mBxSuoJqa0IK5z1aW6CwxMr6h78B+R9a0W4LaBrJbMi61awBTlfwrriKm+d6mV0FwnLxDcaJoZhH7sHMFwJMTYXRxokKDX6CfJFoWa0SaiqwnagAHTYKFnrQTueAc/ePfQm1wtSfmdqWDvr21WUmEMmWdfG85djiGgPgUGWQ8Mq0F5wL4fEHTnKFJjsZ2JkJ9dTDWJ8pvVl7tUV8jnx/PWLVpvTlKz8ERoGPGmHxMDLLOw8huXLq6MlTXI5o3pKK6YQmNAOjKSmE1tYwIc0+4i2U/+Lqa5MRuJd7EJ/69JnOr9/bB2/lNqfTrxjNDfgyKj28jy1uUp+B0dwXlapOYT3cvgCI+2A1NUxZDBW7AbrQ6nCbWJYPcxFxfeYtqdQsiTSODYQhy1loRBJ1XUVO4YbiD1QRvzYWZ/1khWOWadGEA4XNafIDJDMMdeh+CCip0Wz72XM+Ocaiwb5ZQa0xpCmgoL/NOjDUE9I1XjuX64WphRCHTDnTr6FdctHOskRHxb8yGnclsRxm00zNbGG5KAv03hHI0dCNGeWKeuGdoQ3slZnetNXtocoi6tOBe6rUwi1q67D7Sh9Vp5dn5lFyCOQLDcROMc5Xb7H/DEG1xzjepfgMHxCMsueGcQ==
+    secret-access-key: AgB15S4Ylrxjm0Tnf6K2fN25YK8gGZ3BljPMfIPvdOW8jgLAfCHdl8Ok33SsaHIeOxSzSYxmR3LsRvtf4ACZ0D0aoMxJ8lShNhd1LDwgJuVvEpTvU3QoVTesrLpVKHlQcEZcBG+wk2LHMAJj7y4PwX56xILiaYbgBVPkHVdpCXLAEqfAfjSBecmR0NtKuxxlvFEuoxwH/AyRvucD9KJ7RBVrzDxK3lfLCXNQ+w3kVf3KUu2kom/uWU/v7/UfbQ9HqZ5m53lBwTfMIx1GkS2B/IZxuJBVSfeWZ/jHwOU0KFXX0SnssU61yf73MbF6wvbxwGtTFWUBPrpsfHpY4T3qMsJj1kW2Q0CXRUgQn7ZRV33JOAEBDlWTY0Cdb4l+7k5DcoP+URMdWYbKBy9rBRFoW6EtFVuXPmwFnH7tP0SQ6sl8zb7LJaGs8DpCImn0WK3ozTIW7uU7fegprhvTnX44LYFqzgowARRYJnG7+SiirbLB2BEDhVMUx4QU8b9EK31rkmIh7PwDWklImCo3tCybeT/C63qOxlX8CJbcZ37+iriuJfAW31WC6KW5OI3DrYY+IDNYzqW/B5EJK3s4JukK8yAT9DjwCBErAm3IHldXWDGc7FS7REJxjZR9N4Ym5hBb1KIsAenHoL51pwq+rEs9Qtt3VwnCV5lc0xFdlyQmxyl15SPMVqDuvQw6iNe8yTtmrW6Fq1+22tfm0Gulykoktf7I/dnU9VvAvs0K7dPbEnLqSvq/nPJyNar7
+  template:
+    metadata:
+      name: huddle-go-ses-invitations
+      namespace: huddle-go-prod

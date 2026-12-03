@@ -1,0 +1,36 @@
+#!/usr/bin/env -S python3 -I
+"""flow-excerpt - cut a test or CI log down to what a model needs to see.
+
+    some-command 2>&1 | flow-excerpt [max-chars]
+
+A CI test step can run to 4MB, and the model's context is about 65k tokens. This
+strips colour codes, then keeps everything from the first vitest failure header
+or TypeScript error to the end, which holds the failures and the summary. With no
+such line, as when an install fails and no test runs, it keeps the last 150 lines.
+Anything still over the limit loses its middle, and says so.
+"""
+import re
+import sys
+
+MAX = int(sys.argv[1]) if len(sys.argv) > 1 else 12000
+text = sys.stdin.buffer.read().decode("utf-8", "ignore").replace("�", "")
+text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+text = re.sub(r"[^\S\n\t ]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
+lines = [line.rstrip() for line in text.split("\n")]
+
+start = next((i for i, l in enumerate(lines) if re.search(r"Failed (Suites|Tests) \d+", l)), None)
+if start is None:
+    start = next((i for i, l in enumerate(lines) if re.search(r"error TS\d+", l)), None)
+if start is None:
+    start = max(0, len(lines) - 150)
+
+kept = []
+for line in lines[start:]:
+    if line or (kept and kept[-1]):
+        kept.append(line)
+out = "\n".join(kept).strip("\n")
+if len(out) > MAX:
+    head, tail = MAX * 3 // 4, MAX // 4
+    out = f"{out[:head]}\n\n[... {len(out) - head - tail} characters cut ...]\n\n{out[-tail:]}"
+if out:
+    print(out)

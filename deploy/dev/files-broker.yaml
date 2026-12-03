@@ -1,0 +1,73 @@
+# The files broker (cmd/huddle-files, IMM-2423): one pod in the agents
+# namespace that serves every project's files from the shared NFS export
+# (files-broker-infra.yaml). The image below is a placeholder: deploy-dev
+# replaces `sha256:set-by-pipeline` with the digest of the image the main
+# push built (build-files records it for this same pipeline) in a temporary copy and
+# patches this Deployment as ServiceAccount huddle-files-deployer, but only if
+# an admin created it first (that account may get and patch it, never create
+# it; files-broker-rbac.yaml). It is always a digest, never a tag, and the
+# admission policy refuses a tag. Do not `kubectl apply` this file by hand
+# without rendering the digest (README.md).
+#
+# The pod must satisfy the huddle-go-agents-files-guard admission policy
+# (agents-policy.yaml): it is the only pod shape allowed to reach storage in
+# this namespace, and the policy pins this manifest's image repository (by
+# digest), its single claim, its environment names, its security context and
+# its limits. TestFilesBrokerPodIsAdmitted evaluates that policy against this
+# file, so editing the pod template here without the policy fails CI.
+#
+# The token comes from Secret huddle-files-token (key token), sealed by an
+# admin (README.md). Until it exists the container stays in
+# CreateContainerConfigError; nothing breaks, because nothing calls the broker
+# yet (IMM-2425).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huddle-files
+  namespace: huddle-go-agents
+  labels: { app.kubernetes.io/name: huddle-files, app.kubernetes.io/component: files-broker, app.kubernetes.io/part-of: huddle-go }
+spec:
+  replicas: 1
+  # One pod at a time: the quota has room for exactly one broker.
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: huddle-files } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: huddle-files, app.kubernetes.io/component: files-broker, app.kubernetes.io/part-of: huddle-go }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: files
+          image: ${HUDDLE_REGISTRY}/huddle-go-files@sha256:set-by-pipeline
+          env:
+            - { name: HUDDLE_FILES_ROOT, value: /data }
+            - { name: HUDDLE_FILES_LOG_LEVEL, value: info }
+            - name: HUDDLE_FILES_TOKEN
+              valueFrom: { secretKeyRef: { name: huddle-files-token, key: token } }
+          ports:
+            - { name: http, containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: root, mountPath: /data }
+      volumes:
+        - name: root
+          persistentVolumeClaim: { claimName: huddle-files-root }

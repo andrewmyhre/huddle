@@ -1,0 +1,508 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import WorkflowSteps from './WorkflowSteps.svelte';
+import { ApiError } from '$lib/api';
+import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
+import { workflowLinksRegistry, type WorkflowGraphLinks, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
+
+// A workflow's step editor (IMM-2029, epic IMM-1997): one component over a
+// registry. The registry is replaced here; its own calls are tested in
+// api/workflowSteps.test.ts.
+
+vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowStepsRegistry: vi.fn() };
+});
+vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowLinksRegistry: vi.fn() };
+});
+Element.prototype.scrollIntoView = vi.fn();
+
+const registryMock = vi.mocked(workflowStepsRegistry);
+const linksMock = vi.mocked(workflowLinksRegistry);
+const ORG = '33333333-3333-4333-8333-333333333333';
+const WF = '11111111-1111-4111-8111-111111111111';
+
+const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
+	({
+		id: 's1',
+		workflow_id: WF,
+		name: 'Code',
+		prompt: 'write the change',
+		answers: [
+			{ id: 'a-done', label: 'done' },
+			{ id: 'a-stuck', label: 'stuck' }
+		],
+		skill: 'issue-flow',
+		position: 0,
+		created_by: 'u1',
+		updated_by: 'u1',
+		created_at: '2026-12-01T00:00:00Z',
+		updated_at: '2026-12-01T00:00:00Z',
+		...over
+	}) as WorkflowStep;
+
+const VALID = { ok: true, warnings: [] };
+function stubLinks(graph: Partial<WorkflowGraphLinks> = {}, over: Partial<WorkflowLinksRegistry> = {}): WorkflowLinksRegistry {
+	const reg: WorkflowLinksRegistry = {
+		list: vi.fn(async () => ({ links: [], validation: VALID, ...graph })),
+		set: vi.fn(async (from, answer, to) => ({ id: 'new', workflow_id: WF, from_step_id: from, answer_id: answer, to_step_id: to }) as WorkflowStepLink),
+		remove: vi.fn(async () => undefined),
+		...over
+	};
+	linksMock.mockReturnValue(reg);
+	return reg;
+}
+
+function stub(over: Partial<WorkflowStepsRegistry> = {}): WorkflowStepsRegistry {
+	stubLinks();
+	const reg: WorkflowStepsRegistry = {
+		list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', position: 1 })]),
+		create: vi.fn(async (b) => step({ id: 's3', name: b.name })),
+		patch: vi.fn(async (id, b) => step({ id, name: b.name ?? 'x' })),
+		remove: vi.fn(async () => undefined),
+		...over
+	};
+	registryMock.mockReturnValue(reg);
+	return reg;
+}
+
+const mount = (canManage: boolean, loadSkills?: () => Promise<string[]>) => render(WorkflowSteps, { orgID: ORG, workflowID: WF, canManage, ...(loadSkills ? { loadSkills } : {}) });
+async function row(name: string): Promise<HTMLElement> {
+	const list = await screen.findByRole('list', { name: 'Workflow steps' });
+	return within(list).getByText(name, { selector: '.name' }).closest('li') as HTMLElement;
+}
+const problem = (status: number, detail?: string) => new ApiError(status, 'x', detail ? { type: 'about:blank', detail } : undefined);
+const submit = () => fireEvent.click(screen.getByRole('button', { name: /^(Add|Save) step$/ }));
+const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(cleanup);
+
+describe('the step list', () => {
+	it('lists the steps in order over this workflow’s registry, each with its prompt, skill, declared answers and the implicit Any', async () => {
+		const reg = stub();
+		mount(false);
+		const code = await row('Code');
+		expect(registryMock).toHaveBeenCalledWith(ORG, WF);
+		expect(reg.list).toHaveBeenCalledTimes(1);
+		expect(within(code).getByText('write the change')).toBeTruthy();
+		expect(within(code).getByText('Skill: issue-flow')).toBeTruthy();
+		const answers = [...within(code).getByRole('list', { name: 'Answers of Code' }).querySelectorAll('.answer')].map((li) => li.textContent);
+		expect(answers).toEqual(['done', 'stuck', 'Any']);
+		// A step with no declared answers still shows its Any, and no empty prompt or skill line.
+		const check = await row('Check');
+		expect([...within(check).getByRole('list', { name: 'Answers of Check' }).querySelectorAll('.answer')].map((li) => li.textContent)).toEqual(['Any']);
+		expect(within(check).queryByText(/^Skill:/)).toBeNull();
+		expect(check.querySelector('.prompt')).toBeNull();
+		const names = [...document.querySelectorAll('ol li .name')].map((e) => e.textContent);
+		expect(names).toEqual(['Code', 'Check']);
+	});
+
+	it('shows a reader no controls at all', async () => {
+		stub();
+		mount(false);
+		await row('Code');
+		expect(screen.queryByRole('button')).toBeNull();
+		expect(screen.queryByRole('form')).toBeNull();
+	});
+
+	it('says there are no steps yet', async () => {
+		stub({ list: vi.fn(async () => []) });
+		mount(false);
+		expect((await screen.findByText('This workflow has no steps yet.')).textContent).toBeTruthy();
+	});
+
+	it('treats a null answers list as none', async () => {
+		stub({ list: vi.fn(async () => [step({ answers: null as never })]) });
+		mount(false);
+		const r = await row('Code');
+		expect([...r.querySelectorAll('.answer')].map((li) => li.textContent)).toEqual(['Any']);
+	});
+
+	it.each([
+		[403, 'You do not have permission to see this workflow’s steps.'],
+		[500, 'Could not load the steps. Please try again.']
+	])('says why a %i load failed', async (status, text) => {
+		stub({ list: vi.fn(async () => Promise.reject(problem(status))) });
+		mount(false);
+		expect((await screen.findByRole('alert')).textContent).toBe(text);
+	});
+});
+
+describe('adding a step', () => {
+	it('sends the trimmed name, the prompt, the non-blank answers and the skill, then reloads and says so', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.input(field('Name'), { target: { value: '  Review ' } });
+		await fireEvent.input(field('Prompt'), { target: { value: 'review it' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 1'), { target: { value: ' blocking ' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 3'), { target: { value: 'clean' } });
+		await fireEvent.input(field('Skill (optional)'), { target: { value: ' code-review ' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledTimes(1));
+		// The blank second row is left out, and everything is trimmed.
+		expect(reg.create).toHaveBeenCalledWith({ name: 'Review', prompt: 'review it', answers: [{ label: 'blocking' }, { label: 'clean' }], skill: 'code-review' });
+		expect((await screen.findByRole('status')).textContent).toBe('Review added.');
+		expect(reg.list).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole('form')).toBeNull();
+	});
+
+	it('refuses a blank name without calling the server', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toBe('Give the step a name.');
+		expect(reg.create).not.toHaveBeenCalled();
+	});
+
+	it('shows the server’s refusal of an answer named Any, and keeps the form open with what was typed', async () => {
+		stub({ create: vi.fn(async () => Promise.reject(problem(422, '"Any" is reserved'))) });
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.input(field('Name'), { target: { value: 'X' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 1'), { target: { value: 'any' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toBe('That step was not saved: "Any" is reserved');
+		expect(field('Name').value).toBe('X');
+		expect(field('Answer 1').value).toBe('any');
+	});
+
+	it('removes an answer row, and stops offering more at 20', async () => {
+		stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 1'), { target: { value: 'first' } });
+		await fireEvent.input(field('Answer 2'), { target: { value: 'second' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove answer 1' }));
+		expect(field('Answer 1').value).toBe('second');
+		expect(screen.queryByLabelText('Answer 2')).toBeNull();
+		for (let i = 0; i < 19; i++) await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		expect((screen.getByRole('button', { name: 'Add an answer' }) as HTMLButtonElement).disabled).toBe(true);
+	});
+
+	it('cancels the form', async () => {
+		stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		expect(screen.queryByRole('form')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Add a step' })).toBeTruthy();
+	});
+});
+
+describe('the skill picker', () => {
+	it('offers the loaded names, sorted and without repeats, and accepts a name that is not among them', async () => {
+		const reg = stub();
+		mount(true, async () => ['zeta', 'alpha', 'zeta']);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await waitFor(() => expect(document.querySelectorAll('#step-skill-options option').length).toBe(2));
+		expect([...document.querySelectorAll('#step-skill-options option')].map((o) => o.getAttribute('value'))).toEqual(['alpha', 'zeta']);
+		expect(field('Skill (optional)').getAttribute('list')).toBe('step-skill-options');
+		expect(screen.getByText(/project’s own skills are looked up when the workflow runs/)).toBeTruthy();
+		await fireEvent.input(field('Name'), { target: { value: 'N' } });
+		await fireEvent.input(field('Skill (optional)'), { target: { value: 'a-project-only-skill' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith(expect.objectContaining({ skill: 'a-project-only-skill' })));
+	});
+
+	it('still takes a typed name when the list cannot be loaded', async () => {
+		stub();
+		mount(true, async () => Promise.reject(new Error('403')));
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		expect(document.querySelectorAll('#step-skill-options option').length).toBe(0);
+		expect(field('Skill (optional)')).toBeTruthy();
+	});
+});
+
+describe('editing a step', () => {
+	it('opens with the step’s values and sends all four fields, with the ones kept', async () => {
+		const reg = stub();
+		mount(true);
+		const r = await row('Code');
+		await fireEvent.click(within(r).getByRole('button', { name: /Edit/ }));
+		expect(field('Name').value).toBe('Code');
+		expect(field('Prompt').value).toBe('write the change');
+		expect(field('Answer 1').value).toBe('done');
+		expect(field('Answer 2').value).toBe('stuck');
+		expect(field('Skill (optional)').value).toBe('issue-flow');
+		await fireEvent.input(field('Name'), { target: { value: 'Build' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect(reg.patch).toHaveBeenCalledWith('s1', { name: 'Build', prompt: 'write the change', answers: [
+				{ id: 'a-done', label: 'done' },
+				{ id: 'a-stuck', label: 'stuck' }
+			], skill: 'issue-flow' });
+		expect((await screen.findByRole('status')).textContent).toBe('Build saved.');
+	});
+
+	it('keeps an answer’s id through a rename and a removal, and sends a new answer without one', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('Answer 1'), { target: { value: 'finished' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove answer 2' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 2'), { target: { value: 'new one' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ answers: [{ id: 'a-done', label: 'finished' }, { label: 'new one' }] }));
+	});
+
+	it('clears the skill by sending an empty one', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('Skill (optional)'), { target: { value: '' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ skill: '' })));
+	});
+
+	it('shows a 409 in the server’s words and closes the form and reloads on a 404', async () => {
+		const patch = vi.fn().mockRejectedValueOnce(problem(409, 'a step with that name already exists in this workflow')).mockRejectedValueOnce(problem(404));
+		const reg = stub({ patch });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toBe('a step with that name already exists in this workflow');
+		expect(screen.getByRole('form', { name: 'Edit a step' })).toBeTruthy();
+		await submit();
+		await waitFor(() => expect(screen.queryByRole('form')).toBeNull());
+		expect(reg.list).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('moving a step', () => {
+	it('moves a step up or down by one place and reloads', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Move down/ }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { position: 1 }));
+		expect((await screen.findByRole('status')).textContent).toBe('Code moved to place 2.');
+		expect(reg.list).toHaveBeenCalledTimes(2);
+		await fireEvent.click(within(await row('Check')).getByRole('button', { name: /Move up/ }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s2', { position: 0 }));
+	});
+
+	it('cannot move the first step up or the last one down', async () => {
+		stub();
+		mount(true);
+		expect((within(await row('Code')).getByRole('button', { name: /Move up/ }) as HTMLButtonElement).disabled).toBe(true);
+		expect((within(await row('Code')).getByRole('button', { name: /Move down/ }) as HTMLButtonElement).disabled).toBe(false);
+		expect((within(await row('Check')).getByRole('button', { name: /Move down/ }) as HTMLButtonElement).disabled).toBe(true);
+		expect((within(await row('Check')).getByRole('button', { name: /Move up/ }) as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it('says why a move failed, and reloads when the step is gone', async () => {
+		const reg = stub({ patch: vi.fn(async () => Promise.reject(problem(404))) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Move down/ }));
+		expect((await screen.findByRole('alert')).textContent).toBe('That step or workflow is already gone.');
+		expect(reg.list).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('deleting a step', () => {
+	it('asks first, names the step, and deletes only on confirm', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Delete/ }));
+		expect(screen.getByRole('alertdialog').textContent).toContain('Delete Code?');
+		expect(reg.remove).not.toHaveBeenCalled();
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+		expect(reg.remove).not.toHaveBeenCalled();
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Delete/ }));
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('s1'));
+		expect((await screen.findByRole('status')).textContent).toBe('Code deleted.');
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('shows a refusal and reloads when the step was already gone', async () => {
+		const reg = stub({ remove: vi.fn(async () => Promise.reject(problem(404))) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Delete/ }));
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+		expect((await screen.findByRole('alert')).textContent).toBe('That step or workflow is already gone.');
+		expect(reg.list).toHaveBeenCalledTimes(2);
+	});
+
+	it('closes the open edit form when its step is deleted', async () => {
+		stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		expect(screen.getByRole('form')).toBeTruthy();
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Delete/ }));
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+		await waitFor(() => expect(screen.queryByRole('form')).toBeNull());
+	});
+});
+
+// Links (IMM-2030): a target picker on every output, the verdict inline.
+describe('linking steps', () => {
+	const link = (over: Partial<WorkflowStepLink>): WorkflowStepLink =>
+		({ id: 'l1', workflow_id: WF, from_step_id: 's1', answer_id: null, to_step_id: null, created_by: 'u', created_at: '2026-12-01T00:00:00Z', ...over }) as WorkflowStepLink;
+	const picker = (r: HTMLElement, label: string, stepName = 'Code') => within(r).getByLabelText(`Next step after ${label} of ${stepName}`) as HTMLSelectElement;
+
+	it('offers every output, each declared answer and Any, a picker of the workflow’s steps, End and no link, set from the links', async () => {
+		stub();
+		stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' }), link({ id: 'l2', answer_id: null, to_step_id: null })] });
+		mount(true);
+		const code = await row('Code');
+		const done = picker(code, 'done');
+		expect([...done.options].map((o) => `${o.value}:${o.textContent}`)).toEqual([':Follows Any', 's1:Code', 's2:Check', 'end:End']);
+		expect(done.value).toBe('s2');
+		expect(picker(code, 'Any').value).toBe('end');
+		expect([...picker(code, 'Any').options][0].textContent).toBe('Ends the run (no link)');
+		expect(picker(code, 'stuck').value).toBe('');
+	});
+
+	it('links an answer to a step, Any to End and clears a link, one request each, then reloads the verdict', async () => {
+		stub();
+		const reg = stubLinks({ links: [link({ id: 'l9', answer_id: 'a-stuck', to_step_id: 's2' })] });
+		mount(true);
+		const code = await row('Code');
+		await fireEvent.change(picker(code, 'done'), { target: { value: 's2' } });
+		await waitFor(() => expect(reg.set).toHaveBeenCalledWith('s1', 'a-done', 's2'));
+		await fireEvent.change(picker(code, 'Any'), { target: { value: 'end' } });
+		await waitFor(() => expect(reg.set).toHaveBeenCalledWith('s1', null, null));
+		await fireEvent.change(picker(code, 'stuck'), { target: { value: '' } });
+		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('l9'));
+		expect(reg.set).toHaveBeenCalledTimes(2);
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(4));
+	});
+
+	it('clearing an output that has no link calls nothing', async () => {
+		stub();
+		const reg = stubLinks();
+		mount(true);
+		const code = await row('Code');
+		await fireEvent.change(picker(code, 'done'), { target: { value: '' } });
+		expect(reg.remove).not.toHaveBeenCalled();
+		expect(reg.set).not.toHaveBeenCalled();
+	});
+
+	it('shows the server’s words when a link is refused and reloads', async () => {
+		stub();
+		const reg = stubLinks({}, { set: vi.fn(async () => Promise.reject(problem(422, 'to_step_id is not a step of this workflow'))) });
+		mount(true);
+		const code = await row('Code');
+		await fireEvent.change(picker(code, 'done'), { target: { value: 's2' } });
+		expect((await screen.findByRole('alert')).textContent).toBe('That link was not saved: to_step_id is not a step of this workflow');
+		expect(reg.list).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows the warnings on the step they are about, as warnings and not errors, with a summary', async () => {
+		stub();
+		stubLinks({
+			validation: {
+				ok: false,
+				warnings: [
+					{ kind: 'unreachable', step_id: 's2', message: 'step "Check" cannot be reached from the first step' },
+					{ kind: 'no_exit', step_id: 's2', message: 'step "Check" is in a loop with no way out' }
+				]
+			}
+		});
+		mount(false);
+		const check = await row('Check');
+		expect([...check.querySelectorAll('.warning')].map((e) => e.textContent)).toEqual([
+			'step "Check" cannot be reached from the first step',
+			'step "Check" is in a loop with no way out'
+		]);
+		expect((await row('Code')).querySelector('.warning')).toBeNull();
+		expect((await screen.findByText(/Check this workflow/)).textContent).toContain('2 warnings');
+		// Warnings are not errors: nothing is an alert, and the wording never says the workflow cannot run or be saved.
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(document.body.textContent).not.toMatch(/cannot run|problem|dead end/i);
+		cleanup();
+		stub();
+		stubLinks({ validation: { ok: false, warnings: [{ kind: 'no_exit', step_id: 's1', message: 'm' }] } });
+		mount(false);
+		expect((await screen.findByText(/Check this workflow/)).textContent).toContain('1 warning.');
+		cleanup();
+		stub();
+		mount(false);
+		expect((await screen.findByText('No warnings.')).textContent).toBeTruthy();
+	});
+
+	it('shows a reader the targets as text, with no picker, and an unlinked answer following Any', async () => {
+		stub();
+		stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' }), link({ id: 'l2', answer_id: null, to_step_id: 's1' })] });
+		mount(false);
+		const code = await row('Code');
+		expect(within(code).queryByRole('combobox')).toBeNull();
+		const text = [...code.querySelectorAll('.output')].map((o) => `${o.querySelector('.answer')?.textContent}>${o.querySelector('.target-text')?.textContent}`);
+		expect(text).toEqual(['done>Check', 'stuck>Code (follows Any)', 'Any>Code']);
+	});
+
+	it('reads an Any link to End as End, an unlinked output as ending the run and a link to a deleted step by that name', async () => {
+		stub();
+		stubLinks({ links: [link({ id: 'l1', answer_id: null, to_step_id: null }), link({ id: 'l2', answer_id: 'a-done', to_step_id: 'gone' })] });
+		mount(false);
+		const code = await row('Code');
+		const text = [...code.querySelectorAll('.output')].map((o) => o.querySelector('.target-text')?.textContent);
+		expect(text).toEqual(['a deleted step', 'End (follows Any)', 'End']);
+		const check = await row('Check');
+		expect(check.querySelector('.target-text')?.textContent).toBe('Ends the run');
+	});
+
+	it('shows an answer with no link and no Any link as ending the run, to a reader and in the picker', async () => {
+		stub();
+		stubLinks({ links: [link({ id: 'l2', answer_id: 'a-done', to_step_id: 's2' })] });
+		mount(false);
+		const code = await row('Code');
+		const text = [...code.querySelectorAll('.output')].map((o) => `${o.querySelector('.answer')?.textContent}>${o.querySelector('.target-text')?.textContent}`);
+		expect(text).toEqual(['done>Check', 'stuck>Ends the run', 'Any>Ends the run']);
+		cleanup();
+		stub();
+		stubLinks({ links: [link({ id: 'l2', answer_id: 'a-done', to_step_id: 's2' })] });
+		mount(true);
+		expect(picker(await row('Code'), 'Any').value).toBe('');
+	});
+
+	it('says so when the links cannot be loaded, and still shows the steps', async () => {
+		stub();
+		stubLinks({}, { list: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(false);
+		expect((await screen.findByRole('alert')).textContent).toBe('Could not load the links. Please try again.');
+		await row('Code');
+		cleanup();
+		stub();
+		stubLinks({}, { list: vi.fn(async () => Promise.reject(problem(403))) });
+		mount(false);
+		expect((await screen.findByRole('alert')).textContent).toBe('You do not have permission to see this workflow’s links.');
+	});
+
+	it('reloads the links after a step is deleted, which removes the links to it', async () => {
+		stub();
+		const reg = stubLinks();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Delete/ }));
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
+	});
+
+	it('has a picker for each of the four outputs of the two steps', async () => {
+		stub();
+		stubLinks();
+		mount(true);
+		await row('Code');
+		expect(document.querySelectorAll('select.target').length).toBe(4);
+	});
+});

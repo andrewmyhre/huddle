@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<!-- interactive-widget=resizes-content makes the layout viewport (and dvh) shrink for the on-screen
+		     keyboard, so the sticky composer and the 100dvh panels (activity) stay above it. Chrome/Android 108+
+		     and Firefox honour it; iOS Safari ignores it and keeps its own behaviour. -->
+		<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+		<link rel="icon" type="image/svg+xml" href="%sveltekit.assets%/favicon.svg" />
+		<link rel="apple-touch-icon" href="%sveltekit.assets%/icons/icon-192.png" />
+		<link rel="manifest" href="%sveltekit.assets%/manifest.webmanifest" />
+		<!-- The browser bar follows the system setting like the page does (IMM-2595): each value is that mode's --page. A forced theme (IMM-2710) points both at its own. -->
+		<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)" />
+		<!-- The user's theme (IMM-2710) and palette (IMM-2802), applied before first paint so a forced Light or Dark never
+		     flashes the other and a chosen palette never flashes Soft. It reads the last applied values from
+		     localStorage (a cache only: the server settings are the truth and ui/src/lib/theme.ts and palette.ts replace
+		     them once the settings load). Any failure, a blocked store or a theme that is not light or dark, leaves the
+		     page following the system. A cached palette that is not one of the ids below is ignored, and with none the
+		     page has no data-palette: app.css's palettes answer with Soft, the default. PAGE is each palette's --page,
+		     light then dark (palettes.generated.ts): the two theme-color metas take the chosen palette's, or Soft's, so
+		     the browser bar matches the page. Keep it in step with applyTheme and applyPalette: theme.test.ts and
+		     palette.test.ts run this exact script against them. The CSP allows it by hash (docs/ui-csp.md). -->
+		<script>
+			(function () {
+				var PAGE = {
+					'baseline': ['#ffffff', '#121212'],
+					'paper': ['#faf5ea', '#1c1814'],
+					'slate-pro': ['#f5f7fa', '#0f1623'],
+					'terminal': ['#f4f7f2', '#050805'],
+					'high-contrast': ['#ffffff', '#000000'],
+					'pastel-mint': ['#f2faf6', '#14201b'],
+					'earth': ['#f3eee3', '#1a1c14'],
+					'ink-mono': ['#fafafa', '#0b0b0b'],
+					'nordic': ['#eceff4', '#2e3440'],
+					'solar': ['#fdf6e3', '#002b36'],
+					'sunset': ['#fff4ee', '#1f1210'],
+					'ocean': ['#f3fafa', '#0a1719'],
+					'lavender': ['#f7f4fd', '#14111f'],
+					'newsprint': ['#ffffff', '#121212'],
+					'vampire': ['#f8f7fc', '#282a36'],
+					'forest': ['#f1f6f1', '#0d1a11'],
+					'brutalist': ['#fffbe6', '#111111'],
+					'soft': ['#e8ecf1', '#1e222b'],
+					'rose': ['#fdf3f5', '#1d1014'],
+					'amber': ['#f7f0dc', '#0c0a04']
+				};
+				var pal = 'soft';
+				var t = '';
+				try {
+					var p = localStorage.getItem('huddle.palette');
+					if (p && Object.prototype.hasOwnProperty.call(PAGE, p)) {
+						pal = p;
+						document.documentElement.setAttribute('data-palette', p);
+					}
+					t = localStorage.getItem('huddle.theme');
+				} catch (e) {}
+				try {
+					if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+					else t = '';
+					var m = document.querySelectorAll('meta[name="theme-color"]');
+					for (var i = 0; i < m.length; i++) {
+						var dark = (m[i].getAttribute('media') || '').indexOf('(prefers-color-scheme: dark)') > -1;
+						var own = PAGE[pal][dark ? 1 : 0];
+						m[i].setAttribute('data-system-content', own);
+						m[i].setAttribute('content', t ? PAGE[pal][t === 'dark' ? 1 : 0] : own);
+					}
+				} catch (e) {}
+			})();
+		</script>
+		<title>Huddle</title>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div class="app-root">%sveltekit.body%</div>
+	</body>
+</html>

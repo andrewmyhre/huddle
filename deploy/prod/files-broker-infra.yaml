@@ -1,0 +1,78 @@
+# The cluster side of the files broker (IMM-2423): the static NFS volume that
+# holds every project's files claim, the claim the broker mounts, its Service
+# and its NetworkPolicy. Cluster-scoped objects (the PV) and storage are
+# outside the deployer's reach, so an admin applies this file once
+# (README.md, "Files broker"); deploy-prod never does.
+#
+# Layout: the nfs StorageClass (homelab csi-driver-nfs) makes every project's
+# files claim a folder /data/k8s-nfs/<namespace>/<claim name> on
+# the control host, so this volume mounts the namespace's folder and the broker
+# sees project-<id>-files for every project (broker.ProjectFolder). The
+# folder must exist before the pod starts (README.md step 1).
+#
+# The PV is pinned to its claim with claimRef and the claim to the PV with
+# volumeName, so nothing else can bind either. storageClassName is "" on both
+# so the default class does not interfere. Capacity is a label: NFS enforces
+# no quota. Retain: deleting the claim never deletes the files.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: huddle-go-prod-agents-files-root
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  capacity: { storage: 1Ti }
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: [nfsvers=4.2, hard, noatime]
+  nfs:
+    server: ${HUDDLE_HOST_IP}
+    path: /data/k8s-nfs/huddle-go-prod-agents
+  claimRef:
+    namespace: huddle-go-prod-agents
+    name: huddle-files-root
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: huddle-files-root
+  namespace: huddle-go-prod-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: huddle-go-prod-agents-files-root
+  resources:
+    requests: { storage: 1Ti }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huddle-files
+  namespace: huddle-go-prod-agents
+  labels: { app.kubernetes.io/name: huddle-files, app.kubernetes.io/part-of: huddle-go }
+spec:
+  selector: { app.kubernetes.io/name: huddle-files }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+# Ingress only from the API's pods in huddle-go-prod on the broker's port, and
+# no egress at all: the NFS mount is made by the node, not the pod, and the
+# kubelet's probes are host traffic. The namespace's default-deny already
+# isolates harness pods from it; this opens the one path in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: huddle-files-broker
+  namespace: huddle-go-prod-agents
+  labels: { app.kubernetes.io/part-of: huddle-go }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: huddle-files } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: huddle-go-prod } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: huddle-go-api } }
+      ports:
+        - { protocol: TCP, port: 8081 }
+  egress: []

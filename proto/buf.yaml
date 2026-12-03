@@ -1,0 +1,17 @@
+version: v2
+lint:
+  use:
+    - STANDARD
+  except:
+    # The contract names the service HarnessHub and its stream types
+    # FromHarness and ToHarness, and the enum values without prefixes
+    # (STARTING, WORKING, ...), so the naming rules that disagree are
+    # opted out; every other STANDARD rule still applies.
+    - ENUM_VALUE_PREFIX
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - FILE
+

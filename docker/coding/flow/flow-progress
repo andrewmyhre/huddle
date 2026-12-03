@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""flow-progress - post a short progress comment on the Linear issue while Cline works.
+
+  flow-progress <issue-id> <log> <worktree> <minutes between comments, 0 for none>
+
+Runs beside Cline (like flow-watchdog) and reads its --json log. Every N minutes
+it comments on the issue with the elapsed time, model turns, tool calls, the files
+changed so far and the latest tool call, so a person watching Linear sees the run
+is alive. Every number comes from the log and the worktree, never from the model.
+If nothing happened since the last comment it says so once, then waits for
+activity before commenting again. A failed comment only warns.
+
+Needs LINEAR_API_KEY in its environment. Exits when the log shows the run
+finished or the calling script has gone.
+"""
+import json, os, subprocess, sys, time, urllib.request
+
+
+def _env(new, old, default):
+    """The FLOW_* name first; the old CLINE_* name still works for one release (IMM-2884)."""
+    if new in os.environ:
+        return os.environ[new]
+    if old in os.environ:
+        print(f"{os.path.basename(sys.argv[0])}: {old} is deprecated, use {new}", file=sys.stderr)
+        return os.environ[old]
+    return default
+
+issue, log_path, worktree, minutes = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+KEY = os.environ.get("LINEAR_API_KEY", "").strip()
+POLL = float(_env("FLOW_PROGRESS_POLL", "CLINE_PROGRESS_POLL", "15"))
+parent = os.getppid()
+
+
+def warn(msg):
+    print(f"flow-progress: WARNING: {msg}", file=sys.stderr)
+
+
+def scan():
+    """Turns, tool calls, the last tool call and whether the run finished, from the log."""
+    turns = calls = 0
+    last = None
+    done = False
+    status = None
+    try:
+        with open(log_path, "rb") as f:
+            for raw in f:
+                if not raw.startswith(b"{"):
+                    continue
+                if b'"run_result"' in raw:
+                    done = True
+                if b'"iteration_start"' not in raw and b'"hookEventName":"tool_call"' not in raw and b'"contentType":"tool"' not in raw \
+                        and not (b'"content_end"' in raw and b'PROGRESS:' in raw):
+                    continue
+                try:
+                    o = json.loads(raw)
+                except ValueError:
+                    continue
+                ev = o.get("event") or {}
+                if ev.get("type") == "iteration_start":
+                    turns = max(turns, int(ev.get("iteration") or 0))
+                elif o.get("hookEventName") == "tool_call":
+                    calls += 1
+                elif ev.get("type") == "content_end" and ev.get("contentType") == "text":
+                    for line in str(ev.get("text", "")).splitlines():
+                        line = line.strip().strip("*_` ")
+                        if line.upper().startswith("PROGRESS:"):
+                            status = (o.get("ts", ""), line[len("PROGRESS:"):].strip()[:300])
+                elif ev.get("type") == "content_start" and ev.get("contentType") == "tool":
+                    last = (o.get("ts", ""), ev.get("toolName", "?"), ev.get("input") or {})
+    except FileNotFoundError:
+        pass
+    return turns, calls, last, done, status
+
+
+def describe(last):
+    if not last:
+        return "none yet"
+    ts, name, inp = last
+    detail = ""
+    if isinstance(inp, dict):
+        if inp.get("commands"):
+            detail = " ".join(map(str, inp["commands"]))
+        elif inp.get("files"):
+            detail = ", ".join(str(x.get("path", x) if isinstance(x, dict) else x) for x in inp["files"])
+        elif inp.get("path"):
+            detail = str(inp["path"])
+    detail = detail.replace(worktree + "/", "").replace(worktree, ".").replace("`", "'")
+    if len(detail) > 140:
+        detail = detail[:140] + "..."
+    hhmm = ts[11:16] + " UTC" if len(ts) >= 16 else ""
+    return f"`{name}` {('`' + detail + '`') if detail else ''} {('at ' + hhmm) if hhmm else ''}".strip()
+
+
+def changes():
+    """Changed files in the worktree with line counts, leaving out the scripts' own folders."""
+    try:
+        st = subprocess.run(["git", "-C", worktree, "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).flow-*", ":(exclude).cline-*"],
+                            capture_output=True, text=True, timeout=20).stdout.splitlines()
+    except Exception:
+        return []
+    out = []
+    for line in st:
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        if line.startswith("??"):
+            try:
+                with open(os.path.join(worktree, path), "rb") as f:
+                    out.append(f"`{path}` (new, {sum(1 for _ in f)} lines)")
+            except OSError:
+                out.append(f"`{path}` (new)")
+        else:
+            try:
+                ns = subprocess.run(["git", "-C", worktree, "diff", "HEAD", "--numstat", "--", path],
+                                    capture_output=True, text=True, timeout=20).stdout.split()
+                out.append(f"`{path}` (+{ns[0]} -{ns[1]})" if len(ns) >= 2 else f"`{path}`")
+            except Exception:
+                out.append(f"`{path}`")
+    return out
+
+
+def comment(body):
+    if not KEY:
+        warn("no LINEAR_API_KEY, so no progress comment")
+        return
+    data = json.dumps({"query": "mutation($i:CommentCreateInput!){commentCreate(input:$i){success}}",
+                       "variables": {"i": {"issueId": issue, "body": body}}}).encode()
+    req = urllib.request.Request("https://api.linear.app/graphql", data=data,
+                                 headers={"Authorization": KEY, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ok = json.load(r).get("data", {}).get("commentCreate", {}).get("success")
+        if not ok:
+            warn(f"progress comment on {issue} failed")
+    except Exception as e:
+        warn(f"progress comment on {issue} failed: {type(e).__name__}")
+
+
+def run_start():
+    """Epoch seconds of the log's first record, so elapsed time counts from the run's start."""
+    try:
+        with open(log_path, "rb") as f:
+            for raw in f:
+                if raw.startswith(b"{"):
+                    ts = json.loads(raw).get("ts", "")
+                    return time.mktime(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+if minutes <= 0:
+    sys.exit(0)
+start = time.time()
+next_at = start + minutes * 60
+seen_calls = -1
+said_last = None
+quiet_said = False
+while alive(parent):
+    time.sleep(POLL)
+    turns, calls, last, done, status = scan()
+    if done:
+        break
+    if time.time() < next_at:
+        continue
+    next_at = time.time() + minutes * 60
+    mins = int((time.time() - (run_start() or start)) // 60)
+    if calls == seen_calls:
+        if not quiet_said:
+            comment(f"**issue-flow: still implementing, {mins} min in.** No new tool calls in the last {int(minutes)} min "
+                    f"({turns} model turns, {calls} tool calls so far). The model may be thinking through a long step; "
+                    f"the watchdog stops runs that loop.")
+            quiet_said = True
+        continue
+    quiet_said = False
+    seen_calls = calls
+    files = changes()
+    shown = files[:12]
+    more = f"\n- and {len(files) - 12} more" if len(files) > 12 else ""
+    flist = ("\n" + "\n".join(f"- {x}" for x in shown) + more) if files else " none yet"
+    said = ""
+    if status and status != said_last:
+        said_last = status
+        line = status[1].replace("`", "'").replace("\u2014", " - ").replace("\u2013", "-")
+        said = f"Model's status line (its own words, unverified): {line}\n\n"
+    comment(f"**issue-flow: implementing, {mins} min in.** {turns} model turns, {calls} tool calls.\n\n{said}"
+            f"Files changed so far (uncommitted):{flist}\n\nLatest tool call: {describe(last)}\n\n"
+            f"_Counted from the run log and the worktree, not reported by the model._")

@@ -1,0 +1,315 @@
+# IMM-2945: huddle-go pull request checks on GitHub Actions hosted runners.
+# Woodpecker keeps push to main and the manual deploys; once the repo is public
+# its PR events are turned off (docs/ci-fork-prs.md). This file mirrors the
+# Woodpecker pull_request steps one for one, with the same commands, shards and
+# tool versions. TestPRWorkflowSecurity (pr_workflow_test.go) pins the security
+# properties: pull_request only (never the _target variant), read-only token, no
+# secrets, every action pinned to a commit SHA, and every job gated so the
+# private repo spends no Actions minutes before publish.
+name: pr
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  test-db-1:
+    name: test-db-1
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HUDDLE_TEST_DATABASE_URL: postgres://huddle:huddle-ci-throwaway@127.0.0.1:5432/huddle_test?sslmode=disable
+      HUDDLE_TEST_REDIS_ADDR: 127.0.0.1:6379
+      HUDDLE_TEST_REDIS_PASSWORD: huddle-ci-throwaway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start test services
+        run: sh scripts/ci-actions-services.sh
+      - name: Run
+        run: sh scripts/ci-go-shard.sh ./db 1 2 -timeout 20m -parallel 8
+
+  test-db-2:
+    name: test-db-2
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HUDDLE_TEST_DATABASE_URL: postgres://huddle:huddle-ci-throwaway@127.0.0.1:5432/huddle_test?sslmode=disable
+      HUDDLE_TEST_REDIS_ADDR: 127.0.0.1:6379
+      HUDDLE_TEST_REDIS_PASSWORD: huddle-ci-throwaway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start test services
+        run: sh scripts/ci-actions-services.sh
+      - name: Run
+        run: sh scripts/ci-go-shard.sh ./db 2 2 -timeout 20m -parallel 8
+
+  test-server-1:
+    name: test-server-1
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HUDDLE_TEST_DATABASE_URL: postgres://huddle:huddle-ci-throwaway@127.0.0.1:5432/huddle_test?sslmode=disable
+      HUDDLE_TEST_REDIS_ADDR: 127.0.0.1:6379
+      HUDDLE_TEST_REDIS_PASSWORD: huddle-ci-throwaway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start test services
+        run: sh scripts/ci-actions-services.sh
+      - name: Run
+        run: sh scripts/ci-go-shard.sh ./server 1 2 -timeout 20m -parallel 8
+
+  test-server-2:
+    name: test-server-2
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HUDDLE_TEST_DATABASE_URL: postgres://huddle:huddle-ci-throwaway@127.0.0.1:5432/huddle_test?sslmode=disable
+      HUDDLE_TEST_REDIS_ADDR: 127.0.0.1:6379
+      HUDDLE_TEST_REDIS_PASSWORD: huddle-ci-throwaway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start test services
+        run: sh scripts/ci-actions-services.sh
+      - name: Run
+        run: sh scripts/ci-go-shard.sh ./server 2 2 -timeout 20m -parallel 8
+
+  test:
+    name: test
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HUDDLE_TEST_DATABASE_URL: postgres://huddle:huddle-ci-throwaway@127.0.0.1:5432/huddle_test?sslmode=disable
+      HUDDLE_TEST_REDIS_ADDR: 127.0.0.1:6379
+      HUDDLE_TEST_REDIS_PASSWORD: huddle-ci-throwaway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start test services
+        run: sh scripts/ci-actions-services.sh
+      - name: Run
+        run: go test -timeout 20m $(go list ./... | grep -v -e '/db$' -e '/server$')
+
+  test-race:
+    name: test-race
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HUDDLE_TEST_DATABASE_URL: postgres://huddle:huddle-ci-throwaway@127.0.0.1:5432/huddle_test?sslmode=disable
+      HUDDLE_TEST_REDIS_ADDR: 127.0.0.1:6379
+      HUDDLE_TEST_REDIS_PASSWORD: huddle-ci-throwaway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start test services
+        run: sh scripts/ci-actions-services.sh
+      - name: Run
+        run: go test -race -count=1 -timeout 300s -run 'TestEnforcerConcurrentUse|TestUnbindPeersAtOnce' ./db
+
+  lint:
+    name: lint
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Run
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+
+  sqlc-drift:
+    name: sqlc-drift
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: Run
+        env:
+          CI_TOOLS_DIR: ${{ runner.temp }}/ci-tools
+        run: |
+          W=$(pwd)
+          T=$(mktemp -d)
+          mkdir -p "${T}/db"
+          cp -a sqlc.yaml "${T}/"
+          cp -a db/schema db/migrations db/query "${T}/db/"
+          cd "${T}" && sh "${W}/scripts/ci-sqlc.sh" generate
+          cd "${W}"
+          diff -r db/sqlc "${T}/db/sqlc"
+
+  ui-test-1:
+    name: ui-test-1
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
+      - name: Run
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ui-work" && cp -a ui proto agentdocs "${RUNNER_TEMP}/ui-work/" && cd "${RUNNER_TEMP}/ui-work/ui"
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run test --shard=1/2 --maxWorkers=2
+
+  ui-test-2:
+    name: ui-test-2
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
+      - name: Run
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ui-work" && cp -a ui proto agentdocs "${RUNNER_TEMP}/ui-work/" && cd "${RUNNER_TEMP}/ui-work/ui"
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run test --shard=2/2 --maxWorkers=2
+
+  ui-check:
+    name: ui-check
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
+      - name: Run
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ui-work" && cp -a ui proto agentdocs "${RUNNER_TEMP}/ui-work/" && cd "${RUNNER_TEMP}/ui-work/ui"
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run check:client
+          pnpm check
+          pnpm build
+
+  harness-claude:
+    name: harness-claude
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
+      - name: Run
+        working-directory: harnesses/claude
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+          WIRE_TS_MODE: compare
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm run test --maxWorkers=2
+          pnpm build
+
+  cline-scripts:
+    name: cline-scripts
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.4
+      - name: Run
+        run: bash docker/coding/cline-check.sh
+
+  check-coding-image:
+    name: check-coding-image
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build the cline-tools stage (nothing is pushed)
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: docker/coding
+          file: docker/coding/Dockerfile
+          target: cline-tools
+          build-args: |
+            HARNESS_IMAGE=docker.io/library/node:22.23.4-bookworm-slim
+          push: false
+

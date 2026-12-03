@@ -1,0 +1,136 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { fireEvent, screen, within } from '@testing-library/svelte';
+import Page from './+page.svelte';
+import { ApiError } from '$lib/api';
+import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
+import { skillsRegistry } from '$lib/api/skills';
+import { acme, acmeOwner, contributor, renderTab, user } from '$lib/testing/orgFixtures';
+
+const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
+vi.mock('$app/state', () => route);
+
+vi.mock('$lib/api/workflows', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowsRegistry: vi.fn() };
+});
+
+vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowStepsRegistry: vi.fn() };
+});
+vi.mock('$lib/api/skills', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, skillsRegistry: vi.fn() };
+});
+
+const registryMock = vi.mocked(workflowsRegistry);
+const stepsMock = vi.mocked(workflowStepsRegistry);
+const skillsMock = vi.mocked(skillsRegistry);
+
+const acmeManager = user([{ domain: `org:${acme.id}`, role: 'Organization Manager' }]);
+const workflowManager = user([{ domain: `org:${acme.id}`, role: 'Workflow Manager' }]);
+const admin = user([
+	{ domain: 'global', role: 'Admin' },
+	{ domain: `org:${acme.id}`, role: 'Workflow Manager' }
+]);
+
+const flow: Workflow = {
+	id: '11111111-1111-4111-8111-111111111111',
+	organization_id: acme.id,
+	name: 'Issue flow',
+	description: 'code, review, ship',
+	created_by: 'u1',
+	updated_by: 'u1',
+	created_at: '2026-12-01T00:00:00Z',
+	updated_at: '2026-12-01T00:00:00Z'
+};
+
+function stub(get: () => Promise<Workflow>): WorkflowsRegistry {
+	const reg = { get: vi.fn(get) } as unknown as WorkflowsRegistry;
+	registryMock.mockReturnValue(reg);
+	return reg;
+}
+
+const oneStep = { id: 's1', name: 'Code', prompt: '', answers: [{ id: 'a1', label: 'done' }], skill: '', position: 0 } as unknown as WorkflowStep;
+beforeEach(() => {
+	vi.clearAllMocks();
+	stepsMock.mockReturnValue({ list: vi.fn(async () => [oneStep]), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowStepsRegistry);
+});
+
+describe('one workflow (IMM-2028)', () => {
+	it('shows the name, the description and a labelled place for the step graph editor', async () => {
+		const reg = stub(async () => flow);
+		renderTab(Page, { me: acmeOwner });
+		expect(await screen.findByRole('heading', { name: 'Issue flow' })).toBeTruthy();
+		expect(registryMock).toHaveBeenCalledWith(acme.id);
+		expect(reg.get).toHaveBeenCalledWith(flow.id);
+		expect(screen.getByText('code, review, ship')).toBeTruthy();
+		const steps = screen.getByRole('region', { name: 'Steps' });
+		expect(steps.getAttribute('data-slot')).toBe('workflow-steps');
+		expect(screen.getByRole('link', { name: 'Back to workflows' }).getAttribute('href')).toBe('/orgs/acme/workflows');
+	});
+
+	it('mounts the step editor in the Steps section, over this workflow, with controls for a manager and none for a reader', async () => {
+		stub(async () => flow);
+		const org = renderTab(Page, { me: acmeOwner });
+		const steps = await screen.findByRole('region', { name: 'Steps' });
+		expect(stepsMock).toHaveBeenCalledWith(acme.id, flow.id);
+		expect(await within(steps).findByText('Code', { selector: '.name' })).toBeTruthy();
+		expect(within(steps).getByRole('button', { name: 'Add a step' })).toBeTruthy();
+		org.unmount();
+		renderTab(Page, { me: acmeManager });
+		const readOnly = await screen.findByRole('region', { name: 'Steps' });
+		expect(await within(readOnly).findByText('Code', { selector: '.name' })).toBeTruthy();
+		expect(within(readOnly).queryByRole('button')).toBeNull();
+	});
+
+	it('offers the organization’s skills to someone who may read them and the install’s to a global Admin, and nothing to a Workflow Manager', async () => {
+		const lists: Record<string, string[]> = { organization: ['org-skill'], install: ['install-skill'] };
+		skillsMock.mockImplementation(((scope: { tier: string }) => ({ list: vi.fn(async () => lists[scope.tier].map((name) => ({ name }))) })) as never);
+		stub(async () => flow);
+		const names = async (me: ReturnType<typeof user>) => {
+			skillsMock.mockClear();
+			const r = renderTab(Page, { me });
+			const steps = await screen.findByRole('region', { name: 'Steps' });
+			await within(steps).findByText('Code', { selector: '.name' });
+			await fireEvent.click(within(steps).getByRole('button', { name: 'Add a step' }));
+			await new Promise((res) => setTimeout(res, 20));
+			const out = [...document.querySelectorAll('#step-skill-options option')].map((o) => o.getAttribute('value'));
+			r.unmount();
+			return out;
+		};
+		expect(await names(acmeOwner)).toEqual(['org-skill']);
+		expect(skillsMock).toHaveBeenCalledWith({ tier: 'organization', id: acme.id });
+		expect(await names(admin)).toEqual(['install-skill']);
+		expect(await names(workflowManager)).toEqual([]);
+		expect(skillsMock).not.toHaveBeenCalled();
+	});
+
+	it('shows no description line for a workflow without one', async () => {
+		stub(async () => ({ ...flow, description: '' }));
+		renderTab(Page, { me: acmeOwner });
+		await screen.findByRole('heading', { name: 'Issue flow' });
+		expect(document.querySelector('.description')).toBeNull();
+	});
+
+	it.each([404, 422])('says there is no such workflow for a %i', async (status) => {
+		stub(async () => Promise.reject(new ApiError(status, 'x')));
+		renderTab(Page, { me: acmeOwner });
+		expect(await screen.findByRole('heading', { name: 'Not found' })).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Back to workflows' })).toBeTruthy();
+	});
+
+	it('says the load failed for any other error', async () => {
+		stub(async () => Promise.reject(new ApiError(500, 'x')));
+		renderTab(Page, { me: acmeOwner });
+		expect((await screen.findByRole('alert')).textContent).toContain('Could not load the workflow');
+	});
+
+	it('says what it needs, and loads nothing, to someone who cannot read workflows', () => {
+		const reg = stub(async () => flow);
+		renderTab(Page, { me: contributor });
+		expect(screen.getByRole('alert').textContent).toContain('needs a Workflow Manager');
+		expect(reg.get).not.toHaveBeenCalled();
+	});
+});

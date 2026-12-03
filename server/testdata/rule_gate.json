@@ -1,0 +1,2628 @@
+{
+ "runners": [
+  ".",
+  "bash",
+  "builtin",
+  "bun",
+  "busybox",
+  "chroot",
+  "command",
+  "dash",
+  "deno",
+  "doas",
+  "env",
+  "eval",
+  "exec",
+  "find",
+  "fish",
+  "ionice",
+  "ksh",
+  "lua",
+  "nice",
+  "node",
+  "nodejs",
+  "nohup",
+  "npx",
+  "perl",
+  "php",
+  "pnpx",
+  "python",
+  "python2",
+  "python3",
+  "ruby",
+  "setsid",
+  "sh",
+  "source",
+  "stdbuf",
+  "su",
+  "sudo",
+  "time",
+  "timeout",
+  "watch",
+  "xargs",
+  "zsh"
+ ],
+ "cases": [
+  {
+   "tool": "Read",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Grep",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Glob",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Write",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Edit",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "npm test",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "git status",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "git status:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "npm run:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "git:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "npm:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "git -c:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "bash -c:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "bash build:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "sudo make install:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/bin/sh -c:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "env make:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "xargs rm:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "python3 setup.py:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "FOO=1 make build:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "\"git\" status:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "find . -name x:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "ls; rm",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "ls | sh",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "echo $HOME",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "ls *",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "a\nb",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "   ",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": ":*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "WebFetch",
+   "content": "domain:example.com",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "WebFetch",
+   "content": "domain:Example.COM",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "WebFetch",
+   "content": "example.com",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "WebFetch",
+   "content": "domain:a b",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Edit",
+   "content": "src/**",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Read",
+   "content": "src/**",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "mcp__x__y",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "mcp__monarch__list_accounts",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "mcp__a_1__tool__with__dunder-v2-x",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "mcp__x__y",
+   "content": "a",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "mcp__x",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x__",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x__*",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__*",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__*__y",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__X__y",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x_y_",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x___y",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__huddle__dispatch_agent",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp____y",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x__y z",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x__y*",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x__ y",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__x___y",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "mcp__",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/bin/bash build:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "python3.11 setup.py:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "Sudo make install:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "WebSearch",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "WebFetch",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "NotebookEdit",
+   "content": "",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Task",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "mcp__huddle_mail__send_email",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "mcp__my_monarch__list_accounts",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "AskUserQuestion",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Agent",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "ListAgents",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "SendMessage",
+   "content": "",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "*",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": " Foo",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "Bash(rm -rf)",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "Foo-Bar",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "Read(src)",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "1Tool",
+   "content": "",
+   "harness": true,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse open:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse back",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse scroll:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse search:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse snapshot",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse text",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse screenshot:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse open *",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse *",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse open:* ",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go:*;rm x",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go 3 && rm -rf x",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go $(x)",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go:*|sh",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go:*>f",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse -v:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse text>f",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse text;x",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse text|sh",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse text&&x",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse text$(x)",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go>f:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go;x:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go|sh:*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "/opt/huddle-browser/browse go$(x):*",
+   "harness": false,
+   "server": false
+  },
+  {
+   "tool": "Bash",
+   "content": "browse open:*",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "browse back",
+   "harness": true,
+   "server": true
+  },
+  {
+   "tool": "Bash",
+   "content": "browse snapshot",
+   "harness": true,
+   "server": true
+  }
+ ],
+ "tree": {
+  "dirs": [
+   "sub",
+   "sub/deep"
+  ],
+  "outside": "outside",
+  "symlinks": {
+   "inside": "sub",
+   "escape": "../outside",
+   "up": ".."
+  }
+ },
+ "compound": [
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff",
+   "allowed": true,
+   "note": "every part has a rule"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status; git diff",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status\ngit diff",
+   "allowed": true,
+   "note": "newline separates"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status || git diff HEAD",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && ls",
+   "allowed": true,
+   "note": "exact rule ls"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && ls -la",
+   "allowed": false,
+   "note": "exact rule does not cover extra args"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git push",
+   "allowed": false,
+   "note": "one part without a rule"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git push && git status",
+   "allowed": false,
+   "note": "first part without a rule"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git push && git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git status",
+   "allowed": true,
+   "note": "repeats are fine"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status &&",
+   "allowed": true,
+   "note": "dangling separator leaves nothing to run"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status ;",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "&& git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "  ",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": ";",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status",
+   "allowed": true,
+   "note": "a single command is a one-part compound"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git push",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status | cat",
+   "allowed": false,
+   "note": "pipe"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff | cat",
+   "allowed": false,
+   "note": "pipe in a later part"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status | git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status |& git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff |",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status ||| git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && $(git diff)",
+   "allowed": false,
+   "note": "substitution"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff $(whoami)",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff `whoami`",
+   "allowed": false,
+   "note": "backtick"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status > out.txt && git diff",
+   "allowed": false,
+   "note": "redirect to a file"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff >> out.txt",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff 2>&1",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status < in.txt",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "(git status) && git diff",
+   "allowed": false,
+   "note": "subshell"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && (git diff)",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "{ git status; } && git diff",
+   "allowed": false,
+   "note": "group"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status & git diff",
+   "allowed": false,
+   "note": "background"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status &",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status\\\ngit diff",
+   "allowed": false,
+   "note": "escape"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff \\; ls",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && echo $HOME",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && git diff <(ls)",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status; rm -rf x",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && bash -c 'git diff'",
+   "allowed": false,
+   "note": "no rule for bash"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && sudo git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "FOO=1 git status && git diff",
+   "allowed": false,
+   "note": "assignment prefix is not the rule's prefix"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status -s && git diff --stat",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "go test ./... && git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "go test ./...; go vet ./...",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "npm run build && ls",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "npm run build && npm run test",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status \"a && b\"",
+   "allowed": false,
+   "note": "a quoted separator cuts the quote; the fragments do not match"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status 'a;b'",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git statusx && git diff",
+   "allowed": false,
+   "note": "prefix needs a word boundary"
+  },
+  {
+   "rules": [],
+   "command": "git status && git diff",
+   "allowed": false,
+   "note": "no rules"
+  },
+  {
+   "rules": [
+    "git status:*"
+   ],
+   "command": "git status && git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff"
+   ],
+   "command": "git status && git diff",
+   "allowed": true,
+   "note": "mixed prefix and exact"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff"
+   ],
+   "command": "git status && git diff -x",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "bash:*"
+   ],
+   "command": "git status && ls",
+   "allowed": false,
+   "note": "an unenforceable rule matches nothing"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "bash:*"
+   ],
+   "command": "bash -c ls && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "ls;ls"
+   ],
+   "command": "git status && ls",
+   "allowed": false,
+   "note": "a rule with control chars is not enforceable"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git:*"
+   ],
+   "command": "git status && whoami",
+   "allowed": false,
+   "note": "one-word prefix is not enforceable"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd {WORK} && git status",
+   "allowed": true,
+   "note": "cd to the working directory itself"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd {WORK}/sub && git status",
+   "allowed": true,
+   "note": "absolute inside"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && git status",
+   "allowed": true,
+   "note": "relative inside"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub/deep && git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub/deep && cd .. && git status",
+   "allowed": true,
+   "note": "a later cd is judged from the directory before it"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && cd ./deep && git status && git diff",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && cd ./sub && git diff",
+   "allowed": true,
+   "note": "a cd in the middle counts too"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "git status && cd ./sub",
+   "allowed": true,
+   "note": "trailing cd"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub",
+   "allowed": true,
+   "note": "a lone cd inside the working directory"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub; git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./inside && git status",
+   "allowed": true,
+   "note": "a symlink that stays inside"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ..  && git status",
+   "allowed": false,
+   "note": ".. leaves the working directory"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub/../.. && git status",
+   "allowed": false,
+   "note": "a cleaned path that leaves"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub/deep/../../.. && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd {WORK}/sub/../.. && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd / && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd /tmp && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd {OUT} && git status",
+   "allowed": false,
+   "note": "a sibling directory"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./escape && git status",
+   "allowed": false,
+   "note": "a symlink that leaves"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./escape/.. && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./up && git status",
+   "allowed": false,
+   "note": "a symlink to the parent"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd {WORK}/../outside && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && cd .. && cd .. && git status",
+   "allowed": false,
+   "note": "the second cd leaves"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && cd ../.. && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./nowhere && git status",
+   "allowed": false,
+   "note": "a directory that does not exist"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd && git status",
+   "allowed": false,
+   "note": "bare cd goes home"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ~ && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ~/x && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd - && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd -P sub && git status",
+   "allowed": false,
+   "note": "an option"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd sub extra && git status",
+   "allowed": false,
+   "note": "two words"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd \"sub\" && git status",
+   "allowed": false,
+   "note": "quotes are not parsed"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd 'sub' && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd $HOME && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd $(pwd) && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd su* && git status",
+   "allowed": false,
+   "note": "glob"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd sub|ls && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd sub > x && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && git push",
+   "allowed": false,
+   "note": "cd allowed, the other part is not"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && git status | cat",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && cd ../escape && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cdsub && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd; git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "echo cd ./sub && git status",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd\t./sub && git status",
+   "allowed": true,
+   "note": "tab between cd and the path"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd sub && git status",
+   "allowed": false,
+   "note": "a bare name is looked up in CDPATH, so it is never judged"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd sub/deep && git status",
+   "allowed": false,
+   "note": "bare relative path"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd . && git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./ && git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "cd ./sub && cd . && git status",
+   "allowed": true
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls",
+    "PATH=/tmp ls"
+   ],
+   "command": "PATH=/tmp ls && git status",
+   "allowed": false,
+   "note": "an assignment part is never matched, even by an exact rule"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*"
+   ],
+   "command": "git status && FOO=1 git diff",
+   "allowed": false,
+   "note": "assignment before a prefix rule's command"
+  },
+  {
+   "rules": [
+    "git status:*",
+    "FOO=1 git diff"
+   ],
+   "command": "git status && FOO=1 git diff",
+   "allowed": false
+  },
+  {
+   "rules": [
+    "git status:*",
+    "git diff:*",
+    "go test:*",
+    "npm run build",
+    "ls"
+   ],
+   "command": "CDPATH=/ cd ./sub && git status",
+   "allowed": false,
+   "note": "an assignment before cd"
+  },
+  {
+   "rules": [
+    "CDPATH=/ git status"
+   ],
+   "command": "CDPATH=/ git status",
+   "allowed": false,
+   "note": "a single part is judged the same way"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse open https://example.com/a?b=1",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse open https://example.com",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse back",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse scroll",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse scroll down",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go e12",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse search e4 red shoes",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse snapshot",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse text",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse screenshot /workspace/a.png",
+   "allowed": true,
+   "note": "browse verb with a rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse open https://a.com && /opt/huddle-browser/browse back",
+   "allowed": true,
+   "note": "every part has a browse rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 && rm -rf x",
+   "allowed": false,
+   "note": "the second part has no rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3; x",
+   "allowed": false,
+   "note": "the second part has no rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3\nrm -rf x",
+   "allowed": false,
+   "note": "a newline starts a second command"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go $(x)",
+   "allowed": false,
+   "note": "substitution"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go `x`",
+   "allowed": false,
+   "note": "backtick substitution"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 | sh",
+   "allowed": false,
+   "note": "pipe"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 > f",
+   "allowed": false,
+   "note": "redirection"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 >> f",
+   "allowed": false,
+   "note": "append redirection"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 < f",
+   "allowed": false,
+   "note": "input redirection"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 &",
+   "allowed": false,
+   "note": "background"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse go 3 || x",
+   "allowed": false,
+   "note": "or-list second part has no rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse text > /workspace/t",
+   "allowed": false,
+   "note": "redirection on an exact rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse back now",
+   "allowed": false,
+   "note": "an exact rule takes no arguments"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse snapshot -x",
+   "allowed": false,
+   "note": "an exact rule takes no arguments"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse text x",
+   "allowed": false,
+   "note": "an exact rule takes no arguments"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse press 5",
+   "allowed": false,
+   "note": "press has no rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse fill 5 hello",
+   "allowed": false,
+   "note": "fill has no rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse select 5 a",
+   "allowed": false,
+   "note": "select has no rule"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse gox 3",
+   "allowed": false,
+   "note": "a prefix ends at a word boundary"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse goes",
+   "allowed": false,
+   "note": "a prefix ends at a word boundary"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse opens x",
+   "allowed": false,
+   "note": "a prefix ends at a word boundary"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse",
+   "allowed": false,
+   "note": "no verb"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "FOO=1 /opt/huddle-browser/browse go 3",
+   "allowed": false,
+   "note": "an assignment before the command"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "sudo /opt/huddle-browser/browse go 3",
+   "allowed": false,
+   "note": "a wrapper before the command"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse  go 3",
+   "allowed": false,
+   "note": "two spaces do not match the single-space prefix"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "browse open x",
+   "allowed": false,
+   "note": "bare name is PATH-resolved"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "~/.local/bin/browse open x",
+   "allowed": false,
+   "note": "a writable PATH copy"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/../../tmp/browse open x",
+   "allowed": false,
+   "note": "dot-dot path"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browsex open x",
+   "allowed": false,
+   "note": "word boundary after the path"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/browse open x; y",
+   "allowed": false,
+   "note": "separator"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "/opt/huddle-browser/./browse open x",
+   "allowed": false,
+   "note": "dot path"
+  },
+  {
+   "rules": [
+    "/opt/huddle-browser/browse open:*",
+    "/opt/huddle-browser/browse back",
+    "/opt/huddle-browser/browse scroll:*",
+    "/opt/huddle-browser/browse go:*",
+    "/opt/huddle-browser/browse search:*",
+    "/opt/huddle-browser/browse snapshot",
+    "/opt/huddle-browser/browse text",
+    "/opt/huddle-browser/browse screenshot:*"
+   ],
+   "command": "//opt/huddle-browser/browse open x",
+   "allowed": false,
+   "note": "double slash"
+  }
+ ]
+}

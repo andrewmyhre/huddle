@@ -1,0 +1,622 @@
+<script lang="ts">
+	import { onMount, tick } from 'svelte';
+	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
+	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
+	import { ApiError } from '$lib/api';
+
+	/**
+	 * A workflow's steps (IMM-2029, epic IMM-1997): the ordered list, and for
+	 * whoever may write, add, edit, move and delete. A step sends one prompt and
+	 * declares the answers it can return; every step also has an implicit "Any"
+	 * output (the fall-through when no declared answer is chosen), which is shown
+	 * on every step and never sent.
+	 *
+	 * Links (IMM-2030): every output of a step, each declared answer and Any, has a
+	 * target picker: a step of this workflow, End, or no link. An output with no link
+	 * ENDS THE RUN (any step can act as an End step), so nothing is a dead end. A list-based
+	 * picker (a native select), not a canvas. A reader sees the same targets as
+	 * text. An answer with no link of its own falls through to the step's Any link,
+	 * and the picker says so. The server advises on the whole graph (a step no path
+	 * reaches, a loop with no way out) and its warnings are shown, as warnings and
+	 * never errors, on the step they are about. Linking is never refused for them.
+	 *
+	 * A step may name a skill. The name resolves when the workflow runs, against
+	 * the running project's skills (project, then organization, then install), so
+	 * the picker lists only the organization's and the install's, and also takes
+	 * any typed name. `loadSkills` supplies those names; a person who may not read
+	 * them just gets an empty list and the typed field.
+	 *
+	 * Reading is Workflows: Read and the controls show only with `canManage`. /me
+	 * only decides what to show: the API decides, so a 403, a 409 and a 422 are
+	 * shown as it words them.
+	 */
+	let {
+		orgID,
+		workflowID,
+		canManage = false,
+		loadSkills = async () => []
+	}: {
+		orgID: string;
+		workflowID: string;
+		canManage?: boolean;
+		/** The names of the organization's and the install's skills, for the picker. */
+		loadSkills?: () => Promise<string[]>;
+	} = $props();
+
+	const reg = $derived(workflowStepsRegistry(orgID, workflowID));
+	const linkReg = $derived(workflowLinksRegistry(orgID, workflowID));
+
+	/** The picker value for End. A step id is a uuid, so it cannot clash. */
+	const END = 'end';
+	/** What an output with no link does, and what a reader is told. */
+	const ENDS_THE_RUN = 'Ends the run';
+
+	let steps: WorkflowStep[] = $state([]);
+	let links: WorkflowStepLink[] = $state([]);
+	let validation: WorkflowValidation | null = $state(null);
+	let linksError: string | null = $state(null);
+	let skillNames: string[] = $state([]);
+	let loading = $state(true);
+	let listError: string | null = $state(null);
+	let actionError: string | null = $state(null);
+	let notice: string | null = $state(null);
+	let busy = $state(false);
+	let confirm: WorkflowStep | null = $state(null);
+
+	// null: the form is closed; id null: a new step.
+	let form: { id: string | null } | null = $state(null);
+	let name = $state('');
+	let prompt = $state('');
+	// An answer being edited keeps the id it has, so a rename is not a delete and an add.
+	let answers: { id?: string; label: string }[] = $state([]);
+	let skill = $state('');
+	let formError: string | null = $state(null);
+	let formEl: HTMLFormElement | undefined = $state();
+
+	async function load() {
+		loading = true;
+		listError = null;
+		try {
+			steps = await reg.list();
+			await loadLinks();
+		} catch (e) {
+			steps = [];
+			listError =
+				e instanceof ApiError && e.status === 403
+					? 'You do not have permission to see this workflow’s steps.'
+					: 'Could not load the steps. Please try again.';
+		} finally {
+			loading = false;
+		}
+	}
+
+	/** The links and the server's verdict on the graph. A failure is shown beside the steps, which still work. */
+	async function loadLinks() {
+		try {
+			const g = await linkReg.list();
+			links = g.links;
+			validation = g.validation;
+			linksError = null;
+		} catch (e) {
+			links = [];
+			validation = null;
+			linksError = e instanceof ApiError && e.status === 403 ? 'You do not have permission to see this workflow’s links.' : 'Could not load the links. Please try again.';
+		}
+	}
+
+	const linkOf = (stepID: string, answerID: string | null) => links.find((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID);
+	const stepName = (id: string) => steps.find((s) => s.id === id)?.name ?? 'a deleted step';
+	const targetValue = (stepID: string, answerID: string | null) => {
+		const l = linkOf(stepID, answerID);
+		return l === undefined ? '' : (l.to_step_id ?? END);
+	};
+	/** The target in words, for a reader. An answer with no link of its own follows the step's Any link. */
+	function targetText(stepID: string, answerID: string | null): string {
+		const l = linkOf(stepID, answerID);
+		if (l) return l.to_step_id ? stepName(l.to_step_id) : 'End';
+		const any = answerID === null ? undefined : linkOf(stepID, null);
+		if (!any) return ENDS_THE_RUN;
+		return `${any.to_step_id ? stepName(any.to_step_id) : 'End'} (follows Any)`;
+	}
+	const warningCount = $derived.by(() => validation?.warnings?.length ?? 0);
+	const warningsOf = (stepID: string): GraphWarning[] => (validation?.warnings ?? []).filter((p) => p.step_id === stepID);
+
+	async function setTarget(s: WorkflowStep, answerID: string | null, value: string) {
+		busy = true;
+		clearMessages();
+		try {
+			const have = linkOf(s.id, answerID);
+			if (value === '') {
+				if (have) await linkReg.remove(have.id);
+			} else {
+				await linkReg.set(s.id, answerID, value === END ? null : value);
+			}
+			await loadLinks();
+		} catch (e) {
+			actionError = workflowLinkErrorText(e, 'change');
+			await load();
+		} finally {
+			busy = false;
+		}
+	}
+
+	onMount(async () => {
+		void loadSkills()
+			.then((names) => (skillNames = [...new Set(names)].sort()))
+			.catch(() => (skillNames = []));
+		await load();
+	});
+
+	function clearMessages() {
+		actionError = null;
+		notice = null;
+	}
+
+	async function open(s: WorkflowStep | null) {
+		clearMessages();
+		formError = null;
+		name = s?.name ?? '';
+		prompt = s?.prompt ?? '';
+		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label }));
+		skill = s?.skill ?? '';
+		form = { id: s?.id ?? null };
+		await tick();
+		formEl?.scrollIntoView?.({ block: 'nearest' });
+	}
+
+	function addAnswer() {
+		answers = [...answers, { label: '' }];
+	}
+
+	function removeAnswer(i: number) {
+		answers = answers.filter((_, j) => j !== i);
+	}
+
+	async function save(event: SubmitEvent) {
+		event.preventDefault();
+		if (!form) return;
+		clearMessages();
+		formError = null;
+		if (name.trim() === '') {
+			formError = 'Give the step a name.';
+			return;
+		}
+		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
+		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim() })).filter((a) => a.label !== ''), skill: skill.trim() };
+		const id = form.id;
+		busy = true;
+		try {
+			const saved = id === null ? await reg.create(body) : await reg.patch(id, body);
+			form = null;
+			notice = id === null ? `${saved.name} added.` : `${saved.name} saved.`;
+			await load();
+		} catch (e) {
+			formError = workflowStepErrorText(e, id === null ? 'add' : 'change');
+			if (e instanceof ApiError && e.status === 404) {
+				form = null;
+				await load();
+			}
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function move(s: WorkflowStep, to: number) {
+		busy = true;
+		clearMessages();
+		try {
+			await reg.patch(s.id, { position: to });
+			notice = `${s.name} moved to place ${to + 1}.`;
+			await load();
+		} catch (e) {
+			actionError = workflowStepErrorText(e, 'change');
+			if (e instanceof ApiError && e.status === 404) await load();
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function remove(s: WorkflowStep) {
+		busy = true;
+		clearMessages();
+		try {
+			await reg.remove(s.id);
+			confirm = null;
+			if (form?.id === s.id) form = null;
+			notice = `${s.name} deleted.`;
+			await load();
+		} catch (e) {
+			confirm = null;
+			actionError = workflowStepErrorText(e, 'delete');
+			if (e instanceof ApiError && e.status === 404) await load();
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+{#snippet target(s: WorkflowStep, answerID: string | null, label: string)}
+	<span class="arrow" aria-hidden="true">→</span>
+	{#if canManage}
+		<select
+			class="target"
+			aria-label="Next step after {label} of {s.name}"
+			disabled={busy}
+			value={targetValue(s.id, answerID)}
+			onchange={(e) => setTarget(s, answerID, e.currentTarget.value)}
+		>
+			<option value="">{answerID === null ? 'Ends the run (no link)' : 'Follows Any'}</option>
+			{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+			<option value={END}>End</option>
+		</select>
+	{:else}
+		<span class="target-text">{targetText(s.id, answerID)}</span>
+	{/if}
+{/snippet}
+
+<div class="steps-editor">
+	{#if actionError}
+		<p class="error" role="alert">{actionError}</p>
+	{/if}
+	{#if notice}
+		<p class="notice" role="status">{notice}</p>
+	{/if}
+
+	{#if loading}
+		<p role="status">Loading steps…</p>
+	{:else if listError}
+		<p class="error" role="alert">{listError}</p>
+	{:else if steps.length === 0}
+		<p class="empty">This workflow has no steps yet.</p>
+	{:else}
+		{#if linksError}
+			<p class="error" role="alert">{linksError}</p>
+		{:else if validation}
+			{#if validation.ok}
+				<p class="ok">No warnings.</p>
+			{:else}
+				<p class="warning">Check this workflow: {warningCount} {warningCount === 1 ? 'warning' : 'warnings'}. A step that no path reaches never runs, and a loop with no way out never ends.</p>
+			{/if}
+		{/if}
+		<ol class="list" aria-label="Workflow steps">
+			{#each steps as s, i (s.id)}
+				<li class="row">
+					<div class="row-head">
+						<span class="place" aria-hidden="true">{i + 1}</span>
+						<span class="name">{s.name}</span>
+						{#if s.skill}<span class="skill">Skill: {s.skill}</span>{/if}
+					</div>
+					{#if s.prompt}<p class="prompt">{s.prompt}</p>{/if}
+					<ul class="answers" aria-label="Answers of {s.name}">
+						{#each s.answers ?? [] as a (a.id)}
+							<li class="output">
+								<span class="answer">{a.label}</span>
+								{@render target(s, a.id, a.label)}
+							</li>
+						{/each}
+						<li class="output">
+							<span class="answer implicit" title="Every step has this output: the fall-through when no answer above is chosen.">{ANY_ANSWER}</span>
+							{@render target(s, null, ANY_ANSWER)}
+						</li>
+					</ul>
+					{#each warningsOf(s.id) as p, k (k)}
+						<p class="warning">{p.message}</p>
+					{/each}
+					{#if canManage}
+						<div class="row-actions">
+							<button type="button" class="button" disabled={busy} onclick={() => open(s)}>
+								Edit<span class="sr-only"> {s.name}</span>
+							</button>
+							<button type="button" class="button" disabled={busy || i === 0} onclick={() => move(s, i - 1)}>
+								Move up<span class="sr-only"> {s.name}</span>
+							</button>
+							<button type="button" class="button" disabled={busy || i === steps.length - 1} onclick={() => move(s, i + 1)}>
+								Move down<span class="sr-only"> {s.name}</span>
+							</button>
+							<button type="button" class="button danger" disabled={busy} onclick={() => ((confirm = s), clearMessages())}>
+								Delete<span class="sr-only"> {s.name}</span>
+							</button>
+						</div>
+					{/if}
+				</li>
+			{/each}
+		</ol>
+	{/if}
+
+	{#if confirm}
+		<ConfirmDialog
+			title="Delete {confirm.name}?"
+			confirmLabel="Delete"
+			busyLabel="Deleting…"
+			{busy}
+			oncancel={() => (confirm = null)}
+			onconfirm={() => confirm && remove(confirm)}
+		>
+			<p>The step is removed, and the steps after it move up one place.</p>
+		</ConfirmDialog>
+	{/if}
+
+	{#if canManage}
+		{#if form === null}
+			<div class="form-actions">
+				<button type="button" class="button primary" disabled={busy || loading} onclick={() => open(null)}>Add a step</button>
+			</div>
+		{:else}
+			<form class="set" bind:this={formEl} onsubmit={save} aria-label={form.id === null ? 'Add a step' : 'Edit a step'} novalidate>
+				<h4>{form.id === null ? 'Add a step' : `Edit ${name}`}</h4>
+
+				<div class="field">
+					<label for="step-name">Name</label>
+					<input id="step-name" type="text" bind:value={name} disabled={busy} maxlength="100" autocomplete="off" aria-describedby="step-name-note" />
+					<p class="field-note" id="step-name-note">Up to 100 characters. Unique in the workflow, ignoring case.</p>
+				</div>
+
+				<div class="field">
+					<label for="step-prompt">Prompt</label>
+					<textarea id="step-prompt" rows="5" bind:value={prompt} disabled={busy} maxlength="20000"></textarea>
+				</div>
+
+				<fieldset class="field" aria-describedby="step-answers-note">
+					<legend>Answers</legend>
+					<p class="field-note" id="step-answers-note">
+						The answers this step can return, each up to 50 characters and none repeated. Every step also has an <strong>Any</strong> output
+						that is used when no answer is chosen, so it is not declared here.
+					</p>
+					{#each answers as _, i (i)}
+						<div class="answer-row">
+							<input type="text" aria-label="Answer {i + 1}" bind:value={answers[i].label} disabled={busy} maxlength="50" autocomplete="off" />
+							<button type="button" class="button" disabled={busy} onclick={() => removeAnswer(i)} aria-label="Remove answer {i + 1}">Remove</button>
+						</div>
+					{/each}
+					<div>
+						<button type="button" class="button" disabled={busy || answers.length >= 20} onclick={addAnswer}>Add an answer</button>
+					</div>
+				</fieldset>
+
+				<div class="field">
+					<label for="step-skill">Skill (optional)</label>
+					<input
+						id="step-skill"
+						type="text"
+						list="step-skill-options"
+						bind:value={skill}
+						disabled={busy}
+						maxlength="64"
+						autocomplete="off"
+						autocapitalize="none"
+						spellcheck="false"
+						aria-describedby="step-skill-note"
+					/>
+					<datalist id="step-skill-options">
+						{#each skillNames as n (n)}<option value={n}></option>{/each}
+					</datalist>
+					<p class="field-note" id="step-skill-note">
+						Pick an organization or install skill, or type any skill name. A project’s own skills are looked up when the workflow runs, so a
+						name that is not listed is fine.
+					</p>
+				</div>
+
+				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
+				<div class="form-actions">
+					<button type="submit" class="button primary" disabled={busy}>{busy ? 'Saving…' : form.id === null ? 'Add step' : 'Save step'}</button>
+					<button type="button" class="button" disabled={busy} onclick={() => ((form = null), (formError = null))}>Cancel</button>
+				</div>
+			</form>
+		{/if}
+	{/if}
+</div>
+
+<style>
+	.steps-editor {
+		display: grid;
+		gap: var(--space-s, 0.5rem);
+		min-width: 0;
+	}
+
+	.empty {
+		margin: 0;
+		color: var(--ink-dim);
+	}
+
+	.error,
+	.field-error,
+	.notice {
+		margin: 0;
+	}
+
+	.error,
+	.field-error {
+		color: var(--tone-red);
+	}
+
+	.field-error {
+		font-size: 0.85rem;
+	}
+
+	.list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: var(--space-s, 0.5rem);
+	}
+
+	.row {
+		display: grid;
+		gap: var(--space-xs, 0.25rem);
+		min-width: 0;
+		padding: var(--space-s, 0.5rem);
+		border: var(--edge-width) solid var(--border);
+		border-radius: var(--radius-xs);
+	}
+
+	.row-head {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: var(--space-s, 0.5rem);
+		min-width: 0;
+	}
+
+	.place {
+		color: var(--ink-dim);
+	}
+
+	.name {
+		font-weight: var(--font-semibold);
+		overflow-wrap: anywhere;
+	}
+
+	.skill {
+		color: var(--ink-dim);
+		font-size: 0.85rem;
+		overflow-wrap: anywhere;
+	}
+
+	.prompt {
+		margin: 0;
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
+		color: var(--ink-dim);
+	}
+
+	.answers {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-xs, 0.25rem);
+	}
+
+	.answer {
+		padding: 0.1rem 0.5rem;
+		border: var(--edge-width) solid var(--border);
+		border-radius: var(--radius-xs);
+		overflow-wrap: anywhere;
+	}
+
+	.output {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-xs, 0.25rem);
+		min-width: 0;
+		max-width: 100%;
+	}
+
+	.answers:has(.output) {
+		display: grid;
+	}
+
+	.target {
+		font: inherit;
+		min-height: 44px;
+		max-width: 100%;
+		min-width: 0;
+		box-sizing: border-box;
+	}
+
+	.target-text {
+		overflow-wrap: anywhere;
+	}
+
+	.warning {
+		margin: 0;
+		color: var(--tone-amber);
+		font-size: 0.9rem;
+		overflow-wrap: anywhere;
+	}
+
+	.ok {
+		margin: 0;
+		color: var(--ink-dim);
+	}
+
+	.answer.implicit {
+		border-style: dashed;
+		color: var(--ink-dim);
+	}
+
+	.row-actions,
+	.form-actions {
+		display: flex;
+		align-items: center;
+		gap: var(--space-s, 0.5rem);
+		flex-wrap: wrap;
+	}
+
+	.set {
+		display: grid;
+		gap: var(--space-s, 0.5rem);
+		min-width: 0;
+	}
+
+	.set h4 {
+		margin: 0;
+	}
+
+	.field {
+		display: grid;
+		gap: var(--space-xs, 0.25rem);
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+
+	.field label,
+	.field legend {
+		font-weight: var(--font-semibold);
+		padding: 0;
+	}
+
+	.field-note {
+		margin: 0;
+		color: var(--ink-dim);
+		font-size: 0.85rem;
+		overflow-wrap: anywhere;
+	}
+
+	.field input[type='text'],
+	.field textarea {
+		font: inherit;
+		min-height: 44px;
+		max-width: 40rem;
+		width: 100%;
+		box-sizing: border-box;
+	}
+
+	.field textarea {
+		resize: vertical;
+	}
+
+	.answer-row {
+		display: flex;
+		gap: var(--space-s, 0.5rem);
+		align-items: center;
+		max-width: 40rem;
+	}
+
+	.answer-row input {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.steps-editor :global(.button) {
+		min-height: 44px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+</style>
