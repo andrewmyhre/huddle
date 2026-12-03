@@ -183,3 +183,26 @@ func TestPRWorkflowJobs(t *testing.T) {
 		t.Errorf("jobs = %v, want %v", got, lit)
 	}
 }
+
+// TestPRWorkflowCommands pins that the Go test jobs shard the way the repo's
+// scripts expect and that the Go and Node versions come from the repo. These
+// jobs are the only pull request checks (IMM-2984), so the commands are
+// pinned here, in pr.yml itself.
+func TestPRWorkflowCommands(t *testing.T) {
+	_, raw := loadPRWorkflow(t)
+	for _, c := range []string{
+		"sh scripts/ci-go-shard.sh ./db 1 2 -timeout 20m -parallel 8",
+		"sh scripts/ci-go-shard.sh ./db 2 2 -timeout 20m -parallel 8",
+		"sh scripts/ci-go-shard.sh ./server 1 2 -timeout 20m -parallel 8",
+		"sh scripts/ci-go-shard.sh ./server 2 2 -timeout 20m -parallel 8",
+		"go-version-file: go.mod",
+		"node-version: 22.23.4",
+		"pnpm run test --shard=1/2 --maxWorkers=2",
+		"pnpm run test --shard=2/2 --maxWorkers=2",
+		"push: false",
+	} {
+		if !strings.Contains(raw, c) {
+			t.Errorf("%s no longer contains %q", prWorkflowPath, c)
+		}
+	}
+}

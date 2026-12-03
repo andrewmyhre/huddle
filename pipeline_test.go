@@ -1444,65 +1444,67 @@ func TestCIGoShardCosts(t *testing.T) {
 
 // TestNoWoodpeckerPullRequestTrigger is the regression guard for IMM-2984:
 // pull request checks run on GitHub Actions only (docs/ci-fork-prs.md), so no
-// part of .woodpecker.yml may name a pull_request event. A fork PR ships its
+// part of .woodpecker.yml may name a pull request event. A fork PR ships its
 // own .woodpecker.yml, so this file cannot restrict one; the point is that
 // re-enabling PR events on the Woodpecker server would run nothing from this
 // file, and so no step with secrets or the ci-cache volume. The workflow
-// when:, every clone when: and every step when: are checked, and a step with
-// no when: is rejected because it would inherit the workflow's.
+// when:, every clone when: and every step when: are checked, with the event
+// as a string or a list and by prefix (pull_request, pull_request_closed,
+// pull_request_metadata), and a step with no when: is rejected because it
+// would inherit the workflow's. The non-comment text is checked by prefix too.
 func TestNoWoodpeckerPullRequestTrigger(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
 		t.Fatalf("read .woodpecker.yml: %v", err)
 	}
+	type whenList []map[string]any
 	var doc struct {
-		When  []map[string]any `yaml:"when"`
+		When  whenList `yaml:"when"`
 		Clone []struct {
-			Name string           `yaml:"name"`
-			When []map[string]any `yaml:"when"`
+			Name string   `yaml:"name"`
+			When whenList `yaml:"when"`
 		} `yaml:"clone"`
-		Steps []pipelineStep `yaml:"steps"`
+		Steps []struct {
+			Name    string   `yaml:"name"`
+			When    whenList `yaml:"when"`
+			Volumes []string `yaml:"volumes"`
+		} `yaml:"steps"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("parse .woodpecker.yml: %v", err)
 	}
-	// admits reports whether any entry names pull_request, as a string or in a list.
-	admits := func(when []map[string]any) bool {
-		for _, w := range when {
-			switch ev := w["event"].(type) {
-			case string:
-				if ev == "pull_request" || ev == "pull_request_closed" {
+	isPR := func(ev any) bool {
+		switch v := ev.(type) {
+		case string:
+			return strings.HasPrefix(v, "pull_request")
+		case []any:
+			for _, e := range v {
+				if str, ok := e.(string); ok && strings.HasPrefix(str, "pull_request") {
 					return true
-				}
-			case []any:
-				for _, e := range ev {
-					if e == "pull_request" || e == "pull_request_closed" {
-						return true
-					}
 				}
 			}
 		}
 		return false
 	}
+	admits := func(when whenList) bool {
+		for _, w := range when {
+			if isPR(w["event"]) {
+				return true
+			}
+		}
+		return false
+	}
 	if admits(doc.When) {
-		t.Errorf("workflow when %v admits pull_request", doc.When)
+		t.Errorf("workflow when %v admits a pull request event", doc.When)
 	}
 	for _, c := range doc.Clone {
 		if admits(c.When) {
-			t.Errorf("clone %s when %v admits pull_request", c.Name, c.When)
+			t.Errorf("clone %s when %v admits a pull request event", c.Name, c.When)
 		}
 	}
 	for _, s := range doc.Steps {
-		var when []map[string]any
-		for _, w := range s.When {
-			m := map[string]any{}
-			for k, v := range w {
-				m[k] = v
-			}
-			when = append(when, m)
-		}
-		if admits(when) {
-			t.Errorf("step %s when %v admits pull_request", s.Name, s.When)
+		if admits(s.When) {
+			t.Errorf("step %s when %v admits a pull request event", s.Name, s.When)
 		}
 		if len(s.When) == 0 {
 			t.Errorf("step %s has no when:; it would inherit the workflow when", s.Name)
@@ -1512,7 +1514,10 @@ func TestNoWoodpeckerPullRequestTrigger(t *testing.T) {
 			t.Errorf("step %s mounts ci-cache; build and deploy steps must not", s.Name)
 		}
 	}
-	if raw := string(data); strings.Contains(raw, "event: pull_request") || strings.Contains(raw, "[pull_request") {
-		t.Errorf(".woodpecker.yml still spells a pull_request event")
+	for n, line := range strings.Split(string(data), "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		if strings.Contains(code, "pull_request") {
+			t.Errorf(".woodpecker.yml line %d still spells a pull request event: %s", n+1, strings.TrimSpace(line))
+		}
 	}
 }

@@ -2,7 +2,8 @@
 # Woodpecker keeps push to main and the manual deploys; once the repo is public
 # its PR events are turned off and .woodpecker.yml has no pull_request trigger
 # (IMM-2984, docs/ci-fork-prs.md). These are the only PR checks; the jobs run
-# the same commands, shards and tool versions as the Woodpecker push steps. TestPRWorkflowSecurity (pr_workflow_test.go) pins the security
+# the same commands, shards and tool versions as the Woodpecker push steps.
+# TestPRWorkflowSecurity (pr_workflow_test.go) pins the security
 # properties: pull_request only (never the _target variant), read-only token, no
 # secrets, every action pinned to a commit SHA, and every job gated so the
 # private repo spends no Actions minutes before publish.
