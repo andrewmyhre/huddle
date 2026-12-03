@@ -2,7 +2,7 @@
 
 Owner decision (2026-12-02, "route 2"): once huddle-go is public, its **pull
 request checks run on GitHub Actions hosted runners**. Woodpecker (server
-3.21.0, repo 6) runs only pushes to `main` and the manual deploys. A fork PR
+3.21.0, repo 9) runs only pushes to `main` and the manual deploys. A fork PR
 then runs on a throwaway VM with no secrets and a read-only token, and never on
 the homelab.
 
@@ -66,10 +66,10 @@ changing both the SHA and the comment.
 Do these before, or at the moment of, making the repo public. Items 1 to 4 are
 settings that nothing in the repo can do; 5 to 8 are follow-ups and checks.
 
-1. **Turn off pull request events for Woodpecker repo 6.** Woodpecker UI: repo 6,
+1. **Turn off pull request events for Woodpecker repo 9.** Woodpecker UI: repo 9,
    Settings, Project, "Pipeline events" (the Pull request and Pull request
-   closed boxes). API: `PATCH /api/repos/6` with the repo's pull request flag
-   (`allow_pr` in 3.x) set false, then read it back with `GET /api/repos/6`.
+   closed boxes). API: `PATCH /api/repos/9` with the repo's pull request flag
+   (`allow_pr` in 3.x) set false, then read it back with `GET /api/repos/9`.
    The exact field name was not confirmed against 3.21 (nothing was run), so
    read the repo JSON first. This is the real gate: a fork controls its own
    `.woodpecker.yml`, so file-side `when:` filters protect nothing.
