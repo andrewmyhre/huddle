@@ -1,6 +1,8 @@
-# Runs the Go tests and lint on every pull request, and on pushes to main.
-# Pushes to other branches are left out so a PR branch runs once per push,
-# not once for the push event and again for the pull_request event.
+# Runs the Go tests and lint on pushes to main, and the deploys. Pull request
+# checks run on GitHub Actions only (.github/workflows/pr.yml,
+# docs/ci-fork-prs.md), so nothing here may name a pull_request event; IMM-2984
+# removed them, and pipeline_test.go (TestNoWoodpeckerPullRequestTrigger) pins
+# that. Pushes to other branches are left out.
 # Woodpecker v3 syntax: steps are a named list, not the pre-2.0 map.
 #
 # build-api runs only on a push to main, after test and lint pass, and pushes
@@ -31,14 +33,14 @@
 # because the `pnpm test` shortcut rejects options it does not know. The
 # build-* steps are only buildctl clients: the image build itself runs in
 # the shared buildkitd. test-db, test-server, test, test-race, lint, ui and harness-claude say
-# `depends_on: []` so they start together on every event: without a step
-# that has depends_on, Woodpecker runs steps one after another, and on a pull
-# request the build and deploy steps that carry one are filtered out.
+# `depends_on: []` so they start together: without a step
+# that has depends_on, Woodpecker runs steps one after another, and on a push
+# the build and deploy steps that carry one come after them.
 # pipeline_test.go pins all of this.
 #
 # The workflow also runs on a manual event for main (IMM-2226), fired by a
 # human from the Woodpecker UI, and then only deploy-prod runs: the check
-# steps carry `when:` for pull_request and push, and the build-* and
+# steps carry `when:` for push, and the build-* and
 # deploy-dev steps for a push to main, so none of them runs on a manual
 # event. deploy-prod builds nothing; it deploys the latest build that reached
 # dev (the commit and digests the last main push recorded), whatever commit
@@ -54,7 +56,6 @@
 # any shell sees them, so shell variables below are written with a doubled
 # dollar sign to reach the shell intact.
 when:
-  - event: pull_request
   - event: push
     branch: main
   - event: manual
@@ -64,7 +65,7 @@ when:
 # manual run's commit, so the manual clone needs main's history. Woodpecker's
 # default clone (this image, `depth: 0`) is partial, which plugin-git turns
 # into depth 1, and the repository is private, so no later step could fetch
-# more. The pull_request and push clone is that default spelled out; only the
+# more. The push clone is that default spelled out; only the
 # manual clone sets `partial: false`, which fetches the run's commit with
 # every ancestor. pipeline_test.go (TestCloneKeepsHistoryForManual) pins it.
 clone:
@@ -73,7 +74,7 @@ clone:
     settings:
       depth: 0
     when:
-      - event: [pull_request, push]
+      - event: push
   - name: clone-history
     image: docker.io/woodpeckerci/plugin-git:2.12.1
     settings:
@@ -97,7 +98,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -138,7 +138,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -163,7 +162,6 @@ steps:
     image: golang:1.26
     depends_on: []
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -185,7 +183,6 @@ steps:
     image: golang:1.26
     depends_on: []
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -210,7 +207,6 @@ steps:
     image: golang:1.26
     depends_on: []
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -235,7 +231,6 @@ steps:
     image: golang:1.26
     depends_on: []
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -264,7 +259,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -305,7 +299,6 @@ steps:
     image: golang:1.26
     depends_on: []
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -354,7 +347,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -384,7 +376,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -409,7 +400,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -438,7 +428,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -477,7 +466,6 @@ steps:
     depends_on: []
     # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
-      - event: pull_request
       - event: push
     backend_options:
       kubernetes:
@@ -496,7 +484,7 @@ steps:
   # and discards the result: it proves the pinned cline installs, the scripts
   # are copied and on PATH, and the build-time smoke checks pass. It pushes
   # nothing (and its name does not start with build-: pipeline_test.go keeps
-  # those off pull requests). The full coding image is built by hand with
+  # those off the check steps). The full coding image is built by hand with
   # docker/build.sh, as before.
   - name: check-coding-image
     image: moby/buildkit:v0.28.1
@@ -511,7 +499,6 @@ steps:
             memory: 256Mi
     depends_on: []
     when:
-      - event: pull_request
       - event: push
     environment:
       BUILDKIT_HOST: tcp://buildkitd.buildkit.svc.cluster.local:1234

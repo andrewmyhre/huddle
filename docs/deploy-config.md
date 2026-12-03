@@ -31,7 +31,7 @@ through it.
 
 The pipeline reads the first six. Create each with the `push` and `manual`
 events only, never `pull_request` (a fork's pull request must not see them;
-`TestPullRequestStepsExposure` pins that no PR step reads one).
+`TestNoWoodpeckerPullRequestTrigger` pins that no step runs on a PR).
 
 | secret | variable | read by | events |
 |---|---|---|---|

@@ -164,69 +164,30 @@ func TestPRWorkflowSecurity(t *testing.T) {
 	})
 }
 
-// TestPRWorkflowCoversWoodpeckerPRSteps checks that every Woodpecker
-// pull_request step has an Actions job of the same name, and no job is
-// extra, so removing the Woodpecker PR steps at publish loses no check
-// (IMM-2945). The Woodpecker side is derived the way
-// TestPullRequestStepsExposure derives it.
-func TestPRWorkflowCoversWoodpeckerPRSteps(t *testing.T) {
+// TestPRWorkflowJobs pins the set of Actions jobs. They are the only pull
+// request checks (IMM-2984 removed the Woodpecker pull_request steps), and
+// branch protection requires each by name, so a job dropped or renamed here
+// would silently stop being required. The job name must equal the job id.
+func TestPRWorkflowJobs(t *testing.T) {
 	w, _ := loadPRWorkflow(t)
-	data, err := os.ReadFile(".woodpecker.yml")
-	if err != nil {
-		t.Fatalf("read .woodpecker.yml: %v", err)
-	}
-	var doc struct {
-		Steps []pipelineStep `yaml:"steps"`
-	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("parse .woodpecker.yml: %v", err)
-	}
-	var want []string
-	for _, s := range doc.Steps {
-		onPR := len(s.When) == 0
-		for _, c := range s.When {
-			if c["event"] == "pull_request" {
-				onPR = true
-			}
-		}
-		if onPR {
-			want = append(want, s.Name)
-		}
-	}
-	if len(want) == 0 {
-		t.Fatalf("no pull_request steps found in .woodpecker.yml")
-	}
 	var got []string
 	for name, j := range w.Jobs {
 		got = append(got, name)
-		// The job name is what branch protection requires, so it must equal
-		// the job id and the step name.
 		if j.Name != name {
 			t.Errorf("job %s has name %q; branch protection requires by name, keep them equal", name, j.Name)
 		}
 	}
-	slices.Sort(want)
 	slices.Sort(got)
-	for _, n := range want {
-		if !slices.Contains(got, n) {
-			t.Errorf("Woodpecker pull_request step %s has no job in %s", n, prWorkflowPath)
-		}
-	}
-	for _, n := range got {
-		if !slices.Contains(want, n) {
-			t.Errorf("job %s in %s has no Woodpecker pull_request step", n, prWorkflowPath)
-		}
-	}
-	// Pin the literal list too, so a step dropped from both sides at once is
-	// still noticed.
 	lit := []string{"check-coding-image", "cline-scripts", "harness-claude", "lint", "sqlc-drift", "test", "test-db-1", "test-db-2", "test-race", "test-server-1", "test-server-2", "ui-check", "ui-test-1", "ui-test-2"}
 	if !slices.Equal(got, lit) {
 		t.Errorf("jobs = %v, want %v", got, lit)
 	}
 }
 
-// TestPRWorkflowCommands pins that the Go test jobs still shard the way
-// Woodpecker does and that the Go and Node versions come from the repo.
+// TestPRWorkflowCommands pins that the Go test jobs shard the way the repo's
+// scripts expect and that the Go and Node versions come from the repo. These
+// jobs are the only pull request checks (IMM-2984), so the commands are
+// pinned here, in pr.yml itself.
 func TestPRWorkflowCommands(t *testing.T) {
 	_, raw := loadPRWorkflow(t)
 	for _, c := range []string{

@@ -394,8 +394,9 @@ func TestProdSealedSecrets(t *testing.T) {
 	}
 }
 
-// TestWorkflowWhen pins the workflow-level filter: pull requests, pushes to
-// main, and a manual event on main (IMM-2226) for deploy-prod. Nothing else.
+// TestWorkflowWhen pins the workflow-level filter: pushes to main, and a
+// manual event on main (IMM-2226) for deploy-prod. Nothing else (IMM-2984:
+// pull requests run on GitHub Actions only).
 func TestWorkflowWhen(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
@@ -408,7 +409,6 @@ func TestWorkflowWhen(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []map[string]string{
-		{"event": "pull_request"},
 		{"event": "push", "branch": "main"},
 		{"event": "manual", "branch": "main"},
 	}
@@ -444,7 +444,7 @@ func TestOnlyDeployProdRunsOnManual(t *testing.T) {
 			t.Errorf("step %s when = %v, runs on a manual event", s.Name, s.When)
 		}
 	}
-	checks := []map[string]string{{"event": "pull_request"}, {"event": "push"}}
+	checks := []map[string]string{{"event": "push"}}
 	for _, name := range []string{"test-db-1", "test-db-2", "test-server-1", "test-server-2", "test", "test-race", "lint", "ui-test-1", "ui-test-2", "ui-check", "harness-claude"} {
 		if s := pipelineStepNamed(t, name); !reflect.DeepEqual(s.When, checks) {
 			t.Errorf("step %s when = %v, want %v", name, s.When, checks)
@@ -453,7 +453,7 @@ func TestOnlyDeployProdRunsOnManual(t *testing.T) {
 }
 
 // TestDeployProdStep pins the prod rollout (IMM-2226): manual event on main
-// only, never push or pull_request; no depends_on (no other step runs on a
+// only, never push or pull_request (IMM-2984: nothing runs on pull_request); no depends_on (no other step runs on a
 // manual event); the prod deployer and namespace; a registry check for all
 // three images of the commit before anything is applied; then the same
 // render, rollouts and smoke checks as deploy-dev.

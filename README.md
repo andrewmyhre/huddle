@@ -456,8 +456,8 @@ pushes:
 ```
 
 There is no moving tag such as `main` or `latest`: a deployment names
-the commit it runs. Pull requests run `test`, `lint` and `ui` only and
-never push an image; `pipeline_test.go` pins that filter.
+the commit it runs. Pull requests run on GitHub Actions only and never push
+an image; `pipeline_test.go` pins that Woodpecker has no pull request trigger.
 
 ## UI
 

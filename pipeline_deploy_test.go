@@ -101,14 +101,14 @@ func checkAppManifestsCarryThePlaceholder(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestUIStep pins the UI checks that run on every pull request (IMM-2543):
+// TestUIStep pins the UI checks that run on every push to main (IMM-2543):
 // ui-test-1 and ui-test-2 run the two halves of the vitest suite and ui-check
 // runs the committed-client check, svelte-check and the build, side by side.
 // Each installs from the lockfile into its own private copy of ui/ and
 // proto/ and agentdocs/ (never the shared workspace: see the comment in .woodpecker.yml),
 // and none depends on another step, so none waits for a stage to finish.
 // Together they cover what the single ui step did. The `when:` of each
-// admits pull requests and pushes but not the manual event (IMM-2226).
+// admits pushes but not the manual event (IMM-2226).
 func TestUIStep(t *testing.T) {
 	head := []string{
 		"sh scripts/ci-cache-guard.sh",
@@ -123,8 +123,8 @@ func TestUIStep(t *testing.T) {
 	}
 	for name, tail := range want {
 		step := pipelineStepNamed(t, name)
-		if w := []map[string]string{{"event": "pull_request"}, {"event": "push"}}; !reflect.DeepEqual(step.When, w) {
-			t.Errorf("%s when = %v, want %v (pull requests and pushes, not manual)", name, step.When, w)
+		if w := []map[string]string{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
+			t.Errorf("%s when = %v, want %v (pushes only, not manual)", name, step.When, w)
 		}
 		if cmds := append(slices.Clone(head), tail...); !reflect.DeepEqual(step.Commands, cmds) {
 			t.Errorf("%s commands = %q, want %q", name, step.Commands, cmds)
