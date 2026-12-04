@@ -24,6 +24,7 @@ BEGIN
                CASE
                    WHEN s.project_id IS NOT NULL THEN format('project %L (organization %L): server %L', p.name, po.name, s.name)
                    WHEN s.organization_id IS NOT NULL THEN format('organization %L: server %L', o.name, s.name)
+                   WHEN s.owner_user_id IS NOT NULL THEN format('personal servers of user %L: server %L', s.owner_user_id, s.name)
                    ELSE format('install tier: server %L', s.name)
                END, '; ' ORDER BY s.name, s.id)
       INTO clashes

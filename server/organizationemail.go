@@ -109,7 +109,15 @@ type emailBackend struct {
 	UpdatedAt    time.Time
 }
 
-// decodeEmail reads an organization_integrations row of kind email.
+// errUnreadableSecrets marks a row whose config decoded but whose sealed
+// secrets did not open (a lost or changed credentials key, or corrupt
+// ciphertext). The emailBackend returned with it carries the config and no
+// secrets, so a read can show it and a save can replace it.
+var errUnreadableSecrets = errors.New("the stored email secrets cannot be opened")
+
+// decodeEmail reads an organization_integrations row of kind email. When only
+// the secrets are unreadable it returns the backend without them and an error
+// wrapping errUnreadableSecrets.
 func (a *OrganizationEmailAPI) decodeEmail(r sqlc.OrganizationIntegration) (emailBackend, error) {
 	b := emailBackend{ID: r.ID, Enabled: r.Enabled, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt.Time}
 	if err := json.Unmarshal(r.Config, &b.emailConfigDoc); err != nil {
@@ -118,7 +126,7 @@ func (a *OrganizationEmailAPI) decodeEmail(r sqlc.OrganizationIntegration) (emai
 	if len(r.SecretsCiphertext) > 0 {
 		m, err := openMap(a.box, integrationAAD(r.ID, integrationColSecrets), r.SecretsCiphertext)
 		if err != nil {
-			return b, err
+			return b, fmt.Errorf("%w: %v", errUnreadableSecrets, err)
 		}
 		b.SESSecret, b.SMTPPassword = m[emailConfigSecretSES], m[emailConfigSecretSMTP]
 	}
@@ -327,7 +335,7 @@ func (a *OrganizationEmailAPI) getBackend(ctx context.Context, q interface {
 		return b, false, err
 	}
 	b, err = a.decodeEmail(row)
-	return b, err == nil, err
+	return b, err == nil || errors.Is(err, errUnreadableSecrets), err
 }
 
 // Get is GET /api/v1/orgs/{orgID}/email.
@@ -337,7 +345,12 @@ func (a *OrganizationEmailAPI) Get(ctx context.Context, in *OrganizationEmailInp
 		return nil, err
 	}
 	row, found, err := a.getBackend(ctx, a.store, org)
-	if err != nil {
+	if errors.Is(err, errUnreadableSecrets) {
+		// The settings still show; no secret is reported as stored, so the
+		// administrator types them again.
+		a.log.Warn("the stored email secrets cannot be opened", zap.String("request_id", RequestIDFromContext(ctx)),
+			zap.String("organization", uuidString(org)), zap.Error(err))
+	} else if err != nil {
 		return nil, a.internal(ctx, "read the organization email backend", err)
 	} else if !found {
 		return &OrganizationEmailOutput{}, nil
@@ -506,8 +519,14 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 		var prev emailBackend
 		rowID := prevRow.ID
 		if had {
-			if prev, err = a.decodeEmail(prevRow); err != nil {
-				return a.internal(ctx, "open the stored email backend", err)
+			if prev, err = a.decodeEmail(prevRow); errors.Is(err, errUnreadableSecrets) {
+				// A row sealed under a lost key must not lock the backend: the
+				// save carries on with no previous secrets, keeps the row id,
+				// and needs the secrets typed again.
+				a.log.Warn("the stored email secrets cannot be opened; replacing them", zap.String("request_id", RequestIDFromContext(ctx)),
+					zap.String("organization", uuidString(org)), zap.Error(err))
+			} else if err != nil {
+				return a.internal(ctx, "read the stored email backend", err)
 			}
 		} else if rowID, err = newUUID(); err != nil {
 			return a.internal(ctx, "mint integration id", err)

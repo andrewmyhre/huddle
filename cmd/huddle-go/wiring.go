@@ -559,8 +559,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// Generic project volumes (IMM-3029): only where the cluster provisioner
 	// exists; the global config then says whether they are on.
 	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q, func(m string) { log.Warn(m) })
-	// The email backend, listed as an integration (IMM-3005): read from its own
-	// table, still edited at /orgs/{orgID}/email.
+	// The email backend, an organization_integrations row (IMM-3005, IMM-3006),
+	// still written only at /orgs/{orgID}/email.
 	extraKinds = append(extraKinds, emailkind.New())
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -260,21 +261,37 @@ func TestAlwaysAllowRefusedForEveryBuiltin(t *testing.T) {
 
 // TestReservedNamesAreRefusedAtEveryTier (IMM-3006): the create routes of the
 // project, organization and install tiers refuse every reserved name, built-in
-// or not, with a rule error (422), and migration 000104 names the same set in
-// its check, so the database and the API cannot drift apart.
+// or not, with a rule error (422), and the names in the Up section of
+// migration 000104's name check are exactly that set, compared both ways, so
+// the database and the API cannot drift apart.
 func TestReservedNamesAreRefusedAtEveryTier(t *testing.T) {
 	reserved := append([]string{mcpReservedName, mcpReservedGoalName}, builtinMCPNames...)
-	if len(reserved) != 6 {
-		t.Fatalf("reserved names = %v, want 6", reserved)
-	}
 	body, err := os.ReadFile("../db/migrations/000104_email_integration_rows.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
+	up, _, _ := strings.Cut(string(body), "-- +goose Down")
+	m := regexp.MustCompile(`name <> ALL \(ARRAY\[([^\]]*)\]`).FindStringSubmatch(up)
+	if m == nil {
+		t.Fatal("the Up section has no name <> ALL (ARRAY[...]) check")
+	}
+	inCheck := map[string]bool{}
+	for _, n := range regexp.MustCompile(`'([a-z_]+)'::text`).FindAllStringSubmatch(m[1], -1) {
+		inCheck[n[1]] = true
+	}
+	inGo := map[string]bool{}
 	for _, n := range reserved {
-		if strings.Count(string(body), "'"+n+"'") < 2 { // the clash check and the name check
-			t.Errorf("migration 000104 does not name %q in both its clash check and its name check", n)
+		inGo[n] = true
+		if !inCheck[n] {
+			t.Errorf("%q is reserved by the API and missing from migration 000104's check", n)
 		}
+	}
+	for n := range inCheck {
+		if !inGo[n] {
+			t.Errorf("%q is in migration 000104's check but the API does not reserve it", n)
+		}
+	}
+	for _, n := range reserved {
 		for _, tier := range []string{MCPTierProject, MCPTierOrganization, MCPTierInstall} {
 			var rule errMCPRule
 			if err := validateMCPServerName(n, tier); !errors.As(err, &rule) || !strings.Contains(err.Error(), "reserved") {

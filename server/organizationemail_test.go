@@ -246,3 +246,35 @@ func TestOrganizationEmailSMTPHostMustBePublic(t *testing.T) {
 }
 
 var _ = mail.KindSES
+
+// TestOrganizationEmailRecoversFromUnreadableSecrets (IMM-3006 review): a row
+// whose sealed secrets no longer open (a lost or changed key, corrupt
+// ciphertext) must not lock the backend. GET still answers, with the settings
+// and no secret reported as stored; a PUT that relies on keeping the old
+// secret gets the answer for "none stored"; a PUT with a fresh secret replaces
+// it under the same row id.
+func TestOrganizationEmailRecoversFromUnreadableSecrets(t *testing.T) {
+	t.Parallel()
+	rig := newEmailRig(t)
+	if rec := rig.put(t, sesBody(nil)); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	row := rig.store.rows[rig.orgID]
+	row.SecretsCiphertext = append([]byte("corrupt"), row.SecretsCiphertext...)
+	rig.store.rows[rig.orgID] = row
+
+	code, got, body := rig.get(t)
+	if code != http.StatusOK || !got.Configured || got.SES == nil || got.SES.HasSecret || got.SES.AccessKeyID != sesKey {
+		t.Fatalf("get with unreadable secrets = %d %s", code, body)
+	}
+	noSecret := sesBody(func(b map[string]any) { delete(inner(b, "ses"), "secret_access_key") })
+	if rec := rig.put(t, noSecret); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "secret_access_key is needed") {
+		t.Errorf("put relying on the old secret = %d %s, want the none-stored 422", rec.Code, rec.Body)
+	}
+	if rec := rig.put(t, sesBody(func(b map[string]any) { inner(b, "ses")["secret_access_key"] = "a-fresh-secret-value-0003" })); rec.Code != http.StatusOK {
+		t.Fatalf("put with a fresh secret = %d %s", rec.Code, rec.Body)
+	}
+	if after := rig.stored(t); after.ID != row.ID || after.SESSecret != "a-fresh-secret-value-0003" {
+		t.Errorf("after recovery id %v (was %v), secret %q", after.ID, row.ID, after.SESSecret)
+	}
+}
