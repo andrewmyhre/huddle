@@ -80,6 +80,11 @@ type Querier interface {
 	// Claims a delivery for an organization. One row inserted means it is new;
 	// zero means it was claimed before (see ReclaimIntegrationEvent).
 	ClaimIntegrationEvent(ctx context.Context, arg ClaimIntegrationEventParams) (int64, error)
+	// One statement claims up to batch due rows: FOR UPDATE SKIP LOCKED skips a
+	// row another worker's claim holds, so two workers (or two pods during a
+	// rollout) never take the same row. The claim stamps a lease and counts the
+	// attempt, so a worker that dies after claiming has still used one.
+	ClaimIntegrationOutbox(ctx context.Context, arg ClaimIntegrationOutboxParams) ([]IntegrationOutbox, error)
 	// Takes the right to resend an invitation's email: it succeeds only when the
 	// last attempt is older than the cutoff (or there was none) and the invitation
 	// is unexpired, and stamps the attempt in the same statement, so two resends
@@ -198,6 +203,9 @@ type Querier interface {
 	// first's insert to commit, then gets no rows and answers the first. A
 	// holder past retention must be cleared first (ExpireSessionKey).
 	CreateSessionWithIdempotencyKey(ctx context.Context, arg CreateSessionWithIdempotencyKeyParams) (Session, error)
+	// A lease that ran out on a row already at its attempt cap: the worker that
+	// held it died on the last try, so the row is given up rather than retried.
+	DeadLetterExpiredIntegrationOutbox(ctx context.Context, arg DeadLetterExpiredIntegrationOutboxParams) (int64, error)
 	// SavePolicy replaces the whole policy inside one transaction.
 	DeleteAllCasbinRules(ctx context.Context) error
 	// Exact match: rules are NULL-padded, and IS NOT DISTINCT FROM treats NULL =
@@ -211,6 +219,9 @@ type Querier interface {
 	// (without them pgx fails with SQLSTATE 42P08).
 	DeleteCasbinRulesFiltered(ctx context.Context, arg DeleteCasbinRulesFilteredParams) error
 	DeleteClaudeSubscription(ctx context.Context, arg DeleteClaudeSubscriptionParams) (int64, error)
+	// Retention: delivered rows after delivered_before, everything else
+	// (undelivered and dead-lettered) after undelivered_before, by creation.
+	DeleteExpiredIntegrationOutbox(ctx context.Context, arg DeleteExpiredIntegrationOutboxParams) (int64, error)
 	// Clears an expired invitation for the same place, email and role, so the
 	// inviter can invite again without the unique key refusing (IMM-2248).
 	DeleteExpiredInvitation(ctx context.Context, arg DeleteExpiredInvitationParams) (int64, error)
@@ -259,6 +270,7 @@ type Querier interface {
 	// removed in the same transaction as the organization (IMM-2184).
 	DeleteOrganizationBindings(ctx context.Context, domain string) (int64, error)
 	DeleteOrganizationInstructions(ctx context.Context, organizationID pgtype.UUID) (int64, error)
+	DeleteOrganizationIntegration(ctx context.Context, arg DeleteOrganizationIntegrationParams) (int64, error)
 	// Its OAuth row goes with it (the foreign key cascades).
 	DeletePersonalMCPServer(ctx context.Context, arg DeletePersonalMCPServerParams) (int64, error)
 	// Its overrides go with it. No rows: no such profile in the realm.
@@ -361,6 +373,13 @@ type Querier interface {
 	// revoked or already rotated. The scope and target are repeated so the id
 	// alone can never reach another scope's row.
 	EndRotatedToken(ctx context.Context, arg EndRotatedTokenParams) (int64, error)
+	// The integration outbox (IMM-2998, ADR 0004 section 6). Every time is an
+	// argument rather than now(), so a test sets the clock and a worker and the
+	// sweeper agree on one.
+	// For an event that is not a session status change (those are written by the
+	// sessions_status_outbox trigger, in the status write's own transaction). Call
+	// it on the same transaction as the change it reports.
+	EnqueueIntegrationOutbox(ctx context.Context, arg EnqueueIntegrationOutboxParams) (IntegrationOutbox, error)
 	// Creates the reserved install organization on the first install provider
 	// (IMM-2727; migration 000037 leaves the row out). Idempotent on the fixed
 	// id; a different organization already holding the slug fails the insert.
@@ -376,6 +395,14 @@ type Querier interface {
 	ExpireSessionKey(ctx context.Context, arg ExpireSessionKeyParams) (int64, error)
 	// The hourly sweep's half for create keys past retention.
 	ExpireSessionKeys(ctx context.Context, retentionSeconds float64) (int64, error)
+	// Called just before a claimed row is delivered, so each row has its own full
+	// lease however long the batch ahead of it took. It succeeds only while the
+	// worker still holds the lease it was given (held); 0 rows means the lease was
+	// lost (swept and claimed by another worker) and the row must be dropped.
+	ExtendIntegrationOutboxLease(ctx context.Context, arg ExtendIntegrationOutboxLeaseParams) (int64, error)
+	// A failed delivery, guarded by the lease this worker holds (0 rows: lost): free the row for next_attempt_at, or, when dead, give it
+	// up (dead_at) and keep it for the retention window.
+	FailIntegrationOutbox(ctx context.Context, arg FailIntegrationOutboxParams) (int64, error)
 	// ForceProjectMCPServerStatus for any realm, the personal one (owner_user_id)
 	// included: a user-driven change of the status, not compare-and-set.
 	ForceMCPServerStatusInRealm(ctx context.Context, arg ForceMCPServerStatusInRealmParams) (int64, error)
@@ -418,6 +445,7 @@ type Querier interface {
 	// tell a token that is gone (404) from one already revoked (204), and to
 	// name it in the audit row. A token of another scope is never returned.
 	GetInstallToken(ctx context.Context, id pgtype.UUID) (GetInstallTokenRow, error)
+	GetIntegrationOutbox(ctx context.Context, id int64) (IntegrationOutbox, error)
 	GetInvitation(ctx context.Context, arg GetInvitationParams) (OrganizationInvitation, error)
 	GetMCPServerHeaderSecret(ctx context.Context, serverID pgtype.UUID) ([]byte, error)
 	GetMCPServerIDByNameInRealm(ctx context.Context, arg GetMCPServerIDByNameInRealmParams) (pgtype.UUID, error)
@@ -435,6 +463,8 @@ type Querier interface {
 	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (OrganizationEmailBackend, error)
 	// No rows: the organization has none.
 	GetOrganizationInstructions(ctx context.Context, organizationID pgtype.UUID) (OrganizationInstruction, error)
+	// No rows: the organization has not installed that integration.
+	GetOrganizationIntegration(ctx context.Context, arg GetOrganizationIntegrationParams) (OrganizationIntegration, error)
 	// The organization's own default; mode is NULL when it has none, and no rows
 	// when it has no settings row at all.
 	GetOrganizationPermissionMode(ctx context.Context, organizationID pgtype.UUID) (pgtype.Text, error)
@@ -904,6 +934,7 @@ type Querier interface {
 	// session content. A binding's domain is 'org:' and the id for the
 	// organization, or the project's id for a project binding (db.OrganizationDomain).
 	ListOrganizationCounts(ctx context.Context) ([]ListOrganizationCountsRow, error)
+	ListOrganizationIntegrations(ctx context.Context, organizationID pgtype.UUID) ([]OrganizationIntegration, error)
 	// An organization's own tokens for the management API (IMM-2839), newest
 	// first, revoked and expired ones included. Never the secret's hash. The
 	// tokens of its projects are project tokens and are not listed.
@@ -1166,6 +1197,10 @@ type Querier interface {
 	// of its instructions run one after the other and each audit row keeps the
 	// text its own edit replaced. No rows: no such organization.
 	LockOrganizationForInstructions(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	// Locks the organization's row for the rest of the transaction, so two edits
+	// of its integrations run one after the other and a secret left out of the
+	// second is read from what the first stored. No rows: no such organization.
+	LockOrganizationForIntegrations(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	// Locks the organization's row for the rest of the transaction, so two
 	// registrations of one name run one after the other. No rows: no such
 	// organization.
@@ -1235,6 +1270,8 @@ type Querier interface {
 	// the subscription is active and has not been signed in again since the run
 	// began (since), so a stale error cannot undo a fresh login.
 	MarkClaudeSubscriptionSignedOutSince(ctx context.Context, arg MarkClaudeSubscriptionSignedOutSinceParams) (int64, error)
+	// Guarded by the lease this worker holds: 0 rows means it was lost.
+	MarkIntegrationOutboxDelivered(ctx context.Context, arg MarkIntegrationOutboxDeliveredParams) (int64, error)
 	MarkProjectMCPOAuthConnected(ctx context.Context, arg MarkProjectMCPOAuthConnectedParams) (int64, error)
 	// A server that restarts mid-session cannot finish its sessions;
 	// on the next start every session still running is marked interrupted,
@@ -1310,6 +1347,9 @@ type Querier interface {
 	// and only a session that can still send something is touched. The
 	// provider's name is stored beside its id, as at create.
 	RedirectSession(ctx context.Context, arg RedirectSessionParams) (Session, error)
+	// A lease that ran out under the cap: the worker is presumed dead, so the
+	// row is due again.
+	ReleaseExpiredIntegrationOutbox(ctx context.Context, arg ReleaseExpiredIntegrationOutboxParams) (int64, error)
 	// Removes a participant, or cancels an invitation: the row is deleted, so
 	// a later invitation starts afresh. actor is who did it. No rows: the
 	// person has no row, or is the owner, who cannot be removed. The row is
@@ -1529,6 +1569,10 @@ type Querier interface {
 	UpsertModelCapability(ctx context.Context, arg UpsertModelCapabilityParams) error
 	UpsertOrganizationEmailBackend(ctx context.Context, arg UpsertOrganizationEmailBackendParams) (OrganizationEmailBackend, error)
 	UpsertOrganizationInstructions(ctx context.Context, arg UpsertOrganizationInstructionsParams) (OrganizationInstruction, error)
+	// The row keeps its id when it exists (the sealed secrets are bound to it), so
+	// the id argument only counts for a first insert. A unique violation here is a
+	// GitHub installation or Slack team another organization already holds.
+	UpsertOrganizationIntegration(ctx context.Context, arg UpsertOrganizationIntegrationParams) (OrganizationIntegration, error)
 	UpsertProjectInstructions(ctx context.Context, arg UpsertProjectInstructionsParams) (ProjectInstruction, error)
 	// Writes the registration and the tokens. connected_by and connected_at are
 	// not touched: MarkProjectMCPOAuthConnected sets them when a sign-in finishes,

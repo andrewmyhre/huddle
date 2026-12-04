@@ -228,6 +228,7 @@ func specDeps(cd app.Deps) deps {
 		personalMCPSwitches:      server.NewPersonalMCPSwitchAPI(nil, nil),
 		organizationEmail:        server.NewOrganizationEmailAPI(nil, nil, nil),
 		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
+		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
 		userSettings:             server.NewUserSettingsAPI(nil, nil),
 		projectFiles:             server.NewProjectFilesAPI(nil, nil),
@@ -539,13 +540,20 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	d.organizationEmail = server.NewOrganizationEmailAPI(pool, box, log)
 	// The shared inbound webhook route (IMM-2997). No integration registers an
 	// EventReceiver yet, so every kind answers 404 until one does.
-	d.integrationEvents = server.NewIntegrationEventsAPI(integrations.NewRegistry(), q, nil, log)
+	integrationKinds := integrations.NewRegistry()
+	d.integrationEvents = server.NewIntegrationEventsAPI(integrationKinds, q, nil, log)
+	// An organization's integrations (IMM-2995): the table of compiled-in
+	// integrations is empty until a story registers one, and their secrets are
+	// sealed with the same credentials key.
+	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log)
 	// The built-in Huddle Mail MCP server (IMM-2754): listed at launch for a
 	// project that opted in, and answered by the proxy itself through the
 	// organization's email backend.
 	huddleMail := server.NewHuddleMail(q, d.organizationEmail.SenderFor, fileReaderOf(folders, log), log)
-	d.sessionAPI.WithMCPServers(huddleMail.Names(d.mcpStore.EnabledNames))
-	d.sessionAPI.SetHuddleMail(huddleMail)
+	if err := d.sessionAPI.SetHuddleMail(huddleMail); err != nil {
+		return fmt.Errorf("register Huddle Mail: %w", err)
+	}
+	d.sessionAPI.WithBuiltinMCPServers(d.mcpStore.EnabledNames)
 	d.sessionAPI.WithInstructions(d.projectInstructions.LaunchInstructions)
 	d.projectEgress = server.NewProjectEgressAPI(pool, targets, log)
 	// Custom CIDR rules (IMM-2762) are off until the install names the
@@ -627,6 +635,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		d.projects.WithVolumes(vols)
 		d.organizations.WithVolumes(vols)
 	}
+	d.integrationOutbox = q
 	d.backfill = &personalBackfill{enabled: cfg.PersonalOrgBackfill, runner: d.organizations, jobs: db.Backfills{Pool: pool}, log: log}
 	if folders != nil {
 		d.projects.WithFiles(folders)

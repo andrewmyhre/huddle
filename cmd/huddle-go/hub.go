@@ -14,6 +14,7 @@ import (
 
 	"github.com/andrewmyhre/huddle/harness/hub"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations/outbox"
 	"github.com/andrewmyhre/huddle/server"
 	"github.com/andrewmyhre/huddle/settings"
 )
@@ -71,6 +72,16 @@ func runBackground(ctx context.Context, d deps, cfg settings.Config, log *zap.Lo
 		wg.Add(1)
 		go func() { defer wg.Done(); d.integrationEvents.Sweep(eventsCtx) }()
 		defer func() { stopEvents(); wg.Wait() }()
+	}
+	if d.integrationOutbox != nil {
+		// Delivers the integration outbox and sweeps it (IMM-2998). Every
+		// pod runs it: claims use SKIP LOCKED, so two pods during a rollout
+		// never take one row. It stops with ctx, before the pool closes.
+		var wg sync.WaitGroup
+		outboxCtx, stopOutbox := context.WithCancel(ctx)
+		wg.Add(1)
+		go func() { defer wg.Done(); outbox.Run(outboxCtx, d.integrationOutbox, nil, log) }()
+		defer func() { stopOutbox(); wg.Wait() }()
 	}
 	if d.discovery != nil {
 		// The informers stop with ctx.

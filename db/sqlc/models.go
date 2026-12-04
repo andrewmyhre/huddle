@@ -101,6 +101,23 @@ type IntegrationEventSeen struct {
 	DoneAt         pgtype.Timestamptz
 }
 
+type IntegrationOutbox struct {
+	ID             int64
+	OrganizationID pgtype.UUID
+	ProjectID      pgtype.UUID
+	SessionID      pgtype.UUID
+	Kind           string
+	ActorUserID    pgtype.Text
+	Payload        []byte
+	CreatedAt      pgtype.Timestamptz
+	DeliveredAt    pgtype.Timestamptz
+	Attempts       int32
+	NextAttemptAt  pgtype.Timestamptz
+	LockedUntil    pgtype.Timestamptz
+	LastError      string
+	DeadAt         pgtype.Timestamptz
+}
+
 type McpServerHeaderSecret struct {
 	ServerID        pgtype.UUID
 	ValueCiphertext []byte

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andrewmyhre/huddle/integrations"
 	"strings"
 	"unicode/utf8"
 
@@ -131,9 +132,35 @@ type MCPClient interface {
 
 // SetHuddleMail makes the API serve the built-in Huddle Mail server (IMM-2754)
 // to sessions that were launched with it. Without it the built-in server is
-// refused as not configured.
-func (a *SessionAPI) SetHuddleMail(h *HuddleMail) {
-	a.runner.huddleMail = h
+// refused as not configured. A nil h is a no-op (Huddle Mail stays unwired); a
+// second call is an error, because the name is taken.
+func (a *SessionAPI) SetHuddleMail(h *HuddleMail) error {
+	if h == nil {
+		return nil
+	}
+	return a.builtinRegistry().register(HuddleMailServer, h.builtinMCP())
+}
+
+// WithBuiltinMCPServers has every session launch list the project's stored
+// servers (base) plus every built-in server the project has on. A stored
+// server named for a built-in is skipped: the name belongs to the registry.
+func (a *SessionAPI) WithBuiltinMCPServers(base func(ctx context.Context, project pgtype.UUID) ([]string, error)) *SessionAPI {
+	return a.WithMCPServers(a.builtinRegistry().Names(base, a.log))
+}
+
+// builtinRegistry returns the run's built-in server table, making it first.
+func (a *SessionAPI) builtinRegistry() *builtinMCPRegistry {
+	if a.runner.builtins == nil {
+		a.runner.builtins = newBuiltinMCPRegistry()
+	}
+	return a.runner.builtins
+}
+
+// SetIntegrationTools registers a built-in MCP server for every integration in
+// reg that implements integrations.ToolProvider (IMM-3000). enabled says
+// whether a project has that integration's tools on; nil means none does.
+func (a *SessionAPI) SetIntegrationTools(reg *integrations.Registry, host integrations.Host, enabled func(ctx context.Context, kind string, project pgtype.UUID) (bool, error)) error {
+	return a.builtinRegistry().addIntegrations(reg, host, enabled)
 }
 
 // mcpProxy is what a sessionRunner needs to answer MCP requests.
@@ -150,12 +177,12 @@ func (a *SessionAPI) SetMCPProxy(servers MCPServers, client MCPClient) {
 }
 
 // mcpNames returns the valid, distinct, ordered names of names. The built-in
-// huddle_mail is valid here though no project server may take it.
+// servers are valid here though no project server may take their names.
 func mcpNames(names []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, n := range names {
-		if (n == HuddleMailServer || validateMCPName(n) == nil) && !seen[n] {
+		if (isBuiltinMCPName(n) || validateMCPName(n) == nil) && !seen[n] {
 			seen[n] = true
 			out = append(out, n)
 		}
@@ -391,8 +418,8 @@ func quoteName(s string) string {
 }
 
 func (r *sessionRun) mcpList(ctx context.Context, name string) (string, harnessv1.McpErrorKind, string) {
-	if name == HuddleMailServer {
-		return r.huddleMailList(ctx)
+	if isBuiltinMCPName(name) {
+		return r.builtinList(ctx, name)
 	}
 	res, kind, msg := r.mcpResolve(ctx, name, false)
 	if res == nil {
@@ -425,8 +452,8 @@ func (r *sessionRun) mcpList(ctx context.Context, name string) (string, harnessv
 
 func (r *sessionRun) mcpCallTool(ctx context.Context, q *harnessv1.McpCallTool) *harnessv1.McpCallToolResult {
 	out := &harnessv1.McpCallToolResult{RequestId: q.GetRequestId()}
-	if q.GetServer() == HuddleMailServer {
-		return r.huddleMailCall(ctx, q, out)
+	if isBuiltinMCPName(q.GetServer()) {
+		return r.builtinCall(ctx, q, out)
 	}
 	res, kind, msg := r.mcpCheck(ctx, q.GetServer())
 	if res == nil {
@@ -542,34 +569,38 @@ func (r *sessionRun) setMCPStatus(res *mcpResolved, status string, kind MCPDetai
 	}
 }
 
-// huddleMailAllowed is the guard of the built-in server: it is in this
-// session's launch config (which an unattended session never has) and the
-// server has it wired. The project's opt-in is checked by HuddleMail itself
-// on every request.
-func (r *sessionRun) huddleMailAllowed() bool {
-	return r.mcpAllows(HuddleMailServer) && r.c.huddleMail != nil
+// builtinServer returns the built-in server when it is in this session's
+// launch config (which an unattended session never has) and wired, else nil.
+// The project's opt-in is checked by the server itself on every request.
+func (r *sessionRun) builtinServer(name string) BuiltinMCPServer {
+	if !r.mcpAllows(name) {
+		return nil
+	}
+	return r.c.builtins.get(name)
 }
 
-func (r *sessionRun) huddleMailList(ctx context.Context) (string, harnessv1.McpErrorKind, string) {
-	if !r.huddleMailAllowed() {
-		return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED, "the MCP server " + quoteName(HuddleMailServer) + " is not available to this session"
+func (r *sessionRun) builtinList(ctx context.Context, name string) (string, harnessv1.McpErrorKind, string) {
+	srv := r.builtinServer(name)
+	if srv == nil {
+		return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED, "the MCP server " + quoteName(name) + " is not available to this session"
 	}
 	var pid pgtype.UUID
 	if err := pid.Scan(r.projectID); err != nil {
 		return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, "the MCP request failed"
 	}
-	tools, err := r.c.huddleMail.List(ctx, pid)
+	tools, err := srv.List(ctx, pid)
 	if err != nil {
 		return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED, cleanText(err.Error(), mcpErrTextMax)
 	}
 	return tools, 0, ""
 }
 
-// huddleMailCall answers a call of the built-in server. A refusal is a tool
+// builtinCall answers a call of a built-in server. A refusal is a tool
 // error the model reads (is_error with a text), not a protocol error.
-func (r *sessionRun) huddleMailCall(ctx context.Context, q *harnessv1.McpCallTool, out *harnessv1.McpCallToolResult) *harnessv1.McpCallToolResult {
-	if !r.huddleMailAllowed() {
-		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED, "the MCP server "+quoteName(HuddleMailServer)+" is not available to this session"
+func (r *sessionRun) builtinCall(ctx context.Context, q *harnessv1.McpCallTool, out *harnessv1.McpCallToolResult) *harnessv1.McpCallToolResult {
+	srv := r.builtinServer(q.GetServer())
+	if srv == nil {
+		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED, "the MCP server "+quoteName(q.GetServer())+" is not available to this session"
 		return out
 	}
 	var pid pgtype.UUID
@@ -585,7 +616,7 @@ func (r *sessionRun) huddleMailCall(ctx context.Context, q *harnessv1.McpCallToo
 		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, "the tool arguments are not valid JSON"
 		return out
 	}
-	res := r.c.huddleMail.Call(ctx, HuddleMailCall{Project: pid, Session: r.id, StartedBy: r.firstBy, Tool: q.GetTool(), Args: args})
+	res := srv.Call(ctx, BuiltinMCPCall{Project: pid, Session: r.id, StartedBy: r.firstBy, Tool: q.GetTool(), Args: args})
 	body, err := json.Marshal([]map[string]string{{"type": "text", "text": cleanText(res.Text, mcpMaxResultBytes)}})
 	if err != nil {
 		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, mcpUndeliverableText
@@ -593,7 +624,7 @@ func (r *sessionRun) huddleMailCall(ctx context.Context, q *harnessv1.McpCallToo
 	}
 	out.ContentJson, out.IsError = string(body), res.IsError
 	if res.Notice != "" {
-		r.notice(SessionNotice{Code: NoticeMailSent, Text: r.scrub.text(res.Notice)})
+		r.notice(SessionNotice{Code: res.NoticeCode, Text: r.scrub.text(res.Notice)})
 	}
 	return out
 }
