@@ -41,7 +41,7 @@ func (r *recordingRunner) counts() (int, int) {
 	return len(r.started), len(r.gone)
 }
 
-// The workflow runs over the real test Postgres (IMM-3034): migration 000098's
+// The workflow runs over the real test Postgres (IMM-3034): migration 000101's
 // tables and CHECKs, start (the no_exit, no_steps and input refusals), the
 // snapshot a run keeps, the project predicate of every run query, cancel and
 // the runner calls. Runs only where HUDDLE_TEST_DATABASE_URL is set (CI).
