@@ -748,6 +748,9 @@ type sessionRun struct {
 	// (/repos/<folder>), decided by the server at launch and never taken from
 	// the harness (IMM-3055). Fixed for the run; a resume recomputes them.
 	cloneRoots []string
+	// cloneList are the repositories the launch asked the harness to clone
+	// (IMM-3052), for the notice when its Hello does not say it clones.
+	cloneList []RepoClone
 	// heldRules are the project rules the harness last took (IMM-2580), under rulesMu.
 	heldRules []storedRule
 	rulesMu   sync.Mutex
@@ -1312,6 +1315,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		facts:          launchFacts,
 		integ:          integrationInputsOf(p),
 		cloneRoots:     cloneRootsOf(p.github.clones),
+		cloneList:      p.github.clones,
 		factsDoc:       launchDoc,
 		mcpOwner:       p.mcpOwner,
 		subscription:   p.subscription, subscriptionOwner: p.subscriptionOwner,
@@ -1867,6 +1871,11 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 			r.kickAuto()
 		}
 		if m.GetHello() != nil && !helloed {
+			// The image is known only now (IMM-3052): an old one ignores
+			// HUDDLE_REPO_CLONES. Once per run: later Hellos are reconnects.
+			if n := repoClonesUnsupportedNotice(r.cloneList, m.GetHello()); n != nil {
+				r.notice(*n)
+			}
 			helloed, helloWait = true, nil
 			_ = pump()
 		}

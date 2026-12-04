@@ -118,6 +118,7 @@ const expected: Record<string, object> = {
           projectPermissionRules: true,
           liveMcpServers: true,
           liveSessionContext: true,
+          repoClones: true,
           compactContext: true,
           contextUsageEvents: true,
         },

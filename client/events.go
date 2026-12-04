@@ -475,6 +475,9 @@ type Capabilities struct {
 	// LiveSessionContext is set when the harness rewrites its session.md on
 	// a SessionContext push (IMM-2776).
 	LiveSessionContext bool `json:"live_session_context"`
+	// RepoClones is set when the harness clones the repositories in
+	// HUDDLE_REPO_CLONES (IMM-3052).
+	RepoClones bool `json:"repo_clones"`
 }
 
 // Hello is the harness identifying itself; it comes first, and again
