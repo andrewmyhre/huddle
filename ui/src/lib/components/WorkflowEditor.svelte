@@ -13,15 +13,15 @@
 		loadSkills = async () => []
 	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]> } = $props();
 
-	let view: 'canvas' | 'list' = $state('canvas');
+	let view: 'graph' | 'list' = $state('graph');
 </script>
 
 <div class="editor">
 	<div class="views" role="group" aria-label="Editor view">
-		<button type="button" class="button" aria-pressed={view === 'canvas'} onclick={() => (view = 'canvas')}>Canvas</button>
+		<button type="button" class="button" aria-pressed={view === 'graph'} onclick={() => (view = 'graph')}>Graph</button>
 		<button type="button" class="button" aria-pressed={view === 'list'} onclick={() => (view = 'list')}>List</button>
 	</div>
-	{#if view === 'canvas'}
+	{#if view === 'graph'}
 		<WorkflowCanvas {orgID} {workflowID} {canManage} {loadSkills} />
 	{:else}
 		<WorkflowSteps {orgID} {workflowID} {canManage} {loadSkills} />

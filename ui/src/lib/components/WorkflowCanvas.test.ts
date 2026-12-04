@@ -63,7 +63,7 @@ function stub(over: Partial<WorkflowStepsRegistry> = {}, linkOver: Partial<Workf
 }
 
 const mount = (canManage: boolean) => render(WorkflowCanvas, { orgID: ORG, workflowID: WF, canManage });
-const ready = async () => await screen.findByTestId('canvas');
+const ready = async () => await screen.findByTestId('graph');
 const node = (selector: string) => {
 	const el = document.querySelector(selector) as HTMLElement;
 	expect(el).toBeTruthy();
@@ -72,7 +72,7 @@ const node = (selector: string) => {
 const at = (el: HTMLElement) => ({ clientX: Number(el.dataset.cx), clientY: Number(el.dataset.cy), pointerId: 1 });
 /** Drag from `from` to a point on the canvas. */
 async function dragTo(from: HTMLElement, to: { clientX: number; clientY: number }) {
-	const canvas = screen.getByTestId('canvas');
+	const canvas = screen.getByTestId('graph');
 	await fireEvent.pointerDown(from, at(from));
 	await fireEvent.pointerMove(canvas, { ...to, pointerId: 1 });
 	await fireEvent.pointerUp(canvas, { ...to, pointerId: 1 });
@@ -147,7 +147,7 @@ describe('answers', () => {
 		await ready();
 		const out = node('[data-answer="a-done"]');
 		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerUp(screen.getByTestId('canvas'), at(out));
+		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
 		expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('done');
 		expect((screen.getByLabelText(/^Condition/) as HTMLTextAreaElement).value).toBe('when the change is finished');
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove answer' }));
@@ -161,7 +161,7 @@ describe('answers', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Output Any of Code' }), {});
 		const any = node('[data-node="out"][data-answer="any"]');
 		await fireEvent.pointerDown(any, at(any));
-		await fireEvent.pointerUp(screen.getByTestId('canvas'), at(any));
+		await fireEvent.pointerUp(screen.getByTestId('graph'), at(any));
 		expect(screen.getByRole('alertdialog', { name: 'Any of Code' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Remove answer' })).toBeNull();
 		expect(screen.queryByLabelText('Label')).toBeNull();
@@ -211,7 +211,7 @@ describe('links', () => {
 		await ready();
 		const out = node('[data-answer="a-done"]');
 		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerUp(screen.getByTestId('canvas'), at(out));
+		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
 		await fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 's2' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's2'));
@@ -233,9 +233,9 @@ describe('positions', () => {
 		await ready();
 		const handle = node('[data-handle="s1"]');
 		await fireEvent.pointerDown(handle, { clientX: 10, clientY: 10, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('canvas'), { clientX: 60, clientY: 40, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('canvas'), { clientX: 110, clientY: 90, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('canvas'), { clientX: 110, clientY: 90, pointerId: 1 });
+		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 60, clientY: 40, pointerId: 1 });
+		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 110, clientY: 90, pointerId: 1 });
+		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 110, clientY: 90, pointerId: 1 });
 		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
 		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's1', x: 200, y: 180 }]);
 	});
@@ -246,8 +246,8 @@ describe('positions', () => {
 		await ready();
 		const card = node('[data-card="s1"]');
 		await fireEvent.pointerDown(card, { clientX: 10, clientY: 10, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('canvas'), { clientX: 90, clientY: 90, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('canvas'), { clientX: 90, clientY: 90, pointerId: 1 });
+		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 90, clientY: 90, pointerId: 1 });
+		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 90, clientY: 90, pointerId: 1 });
 		await new Promise((r) => setTimeout(r, 600));
 		expect(reg.setLayout).not.toHaveBeenCalled();
 	});
@@ -258,8 +258,8 @@ describe('positions', () => {
 		await ready();
 		const handle = node('[data-handle="s1"]');
 		await fireEvent.pointerDown(handle, { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('canvas'), { clientX: 50, clientY: 50, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('canvas'), { clientX: 50, clientY: 50, pointerId: 1 });
+		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 50, clientY: 50, pointerId: 1 });
+		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 50, clientY: 50, pointerId: 1 });
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
 		expect((await screen.findByRole('alert')).textContent).toContain('a step is not of this workflow');
 		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(100);

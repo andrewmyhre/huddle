@@ -483,7 +483,7 @@
 	});
 </script>
 
-<div class="canvas-editor">
+<div class="graph-editor">
 	{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 	{#if loading}
 		<p role="status">Loading steps…</p>
@@ -501,7 +501,7 @@
 		</div>
 		{#if steps.length === 0}<p class="empty">This workflow has no steps yet.</p>{/if}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="viewport" data-testid="canvas" bind:this={viewport} onpointerdown={downBackground} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
+		<div class="viewport" data-testid="graph" bind:this={viewport} onpointerdown={downBackground} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
 			<div class="world" style="transform: translate({pan.x}px, {pan.y}px) scale({zoom})">
 				<svg class="links" width="1" height="1" overflow="visible" aria-hidden={false}>
 					{#each drawn as d (d.link.id)}
@@ -575,8 +575,8 @@
 	{#if promptFor}
 		<ConfirmDialog title="Prompt of {promptFor.name}" confirmLabel="Save prompt" busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
 			<label class="field">Prompt<textarea rows="12" maxlength="20000" bind:value={promptText}></textarea></label>
-			<label class="field">Skill (optional)<input type="text" list="canvas-skill-options" bind:value={skillText} /></label>
-			<datalist id="canvas-skill-options">{#each skillNames as n (n)}<option value={n}></option>{/each}</datalist>
+			<label class="field">Skill (optional)<input type="text" list="graph-skill-options" bind:value={skillText} /></label>
+			<datalist id="graph-skill-options">{#each skillNames as n (n)}<option value={n}></option>{/each}</datalist>
 		</ConfirmDialog>
 	{/if}
 
@@ -609,7 +609,7 @@
 </div>
 
 <style>
-	.canvas-editor {
+	.graph-editor {
 		display: grid;
 		gap: var(--space-s, 0.5rem);
 		min-width: 0;
@@ -620,7 +620,7 @@
 		gap: var(--space-xs, 0.25rem);
 		align-items: center;
 	}
-	.canvas-editor :global(.button),
+	.graph-editor :global(.button),
 	.chip,
 	.link-remove {
 		min-height: 44px;
