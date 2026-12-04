@@ -142,6 +142,35 @@ describe('answers', () => {
 		});
 	});
 
+	it('adding an answer on the graph sends no target, shows no follow-step select and marks the new output', async () => {
+		const withNew = step({ answers: [...step().answers!, { id: 'a-new', label: 'blocked', condition: '' }] });
+		let added = false;
+		const { reg, links } = stub({
+			patch: vi.fn(async () => ((added = true), withNew)),
+			list: vi.fn(async () => (added ? [withNew, two()[1]] : two()))
+		});
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer to Code' }));
+		expect(screen.queryByLabelText(/Next step/)).toBeNull();
+		await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'blocked' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect(links.set).not.toHaveBeenCalled();
+		await waitFor(() => expect(node('[data-answer="a-new"]').classList.contains('fresh')).toBe(true));
+		expect(node('[data-answer="a-done"]').classList.contains('fresh')).toBe(false);
+	});
+
+	it('an existing output keeps its Next step select in its own dialog', async () => {
+		stub();
+		mount(true);
+		await ready();
+		const out = node('[data-answer="a-done"]');
+		await fireEvent.pointerDown(out, at(out));
+		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
+		expect(screen.getByLabelText(/Next step/)).toBeTruthy();
+	});
+
 	it('tapping an output opens its label, condition and delete; removing sends the other answers only', async () => {
 		const { reg } = stub();
 		mount(true);
