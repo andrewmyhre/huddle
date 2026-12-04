@@ -478,6 +478,9 @@ type Capabilities struct {
 	// RepoClones is set when the harness clones the repositories in
 	// HUDDLE_REPO_CLONES (IMM-3052).
 	RepoClones bool `json:"repo_clones"`
+	// SessionGoal is set when the harness holds the agent to the session's
+	// goal (IMM-3058).
+	SessionGoal bool `json:"session_goal"`
 }
 
 // Hello is the harness identifying itself; it comes first, and again

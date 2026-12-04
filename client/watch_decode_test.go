@@ -392,9 +392,11 @@ func protoKinds() []string {
 			// Nor are LoginUrl and LoginResult (IMM-2961): they come from a
 			// claude-login launch, which is no session, and the login relay
 			// (server/claudelogin.go) consumes them.
+			// Nor is a GoalOutcome (IMM-3058): it is recorded on the session's
+			// goal and noticed, and stored as no event.
 			if name := string(fields.Get(i).Name()); name != skip && name != "dispatch_requested" && name != "dispatch_cancel" && name != "worktree_report" && name != "branch_report" &&
 				name != "mcp_list_tools" && name != "mcp_call_tool" && name != "mcp_cancel" && name != "skill_fetch" && name != "skills_loaded" &&
-				name != "login_url" && name != "login_result" {
+				name != "login_url" && name != "login_result" && name != "goal_outcome" {
 				out = append(out, name)
 			}
 		}

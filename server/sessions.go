@@ -343,7 +343,11 @@ func NewSessionAPI(pool *pgxpool.Pool, planner *HarnessPlanner, log *zap.Logger)
 		a.withEgress = planner.forLaunch
 	}
 	a.runner.autoResume = a.resumeQueued
-	a.runner.afterLaunch = a.catchUpNetwork
+	a.wireGoal()
+	a.runner.afterLaunch = func(ctx context.Context, r *sessionRun) {
+		a.catchUpNetwork(ctx, r)
+		a.catchUpGoal(ctx, r)
+	}
 	a.runner.listing.orgOf = func(project string) (string, bool) {
 		id, err := parseUUID(project)
 		if err != nil {

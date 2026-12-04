@@ -83,7 +83,33 @@ message ToHarness {
     // launch (IMM-2961). Huddle sends it only to a login launch, which
     // writes it to the CLI's stdin. Never logged or stored.
     LoginCode login_code = 15;
+    // SessionGoal is the session's goal as it is now, or that it is cleared
+    // (IMM-3058). Huddle sends it after Attached when the session has had a
+    // goal and on every edit or clear, only to a harness whose Hello says
+    // Capabilities.session_goal.
+    SessionGoal session_goal = 16;
   }
+}
+
+// SessionGoal is a session's goal (IMM-3058, epic IMM-2949). While it is
+// active the harness does not let the agent end its turn until the agent has
+// reported, through its goal_report tool, that every criterion is met with
+// evidence or that it is blocked and needs the owner. It replaces any goal
+// sent before. The launch also carries the goal, in HUDDLE_SESSION_GOAL (JSON
+// with the same three fields), so a harness has it before its first turn.
+message SessionGoal {
+  // cleared is true when the session has no active goal: it never had one,
+  // a person cleared it, or an outcome is already recorded. The other
+  // fields are then empty and the harness enforces nothing.
+  bool cleared = 1;
+  // objective is what the session is to achieve: one line.
+  string objective = 2;
+  // criteria is free text that says when the objective is done; may be empty.
+  string criteria = 3;
+  // version identifies this goal: the goal's updated_at as RFC3339 with
+  // nanoseconds, UTC. A GoalOutcome echoes it, and Huddle records the outcome
+  // only when it is still the active goal's version.
+  string version = 4;
 }
 
 // SessionContext is the whole re-rendered session.md (IMM-2766): what this
@@ -429,7 +455,25 @@ message FromHarness {
     // launch (IMM-3041): one per repository, sent once the stream is up and
     // stored as a repo_clone session event.
     RepoCloneReport repo_clone_report = 16;
+    // GoalOutcome is how the agent ended its work on the session's goal, or
+    // that the harness gave up enforcing it (IMM-3058).
+    GoalOutcome goal_outcome = 17;
   }
+}
+
+// GoalOutcome is what the agent reported about the goal it was given
+// (IMM-3058), or that the harness stopped holding it to the goal.
+message GoalOutcome {
+  // status is "met" (text is the evidence for each criterion), "blocked"
+  // (text is why the agent cannot go on and needs the owner) or "stop_limit"
+  // (the agent tried to end its turn the configured number of times in a row
+  // without a report, so the harness let it stop; text says how many). Any
+  // other value is dropped.
+  string status = 1;
+  string text = 2;
+  // goal_version is the SessionGoal.version the report is about. Huddle drops
+  // a report whose version is no longer the active goal's.
+  string goal_version = 3;
 }
 
 // The login relay (IMM-2961, epic IMM-2955). A claude-login launch runs
@@ -897,6 +941,10 @@ message Capabilities {
   // that does not say true here ignores the variable, so Huddle tells the
   // session its repositories were not cloned (IMM-3052).
   bool repo_clones = 33;
+  // session_goal: the harness honours SessionGoal (IMM-3058): it holds the
+  // agent to the goal with a Stop hook and reports a GoalOutcome. Huddle
+  // never sends a SessionGoal to a harness that does not say true here.
+  bool session_goal = 34;
 }
 
 // Heartbeat carries the send time; Huddle judges liveness from when it

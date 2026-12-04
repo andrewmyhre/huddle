@@ -79,7 +79,32 @@ func (rig *convAPIRig) goalReq(t *testing.T, method, id, body string) (int, *Ses
 	return rec.Code, out.Body.Goal
 }
 
+// goalNotices are the goal_changed notices of the session, once a live run has
+// stored what it holds: a goal notice of a live session goes through the run
+// (IMM-3058), which writes on its own schedule.
 func (rig *convAPIRig) goalNotices(t *testing.T, id string) []string {
+	t.Helper()
+	if r := rig.api.runner.activeSession(id); r != nil {
+		waitUntil(t, "the run's events stored", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return len(r.pending) == 0
+		})
+		prev := rig.goalNoticesNow(t, id)
+		for i := 0; i < 20; i++ {
+			time.Sleep(10 * time.Millisecond)
+			cur := rig.goalNoticesNow(t, id)
+			if len(cur) == len(prev) {
+				return cur
+			}
+			prev = cur
+		}
+		return prev
+	}
+	return rig.goalNoticesNow(t, id)
+}
+
+func (rig *convAPIRig) goalNoticesNow(t *testing.T, id string) []string {
 	t.Helper()
 	var out []string
 	for _, e := range rig.eventsAs(t, "", id) {

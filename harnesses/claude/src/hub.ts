@@ -26,6 +26,8 @@ import {
   type FromHarness,
   type PermissionDecision,
   type BranchReport,
+  type GoalOutcome,
+  type SessionGoal,
   type WorktreeReport,
   type RepoCloneReport,
   type InterruptTurn,
@@ -90,6 +92,10 @@ export interface HubOptions {
   onSessionContext?: (c: SessionContext) => void;
   /** Hello's Capabilities.live_session_context: the harness rewrites its session.md on SessionContext. Default false; Huddle sends none otherwise. */
   liveSessionContext?: boolean;
+  /** Hello's Capabilities.session_goal: the harness holds the agent to the session's goal (IMM-3058). Default false; Huddle sends no SessionGoal otherwise. */
+  sessionGoal?: boolean;
+  /** Called with each SessionGoal push (IMM-3058). */
+  onSessionGoal?: (g: SessionGoal) => void;
   /**
    * Hello's Capabilities.question_requests: the runner holds the agent's
    * questions for an answer. Default false; the Go hub refuses to send an
@@ -143,6 +149,8 @@ interface HubResolvedOptions {
   liveMcpServers: boolean;
   onSessionContext?: (c: SessionContext) => void;
   liveSessionContext: boolean;
+  sessionGoal: boolean;
+  onSessionGoal?: (g: SessionGoal) => void;
   questionRequests: boolean;
   unattended: boolean;
   onDispatchResult?: (r: DispatchResult) => void;
@@ -246,6 +254,8 @@ export class HubClient {
       liveMcpServers: opts.liveMcpServers ?? false,
       onSessionContext: opts.onSessionContext,
       liveSessionContext: opts.liveSessionContext ?? false,
+      sessionGoal: opts.sessionGoal ?? false,
+      onSessionGoal: opts.onSessionGoal,
       questionRequests: opts.questionRequests ?? false,
       unattended: opts.unattended ?? false,
       onDispatchResult: opts.onDispatchResult,
@@ -372,6 +382,13 @@ export class HubClient {
     return channel.push(create(FromHarnessSchema, { msg: { case: 'repoCloneReport', value: report } }));
   }
 
+  /** Tell the server how the agent ended its work on the goal (IMM-3058). Best effort: false when there is no live stream. */
+  sendGoalOutcome(outcome: GoalOutcome): boolean {
+    const channel = this.activeChannel;
+    if (!channel || this.isClosed) return false;
+    return channel.push(create(FromHarnessSchema, { msg: { case: 'goalOutcome', value: outcome } }));
+  }
+
   /**
    * Tell the server the git branch the session works on (IMM-2952). Best
    * effort: false when there is no live stream, so the caller tries again.
@@ -422,6 +439,7 @@ export class HubClient {
             // turn, so Huddle does not tell the session its repositories
             // were left out.
             repoClones: true,
+            sessionGoal: this.opts.sessionGoal,
             // IMM-2636: stream_event message_start (the runner sets
             // includePartialMessages), see Mapper.streamEvent.
             modelCallActivity: true,
@@ -631,6 +649,14 @@ export class HubClient {
           // the stream.
           try {
             this.opts.onSessionContext?.(m.msg.value);
+          } catch {
+            // a callback error must not end the stream
+          }
+        } else if (m.msg.case === 'sessionGoal') {
+          // The session's goal, or that it is cleared (IMM-3058). A callback
+          // error must not end the stream.
+          try {
+            this.opts.onSessionGoal?.(m.msg.value);
           } catch {
             // a callback error must not end the stream
           }

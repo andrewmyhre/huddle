@@ -15,7 +15,7 @@ import type { SkillBroker } from './skills.js';
 import { attachmentsFromWire, type Runner, type RunnerOptions } from './runner.js';
 
 /** The parts of RunnerOptions that do not come from the configuration. */
-export type RunnerDeps = Pick<RunnerOptions, 'env' | 'onError' | 'session' | 'dispatch' | 'mcp' | 'skillsPlugin'>;
+export type RunnerDeps = Pick<RunnerOptions, 'env' | 'onError' | 'session' | 'dispatch' | 'mcp' | 'skillsPlugin' | 'goal'>;
 
 /** The Runner's options for config. */
 export function runnerOptions(config: HarnessConfig, deps: RunnerDeps): RunnerOptions {
@@ -29,6 +29,8 @@ export function runnerOptions(config: HarnessConfig, deps: RunnerDeps): RunnerOp
     toolSearchOff: config.toolSearchOff,
     session: deps.session,
     dispatch: deps.dispatch,
+    // Goals need tools to report with: none for an unattended session or one under a profile (IMM-3058).
+    goal: config.unattended || config.profile ? undefined : deps.goal,
     // An unattended session does no MCP work at all (IMM-2676), nor does one under a profile (IMM-2883).
     mcp: config.unattended || config.profile ? undefined : deps.mcp,
     // Skills are a plugin the harness placed at start (IMM-2879); none for an unattended session or one under a profile.
@@ -51,7 +53,7 @@ export function runnerOptions(config: HarnessConfig, deps: RunnerDeps): RunnerOp
  */
 export function helloCapabilities(
   runner: Runner,
-): Required<Pick<HubOptions, 'allowedTools' | 'permissionRequests' | 'questionRequests' | 'unattended' | 'projectPermissionRules' | 'liveMcpServers' | 'liveSessionContext' | 'compactContext'>> {
+): Required<Pick<HubOptions, 'allowedTools' | 'permissionRequests' | 'questionRequests' | 'unattended' | 'projectPermissionRules' | 'liveMcpServers' | 'liveSessionContext' | 'compactContext' | 'sessionGoal'>> {
   return {
     allowedTools: runner.allowedTools(),
     permissionRequests: runner.holdsCalls(),
@@ -63,6 +65,8 @@ export function helloCapabilities(
     liveMcpServers: runner.liveMcpServers(),
     // The harness always has a session file to rewrite, attended or not (IMM-2776).
     liveSessionContext: true,
+    // The runner holds the agent to the goal when it has an enforcer (IMM-3058).
+    sessionGoal: runner.goalEnforced(),
     // An unattended session takes prompts as written, so /compact cannot run (IMM-2455).
     compactContext: runner.compacts(),
   };

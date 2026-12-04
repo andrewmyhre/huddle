@@ -567,6 +567,28 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
     unchanged (`runner.test.ts`).
   - **Unverified against a live model**: the tests use `FakeCli`, not the
     bundled CLI.
+- **Session goal** (IMM-3058, `src/goal.ts`): `HUDDLE_SESSION_GOAL` is the
+  active goal as JSON (`objective`, `criteria`, `version`), absent for none;
+  `ToHarness.SessionGoal` replaces it live (an edit, or `cleared`).
+  While a goal is active a second `Stop` hook (after the observing one)
+  blocks the agent's attempt to end its turn, with a reason that gives the
+  objective and criteria and asks it to check each against evidence, until
+  the agent calls `goal_report` (the in-process MCP server `huddle_goal`,
+  tool `mcp__huddle_goal__goal_report`, `{status: "met" | "blocked", text}`).
+  `met` carries the evidence, `blocked` what the agent needs from the owner;
+  either ends the hold for that goal version and is sent as a
+  `GoalOutcome` with the version. A tool, not parsed text, so the verdict is
+  typed. `HUDDLE_GOAL_STOP_LIMIT` (a whole number from 1 to 20, default 3)
+  bounds the hold: after that many blocked stops in a row the hook lets the
+  stop through and sends `GoalOutcome` `stop_limit`; the goal is not
+  enforced again until it is edited. The hook and the tool are registered on
+  every attended query (a utility query, structured or fresh, is not held)
+  and do nothing without a goal, so a goal that arrives mid-run needs no new
+  query. An outcome sent while the stream is down is sent again at the next
+  stop. Not held to a goal: an unattended session and one under a launch
+  profile, which have no tools to report with. The tool is allowed by the
+  PreToolUse hook but is not in `ALLOWED_TOOLS`, so the Hello's tool list is
+  unchanged; `huddle_goal` is a reserved MCP server name.
 - **Session** (IMM-2010): `HUDDLE_SESSION_ID`, a uuid, names the SDK
   session (`src/session.ts`). Huddle sets it to the session id on
   every container of one session. Before connecting, the harness looks

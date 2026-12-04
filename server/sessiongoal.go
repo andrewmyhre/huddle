@@ -121,9 +121,18 @@ func checkedGoal(g GoalInput) (objective, criteria string, err error) {
 	return objective, criteria, nil
 }
 
-// goalNotice stores the goal_changed notice with text.
+// goalNotice stores the goal_changed notice with text. A session with a live
+// run here takes it through the run (IMM-3058): the run numbers its own events
+// and a notice written straight to the log would take a seq the run then
+// writes, so one of the two would be lost. A session with no run has it stored
+// directly, as before.
 func (a *SessionAPI) goalNotice(ctx context.Context, row sqlc.Session, text string) {
-	a.storedNotice(ctx, row, SessionNotice{Code: NoticeGoalChanged, Text: text})
+	n := SessionNotice{Code: NoticeGoalChanged, Text: text}
+	if r := a.runner.activeSession(uuidString(row.ID)); r != nil {
+		r.notice(n)
+		return
+	}
+	a.storedNotice(ctx, row, n)
 }
 
 // goalOwnerSession is the session for a change of its goal: only the person
@@ -181,6 +190,7 @@ func (a *SessionAPI) SetGoal(ctx context.Context, in *SetSessionGoalInput) (*Ses
 		return nil, a.internal(ctx, "set session goal", err)
 	}
 	a.goalNotice(ctx, row, "Goal set: "+objective)
+	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	a.log.Info("session goal set",
 		zap.String("scope", logging.ScopeAPI),
 		zap.String("request_id", RequestIDFromContext(ctx)),
@@ -220,6 +230,7 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 		return nil, a.internal(ctx, "clear session goal", err)
 	}
 	a.goalNotice(ctx, row, "Goal cleared")
+	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	out.Body.Goal = goalFromRow(g)
 	return out, nil
 }
