@@ -157,6 +157,10 @@ type Querier interface {
 	// pins both plans.
 	CountActivityByStatus(ctx context.Context, arg CountActivityByStatusParams) ([]CountActivityByStatusRow, error)
 	CountClaudeSubscriptions(ctx context.Context, ownerUserID string) (int64, error)
+	// Links of the organization that hold this repository id under another name
+	// than new_name: after a rename these are the ones that were skipped (the new
+	// name was taken in the project, or the owner is not the installation's).
+	CountGitHubRepositoryLinksNotNamed(ctx context.Context, arg CountGitHubRepositoryLinksNotNamedParams) (int64, error)
 	// How many projects allow the image.
 	CountHarnessImageProjects(ctx context.Context, imageID pgtype.UUID) (int64, error)
 	CountHuddleMailSendsByOrganization(ctx context.Context, arg CountHuddleMailSendsByOrganizationParams) (int64, error)
@@ -902,6 +906,15 @@ type Querier interface {
 	// The owner's enabled servers, for a launch (IMM-2747). The owner is the
 	// session's starter, never the caller, and a row is the owner's alone.
 	ListEnabledPersonalMCPServers(ctx context.Context, ownerUserID pgtype.Text) ([]ProjectMcpServer, error)
+	// The projects of an organization that follow one repository (IMM-2983). The
+	// name is lowercased "owner/name". external_id is GitHub's numeric repository
+	// id as text, or '' when the event had none: a link that stored an id routes
+	// only that repository (a repository deleted and recreated under the same name
+	// has a new id), and a link with no stored id (none is made today) routes by
+	// name alone. An integration that is turned off routes nothing. Only a link whose integration is the
+	// organization's own, enabled GitHub row routes; the join to projects drops a
+	// link whose project is in another organization than the integration.
+	ListGitHubRepositoryLinkProjects(ctx context.Context, arg ListGitHubRepositoryLinkProjectsParams) ([]pgtype.UUID, error)
 	// The catalog, the builtin stock image first, then by name.
 	ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
 	ListInstallPermissionRules(ctx context.Context) ([]InstallPermissionRule, error)
@@ -1424,6 +1437,14 @@ type Querier interface {
 	// cancellation.
 	RemoveSessionParticipant(ctx context.Context, arg RemoveSessionParticipantParams) (RemoveSessionParticipantRow, error)
 	RenameClaudeSubscription(ctx context.Context, arg RenameClaudeSubscriptionParams) (int64, error)
+	// A repository was renamed or transferred: rewrite the name of every link of
+	// the organization's GitHub integration that holds this numeric repository
+	// id. It applies whether or not the integration is enabled, so a link is
+	// correct when it is turned back on. A project that already has a link under
+	// the new name is left alone, so the unique key is never broken. A name whose
+	// owner is not the installation's account (a transfer out) renames nothing: the
+	// link keeps the old name, which no longer matches the repository's events.
+	RenameGitHubRepositoryLinks(ctx context.Context, arg RenameGitHubRepositoryLinksParams) (int64, error)
 	// Sets a session's title (IMM-2610) and, when it changed, writes the
 	// project's audit row in the same statement, so the two cannot part. The
 	// row is locked first so the audited change is the one this write made.

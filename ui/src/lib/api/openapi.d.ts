@@ -7870,6 +7870,8 @@ export interface components {
         ProjectIntegrationCandidatesOutputBody: {
             kind: string;
             resources: components["schemas"]["ProjectIntegrationResource"][] | null;
+            /** @description True when the integration's listing stopped at its cap, so a resource the provider has may be missing here. */
+            truncated: boolean;
         };
         ProjectIntegrationConfig: {
             /** @description The public properties. */
@@ -7888,6 +7890,8 @@ export interface components {
             updated_by?: string;
         };
         ProjectIntegrationLink: {
+            /** @description What the integration found when the link was made, for the manager to read. Never blocks the link. */
+            check?: components["schemas"]["ProjectIntegrationLinkCheck"];
             /** Format: date-time */
             created_at: string;
             created_by: string;
@@ -7899,7 +7903,15 @@ export interface components {
             /** @description The label the integration gave when the link was made. */
             resource_label: string;
         };
+        ProjectIntegrationLinkCheck: {
+            message: string;
+            /** @description A short word: for a GitHub repository protected, not_protected or unknown. */
+            status: string;
+        };
         ProjectIntegrationResource: {
+            attributes?: {
+                [key: string]: string;
+            };
             /** @description Whether the project has linked it already. */
             linked: boolean;
             resource_id: string;

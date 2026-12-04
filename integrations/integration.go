@@ -177,6 +177,13 @@ type Resource struct {
 	Kind  string
 	ID    string
 	Label string
+	// ExternalID is the provider's own stable id when the ID is a name that
+	// can change (a GitHub repository's numeric id, IMM-2983). It is stored
+	// with the link so a rename finds it again. Empty when ID is stable.
+	ExternalID string
+	// Attrs are display facts the candidates list shows beside the label (a
+	// repository's visibility and default branch). They are not stored.
+	Attrs map[string]string
 }
 
 // ToolProvider serves agent tools as a built-in MCP server.
@@ -203,10 +210,35 @@ type Notifier interface {
 	Notify(ctx context.Context, h Host, cfg Config, n Notification) error
 }
 
-// Linker lists and checks the resources a project may associate.
+// Linker lists and checks the resources a project may associate. A Linker
+// holds the integration's stored secrets (cfg.Secrets): it must send them
+// only to URLs it built itself from its own configuration, never to one that
+// came from a request or from a provider answer.
 type Linker interface {
 	Candidates(ctx context.Context, h Host, cfg Config, userID string) ([]Resource, error)
 	Allowed(ctx context.Context, h Host, cfg Config, r Resource) error
+}
+
+// TruncatingLinker is an optional capability of a Linker whose listing is
+// capped: it says whether the answer stopped short. The candidates route then
+// sets truncated, so a manager is told a repository may be missing.
+type TruncatingLinker interface {
+	CandidatesTruncated(ctx context.Context, h Host, cfg Config, userID string) ([]Resource, bool, error)
+}
+
+// LinkCheck is what a LinkChecker says about a resource that was just linked.
+// Status is a short word a client can switch on; Message is for the manager.
+type LinkCheck struct {
+	Status  string
+	Message string
+}
+
+// LinkChecker is an optional capability of a Linker: a read-only look at a
+// resource the project is linking (IMM-2983 reads a repository's branch
+// protection). Its answer is reported with the link and never blocks it; an
+// error is reported as an unknown check, never as a refusal.
+type LinkChecker interface {
+	CheckLink(ctx context.Context, h Host, cfg Config, r Resource) (LinkCheck, error)
 }
 
 // Mount is one volume an integration adds to a session pod (IMM-3028). It is

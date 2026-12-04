@@ -574,10 +574,12 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		if gh, ok := i.(*github.GitHub); ok {
 			gh.SetGlobal(func() (integrations.Config, bool) { return integrationGlobal.Config(integrations.KindGitHub) })
 			// The webhook (IMM-2982) clears or flags an installation GitHub
-			// reports deleted or suspended. IMM-2983 adds WithRepositoryLinks
-			// here and IMM-2954 WithEventSink; until then every pull request
-			// and check event is dropped.
+			// reports deleted or suspended; the project links (IMM-2983) say
+			// which projects follow a repository. IMM-2954 adds WithEventSink;
+			// until then every pull request and check event is dropped.
 			gh.WithInstallations(server.NewGitHubInstallations(pool)).WithLogger(log)
+			// Which projects follow a repository (IMM-2983).
+			gh.WithRepositoryLinks(server.NewGitHubRepositoryLinks(pool).WithLogger(log))
 		}
 	}
 	for _, problem := range integrationGlobal.Problems() {

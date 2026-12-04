@@ -357,14 +357,15 @@ type ProjectIntegrationConfig struct {
 }
 
 type ProjectIntegrationLink struct {
-	ID            pgtype.UUID
-	ProjectID     pgtype.UUID
-	IntegrationID pgtype.UUID
-	ResourceKind  string
-	ResourceID    string
-	ResourceLabel string
-	CreatedBy     string
-	CreatedAt     pgtype.Timestamptz
+	ID                 pgtype.UUID
+	ProjectID          pgtype.UUID
+	IntegrationID      pgtype.UUID
+	ResourceKind       string
+	ResourceID         string
+	ResourceLabel      string
+	CreatedBy          string
+	CreatedAt          pgtype.Timestamptz
+	ResourceExternalID string
 }
 
 type ProjectInternetEgress struct {
