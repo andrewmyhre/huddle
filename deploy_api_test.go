@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/andrewmyhre/go-web-base/core/app"
+	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/roles"
 	"github.com/andrewmyhre/huddle/settings"
 )
@@ -130,6 +131,13 @@ func checkAPIEnvNamesAreConfigKeys(t *testing.T, d deployEnv) {
 	keys := map[string]bool{}
 	for _, k := range settingKeys() {
 		keys[settings.Env(k)] = true
+	}
+	// An integration's global level is read from its own variables
+	// (integrations.EnvName), not through viper.
+	for _, kind := range []string{integrations.KindGitHub, integrations.KindEmail, integrations.KindSlack, integrations.KindGoogle, integrations.KindVolumes} {
+		for _, suffix := range []string{"CONFIG", "SECRETS", "SECRETS_FILE"} {
+			keys[integrations.EnvName(kind, suffix)] = true
+		}
 	}
 	seen := map[string]bool{}
 	for _, e := range readAPI(t, d).Env {

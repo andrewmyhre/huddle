@@ -624,7 +624,7 @@
 	.condition {
 		flex-basis: 100%;
 		font-size: var(--font-size-s, 0.875rem);
-		color: var(--color-text-muted, #555);
+		color: var(--ink-dim);
 		overflow-wrap: anywhere;
 	}
 
