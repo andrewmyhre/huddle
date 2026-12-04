@@ -93,6 +93,31 @@ type InstanceBootstrap struct {
 	AdminSubject   string
 }
 
+type IntegrationEventSeen struct {
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
+	ClaimedAt      pgtype.Timestamptz
+	DoneAt         pgtype.Timestamptz
+}
+
+type IntegrationOutbox struct {
+	ID             int64
+	OrganizationID pgtype.UUID
+	ProjectID      pgtype.UUID
+	SessionID      pgtype.UUID
+	Kind           string
+	ActorUserID    pgtype.Text
+	Payload        []byte
+	CreatedAt      pgtype.Timestamptz
+	DeliveredAt    pgtype.Timestamptz
+	Attempts       int32
+	NextAttemptAt  pgtype.Timestamptz
+	LockedUntil    pgtype.Timestamptz
+	LastError      string
+	DeadAt         pgtype.Timestamptz
+}
+
 type McpServerHeaderSecret struct {
 	ServerID        pgtype.UUID
 	ValueCiphertext []byte
@@ -257,6 +282,15 @@ type ProjectAuditEvent struct {
 	Action    string
 	Subject   string
 	At        pgtype.Timestamptz
+}
+
+type ProjectBuiltinToolSelection struct {
+	ProjectID   pgtype.UUID
+	BuiltinName string
+	Tools       []string
+	CreatedBy   string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
 }
 
 type ProjectEgress struct {
@@ -644,6 +678,19 @@ type UserClaudeSubscription struct {
 	LastLoginAt    pgtype.Timestamptz
 	LoginStartedAt pgtype.Timestamptz
 	LoginErrorAt   pgtype.Timestamptz
+}
+
+type UserIntegrationConnection struct {
+	ID               pgtype.UUID
+	UserID           string
+	IntegrationID    pgtype.UUID
+	ExternalID       string
+	ExternalLabel    string
+	Scopes           []string
+	TokensCiphertext []byte
+	Status           string
+	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
 }
 
 type UserSetting struct {

@@ -218,10 +218,16 @@ func (h linkHost) Open(sealed []byte) (map[string]string, error) {
 	return m, json.Unmarshal(plain, &m)
 }
 
+// Audit fails closed: a link lookup has no audit sink until a real host is
+// wired, so it always returns an error. A Linker must treat an Audit error as
+// fatal for the call, never as something to ignore.
 func (linkHost) Audit(string, string) error {
 	return errors.New("a link lookup has no audit sink")
 }
 
+// HTTP fails closed too: the client refuses every request until the
+// public-address client is wired, so a Linker that needs the network errors
+// rather than reaching a private address.
 func (linkHost) HTTP() *http.Client {
 	return &http.Client{Transport: denyTransport{}, Timeout: linkerTimeout}
 }

@@ -71,6 +71,31 @@ type BuiltinMCPServer interface {
 type builtinMCPRegistry struct {
 	mu sync.RWMutex
 	by map[string]BuiltinMCPServer
+	// selection reads a project's choice of one built-in server's tools
+	// (IMM-3001); nil means no project restricts any.
+	selection BuiltinToolSelectionFunc
+}
+
+// BuiltinToolSelectionFunc is the project's selection of a built-in server's
+// tools: limited false is every tool (the default); otherwise tools are the
+// names it loads. An error is never read as "all": the dispatch fails closed.
+type BuiltinToolSelectionFunc func(ctx context.Context, project pgtype.UUID, name string) (limited bool, tools []string, err error)
+
+func (b *builtinMCPRegistry) setSelection(f BuiltinToolSelectionFunc) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.selection = f
+}
+
+// toolSelection is the project's selection of the named built-in server.
+func (b *builtinMCPRegistry) toolSelection(ctx context.Context, project pgtype.UUID, name string) (bool, []string, error) {
+	b.mu.RLock()
+	f := b.selection
+	b.mu.RUnlock()
+	if f == nil {
+		return false, nil, nil
+	}
+	return f(ctx, project, name)
 }
 
 func newBuiltinMCPRegistry() *builtinMCPRegistry {

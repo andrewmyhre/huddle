@@ -954,6 +954,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your integration connections
+         * @description The accounts you have connected to an organization's integration (your Google account, your Slack user): the kind, the account label, the scopes and the status. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.
+         */
+        get: operations["list-my-integration-connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/integrations/{connectionID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of your integration connections
+         * @description Deletes the connection and its stored tokens and answers 204. A connection that is not yours is 404. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.
+         */
+        delete: operations["revoke-my-integration-connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/mcp-servers": {
         parameters: {
             query?: never;
@@ -2381,6 +2421,30 @@ export interface paths {
          * @description IMM-2764. Removes the caller's own role bindings made in this project, and nothing else: never an organization-level binding of theirs, a global one, or another person's. Works in a personal and a team organization. Needs Projects: Read in the project and a session; every token (project, organization and install) is refused (403). 204 on success; 404 when the caller holds no binding in the project itself (a person who reaches it through an organization role has nothing to leave here); the only Project Manager may leave too, since an organization role always still manages the project. Sessions the caller started stay.
          */
         delete: operations["leave-project"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/builtin-mcp-servers/{name}/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a built-in MCP server's tools and the project's selection
+         * @description For a built-in server such as huddle_mail, the same answer as the tools route of a registered server: the tools it lists now (empty with tools_error in fixed words while the project has it off) and which of them the project's sessions load: all true is every tool, the default, including ones added later; otherwise selected names the chosen tools. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Read in the project; every token (project, organization and install) is refused.
+         */
+        get: operations["get-project-builtin-mcp-server-tools"];
+        /**
+         * Choose which of a built-in MCP server's tools the project's sessions load
+         * @description all true stores no selection (every tool, the default). all false with tools stores exactly those names (1 to 500; 422 otherwise). Sessions launched from now on register only the selected tools, and the API refuses a call to any other tool of the server at once, in a running session too. Writes an audit event (kind mcp_server, action set or delete, subject the server's name and "tools"); clearing a selection that was not stored changes and audits nothing. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Patch in the project (a Project Manager); every token (project, organization and install) is refused.
+         */
+        put: operations["put-project-builtin-mcp-server-tools"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8054,6 +8118,12 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        PutProjectBuiltinMCPToolsInputBody: {
+            /** @description true: every tool of the server (removes the stored selection). false: only the tools in tools. */
+            all: boolean;
+            /** @description With all false: 1 to 500 tool names, each 1 to 128 bytes with no control character. Repeats are dropped. A name the server does not list is kept and offers nothing until the server lists it. */
+            tools?: string[] | null;
+        };
         PutProjectMCPToolsInputBody: {
             /** @description true: every tool of the server (removes the stored selection). false: only the tools in tools. */
             all: boolean;
@@ -8592,6 +8662,34 @@ export interface components {
             name: string;
             /** @description The OIDC subject asked for. */
             subject: string;
+        };
+        UserIntegrationConnection: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The organization's integration this connection belongs to.
+             */
+            integration_id: string;
+            /** @description The integration kind, such as google or slack. */
+            kind: string;
+            /** @description The account as the provider names it, such as an email address. */
+            label: string;
+            /** Format: uuid */
+            organization_id: string;
+            scopes: string[] | null;
+            /**
+             * @description needs_reauth: the provider refused the stored token, so connect again.
+             * @enum {string}
+             */
+            status: "connected" | "needs_reauth";
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UserIntegrationConnectionsOutputBody: {
+            connections: components["schemas"]["UserIntegrationConnection"][] | null;
         };
         UserSettings: {
             display: components["schemas"]["DisplaySettings"];
@@ -10811,6 +10909,65 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MeOutputBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-my-integration-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserIntegrationConnectionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "revoke-my-integration-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The connection's id. */
+                connectionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -14422,6 +14579,84 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-project-builtin-mcp-server-tools": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id. */
+                projectID: string;
+                /** @description The built-in server's name, such as huddle_mail. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectMCPToolsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "put-project-builtin-mcp-server-tools": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id. */
+                projectID: string;
+                /** @description The built-in server's name, such as huddle_mail. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutProjectBuiltinMCPToolsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectMCPToolsBody"];
+                };
             };
             /** @description Error */
             default: {

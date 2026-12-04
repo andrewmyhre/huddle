@@ -49,4 +49,17 @@ Each link and unlink writes an `organization_audit_events` row on the project's 
 
 The organization's Integrations tab (Organization Admin or Owner) lists the kinds, installs, edits, turns on and off and removes (an in-page confirmation) each. A secret input is always empty, with a "Stored. Leave empty to keep it." placeholder while one is stored; the screen never receives a secret. The project's Integrations tab (project settings, every member) lists the links, and a Project Manager links from the candidates and unlinks. With no integration compiled in, both say so.
 
+## Your own connections
+
+IMM-3002, ADR 0004 section 5.2. A person's own tokens for an organization's integration (their Google account, their Slack user) live in `user_integration_connections`, one row per (user, organization integration), and go with the integration when it is deleted (foreign key cascade).
+
+- `GET /api/v1/me/integrations` lists the caller's own connections: kind, account label, scopes, status (`connected` or `needs_reauth`) and times.
+- `DELETE /api/v1/me/integrations/{connectionID}` revokes one: the row and its sealed tokens are deleted and the answer is 204. An id that is not the caller's is 404, the same as one that does not exist, for an Organization Owner and the global Admin too.
+- Both routes are `Authenticated`: any signed-in user, every token refused. No answer carries a token.
+- There is **no connect route**. A client can never post a token for itself. A provider's own callback (the Google OAuth callback, the Slack link flow) calls `UserIntegrationsAPI.ConnectUser` on the server with the tokens the provider returned; a second call for the same person replaces the first and keeps the row id. It refuses an integration the organization has not installed or has disabled.
+- The tokens (access, refresh, expiry) are one JSON object sealed as one box under `userIntegrationAAD(connection id, "tokens")`, so a box copied to another row or column does not open. Server-side code reads them with `OpenTokens`.
+- **Gap against ADR 0004 5.2:** the ADR says a revoke calls the provider (RFC 7009) before deleting the row. This does not, because no provider is registered yet. It is deferred to each provider story (IMM-3009 Slack, IMM-3016 and IMM-3017 Google); until then a revoke only forgets the tokens and the grant stays live at the provider.
+- The row id is a version 5 UUID of the person and the integration, so concurrent connects all seal under the id the stored row has. `ConnectUser` refuses a person who is not bound in the integration's organization (the organization or one of its projects) with `ErrNotOrganizationMember`. `OpenTokens` answers `ErrNoConnection` when the integration is disabled or the person is no longer bound there; `List` still shows the row so it can be revoked.
+- Connections are not written to the organization audit log: they are a person's own, not an organization setting.
+
 Not here: the connection test (`/{kind}/test`).

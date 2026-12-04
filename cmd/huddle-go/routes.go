@@ -10,6 +10,7 @@ import (
 	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/egress"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations/outbox"
 	"github.com/andrewmyhre/huddle/mcpclient"
 	"github.com/andrewmyhre/huddle/server"
 	"github.com/andrewmyhre/huddle/settings"
@@ -39,6 +40,9 @@ type deps struct {
 	// started by runBackground once the server is serving. Nil without a
 	// database.
 	backfill *personalBackfill
+	// integrationOutbox is the store the integration outbox's worker and
+	// sweeper run on (IMM-2998). Nil without a database.
+	integrationOutbox outbox.Store
 	// policy is the enforcer whose in-memory policy runBackground keeps in
 	// step with the stored one across API pods (IMM-2194). Nil without a
 	// database.
@@ -125,6 +129,8 @@ type deps struct {
 	tierPermissionMode *server.TierPermissionModeAPI
 	// projectHuddleMail is a project's Huddle Mail opt-in (IMM-2755).
 	projectHuddleMail *server.ProjectHuddleMailAPI
+	// projectBuiltinTools is a project's choice of a built-in server's tools (IMM-3001).
+	projectBuiltinTools *server.ProjectBuiltinMCPToolsAPI
 	// personalMCP is the signed-in user's own MCP servers (IMM-2746); its
 	// OAuth routes are on projectMCPOAuth.
 	personalMCP *server.PersonalMCPServerAPI
@@ -155,11 +161,16 @@ type deps struct {
 	personalMCPSwitches *server.PersonalMCPSwitchAPI
 	// organizationEmail is an organization's email backend (IMM-2753).
 	organizationEmail *server.OrganizationEmailAPI
+	// integrationEvents is the shared inbound webhook route (IMM-2997).
+	integrationEvents *server.IntegrationEventsAPI
 	// organizationIntegrations is an organization's installed integrations
 	// (IMM-2995).
 	organizationIntegrations *server.OrganizationIntegrationsAPI
 	// projectIntegrations is a project's links to them (IMM-2999).
 	projectIntegrations *server.ProjectIntegrationsAPI
+	// userIntegrations is the signed-in user's own integration connections
+	// (IMM-3002).
+	userIntegrations *server.UserIntegrationsAPI
 	// projectEgress is the project egress allow-list (IMM-2464).
 	// Registered like projects.
 	projectEgress *server.ProjectEgressAPI
@@ -262,6 +273,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.tierRules != nil, func() error { return registerTierPermissionRules(router, d.tierRules) }},
 		{d.tierPermissionMode != nil, func() error { return registerTierPermissionMode(router, d.tierPermissionMode) }},
 		{d.projectHuddleMail != nil, func() error { return registerProjectHuddleMail(router, d.projectHuddleMail) }},
+		{d.projectBuiltinTools != nil, func() error { return registerProjectBuiltinTools(router, d.projectBuiltinTools) }},
 		{d.projectMCPOAuth != nil, func() error { return registerMCPOAuth(router, d.projectMCPOAuth) }},
 		{d.tieredMCP != nil, func() error { return registerTieredMCPServers(router, d.tieredMCP) }},
 		{d.projectMCPOAuth != nil, func() error { return registerTieredMCPOAuth(router, d.projectMCPOAuth) }},
@@ -277,8 +289,10 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.organizationInstructions != nil, func() error { return registerOrganizationInstructions(router, d.organizationInstructions) }},
 		{d.personalMCPSwitches != nil, func() error { return registerPersonalMCPSwitches(router, d.personalMCPSwitches) }},
 		{d.organizationEmail != nil, func() error { return registerOrganizationEmail(router, d.organizationEmail) }},
+		{d.integrationEvents != nil, func() error { return registerIntegrationEvents(router, d.integrationEvents) }},
 		{d.organizationIntegrations != nil, func() error { return registerOrganizationIntegrations(router, d.organizationIntegrations) }},
 		{d.projectIntegrations != nil, func() error { return registerProjectIntegrations(router, d.projectIntegrations) }},
+		{d.userIntegrations != nil, func() error { return registerUserIntegrations(router, d.userIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.projectFiles != nil, func() error { return registerProjectFilesRead(router, d.projectFiles, d.sessions) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},
@@ -1106,6 +1120,31 @@ func registerProjectMCPServers(router *server.Router, a *server.ProjectMCPServer
 	return nil
 }
 
+// registerProjectBuiltinTools registers a project's choice of a built-in MCP
+// server's tools (IMM-3001), with the permissions of a user server's selection.
+func registerProjectBuiltinTools(router *server.Router, a *server.ProjectBuiltinMCPToolsAPI) error {
+	tags := []string{"project-mcp-servers"}
+	for _, err := range []error{
+		server.Register(router, server.Operation{
+			OperationID: "get-project-builtin-mcp-server-tools", Method: http.MethodGet, Path: server.ProjectBuiltinMCPToolsPath,
+			Summary:     "List a built-in MCP server's tools and the project's selection",
+			Description: "For a built-in server such as huddle_mail, the same answer as the tools route of a registered server: the tools it lists now (empty with tools_error in fixed words while the project has it off) and which of them the project's sessions load: all true is every tool, the default, including ones added later; otherwise selected names the chosen tools. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Read in the project; every token (project, organization and install) is refused.",
+			Tags:        tags, Permission: projectMCPRead,
+		}, a.Get),
+		server.Register(router, server.Operation{
+			OperationID: "put-project-builtin-mcp-server-tools", Method: http.MethodPut, Path: server.ProjectBuiltinMCPToolsPath,
+			Summary:     "Choose which of a built-in MCP server's tools the project's sessions load",
+			Description: "all true stores no selection (every tool, the default). all false with tools stores exactly those names (1 to 500; 422 otherwise). Sessions launched from now on register only the selected tools, and the API refuses a call to any other tool of the server at once, in a running session too. Writes an audit event (kind mcp_server, action set or delete, subject the server's name and \"tools\"); clearing a selection that was not stored changes and audits nothing. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Patch in the project (a Project Manager); every token (project, organization and install) is refused.",
+			Tags:        tags, Permission: projectMCPPatch,
+		}, a.Put),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // registerProjectHuddleMail registers a project's Huddle Mail opt-in (IMM-2755):
 // the project MCP server permissions, Read to read and Patch to switch it.
 func registerProjectHuddleMail(router *server.Router, a *server.ProjectHuddleMailAPI) error {
@@ -1378,6 +1417,37 @@ func registerProjectIntegrations(router *server.Router, a *server.ProjectIntegra
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Delete) }},
 	} {
 		x.op.Tags = []string{"project-integrations"}
+		if err := x.h(router, x.op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// registerUserIntegrations registers the signed-in user's own integration
+// connection routes (IMM-3002): Authenticated, so any signed-in user sees and
+// revokes their own, and every token is refused. There is no connect route: a
+// provider's callback stores the tokens server-side.
+func registerUserIntegrations(router *server.Router, a *server.UserIntegrationsAPI) error {
+	const own = " Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token."
+	for _, x := range []struct {
+		op server.Operation
+		h  func(*server.Router, server.Operation) error
+	}{
+		{server.Operation{
+			OperationID: "list-my-integration-connections", Method: http.MethodGet, Path: server.MeIntegrationsPath,
+			Summary:     "List your integration connections",
+			Description: "The accounts you have connected to an organization's integration (your Google account, your Slack user): the kind, the account label, the scopes and the status." + own,
+			Permission:  server.Authenticated,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.List) }},
+		{server.Operation{
+			OperationID: "revoke-my-integration-connection", Method: http.MethodDelete, Path: server.MeIntegrationPath,
+			Summary:     "Revoke one of your integration connections",
+			Description: "Deletes the connection and its stored tokens and answers 204. A connection that is not yours is 404." + own,
+			Permission:  server.Authenticated,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Revoke) }},
+	} {
+		x.op.Tags = []string{"integrations"}
 		if err := x.h(router, x.op); err != nil {
 			return err
 		}

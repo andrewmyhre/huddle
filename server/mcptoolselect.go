@@ -149,7 +149,33 @@ func (s *MCPStore) ToolSelections(ctx context.Context, project pgtype.UUID) (map
 			out[r.ProjectMcpServer.Name] = tools
 		}
 	}
+	// A built-in server has no row above; its selection is keyed by its
+	// reserved name (IMM-3001). Names not launched are dropped by
+	// mcpToolsEnvValue, and a stored project server never has a built-in's name.
+	bsel, err := s.q.ListProjectBuiltinToolSelections(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range bsel {
+		out[r.BuiltinName] = r.Tools
+	}
 	return out, nil
+}
+
+// BuiltinToolSelection is the project's selection of one built-in server's
+// tools (IMM-3001): limited false is every tool, the default, and what a
+// built-in with no stored row has.
+func (s *MCPStore) BuiltinToolSelection(ctx context.Context, project pgtype.UUID, name string) (bool, []string, error) {
+	rows, err := s.q.ListProjectBuiltinToolSelections(ctx, project)
+	if err != nil {
+		return false, nil, err
+	}
+	for _, r := range rows {
+		if r.BuiltinName == name {
+			return true, r.Tools, nil
+		}
+	}
+	return false, nil, nil
 }
 
 // mcpToolsEnvValue is the MCPToolsEnv value for the launch's servers: names

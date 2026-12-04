@@ -183,6 +183,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/mcp/oauth/callback":                                         true,
 		// A project's Huddle Mail opt-in (IMM-2755).
 		"/api/v1/projects/{projectID}/mcp-servers/huddle-mail": true,
+		// A project's choice of a built-in server's tools (IMM-3001).
+		"/api/v1/projects/{projectID}/builtin-mcp-servers/{name}/tools": true,
 		// Egress discovery (IMM-2462).
 		"/api/v1/projects/{projectID}/egress/discovered": true,
 		// The egress allow-list (IMM-2464).
@@ -265,6 +267,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/admin/projects/{targetProjectID}/egress-grants/{entryID}": true,
 		// The caller's own Claude subscriptions (IMM-2956).
 		"/api/v1/me/subscriptions": true, "/api/v1/me/subscriptions/{subscriptionID}": true,
+		// The caller's own integration connections (IMM-3002).
+		"/api/v1/me/integrations": true, "/api/v1/me/integrations/{connectionID}": true,
 		// An organization's workflows (IMM-2028).
 		"/api/v1/orgs/{orgID}/workflows": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}": true,
 		// A workflow's steps (IMM-2029).
