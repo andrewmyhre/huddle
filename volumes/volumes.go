@@ -91,6 +91,9 @@ type Config struct {
 	// (HUDDLE_AGENTS_NAMESPACE). New ignores it and takes its namespace
 	// argument.
 	Namespace string
+	// ExtraStorageClasses is the allow-list of classes offered for extra
+	// project volumes (StorageClasses). Empty offers none.
+	ExtraStorageClasses []string
 }
 
 // FilesClaim and SessionsClaim name a project's claims. With a 36-character
@@ -120,6 +123,8 @@ type Kube struct {
 	files      claim
 	sessions   claim
 	claudeAuth claim
+	// extraClasses is Config.ExtraStorageClasses as a set.
+	extraClasses map[string]bool
 }
 
 // New returns a Provisioner creating claims in namespace through client. It
@@ -144,7 +149,13 @@ func New(client kubernetes.Interface, namespace string, cfg Config) (*Kube, erro
 	if err != nil {
 		return nil, err
 	}
-	return &Kube{client: client, namespace: namespace, files: files, sessions: sessions, claudeAuth: claudeAuth}, nil
+	extra := map[string]bool{}
+	for _, c := range cfg.ExtraStorageClasses {
+		if c = strings.TrimSpace(c); c != "" {
+			extra[c] = true
+		}
+	}
+	return &Kube{client: client, namespace: namespace, files: files, sessions: sessions, claudeAuth: claudeAuth, extraClasses: extra}, nil
 }
 
 // parseAccessMode maps the configured name to its access mode; empty is the
