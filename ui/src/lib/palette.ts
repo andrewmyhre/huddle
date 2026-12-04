@@ -1,5 +1,5 @@
 /**
- * The palette (IMM-2802): the colours, type, radius and shadow of the UI, one of the 20 in the theme gallery
+ * The palette (IMM-2802): the colours, type, radius and shadow of the UI, one of the 21 in the theme gallery
  * (docs/design/theme-mockups/). It is separate from the light, dark or system mode (theme.ts, IMM-2710): a person picks
  * a palette AND a mode, and every palette defines both halves of its colours with `light-dark()`.
  *
@@ -29,7 +29,7 @@ export const DEFAULT_PALETTE: PaletteId = 'soft';
 /** localStorage key of the cache. */
 export const PALETTE_KEY = 'huddle.palette';
 
-/** Whether `v` is the id of one of the 20 palettes. */
+/** Whether `v` is the id of one of the 21 palettes. */
 export function isPalette(v: unknown): v is PaletteId {
 	return typeof v === 'string' && PALETTES.some((p) => p.id === v);
 }

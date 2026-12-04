@@ -510,5 +510,30 @@ export const PALETTE_LIST: readonly PaletteInfo[] = [
 			"#2a1d00",
 			"#ffcf66"
 		]
+	},
+	{
+		"id": "zinc",
+		"name": "Zinc",
+		"description": "Neutral zinc greys, near-black primary, compact",
+		"fonts": [
+			"Geist",
+			"Geist Mono"
+		],
+		"page": [
+			"#ffffff",
+			"#09090b"
+		],
+		"surface": [
+			"#fafafa",
+			"#18181b"
+		],
+		"accent": [
+			"#18181b",
+			"#fafafa"
+		],
+		"ink": [
+			"#09090b",
+			"#fafafa"
+		]
 	}
 ];

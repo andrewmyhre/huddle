@@ -64,8 +64,8 @@ const TEXT_ON_SURFACE: Array<[string, number]> = [
 ];
 
 describe('palette contrast (WCAG AA, both modes)', () => {
-	it('reads the 19 generated blocks, each with every token it is checked on', () => {
-		expect(blocks).toHaveLength(19);
+	it('reads the 20 generated blocks, each with every token it is checked on', () => {
+		expect(blocks).toHaveLength(20);
 		for (const b of blocks) for (const mode of ['light', 'dark'] as Mode[]) for (const t of [...SURFACES, '--accent', '--accent-hover', '--text-on-accent', ...TEXT_ON_SURFACE.map((p) => p[0])]) expect(b.tok[mode][t], `${b.name} ${mode} ${t}`).toMatch(/^#[0-9a-f]{6}$/i);
 	});
 

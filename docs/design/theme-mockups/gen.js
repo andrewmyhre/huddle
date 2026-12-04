@@ -55,7 +55,11 @@ const T=[
  ['#fdf3f5','#f8e3e8','#ffffff','#35161f','#7a4352','#b0788a','#f0cfd7','#c2305a','#a8234a'],['#1d1014','#2b1920','#36212a','#fbe6ec','#e3b3c1','#a8697e','#452a34','#f0668f','#ff8fb0']],
 ['Amber','Amber console on black, parchment light',['IBM Plex Mono','IBM Plex Mono','IBM Plex Mono'],[2,3,4],5,1,'none',
  ['#f7f0dc','#ede2c2','#fffaea','#2a1d00','#6b5200','#8a6d1a','#dccfa6','#a86200','#8a5000'],['#0c0a04','#17130a','#1f190c','#ffcf66','#cfa24a','#8a6a22','#2c240f','#ffb000','#ffb000','#ff8a65']],
+['Zinc','Neutral zinc greys, near-black primary, compact',['Geist','Geist','Geist Mono'],[6,8,10],6,1,'0 1px 2px rgba(0,0,0,.05)',
+ ['#ffffff','#fafafa','#ffffff','#09090b','#71717a','#8e8e96','#e4e4e7','#18181b','#18181b','#dc2626'],['#09090b','#18181b','#27272a','#fafafa','#a1a1aa','#71717a','#27272a','#fafafa','#fafafa','#f87171']],
 ];
+// per-palette explicit accent-hover, for a palette whose 12% mix is invisible (near-black or near-white accent)
+const AH={Zinc:{light:'#27272a',dark:'#e4e4e7'}};
 const keys=['p','s','r','i','d','b','v','a','at','red'];
 const fams=new Set();
 const out=[];const report=[];
@@ -84,6 +88,7 @@ T.forEach((t,n)=>{
   // (Always darkening, as before, took a dark label on a light accent below AA: Soft 3.65, Pastel Mint 3.69, Ink Mono 3.78,
   // Nordic 3.80, Sunset 3.85, Solar 4.09.) Then the same fix() as every other pair, in case 12% is not enough.
   o.ah=mix(o.a,on=='#ffffff'?'#000000':'#ffffff',0.12);
+  if(AH[name]&&AH[name][mode]){o.ah=AH[name][mode]}// explicit hover fill (Zinc: shadcn primary/90), still checked by fix() below
   o.ah=fix(o.ah,[on],4.5,on=='#ffffff'?'#000000':'#ffffff','accent hover',nm,mode);
   toks[mode]=o;
  }
@@ -197,7 +202,7 @@ table{border-collapse:collapse;width:100%;font-size:10.5px;margin:6px 0}th,td{bo
 .code{max-height:220px;overflow:auto;background:var(--surface);color:var(--ink);padding:8px;border-radius:var(--radius-s);font:10.5px/1.4 ui-monospace,monospace;user-select:all}
 @media(max-width:420px){.grid{padding:12px}}
 </style></head><body>
-<div class="top"><div><h1>huddle-go theme mockups</h1><p>20 themes, each with light and dark. Token names match ui/src/app.css.</p></div><button id="tg" type="button">Mode: system (tap to change)</button></div>
+<div class="top"><div><h1>huddle-go theme mockups</h1><p>21 themes, each with light and dark. Token names match ui/src/app.css.</p></div><button id="tg" type="button">Mode: system (tap to change)</button></div>
 <main class="grid">
 ${cards}
 </main>
