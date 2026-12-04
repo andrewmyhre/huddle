@@ -534,6 +534,9 @@ func TestProjectConfigPermissionsAndScope(t *testing.T) {
 	if rec := rig.putConfig(rig.project, "slack", projectBody(nil)); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("a disabled integration = %d", rec.Code)
 	}
+	if rec := rig.do(http.MethodGet, rig.configPath(rig.project, "slack"), ""); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("reading the config of a disabled integration = %d", rec.Code)
+	}
 	if got := rig.list(t, rig.project); len(got.Body.Configurable) != 0 {
 		t.Errorf("a disabled integration is configurable: %+v", got.Body.Configurable)
 	}
