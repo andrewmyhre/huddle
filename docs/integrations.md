@@ -174,6 +174,30 @@ All GitHub traffic of the flow, including the OAuth calls, uses the public-addre
 
 The Integrations page shows the installed account and an **Uninstall on GitHub** link (`https://github.com/settings/installations/<id>` for a user, `https://github.com/organizations/<login>/settings/installations/<id>` for an organization). `Test` tells an uninstalled App ("GitHub no longer has this installation") from a suspended one. Removing the integration in Huddle does not uninstall the App on GitHub.
 
+### Agent tools: `huddle_github` (IMM-3003)
+
+A built-in MCP server (reserved name `huddle_github`, tools `mcp__huddle_github__<tool>`) served by the api itself, in the same dispatch as `huddle_mail`. It is listed at launch, and answered on every call, only for a project whose organization has the GitHub integration installed, turned on, not suspended, with the App configured, and that has linked at least one repository. The project's tool selection (`/api/v1/projects/{projectID}/builtin-mcp-servers/huddle_github/tools`) works as it does for `huddle_mail`: a project may load only some of the tools. Seven tools, about 3.9 KB of definitions (roughly 1,000 tokens):
+
+| tool | kind | what it does | token permission |
+|---|---|---|---|
+| `github_list_pull_requests` | read | number, title, state, draft, author, head and base branch; `state` open, closed or all; 20 per page, `page` 1 to 10 | pull requests: read |
+| `github_get_pull_request` | read | state, draft, merged, mergeable, mergeable state, head and base, size, the first 4 KiB of the description, and a count of the head commit's checks by conclusion (`unavailable` when the App lacks checks: read) | pull requests: read, plus a second token with checks: read for the summary |
+| `github_list_issues` | read | number, title, state, author, labels of issues (pull requests are left out); 20 per page | issues: read |
+| `github_get_issue` | read | state, author, labels, comment count, the first 4 KiB of the description | issues: read |
+| `github_get_checks` | read | check runs (at most 50: name, status, conclusion) and the combined commit status (at most 30) of a branch, tag or sha | checks: read, statuses: read |
+| `github_comment` | write | comment on an issue or pull request (at most 8 KiB, signed "Posted by an agent through Huddle, session <id>.") | issues: write |
+| `github_create_issue` | write | open an issue (title at most 256 bytes, body at most 8 KiB) | issues: write |
+
+Merge, close, delete, push and review are not provided. The set is the smallest that lets an agent answer "what is the state of this branch" and "tell the humans": listing and reading PRs and issues, the checks on a ref, one comment and one new issue. Operators must give the App Issues: read and write and Checks: read and Commit statuses: read as well as the permissions above; a tool whose permission the App lacks answers that an administrator must grant it, and no other tool is affected.
+
+**Repository set.** Every tool takes `repo` as `owner/name`. It is matched, case-insensitively, against the links of the session's own project, read from the database on every call (so unlinking stops a running session at its next call). It is never read from anything else: not from a tool answer, an issue body or the model's earlier text. An unlinked repository, a nonexistent one and one in another organization are refused with the same words (`the repository is not linked to this project`), and GitHub is not contacted. The link's stored numeric repository id must equal the id GitHub reports for the name, so a repository deleted and recreated under a linked name is refused; a link with no stored id is not honoured.
+
+**Tokens.** A call mints its own installation token, narrowed to that one repository and to the single permission set in the table, uses it and drops it. A read token never carries a write permission. The token is not stored, logged or returned.
+
+**Approval.** Every call to every `huddle_github` tool waits for a person: the harness asks before any MCP tool runs, auto mode never allows an MCP tool, and no always-allow rule can be stored for a built-in server's tool (`validateMCPToolRule`; the harness ignores a stored one), so the prompt shows the whole input of a write. The server cannot see that approval (the same arrangement as `huddle_mail`: its refusals run after it). A call whose arguments are over 16 KiB, which is what the prompt shows, is refused whole.
+
+**Prompt injection.** Issue, PR and check text is attacker-controlled. Answers say so (`note`), and nothing in them can change the repository set or the tools (the guards above are structural). Answers are bounded (20 items a page, 4 KiB of any description, 50 checks) and carry no token, no URL and no GitHub error text: a failure is one of a few fixed sentences, and GitHub's own words go only to the server log.
+
 ## Volumes (IMM-3029)
 
 The `volumes` kind (`integrations/volumes`, migration 000092 widens the kind check) gives a project named volumes backed by any storage class the cluster offers, mounted in its sessions at `/mnt/<name>`. Levels: `global` and `project`. An organization installs it with an empty config to turn it on.
