@@ -2049,6 +2049,39 @@ func registerSessions(router *server.Router, c *server.SessionAPI, sessions serv
 		},
 		func() error {
 			return server.Register(router, server.Operation{
+				OperationID: "get-conversation-goal",
+				Method:      http.MethodGet,
+				Path:        server.ConversationGoalPath,
+				Summary:     "Read a conversation's goal",
+				Description: "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+				Tags:        []string{"conversations"},
+				Permission:  messagesCreate,
+			}, c.GetGoal)
+		},
+		func() error {
+			return server.Register(router, server.Operation{
+				OperationID: "set-conversation-goal",
+				Method:      http.MethodPut,
+				Path:        server.ConversationGoalPath,
+				Summary:     "Set or edit a conversation's goal",
+				Description: "Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+				Tags:        []string{"conversations"},
+				Permission:  messagesCreate,
+			}, c.SetGoal)
+		},
+		func() error {
+			return server.Register(router, server.Operation{
+				OperationID: "clear-conversation-goal",
+				Method:      http.MethodDelete,
+				Path:        server.ConversationGoalPath,
+				Summary:     "Clear a conversation's goal",
+				Description: "IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+				Tags:        []string{"conversations"},
+				Permission:  messagesCreate,
+			}, c.ClearGoal)
+		},
+		func() error {
+			return server.Register(router, server.Operation{
 				OperationID: "share-conversation-subscription",
 				Method:      http.MethodPut,
 				Path:        server.ConversationSubscriptionSharePath,

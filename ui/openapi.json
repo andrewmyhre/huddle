@@ -1826,6 +1826,10 @@
             },
             "type": "array"
           },
+          "goal": {
+            "$ref": "#/components/schemas/GoalInput",
+            "description": "The session's goal from the start (IMM-3057): an objective and free-text criteria that say it is done, as PUT .../goal takes them and checked the same way (422 naming body.goal.objective or body.goal.criteria). Omit it for a session with none; set, edit or clear it later with PUT and DELETE .../goal."
+          },
           "harness": {
             "description": "Default claude-agent-sdk.",
             "enum": [
@@ -1834,7 +1838,7 @@
             "type": "string"
           },
           "idempotency_key": {
-            "description": "Optional (IMM-2218). 1 to 255 printable ASCII characters, no space (so no NUL or control character). Kept for 7 days, then a new key. Unique per caller in the project: a repeat of this create with the key answers the first one's session and first message as they are now, with replayed true, and starts nothing. The same key with a different request (any field: sender, message, harness, provider_id, model, title, single_reply, unattended, output_schema, temperature, image_id, attachments) is 422; an attachment counts by its URL without the query string, its media_type and its name, so a re-signed URL replays. A repeat while another server has not yet stored the first message waits up to 10 s, then 409 (try again). If that session ended without storing its first message, the repeat is 410 with idempotency_key_lost at body.idempotency_key: the message is never sent again; use a new key.",
+            "description": "Optional (IMM-2218). 1 to 255 printable ASCII characters, no space (so no NUL or control character). Kept for 7 days, then a new key. Unique per caller in the project: a repeat of this create with the key answers the first one's session and first message as they are now, with replayed true, and starts nothing. The same key with a different request (any field: sender, message, harness, provider_id, model, title, single_reply, unattended, output_schema, temperature, image_id, goal, attachments) is 422; an attachment counts by its URL without the query string, its media_type and its name, so a re-signed URL replays. A repeat while another server has not yet stored the first message waits up to 10 s, then 409 (try again). If that session ended without storing its first message, the repeat is 410 with idempotency_key_lost at body.idempotency_key: the message is never sent again; use a new key.",
             "maxLength": 255,
             "minLength": 1,
             "pattern": "^[!-~]+$",
@@ -3441,6 +3445,25 @@
           "fields",
           "state",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "GoalInput": {
+        "additionalProperties": false,
+        "properties": {
+          "criteria": {
+            "description": "Free text that says when the objective is done: trimmed, at most 4000 characters, newlines allowed, no other control character. Optional.",
+            "maxLength": 20000,
+            "type": "string"
+          },
+          "objective": {
+            "description": "What the session is to achieve: trimmed, then 1 to 300 characters with no newline or other control character (422 otherwise).",
+            "maxLength": 1000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "objective"
         ],
         "type": "object"
       },
@@ -9033,6 +9056,69 @@
         },
         "required": [
           "message"
+        ],
+        "type": "object"
+      },
+      "SessionGoal": {
+        "additionalProperties": false,
+        "properties": {
+          "criteria": {
+            "description": "Free text that says when the objective is done. May be empty.",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "The agent's evidence that the goal is met. Empty unless status is met.",
+            "type": "string"
+          },
+          "objective": {
+            "description": "What the session is to achieve.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The agent's reason it is blocked. Empty unless status is blocked.",
+            "type": "string"
+          },
+          "status": {
+            "description": "active: being worked on. met: the agent reports it done, with evidence. blocked: the agent reports it cannot go on, with a reason. cleared: a person cleared it; the objective is kept for the record.",
+            "enum": [
+              "active",
+              "met",
+              "blocked",
+              "cleared"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When the goal last changed.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "Who made the last change: a person's id, or the agent that recorded the outcome.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "objective",
+          "criteria",
+          "status",
+          "evidence",
+          "reason",
+          "updated_by",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SessionGoalOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "$ref": "#/components/schemas/SessionGoal",
+            "description": "The goal, or null when the session never had one."
+          }
+        },
+        "required": [
+          "goal"
         ],
         "type": "object"
       },
@@ -21340,6 +21426,204 @@
         ]
       }
     },
+    "/api/v1/projects/{projectID}/conversations/{conversationID}/goal": {
+      "delete": {
+        "deprecated": true,
+        "description": "IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "operationId": "clear-conversation-goal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conversation id.",
+            "in": "path",
+            "name": "conversationID",
+            "required": true,
+            "schema": {
+              "description": "Conversation id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Clear a conversation's goal",
+        "tags": [
+          "conversations"
+        ]
+      },
+      "get": {
+        "deprecated": true,
+        "description": "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "operationId": "get-conversation-goal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conversation id.",
+            "in": "path",
+            "name": "conversationID",
+            "required": true,
+            "schema": {
+              "description": "Conversation id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read a conversation's goal",
+        "tags": [
+          "conversations"
+        ]
+      },
+      "put": {
+        "deprecated": true,
+        "description": "Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "operationId": "set-conversation-goal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conversation id.",
+            "in": "path",
+            "name": "conversationID",
+            "required": true,
+            "schema": {
+              "description": "Conversation id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set or edit a conversation's goal",
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
     "/api/v1/projects/{projectID}/conversations/{conversationID}/image": {
       "put": {
         "deprecated": true,
@@ -28984,6 +29268,201 @@
           }
         },
         "summary": "Stream a session's events as server-sent events",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/goal": {
+      "delete": {
+        "description": "The /sessions form of clear-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "operationId": "clear-session-goal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id.",
+            "in": "path",
+            "name": "sessionID",
+            "required": true,
+            "schema": {
+              "description": "Session id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Clear a session's goal",
+        "tags": [
+          "sessions"
+        ]
+      },
+      "get": {
+        "description": "The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "operationId": "get-session-goal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id.",
+            "in": "path",
+            "name": "sessionID",
+            "required": true,
+            "schema": {
+              "description": "Session id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read a session's goal",
+        "tags": [
+          "sessions"
+        ]
+      },
+      "put": {
+        "description": "The /sessions form of set-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "operationId": "set-session-goal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id.",
+            "in": "path",
+            "name": "sessionID",
+            "required": true,
+            "schema": {
+              "description": "Session id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set or edit a session's goal",
         "tags": [
           "sessions"
         ]

@@ -176,6 +176,15 @@ var sessionAliases = map[string]sessionAlias{
 	"PUT " + ConversationImagePath: {"change-session-image", func(r *Router, a *SessionAPI, op Operation) error {
 		return Register(r, op, sessionInOut[SessionsRouteChangeImageInput, SessionsRouteConversationOutput](a.ChangeImage))
 	}},
+	"GET " + ConversationGoalPath: {"get-session-goal", func(r *Router, a *SessionAPI, op Operation) error {
+		return Register(r, op, sessionIn[SessionsRouteSessionGoalInput](a.GetGoal))
+	}},
+	"PUT " + ConversationGoalPath: {"set-session-goal", func(r *Router, a *SessionAPI, op Operation) error {
+		return Register(r, op, sessionIn[SessionsRouteSetSessionGoalInput](a.SetGoal))
+	}},
+	"DELETE " + ConversationGoalPath: {"clear-session-goal", func(r *Router, a *SessionAPI, op Operation) error {
+		return Register(r, op, sessionIn[SessionsRouteSessionGoalInput](a.ClearGoal))
+	}},
 	"PUT " + ConversationSubscriptionSharePath: {"share-session-subscription", func(r *Router, a *SessionAPI, op Operation) error {
 		return Register(r, op, sessionInOut[SessionsRouteSessionInput, SessionsRouteSubscriptionShareOutput](a.ShareSubscription))
 	}},
@@ -235,6 +244,8 @@ func sessionTypesConvert() error {
 		{"ChangeImageInput", convertible[SessionsRouteChangeImageInput, ChangeImageInput]()},
 		{"CompactSessionInput", convertible[SessionsRouteCompactSessionInput, CompactSessionInput]()},
 		{"SessionInput", convertible[SessionsRouteSessionInput, SessionInput]()},
+		{"SessionGoalInput", convertible[SessionsRouteSessionGoalInput, SessionGoalInput]()},
+		{"SetSessionGoalInput", convertible[SessionsRouteSetSessionGoalInput, SetSessionGoalInput]()},
 		{"SessionParticipantsInput", convertible[SessionsRouteSessionParticipantsInput, SessionParticipantsInput]()},
 		{"SessionPermissionModeInput", convertible[SessionsRouteSessionPermissionModeInput, SessionPermissionModeInput]()},
 		{"DismissAgentInput", convertible[SessionsRouteDismissAgentInput, DismissAgentInput]()},
