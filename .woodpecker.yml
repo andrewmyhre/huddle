@@ -696,38 +696,48 @@ steps:
           exit 1
         fi
         BASE="$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}"
-        PAIRS=""
-        N=0
-        for DF in docker/*/Dockerfile; do
-          TYPE=$(basename "$(dirname "$${DF}")")
-          if ! printf '%s' "$${TYPE}" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
-            echo "build-catalog-images: docker/$${TYPE} is not a lowercase type name" >&2
-            exit 1
-          fi
-          IMAGE="$${REGISTRY}/huddle-go-harness-$${TYPE}:$${CI_COMMIT_SHA}"
+        # One type failing must not block the deploy (IMM-3053): build_one
+        # returns 1 on any failure, the loop says so loudly and leaves that
+        # type out of .type-images, and its catalog entries keep running
+        # their stored digest. `if !` switches set -e off inside the
+        # function, so every command checks itself.
+        build_one() {
+          IMAGE="$${REGISTRY}/huddle-go-harness-$${1}:$${CI_COMMIT_SHA}"
           buildctl --addr "$${BUILDKIT_HOST}" build \
             --frontend dockerfile.v0 \
-            --local context="docker/$${TYPE}" \
-            --local dockerfile="docker/$${TYPE}" \
+            --local context="docker/$${1}" \
+            --local dockerfile="docker/$${1}" \
             --opt build-arg:HARNESS_IMAGE="$${BASE}" \
             --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
-            --metadata-file /tmp/image.json
+            --metadata-file /tmp/image.json || return 1
           # The digest buildkit pushed, as in build-harness-claude: deploys
           # name the digest, never the tag.
           DIGEST=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' /tmp/image.json)
-          if ! printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
-            echo "build-catalog-images: no image digest for $${TYPE} in the buildkit metadata ($${DIGEST:-empty})" >&2
-            exit 1
+          printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$' || return 1
+          echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-harness-$${1}@$${DIGEST}"
+        }
+        PAIRS=""
+        for DF in docker/*/Dockerfile; do
+          TYPE=$(basename "$(dirname "$${DF}")")
+          if ! printf '%s' "$${TYPE}" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
+            echo "build-catalog-images: docker/$${TYPE} is not a lowercase type name, skipped" >&2
+            continue
           fi
-          echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-harness-$${TYPE}@$${DIGEST}"
+          # claude is the stock harness repository (huddle-go-harness-claude):
+          # a docker/claude folder would push over it.
+          if [ "$${TYPE}" = "claude" ]; then
+            echo "build-catalog-images: docker/claude would overwrite the stock image repository huddle-go-harness-claude, refused" >&2
+            continue
+          fi
+          DIGEST=""
+          if ! build_one "$${TYPE}"; then
+            echo "build-catalog-images: $${TYPE}: catalog image build failed, its entries stay on their stored digest" >&2
+            continue
+          fi
           PAIRS="$${PAIRS:+$${PAIRS},}$${TYPE}=$${REGISTRY}/huddle-go-harness-$${TYPE}@$${DIGEST}"
-          N=$((N + 1))
         done
-        if [ "$${N}" -eq 0 ]; then
-          echo "build-catalog-images: no docker/<type>/Dockerfile found" >&2
-          exit 1
-        fi
-        printf '%s\n' "$${PAIRS}" > .type-images
+        # Empty when every type failed: deploy-dev accepts that.
+        printf '%s' "$${PAIRS}" > .type-images
 
   # build-files (IMM-2421) pushes the cmd/huddle-files broker image, tagged
   # with the commit like the other images, from deploy/files.Dockerfile. Like
@@ -912,11 +922,17 @@ steps:
         HARNESS_DIGEST=$(cat .harness-image-digest || true)
         # The catalog images build-catalog-images pushed on this commit's
         # stock harness: type=reference pairs for api.yaml (IMM-3053).
-        TYPE_IMAGES=$(cat .type-images || true)
+        # The file must exist (the step ran); its content may be empty or
+        # partial, when some or all of the types failed to build.
+        if [ ! -f .type-images ]; then
+          echo "type images: build-catalog-images left no .type-images file" >&2
+          exit 1
+        fi
+        TYPE_IMAGES=$(cat .type-images)
         TYPE_RE="[a-z0-9]+(-[a-z0-9]+)*=$${REGISTRY}/huddle-go-harness-[a-z0-9]+(-[a-z0-9]+)*@sha256:[0-9a-f]{64}"
         # grep matches per line, so a second line would pass behind a good first.
-        if ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$" || [ "$(printf '%s' "$${TYPE_IMAGES}" | wc -l)" -ne 0 ]; then
-          echo "type images: build-catalog-images left no valid type=reference list ($${TYPE_IMAGES:-empty})" >&2
+        if [ -n "$${TYPE_IMAGES}" ] && { ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$" || [ "$(printf '%s' "$${TYPE_IMAGES}" | wc -l)" -ne 0 ]; }; then
+          echo "type images: build-catalog-images left a malformed type=reference list ($${TYPE_IMAGES})" >&2
           exit 1
         fi
         for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}"; do

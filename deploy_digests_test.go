@@ -296,7 +296,9 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 // TestDeployDevRendersTheTypeImages (IMM-3053): deploy-dev renders the
 // type=reference list build-catalog-images left into api.yaml, and stops
 // before anything is applied when it is missing or is not a list of
-// digest-pinned images of this registry's huddle-go-harness- repositories.
+// digest-pinned images of this registry's huddle-go-harness- repositories. An
+// empty file (every type failed to build) is fine, and so is a partial list;
+// only a missing file or a malformed list stops the deploy.
 func TestDeployDevRendersTheTypeImages(t *testing.T) {
 	script := stepScript(t, "deploy-dev", `TAG="$${CI_COMMIT_SHA}"`, `kubectl -n "$${NAMESPACE}" apply -f "$${OUT}/api.yaml"`) + "\necho OUT=$OUT\n"
 	reg := "registry.example.com:30500/huddle-go-harness-"
@@ -307,7 +309,7 @@ func TestDeployDevRendersTheTypeImages(t *testing.T) {
 		"two types":          {typeList, true},
 		"one type":           {"ops=" + reg + "ops@" + digestT, true},
 		"absent":             {"-", false},
-		"empty":              {"", false},
+		"empty":              {"", true},
 		"a tag":              {"ops=" + reg + "ops:latest", false},
 		"another registry":   {"ops=evil.example.com/huddle-go-harness-ops@" + digestT, false},
 		"another repository": {"ops=registry.example.com:30500/other@" + digestT, false},
@@ -331,7 +333,7 @@ func TestDeployDevRendersTheTypeImages(t *testing.T) {
 			env := append([]string{"PATH=" + os.Getenv("PATH"), "CI_COMMIT_SHA=" + commit1, "REGISTRY=registry.example.com:30500"}, stageRenderer(t, work)...)
 			out, code := runSh(t, work, env, script)
 			if !c.ok {
-				if code != 1 || !strings.Contains(out, "type images: build-catalog-images left no valid") || strings.Contains(out, "OUT=") {
+				if code != 1 || !strings.Contains(out, "type images: build-catalog-images left") || strings.Contains(out, "OUT=") {
 					t.Fatalf("exit %d, want 1 with the type images message and no apply:\n%s", code, out)
 				}
 				return

@@ -1545,7 +1545,7 @@ func TestBuildCatalogImagesStep(t *testing.T) {
 		"for DF in docker/*/Dockerfile; do",
 		`--opt build-arg:HARNESS_IMAGE="$${BASE}"`,
 		`BASE="$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}"`,
-		"/huddle-go-harness-$${TYPE}:$${CI_COMMIT_SHA}",
+		"/huddle-go-harness-$${1}:$${CI_COMMIT_SHA}",
 		"push=true",
 		"--metadata-file /tmp/image.json",
 		`grep -Eq '^sha256:[0-9a-f]{64}$'`,
@@ -1596,5 +1596,62 @@ func TestTypeImagesPlaceholderInEveryApiManifest(t *testing.T) {
 		if n := strings.Count(string(b), `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "types-set-by-pipeline"`); n != 1 {
 			t.Errorf("deploy/%s/api.yaml carries the type images placeholder %d times, want 1", env, n)
 		}
+	}
+}
+
+// TestBuildCatalogImagesToleratesAFailedBuild (IMM-3053): a type whose build
+// fails is logged loudly and left out of .type-images, and the step still
+// exits 0, so one broken Dockerfile never blocks a deploy. A docker/claude
+// folder is refused, because it would push over the stock image repository.
+// The step's script runs against a fake buildctl.
+func TestBuildCatalogImagesToleratesAFailedBuild(t *testing.T) {
+	script := strings.ReplaceAll(strings.Join(pipelineStepNamed(t, "build-catalog-images").Commands, "\n"), "$$", "$")
+	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	for name, c := range map[string]struct {
+		fail    string // types whose buildctl fails, space separated
+		want    string // the .type-images content
+		wantLog []string
+	}{
+		"all build": {"", "coding=r.example:5000/huddle-go-harness-coding@" + digest("d") + ",ops=r.example:5000/huddle-go-harness-ops@" + digest("d"), nil},
+		"one fails": {"coding", "ops=r.example:5000/huddle-go-harness-ops@" + digest("d"), []string{"coding: catalog image build failed, its entries stay on their stored digest"}},
+		"all fail":  {"coding ops", "", []string{"coding: catalog image build failed", "ops: catalog image build failed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work, bin := t.TempDir(), t.TempDir()
+			for _, ty := range []string{"coding", "ops", "claude"} {
+				writeFile(t, filepath.Join(work, "docker", ty, "Dockerfile"), "FROM scratch\n", 0o644)
+			}
+			writeFile(t, filepath.Join(work, ".harness-image-digest"), digest("c")+"\n", 0o644)
+			writeFile(t, filepath.Join(bin, "buildctl"), `#!/bin/sh
+for a; do
+  case "$a" in
+    context=docker/*) T=${a#context=docker/} ;;
+  esac
+done
+META=
+while [ $# -gt 0 ]; do [ "$1" = --metadata-file ] && META=$2; shift; done
+case " $FAIL_TYPES " in *" $T "*) echo "buildctl: boom" >&2; exit 1 ;; esac
+case "$T" in claude) echo "PUSHED CLAUDE" >> "$CALLS" ;; esac
+printf '{"containerimage.digest": "%s"}' "$FAKE_DIGEST" > "$META"
+`, 0o755)
+			env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "REGISTRY=r.example:5000", "CI_COMMIT_SHA=" + commit1, "BUILDKIT_HOST=tcp://x:1",
+				"FAIL_TYPES=" + c.fail, "FAKE_DIGEST=" + digest("d"), "CALLS=" + filepath.Join(work, "calls")}
+			out, code := runSh(t, work, env, script)
+			if code != 0 {
+				t.Fatalf("exit %d, want 0 even with a failed build:\n%s", code, out)
+			}
+			got := strings.TrimSpace(mustRead(t, filepath.Join(work, ".type-images")))
+			if got != c.want {
+				t.Errorf(".type-images = %q, want %q", got, c.want)
+			}
+			for _, w := range append(c.wantLog, "docker/claude would overwrite the stock image repository") {
+				if !strings.Contains(out, w) {
+					t.Errorf("output lacks %q:\n%s", w, out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(work, "calls")); err == nil {
+				t.Error("docker/claude was built and pushed")
+			}
+		})
 	}
 }

@@ -289,24 +289,42 @@ func NewHarnessImageAPI(pool *pgxpool.Pool, stock, prefix, scheme string, log *z
 	return a
 }
 
+// ReservedImageType is the one type no entry may take: CI would push it to
+// huddle-go-harness-claude, the stock image's repository.
+const ReservedImageType = "claude"
+
 // WithTypeImages sets the references the deploy built per build type
-// (IMM-3053). Every reference must pass the catalog rule under the prefix,
-// so a bad deploy value fails at startup and not at the first launch; with no
-// prefix, a non-empty map is refused because no catalog image may run.
-func (a *HarnessImageAPI) WithTypeImages(m map[string]string) error {
+// (IMM-3053). An entry that cannot launch (a malformed type, the reserved
+// type, no prefix to allow it, or a reference that fails the catalog rule) is
+// logged and dropped, never fatal: the deploy renders this list, and a bad
+// entry must not stop the API starting. Good entries still load, and a typed
+// catalog entry whose type was dropped runs its stored digest. It returns the
+// dropped types' names.
+func (a *HarnessImageAPI) WithTypeImages(m map[string]string) (dropped []string) {
+	kept := map[string]string{}
 	for typ, ref := range m {
-		if !imageTypeRE.MatchString(typ) {
-			return fmt.Errorf("type %q is not a lowercase name like coding or ops", typ)
+		var err error
+		switch {
+		case !imageTypeRE.MatchString(typ):
+			err = fmt.Errorf("not a lowercase name like coding or ops")
+		case typ == ReservedImageType:
+			err = fmt.Errorf("%q is the stock image's repository", typ)
+		case a.prefix == "":
+			err = errors.New("type images need HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX to be set")
+		default:
+			err = runtime.CheckCatalogImage(a.prefix, ref)
 		}
-		if a.prefix == "" {
-			return errors.New("type images need HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX to be set")
+		if err != nil {
+			a.log.Warn("type image dropped: catalog entries of this type keep their stored digest",
+				zap.String("type", typ), zap.String("reference", ref), zap.Error(err))
+			dropped = append(dropped, typ)
+			continue
 		}
-		if err := runtime.CheckCatalogImage(a.prefix, ref); err != nil {
-			return fmt.Errorf("type %q: %w", typ, err)
-		}
+		kept[typ] = ref
 	}
-	a.typeImages = m
-	return nil
+	sort.Strings(dropped)
+	a.typeImages = kept
+	return dropped
 }
 
 // imageTypeRE is a build type, as the image_type column's check holds it.
@@ -322,6 +340,9 @@ var imageTypeRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 func (a *HarnessImageAPI) checkType(typ string) error {
 	if typ == "" {
 		return nil
+	}
+	if typ == ReservedImageType {
+		return huma.Error422UnprocessableEntity("type " + typ + " is reserved: it is the stock image's repository")
 	}
 	if !imageTypeRE.MatchString(typ) || len(typ) > 32 {
 		return huma.Error422UnprocessableEntity("type must be a lowercase name such as coding or ops")
@@ -391,7 +412,6 @@ func checkImageResources(r runtime.Resources) error {
 	return nil
 }
 
-// resourceChange names a changed resource field for an audit row.
 // typeText names a type for the audit, "none" for no type.
 func typeText(t string) string {
 	if t == "" {
@@ -400,6 +420,7 @@ func typeText(t string) string {
 	return t
 }
 
+// resourceChange names a changed resource field for an audit row.
 func resourceChange(name, old, next string) string {
 	show := func(s string) string {
 		if s == "" {

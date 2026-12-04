@@ -381,7 +381,7 @@ type Config struct {
 	// KubeImageRegistryScheme is http or https, for the registry check.
 	KubeImageRegistryScheme string
 	// KubeTypeImages is KubeTypeImagesKey as set, type=reference pairs
-	// (checked by Load; read it with ParseTypeImages). Empty names none.
+	// (read it with ParseTypeImages, which drops a bad entry). Empty names none.
 	KubeTypeImages string
 	// KubeHubNamespace, KubeHubPodLabels and KubeHubPort locate the hub.
 	KubeHubNamespace string
@@ -665,9 +665,6 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("load config: %s is set, so %s must hold at least %d bytes", Env(FilesBrokerURLKey), Env(FilesTokenKey), MinFilesTokenBytes)
 		}
 	}
-	if _, err := ParseTypeImages(cfg.KubeTypeImages); err != nil {
-		return fmt.Errorf("load config: %s: %w", Env(KubeTypeImagesKey), err)
-	}
 	switch cfg.KubeImageRegistryScheme {
 	case "":
 		cfg.KubeImageRegistryScheme = "http"
@@ -736,10 +733,11 @@ func parseDuration(s *app.Settings, key string) (time.Duration, error) {
 var typeNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // ParseTypeImages reads type=reference,type=reference (KubeTypeImagesKey).
-// Empty is no types. A malformed entry, a bad type name, an empty reference
-// or a type named twice is an error, so a bad deploy fails at startup and
-// never silently drops a type.
-func ParseTypeImages(v string) (map[string]string, error) {
+// Empty is no types. It never fails: the deploy renders this list, and a bad
+// entry must not stop the API starting, so an entry that is malformed, has a
+// bad type name or repeats a type is left out and named in problems, for the
+// caller to log. The good entries are still returned.
+func ParseTypeImages(v string) (types map[string]string, problems []string) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return nil, nil
@@ -749,12 +747,14 @@ func ParseTypeImages(v string) (map[string]string, error) {
 		typ, ref, ok := strings.Cut(strings.TrimSpace(part), "=")
 		typ, ref = strings.TrimSpace(typ), strings.TrimSpace(ref)
 		if !ok || ref == "" || len(typ) > 32 || !typeNameRE.MatchString(typ) {
-			return nil, fmt.Errorf("%q is not type=reference with a type like coding or ops", part)
+			problems = append(problems, fmt.Sprintf("%q is not type=reference with a type like coding or ops", part))
+			continue
 		}
 		if _, dup := out[typ]; dup {
-			return nil, fmt.Errorf("type %q is named twice", typ)
+			problems = append(problems, fmt.Sprintf("type %q is named twice, the first entry is kept", typ))
+			continue
 		}
 		out[typ] = ref
 	}
-	return out, nil
+	return out, problems
 }

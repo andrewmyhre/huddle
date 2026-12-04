@@ -8,6 +8,7 @@ import (
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -1119,26 +1120,43 @@ func TestHarnessImageType(t *testing.T) {
 	}
 }
 
-// TestWithTypeImages: a deploy value that cannot launch is refused at
-// startup, with no prefix a non-empty map is refused, and an empty one is fine.
+// TestWithTypeImages: a bad deploy entry never stops startup. Each bad entry
+// is dropped and named, the good ones still load, and an entry the prefix
+// rule or the reserved name refuses is among the bad. Dropped types fall back
+// to the stored digest.
 func TestWithTypeImages(t *testing.T) {
 	t.Parallel()
 	good := testImagePrefix + "ops" + testDigest
 	for name, c := range map[string]struct {
-		prefix string
-		m      map[string]string
-		ok     bool
+		prefix  string
+		m       map[string]string
+		kept    []string
+		dropped []string
 	}{
-		"good":      {testImagePrefix, map[string]string{"ops": good}, true},
-		"empty":     {"", nil, true},
-		"tag":       {testImagePrefix, map[string]string{"ops": testImagePrefix + "ops:latest"}, false},
-		"elsewhere": {testImagePrefix, map[string]string{"ops": "evil/ops" + testDigest}, false},
-		"bad name":  {testImagePrefix, map[string]string{"Ops": good}, false},
-		"no prefix": {"", map[string]string{"ops": good}, false},
+		"good":      {testImagePrefix, map[string]string{"ops": good}, []string{"ops"}, nil},
+		"empty":     {"", nil, nil, nil},
+		"tag":       {testImagePrefix, map[string]string{"ops": testImagePrefix + "ops:latest", "coding": good}, []string{"coding"}, []string{"ops"}},
+		"elsewhere": {testImagePrefix, map[string]string{"ops": "evil/ops" + testDigest, "media": good}, []string{"media"}, []string{"ops"}},
+		"bad name":  {testImagePrefix, map[string]string{"Ops": good, "ops": good}, []string{"ops"}, []string{"Ops"}},
+		"claude":    {testImagePrefix, map[string]string{"claude": testImagePrefix + "claude" + testDigest, "ops": good}, []string{"ops"}, []string{"claude"}},
+		"no prefix": {"", map[string]string{"ops": good}, nil, []string{"ops"}},
 	} {
-		err := NewHarnessImageAPI(nil, testStockImage, c.prefix, "", nil).WithTypeImages(c.m)
-		if (err == nil) != c.ok {
-			t.Errorf("%s: %v, want ok=%v", name, err, c.ok)
+		a := NewHarnessImageAPI(nil, testStockImage, c.prefix, "", nil)
+		dropped := a.WithTypeImages(c.m)
+		if !reflect.DeepEqual(dropped, c.dropped) || !reflect.DeepEqual(a.typeNames(), append([]string{}, c.kept...)) {
+			t.Errorf("%s: dropped %v kept %v, want dropped %v kept %v", name, dropped, a.typeNames(), c.dropped, c.kept)
 		}
+	}
+}
+
+// TestReservedImageType: the type claude is refused with 422, whatever the
+// deploy says, because CI would push it over the stock image's repository.
+func TestReservedImageType(t *testing.T) {
+	t.Parallel()
+	rig := newImageRig(t, testImagePrefix)
+	rig.api.WithTypeImages(map[string]string{"claude": testImagePrefix + "claude" + testDigest})
+	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": "c", "reference": testImagePrefix + "c" + testDigest, "type": "claude"}))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "reserved") {
+		t.Errorf("create type claude = %d: %s, want 422 reserved", rec.Code, rec.Body)
 	}
 }
