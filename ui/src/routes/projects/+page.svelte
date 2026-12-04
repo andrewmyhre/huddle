@@ -474,6 +474,7 @@
 					canManageMcp={access.canManageMcp(editing.id, editing.organization_id)}
 					canManageSkills={access.canManageSkills(editing.id, editing.organization_id)}
 					canManageProfiles={access.canManageProfiles(editing.id, editing.organization_id)}
+					canManageIntegrations={access.canManageIntegrations(editing.id, editing.organization_id)}
 					orgEmailHref={orgPerms.canManageEmail(editing.organization_id) ? `${organizationHref({ slug: editing.organization_slug })}/email` : null}
 					{mcpCallback}
 					onMcpCallbackHandled={() => editing && goto(editHref(editing.id, 'mcp'), { replaceState: true })}

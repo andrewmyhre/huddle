@@ -204,6 +204,7 @@ func newIntegRig(t *testing.T) *integRig {
 	r := NewRouter("t", "0").WithAuth(newMemStore(), rig.authz).WithLog(log)
 	for _, err := range []error{
 		Register(r, op(http.MethodGet, OrganizationIntegrationsPath, InOrganization(integRead)), rig.api.List),
+		Register(r, op(http.MethodGet, OrganizationIntegrationKindsPath, InOrganization(integRead)), rig.api.Kinds),
 		Register(r, op(http.MethodGet, OrganizationIntegrationPath, InOrganization(integRead)), rig.api.Get),
 		Register(r, op(http.MethodPut, OrganizationIntegrationPath, InOrganization(integPatch)), rig.api.Set),
 		Register(r, op(http.MethodDelete, OrganizationIntegrationPath, InOrganization(integDelete)), rig.api.Delete),

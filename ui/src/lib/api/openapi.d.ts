@@ -1534,6 +1534,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/integrations/kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the integration kinds an organization can install
+         * @description The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
+         */
+        get: operations["list-organization-integration-kinds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/integrations/{kind}": {
         parameters: {
             query?: never;
@@ -3598,6 +3618,70 @@ export interface paths {
         put: operations["set-project-instructions"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a project's integration links
+         * @description The resources the project has linked, and the enabled organization integrations a link can be made to (empty while the organization has installed none). Needs ProjectIntegrations: Read in the project (every member). Every token (project, organization and install) is refused.
+         */
+        get: operations["list-project-integrations"];
+        put?: never;
+        /**
+         * Link a resource to the project
+         * @description Links the resource the organization's integration of that kind offers the caller, named by resource_kind and resource_id as the candidates route lists them. The server checks the pair with the integration and stores the integration's own label, never one from the request. 404 while the organization has not installed the kind, 409 for a resource already linked, 422 for a kind that is turned off or has nothing to link and for a resource that is not offered (the same words for one that does not exist). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager). Every token (project, organization and install) is refused.
+         */
+        post: operations["create-project-integration-link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/integrations/candidates/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the resources an integration offers the project to link
+         * @description Asks the organization's integration of that kind what the caller may link (a repository, a channel), each marked linked or not. 404 while the organization has not installed the kind, 422 while it is turned off or has nothing to link, 502 when the provider cannot be reached. Needs ProjectIntegrations: Create in the project (a Project Manager), not Read: it shows the provider's resources as the caller. Every token (project, organization and install) is refused.
+         */
+        get: operations["list-project-integration-candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/integrations/links/{linkID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unlink a resource from the project
+         * @description Removes one link of the project; 404 for a link the project does not have. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager). Every token (project, organization and install) is refused.
+         */
+        delete: operations["delete-project-integration-link"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5876,6 +5960,14 @@ export interface components {
             /** @description read_sessions: the session and activity lists, sessions, events, messages, attachments and the files a session shows. send_messages: post a message or prompt to a session. Either way the token reaches only what you can see, and never an admin, token or settings route. */
             scopes: ("read_sessions" | "send_messages")[] | null;
         };
+        CreateProjectIntegrationLinkInputBody: {
+            /** @description The integration kind. */
+            kind: string;
+            /** @description The resource's id, as the candidates route lists it. The label is never taken from the request. */
+            resource_id: string;
+            /** @description The kind of resource, as the candidates route lists it. */
+            resource_kind: string;
+        };
         CreateProjectMCPServerInputBody: {
             /**
              * @description oauth (the default): connected with a sign-in. header: a project secret is sent as a request header (needs header_name and header_secret_name). none.
@@ -6501,6 +6593,31 @@ export interface components {
             kind: "image";
             /** @description The image's name and id. */
             subject: string;
+        };
+        IntegrationField: {
+            label: string;
+            name: string;
+            required: boolean;
+            /** @description Write-only: the server stores it sealed and never returns it. */
+            secret: boolean;
+            /** @description Set by the server (a provider account bound through the provider's own callback), never by a request. Shown read-only. */
+            server_set: boolean;
+        };
+        IntegrationKind: {
+            /** @description keys, app_install, org_oauth or user_oauth. */
+            auth_model: string;
+            description: string;
+            docs_url?: string;
+            fields: components["schemas"]["IntegrationField"][] | null;
+            icon?: string;
+            kind: string;
+            /** @description Whether a project can link resources of this kind (a repository, a channel). */
+            linkable: boolean;
+            name: string;
+        };
+        IntegrationKindsOutputBody: {
+            /** @description The registered kinds, sorted by kind. Empty while no integration is compiled in. */
+            kinds: components["schemas"]["IntegrationKind"][] | null;
         };
         Invitation: {
             /** Format: date-time */
@@ -7614,6 +7731,34 @@ export interface components {
             /** @description The OIDC subject of the person who last changed them; absent while never set. */
             updated_by?: string;
         };
+        ProjectIntegrationCandidatesOutputBody: {
+            kind: string;
+            resources: components["schemas"]["ProjectIntegrationResource"][] | null;
+        };
+        ProjectIntegrationLink: {
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            id: string;
+            /** @description The integration kind. */
+            kind: string;
+            resource_id: string;
+            resource_kind: string;
+            /** @description The label the integration gave when the link was made. */
+            resource_label: string;
+        };
+        ProjectIntegrationResource: {
+            /** @description Whether the project has linked it already. */
+            linked: boolean;
+            resource_id: string;
+            resource_kind: string;
+            resource_label: string;
+        };
+        ProjectIntegrationsOutputBody: {
+            /** @description The enabled organization integrations a link can be made to. Empty while the organization has installed none. */
+            linkable: components["schemas"]["ProjectLinkableIntegration"][] | null;
+            links: components["schemas"]["ProjectIntegrationLink"][] | null;
+        };
         ProjectInternetEgress: {
             /** @description Whether the project's conversations may reach public addresses on TCP 80 and 443. Never the LAN or the cluster's internal addresses. */
             enabled: boolean;
@@ -7662,6 +7807,11 @@ export interface components {
              * @description How many projects the organization may hold. A create at or over it is 409 and provisions nothing. An organization already over it, after the Admin lowered it, keeps what it has; nothing is deleted.
              */
             project_limit: number;
+        };
+        ProjectLinkableIntegration: {
+            description: string;
+            kind: string;
+            name: string;
         };
         ProjectMCPOverrideInputBody: {
             /** @description false: the project's sessions launched from now on are not offered the server. true: the same as DELETE, the project uses the server as its tier set it. */
@@ -12090,6 +12240,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationIntegrationsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-organization-integration-kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationKindsOutputBody"];
                 };
             };
             /** @description Error */
@@ -17214,6 +17396,152 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProjectInstructions"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-project-integrations": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectIntegrationsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-project-integration-link": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectIntegrationLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectIntegrationLink"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-project-integration-candidates": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The integration kind: github, email, slack or google. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectIntegrationCandidatesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-project-integration-link": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The link's id. */
+                linkID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

@@ -34,6 +34,14 @@
 		"Organization Admin",
 		"Organization Owner"
 	],
+	"OrganizationIntegrations: Patch": [
+		"Organization Admin",
+		"Organization Owner"
+	],
+	"OrganizationIntegrations: Read": [
+		"Organization Admin",
+		"Organization Owner"
+	],
 	"OrganizationMCPServers: Patch": [
 		"Organization Admin",
 		"Organization Owner"
@@ -82,6 +90,19 @@
 		"Project Manager"
 	],
 	"ProjectImages: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"ProjectIntegrations: Create": [
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"ProjectIntegrations: Read": [
+		"Contributor",
 		"Organization Admin",
 		"Organization Manager",
 		"Organization Owner",

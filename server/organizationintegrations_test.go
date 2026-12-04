@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -311,5 +312,51 @@ func TestOrganizationIntegrationUnknownOrganization(t *testing.T) {
 	delete(rig.store.orgs, rig.orgID)
 	if rec := rig.put(t, integBody(nil)); rec.Code != http.StatusNotFound {
 		t.Errorf("put in an unknown organization = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestOrganizationIntegrationKinds: the kinds route lists what is registered
+// with each field's schema, marking secret and server-set fields (also the
+// ones the core reserves whatever the integration declares), needs Read, and
+// does not shadow the per-kind route.
+func TestOrganizationIntegrationKinds(t *testing.T) {
+	t.Parallel()
+	rig := newIntegRig(t)
+	rec := rig.do(t, http.MethodGet, OrganizationIntegrationKindsPath, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("kinds = %d: %s", rec.Code, rec.Body)
+	}
+	var out IntegrationKindsOutput
+	if err := json.Unmarshal(rec.Body.Bytes(), &out.Body); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Body.Kinds) != 1 || out.Body.Kinds[0].Kind != "slack" || out.Body.Kinds[0].Name != "Fake" || out.Body.Kinds[0].Linkable || out.Body.Kinds[0].AuthModel != "keys" {
+		t.Fatalf("kinds = %+v", out.Body.Kinds)
+	}
+	got := map[string]IntegrationField{}
+	for _, f := range out.Body.Kinds[0].Fields {
+		got[f.Name] = f
+	}
+	for name, want := range map[string]IntegrationField{
+		"workspace":      {Name: "workspace", Label: "Workspace", Required: true},
+		"team_id":        {Name: "team_id", Label: "Team", ServerSet: true},
+		"bot_token":      {Name: "bot_token", Label: "Bot token", Secret: true, Required: true},
+		"signing_secret": {Name: "signing_secret", Label: "Signing secret", Secret: true},
+	} {
+		if got[name] != want {
+			t.Errorf("field %s = %+v, want %+v", name, got[name], want)
+		}
+	}
+	// A field the core reserves is server-set even when the integration says not.
+	if f := (integrations.Field{Name: "team_id"}); !serverSetField(integrations.KindSlack, f) {
+		t.Error("team_id of slack is not reserved server-set")
+	}
+	// The static segment does not take the per-kind route's place.
+	if code, _, _ := rig.get(t); code != http.StatusNotFound {
+		t.Errorf("get slack with none installed = %d", code)
+	}
+	rig.grant(integPatch)
+	if rec := rig.do(t, http.MethodGet, OrganizationIntegrationKindsPath, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("kinds without Read = %d", rec.Code)
 	}
 }

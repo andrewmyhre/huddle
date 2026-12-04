@@ -38,6 +38,7 @@ import { listMcpServers } from '$lib/api/mcpServers';
 import { skillsRegistry, type SkillsRegistry } from '$lib/api/skills';
 import { profilesRegistry, type ProfilesRegistry } from '$lib/api/profiles';
 import { getHuddleMail } from '$lib/api/huddleMail';
+import { listProjectIntegrations, listIntegrationCandidates } from '$lib/api/integrations';
 import { beforeNavigate } from '$app/navigation';
 
 // The edit page lives in the URL (?edit=&tab=): a fake page whose goto moves it.
@@ -52,6 +53,10 @@ vi.mock('$lib/api/skills', async (importOriginal) => {
 vi.mock('$lib/api/profiles', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, profilesRegistry: vi.fn() };
+});
+vi.mock('$lib/api/integrations', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, listProjectIntegrations: vi.fn(), listIntegrationCandidates: vi.fn() };
 });
 vi.mock('$lib/api/huddleMail', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
@@ -780,7 +785,7 @@ describe('project edit tabs', () => {
 		fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
 		await screen.findByRole('tablist', { name: 'Project settings' });
 
-		expect(tabNames()).toEqual(['General', 'Providers', 'Default model', 'Instructions', 'Images', 'Tokens', 'Permissions', 'Secrets', 'Network', 'Kubernetes', 'MCP servers', 'Skills', 'Profiles']);
+		expect(tabNames()).toEqual(['General', 'Providers', 'Default model', 'Instructions', 'Images', 'Tokens', 'Permissions', 'Secrets', 'Network', 'Kubernetes', 'MCP servers', 'Skills', 'Profiles', 'Integrations']);
 		expect(selected()).toBe('General');
 		expect(new URL(fakeRoute.href).searchParams.get('edit')).toBe(research.id);
 		expect(new URL(fakeRoute.href).searchParams.get('tab')).toBeNull();
@@ -848,12 +853,12 @@ describe('project edit tabs', () => {
 		await waitFor(() => expect(selected()).toBe('Providers'));
 		expect(document.activeElement).toBe(tab('Providers'));
 		fireEvent.keyDown(tab('Providers'), { key: 'End' });
-		await waitFor(() => expect(selected()).toBe('Profiles'));
-		fireEvent.keyDown(tab('Profiles'), { key: 'ArrowRight' });
+		await waitFor(() => expect(selected()).toBe('Integrations'));
+		fireEvent.keyDown(tab('Integrations'), { key: 'ArrowRight' });
 		await waitFor(() => expect(selected()).toBe('General'));
 		fireEvent.keyDown(tab('General'), { key: 'ArrowLeft' });
-		await waitFor(() => expect(selected()).toBe('Profiles'));
-		fireEvent.keyDown(tab('Profiles'), { key: 'Home' });
+		await waitFor(() => expect(selected()).toBe('Integrations'));
+		fireEvent.keyDown(tab('Integrations'), { key: 'Home' });
 		await waitFor(() => expect(selected()).toBe('General'));
 		// The keys it owns are consumed (no page scroll); others are left alone.
 		const arrow = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
@@ -1091,7 +1096,7 @@ describe('project Images tab', () => {
 		fireEvent.click(button);
 		await screen.findByRole('tablist', { name: 'Project settings' });
 		expect(new URL(fakeRoute.href).searchParams.get('tab')).toBe('images');
-		expect(tabNames()).toEqual(['Images', 'Kubernetes', 'MCP servers', 'Skills', 'Profiles']);
+		expect(tabNames()).toEqual(['Images', 'Kubernetes', 'MCP servers', 'Skills', 'Profiles', 'Integrations']);
 		expect(imagesPanel().hidden).toBe(false);
 		// No form tab, so no Save the role would be refused, hidden or not.
 		expect(screen.queryAllByRole('button', { name: 'Save', hidden: true })).toHaveLength(0);
@@ -1120,7 +1125,7 @@ describe('project Images tab', () => {
 			fakeRoute.reset(url);
 			render(Page);
 			await screen.findByRole('tablist', { name: 'Project settings' });
-			await waitFor(() => expect(tabNames()).toEqual(['Images', 'Kubernetes', 'MCP servers', 'Skills', 'Profiles']));
+			await waitFor(() => expect(tabNames()).toEqual(['Images', 'Kubernetes', 'MCP servers', 'Skills', 'Profiles', 'Integrations']));
 			expect(screen.getByRole('tab', { name: 'Images' }).getAttribute('aria-selected')).toBe('true');
 			expect(imagesPanel().hidden).toBe(false);
 			expect(screen.queryAllByRole('button', { name: 'Save', hidden: true })).toHaveLength(0);
@@ -1235,6 +1240,44 @@ describe('project Profiles tab', () => {
 		expect(within(profilesPanel()).getByRole('button', { name: 'Add a profile' })).toBeTruthy();
 		expect(within(profilesPanel()).getByRole('button', { name: 'Edit mine' })).toBeTruthy();
 		expect(within(profilesPanel()).getByRole('button', { name: 'Delete mine' })).toBeTruthy();
+	});
+});
+
+// The Integrations tab (IMM-2999): every member reads the links; a Project Manager and above link and unlink.
+describe('project Integrations tab', () => {
+	const projectManager: Me = { ...robin, roles: [{ role: 'Project Manager', domain: research.id }] };
+	const contributor: Me = { ...robin, roles: [{ role: 'Contributor', domain: research.id }] };
+	const panel = () => document.getElementById('ps-panel-integrations') as HTMLElement;
+	const link = {
+		id: '22222222-2222-4222-8222-222222222222', kind: 'slack', resource_kind: 'channel', resource_id: 'C1',
+		resource_label: '#general', created_by: 'u', created_at: '2026-12-01T00:00:00Z'
+	};
+
+	beforeEach(() => {
+		vi.mocked(listProjectIntegrations).mockResolvedValue({ links: [link], linkable: [{ kind: 'slack', name: 'Slack', description: '' }] });
+		vi.mocked(listIntegrationCandidates).mockResolvedValue([]);
+	});
+
+	it('is read-only for a Contributor: the links, no unlink and no link form', async () => {
+		getMeMock.mockResolvedValue(contributor);
+		listProjectsMock.mockResolvedValue([research]);
+		fakeRoute.reset(`https://huddle.test/projects?edit=${research.id}&tab=integrations`);
+		render(Page);
+		await screen.findByRole('tablist', { name: 'Project settings' });
+		expect(await within(panel()).findByText('#general')).toBeTruthy();
+		expect(vi.mocked(listProjectIntegrations)).toHaveBeenCalledWith(undefined, research.id);
+		expect(within(panel()).queryByRole('button')).toBeNull();
+		expect(within(panel()).queryByRole('form', { name: 'Link a resource' })).toBeNull();
+	});
+
+	it('gives a Project Manager the unlink button and the link form', async () => {
+		getMeMock.mockResolvedValue(projectManager);
+		listProjectsMock.mockResolvedValue([research]);
+		fakeRoute.reset(`https://huddle.test/projects?edit=${research.id}&tab=integrations`);
+		render(Page);
+		await screen.findByRole('tablist', { name: 'Project settings' });
+		expect(await within(panel()).findByRole('button', { name: /Unlink/ })).toBeTruthy();
+		expect(within(panel()).getByRole('form', { name: 'Link a resource' })).toBeTruthy();
 	});
 });
 

@@ -1571,6 +1571,8 @@ describe('role lists mirror the role table (role-permissions.json, from db/uirol
 		PROJECT_FILES_READ_ROLES,
 		PROJECT_PROFILES_WRITE_ROLES,
 		ORGANIZATION_PROFILES_ROLES,
+		ORGANIZATION_INTEGRATIONS_ROLES,
+		PROJECT_INTEGRATIONS_WRITE_ROLES,
 		ORGANIZATION_WORKFLOWS_READ_ROLES,
 		ORGANIZATION_WORKFLOWS_WRITE_ROLES,
 		ORGANIZATION_ROLES,
@@ -1639,6 +1641,15 @@ describe('role lists mirror the role table (role-permissions.json, from db/uirol
 	it('ORGANIZATION_WORKFLOWS_READ_ROLES and _WRITE_ROLES are every user role with Workflows: Read, and with Workflows: Patch (IMM-2028)', () => {
 		expect(sorted(ORGANIZATION_WORKFLOWS_READ_ROLES)).toEqual(sorted(table['Workflows: Read']));
 		expect(sorted(ORGANIZATION_WORKFLOWS_WRITE_ROLES)).toEqual(sorted(table['Workflows: Patch']));
+	});
+
+	it('ORGANIZATION_INTEGRATIONS_ROLES is every user role with OrganizationIntegrations: Read and Patch (IMM-2999)', () => {
+		expect(sorted(ORGANIZATION_INTEGRATIONS_ROLES)).toEqual(sorted(table['OrganizationIntegrations: Read']));
+		expect(sorted(ORGANIZATION_INTEGRATIONS_ROLES)).toEqual(sorted(table['OrganizationIntegrations: Patch']));
+	});
+
+	it('PROJECT_INTEGRATIONS_WRITE_ROLES is every user role with ProjectIntegrations: Create (IMM-2999)', () => {
+		expect(sorted(PROJECT_INTEGRATIONS_WRITE_ROLES)).toEqual(sorted(table['ProjectIntegrations: Create']));
 	});
 
 	it('PROJECT_IMAGE_WRITE_ROLES is every user role with ProjectImages: Create (IMM-2484)', () => {

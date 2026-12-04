@@ -2202,6 +2202,29 @@
         ],
         "type": "object"
       },
+      "CreateProjectIntegrationLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "The integration kind.",
+            "type": "string"
+          },
+          "resource_id": {
+            "description": "The resource's id, as the candidates route lists it. The label is never taken from the request.",
+            "type": "string"
+          },
+          "resource_kind": {
+            "description": "The kind of resource, as the candidates route lists it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "resource_kind",
+          "resource_id"
+        ],
+        "type": "object"
+      },
       "CreateProjectMCPServerInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3682,6 +3705,101 @@
           "subject",
           "detail",
           "at"
+        ],
+        "type": "object"
+      },
+      "IntegrationField": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "secret": {
+            "description": "Write-only: the server stores it sealed and never returns it.",
+            "type": "boolean"
+          },
+          "server_set": {
+            "description": "Set by the server (a provider account bound through the provider's own callback), never by a request. Shown read-only.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "secret",
+          "required",
+          "server_set"
+        ],
+        "type": "object"
+      },
+      "IntegrationKind": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_model": {
+            "description": "keys, app_install, org_oauth or user_oauth.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "docs_url": {
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrationField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "icon": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "linkable": {
+            "description": "Whether a project can link resources of this kind (a repository, a channel).",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "description",
+          "auth_model",
+          "fields",
+          "linkable"
+        ],
+        "type": "object"
+      },
+      "IntegrationKindsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kinds": {
+            "description": "The registered kinds, sorted by kind. Empty while no integration is compiled in.",
+            "items": {
+              "$ref": "#/components/schemas/IntegrationKind"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kinds"
         ],
         "type": "object"
       },
@@ -6911,6 +7029,121 @@
         ],
         "type": "object"
       },
+      "ProjectIntegrationCandidatesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectIntegrationResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "resources"
+        ],
+        "type": "object"
+      },
+      "ProjectIntegrationLink": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "The integration kind.",
+            "type": "string"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "resource_kind": {
+            "type": "string"
+          },
+          "resource_label": {
+            "description": "The label the integration gave when the link was made.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "resource_kind",
+          "resource_id",
+          "resource_label",
+          "created_by",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ProjectIntegrationResource": {
+        "additionalProperties": false,
+        "properties": {
+          "linked": {
+            "description": "Whether the project has linked it already.",
+            "type": "boolean"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "resource_kind": {
+            "type": "string"
+          },
+          "resource_label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource_kind",
+          "resource_id",
+          "resource_label",
+          "linked"
+        ],
+        "type": "object"
+      },
+      "ProjectIntegrationsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "linkable": {
+            "description": "The enabled organization integrations a link can be made to. Empty while the organization has installed none.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectLinkableIntegration"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectIntegrationLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "links",
+          "linkable"
+        ],
+        "type": "object"
+      },
       "ProjectInternetEgress": {
         "additionalProperties": false,
         "properties": {
@@ -7024,6 +7257,26 @@
           "project_count",
           "project_limit",
           "custom"
+        ],
+        "type": "object"
+      },
+      "ProjectLinkableIntegration": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "description"
         ],
         "type": "object"
       },
@@ -14534,6 +14787,50 @@
           }
         },
         "summary": "List an organization's integrations",
+        "tags": [
+          "organization-integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/integrations/kinds": {
+      "get": {
+        "description": "The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
+        "operationId": "list-organization-integration-kinds",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationKindsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the integration kinds an organization can install",
         "tags": [
           "organization-integrations"
         ]
@@ -23228,6 +23525,235 @@
         "summary": "Replace a project's agent instructions",
         "tags": [
           "project-instructions"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/integrations": {
+      "get": {
+        "description": "The resources the project has linked, and the enabled organization integrations a link can be made to (empty while the organization has installed none). Needs ProjectIntegrations: Read in the project (every member). Every token (project, organization and install) is refused.",
+        "operationId": "list-project-integrations",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectIntegrationsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a project's integration links",
+        "tags": [
+          "project-integrations"
+        ]
+      },
+      "post": {
+        "description": "Links the resource the organization's integration of that kind offers the caller, named by resource_kind and resource_id as the candidates route lists them. The server checks the pair with the integration and stores the integration's own label, never one from the request. 404 while the organization has not installed the kind, 409 for a resource already linked, 422 for a kind that is turned off or has nothing to link and for a resource that is not offered (the same words for one that does not exist). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager). Every token (project, organization and install) is refused.",
+        "operationId": "create-project-integration-link",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectIntegrationLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectIntegrationLink"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Link a resource to the project",
+        "tags": [
+          "project-integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/integrations/candidates/{kind}": {
+      "get": {
+        "description": "Asks the organization's integration of that kind what the caller may link (a repository, a channel), each marked linked or not. 404 while the organization has not installed the kind, 422 while it is turned off or has nothing to link, 502 when the provider cannot be reached. Needs ProjectIntegrations: Create in the project (a Project Manager), not Read: it shows the provider's resources as the caller. Every token (project, organization and install) is refused.",
+        "operationId": "list-project-integration-candidates",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind: github, email, slack or google.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind: github, email, slack or google.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectIntegrationCandidatesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the resources an integration offers the project to link",
+        "tags": [
+          "project-integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/integrations/links/{linkID}": {
+      "delete": {
+        "description": "Removes one link of the project; 404 for a link the project does not have. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager). Every token (project, organization and install) is refused.",
+        "operationId": "delete-project-integration-link",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The link's id.",
+            "in": "path",
+            "name": "linkID",
+            "required": true,
+            "schema": {
+              "description": "The link's id.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Unlink a resource from the project",
+        "tags": [
+          "project-integrations"
         ]
       }
     },

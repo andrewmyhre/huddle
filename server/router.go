@@ -313,6 +313,16 @@ const (
 	// or replaces (PUT) and removes (DELETE) the one of a kind.
 	OrganizationIntegrationsPath = OrganizationPath + "/integrations"
 	OrganizationIntegrationPath  = OrganizationIntegrationsPath + "/{kind}"
+	// OrganizationIntegrationKindsPath lists the integration kinds this
+	// build can install, with their field schemas (IMM-2999).
+	OrganizationIntegrationKindsPath = OrganizationIntegrationsPath + "/kinds"
+	// ProjectIntegrationsPath lists (GET) a project's integration links and
+	// creates (POST) one; ProjectIntegrationLinkPath removes (DELETE) one;
+	// ProjectIntegrationCandidatesPath lists what a kind offers to link
+	// (IMM-2999, ADR 0004 section 3.4).
+	ProjectIntegrationsPath          = ProjectPath + "/integrations"
+	ProjectIntegrationLinkPath       = ProjectIntegrationsPath + "/links/{linkID}"
+	ProjectIntegrationCandidatesPath = ProjectIntegrationsPath + "/candidates/{kind}"
 	// OrganizationProvidersPath lists and creates the organization's model
 	// providers (IMM-2242).
 	// The organization's MCP servers (IMM-2742) and their sign-in routes.
