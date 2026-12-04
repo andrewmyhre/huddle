@@ -502,8 +502,9 @@ type RepoCloneReport struct {
 	// Status is "cloning" (progress, replaced by the final report of the
 	// same Repository and Path), "cloned", "updated" or "failed".
 	Status string `json:"status"`
-	// Reason says why a clone failed; empty otherwise. It never carries a
-	// token or a URL with credentials.
+	// Reason says why a clone failed, or that a "cloned" one retried an
+	// interrupted clone; empty otherwise. It never carries a token or a URL
+	// with credentials.
 	Reason string `json:"reason"`
 }
 

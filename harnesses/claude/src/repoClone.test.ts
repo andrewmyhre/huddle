@@ -212,6 +212,66 @@ describe('clone budget and progress (IMM-3043)', () => {
   });
 });
 
+describe('an interrupted clone is retried (IMM-3044)', () => {
+  const partial = (name: string) => join(repos, `.${name}.partial`);
+
+  it('removes the partial folder a killed clone left and clones again, saying so', async () => {
+    mkdirSync(join(partial('api'), 'objects'), { recursive: true });
+    writeFileSync(join(partial('api'), 'objects', 'half.pack'), 'junk');
+    const got = await run(['api']);
+    expect(got.map((r) => [r.status, r.reason])).toEqual([['cloned', 'retried after an interrupted clone']]);
+    expect(readFileSync(join(repos, 'api', 'a.txt'), 'utf8')).toBe('one\n');
+    expect(existsSync(partial('api'))).toBe(false);
+  });
+
+  it('a clean clone has no retry note and leaves no partial', async () => {
+    const got = await run(['api']);
+    expect(got[0].reason).toBe('');
+    expect(existsSync(partial('api'))).toBe(false);
+  });
+
+  it('clones into the partial folder and renames only on success', async () => {
+    const targets: string[] = [];
+    const g: RepoGit = async (cwd, args) => {
+      if (args[0] === 'clone') {
+        targets.push(args[args.length - 1]);
+        // The final folder does not exist while the clone runs.
+        expect(existsSync(join(repos, 'api'))).toBe(false);
+      }
+      return repoGit(cwd, args);
+    };
+    await run(['api'], { git: g });
+    expect(targets).toEqual(['.api.partial']);
+    // A failed clone leaves nothing at the final path, and the partial is cleaned.
+    const fail: RepoGit = async (cwd, args) => {
+      if (args[0] === 'clone') {
+        mkdirSync(join(cwd, args[args.length - 1]));
+        writeFileSync(join(cwd, args[args.length - 1], 'half'), 'x');
+        return { code: 128, stdout: '', stderr: 'fatal: early EOF' };
+      }
+      return repoGit(cwd, args);
+    };
+    const got = await cloneRepos([clone('web')], { base: remote, git: fail });
+    expect(got[0].status).toBe('failed');
+    expect(existsSync(join(repos, 'web'))).toBe(false);
+    expect(existsSync(partial('web'))).toBe(false);
+  });
+
+  it('still refuses a folder holding anything else, even beside a partial', async () => {
+    mkdirSync(partial('api'));
+    mkdirSync(join(repos, 'api'));
+    writeFileSync(join(repos, 'api', 'mine.txt'), 'keep\n');
+    const got = await run(['api']);
+    expect(got[0].status).toBe('failed');
+    expect(got[0].reason).toContain('left alone');
+    expect(readFileSync(join(repos, 'api', 'mine.txt'), 'utf8')).toBe('keep\n');
+  });
+
+  it('refuses a clone path that is a partial name', () => {
+    expect(parseRepoClones(JSON.stringify([{ repository: 'acme/api', path: '/repos/.api.partial' }])).clones).toEqual([]);
+  });
+});
+
 describe('scrubReason', () => {
   it('removes tokens, credential urls and headers, even without the scrubber', () => {
     const text = `fatal: unable to access 'https://x-access-token:${TOKEN}@github.com/acme/api.git/': Authorization: basic QUJD ${TOKEN}`;

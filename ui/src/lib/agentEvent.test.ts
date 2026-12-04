@@ -207,6 +207,11 @@ describe('sessionStream shows the repository clone audit (IMM-3041)', () => {
 		expect(two.map((e) => e.detail)).toEqual(['Cloning acme/api\u2026', 'Cloned acme/api to /repos/api-2 \u2713']);
 	});
 
+	it('says a clone was retried (IMM-3044)', () => {
+		const [e] = sessionStream([], [clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned', reason: 'retried after an interrupted clone' })]);
+		expect(e.detail).toBe('Cloned acme/api to /repos/api (retried after an interrupted clone) \u2713');
+	});
+
 	it('puts the audit at the start of the session even when it was reported after the first message', () => {
 		const msg = { n: 1, message: 'hello', prompt_id: 'conv-c-1', turn_id: '', sent_at: '2026-12-04T00:00:00Z', completed_at: null, consumed_at: null, queued: false } as unknown as SessionMessage;
 		const entries = sessionStream([msg], [clone(1, '2026-12-04T00:00:05Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' })]);

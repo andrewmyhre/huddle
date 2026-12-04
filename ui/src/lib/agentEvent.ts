@@ -475,7 +475,7 @@ export function repoCloneText(c: { repository?: string; path?: string; status?: 
 		case 'cloning':
 			return `Cloning ${repo}\u2026`;
 		case 'cloned':
-			return `Cloned ${repo} to ${path} \u2713`;
+			return c.reason ? `Cloned ${repo} to ${path} (${c.reason}) \u2713` : `Cloned ${repo} to ${path} \u2713`;
 		case 'updated':
 			return `Updated ${repo} in ${path} \u2713`;
 		default:

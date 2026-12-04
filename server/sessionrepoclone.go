@@ -77,7 +77,9 @@ func (r *sessionRun) recordRepoClone(c *harnessv1.RepoCloneReport) {
 		Path:       cleanRepoCloneText(c.GetPath(), maxRepoCloneName, r.scrub.text),
 		Status:     c.GetStatus(),
 	}
-	if ev.Status == RepoFailed {
+	// A reason rides a failure, and a clone that replaced the leftover of an
+	// interrupted one (IMM-3044).
+	if ev.Status == RepoFailed || ev.Status == RepoCloned {
 		ev.Reason = cleanRepoCloneText(c.GetReason(), maxRepoCloneReason, r.scrub.text)
 	}
 	switch {
