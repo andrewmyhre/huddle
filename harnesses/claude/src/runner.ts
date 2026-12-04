@@ -1181,8 +1181,8 @@ export function ruleMatchable(rule: PermissionRuleValue): boolean {
   // Never a rule (IMM-2904, mirrored by neverRuled in server/permissionrules.go):
   // a question is for a person to answer, so a rule would run it with no answer;
   // the sub-agent tools are decided by the harness itself; a personal MCP tool
-  // and Huddle Mail always ask, even if an old stored row says otherwise.
-  if (NEVER_RULED.has(rule.toolName) || /^mcp__(my_|huddle_mail__)/.test(rule.toolName)) return false;
+  // and the built-in Huddle servers (mail, github, slack, google) always ask, even if an old stored row says otherwise.
+  if (NEVER_RULED.has(rule.toolName) || /^mcp__(my_|huddle_(mail|github|slack|google)__)/.test(rule.toolName)) return false;
   const content = rule.ruleContent;
   if (!content) return true;
   if (rule.toolName === 'Bash') {
