@@ -15,6 +15,8 @@ digest", below). It authenticates with the token of
 `huddle-go-dev/huddle-go-deployer`, held in the Woodpecker secret
 `huddle_go_deployer_token` (push event only), and names no ServiceAccount.
 
+> **Never apply `agents-policy.yaml` or `files-broker-infra.yaml` unrendered.** `kubectl apply -f agents-policy.yaml` is accepted for most of its policies, with the literal text `${HUDDLE_REGISTRY}` as the allowed image registry, so every harness pod is then refused, and only `harness-netpols` fails loudly. Every command below therefore renders first; run them from this directory, with the `HUDDLE_*` variables of `docs/deploy-config.md` in the environment. The script writes nothing when a value is missing, so `kubectl` then applies nothing.
+
 **Deploy-time values (IMM-2829).** `api.yaml`, `ui.yaml`, `files-broker.yaml`,
 `agents-policy.yaml` and `files-broker-infra.yaml` carry `${HUDDLE_...}`
 placeholders for the registry, node and provider addresses, admin subject,
@@ -249,7 +251,7 @@ setup, in this order, after step 1 above:
 ```sh
 kubectl apply -f agents-namespace.yaml
 kubectl apply -f agents-rbac.yaml
-kubectl apply -f agents-policy.yaml
+sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
 ```
 
 Check the API's identity can do what the driver does there, and no more
@@ -289,7 +291,7 @@ Project secrets (`docs/harness-runtime-kubernetes.md`, "Project secrets") reach 
 The policy is cluster-scoped, so `deploy-dev` cannot apply it. **An admin applies it once**, from this directory; the API's pods already satisfy the new rules, so it can go before or after the API that ships project secrets:
 
 ```sh
-kubectl apply -f agents-policy.yaml
+sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
 kubectl get validatingadmissionpolicy huddle-go-api-harness-pods -o yaml | grep -c 'huddle-go/launch'   # 2 or more: the new rule is in
 ```
 
@@ -308,7 +310,7 @@ Egress discovery (`docs/harness-runtime-kubernetes.md`, "Egress discovery") lets
 kubectl apply -f api-egress-discovery-rbac.yaml
 kubectl auth can-i watch endpointslices.discovery.k8s.io --as=system:serviceaccount:huddle-go-dev:huddle-go-api   # yes
 kubectl auth can-i get services --as=system:serviceaccount:huddle-go-dev:huddle-go-api                         # no
-kubectl apply -f agents-policy.yaml
+sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
 kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'   # no expressionWarnings
 ```
 
@@ -355,7 +357,7 @@ A project's "Allow internet access" toggle (Network tab; `docs/harness-runtime-k
 1. Re-apply the policy, from this directory, with an admin kubeconfig:
 
    ```sh
-   kubectl apply -f agents-policy.yaml
+   sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
    kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'   # no expressionWarnings
    ```
 
@@ -379,7 +381,7 @@ Every session pod now runs as the ServiceAccount `proj-<project id>` in `huddle-
 
    ```sh
    kubectl apply -f agents-rbac.yaml
-   kubectl apply -f agents-policy.yaml
+   sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
    kubectl get validatingadmissionpolicy huddle-go-api-harness-pods huddle-go-api-harness-netpols huddle-go-api-agents-serviceaccounts huddle-go-api-agents-secrets -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.typeChecking}{"\n"}{end}'   # no expressionWarnings
    ```
 
@@ -410,7 +412,7 @@ A project's "Add custom rule" form (Network tab; `docs/harness-runtime-kubernete
 1. Re-apply the policy, from this directory, with an admin kubeconfig:
 
    ```sh
-   kubectl apply -f agents-policy.yaml
+   sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
    kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'   # no expressionWarnings
    ```
 
@@ -430,7 +432,7 @@ The global Admin can grant one project one namespace or Service of the protected
 1. Re-apply the policy, from this directory, with an admin kubeconfig:
 
    ```sh
-   kubectl apply -f agents-policy.yaml
+   sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
    kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'   # no expressionWarnings
    kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.spec.variables[?(@.name=="corePrefixes")].expression}'   # ['huddle-go', 'proj-']
    ```
@@ -505,7 +507,7 @@ Run from this directory with an admin kubeconfig. Merging the PR is safe first: 
 4. The volume, claim, Service and NetworkPolicy:
 
    ```sh
-   kubectl apply -f files-broker-infra.yaml
+   sh ../../scripts/render-deploy.sh files-broker-infra.yaml | kubectl apply -f -
    kubectl get pv huddle-go-agents-files-root              # Bound
    kubectl -n huddle-go-agents get pvc huddle-files-root   # Bound
    ```
@@ -857,7 +859,7 @@ exposure above.
 `agents-policy.yaml` (changed): the provider-egress branch of `huddle-go-api-harness-netpols` now refuses CGNAT (`100.64.0.0/10`), benchmarking (`198.18.0.0/15`), `192.0.0.0/24`, multicast and reserved blocks, and any IPv6 block outside `2000::/3` (so every spelling of an IPv4-mapped address). Not applied by the merge. Apply it, then check the type check is clean:
 
 ```sh
-kubectl apply -f agents-policy.yaml
+sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
 kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'   # no expressionWarnings
 ```
 
@@ -873,7 +875,7 @@ A live network-rule change (IMM-2767) reads a session's NetworkPolicy and replac
 | `agents-rbac.yaml` (changed) | `get` and `update` added on networkpolicies in `huddle-go-agents` |
 
 ```sh
-kubectl apply -f agents-policy.yaml
+sh ../../scripts/render-deploy.sh agents-policy.yaml | kubectl apply -f -
 kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'   # no expressionWarnings
 kubectl apply -f agents-rbac.yaml
 kubectl auth can-i get networkpolicies -n huddle-go-agents --as=system:serviceaccount:huddle-go-dev:huddle-go-api      # yes
