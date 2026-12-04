@@ -159,6 +159,12 @@ func (a *ProjectMCPServerAPI) listRemoteTools(ctx context.Context, project pgtyp
 		a.log.Warn("list an MCP server's tools failed", zap.String("server", name), zap.Error(err))
 		return nil, mcpToolsErrUnreachable
 	}
+	return parseMCPToolInfos(raw)
+}
+
+// parseMCPToolInfos reads a tools/list array into the settings' tool rows, or
+// answers the fixed words for an array that cannot be read.
+func parseMCPToolInfos(raw json.RawMessage) ([]MCPToolInfo, string) {
 	var tools []struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`

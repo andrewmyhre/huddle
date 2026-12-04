@@ -259,6 +259,15 @@ type ProjectAuditEvent struct {
 	At        pgtype.Timestamptz
 }
 
+type ProjectBuiltinToolSelection struct {
+	ProjectID   pgtype.UUID
+	BuiltinName string
+	Tools       []string
+	CreatedBy   string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
 type ProjectEgress struct {
 	ID         pgtype.UUID
 	ProjectID  pgtype.UUID

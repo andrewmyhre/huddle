@@ -164,3 +164,17 @@ ON CONFLICT (project_id, server_id) DO UPDATE SET tools = EXCLUDED.tools, update
 -- name: DeleteProjectMCPToolSelection :execrows
 -- Back to all of the server's tools.
 DELETE FROM project_mcp_tool_selections WHERE project_id = sqlc.arg(project_id) AND server_id = sqlc.arg(server_id);
+
+-- name: ListProjectBuiltinToolSelections :many
+-- The project's restricted built-in servers (IMM-3001): a built-in with no
+-- row offers all its tools.
+SELECT * FROM project_builtin_tool_selections WHERE project_id = sqlc.arg(project_id) ORDER BY builtin_name;
+
+-- name: UpsertProjectBuiltinToolSelection :exec
+INSERT INTO project_builtin_tool_selections (project_id, builtin_name, tools, created_by)
+VALUES (sqlc.arg(project_id), sqlc.arg(builtin_name), sqlc.arg(tools)::text[], sqlc.arg(created_by))
+ON CONFLICT (project_id, builtin_name) DO UPDATE SET tools = EXCLUDED.tools, updated_at = now();
+
+-- name: DeleteProjectBuiltinToolSelection :execrows
+-- Back to all of the built-in server's tools.
+DELETE FROM project_builtin_tool_selections WHERE project_id = sqlc.arg(project_id) AND builtin_name = sqlc.arg(builtin_name);

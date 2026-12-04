@@ -260,6 +260,8 @@ type Querier interface {
 	DeleteProfileInRealm(ctx context.Context, arg DeleteProfileInRealmParams) (pgtype.UUID, error)
 	DeleteProfileOverride(ctx context.Context, arg DeleteProfileOverrideParams) (int64, error)
 	DeleteProject(ctx context.Context, id pgtype.UUID) (int64, error)
+	// Back to all of the built-in server's tools.
+	DeleteProjectBuiltinToolSelection(ctx context.Context, arg DeleteProjectBuiltinToolSelectionParams) (int64, error)
 	// An entry of another project is not touched, and neither is a floor grant:
 	// only the global Admin removes one (DeleteProjectEgressGrant, IMM-2914).
 	// No rows: none.
@@ -917,6 +919,9 @@ type Querier interface {
 	ListProfilesInRealm(ctx context.Context, arg ListProfilesInRealmParams) ([]Profile, error)
 	// Newest first, of one kind, at most row_limit.
 	ListProjectAuditEvents(ctx context.Context, arg ListProjectAuditEventsParams) ([]ProjectAuditEvent, error)
+	// The project's restricted built-in servers (IMM-3001): a built-in with no
+	// row offers all its tools.
+	ListProjectBuiltinToolSelections(ctx context.Context, projectID pgtype.UUID) ([]ProjectBuiltinToolSelection, error)
 	// The project's allow-list, by namespace, then Service, then port, which is
 	// the order a launch resolves it in.
 	ListProjectEgress(ctx context.Context, projectID pgtype.UUID) ([]ProjectEgress, error)
@@ -1508,6 +1513,7 @@ type Querier interface {
 	UpsertModelCapability(ctx context.Context, arg UpsertModelCapabilityParams) error
 	UpsertOrganizationEmailBackend(ctx context.Context, arg UpsertOrganizationEmailBackendParams) (OrganizationEmailBackend, error)
 	UpsertOrganizationInstructions(ctx context.Context, arg UpsertOrganizationInstructionsParams) (OrganizationInstruction, error)
+	UpsertProjectBuiltinToolSelection(ctx context.Context, arg UpsertProjectBuiltinToolSelectionParams) error
 	UpsertProjectInstructions(ctx context.Context, arg UpsertProjectInstructionsParams) (ProjectInstruction, error)
 	// Writes the registration and the tokens. connected_by and connected_at are
 	// not touched: MarkProjectMCPOAuthConnected sets them when a sign-in finishes,

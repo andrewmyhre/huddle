@@ -212,7 +212,7 @@ func TestOrganizationEmailRoutesPermissions(t *testing.T) {
 // for Create, Patch and Delete (a Project Manager), all in the project. The
 // behaviour, per role, is tested in server/projectmcpservers_test.go.
 func TestProjectMCPServerRoutesPermissions(t *testing.T) {
-	router, err := newRouter(deps{sessions: sessionsOf{}, authorizer: grantsOnly{}, projectMCP: server.NewProjectMCPServerAPI(nil, nil)})
+	router, err := newRouter(deps{sessions: sessionsOf{}, authorizer: grantsOnly{}, projectMCP: server.NewProjectMCPServerAPI(nil, nil), projectBuiltinTools: server.NewProjectBuiltinMCPToolsAPI(nil, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +238,9 @@ func TestProjectMCPServerRoutesPermissions(t *testing.T) {
 		// Choosing a server's tools reads with Read and writes with Patch (IMM-2870).
 		{http.MethodGet, server.ProjectMCPToolsPath, "get-project-mcp-server-tools", in(server.Read)},
 		{http.MethodPut, server.ProjectMCPToolsPath, "put-project-mcp-server-tools", in(server.Patch)},
+		// A built-in server's tools take the same permissions (IMM-3001).
+		{http.MethodGet, server.ProjectBuiltinMCPToolsPath, "get-project-builtin-mcp-server-tools", in(server.Read)},
+		{http.MethodPut, server.ProjectBuiltinMCPToolsPath, "put-project-builtin-mcp-server-tools", in(server.Patch)},
 	} {
 		r, ok := got[w.id]
 		if !ok {
