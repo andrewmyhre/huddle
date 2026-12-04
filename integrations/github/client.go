@@ -117,6 +117,15 @@ type TokenOptions struct {
 	Permissions  map[string]string
 }
 
+// APIError is a non-2xx answer from GitHub. Message is already shortened and
+// has the App JWT removed.
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("github: %d %s", e.Status, e.Message) }
+
 // maxResponse bounds how much of a GitHub answer is read.
 const maxResponse = 1 << 20
 
@@ -172,7 +181,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		_ = json.Unmarshal(raw, &e)
 		msg := strings.ReplaceAll(e.Message, jwt, "[redacted]")
 		msg = cutUTF8(msg, 200)
-		return fmt.Errorf("github: %d %s", resp.StatusCode, msg)
+		return &APIError{Status: resp.StatusCode, Message: msg}
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return errors.New("github: unreadable answer")

@@ -40,6 +40,7 @@ export type ProjectIntegrations = {
 export const ORG_INTEGRATION_KINDS_PATH = '/api/v1/orgs/{orgID}/integrations/kinds' satisfies keyof paths;
 export const ORG_INTEGRATIONS_PATH = '/api/v1/orgs/{orgID}/integrations' satisfies keyof paths;
 export const ORG_INTEGRATION_PATH = '/api/v1/orgs/{orgID}/integrations/{kind}' satisfies keyof paths;
+export const GITHUB_INSTALL_PATH = '/api/v1/orgs/{orgID}/integrations/github/install' satisfies keyof paths;
 export const PROJECT_INTEGRATIONS_PATH = '/api/v1/projects/{projectID}/integrations' satisfies keyof paths;
 export const PROJECT_INTEGRATION_CANDIDATES_PATH = '/api/v1/projects/{projectID}/integrations/candidates/{kind}' satisfies keyof paths;
 export const PROJECT_INTEGRATION_CONFIG_PATH = '/api/v1/projects/{projectID}/integrations/config/{kind}' satisfies keyof paths;
@@ -71,6 +72,40 @@ export async function setOrgIntegration(client: ApiClient = createApiClient(), o
 	if (!response.ok || !data) throw fail(`PUT ${org(orgID)}/${kind}`, response, error);
 	return data;
 }
+
+/**
+ * POST .../integrations/github/install (OrganizationIntegrations: Patch): the Huddle GitHub App's install page on github.com with a
+ * one-time state (10 minutes, single use) bound to this organization and the caller. Send the browser there; GitHub brings it back
+ * to the server's Setup URL, which binds the installation and redirects to the Integrations page with ?github=<code>. 409 while the
+ * operator has not configured the App.
+ */
+export async function startGitHubInstall(client: ApiClient = createApiClient(), orgID: string): Promise<string> {
+	const { data, error, response } = await client.POST(GITHUB_INSTALL_PATH, { params: { path: { orgID } } });
+	if (!response.ok || !data) throw fail(`POST ${org(orgID)}/github/install`, response, error);
+	return data.url;
+}
+
+/** The page on github.com where the account that installed the App uninstalls or configures it. */
+export function githubManageUrl(installationID: number, login: string, accountType?: string): string {
+	if (accountType === 'Organization' && login) {
+		return `https://github.com/organizations/${encodeURIComponent(login)}/settings/installations/${installationID}`;
+	}
+	return `https://github.com/settings/installations/${installationID}`;
+}
+
+/** What the Integrations page says for the ?github=<code> the Setup URL redirects with. */
+export const GITHUB_INSTALL_MESSAGES: Record<string, { ok: boolean; text: string }> = {
+	installed: { ok: true, text: 'GitHub is connected.' },
+	pending_approval: {
+		ok: false,
+		text: "The owner of that GitHub account has to approve the installation first. Once they have, press 'Install on GitHub' again and save the settings page there (leave 'Redirect on update' ticked) to finish connecting."
+	},
+	installation_not_found: { ok: false, text: 'GitHub did not confirm that installation for the Huddle App. Start again from here.' },
+	installation_suspended: { ok: false, text: 'That installation is suspended on GitHub. Unsuspend it there, then start again.' },
+	installation_claimed: { ok: false, text: 'That GitHub installation is already connected to another organization.' },
+	installation_invalid: { ok: false, text: 'GitHub did not send a usable installation. Start again from here.' },
+	github_unavailable: { ok: false, text: 'GitHub could not be reached to confirm the installation. Try again in a moment.' }
+};
 
 /** DELETE .../integrations/{kind} (OrganizationIntegrations: Delete): removes the integration, its secrets and every project link to it. */
 export async function removeOrgIntegration(client: ApiClient = createApiClient(), orgID: string, kind: string): Promise<void> {

@@ -113,6 +113,10 @@ type Querier interface {
 	// AppendSessionEvents: 0 rows when the run has been superseded (or the
 	// message was never stored).
 	CompleteSessionMessage(ctx context.Context, arg CompleteSessionMessageParams) (int64, error)
+	// Takes a state exactly once: not used, not expired, issued to this user for
+	// this kind. No rows means forged, expired, replayed or someone else's, and
+	// the caller cannot tell which. A row of another user is left alone.
+	ConsumeIntegrationInstallState(ctx context.Context, arg ConsumeIntegrationInstallStateParams) (pgtype.UUID, error)
 	// Records when the agent took a message in (IMM-2209), once: the
 	// harness's PromptConsumed, or its turn starting from a harness that does
 	// not send one. It is no longer queued. Fenced like
@@ -177,6 +181,8 @@ type Querier interface {
 	// system_prompt (IMM-2892) are the profile as resolved at dispatch, so a
 	// resume reapplies them and does not re-resolve the name.
 	CreateChildSession(ctx context.Context, arg CreateChildSessionParams) (CreateChildSessionRow, error)
+	// Stores the hash of a freshly issued install state (IMM-2981).
+	CreateIntegrationInstallState(ctx context.Context, arg CreateIntegrationInstallStateParams) error
 	CreateInvitation(ctx context.Context, arg CreateInvitationParams) (OrganizationInvitation, error)
 	CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (Organization, error)
 	// The new project allows the stock harness image, as its default (IMM-2482),
@@ -219,6 +225,8 @@ type Querier interface {
 	// (without them pgx fails with SQLSTATE 42P08).
 	DeleteCasbinRulesFiltered(ctx context.Context, arg DeleteCasbinRulesFilteredParams) error
 	DeleteClaudeSubscription(ctx context.Context, arg DeleteClaudeSubscriptionParams) (int64, error)
+	// Drops states that expired before the cutoff, used or not.
+	DeleteExpiredIntegrationInstallStates(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Retention: delivered rows after delivered_before, everything else
 	// (undelivered and dead-lettered) after undelivered_before, by creation.
 	DeleteExpiredIntegrationOutbox(ctx context.Context, arg DeleteExpiredIntegrationOutboxParams) (int64, error)

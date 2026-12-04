@@ -108,6 +108,45 @@ Kind `github`, auth model `app_install` (`integrations/github`). The deployment 
 
 Without this config the kind is listed as "needs operator configuration" and cannot be used; a refused config is logged without any value and never stops the server. The key is checked at startup (it must be a PEM RSA key).
 
-**Org level.** `installation_id` and `account_login` are server-set (`readOnly`): only the install callback (IMM-2981) writes them, never a request. Until then the organization shows "Not installed yet". The org PUT accepts an empty config.
+**Org level.** `installation_id`, `account_login` and `account_type` are server-set (`readOnly`): only the install callback (IMM-2981, below) writes them, never a request. Until then the organization shows "Not installed yet". The org PUT accepts an empty config.
 
 **Client.** `github.Client` signs the App JWT (RS256, `iss` the App id, `iat` 60 seconds back, `exp` nine minutes ahead), reads `GET /app/installations/{id}` and mints installation tokens (`POST .../access_tokens`, optionally narrowed by `repositories` and `permissions`). A token is never stored or logged; `Token` prints and marshals as redacted and only `Reveal` returns it. `Test` reports whether the global config is present and, once installed, whether GitHub still answers for the installation.
+
+### Registering the App on GitHub (operator, IMM-2981)
+
+Create the App once per deployment at GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; for an organization-owned App use the organization's settings). With `https://<huddle host>` the public address of the deployment:
+
+| GitHub field | Value |
+|---|---|
+| GitHub App name | any unique name; its URL slug is `app_slug` in `HUDDLE_INTEGRATION_GITHUB_CONFIG` |
+| Homepage URL | `https://<huddle host>` |
+| Callback URL | leave empty (the App does not use user authorization) |
+| Request user authorization (OAuth) during installation | **off** |
+| Setup URL | `https://<huddle host>/api/v1/integrations/github/setup` |
+| Redirect on update | **on** (an owner's later approval, or a repository change, brings the browser back through the same callback) |
+| Webhook: Active | on |
+| Webhook URL | `https://<huddle host>/integrations/github/events` |
+| Webhook secret | the value of `webhook_secret` in `HUDDLE_INTEGRATION_GITHUB_SECRETS` (16 characters or more) |
+| Repository permissions | Metadata: read (always), Pull requests: read, Checks: read, Contents: read and write (write is for the push token of a later story). Never `workflows`. |
+| Subscribe to events | Pull request, Check suite, Check run |
+| Where can this App be installed | Any account (each organization installs it on its own account) |
+
+Then generate a private key (a PEM file), note the App ID, and set `HUDDLE_INTEGRATION_GITHUB_CONFIG` (`app_id`, `app_slug`) and `HUDDLE_INTEGRATION_GITHUB_SECRETS` (`private_key`, `webhook_secret`) on the api as above. The Setup URL and the webhook URL are the two addresses GitHub calls; both must be reachable from GitHub.
+
+### The install flow (IMM-2981)
+
+An installation id is never typed or trusted from a URL: the App's own key can read any installation, so an admin who could name a stranger's id would be granted that installation.
+
+1. An Organization Admin or Owner (`OrganizationIntegrations: Patch`) presses **Install on GitHub** on the organization's Integrations page. `POST /api/v1/orgs/{orgID}/integrations/github/install` stores a one-time state and answers with the App's install URL carrying it; the page sends the browser there. A 409 means the operator has not configured the App.
+2. The state is 32 random bytes. Only its SHA-256 is stored (`integration_install_states`, migration 000093), with the organization, the user and an expiry of 10 minutes. A database row rather than an HMAC under a server key: single use needs a row anyway, so there is no signing key to rotate or leak, and a copy of the table cannot be turned back into a token.
+3. GitHub sends the browser to the Setup URL (`GET /api/v1/integrations/github/setup?installation_id=&setup_action=&state=`), which needs the same signed-in session. The state is consumed in one `UPDATE` that requires it unused, unexpired and issued to this user. A forged, expired, replayed or someone else's state are all the same 400, and another user's attempt does not burn it. The user must still hold `OrganizationIntegrations: Patch` in that organization (403 otherwise).
+4. The installation is then looked up with the App's own JWT (`GET /app/installations/{id}`). It must exist for this App, carry the id that was asked for and not be suspended. Only then are `installation_id`, `account_login` and `account_type` written, under the organization lock, with an `organization_audit_events` row (kind `integration`, action `set`, subject `github`). The row's id, enabled flag, other settings and sealed secrets box are kept as they were, so the box still opens.
+5. An installation another organization already holds is refused by the unique index of migration 000086 (`installation_claimed`), and nothing is written.
+
+Once the state is consumed every outcome is a 303 to `/orgs/<slug>/integrations?github=<code>`: `installed`, `pending_approval` (`setup_action=request`: the account's owner must approve first; after they do, press **Install on GitHub** again and save the settings page, which comes back through "Redirect on update"), `installation_not_found` (GitHub denies the id for this App), `installation_suspended`, `installation_claimed`, `installation_invalid`, `github_unavailable`. A missing or unusable state has no page to go back to, so it is a 400.
+
+All GitHub traffic of the flow, including the lookup, uses the public-address client (the dialer that refuses private and loopback addresses, a timeout, no redirects), never `http.DefaultClient`; `TestGitHubCodeNeverUsesTheDefaultHTTPClient` fails if a default client appears in the `integrations/github` package or the install handler. An `api_base_url` that points at a private GitHub Enterprise Server address is therefore refused by the install flow until a private-network allow-list is wired for it.
+
+The Integrations page shows the installed account and an **Uninstall on GitHub** link (`https://github.com/settings/installations/<id>` for a user, `https://github.com/organizations/<login>/settings/installations/<id>` for an organization). `Test` tells an uninstalled App ("GitHub no longer has this installation") from a suspended one. Removing the integration in Huddle does not uninstall the App on GitHub.
+
+This differs from ADR 0004 section 5.1, which also asked for GitHub's user-to-server OAuth on the callback. That step needs "Request user authorization" on and an OAuth client secret, and it only proves the installer can see the installation; the single-use state bound to a signed-in admin of the organization, plus the App-JWT lookup, covers the claim the ADR is guarding (nobody binds an installation id they merely typed or guessed).

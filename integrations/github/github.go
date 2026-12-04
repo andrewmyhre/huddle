@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -41,7 +42,8 @@ const orgSchema = `{
  "additionalProperties": false,
  "properties": {
   "installation_id": {"type": "integer", "title": "Installation ID", "minimum": 1, "readOnly": true},
-  "account_login": {"type": "string", "title": "GitHub account", "maxLength": 100, "readOnly": true}
+  "account_login": {"type": "string", "title": "GitHub account", "maxLength": 100, "readOnly": true},
+  "account_type": {"type": "string", "title": "Account type", "enum": ["User", "Organization"], "readOnly": true}
  }
 }`
 
@@ -155,8 +157,8 @@ func ParseGlobal(cfg integrations.Config) (AppConfig, error) {
 	return app, nil
 }
 
-// InstallURL is where an admin starts installing the App. IMM-2981 adds the
-// signed state to it; this is only the base.
+// InstallURL is where an admin starts installing the App; the base without a
+// state. The install flow uses InstallURLWithState.
 func (a AppConfig) InstallURL() string {
 	return "https://github.com/apps/" + url.PathEscape(a.Slug) + "/installations/new"
 }
@@ -175,8 +177,15 @@ func (g *GitHub) Test(ctx context.Context, h integrations.Host, cfg integrations
 	}
 	var hc = h.HTTP()
 	inst, err := NewClient(app, hc).Installation(ctx, id)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return integrations.TestResult{Message: "GitHub no longer has this installation: the App was uninstalled. Install it again."}, nil
+	}
 	if err != nil {
 		return integrations.TestResult{Message: "GitHub did not confirm the installation: " + err.Error()}, nil
+	}
+	if inst.Suspended {
+		return integrations.TestResult{Message: fmt.Sprintf("The installation on %s is suspended on GitHub. Unsuspend it there to use it.", inst.AccountLogin)}, nil
 	}
 	return integrations.TestResult{OK: true, Message: fmt.Sprintf("Installed on %s.", inst.AccountLogin)}, nil
 }
