@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -94,18 +96,20 @@ func (s pgImageStore) inTx(ctx context.Context, fn func(harnessImageTx) error) e
 
 // HarnessImage is one image of the catalog.
 type HarnessImage struct {
-	ID            string    `json:"id" format:"uuid"`
-	Name          string    `json:"name"`
-	Description   string    `json:"description"`
-	Reference     string    `json:"reference" doc:"The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none."`
-	Builtin       bool      `json:"builtin" doc:"True for the stock image: it cannot be deleted and its reference cannot be set."`
-	MemoryLimit   string    `json:"memory_limit" doc:"The memory limit of a pod running this image, a Kubernetes quantity such as 4Gi. Empty is the driver's default, 4Gi."`
-	MemoryRequest string    `json:"memory_request" doc:"The memory request of a pod running this image. Empty is the driver's default, 512Mi."`
-	CPULimit      string    `json:"cpu_limit" doc:"The cpu limit of a pod running this image, such as 2 or 1500m. Empty is the driver's default, 2."`
-	CreatedBy     string    `json:"created_by" doc:"The OIDC subject who added it; system for the stock image."`
-	UpdatedBy     string    `json:"updated_by"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              string    `json:"id" format:"uuid"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description"`
+	Reference       string    `json:"reference" doc:"The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. For an image with a type the deploy builds, the digest the deploy built for that type (IMM-3053)."`
+	Type            string    `json:"type" doc:"The build type (a docker/<type> folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build."`
+	StoredReference string    `json:"stored_reference" doc:"The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image."`
+	Builtin         bool      `json:"builtin" doc:"True for the stock image: it cannot be deleted and its reference cannot be set."`
+	MemoryLimit     string    `json:"memory_limit" doc:"The memory limit of a pod running this image, a Kubernetes quantity such as 4Gi. Empty is the driver's default, 4Gi."`
+	MemoryRequest   string    `json:"memory_request" doc:"The memory request of a pod running this image. Empty is the driver's default, 512Mi."`
+	CPULimit        string    `json:"cpu_limit" doc:"The cpu limit of a pod running this image, such as 2 or 1500m. Empty is the driver's default, 2."`
+	CreatedBy       string    `json:"created_by" doc:"The OIDC subject who added it; system for the stock image."`
+	UpdatedBy       string    `json:"updated_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // ProjectImage is one image a project allows.
@@ -145,6 +149,7 @@ type InstanceAuditEvent struct {
 type ListHarnessImagesOutput struct {
 	Body struct {
 		Images []HarnessImage `json:"images" nullable:"false" doc:"The stock image first, then by name."`
+		Types  []string       `json:"types" nullable:"false" doc:"The build types this deploy builds (IMM-3053), sorted: what an image's type may be. Empty when the deploy builds none."`
 	}
 }
 
@@ -153,6 +158,7 @@ type CreateHarnessImageInput struct {
 	Body struct {
 		Name          string `json:"name" minLength:"1" maxLength:"64" doc:"Unique in the catalog."`
 		Description   string `json:"description,omitempty" maxLength:"500"`
+		Type          string `json:"type,omitempty" maxLength:"32" doc:"Optional build type (a docker/<type> folder such as coding or ops) the image follows: it then launches the digest the deploy built for that type. 422 for a type this deploy does not build. The reference stays required, as the fallback."`
 		Reference     string `json:"reference" minLength:"1" maxLength:"255" doc:"The allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold the digest (422 if not, 503 when it cannot be asked)."`
 		MemoryLimit   string `json:"memory_limit,omitempty" maxLength:"32" doc:"Optional memory limit of a pod running this image, a Kubernetes quantity at most 8Gi (IMM-2619). Empty is the driver's default."`
 		MemoryRequest string `json:"memory_request,omitempty" maxLength:"32" doc:"Optional memory request, at most the memory limit (the default limit, 4Gi, when none is set)."`
@@ -181,6 +187,7 @@ type PatchHarnessImageInput struct {
 		Name          Omittable[string] `json:"name,omitempty" required:"false" minLength:"1" maxLength:"64" doc:"Omit to keep."`
 		Description   Omittable[string] `json:"description,omitempty" required:"false" maxLength:"500" doc:"Omit to keep."`
 		Reference     Omittable[string] `json:"reference,omitempty" required:"false" maxLength:"255" doc:"Omit to keep. Refused for the stock image. Projects that allow the image run the new reference from their next launch."`
+		Type          Omittable[string] `json:"type,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns the image to its own pinned digest. A build type this deploy builds makes it follow the deploy; 422 for any other."`
 		MemoryLimit   Omittable[string] `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the driver's default (4Gi). A Kubernetes quantity at most 8Gi. It applies from each conversation's next launch."`
 		MemoryRequest Omittable[string] `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the default (512Mi)."`
 		CPULimit      Omittable[string] `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the default (2). A Kubernetes quantity at most 4."`
@@ -255,6 +262,9 @@ type HarnessImageAPI struct {
 	// prefix is HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX; empty allows no
 	// catalog image but the stock one.
 	prefix string
+	// typeImages maps a build type to the reference the deploy built for it
+	// (HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, IMM-3053).
+	typeImages map[string]string
 	// registry answers whether a reference's manifest exists (IMM-2924);
 	// the API asks before it saves a reference.
 	registry RegistryChecker
@@ -279,6 +289,70 @@ func NewHarnessImageAPI(pool *pgxpool.Pool, stock, prefix, scheme string, log *z
 	return a
 }
 
+// ReservedImageType is the one type no entry may take: CI would push it to
+// huddle-go-harness-claude, the stock image's repository.
+const ReservedImageType = "claude"
+
+// WithTypeImages sets the references the deploy built per build type
+// (IMM-3053). An entry that cannot launch (a malformed type, the reserved
+// type, no prefix to allow it, or a reference that fails the catalog rule) is
+// logged and dropped, never fatal: the deploy renders this list, and a bad
+// entry must not stop the API starting. Good entries still load, and a typed
+// catalog entry whose type was dropped runs its stored digest. It returns the
+// dropped types' names.
+func (a *HarnessImageAPI) WithTypeImages(m map[string]string) (dropped []string) {
+	kept := map[string]string{}
+	for typ, ref := range m {
+		var err error
+		switch {
+		case !imageTypeRE.MatchString(typ):
+			err = fmt.Errorf("not a lowercase name like coding or ops")
+		case typ == ReservedImageType:
+			err = fmt.Errorf("%q is the stock image's repository", typ)
+		case a.prefix == "":
+			err = errors.New("type images need HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX to be set")
+		default:
+			err = runtime.CheckCatalogImage(a.prefix, ref)
+		}
+		if err != nil {
+			a.log.Warn("type image dropped: catalog entries of this type keep their stored digest",
+				zap.String("type", typ), zap.String("reference", ref), zap.Error(err))
+			dropped = append(dropped, typ)
+			continue
+		}
+		kept[typ] = ref
+	}
+	sort.Strings(dropped)
+	a.typeImages = kept
+	return dropped
+}
+
+// imageTypeRE is a build type, as the image_type column's check holds it.
+var imageTypeRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// checkType is why typ cannot be set on an image, or nil: 422 for a
+// malformed type or one this deploy builds nothing for. Empty is always
+// fine (no type). Refusing an unknown type, rather than accepting it and
+// quietly launching the pinned digest, is the point: an Admin who types
+// "ops" expects the image to follow the deploy, and a typo or a deploy
+// without that build would otherwise look like it works while it never
+// follows anything.
+func (a *HarnessImageAPI) checkType(typ string) error {
+	if typ == "" {
+		return nil
+	}
+	if typ == ReservedImageType {
+		return huma.Error422UnprocessableEntity("type " + typ + " is reserved: it is the stock image's repository")
+	}
+	if !imageTypeRE.MatchString(typ) || len(typ) > 32 {
+		return huma.Error422UnprocessableEntity("type must be a lowercase name such as coding or ops")
+	}
+	if _, ok := a.typeImages[typ]; !ok {
+		return huma.Error422UnprocessableEntity("this deploy builds no catalog image of type " + typ + " (it builds: " + strings.Join(a.typeNames(), ", ") + "); clear the type to pin the image to its own digest")
+	}
+	return nil
+}
+
 func errImageCaller() error {
 	return huma.Error403Forbidden("only a signed-in user can change harness images")
 }
@@ -287,17 +361,34 @@ func errNoSuchImage() error { return huma.Error404NotFound("no such harness imag
 
 // reference is an image's launch reference: the stock setting for the
 // builtin row, its own otherwise.
-func (a *HarnessImageAPI) reference(builtin bool, ref string) string {
+func (a *HarnessImageAPI) reference(builtin bool, typ pgtype.Text, ref string) string {
 	if builtin {
 		return a.stock
+	}
+	if typ.Valid {
+		// A typed image follows the deploy; a type the deploy no longer
+		// builds falls back to the digest the row holds, which still runs.
+		if t, ok := a.typeImages[typ.String]; ok {
+			return t
+		}
 	}
 	return ref
 }
 
 func (a *HarnessImageAPI) imageAnswer(r sqlc.HarnessImage) HarnessImage {
-	return HarnessImage{ID: uuidString(r.ID), Name: r.Name, Description: r.Description, Reference: a.reference(r.Builtin, r.Reference),
+	return HarnessImage{ID: uuidString(r.ID), Name: r.Name, Description: r.Description, Reference: a.reference(r.Builtin, r.ImageType, r.Reference),
+		Type: r.ImageType.String, StoredReference: storedReference(r),
 		Builtin: r.Builtin, CreatedBy: r.CreatedBy, UpdatedBy: r.UpdatedBy, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 		MemoryLimit: r.MemoryLimit.String, MemoryRequest: r.MemoryRequest.String, CPULimit: r.CpuLimit.String}
+}
+
+// storedReference is what the row holds: none for the stock image, which
+// stores no reference.
+func storedReference(r sqlc.HarnessImage) string {
+	if r.Builtin {
+		return ""
+	}
+	return r.Reference
 }
 
 // textOrNull is s trimmed as a nullable column: empty is NULL, the default.
@@ -321,6 +412,14 @@ func checkImageResources(r runtime.Resources) error {
 	return nil
 }
 
+// typeText names a type for the audit, "none" for no type.
+func typeText(t string) string {
+	if t == "" {
+		return "none"
+	}
+	return t
+}
+
 // resourceChange names a changed resource field for an audit row.
 func resourceChange(name, old, next string) string {
 	show := func(s string) string {
@@ -333,7 +432,7 @@ func resourceChange(name, old, next string) string {
 }
 
 func (a *HarnessImageAPI) projectImageAnswer(r sqlc.ListProjectImagesRow) ProjectImage {
-	return ProjectImage{ID: uuidString(r.ID), Name: r.Name, Description: r.Description, Reference: a.reference(r.Builtin, r.Reference),
+	return ProjectImage{ID: uuidString(r.ID), Name: r.Name, Description: r.Description, Reference: a.reference(r.Builtin, r.ImageType, r.Reference),
 		Builtin: r.Builtin, Default: r.IsDefault, AllowedBy: r.AllowedBy, AllowedAt: r.AllowedAt.Time}
 }
 
@@ -428,7 +527,18 @@ func (a *HarnessImageAPI) List(ctx context.Context, _ *struct{}) (*ListHarnessIm
 	for _, r := range rows {
 		out.Body.Images = append(out.Body.Images, a.imageAnswer(r))
 	}
+	out.Body.Types = a.typeNames()
 	return out, nil
+}
+
+// typeNames is the build types the deploy built, sorted, never nil.
+func (a *HarnessImageAPI) typeNames() []string {
+	names := make([]string, 0, len(a.typeImages))
+	for k := range a.typeImages {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Create is POST /api/v1/admin/images: it adds an image to the catalog and
@@ -449,6 +559,10 @@ func (a *HarnessImageAPI) Create(ctx context.Context, in *CreateHarnessImageInpu
 	if err := a.checkReference(b.Reference); err != nil {
 		return nil, err
 	}
+	typ := strings.TrimSpace(b.Type)
+	if err := a.checkType(typ); err != nil {
+		return nil, err
+	}
 	if err := a.checkRegistry(ctx, b.Reference); err != nil {
 		return nil, err
 	}
@@ -464,13 +578,16 @@ func (a *HarnessImageAPI) Create(ctx context.Context, in *CreateHarnessImageInpu
 		}
 		row, err = tx.InsertHarnessImage(ctx, sqlc.InsertHarnessImageParams{ID: id, Name: b.Name, Description: b.Description,
 			Reference: b.Reference, CreatedBy: s.UserID,
-			MemoryLimit: textOrNull(res.MemoryLimit), MemoryRequest: textOrNull(res.MemoryRequest), CpuLimit: textOrNull(res.CPULimit)})
+			MemoryLimit: textOrNull(res.MemoryLimit), MemoryRequest: textOrNull(res.MemoryRequest), CpuLimit: textOrNull(res.CPULimit), ImageType: textOrNull(typ)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return huma.Error409Conflict("the catalog already has an image named " + b.Name)
 		} else if err != nil {
 			return a.internal(ctx, "store harness image", err)
 		}
 		detail := "reference " + row.Reference
+		if typ != "" {
+			detail += "; type " + typ
+		}
 		if !res.IsZero() {
 			detail += "; memory limit " + res.MemoryLimit + ", memory request " + res.MemoryRequest + ", cpu limit " + res.CPULimit + " (empty is the default)"
 		}
@@ -499,6 +616,11 @@ func (a *HarnessImageAPI) Patch(ctx context.Context, in *PatchHarnessImageInput)
 	b := in.Body
 	if b.Name.Null || b.Description.Null || b.Reference.Null {
 		return nil, huma.Error422UnprocessableEntity("name, description and reference cannot be null; omit one to keep it")
+	}
+	if b.Type.Sent && !b.Type.Null {
+		if err := a.checkType(strings.TrimSpace(b.Type.Value)); err != nil {
+			return nil, err
+		}
 	}
 	for _, f := range []Omittable[string]{b.MemoryLimit, b.MemoryRequest, b.CPULimit} {
 		if f.Sent && !f.Null && len(strings.TrimSpace(f.Value)) > 32 {
@@ -563,6 +685,20 @@ func (a *HarnessImageAPI) Patch(ctx context.Context, in *PatchHarnessImageInput)
 			}
 			next.Reference = b.Reference.Value
 			changes = append(changes, "reference "+old.Reference+" -> "+next.Reference)
+		}
+		next.ImageType = old.ImageType
+		if b.Type.Sent {
+			want := ""
+			if !b.Type.Null {
+				want = strings.TrimSpace(b.Type.Value)
+			}
+			if want != old.ImageType.String {
+				if old.Builtin && want != "" {
+					return huma.Error422UnprocessableEntity("the stock image follows the deploy already and takes no type")
+				}
+				next.ImageType = textOrNull(want)
+				changes = append(changes, "type "+typeText(old.ImageType.String)+" -> "+typeText(want))
+			}
 		}
 		// The resources, merged with what the row has, are checked whole: a
 		// request is no more than the limit it ends up beside.
@@ -744,7 +880,7 @@ func (a *HarnessImageAPI) Catalog(ctx context.Context, in *ProjectImagesInput) (
 	out.Body.Images = make([]ProjectCatalogImage, 0, len(rows))
 	for _, r := range rows {
 		out.Body.Images = append(out.Body.Images, ProjectCatalogImage{ID: uuidString(r.ID), Name: r.Name, Description: r.Description,
-			Reference: a.reference(r.Builtin, r.Reference), Builtin: r.Builtin, Allowed: have[r.ID]})
+			Reference: a.reference(r.Builtin, r.ImageType, r.Reference), Builtin: r.Builtin, Allowed: have[r.ID]})
 	}
 	return out, nil
 }
@@ -786,7 +922,7 @@ func (a *HarnessImageAPI) Allow(ctx context.Context, in *AllowProjectImageInput)
 			return a.internal(ctx, "store project image", err)
 		}
 		answer = a.projectImageAnswer(sqlc.ListProjectImagesRow{ID: img.ID, Name: img.Name, Description: img.Description,
-			Reference: img.Reference, Builtin: img.Builtin, IsDefault: pi.IsDefault, AllowedBy: pi.CreatedBy, AllowedAt: pi.CreatedAt})
+			Reference: img.Reference, Builtin: img.Builtin, ImageType: img.ImageType, IsDefault: pi.IsDefault, AllowedBy: pi.CreatedBy, AllowedAt: pi.CreatedAt})
 		return a.auditProject(ctx, tx, project, s.UserID, "enable", img.Name, img.ID)
 	})
 	if err != nil {
@@ -922,7 +1058,7 @@ func (a *HarnessImageAPI) LaunchImage(ctx context.Context, project pgtype.UUID, 
 	}
 	for _, r := range rows {
 		if (imageID == "" && r.IsDefault) || (imageID != "" && uuidString(r.ID) == imageID) {
-			return LaunchedImage{ID: uuidString(r.ID), Name: r.Name, Reference: a.reference(r.Builtin, r.Reference), Builtin: r.Builtin}, nil
+			return LaunchedImage{ID: uuidString(r.ID), Name: r.Name, Reference: a.reference(r.Builtin, r.ImageType, r.Reference), Builtin: r.Builtin}, nil
 		}
 	}
 	return LaunchedImage{}, ErrImageNotAllowed

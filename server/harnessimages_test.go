@@ -8,6 +8,7 @@ import (
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -105,7 +106,7 @@ func (s *memImageState) listProject(project pgtype.UUID) []sqlc.ListProjectImage
 		for _, h := range s.images {
 			if h.ID == a.ImageID {
 				out = append(out, sqlc.ListProjectImagesRow{ID: h.ID, Name: h.Name, Description: h.Description, Reference: h.Reference,
-					Builtin: h.Builtin, IsDefault: a.IsDefault, AllowedBy: a.CreatedBy, AllowedAt: a.CreatedAt})
+					Builtin: h.Builtin, ImageType: h.ImageType, IsDefault: a.IsDefault, AllowedBy: a.CreatedBy, AllowedAt: a.CreatedAt})
 			}
 		}
 	}
@@ -190,7 +191,7 @@ func (t *memImageTx) InsertHarnessImage(_ context.Context, arg sqlc.InsertHarnes
 	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
 	h := sqlc.HarnessImage{ID: arg.ID, Name: arg.Name, Description: arg.Description, Reference: arg.Reference,
 		CreatedBy: arg.CreatedBy, UpdatedBy: arg.CreatedBy, CreatedAt: now, UpdatedAt: now,
-		MemoryLimit: arg.MemoryLimit, MemoryRequest: arg.MemoryRequest, CpuLimit: arg.CpuLimit}
+		MemoryLimit: arg.MemoryLimit, MemoryRequest: arg.MemoryRequest, CpuLimit: arg.CpuLimit, ImageType: arg.ImageType}
 	t.s.images = append(t.s.images, h)
 	return h, nil
 }
@@ -205,6 +206,7 @@ func (t *memImageTx) UpdateHarnessImage(_ context.Context, arg sqlc.UpdateHarnes
 		if h.ID == arg.ID {
 			h.Name, h.Description, h.Reference, h.UpdatedBy = arg.Name, arg.Description, arg.Reference, arg.UpdatedBy
 			h.MemoryLimit, h.MemoryRequest, h.CpuLimit = arg.MemoryLimit, arg.MemoryRequest, arg.CpuLimit
+			h.ImageType = arg.ImageType
 			h.UpdatedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 			t.s.images[i] = h
 			return h, nil
@@ -1009,5 +1011,152 @@ func TestHarnessImageRegistryCheck(t *testing.T) {
 	}
 	if got := rig.registry.asked(); got[len(got)-1] != next {
 		t.Errorf("the registry was asked %v, want the new reference last", got)
+	}
+}
+
+// TestHarnessImageType (IMM-3053): a typed image launches the digest the
+// deploy built for its type, in the catalog list, a project's list and
+// LaunchImage, while an untyped image keeps its own digest. A type the deploy
+// builds nothing for is 422 on create and patch and stores nothing; a type
+// the deploy later stops building falls back to the stored digest; clearing
+// the type pins the image again; every change is audited.
+func TestHarnessImageType(t *testing.T) {
+	t.Parallel()
+	rig := newImageRig(t, testImagePrefix)
+	built := testImagePrefix + "ops@sha256:" + strings.Repeat("b", 64)
+	if err := rig.api.WithTypeImages(map[string]string{"ops": built}); err != nil {
+		t.Fatal(err)
+	}
+	pinned := testImagePrefix + "ops" + testDigest
+	// The list names the deploy's types, for the admin page's select.
+	if rec := rig.do(t, http.MethodGet, AdminImagesPath, ""); !strings.Contains(rec.Body.String(), `"types":["ops"]`) {
+		t.Errorf("list answer lacks the deploy's types: %s", rec.Body)
+	}
+	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": "ops", "reference": pinned, "type": "ops"}))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create typed = %d: %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Image HarnessImage `json:"image"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	typed := out.Image
+	if typed.Reference != built || typed.StoredReference != pinned || typed.Type != "ops" {
+		t.Errorf("typed image = %+v, want reference %s, stored %s, type ops", typed, built, pinned)
+	}
+	plain := rig.create(t, "plain", testImagePrefix+"plain"+testDigest)
+	if got := rig.imageByID(t, plain); got.Reference != testImagePrefix+"plain"+testDigest || got.Type != "" {
+		t.Errorf("untyped image = %+v, want its own digest and no type", got)
+	}
+	// The project's own views resolve it too.
+	if rec := rig.do(t, http.MethodPost, projectImagesPath(rig.project), jsonBody(map[string]any{"image_id": typed.ID})); rec.Code != http.StatusCreated {
+		t.Fatal(rec.Body)
+	} else if !strings.Contains(rec.Body.String(), built) || strings.Contains(rec.Body.String(), pinned) {
+		t.Errorf("allow answered %s, want the built digest only", rec.Body)
+	}
+	if got, err := rig.api.LaunchImage(context.Background(), mustUUID(t, rig.project), typed.ID); err != nil || got.Reference != built {
+		t.Errorf("LaunchImage = %+v, %v; want %s", got, err, built)
+	}
+	// A new deploy builds a new digest: the same row follows, no write.
+	next := testImagePrefix + "ops@sha256:" + strings.Repeat("c", 64)
+	if err := rig.api.WithTypeImages(map[string]string{"ops": next}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.imageByID(t, typed.ID); got.Reference != next || got.StoredReference != pinned {
+		t.Errorf("after a deploy = %+v, want reference %s and the stored digest unchanged", got, next)
+	}
+	// An unknown type is refused and nothing is stored.
+	before := len(rig.store.state.images)
+	for _, bad := range []string{"media", "Ops", "a/b"} {
+		if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": "x" + bad[:1], "reference": pinned, "type": bad})); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("create type %q = %d, want 422: %s", bad, rec.Code, rec.Body)
+		}
+		if rec := rig.do(t, http.MethodPatch, strings.Replace(AdminImagePath, "{imageID}", plain, 1), jsonBody(map[string]any{"type": bad})); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("patch type %q = %d, want 422: %s", bad, rec.Code, rec.Body)
+		}
+	}
+	if len(rig.store.state.images) != before || rig.imageByID(t, plain).Type != "" {
+		t.Error("a refused type stored something")
+	}
+	// Patch: set it on the plain image, then clear it with null.
+	path := strings.Replace(AdminImagePath, "{imageID}", plain, 1)
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"type": "ops"})); rec.Code != http.StatusOK {
+		t.Fatalf("patch type = %d: %s", rec.Code, rec.Body)
+	}
+	if got := rig.imageByID(t, plain); got.Type != "ops" || got.Reference != next {
+		t.Errorf("after setting a type = %+v", got)
+	}
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"description": "d"})); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	} else if rig.imageByID(t, plain).Type != "ops" {
+		t.Error("a patch that omits type cleared it")
+	}
+	if rec := rig.do(t, http.MethodPatch, path, `{"type":null}`); rec.Code != http.StatusOK {
+		t.Fatalf("clear type = %d: %s", rec.Code, rec.Body)
+	}
+	if got := rig.imageByID(t, plain); got.Type != "" || got.Reference != testImagePrefix+"plain"+testDigest {
+		t.Errorf("after clearing = %+v, want pinned again", got)
+	}
+	// The stock image follows the deploy already.
+	stockPath := strings.Replace(AdminImagePath, "{imageID}", StockImageID, 1)
+	if rec := rig.do(t, http.MethodPatch, stockPath, jsonBody(map[string]any{"type": "ops"})); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("stock type = %d, want 422", rec.Code)
+	}
+	// The deploy stops building the type: the stored digest still runs.
+	if err := rig.api.WithTypeImages(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.imageByID(t, typed.ID); got.Reference != pinned {
+		t.Errorf("a type the deploy dropped = %s, want the stored %s", got.Reference, pinned)
+	}
+	var details []string
+	for _, e := range rig.store.state.audit {
+		details = append(details, e.Detail)
+	}
+	if all := strings.Join(details, "|"); !strings.Contains(all, "type none -> ops") || !strings.Contains(all, "type ops -> none") {
+		t.Errorf("audit details %q lack the type changes", all)
+	}
+}
+
+// TestWithTypeImages: a bad deploy entry never stops startup. Each bad entry
+// is dropped and named, the good ones still load, and an entry the prefix
+// rule or the reserved name refuses is among the bad. Dropped types fall back
+// to the stored digest.
+func TestWithTypeImages(t *testing.T) {
+	t.Parallel()
+	good := testImagePrefix + "ops" + testDigest
+	for name, c := range map[string]struct {
+		prefix  string
+		m       map[string]string
+		kept    []string
+		dropped []string
+	}{
+		"good":      {testImagePrefix, map[string]string{"ops": good}, []string{"ops"}, nil},
+		"empty":     {"", nil, nil, nil},
+		"tag":       {testImagePrefix, map[string]string{"ops": testImagePrefix + "ops:latest", "coding": good}, []string{"coding"}, []string{"ops"}},
+		"elsewhere": {testImagePrefix, map[string]string{"ops": "evil/ops" + testDigest, "media": good}, []string{"media"}, []string{"ops"}},
+		"bad name":  {testImagePrefix, map[string]string{"Ops": good, "ops": good}, []string{"ops"}, []string{"Ops"}},
+		"claude":    {testImagePrefix, map[string]string{"claude": testImagePrefix + "claude" + testDigest, "ops": good}, []string{"ops"}, []string{"claude"}},
+		"no prefix": {"", map[string]string{"ops": good}, nil, []string{"ops"}},
+	} {
+		a := NewHarnessImageAPI(nil, testStockImage, c.prefix, "", nil)
+		dropped := a.WithTypeImages(c.m)
+		if !reflect.DeepEqual(dropped, c.dropped) || !reflect.DeepEqual(a.typeNames(), append([]string{}, c.kept...)) {
+			t.Errorf("%s: dropped %v kept %v, want dropped %v kept %v", name, dropped, a.typeNames(), c.dropped, c.kept)
+		}
+	}
+}
+
+// TestReservedImageType: the type claude is refused with 422, whatever the
+// deploy says, because CI would push it over the stock image's repository.
+func TestReservedImageType(t *testing.T) {
+	t.Parallel()
+	rig := newImageRig(t, testImagePrefix)
+	rig.api.WithTypeImages(map[string]string{"claude": testImagePrefix + "claude" + testDigest})
+	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": "c", "reference": testImagePrefix + "c" + testDigest, "type": "claude"}))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "reserved") {
+		t.Errorf("create type claude = %d: %s, want 422 reserved", rec.Code, rec.Body)
 	}
 }

@@ -694,6 +694,14 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		}
 	}
 	d.images = server.NewHarnessImageAPI(pool, cfg.LabClaudeImage, cfg.KubeImagePrefix, cfg.KubeImageRegistryScheme, log)
+	// The catalog images this deploy built, one per docker/<type>: a catalog
+	// image with a type follows them (IMM-3053).
+	// A bad entry is logged and dropped, never fatal.
+	typeImages, problems := settings.ParseTypeImages(cfg.KubeTypeImages)
+	for _, p := range problems {
+		log.Warn("type image entry dropped", zap.String("setting", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES"), zap.String("problem", p))
+	}
+	d.images.WithTypeImages(typeImages)
 	// A create runs the image it chose or the project's default, stored on
 	// the session for every resume (IMM-2483).
 	d.sessionAPI.WithImages(d.images.LaunchImage, d.images.InCatalog, d.images.StockReference())
