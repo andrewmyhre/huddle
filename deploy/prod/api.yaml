@@ -164,6 +164,16 @@ spec:
               valueFrom: { secretKeyRef: { name: huddle-go-ses-invitations, key: access-key-id, optional: true } }
             - name: HUDDLE_SES_SECRET_ACCESS_KEY
               valueFrom: { secretKeyRef: { name: huddle-go-ses-invitations, key: secret-access-key, optional: true } }
+            # GitHub integration (docs/integrations.md, GitHub). Both values come
+            # from Secret huddle-go-github-app (keys config and secrets), which
+            # the owner seals (github-app-sealed.yaml); optional, so the API
+            # starts without it and the kind reads "needs operator configuration".
+            # config: {"app_id","app_slug","client_id"}; secrets: {"private_key",
+            # "webhook_secret","client_secret"}, both JSON objects.
+            - name: HUDDLE_INTEGRATION_GITHUB_CONFIG
+              valueFrom: { secretKeyRef: { name: huddle-go-github-app, key: config, optional: true } }
+            - name: HUDDLE_INTEGRATION_GITHUB_SECRETS
+              valueFrom: { secretKeyRef: { name: huddle-go-github-app, key: secrets, optional: true } }
             # Conversations run the Claude harness image built from the
             # same commit as this API (deploy-prod replaces the placeholder
             # digest, and refuses to deploy unless the main push's
