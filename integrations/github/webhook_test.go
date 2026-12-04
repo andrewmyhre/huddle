@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -77,14 +78,30 @@ func TestNormalise(t *testing.T) {
 			[]RepoEvent{{Type: "pull_request", Action: "opened", Repository: "a/b", PRNumber: 1, HeadBranch: long[:255], HeadSHA: "s", State: "open"}}},
 	}
 	for _, c := range cases {
-		got, ok := normalise(c.typ, []byte(c.body))
+		got, ok, _ := normalise(c.typ, []byte(c.body))
 		if !ok || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: ok=%v\n got %+v\nwant %+v", c.name, ok, got, c.want)
 		}
 	}
 	for _, bad := range []string{`{`, `{"repository":{"full_name":"no-slash"}}`, `{"repository":{"full_name":"a/b/c"}}`, `{"repository":{"full_name":"a b/c"}}`, `{}`} {
-		if _, ok := normalise("pull_request", []byte(bad)); ok {
+		if _, ok, _ := normalise("pull_request", []byte(bad)); ok {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestNormaliseCapsCheckFanOut(t *testing.T) {
+	var prs []string
+	for i := 1; i <= 60; i++ {
+		prs = append(prs, `{"number":`+strconv.Itoa(i)+`}`)
+	}
+	body := `{"action":"completed","repository":{"full_name":"a/b"},"check_suite":{"head_sha":"s","pull_requests":[` + strings.Join(prs, ",") + `]}}`
+	got, ok, truncated := normalise("check_suite", []byte(body))
+	if !ok || !truncated || len(got) != 50 || got[49].PRNumber != 50 {
+		t.Fatalf("ok=%v truncated=%v len=%d, want 50 events ending at PR 50", ok, truncated, len(got))
+	}
+	exact := `{"repository":{"full_name":"a/b"},"check_suite":{"pull_requests":[` + strings.Join(prs[:50], ",") + `]}}`
+	if got, _, tr := normalise("check_suite", []byte(exact)); len(got) != 50 || tr {
+		t.Errorf("exactly 50: len=%d truncated=%v", len(got), tr)
 	}
 }

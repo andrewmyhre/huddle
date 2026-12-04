@@ -93,7 +93,7 @@ What this does and does not show:
   ADR's "measure with a GitHub redelivery" is still open and is the decisive
   test once the route is deployed.
 - No Cloudflare setting was changed. If the redelivery is challenged too, the
-  owner's options are a WAF skip rule for `/api/v1/integrations/*/events`
+  owner's options are a WAF skip rule for `POST /api/v1/integrations/*/events`
   scoped to the provider's address ranges or to the signature header's
   presence, or Slack Socket Mode (ADR 4.3), which needs no public route; GitHub
   has no equivalent.
@@ -136,6 +136,16 @@ kind on the shared route above.
   `organization_audit_events` row (actor `github-webhook`, kind `integration`),
   and matches the installation id as well as the org, so a late event about an
   installation the org no longer holds does nothing. `server.GitHubInstallations`.
+
+- **Check fan-out cap.** One check payload yields at most 50 events (its first
+  50 `pull_requests`); a longer list is truncated and logged without payload.
+- **Oversized payloads.** A body over 1 MiB gets 413 and is dropped by design;
+  GitHub does not retry it usefully.
+- **No ordering guard on suspend.** `suspend` and `unsuspend` simply set or
+  clear the flag, so out-of-order deliveries can leave the wrong value. Accepted
+  for now; a later story can compare a `suspended_at` timestamp.
+- **`installation` `created`.** It arrives before the install callback has bound
+  the installation id, so it routes nowhere and gets 401 by design.
 
 ### Owner step still outstanding
 

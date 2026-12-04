@@ -276,12 +276,16 @@ func clip(s string, n int) string {
 	return s
 }
 
+// maxCheckPullRequests caps the fan-out of one check payload: GitHub lists the
+// pull requests a commit belongs to, and each becomes an event per project.
+const maxCheckPullRequests = 50
+
 // normalise reduces a pull_request, check_suite or check_run payload. ok is
 // false when it names no usable repository.
-func normalise(typ string, payload []byte) ([]RepoEvent, bool) {
+func normalise(typ string, payload []byte) ([]RepoEvent, bool, bool) {
 	var p repoPayload
 	if err := json.Unmarshal(payload, &p); err != nil || !repoRe.MatchString(p.Repository.FullName) {
-		return nil, false
+		return nil, false, false
 	}
 	base := RepoEvent{Type: typ, Action: clip(p.Action, 40), Repository: strings.ToLower(p.Repository.FullName)}
 	switch typ {
@@ -292,7 +296,7 @@ func normalise(typ string, payload []byte) ([]RepoEvent, bool) {
 		if p.PullRequest.Merged {
 			base.State = "merged"
 		}
-		return []RepoEvent{base}, true
+		return []RepoEvent{base}, true, false
 	case "check_suite", "check_run":
 		c := p.CheckSuite
 		if typ == "check_run" {
@@ -305,7 +309,12 @@ func normalise(typ string, payload []byte) ([]RepoEvent, bool) {
 		base.HeadBranch, base.HeadSHA = clip(c.HeadBranch, 255), clip(c.HeadSHA, 64)
 		base.State, base.Conclusion = clip(c.Status, 20), clip(c.Conclusion, 30)
 		var out []RepoEvent
-		for _, pr := range c.PullRequests {
+		prs := c.PullRequests
+		truncated := len(prs) > maxCheckPullRequests
+		if truncated {
+			prs = prs[:maxCheckPullRequests]
+		}
+		for _, pr := range prs {
 			e := base
 			e.PRNumber = pr.Number
 			out = append(out, e)
@@ -313,17 +322,20 @@ func normalise(typ string, payload []byte) ([]RepoEvent, bool) {
 		if len(out) == 0 {
 			out = append(out, base)
 		}
-		return out, true
+		return out, true, truncated
 	}
-	return nil, false
+	return nil, false, false
 }
 
 func (g *GitHub) handleRepoEvent(ctx context.Context, ev integrations.Event) error {
 	links, sink, _, log := g.seams()
-	events, ok := normalise(ev.Type, ev.Payload)
+	events, ok, truncated := normalise(ev.Type, ev.Payload)
 	if !ok {
 		log.Info("github webhook: event names no usable repository, dropped", zap.String("event", ev.Type))
 		return nil
+	}
+	if truncated {
+		log.Warn("github webhook: check names more pull requests than the cap, extra ones ignored", zap.String("event", ev.Type), zap.Int("cap", maxCheckPullRequests))
 	}
 	projects, err := links.ProjectsForRepository(ctx, ev.Org, events[0].Repository)
 	if err != nil {
