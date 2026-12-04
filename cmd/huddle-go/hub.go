@@ -65,6 +65,14 @@ func runBackground(ctx context.Context, d deps, cfg settings.Config, log *zap.Lo
 		go func() { defer wg.Done(); d.blocked.Run(blockedCtx, server.BlockedRefresh) }()
 		defer func() { stopBlocked(); wg.Wait() }()
 	}
+	if d.integrationEvents != nil {
+		// Old delivery ids are deleted hourly (IMM-2997).
+		var wg sync.WaitGroup
+		eventsCtx, stopEvents := context.WithCancel(ctx)
+		wg.Add(1)
+		go func() { defer wg.Done(); d.integrationEvents.Sweep(eventsCtx) }()
+		defer func() { stopEvents(); wg.Wait() }()
+	}
 	if d.integrationOutbox != nil {
 		// Delivers the integration outbox and sweeps it (IMM-2998). Every
 		// pod runs it: claims use SKIP LOCKED, so two pods during a rollout

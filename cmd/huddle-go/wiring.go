@@ -227,6 +227,7 @@ func specDeps(cd app.Deps) deps {
 		organizationInstructions: server.NewOrganizationInstructionAPI(nil, nil),
 		personalMCPSwitches:      server.NewPersonalMCPSwitchAPI(nil, nil),
 		organizationEmail:        server.NewOrganizationEmailAPI(nil, nil, nil),
+		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
 		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
 		userSettings:             server.NewUserSettingsAPI(nil, nil),
@@ -537,10 +538,14 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// An organization's email backend (IMM-2753); its secrets are sealed
 	// with the same credentials key as the providers'.
 	d.organizationEmail = server.NewOrganizationEmailAPI(pool, box, log)
+	// The shared inbound webhook route (IMM-2997). No integration registers an
+	// EventReceiver yet, so every kind answers 404 until one does.
+	integrationKinds := integrations.NewRegistry()
+	d.integrationEvents = server.NewIntegrationEventsAPI(integrationKinds, q, nil, log)
 	// An organization's integrations (IMM-2995): the table of compiled-in
 	// integrations is empty until a story registers one, and their secrets are
 	// sealed with the same credentials key.
-	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrations.NewRegistry(), log)
+	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log)
 	// The built-in Huddle Mail MCP server (IMM-2754): listed at launch for a
 	// project that opted in, and answered by the proxy itself through the
 	// organization's email backend.

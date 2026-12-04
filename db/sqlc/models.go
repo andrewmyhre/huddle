@@ -93,6 +93,14 @@ type InstanceBootstrap struct {
 	AdminSubject   string
 }
 
+type IntegrationEventSeen struct {
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
+	ClaimedAt      pgtype.Timestamptz
+	DoneAt         pgtype.Timestamptz
+}
+
 type IntegrationOutbox struct {
 	ID             int64
 	OrganizationID pgtype.UUID

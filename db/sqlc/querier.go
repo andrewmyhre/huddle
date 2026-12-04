@@ -77,6 +77,9 @@ type Querier interface {
 	// NULL for a change between providers. Only a session with no subscription
 	// is touched, so a session on one never changes here.
 	ChangeSessionModel(ctx context.Context, arg ChangeSessionModelParams) (ChangeSessionModelRow, error)
+	// Claims a delivery for an organization. One row inserted means it is new;
+	// zero means it was claimed before (see ReclaimIntegrationEvent).
+	ClaimIntegrationEvent(ctx context.Context, arg ClaimIntegrationEventParams) (int64, error)
 	// One statement claims up to batch due rows: FOR UPDATE SKIP LOCKED skips a
 	// row another worker's claim holds, so two workers (or two pods during a
 	// rollout) never take the same row. The claim stamps a lease and counts the
@@ -101,6 +104,8 @@ type Querier interface {
 	// Renumbers the workflow's steps 0, 1, 2 ... in their current order, closing
 	// the gap a delete leaves.
 	CompactWorkflowSteps(ctx context.Context, arg CompactWorkflowStepsParams) error
+	// Marks a delivery handled: from now on it is a replay.
+	CompleteIntegrationEvent(ctx context.Context, arg CompleteIntegrationEventParams) error
 	// Sets the turn a message was answered with once that turn completes:
 	// whether it succeeded, its error, and for a structured message its
 	// structured reply or why it has none (IMM-2191), and its reply text
@@ -379,6 +384,8 @@ type Querier interface {
 	// (IMM-2727; migration 000037 leaves the row out). Idempotent on the fixed
 	// id; a different organization already holding the slug fails the insert.
 	EnsureInstallOrganizationInternal(ctx context.Context, arg EnsureInstallOrganizationInternalParams) error
+	// The sweep: deliveries recorded more than retention_seconds ago.
+	ExpireIntegrationEventsSeen(ctx context.Context, retentionSeconds float64) (int64, error)
 	// Clears one follow-up key past retention, so a new message can take it.
 	// Not fenced: it changes only a key the API already ignores.
 	ExpireMessageKey(ctx context.Context, arg ExpireMessageKeyParams) (int64, error)
@@ -403,7 +410,16 @@ type Querier interface {
 	// is the user's intent, so it is not compare-and-set. The status detail is the
 	// fixed text of an MCPDetailKind. A server of another project is not touched.
 	ForceProjectMCPServerStatus(ctx context.Context, arg ForceProjectMCPServerStatusParams) (int64, error)
+	// Removes a claim after its handler failed, so the provider's redelivery is
+	// handled and not dropped as a replay.
+	ForgetIntegrationEvent(ctx context.Context, arg ForgetIntegrationEventParams) error
 	GetClaudeSubscription(ctx context.Context, arg GetClaudeSubscriptionParams) (UserClaudeSubscription, error)
+	// Inbound integration events (IMM-2997, ADR 0004 section 4). The routing
+	// lookups name the kind as a literal so the planner can use the partial
+	// unique indexes of migration 000086.
+	// The enabled GitHub integration bound to an App installation id, compared
+	// as text as the index expression does.
+	GetGitHubIntegrationByInstallation(ctx context.Context, installationID string) (GetGitHubIntegrationByInstallationRow, error)
 	GetHarnessImage(ctx context.Context, id pgtype.UUID) (HarnessImage, error)
 	// Locks the row for the rest of the transaction. No rows: none.
 	GetHarnessImageForUpdate(ctx context.Context, id pgtype.UUID) (HarnessImage, error)
@@ -568,6 +584,8 @@ type Querier interface {
 	// The stored zip. No rows: no such skill in the realm.
 	GetSkillBundleInRealm(ctx context.Context, arg GetSkillBundleInRealmParams) ([]byte, error)
 	GetSkillInRealm(ctx context.Context, arg GetSkillInRealmParams) (Skill, error)
+	// The enabled Slack integration bound to a Slack team id.
+	GetSlackIntegrationByTeam(ctx context.Context, teamID string) (GetSlackIntegrationByTeamRow, error)
 	// The token a rotation replaces (IMM-2842), locked so two rotations of one
 	// token serialize: the second reads it after the first committed and sees
 	// rotated_at. The row must be of the scope and the target the route names:
@@ -1320,6 +1338,9 @@ type Querier interface {
 	// the LockProjectCreates lock. The limit is the organization's own, else the
 	// default the caller passes (db.DefaultProjectLimit).
 	ReadOrganizationForProjectCreate(ctx context.Context, arg ReadOrganizationForProjectCreateParams) (ReadOrganizationForProjectCreateRow, error)
+	// Takes over a claim whose handler never finished: not done, and claimed
+	// longer ago than stale_seconds. One row means this caller owns it now.
+	ReclaimIntegrationEvent(ctx context.Context, arg ReclaimIntegrationEventParams) (int64, error)
 	// Moves a session to another provider and/or model (IMM-2027): its next
 	// launch (a resume) runs on them. Fenced on the generation the caller read,
 	// so a resume that claimed the row since (or a newer launch) gets no rows,
