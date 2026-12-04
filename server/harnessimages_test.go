@@ -1027,6 +1027,10 @@ func TestHarnessImageType(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinned := testImagePrefix + "ops" + testDigest
+	// The list names the deploy's types, for the admin page's select.
+	if rec := rig.do(t, http.MethodGet, AdminImagesPath, ""); !strings.Contains(rec.Body.String(), `"types":["ops"]`) {
+		t.Errorf("list answer lacks the deploy's types: %s", rec.Body)
+	}
 	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": "ops", "reference": pinned, "type": "ops"}))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create typed = %d: %s", rec.Code, rec.Body)

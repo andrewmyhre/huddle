@@ -43,7 +43,7 @@ An image pinned by digest keeps the harness it was built on, so a harness change
 - **Sessions.** As above, a session stores the reference its first launch ran and every resume runs that, so a running conversation keeps its digest across deploys; only new conversations (and a changed image, IMM-2780) pick up the newest build.
 - **Admission.** The images are `huddle-go-harness-<type>@sha256:...` under the allowed prefix, which `agents-policy.yaml` already admits by digest (`variables.prefix`); no policy change. The server checks each configured reference with `runtime.CheckCatalogImage` at startup, so a bad deploy value fails then, not at the first launch.
 - **Cost.** Every push to `main` rebuilds all the folders: the types build from the new base digest, so buildkit's layer cache covers little. Registry copies pile up at one tag per commit and type; garbage collection is not automated.
-- **UI.** The Settings > Images page does not yet show or set the type; use the API.
+- **UI.** Settings > Images has a Type select (None plus the deploy's types, from the `types` of `GET /api/v1/admin/images`) on the add and edit forms, never for the stock image. A typed row shows its type, that it follows each deploy, the resolved reference and the stored one. A type the deploy stopped building stays selectable on its row.
 
 ## Pod resources per image
 

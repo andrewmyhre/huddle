@@ -7277,6 +7277,8 @@ export interface components {
         ListHarnessImagesOutputBody: {
             /** @description The stock image first, then by name. */
             images: components["schemas"]["HarnessImage"][];
+            /** @description The build types this deploy builds (IMM-3053), sorted: what an image's type may be. Empty when the deploy builds none. */
+            types: string[];
         };
         ListInheritedProvidersOutputBody: {
             /** @description The install's providers, sorted by name. Empty when the Admin has registered none. */

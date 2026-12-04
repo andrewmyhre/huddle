@@ -149,6 +149,7 @@ type InstanceAuditEvent struct {
 type ListHarnessImagesOutput struct {
 	Body struct {
 		Images []HarnessImage `json:"images" nullable:"false" doc:"The stock image first, then by name."`
+		Types  []string       `json:"types" nullable:"false" doc:"The build types this deploy builds (IMM-3053), sorted: what an image's type may be. Empty when the deploy builds none."`
 	}
 }
 
@@ -326,12 +327,7 @@ func (a *HarnessImageAPI) checkType(typ string) error {
 		return huma.Error422UnprocessableEntity("type must be a lowercase name such as coding or ops")
 	}
 	if _, ok := a.typeImages[typ]; !ok {
-		known := make([]string, 0, len(a.typeImages))
-		for k := range a.typeImages {
-			known = append(known, k)
-		}
-		sort.Strings(known)
-		return huma.Error422UnprocessableEntity("this deploy builds no catalog image of type " + typ + " (it builds: " + strings.Join(known, ", ") + "); clear the type to pin the image to its own digest")
+		return huma.Error422UnprocessableEntity("this deploy builds no catalog image of type " + typ + " (it builds: " + strings.Join(a.typeNames(), ", ") + "); clear the type to pin the image to its own digest")
 	}
 	return nil
 }
@@ -510,7 +506,18 @@ func (a *HarnessImageAPI) List(ctx context.Context, _ *struct{}) (*ListHarnessIm
 	for _, r := range rows {
 		out.Body.Images = append(out.Body.Images, a.imageAnswer(r))
 	}
+	out.Body.Types = a.typeNames()
 	return out, nil
+}
+
+// typeNames is the build types the deploy built, sorted, never nil.
+func (a *HarnessImageAPI) typeNames() []string {
+	names := make([]string, 0, len(a.typeImages))
+	for k := range a.typeImages {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Create is POST /api/v1/admin/images: it adds an image to the catalog and

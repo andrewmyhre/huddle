@@ -5,7 +5,7 @@
 		createHarnessImage,
 		deleteHarnessImage,
 		listHarnessImageAudit,
-		listHarnessImages,
+		listHarnessCatalog,
 		patchHarnessImage,
 		problemText,
 		type HarnessImage,
@@ -37,6 +37,9 @@
 	let name = $state('');
 	let description = $state('');
 	let reference = $state('');
+	// The build types the deploy builds (IMM-3053); '' is None, the image's own digest.
+	let types = $state<string[]>([]);
+	let addType = $state('');
 	// Optional pod resources (IMM-2619): empty is the driver's default.
 	let memoryLimit = $state('');
 	let memoryRequest = $state('');
@@ -47,6 +50,7 @@
 	let editName = $state('');
 	let editDescription = $state('');
 	let editReference = $state('');
+	let editType = $state('');
 	let editMemoryLimit = $state('');
 	let editMemoryRequest = $state('');
 	let editCpuLimit = $state('');
@@ -81,10 +85,13 @@
 
 	async function load() {
 		try {
-			images = await listHarnessImages();
+			const catalog = await listHarnessCatalog();
+			images = catalog.images;
+			types = catalog.types;
 			listError = null;
 		} catch (e) {
 			images = [];
+			types = [];
 			listError = reason(e, 'Could not load the image catalog.');
 		}
 		await loadAudit();
@@ -105,6 +112,7 @@
 			const img = await createHarnessImage(undefined, {
 				name: name.trim(),
 				reference: reference.trim(),
+				...(addType !== '' ? { type: addType } : {}),
 				...(description.trim() !== '' ? { description: description.trim() } : {}),
 				...(memoryLimit.trim() !== '' ? { memory_limit: memoryLimit.trim() } : {}),
 				...(memoryRequest.trim() !== '' ? { memory_request: memoryRequest.trim() } : {}),
@@ -114,6 +122,7 @@
 			name = '';
 			description = '';
 			reference = '';
+			addType = '';
 			memoryLimit = '';
 			memoryRequest = '';
 			cpuLimit = '';
@@ -130,7 +139,8 @@
 		editing = img;
 		editName = img.name;
 		editDescription = img.description;
-		editReference = img.reference;
+		editReference = img.stored_reference;
+		editType = img.type;
 		editMemoryLimit = img.memory_limit;
 		editMemoryRequest = img.memory_request;
 		editCpuLimit = img.cpu_limit;
@@ -144,13 +154,21 @@
 		if (!editing) return p;
 		if (editName.trim() !== editing.name) p.name = editName.trim();
 		if (editDescription.trim() !== editing.description) p.description = editDescription.trim();
-		if (!editing.builtin && editReference.trim() !== editing.reference) p.reference = editReference.trim();
+		// The stored digest is what the reference field holds: the resolved one would be saved over it.
+		if (!editing.builtin && editReference.trim() !== editing.stored_reference) p.reference = editReference.trim();
+		// An empty type returns the image to its own digest, which the API reads from an empty string.
+		if (!editing.builtin && editType !== editing.type) p.type = editType;
 		// An empty field returns to the default, which the API reads from an empty string.
 		if (editMemoryLimit.trim() !== editing.memory_limit) p.memory_limit = editMemoryLimit.trim();
 		if (editMemoryRequest.trim() !== editing.memory_request) p.memory_request = editMemoryRequest.trim();
 		if (editCpuLimit.trim() !== editing.cpu_limit) p.cpu_limit = editCpuLimit.trim();
 		return p;
 	});
+
+	/** The types an image may take: the deploy's, plus its own when the deploy stopped building it. */
+	function typeChoices(current: string): string[] {
+		return current !== '' && !types.includes(current) ? [...types, current] : types;
+	}
 
 	/** The resources an image overrides, for its row; null when it keeps every default. */
 	function resourcesOf(img: HarnessImage): string | null {
@@ -249,6 +267,16 @@
 								<input id="image-edit-reference" type="text" bind:value={editReference} disabled={busy || img.builtin} autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby={img.builtin ? 'image-edit-reference-hint' : undefined} />
 								{#if img.builtin}<small class="meta" id="image-edit-reference-hint">The stock image runs the deploy’s harness; its reference cannot be changed here.</small>{/if}
 							</div>
+							{#if !img.builtin && (types.length > 0 || img.type !== '')}
+								<div class="field">
+									<label for="image-edit-type">Type</label>
+									<select id="image-edit-type" value={editType} onchange={(e) => (editType = e.currentTarget.value)} disabled={busy} aria-describedby="image-edit-type-hint">
+										<option value="">None (stay on this digest)</option>
+										{#each typeChoices(img.type) as t (t)}<option value={t}>{t}</option>{/each}
+									</select>
+									<small class="meta" id="image-edit-type-hint">A type follows each deploy: it runs the digest CI built for it. The reference above is the fallback.</small>
+								</div>
+							{/if}
 							<div class="field resources">
 								<span>Pod resources (optional; empty is the default)</span>
 								<label class="sub">Memory limit<input type="text" bind:value={editMemoryLimit} disabled={busy} placeholder="2Gi" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
@@ -269,6 +297,10 @@
 							{#if img.builtin}<span class="badge">Stock</span>{/if}
 							{#if img.description}<span class="meta wide">{img.description}</span>{/if}
 							<code class="ref">{img.reference}</code>
+							{#if img.type !== ''}
+								<span class="meta wide">Type {img.type}: follows each deploy.{img.reference !== img.stored_reference ? ' Stored digest:' : ' The deploy builds nothing for it now, so it runs its stored digest.'}</span>
+								{#if img.reference !== img.stored_reference}<code class="ref">{img.stored_reference}</code>{/if}
+							{/if}
 							{#if resourcesOf(img)}<span class="meta wide">Pod resources: {resourcesOf(img)}</span>{/if}
 						</div>
 						<div class="actions">
@@ -312,6 +344,16 @@
 					<input id="image-add-reference" type="text" bind:value={reference} disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="registry/huddle-go-harness-name@sha256:…" aria-describedby="image-add-reference-hint" />
 					<small class="meta" id="image-add-reference-hint">Digest-pinned: what <code>docker/build.sh</code> prints as the catalog reference.</small>
 				</div>
+				{#if types.length > 0}
+					<div class="field">
+						<label for="image-add-type">Type (optional)</label>
+						<select id="image-add-type" value={addType} onchange={(e) => (addType = e.currentTarget.value)} disabled={busy}>
+							<option value="">None (stay on this digest)</option>
+							{#each types as t (t)}<option value={t}>{t}</option>{/each}
+						</select>
+						<small class="meta">A type follows each deploy: it runs the digest CI built for it. The reference is the fallback.</small>
+					</div>
+				{/if}
 				<div class="field resources">
 					<span>Pod resources (optional; empty is the default)</span>
 					<label class="sub">Memory limit<input type="text" bind:value={memoryLimit} disabled={busy} placeholder="2Gi" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
@@ -490,6 +532,7 @@
 	}
 
 	input[type='text'],
+	select,
 	textarea {
 		font: inherit;
 		color: inherit;
@@ -499,6 +542,7 @@
 	}
 
 	input:focus-visible,
+	select:focus-visible,
 	textarea:focus-visible,
 	[tabindex='-1']:focus-visible {
 		outline: 2px solid var(--tone-blue);
@@ -508,6 +552,7 @@
 	/* A phone: fields at 16px so iOS does not zoom on focus; rows stack. */
 	@media (max-width: 640px) {
 		input[type='text'],
+		select,
 		textarea {
 			font-size: 1rem;
 		}

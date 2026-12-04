@@ -1,19 +1,30 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import AdminImages from './AdminImages.svelte';
-import { deleteHarnessImage, listHarnessImageAudit, listHarnessImages, type HarnessImage } from '$lib/api';
+import {
+	createHarnessImage,
+	deleteHarnessImage,
+	listHarnessImageAudit,
+	listHarnessCatalog,
+	patchHarnessImage,
+	type HarnessImage
+} from '$lib/api';
 
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return {
 		...actual,
-		listHarnessImages: vi.fn(),
+		listHarnessCatalog: vi.fn(),
+		createHarnessImage: vi.fn(),
+		patchHarnessImage: vi.fn(),
 		listHarnessImageAudit: vi.fn(),
 		deleteHarnessImage: vi.fn()
 	};
 });
 
-const listMock = vi.mocked(listHarnessImages);
+const listMock = vi.mocked(listHarnessCatalog);
+const createMock = vi.mocked(createHarnessImage);
+const patchMock = vi.mocked(patchHarnessImage);
 const auditMock = vi.mocked(listHarnessImageAudit);
 const deleteMock = vi.mocked(deleteHarnessImage);
 
@@ -36,7 +47,9 @@ const custom: HarnessImage = {
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	listMock.mockResolvedValue([custom]);
+	listMock.mockResolvedValue({ images: [custom], types: ['coding', 'ops'] });
+	createMock.mockResolvedValue(custom);
+	patchMock.mockResolvedValue(custom);
 	auditMock.mockResolvedValue([]);
 	deleteMock.mockResolvedValue(undefined);
 });
@@ -74,5 +87,72 @@ describe('deleting an image (IMM-2803: ConfirmDialog)', () => {
 		fireEvent.keyDown(dialog, { key: 'Escape' });
 		await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 		expect(deleteMock).not.toHaveBeenCalled();
+	});
+});
+
+const stock: HarnessImage = { ...custom, id: '00000000-0000-4000-8000-000000000001', name: 'Stock', builtin: true, stored_reference: '' };
+const typed: HarnessImage = {
+	...custom,
+	id: '44444444-4444-4444-8444-444444444444',
+	name: 'Ops',
+	type: 'ops',
+	reference: 'registry.example/huddle-go-harness-ops@sha256:new',
+	stored_reference: 'registry.example/huddle-go-harness-ops@sha256:old'
+};
+
+describe('an image follows a build type (IMM-3053)', () => {
+	it('adds an image with the chosen type, and sends none for None', async () => {
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
+		const form = await screen.findByRole('form', { name: 'Add an image' });
+		const select = within(form).getByLabelText(/^Type/) as HTMLSelectElement;
+		expect([...select.options].map((o) => o.value)).toEqual(['', 'coding', 'ops']);
+		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'Ops' } });
+		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'registry.example/huddle-go-harness-ops@sha256:abc' } });
+		await fireEvent.change(select, { target: { value: 'ops' } });
+		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+		expect(createMock.mock.calls[0][1]).toMatchObject({ name: 'Ops', type: 'ops' });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
+		const form2 = await screen.findByRole('form', { name: 'Add an image' });
+		await fireEvent.input(within(form2).getByLabelText('Name'), { target: { value: 'Plain' } });
+		await fireEvent.input(within(form2).getByLabelText('Reference'), { target: { value: 'registry.example/huddle-go-harness-plain@sha256:abc' } });
+		await fireEvent.click(within(form2).getByRole('button', { name: 'Add image' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(2));
+		expect(createMock.mock.calls[1][1]).not.toHaveProperty('type');
+	});
+
+	it('shows the type, that it follows each deploy, and both references', async () => {
+		listMock.mockResolvedValue({ images: [stock, typed, custom], types: ['ops'] });
+		render(AdminImages);
+		await screen.findByText(/Type ops: follows each deploy/);
+		expect(screen.getByText(typed.reference)).toBeTruthy();
+		expect(screen.getByText(typed.stored_reference)).toBeTruthy();
+		expect(screen.getAllByText(/follows each deploy/)).toHaveLength(1);
+	});
+
+	it('edits the type, and clearing it sends an empty string', async () => {
+		listMock.mockResolvedValue({ images: [typed], types: ['ops'] });
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Ops' }));
+		const select = (await screen.findByLabelText('Type')) as HTMLSelectElement;
+		expect(select.value).toBe('ops');
+		// Untouched, the form sends nothing: the resolved digest is not saved over the stored one.
+		expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+		await fireEvent.change(select, { target: { value: '' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(patchMock).toHaveBeenCalledWith(undefined, typed.id, { type: '' }));
+	});
+
+	it('keeps a type the deploy stopped building selectable, and offers none for the stock image', async () => {
+		listMock.mockResolvedValue({ images: [stock, { ...typed, reference: typed.stored_reference }], types: ['coding'] });
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Stock' }));
+		expect(screen.queryByLabelText('Type')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Ops' }));
+		const select = (await screen.findByLabelText('Type')) as HTMLSelectElement;
+		expect([...select.options].map((o) => o.value)).toEqual(['', 'coding', 'ops']);
+		expect(select.value).toBe('ops');
 	});
 });

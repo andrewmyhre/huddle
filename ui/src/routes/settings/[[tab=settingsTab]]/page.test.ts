@@ -15,7 +15,7 @@ import {
 	listDirectoryOrganizations,
 	setOrganizationProjectLimit,
 	unblockUser,
-	listHarnessImages,
+	listHarnessCatalog,
 	listInstallProviders,
 	getInstallDefault,
 	listHarnessImageAudit,
@@ -52,7 +52,7 @@ vi.mock('$lib/api', async (importOriginal) => {
 		deleteOrganization: vi.fn(),
 		blockUser: vi.fn(),
 		unblockUser: vi.fn(),
-		listHarnessImages: vi.fn(),
+		listHarnessCatalog: vi.fn(),
 		listInstallProviders: vi.fn(),
 		getInstallDefault: vi.fn(),
 		listHarnessImageAudit: vi.fn(),
@@ -556,7 +556,14 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 	});
 	const stock = image(STOCK, 'Stock harness', { builtin: true, reference: '192.168.77.10:30500/huddle-go-harness-claude:abc' });
 	const coding = image('img-coding', 'coding', { description: 'Go and Node' });
-	const listMock = vi.mocked(listHarnessImages);
+	const catalogMock = vi.mocked(listHarnessCatalog);
+	// The tests give the images; the deploy's types are fixed here.
+	const withTypes = (images: HarnessImage[]) => ({ images, types: ['coding'] });
+	const listMock = {
+		mockResolvedValue: (i: HarnessImage[]) => catalogMock.mockResolvedValue(withTypes(i)),
+		mockResolvedValueOnce: (i: HarnessImage[]) => catalogMock.mockResolvedValueOnce(withTypes(i)),
+		mockRejectedValue: (e: unknown) => catalogMock.mockRejectedValue(e)
+	};
 	const auditMock = vi.mocked(listHarnessImageAudit);
 	const createMock = vi.mocked(createHarnessImage);
 	const patchMock = vi.mocked(patchHarnessImage);
@@ -582,7 +589,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		render(Page);
 		await screen.findByText('You do not have access to this page.');
 		expect(screen.queryByRole('region', { name: 'Images' })).toBeNull();
-		expect(listMock).not.toHaveBeenCalled();
+		expect(catalogMock).not.toHaveBeenCalled();
 	});
 
 	it('lists the catalog with the stock image labelled and not deletable, and the audit', async () => {
@@ -615,7 +622,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		await fireEvent.click(add);
 		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { name: 'media', reference: ref, description: 'ffmpeg' }));
 		expect((await screen.findByRole('status')).textContent).toContain('Added media');
-		expect(listMock).toHaveBeenCalledTimes(2);
+		expect(catalogMock).toHaveBeenCalledTimes(2);
 		expect(auditMock).toHaveBeenCalledTimes(2);
 	});
 
@@ -836,7 +843,8 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 	});
 
 	it('moves focus to the confirmation once a deleted row is gone', async () => {
-		listMock.mockResolvedValueOnce([stock, coding]).mockResolvedValue([stock]);
+		listMock.mockResolvedValueOnce([stock, coding]);
+		listMock.mockResolvedValue([stock]);
 		render(Page);
 		await openImages();
 		fireEvent.click(screen.getByRole('button', { name: 'Delete coding' }));

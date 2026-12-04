@@ -4896,10 +4896,18 @@
               "$ref": "#/components/schemas/HarnessImage"
             },
             "type": "array"
+          },
+          "types": {
+            "description": "The build types this deploy builds (IMM-3053), sorted: what an image's type may be. Empty when the deploy builds none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "images"
+          "images",
+          "types"
         ],
         "type": "object"
       },
