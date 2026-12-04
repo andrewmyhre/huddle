@@ -28,6 +28,8 @@ const custom: HarnessImage = {
 	memory_request: '',
 	name: 'Custom Toolbox',
 	reference: 'registry.example/tools@sha256:abc',
+	stored_reference: 'registry.example/tools@sha256:abc',
+	type: '',
 	updated_at: '2026-01-01T00:00:00Z',
 	updated_by: 'u'
 };

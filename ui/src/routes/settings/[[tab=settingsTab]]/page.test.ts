@@ -542,6 +542,8 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		name,
 		description: '',
 		reference: `192.168.77.10:30500/huddle-go-harness-${name}@sha256:${'a'.repeat(64)}`,
+		stored_reference: `192.168.77.10:30500/huddle-go-harness-${name}@sha256:${'a'.repeat(64)}`,
+		type: '',
 		builtin: false,
 		memory_limit: '',
 		memory_request: '',

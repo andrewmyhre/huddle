@@ -1936,6 +1936,11 @@
             "maxLength": 255,
             "minLength": 1,
             "type": "string"
+          },
+          "type": {
+            "description": "Optional build type (a docker/\u003ctype\u003e folder such as coding or ops) the image follows: it then launches the digest the deploy built for that type. 422 for a type this deploy does not build. The reference stays required, as the fallback.",
+            "maxLength": 32,
+            "type": "string"
           }
         },
         "required": [
@@ -3510,7 +3515,15 @@
             "type": "string"
           },
           "reference": {
-            "description": "The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none.",
+            "description": "The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. For an image with a type the deploy builds, the digest the deploy built for that type (IMM-3053).",
+            "type": "string"
+          },
+          "stored_reference": {
+            "description": "The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The build type (a docker/\u003ctype\u003e folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build.",
             "type": "string"
           },
           "updated_at": {
@@ -3526,6 +3539,8 @@
           "name",
           "description",
           "reference",
+          "type",
+          "stored_reference",
           "builtin",
           "memory_limit",
           "memory_request",
@@ -6288,6 +6303,11 @@
           "reference": {
             "description": "Omit to keep. Refused for the stock image. Projects that allow the image run the new reference from their next launch.",
             "maxLength": 255,
+            "type": "string"
+          },
+          "type": {
+            "description": "Omit to keep. Null or an empty string returns the image to its own pinned digest. A build type this deploy builds makes it follow the deploy; 422 for any other.",
+            "maxLength": 32,
             "type": "string"
           }
         },

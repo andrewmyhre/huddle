@@ -694,6 +694,15 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		}
 	}
 	d.images = server.NewHarnessImageAPI(pool, cfg.LabClaudeImage, cfg.KubeImagePrefix, cfg.KubeImageRegistryScheme, log)
+	// The catalog images this deploy built, one per docker/<type>: a catalog
+	// image with a type follows them (IMM-3053).
+	typeImages, err := settings.ParseTypeImages(cfg.KubeTypeImages)
+	if err == nil {
+		err = d.images.WithTypeImages(typeImages)
+	}
+	if err != nil {
+		return fmt.Errorf("HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES: %w", err)
+	}
 	// A create runs the image it chose or the project's default, stored on
 	// the session for every resume (IMM-2483).
 	d.sessionAPI.WithImages(d.images.LaunchImage, d.images.InCatalog, d.images.StockReference())

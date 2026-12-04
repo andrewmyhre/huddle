@@ -6163,6 +6163,8 @@ export interface components {
             name: string;
             /** @description The allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold the digest (422 if not, 503 when it cannot be asked). */
             reference: string;
+            /** @description Optional build type (a docker/<type> folder such as coding or ops) the image follows: it then launches the digest the deploy built for that type. 422 for a type this deploy does not build. The reference stays required, as the fallback. */
+            type?: string;
         };
         CreateInstallTokenInputBody: {
             /**
@@ -6802,8 +6804,12 @@ export interface components {
             /** @description The memory request of a pod running this image. Empty is the driver's default, 512Mi. */
             memory_request: string;
             name: string;
-            /** @description The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. */
+            /** @description The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. For an image with a type the deploy builds, the digest the deploy built for that type (IMM-3053). */
             reference: string;
+            /** @description The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image. */
+            stored_reference: string;
+            /** @description The build type (a docker/<type> folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build. */
+            type: string;
             /** Format: date-time */
             updated_at: string;
             updated_by: string;
@@ -7729,6 +7735,8 @@ export interface components {
             name?: string;
             /** @description Omit to keep. Refused for the stock image. Projects that allow the image run the new reference from their next launch. */
             reference?: string;
+            /** @description Omit to keep. Null or an empty string returns the image to its own pinned digest. A build type this deploy builds makes it follow the deploy; 422 for any other. */
+            type?: string;
         };
         PatchOrganizationInputBody: {
             /** @description Omit to keep. Not null. */

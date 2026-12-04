@@ -92,8 +92,8 @@ func TestEveryKeyIsDeclaredOnce(t *testing.T) {
 	}
 	// 34 settings before the files access mode (IMM-2422); a new key is a
 	// deliberate change here and in the deploy manifests' checks.
-	if len(want) != 52 {
-		t.Errorf("%d keys, want the 52 settings (35, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
+	if len(want) != 53 {
+		t.Errorf("%d keys, want the 53 settings (35, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
 	}
 	for k := range want {
 		flag := strings.ReplaceAll(k, "_", "-")
@@ -588,6 +588,27 @@ func TestInviteEmailConfig(t *testing.T) {
 	for _, f := range []string{"public-url", "invite-email-from", "ses-region"} {
 		if serve.Flags().Lookup(f) == nil {
 			t.Errorf("--%s is missing", f)
+		}
+	}
+}
+
+// TestTypeImagesConfig (IMM-3053): none by default, type=reference pairs
+// parsed with spaces trimmed, and a malformed or repeated entry refused
+// naming the setting.
+func TestTypeImagesConfig(t *testing.T) {
+	clearEnv(t, AppKeys...)
+	if got := mustLoad(t).KubeTypeImages; got != "" {
+		t.Errorf("default types = %q, want none", got)
+	}
+	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES", " coding=r/huddle-go-harness-coding@sha256:aa , ops=r/huddle-go-harness-ops@sha256:bb ")
+	got, err := ParseTypeImages(mustLoad(t).KubeTypeImages)
+	if err != nil || len(got) != 2 || got["coding"] != "r/huddle-go-harness-coding@sha256:aa" || got["ops"] != "r/huddle-go-harness-ops@sha256:bb" {
+		t.Errorf("types = %v", got)
+	}
+	for _, bad := range []string{"coding", "coding=", "Coding=r/x", "a/b=r/x", "ops=r/x,ops=r/y", "ops=r/x,,media=r/y"} {
+		t.Setenv("HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES", bad)
+		if _, err := load(t); err == nil || !strings.Contains(err.Error(), "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES") {
+			t.Errorf("Load with %q = %v, want a refusal naming the setting", bad, err)
 		}
 	}
 }

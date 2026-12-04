@@ -177,7 +177,7 @@ func TestDeployDevStep(t *testing.T) {
 
 	// IMM-2531: the builds run beside the checks, so deploy-dev is the one
 	// step that waits for both. A red check must still block the deploy.
-	for _, d := range []string{"test", "test-db-1", "test-db-2", "test-server-1", "test-server-2", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "build-api", "build-ui", "build-harness-claude", "build-files"} {
+	for _, d := range []string{"test", "test-db-1", "test-db-2", "test-server-1", "test-server-2", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "build-api", "build-ui", "build-harness-claude", "build-catalog-images", "build-files"} {
 		if !slices.Contains(step.DependsOn, d) {
 			t.Errorf("deploy-dev depends_on = %v, missing %q", step.DependsOn, d)
 		}
@@ -1518,6 +1518,83 @@ func TestNoWoodpeckerPullRequestTrigger(t *testing.T) {
 		code, _, _ := strings.Cut(line, "#")
 		if strings.Contains(code, "pull_request") {
 			t.Errorf(".woodpecker.yml line %d still spells a pull request event: %s", n+1, strings.TrimSpace(line))
+		}
+	}
+}
+
+// TestBuildCatalogImagesStep pins IMM-3053: every docker/<type> catalog image
+// is rebuilt on the commit's stock harness digest in one sequential step that
+// waits for build-harness-claude, pushes by digest, hands the type=reference
+// list to deploy-dev and holds no credential but the registry.
+func TestBuildCatalogImagesStep(t *testing.T) {
+	step := pipelineStepNamed(t, "build-catalog-images")
+	if want := []map[string]string{{"event": "push", "branch": "main"}}; !reflect.DeepEqual(step.When, want) {
+		t.Errorf("build-catalog-images when = %v, want exactly %v (push to main only)", step.When, want)
+	}
+	if !reflect.DeepEqual(step.DependsOn, []string{"build-harness-claude"}) {
+		t.Errorf("build-catalog-images depends_on = %v, want [build-harness-claude]: its base is that step's digest", step.DependsOn)
+	}
+	wantDeploySecret(t, "build-catalog-images", step, "REGISTRY", "huddle_go_registry")
+	for k := range step.Environment {
+		if k != "REGISTRY" && k != "BUILDKIT_HOST" {
+			t.Errorf("build-catalog-images environment holds %q: it may hold the registry and buildkit address only", k)
+		}
+	}
+	cmds := strings.Join(step.Commands, "\n")
+	for _, w := range []string{
+		"for DF in docker/*/Dockerfile; do",
+		`--opt build-arg:HARNESS_IMAGE="$${BASE}"`,
+		`BASE="$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}"`,
+		"/huddle-go-harness-$${TYPE}:$${CI_COMMIT_SHA}",
+		"push=true",
+		"--metadata-file /tmp/image.json",
+		`grep -Eq '^sha256:[0-9a-f]{64}$'`,
+		"> .type-images",
+	} {
+		if !strings.Contains(cmds, w) {
+			t.Errorf("build-catalog-images commands are missing %q", w)
+		}
+	}
+	if strings.Contains(cmds, " & ") {
+		t.Error("build-catalog-images backgrounds a build: the types must build one after another")
+	}
+	// deploy-dev renders the list into api.yaml and records it for prod;
+	// deploy-prod renders what was recorded.
+	dev := strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n")
+	prod := strings.Join(pipelineStepNamed(t, "deploy-prod").Commands, "\n")
+	for name, c := range map[string]string{"deploy-dev": dev, "deploy-prod": prod} {
+		for _, w := range []string{"s#types-set-by-pipeline#$${TYPE_IMAGES}#", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value:"} {
+			if !strings.Contains(c, w) {
+				t.Errorf("%s commands are missing %q", name, w)
+			}
+		}
+	}
+	if !strings.Contains(dev, `\"types\":\"$${TYPE_IMAGES}\"`) || !strings.Contains(prod, "{.data.types}") {
+		t.Error("deploy-dev must record the list in the digests ConfigMap and deploy-prod must read it back")
+	}
+	// Every docker/<type> folder with a Dockerfile is a valid type name, so
+	// the step's own name check cannot fail a build on a folder name.
+	dirs, err := filepath.Glob("docker/*/Dockerfile")
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("docker/*/Dockerfile = %v, %v", dirs, err)
+	}
+	for _, d := range dirs {
+		if typ := filepath.Base(filepath.Dir(d)); !regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`).MatchString(typ) {
+			t.Errorf("%s: %q is not a valid catalog type name", d, typ)
+		}
+	}
+}
+
+// TestTypeImagesPlaceholderInEveryApiManifest: both api manifests carry the
+// placeholder the pipelines render, once.
+func TestTypeImagesPlaceholderInEveryApiManifest(t *testing.T) {
+	for _, env := range []string{"dev", "prod"} {
+		b, err := os.ReadFile("deploy/" + env + "/api.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(b), `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "types-set-by-pipeline"`); n != 1 {
+			t.Errorf("deploy/%s/api.yaml carries the type images placeholder %d times, want 1", env, n)
 		}
 	}
 }
