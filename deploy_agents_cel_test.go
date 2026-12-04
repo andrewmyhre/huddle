@@ -930,6 +930,65 @@ func TestAgentsPolicyRefusesNetworkPolicyMutants(t *testing.T) {
 	mustRefuse(t, "delete default-deny", nps.eval(t, "DELETE", celAPIUser, nil, deny))
 }
 
+// TestAgentsQuotaCapsStorage pins the storage totals of both
+// agents-namespace.yaml manifests (IMM-3041): requests.storage covers the
+// broker's static 1Ti root claim, the per-project, volume and repo claims and
+// the headroom set out in the manifest header, and the claim count is capped.
+// Dev and prod must match.
+func TestAgentsQuotaCapsStorage(t *testing.T) {
+	got := map[string]map[string]string{}
+	for _, dir := range []string{"deploy/dev", "deploy/prod"} {
+		data, err := readManifest(dir + "/agents-namespace.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := yaml.NewDecoder(strings.NewReader(string(data)))
+		for {
+			var doc struct {
+				Kind string `yaml:"kind"`
+				Spec struct {
+					Hard map[string]string `yaml:"hard"`
+				} `yaml:"spec"`
+			}
+			if err := dec.Decode(&doc); err != nil {
+				break
+			}
+			if doc.Kind == "ResourceQuota" {
+				got[dir] = doc.Spec.Hard
+			}
+		}
+		hard := got[dir]
+		// 1Ti broker claim + 300Gi project claims + 500Gi volumes + 1000Gi
+		// repo workspaces + about 2Gi auth claims, plus headroom: 3Ti.
+		committed := resource.MustParse("2826Gi")
+		storage, ok := hard["requests.storage"]
+		if !ok {
+			t.Errorf("%s: quota has no requests.storage", dir)
+			continue
+		}
+		q := resource.MustParse(storage)
+		if q.Cmp(resource.MustParse("3Ti")) != 0 {
+			t.Errorf("%s: requests.storage = %s, want 3Ti", dir, storage)
+		}
+		if q.Cmp(committed) <= 0 {
+			t.Errorf("%s: requests.storage %s leaves no headroom over the %s the header counts", dir, storage, committed.String())
+		}
+		// A repo claim at the 1Ti install maximum must fit beside the broker's
+		// 1Ti, and the quota must still refuse a third.
+		if q.Cmp(resource.MustParse("2Ti")) < 0 || q.Cmp(resource.MustParse("3Ti")) >= 1 {
+			t.Errorf("%s: requests.storage %s outside the 2Ti-3Ti band", dir, storage)
+		}
+		if hard["persistentvolumeclaims"] != "400" {
+			t.Errorf("%s: persistentvolumeclaims = %q, want 400", dir, hard["persistentvolumeclaims"])
+		}
+	}
+	for _, key := range []string{"requests.storage", "persistentvolumeclaims"} {
+		if got["deploy/dev"][key] != got["deploy/prod"][key] {
+			t.Errorf("%s differs: dev %q, prod %q", key, got["deploy/dev"][key], got["deploy/prod"][key])
+		}
+	}
+}
+
 // quotaHarnessPods is how many harness pods the namespace's ResourceQuota
 // admits at once (IMM-2651): one per sub-agent headroom slot, plus the broker
 // is counted on top of it.
