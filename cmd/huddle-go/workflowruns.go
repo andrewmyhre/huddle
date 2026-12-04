@@ -9,12 +9,13 @@ import (
 // The workflow run routes (IMM-3034, epic IMM-3032): a project's runs of its
 // organization's workflows under /projects/{projectID}/workflow-runs. Unlike
 // the authoring routes these are PROJECT routes: Workflows: Run starts and
-// cancels a run, Workflows: Read lists and reads them, both held in the
-// project by the Contributor and every role that inherits it (docs/roles.md).
+// cancels a run, WorkflowRuns: Read lists and reads them. The Contributor and
+// every role that inherits it hold both; the organization-scoped Workflow
+// Manager holds neither (docs/roles.md).
 // No token holds either, and every handler refuses one.
 var (
-	workflowsRunInProject  = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Run})
-	workflowsReadInProject = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Read})
+	workflowsRunInProject = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Run})
+	workflowRunsRead      = server.InProject(server.Permission{Resource: server.WorkflowRuns, Verb: server.Read})
 )
 
 const (
@@ -29,8 +30,8 @@ func registerWorkflowRuns(router *server.Router, a *server.WorkflowRunAPI) error
 		server.Register(router, server.Operation{
 			OperationID: "list-workflow-runs", Method: http.MethodGet, Path: server.ProjectWorkflowRunsPath,
 			Summary:     "List a project's workflow runs",
-			Description: "The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and limit (1 to 200, default 50) bounds it. Everyone who may read workflows in the project sees every run, not only their own. Needs Workflows: Read" + workflowRunReadNeeds,
-			Tags:        tags, Permission: workflowsReadInProject,
+			Description: "The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read" + workflowRunReadNeeds,
+			Tags:        tags, Permission: workflowRunsRead,
 		}, a.List),
 		server.Register(router, server.Operation{
 			OperationID: "start-workflow-run", Method: http.MethodPost, Path: server.ProjectWorkflowRunsPath,
@@ -41,8 +42,8 @@ func registerWorkflowRuns(router *server.Router, a *server.WorkflowRunAPI) error
 		server.Register(router, server.Operation{
 			OperationID: "get-workflow-run", Method: http.MethodGet, Path: server.ProjectWorkflowRunPath,
 			Summary:     "Read one workflow run",
-			Description: "The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs Workflows: Read" + workflowRunReadNeeds,
-			Tags:        tags, Permission: workflowsReadInProject,
+			Description: "The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read" + workflowRunReadNeeds,
+			Tags:        tags, Permission: workflowRunsRead,
 		}, a.Get),
 		server.Register(router, server.Operation{
 			OperationID: "cancel-workflow-run", Method: http.MethodPost, Path: server.ProjectWorkflowRunCancelPath,

@@ -20,12 +20,12 @@ describe('the workflow runs registry client (IMM-3034)', () => {
 	it('lists, starts, reads and cancels over the project’s run routes, with the verbs the server declares', async () => {
 		const a = answering(json(200, { runs: [{ id: R }], run: { id: R, status: 'pending' } }));
 		const reg = workflowRunsRegistry('acme-app', a.client);
-		expect(await reg.list({ workflowID: W, limit: 5 })).toEqual([{ id: R }]);
+		expect(await reg.list({ workflowID: W, limit: 5, status: 'failed', before: '1_x' })).toEqual([{ id: R }]);
 		await reg.start(W, { issue: 'IMM-1' });
 		await reg.get(R);
 		await reg.cancel(R);
 		expect(a.seen.map((r) => `${r.method} ${new URL(r.url).pathname}${new URL(r.url).search}`)).toEqual([
-			`GET /api/v1/projects/acme-app/workflow-runs?workflow_id=${W}&limit=5`,
+			`GET /api/v1/projects/acme-app/workflow-runs?workflow_id=${W}&status=failed&limit=5&before=1_x`,
 			'POST /api/v1/projects/acme-app/workflow-runs',
 			`GET /api/v1/projects/acme-app/workflow-runs/${R}`,
 			`POST /api/v1/projects/acme-app/workflow-runs/${R}/cancel`

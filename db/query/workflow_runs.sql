@@ -22,12 +22,18 @@ RETURNING *;
 
 -- name: ListWorkflowRuns :many
 -- Newest first, at most row_limit, without the snapshot (it is large and the
--- list does not show it). workflow_id NULL means every workflow.
+-- list does not show it). workflow_id and status NULL mean every one. The keyset
+-- cursor is the (created_at, id) of the last row of the previous page: both
+-- before_* NULL is the first page. It walks workflow_runs_project_created.
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at
 FROM workflow_runs r
 WHERE r.project_id = sqlc.arg(project_id)
   AND (sqlc.narg(workflow_id)::uuid IS NULL OR r.workflow_id = sqlc.narg(workflow_id)::uuid)
+  AND (sqlc.narg(status)::text IS NULL OR r.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(before_created_at)::timestamptz IS NULL
+       OR r.created_at < sqlc.narg(before_created_at)::timestamptz
+       OR (r.created_at = sqlc.narg(before_created_at)::timestamptz AND r.id > sqlc.narg(before_id)::uuid))
 ORDER BY r.created_at DESC, r.id
 LIMIT sqlc.arg(row_limit);
 

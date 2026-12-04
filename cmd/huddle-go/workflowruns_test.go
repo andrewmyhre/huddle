@@ -17,8 +17,8 @@ import (
 // routes, decided by the real route table, the real role definitions and a
 // memory enforcer. They are PROJECT routes: Workflows: Run starts and cancels,
 // Workflows: Read lists and reads, so every member of the project (a
-// Contributor and above) sees every run. A Workflow Manager reads them but
-// cannot start or cancel, and a Provider Manager reaches none. The authoring matrices in
+// Contributor and above) sees every run. A Workflow Manager reaches none of them
+// and nor does a Provider Manager. The authoring matrices in
 // workflows_test.go see only the /workflows paths, so these four are pinned
 // here.
 func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
@@ -73,12 +73,13 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 	// Each route is at its path with exactly the permission its verb names, in the project.
 	wantPerm := map[string]struct {
 		method, path string
+		resource     server.Resource
 		verb         server.Verb
 	}{
-		"list-workflow-runs":  {"GET", "/api/v1/projects/{projectID}/workflow-runs", server.Read},
-		"get-workflow-run":    {"GET", "/api/v1/projects/{projectID}/workflow-runs/{runID}", server.Read},
-		"start-workflow-run":  {"POST", "/api/v1/projects/{projectID}/workflow-runs", server.Run},
-		"cancel-workflow-run": {"POST", "/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel", server.Run},
+		"list-workflow-runs":  {"GET", "/api/v1/projects/{projectID}/workflow-runs", server.WorkflowRuns, server.Read},
+		"get-workflow-run":    {"GET", "/api/v1/projects/{projectID}/workflow-runs/{runID}", server.WorkflowRuns, server.Read},
+		"start-workflow-run":  {"POST", "/api/v1/projects/{projectID}/workflow-runs", server.Workflows, server.Run},
+		"cancel-workflow-run": {"POST", "/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel", server.Workflows, server.Run},
 	}
 	for id, w := range wantPerm {
 		r, ok := routes[id]
@@ -89,8 +90,8 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 		if r.Method != w.method || r.Path != w.path {
 			t.Errorf("%s is %s %s, want %s %s", id, r.Method, r.Path, w.method, w.path)
 		}
-		if r.Permission.Resource != server.Workflows || r.Permission.Verb != w.verb {
-			t.Errorf("%s needs %s: %s, want Workflows: %s", id, r.Permission.Resource, r.Permission.Verb, w.verb)
+		if r.Permission.Resource != w.resource || r.Permission.Verb != w.verb {
+			t.Errorf("%s needs %s: %s, want %s: %s", id, r.Permission.Resource, r.Permission.Verb, w.resource, w.verb)
 		}
 		if !server.IsProjectScoped(r.Permission) || server.IsOrganizationScoped(r.Permission) {
 			t.Errorf("%s is not project-scoped", id)
@@ -100,16 +101,15 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 	all := append(append([]string{}, reads...), "start-workflow-run", "cancel-workflow-run")
 	// Everyone who is a member of the project, or an organization role that
 	// inherits Contributor, reads and runs. The Workflow Manager holds
-	// Workflows: Read in the organization, and an organization binding reaches
-	// every project of it, so it READS the runs of the organization's projects
-	// but cannot start or cancel one (it holds no Run): a consequence of
-	// "everyone with Workflows: Read in the project sees runs" that
-	// docs/workflows.md records. A Provider Manager and the install Admin reach
-	// none.
+	// Workflows: Read at the organization, which reaches every project of it,
+	// so the read routes check WorkflowRuns: Read instead, which only the
+	// project roles hold (the owner's "project readers see runs"): it reaches
+	// none of these routes, and it cannot start or cancel either. A Provider
+	// Manager and the install Admin reach none.
 	want := map[string][]string{
 		"contributor":      all,
 		"pm":               all,
-		"workflow-manager": reads,
+		"workflow-manager": nil,
 		"org-manager":      all,
 		"org-admin":        all,
 		"provider-manager": nil,

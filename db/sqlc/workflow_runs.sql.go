@@ -232,14 +232,21 @@ SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r
 FROM workflow_runs r
 WHERE r.project_id = $1
   AND ($2::uuid IS NULL OR r.workflow_id = $2::uuid)
+  AND ($3::text IS NULL OR r.status = $3::text)
+  AND ($4::timestamptz IS NULL
+       OR r.created_at < $4::timestamptz
+       OR (r.created_at = $4::timestamptz AND r.id > $5::uuid))
 ORDER BY r.created_at DESC, r.id
-LIMIT $3
+LIMIT $6
 `
 
 type ListWorkflowRunsParams struct {
-	ProjectID  pgtype.UUID
-	WorkflowID pgtype.UUID
-	RowLimit   int32
+	ProjectID       pgtype.UUID
+	WorkflowID      pgtype.UUID
+	Status          pgtype.Text
+	BeforeCreatedAt pgtype.Timestamptz
+	BeforeID        pgtype.UUID
+	RowLimit        int32
 }
 
 type ListWorkflowRunsRow struct {
@@ -258,9 +265,18 @@ type ListWorkflowRunsRow struct {
 }
 
 // Newest first, at most row_limit, without the snapshot (it is large and the
-// list does not show it). workflow_id NULL means every workflow.
+// list does not show it). workflow_id and status NULL mean every one. The keyset
+// cursor is the (created_at, id) of the last row of the previous page: both
+// before_* NULL is the first page. It walks workflow_runs_project_created.
 func (q *Queries) ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error) {
-	rows, err := q.db.Query(ctx, listWorkflowRuns, arg.ProjectID, arg.WorkflowID, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listWorkflowRuns,
+		arg.ProjectID,
+		arg.WorkflowID,
+		arg.Status,
+		arg.BeforeCreatedAt,
+		arg.BeforeID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

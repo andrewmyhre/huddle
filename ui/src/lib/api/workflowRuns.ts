@@ -25,7 +25,9 @@ const problemOf = (error: unknown): Problem => (error && typeof error === 'objec
 
 export interface WorkflowRunsRegistry {
 	/** Newest first; `workflowID` narrows it to one workflow. */
-	list(opts?: { workflowID?: string; limit?: number }): Promise<WorkflowRun[]>;
+	list(opts?: { workflowID?: string; status?: WorkflowRun['status']; limit?: number; before?: string }): Promise<WorkflowRun[]>;
+	/** One page and the cursor of the next (absent on the last page); pass it back as `before`. */
+	page(opts?: { workflowID?: string; status?: WorkflowRun['status']; limit?: number; before?: string }): Promise<{ runs: WorkflowRun[]; nextBefore?: string }>;
 	get(runID: string): Promise<WorkflowRunDetail>;
 	/** `inputs` is a value for each declared input, by name. */
 	start(workflowID: string, inputs?: Record<string, string>): Promise<WorkflowRunDetail>;
@@ -40,11 +42,19 @@ export function workflowRunsRegistry(projectID: string, client?: ApiClient): Wor
 	const fail = (what: string, response: Response, error: unknown) => new ApiError(response.status, `${what} ${where}`, problemOf(error));
 	const ids = (runID?: string) => ({ path: { projectID, ...(runID ? { runID } : {}) } });
 	return {
-		async list(opts = {}) {
-			const query = { ...(opts.workflowID ? { workflow_id: opts.workflowID } : {}), ...(opts.limit ? { limit: opts.limit } : {}) };
+		async page(opts = {}) {
+			const query = {
+				...(opts.workflowID ? { workflow_id: opts.workflowID } : {}),
+				...(opts.status ? { status: opts.status } : {}),
+				...(opts.limit ? { limit: opts.limit } : {}),
+				...(opts.before ? { before: opts.before } : {})
+			};
 			const { data, error, response } = await c.GET(WORKFLOW_RUNS_PATH, { params: { ...ids(), query } });
 			if (!response.ok || !data) throw fail('GET', response, error);
-			return (data.runs ?? []) as WorkflowRun[];
+			return { runs: (data.runs ?? []) as WorkflowRun[], nextBefore: data.next_before || undefined };
+		},
+		async list(opts = {}) {
+			return (await this.page(opts)).runs;
 		},
 		async get(runID) {
 			const { data, error, response } = await c.GET(WORKFLOW_RUN_PATH, { params: ids(runID) });

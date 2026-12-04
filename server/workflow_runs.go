@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,8 +28,9 @@ import (
 //
 // These are PROJECT routes, because a project runs its organization's
 // workflows (docs/workflows.md). Starting and cancelling need Workflows: Run
-// in the project, reading and listing need Workflows: Read in the project, so
-// everyone with Workflows: Read in the project sees every run of the project
+// in the project, reading and listing need WorkflowRuns: Read in the project (the
+// Contributor and above, never the organization-scoped Workflow Manager), so
+// everyone who may read agents in the project sees every run of the project
 // and its step sessions (owner decision 2026-12-04), not only the person who
 // started it. A run is found only through its project: every query names the
 // project, so another project's run is a 404.
@@ -323,7 +325,7 @@ type workflowRunStore interface {
 	// such workflow.
 	Snapshot(ctx context.Context, project, workflow pgtype.UUID) (WorkflowRunSnapshot, error)
 	Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error)
-	List(ctx context.Context, project, workflow pgtype.UUID, limit int32) ([]sqlc.ListWorkflowRunsRow, error)
+	List(ctx context.Context, p sqlc.ListWorkflowRunsParams) ([]sqlc.ListWorkflowRunsRow, error)
 	Get(ctx context.Context, project, id pgtype.UUID) (runRow, error)
 	Cancel(ctx context.Context, project, id pgtype.UUID, actor string) (sqlc.WorkflowRun, error)
 }
@@ -374,8 +376,8 @@ func (s pgWorkflowRunStore) Insert(ctx context.Context, in insertRunIn) (sqlc.Wo
 	return r, err
 }
 
-func (s pgWorkflowRunStore) List(ctx context.Context, project, workflow pgtype.UUID, limit int32) ([]sqlc.ListWorkflowRunsRow, error) {
-	return s.Queries.ListWorkflowRuns(ctx, sqlc.ListWorkflowRunsParams{ProjectID: project, WorkflowID: workflow, RowLimit: limit})
+func (s pgWorkflowRunStore) List(ctx context.Context, p sqlc.ListWorkflowRunsParams) ([]sqlc.ListWorkflowRunsRow, error) {
+	return s.Queries.ListWorkflowRuns(ctx, p)
 }
 
 func (s pgWorkflowRunStore) Get(ctx context.Context, project, id pgtype.UUID) (runRow, error) {
@@ -455,7 +457,9 @@ func (a *WorkflowRunAPI) WithRunner(r WorkflowRunner) *WorkflowRunAPI {
 type WorkflowRunsInput struct {
 	ProjectID  string `path:"projectID" doc:"The project's id or its slug."`
 	WorkflowID string `query:"workflow_id" required:"false" format:"uuid" doc:"Only the runs of this workflow."`
+	Status     string `query:"status" required:"false" enum:"pending,running,finished,failed,cancelled" doc:"Only the runs in this status."`
 	Limit      int    `query:"limit" required:"false" minimum:"1" maximum:"200" default:"50" doc:"At most this many runs, newest first."`
+	Before     string `query:"before" required:"false" doc:"The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned."`
 }
 
 // WorkflowRunInput names one run.
@@ -476,7 +480,8 @@ type StartWorkflowRunInput struct {
 // ListWorkflowRunsOutput is a project's runs, newest first.
 type ListWorkflowRunsOutput struct {
 	Body struct {
-		Runs []WorkflowRun `json:"runs"`
+		Runs       []WorkflowRun `json:"runs"`
+		NextBefore string        `json:"next_before,omitempty" required:"false" doc:"Present when there may be older runs: pass it as before for the next page. Absent on the last page."`
 	}
 }
 
@@ -508,6 +513,22 @@ func (a *WorkflowRunAPI) project(ctx context.Context, raw string) (pgtype.UUID, 
 	return id, nil
 }
 
+// runCursor is the keyset cursor of a list: the created_at (microseconds, as
+// Postgres keeps it) and id of the last run of a page.
+func runCursor(t time.Time, id pgtype.UUID) string {
+	return strconv.FormatInt(t.UnixMicro(), 10) + "_" + uuidString(id)
+}
+
+func parseRunCursor(s string) (pgtype.Timestamptz, pgtype.UUID, error) {
+	us, id, ok := strings.Cut(s, "_")
+	n, err := strconv.ParseInt(us, 10, 64)
+	u, uerr := parseUUID(id)
+	if !ok || err != nil || uerr != nil || !u.Valid {
+		return pgtype.Timestamptz{}, pgtype.UUID{}, errors.New("bad cursor")
+	}
+	return pgtype.Timestamptz{Time: time.UnixMicro(n).UTC(), Valid: true}, u, nil
+}
+
 func parseRunID(raw string) (pgtype.UUID, error) {
 	u, err := parseUUID(raw)
 	if err != nil || !u.Valid {
@@ -537,11 +558,26 @@ func (a *WorkflowRunAPI) List(ctx context.Context, in *WorkflowRunsInput) (*List
 	} else if limit > maxRunListLimit {
 		limit = maxRunListLimit
 	}
-	rows, err := a.store.List(ctx, project, workflow, int32(limit))
+	p := sqlc.ListWorkflowRunsParams{ProjectID: project, WorkflowID: workflow, RowLimit: int32(limit) + 1}
+	if in.Status != "" {
+		p.Status = pgtype.Text{String: in.Status, Valid: true}
+	}
+	if in.Before != "" {
+		if p.BeforeCreatedAt, p.BeforeID, err = parseRunCursor(in.Before); err != nil {
+			return nil, huma.Error422UnprocessableEntity("before is not a cursor this API returned")
+		}
+	}
+	// One more than asked for says whether there is an older page.
+	rows, err := a.store.List(ctx, p)
 	if err != nil {
 		return nil, a.internal(ctx, "list workflow runs", err)
 	}
 	out := &ListWorkflowRunsOutput{}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		out.Body.NextBefore = runCursor(last.CreatedAt.Time, last.ID)
+	}
 	out.Body.Runs = make([]WorkflowRun, 0, len(rows))
 	for _, r := range rows {
 		out.Body.Runs = append(out.Body.Runs, runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt))

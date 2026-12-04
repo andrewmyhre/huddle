@@ -101,6 +101,11 @@ CREATE TABLE workflow_run_steps (
     CONSTRAINT workflow_run_steps_run_fkey FOREIGN KEY (run_id) REFERENCES workflow_runs(id) ON DELETE CASCADE,
     CONSTRAINT workflow_run_steps_seq_key UNIQUE (run_id, seq),
     CONSTRAINT workflow_run_steps_seq_check CHECK (seq >= 0),
+    -- The engine's cap on a step's structured output: 64 KiB, measured as
+    -- pg_column_size of the value being written (before TOAST compresses it). The engine must refuse or
+    -- truncate a larger output itself and fail the step with a readable error,
+    -- because this CHECK would otherwise fail the write.
+    CONSTRAINT workflow_run_steps_output_check CHECK (output IS NULL OR pg_column_size(output) <= 65536),
     CONSTRAINT workflow_run_steps_status_check CHECK (status IN ('pending', 'running', 'finished', 'failed', 'cancelled'))
 );
 

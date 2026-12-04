@@ -613,3 +613,141 @@ func TestWorkflowInputsAndStepProfileOverPostgres(t *testing.T) {
 		t.Error("the table accepted inputs that are not an array")
 	}
 }
+
+// The run list pages by a keyset cursor over (created_at, id) and filters by
+// status (IMM-3034 review), and a step's output is capped by the table.
+func TestWorkflowRunListPagingAndOutputCap(t *testing.T) {
+	t.Parallel()
+	pool := testDBPool(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	newID := func() pgtype.UUID {
+		u, err := newUUID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	org, proj, other := newID(), newID(), newID()
+	if _, err := q.CreateOrganization(ctx, sqlc.CreateOrganizationParams{ID: org, Slug: "wp-a", Name: "o", CreatedBy: testSub}); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range []pgtype.UUID{proj, other} {
+		if _, err := q.CreateProject(ctx, sqlc.CreateProjectParams{ID: p, Slug: "wp-p" + string(rune('a'+i)), Name: "p", CreatedBy: testSub, OrganizationID: org}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wf := newID()
+	if _, err := q.InsertWorkflow(ctx, sqlc.InsertWorkflowParams{ID: wf, OrganizationID: org, Name: "w", CreatedBy: testSub}); err != nil {
+		t.Fatal(err)
+	}
+	// Seven runs at four distinct times: three share the newest instant, so the
+	// cursor must break the tie by id and never skip or repeat one.
+	var ids []pgtype.UUID
+	for i := 0; i < 7; i++ {
+		id := newID()
+		ids = append(ids, id)
+		if _, err := q.InsertWorkflowRun(ctx, sqlc.InsertWorkflowRunParams{ID: id, ProjectID: proj, WorkflowID: wf, Inputs: []byte(`{}`), Snapshot: []byte(`{}`), StartedBy: testSub}); err != nil {
+			t.Fatal(err)
+		}
+		hours := []int{0, 1, 1, 1, 2, 3, 4}[i]
+		if _, err := pool.Exec(ctx, `UPDATE workflow_runs SET created_at = timestamptz '2026-12-01 00:00:00+00' - make_interval(hours => $2) WHERE id = $1`, id, hours); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A run of another project never appears.
+	if _, err := q.InsertWorkflowRun(ctx, sqlc.InsertWorkflowRunParams{ID: newID(), ProjectID: other, WorkflowID: wf, Inputs: []byte(`{}`), Snapshot: []byte(`{}`), StartedBy: testSub}); err != nil {
+		t.Fatal(err)
+	}
+	// Two are failed.
+	if _, err := pool.Exec(ctx, `UPDATE workflow_runs SET status = 'failed', finished_at = now() WHERE id = ANY($1)`, []pgtype.UUID{ids[1], ids[5]}); err != nil {
+		t.Fatal(err)
+	}
+	sctx := noteRequestSession(ctx, &Session{UserID: testSub})
+	api := NewWorkflowRunAPI(pool, nil)
+	page := func(limit int, before, status string) *ListWorkflowRunsOutput {
+		t.Helper()
+		out, err := api.List(sctx, &WorkflowRunsInput{ProjectID: uuidString(proj), Limit: limit, Before: before, Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	var seen []string
+	before, pages := "", 0
+	for {
+		out := page(3, before, "")
+		pages++
+		for _, r := range out.Body.Runs {
+			seen = append(seen, r.ID)
+		}
+		if out.Body.NextBefore == "" {
+			if len(out.Body.Runs) == 0 || pages != 3 {
+				t.Fatalf("last page after %d pages with %d runs, want 3 pages", pages, len(out.Body.Runs))
+			}
+			break
+		}
+		if len(out.Body.Runs) != 3 {
+			t.Fatalf("page %d has %d runs with a next cursor, want 3", pages, len(out.Body.Runs))
+		}
+		before = out.Body.NextBefore
+		if pages > 5 {
+			t.Fatal("paging does not end")
+		}
+	}
+	if len(seen) != 7 {
+		t.Fatalf("paged over %d runs, want 7: %v", len(seen), seen)
+	}
+	uniq := map[string]bool{}
+	for _, s := range seen {
+		uniq[s] = true
+	}
+	if len(uniq) != 7 {
+		t.Errorf("a run was repeated across pages: %v", seen)
+	}
+	// Newest first: ids[0] (the newest instant) is first, ids[6] last; the
+	// three tied runs come in id order.
+	if seen[0] != uuidString(ids[0]) || seen[6] != uuidString(ids[6]) {
+		t.Errorf("order = %v, want the newest first and the oldest last", seen)
+	}
+	tied := []string{seen[1], seen[2], seen[3]}
+	if !(tied[0] < tied[1] && tied[1] < tied[2]) {
+		t.Errorf("runs at one instant = %v, want id order", tied)
+	}
+	// Exactly a full page is the last page: no next cursor.
+	if out := page(7, "", ""); len(out.Body.Runs) != 7 || out.Body.NextBefore != "" {
+		t.Errorf("a page of exactly all the runs = %d with cursor %q, want 7 and none", len(out.Body.Runs), out.Body.NextBefore)
+	}
+	// The status filter composes with paging.
+	f := page(1, "", "failed")
+	if len(f.Body.Runs) != 1 || f.Body.Runs[0].Status != RunFailed || f.Body.NextBefore == "" {
+		t.Fatalf("first failed page = %+v", f.Body)
+	}
+	f2 := page(1, f.Body.NextBefore, "failed")
+	if len(f2.Body.Runs) != 1 || f2.Body.Runs[0].Status != RunFailed || f2.Body.Runs[0].ID == f.Body.Runs[0].ID || f2.Body.NextBefore != "" {
+		t.Fatalf("second failed page = %+v", f2.Body)
+	}
+	if out := page(10, "", "running"); len(out.Body.Runs) != 0 {
+		t.Errorf("running filter listed %d", len(out.Body.Runs))
+	}
+	for _, bad := range []string{"x", "1_x", "x_" + uuidString(ids[0]), "9999999999999999999_" + uuidString(ids[0])} {
+		if _, err := api.List(sctx, &WorkflowRunsInput{ProjectID: uuidString(proj), Before: bad}); wrStatus(err) != http.StatusUnprocessableEntity {
+			t.Errorf("cursor %q: %v, want 422", bad, err)
+		}
+	}
+
+	// The output cap: 64 KiB as stored. Random-ish content does not compress.
+	run := ids[0]
+	step := newID()
+	if _, err := pool.Exec(ctx, `INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, output)
+		SELECT $1, $2, 100, $3, 's', jsonb_build_object('v', string_agg(md5(i::text), '')) FROM generate_series(1, 100) i`, newID(), run, step); err != nil {
+		t.Fatalf("a small output: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, output) VALUES ($1, $2, 1, $3, 's', NULL)`, newID(), run, step); err != nil {
+		t.Fatalf("a NULL output: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, output)
+		SELECT $1, $2, 2, $3, 's', jsonb_build_object('v', string_agg(md5(i::text), '')) FROM generate_series(1, 4000) i`, newID(), run, step); err == nil {
+		t.Error("a 128 KB output was accepted")
+	}
+}

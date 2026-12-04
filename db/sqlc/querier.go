@@ -1279,7 +1279,9 @@ type Querier interface {
 	// The executions of a run in the order they ran.
 	ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunStepsParams) ([]WorkflowRunStep, error)
 	// Newest first, at most row_limit, without the snapshot (it is large and the
-	// list does not show it). workflow_id NULL means every workflow.
+	// list does not show it). workflow_id and status NULL mean every one. The keyset
+	// cursor is the (created_at, id) of the last row of the previous page: both
+	// before_* NULL is the first page. It walks workflow_runs_project_created.
 	ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error)
 	// Every answer of every step of the workflow, by step then place.
 	ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowStepAnswersParams) ([]WorkflowStepAnswer, error)

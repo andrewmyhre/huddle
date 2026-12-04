@@ -5256,6 +5256,10 @@
       "ListWorkflowRunsOutputBody": {
         "additionalProperties": false,
         "properties": {
+          "next_before": {
+            "description": "Present when there may be older runs: pass it as before for the next page. Absent on the last page.",
+            "type": "string"
+          },
           "runs": {
             "items": {
               "$ref": "#/components/schemas/WorkflowRun"
@@ -30604,7 +30608,7 @@
     },
     "/api/v1/projects/{projectID}/workflow-runs": {
       "get": {
-        "description": "The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and limit (1 to 200, default 50) bounds it. Everyone who may read workflows in the project sees every run, not only their own. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.",
+        "description": "The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.",
         "operationId": "list-workflow-runs",
         "parameters": [
           {
@@ -30637,6 +30641,23 @@
             }
           },
           {
+            "description": "Only the runs in this status.",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Only the runs in this status.",
+              "enum": [
+                "pending",
+                "running",
+                "finished",
+                "failed",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "At most this many runs, newest first.",
             "explode": false,
             "in": "query",
@@ -30648,6 +30669,16 @@
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned.",
+            "explode": false,
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "description": "The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned.",
+              "type": "string"
             }
           }
         ],
@@ -30741,7 +30772,7 @@
     },
     "/api/v1/projects/{projectID}/workflow-runs/{runID}": {
       "get": {
-        "description": "The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.",
+        "description": "The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.",
         "operationId": "get-workflow-run",
         "parameters": [
           {

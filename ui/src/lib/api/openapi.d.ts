@@ -5028,7 +5028,7 @@ export interface paths {
         };
         /**
          * List a project's workflow runs
-         * @description The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and limit (1 to 200, default 50) bounds it. Everyone who may read workflows in the project sees every run, not only their own. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.
+         * @description The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.
          */
         get: operations["list-workflow-runs"];
         put?: never;
@@ -5052,7 +5052,7 @@ export interface paths {
         };
         /**
          * Read one workflow run
-         * @description The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.
+         * @description The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.
          */
         get: operations["get-workflow-run"];
         put?: never;
@@ -7221,6 +7221,8 @@ export interface components {
             validation: components["schemas"]["WorkflowValidation"];
         };
         ListWorkflowRunsOutputBody: {
+            /** @description Present when there may be older runs: pass it as before for the next page. Absent on the last page. */
+            next_before?: string;
             runs: components["schemas"]["WorkflowRun"][] | null;
         };
         ListWorkflowStepsOutputBody: {
@@ -21493,8 +21495,12 @@ export interface operations {
             query?: {
                 /** @description Only the runs of this workflow. */
                 workflow_id?: string;
+                /** @description Only the runs in this status. */
+                status?: "pending" | "running" | "finished" | "failed" | "cancelled";
                 /** @description At most this many runs, newest first. */
                 limit?: number;
+                /** @description The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned. */
+                before?: string;
             };
             header?: {
                 /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
