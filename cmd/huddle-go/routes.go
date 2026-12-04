@@ -155,6 +155,9 @@ type deps struct {
 	personalMCPSwitches *server.PersonalMCPSwitchAPI
 	// organizationEmail is an organization's email backend (IMM-2753).
 	organizationEmail *server.OrganizationEmailAPI
+	// organizationIntegrations is an organization's installed integrations
+	// (IMM-2995).
+	organizationIntegrations *server.OrganizationIntegrationsAPI
 	// projectEgress is the project egress allow-list (IMM-2464).
 	// Registered like projects.
 	projectEgress *server.ProjectEgressAPI
@@ -272,6 +275,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.organizationInstructions != nil, func() error { return registerOrganizationInstructions(router, d.organizationInstructions) }},
 		{d.personalMCPSwitches != nil, func() error { return registerPersonalMCPSwitches(router, d.personalMCPSwitches) }},
 		{d.organizationEmail != nil, func() error { return registerOrganizationEmail(router, d.organizationEmail) }},
+		{d.organizationIntegrations != nil, func() error { return registerOrganizationIntegrations(router, d.organizationIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.projectFiles != nil, func() error { return registerProjectFilesRead(router, d.projectFiles, d.sessions) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},
@@ -1263,6 +1267,57 @@ func registerOrganizationEmail(router *server.Router, a *server.OrganizationEmai
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Test) }},
 	} {
 		x.op.Tags = []string{"organization-email"}
+		if err := x.h(router, x.op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The permissions of an organization's integration routes (IMM-2995, ADR
+// 0004): reading is OrganizationIntegrations: Read, the one PUT that installs
+// or replaces is Patch and removing is Delete, an Organization Admin or Owner.
+// Create is held with them but guards no route yet: the PUT cannot tell an
+// install from a change before it runs. No token holds any of them.
+var (
+	organizationIntegrationsRead   = server.InOrganization(server.Permission{Resource: server.OrganizationIntegrations, Verb: server.Read})
+	organizationIntegrationsPatch  = server.InOrganization(server.Permission{Resource: server.OrganizationIntegrations, Verb: server.Patch})
+	organizationIntegrationsDelete = server.InOrganization(server.Permission{Resource: server.OrganizationIntegrations, Verb: server.Delete})
+)
+
+// registerOrganizationIntegrations registers an organization's integration routes.
+func registerOrganizationIntegrations(router *server.Router, a *server.OrganizationIntegrationsAPI) error {
+	const never = " The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused."
+	for _, x := range []struct {
+		op server.Operation
+		h  func(*server.Router, server.Operation) error
+	}{
+		{server.Operation{
+			OperationID: "list-organization-integrations", Method: http.MethodGet, Path: server.OrganizationIntegrationsPath,
+			Summary:     "List an organization's integrations",
+			Description: "The integrations the organization has installed, one per kind, with their public config." + never + " Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).",
+			Permission:  organizationIntegrationsRead,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.List) }},
+		{server.Operation{
+			OperationID: "get-organization-integration", Method: http.MethodGet, Path: server.OrganizationIntegrationPath,
+			Summary:     "Read an organization's integration of one kind",
+			Description: "404 while the organization has not installed that kind." + never + " Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).",
+			Permission:  organizationIntegrationsRead,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Get) }},
+		{server.Operation{
+			OperationID: "set-organization-integration", Method: http.MethodPut, Path: server.OrganizationIntegrationPath,
+			Summary:     "Install or replace an organization's integration of one kind",
+			Description: "Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret." + never,
+			Permission:  organizationIntegrationsPatch,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Set) }},
+		{server.Operation{
+			OperationID: "delete-organization-integration", Method: http.MethodDelete, Path: server.OrganizationIntegrationPath,
+			Summary:     "Remove an organization's integration of one kind",
+			Description: "Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete). Every token (project, organization and install) is refused.",
+			Permission:  organizationIntegrationsDelete,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Delete) }},
+	} {
+		x.op.Tags = []string{"organization-integrations"}
 		if err := x.h(router, x.op); err != nil {
 			return err
 		}
