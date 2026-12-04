@@ -21,6 +21,7 @@ describe('goToPages (IMM-2942)', () => {
 			'Settings:MCP Servers:/settings/mcp-servers',
 			'Settings:Skills:/settings/skills',
 			'Settings:Providers:/settings/providers',
+			'Settings:Integrations:/settings/integrations',
 			'Settings:Tokens:/settings/tokens',
 			'Settings:Profiles:/settings/profiles',
 			'Settings:Permissions:/settings/permissions',
