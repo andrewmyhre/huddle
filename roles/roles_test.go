@@ -226,8 +226,8 @@ func TestResourceExtraVerbs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("extra verbs = %v, want %v", got, want)
 	}
-	if n := len(Resources()); n != 39 {
-		t.Errorf("%d resources, want 39", n)
+	if n := len(Resources()); n != 41 {
+		t.Errorf("%d resources, want 41", n)
 	}
 }
 
@@ -350,5 +350,44 @@ func TestMCPWritersCanWriteSecrets(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no role can create or patch MCP servers: the test found nothing to check")
+	}
+}
+
+// TestIntegrationRoleMatrix pins who holds the integration permissions
+// (IMM-2996, ADR 0004 7.1), role by role, flattened through inheritance: an
+// Organization Admin (and so an Owner) manages organization integrations;
+// every project member reads a project's links and a Project Manager (with
+// what inherits it) creates and deletes them; nobody else holds any of it,
+// and nobody holds a ProjectIntegrations Patch.
+func TestIntegrationRoleMatrix(t *testing.T) {
+	all := Roles()
+	want := map[string][]string{
+		"Contributor":          {"ProjectIntegrations: Read"},
+		"Project Manager":      {"ProjectIntegrations: Read", "ProjectIntegrations: Create", "ProjectIntegrations: Delete"},
+		"Organization Manager": {"ProjectIntegrations: Read", "ProjectIntegrations: Create", "ProjectIntegrations: Delete"},
+		"Organization Admin": {
+			"ProjectIntegrations: Read", "ProjectIntegrations: Create", "ProjectIntegrations: Delete",
+			"OrganizationIntegrations: Read", "OrganizationIntegrations: Create", "OrganizationIntegrations: Patch", "OrganizationIntegrations: Delete",
+		},
+	}
+	want["Organization Owner"] = want["Organization Admin"]
+	checked := 0
+	for _, r := range all {
+		have := effective(all, r.Name, map[string]bool{})
+		var got []string
+		for p := range have {
+			if strings.HasPrefix(p, "OrganizationIntegrations: ") || strings.HasPrefix(p, "ProjectIntegrations: ") {
+				got = append(got, p)
+			}
+		}
+		if g, w := sorted(got), sorted(want[r.Name]); len(g)+len(w) > 0 && !reflect.DeepEqual(g, w) {
+			t.Errorf("%s holds integration permissions %v, want %v", r.Name, g, w)
+		}
+		if len(want[r.Name]) > 0 {
+			checked++
+		}
+	}
+	if checked != 5 {
+		t.Errorf("checked %d roles with integration permissions, want 5; the control is broken", checked)
 	}
 }
