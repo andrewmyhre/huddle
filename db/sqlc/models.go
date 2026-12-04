@@ -24,6 +24,36 @@ type CasbinRule struct {
 	V5    pgtype.Text
 }
 
+type GithubCheckOutcome struct {
+	ProjectID    pgtype.UUID
+	RepositoryID int64
+	HeadSha      string
+	CheckKey     string
+	Outcome      string
+	UpdatedAt    pgtype.Timestamptz
+}
+
+type GithubEventDelivery struct {
+	Delivery   string
+	ProjectID  pgtype.UUID
+	PrNumber   int32
+	ReceivedAt pgtype.Timestamptz
+}
+
+type GithubPullRequest struct {
+	ProjectID       pgtype.UUID
+	RepositoryID    int64
+	Number          int32
+	Repository      string
+	HeadBranch      string
+	HeadSha         string
+	State           string
+	Draft           bool
+	Checks          string
+	GithubUpdatedAt pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+}
+
 type HarnessImage struct {
 	ID            pgtype.UUID
 	Name          string
@@ -630,6 +660,13 @@ type SessionProfile struct {
 	Tier         string
 	AllowedTools []string
 	SystemPrompt string
+}
+
+type SessionPullRequest struct {
+	SessionID  pgtype.UUID
+	Repository string
+	Number     int32
+	UpdatedAt  pgtype.Timestamptz
 }
 
 type SessionRead struct {

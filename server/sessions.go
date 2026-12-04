@@ -61,6 +61,8 @@ type sessionQueries interface {
 	ListSessionParentLinks(ctx context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionParentLinksRow, error)
 	// IMM-2952, sessionbranch.go: the branch of each session of a page.
 	ListSessionBranches(ctx context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionBranchesRow, error)
+	// IMM-2954, sessionpullrequest.go: the pull request to show for each session of a page.
+	ListSessionPullRequests(ctx context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionPullRequestsRow, error)
 	// IMM-2899: how many sessions each parent dispatched, for summary.sub_agents.
 	CountSessionChildren(ctx context.Context, ids []pgtype.UUID) ([]sqlc.CountSessionChildrenRow, error)
 	GetSession(ctx context.Context, id pgtype.UUID) (sqlc.Session, error)
@@ -1589,6 +1591,9 @@ func (a *SessionAPI) List(ctx context.Context, in *ListSessionsInput) (*ListConv
 	if err := a.fillBranches(ctx, out.Body.Sessions); err != nil {
 		return nil, err
 	}
+	if err := a.fillPullRequests(ctx, out.Body.Sessions); err != nil {
+		return nil, err
+	}
 	dismissed, err := a.dismissedIDs(ctx, out.Body.Sessions)
 	if err != nil {
 		return nil, a.internal(ctx, "read dismissals", err)
@@ -1757,6 +1762,11 @@ func (a *SessionAPI) detailMessages(ctx context.Context, row sqlc.Session, since
 		return nil, err
 	}
 	out.Body.Conversation.Branch = branches[out.Body.Conversation.ID]
+	prs, err := a.pullRequestsOf(ctx, []pgtype.UUID{row.ID})
+	if err != nil {
+		return nil, err
+	}
+	out.Body.Conversation.PullRequest = prs[out.Body.Conversation.ID]
 	mode, capped, err := a.storedPermissionModeCapped(ctx, row.ID)
 	if err != nil {
 		return nil, a.internal(ctx, "read the permission mode", err)
@@ -3052,6 +3062,8 @@ type Conversation struct {
 	LastSeq *int64 `json:"last_seq,omitempty" required:"false" doc:"The highest seq of the session's stored events, 0 when it has none (IMM-2467). On the session read only, with since as without it. A client that follows the event stream opens it with after_seq set to this, instead of replaying the history; an event stored after the read is still sent, since the stream sends every stored event after its cursor. Absent from the list, and from a server older than this field."`
 	// IMM-2952.
 	Branch string `json:"branch,omitempty" required:"false" doc:"The git branch the session's workspace is on, as its harness last reported it (IMM-2952, at start, on a workspace change and after each tool call). Absent when it has none or has not reported: not a repository, a repository with no commit yet, a detached HEAD, a harness that does not report one, or a session that never started. A dispatched child reports its own worktree's branch (huddle/<id>). Never a ref other than a local branch; at most 255 bytes. The same value on the project listing, the session read and the Activity listing."`
+	// IMM-2954.
+	PullRequest *SessionPullRequest `json:"pull_request,omitempty" required:"false" doc:"IMM-2954. The GitHub pull request for the session: the one its agent reported (the URL of a tool's output, for a repository the project links) or else the open one whose head branch is the session's branch in a linked repository. Its state arrives by webhook from the Huddle GitHub App, so it is only as fresh as the last delivery and is absent for a repository that is not linked or a pull request opened before it was. The same value on the project listing, the session read and the Activity listing."`
 	// IMM-2483.
 	ImageID        *string `json:"image_id,omitempty" required:"false" format:"uuid" doc:"The catalog image the session runs (IMM-2483), as its create chose it or the project's default. Absent on a session started before images could be chosen, which runs the stock image. Kept after the image is removed from the project or the catalog."`
 	ImageReference string  `json:"image_reference,omitempty" required:"false" doc:"The image reference the session runs (IMM-2483): for a catalog image, the reference its first launch ran, which every resume runs again; for the stock image, the stock image's current reference (the deploy's), which is what each launch runs, so it changes with a deploy. Absent when image_id is."`

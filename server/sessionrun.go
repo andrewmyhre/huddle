@@ -169,6 +169,8 @@ type sessionStore interface {
 	SetSessionMessagePriority(ctx context.Context, arg sqlc.SetSessionMessagePriorityParams) (int64, error)
 	// IMM-2952: the git branch the harness reports (sessionbranch.go).
 	SetSessionBranch(ctx context.Context, arg sqlc.SetSessionBranchParams) (int64, error)
+	// IMM-2954, githubpullrequests.go: the pull request a tool's output named.
+	SetSessionPullRequest(ctx context.Context, arg sqlc.SetSessionPullRequestParams) (int64, error)
 }
 
 // sessionRunner owns the sessions in flight on this server. The
@@ -2890,6 +2892,10 @@ const noticeEventKind = "notice"
 func (r *sessionRun) record(m *harnessv1.FromHarness) bool {
 	now := r.c.now()
 	m, structured := r.settleTurn(m)
+	if tf := m.GetAgentEvent().GetToolFinished(); tf != nil && tf.GetStatus() == harnessv1.ToolStatus_SUCCEEDED && strings.Contains(tf.GetOutput(), "/pull/") {
+		// A pull request URL a tool printed (IMM-2954), kept for display.
+		r.recordReportedPullRequest(tf.GetOutput())
+	}
 	body, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(scrubNested(m, r.scrub))
 	if err != nil {
 		body = []byte(`{}`)

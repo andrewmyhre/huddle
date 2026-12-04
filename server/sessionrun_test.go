@@ -46,6 +46,8 @@ type fakeConvStore struct {
 	unqueues []sqlc.UnqueueSessionMessagesParams
 	// branches are the stored branch writes (IMM-2952).
 	branches []sqlc.SetSessionBranchParams
+	// pullRequests are the reported pull requests written (IMM-2954).
+	pullRequests []sqlc.SetSessionPullRequestParams
 	// branchErr, when set, fails every branch write.
 	branchErr error
 	// priorities are the stored priority writes (IMM-2025).
@@ -177,6 +179,16 @@ func (f *fakeConvStore) SetSessionMessagePriority(_ context.Context, arg sqlc.Se
 		return 0, nil
 	}
 	f.priorities = append(f.priorities, arg)
+	return 1, nil
+}
+
+func (f *fakeConvStore) SetSessionPullRequest(_ context.Context, arg sqlc.SetSessionPullRequestParams) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fencedLocked(arg.Generation) {
+		return 0, nil
+	}
+	f.pullRequests = append(f.pullRequests, arg)
 	return 1, nil
 }
 
