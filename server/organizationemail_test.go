@@ -42,8 +42,8 @@ func TestOrganizationEmailSecretsAreWriteOnly(t *testing.T) {
 			t.Errorf("smtp answer = %+v", got.SMTP)
 		}
 		row := rig.store.rows[rig.orgID]
-		for _, ct := range [][]byte{row.SesSecretCiphertext, row.SmtpPasswordCiphertext} {
-			if strings.Contains(string(ct), sesSecret) || strings.Contains(string(ct), smtpPass) {
+		for _, stored := range [][]byte{row.SecretsCiphertext, row.Config} {
+			if strings.Contains(string(stored), sesSecret) || strings.Contains(string(stored), smtpPass) {
 				t.Errorf("%s: a secret is stored in the clear", name)
 			}
 		}
@@ -55,24 +55,26 @@ func TestOrganizationEmailSecretsAreWriteOnly(t *testing.T) {
 	}
 }
 
-// TestOrganizationEmailSealingIsBound: the stored ciphertext opens only with
-// its own organization and column.
+// TestOrganizationEmailSealingIsBound: the stored secrets box opens only under
+// its own row id and column (the framework's integrationAAD), and holds the
+// secret under the property name the schema declares.
 func TestOrganizationEmailSealingIsBound(t *testing.T) {
 	t.Parallel()
 	rig := newEmailRig(t)
 	if rec := rig.put(t, sesBody(nil)); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body)
 	}
-	ct := rig.store.rows[rig.orgID].SesSecretCiphertext
-	if got, err := rig.api.open(rig.orgID, emailColSESSecret, ct); err != nil || got != sesSecret {
-		t.Fatalf("open = %q, %v", got, err)
+	row := rig.store.rows[rig.orgID]
+	m, err := openMap(rig.box, integrationAAD(row.ID, integrationColSecrets), row.SecretsCiphertext)
+	if err != nil || m[emailConfigSecretSES] != sesSecret || len(m) != 1 {
+		t.Fatalf("open = %v, %v", m, err)
 	}
-	if _, err := rig.api.open(rig.orgID, emailColSMTPPassword, ct); err == nil {
+	if _, err := openMap(rig.box, integrationAAD(row.ID, "other"), row.SecretsCiphertext); err == nil {
 		t.Error("a ciphertext opened under another column")
 	}
 	other, _ := newUUID()
-	if _, err := rig.api.open(other, emailColSESSecret, ct); err == nil {
-		t.Error("a ciphertext opened under another organization")
+	if _, err := openMap(rig.box, integrationAAD(other, integrationColSecrets), row.SecretsCiphertext); err == nil {
+		t.Error("a ciphertext opened under another row")
 	}
 }
 
@@ -244,3 +246,35 @@ func TestOrganizationEmailSMTPHostMustBePublic(t *testing.T) {
 }
 
 var _ = mail.KindSES
+
+// TestOrganizationEmailRecoversFromUnreadableSecrets (IMM-3006 review): a row
+// whose sealed secrets no longer open (a lost or changed key, corrupt
+// ciphertext) must not lock the backend. GET still answers, with the settings
+// and no secret reported as stored; a PUT that relies on keeping the old
+// secret gets the answer for "none stored"; a PUT with a fresh secret replaces
+// it under the same row id.
+func TestOrganizationEmailRecoversFromUnreadableSecrets(t *testing.T) {
+	t.Parallel()
+	rig := newEmailRig(t)
+	if rec := rig.put(t, sesBody(nil)); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	row := rig.store.rows[rig.orgID]
+	row.SecretsCiphertext = append([]byte("corrupt"), row.SecretsCiphertext...)
+	rig.store.rows[rig.orgID] = row
+
+	code, got, body := rig.get(t)
+	if code != http.StatusOK || !got.Configured || got.SES == nil || got.SES.HasSecret || got.SES.AccessKeyID != sesKey {
+		t.Fatalf("get with unreadable secrets = %d %s", code, body)
+	}
+	noSecret := sesBody(func(b map[string]any) { delete(inner(b, "ses"), "secret_access_key") })
+	if rec := rig.put(t, noSecret); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "secret_access_key is needed") {
+		t.Errorf("put relying on the old secret = %d %s, want the none-stored 422", rec.Code, rec.Body)
+	}
+	if rec := rig.put(t, sesBody(func(b map[string]any) { inner(b, "ses")["secret_access_key"] = "a-fresh-secret-value-0003" })); rec.Code != http.StatusOK {
+		t.Fatalf("put with a fresh secret = %d %s", rec.Code, rec.Body)
+	}
+	if after := rig.stored(t); after.ID != row.ID || after.SESSecret != "a-fresh-secret-value-0003" {
+		t.Errorf("after recovery id %v (was %v), secret %q", after.ID, row.ID, after.SESSecret)
+	}
+}

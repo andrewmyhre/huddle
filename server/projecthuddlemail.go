@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmyhre/go-web-base/core/logging"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/integrations"
 )
 
 // A project's Huddle Mail opt-in (IMM-2755, epic IMM-2752). The built-in
@@ -38,7 +39,7 @@ const (
 type projectHuddleMailStore interface {
 	GetProject(ctx context.Context, id pgtype.UUID) (sqlc.Project, error)
 	GetOrganization(ctx context.Context, id pgtype.UUID) (sqlc.Organization, error)
-	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (sqlc.OrganizationEmailBackend, error)
+	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 	IsProjectHuddleMailEnabled(ctx context.Context, projectID pgtype.UUID) (bool, error)
 	inTx(ctx context.Context, fn func(projectHuddleMailTx) error) error
 }
@@ -48,7 +49,7 @@ type projectHuddleMailTx interface {
 	LockProjectForSecrets(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	EnableProjectHuddleMail(ctx context.Context, arg sqlc.EnableProjectHuddleMailParams) error
 	DisableProjectHuddleMail(ctx context.Context, projectID pgtype.UUID) (int64, error)
-	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (sqlc.OrganizationEmailBackend, error)
+	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 	DeleteProjectPermissionRulesByToolPrefix(ctx context.Context, arg sqlc.DeleteProjectPermissionRulesByToolPrefixParams) (int64, error)
 	InsertProjectAuditEvent(ctx context.Context, arg sqlc.InsertProjectAuditEventParams) error
 }
@@ -136,9 +137,9 @@ func (a *ProjectHuddleMailAPI) project(ctx context.Context, raw string) (sqlc.Pr
 
 // backendState is the organization's email backend as ready, none or off.
 func backendState(q interface {
-	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (sqlc.OrganizationEmailBackend, error)
+	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 }, ctx context.Context, org pgtype.UUID) (string, error) {
-	row, err := q.GetOrganizationEmailBackend(ctx, org)
+	row, err := q.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: integrations.KindEmail})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return HuddleMailBackendNone, nil

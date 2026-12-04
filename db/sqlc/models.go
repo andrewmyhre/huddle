@@ -224,26 +224,6 @@ type OrganizationAuditEvent struct {
 	At             pgtype.Timestamptz
 }
 
-type OrganizationEmailBackend struct {
-	OrganizationID         pgtype.UUID
-	Kind                   string
-	Enabled                bool
-	SenderAddress          string
-	SenderDomain           string
-	AddressTemplate        string
-	SesRegion              pgtype.Text
-	SesAccessKeyID         pgtype.Text
-	SesSecretCiphertext    []byte
-	SmtpHost               pgtype.Text
-	SmtpPort               pgtype.Int4
-	SmtpTls                pgtype.Text
-	SmtpUsername           pgtype.Text
-	SmtpPasswordCiphertext []byte
-	UpdatedBy              string
-	CreatedAt              pgtype.Timestamptz
-	UpdatedAt              pgtype.Timestamptz
-}
-
 type OrganizationInstruction struct {
 	OrganizationID pgtype.UUID
 	Body           string

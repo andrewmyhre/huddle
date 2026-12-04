@@ -28,7 +28,7 @@ type memHuddleMailStore struct {
 	project sqlc.Project
 	org     sqlc.Organization
 	// backend is nil for an organization with none.
-	backend *sqlc.OrganizationEmailBackend
+	backend *sqlc.OrganizationIntegration
 	enabled map[pgtype.UUID]string
 	rules   []sqlc.ProjectPermissionRule
 	audit   []sqlc.ProjectAuditEvent
@@ -48,11 +48,11 @@ func (m *memHuddleMailStore) GetProject(_ context.Context, id pgtype.UUID) (sqlc
 func (m *memHuddleMailStore) GetOrganization(context.Context, pgtype.UUID) (sqlc.Organization, error) {
 	return m.org, nil
 }
-func (m *memHuddleMailStore) GetOrganizationEmailBackend(context.Context, pgtype.UUID) (sqlc.OrganizationEmailBackend, error) {
+func (m *memHuddleMailStore) GetOrganizationIntegration(context.Context, sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.backend == nil {
-		return sqlc.OrganizationEmailBackend{}, pgx.ErrNoRows
+		return sqlc.OrganizationIntegration{}, pgx.ErrNoRows
 	}
 	return *m.backend, nil
 }
@@ -92,9 +92,9 @@ func (t *memHuddleMailTx) DisableProjectHuddleMail(_ context.Context, id pgtype.
 	delete(t.enabled, id)
 	return 1, nil
 }
-func (t *memHuddleMailTx) GetOrganizationEmailBackend(context.Context, pgtype.UUID) (sqlc.OrganizationEmailBackend, error) {
+func (t *memHuddleMailTx) GetOrganizationIntegration(context.Context, sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error) {
 	if t.backend == nil {
-		return sqlc.OrganizationEmailBackend{}, pgx.ErrNoRows
+		return sqlc.OrganizationIntegration{}, pgx.ErrNoRows
 	}
 	return *t.backend, nil
 }
@@ -132,7 +132,7 @@ func newHuddleMailRig(t *testing.T) *huddleMailRig {
 	rig := &huddleMailRig{authz: &domainGrants{}, project: uuidString(pid), store: &memHuddleMailStore{
 		project: sqlc.Project{ID: pid, OrganizationID: org},
 		org:     sqlc.Organization{ID: org, Slug: "acme"},
-		backend: &sqlc.OrganizationEmailBackend{OrganizationID: org, Enabled: true},
+		backend: &sqlc.OrganizationIntegration{OrganizationID: org, Enabled: true},
 		enabled: map[pgtype.UUID]string{},
 	}}
 	log := zap.NewNop()
@@ -240,7 +240,7 @@ func TestProjectHuddleMailEnableNeedsBackend(t *testing.T) {
 		t.Errorf("read = %+v, want none and off", got)
 	}
 	org := rig.store.project.OrganizationID
-	rig.store.backend = &sqlc.OrganizationEmailBackend{OrganizationID: org, Enabled: false}
+	rig.store.backend = &sqlc.OrganizationIntegration{OrganizationID: org, Enabled: false}
 	rec = rig.do(http.MethodPut, `{"enabled":true}`)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "switched off") {
 		t.Errorf("enable with a switched-off backend = %d %s", rec.Code, rec.Body)
