@@ -1329,7 +1329,7 @@ var (
 
 // registerOrganizationIntegrations registers an organization's integration routes.
 func registerOrganizationIntegrations(router *server.Router, a *server.OrganizationIntegrationsAPI) error {
-	const never = " The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused."
+	const never = " The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused."
 	for _, x := range []struct {
 		op server.Operation
 		h  func(*server.Router, server.Operation) error
@@ -1349,7 +1349,7 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 		{server.Operation{
 			OperationID: "list-organization-integration-kinds", Method: http.MethodGet, Path: server.OrganizationIntegrationKindsPath,
 			Summary:     "List the integration kinds an organization can install",
-			Description: "The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
+			Description: "The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
 			Permission:  organizationIntegrationsRead,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Kinds) }},
 		{server.Operation{

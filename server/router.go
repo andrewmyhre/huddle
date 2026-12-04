@@ -314,7 +314,8 @@ const (
 	OrganizationIntegrationsPath = OrganizationPath + "/integrations"
 	OrganizationIntegrationPath  = OrganizationIntegrationsPath + "/{kind}"
 	// OrganizationIntegrationKindsPath lists the integration kinds this
-	// build can install, with their field schemas (IMM-2999).
+	// build can install, with their levels, per-level JSON Schemas and
+	// requirements (IMM-2999, IMM-3025).
 	OrganizationIntegrationKindsPath = OrganizationIntegrationsPath + "/kinds"
 	// ProjectIntegrationsPath lists (GET) a project's integration links and
 	// creates (POST) one; ProjectIntegrationLinkPath removes (DELETE) one;

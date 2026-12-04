@@ -215,6 +215,24 @@ func TestIntegrationLevelsOverPostgres(t *testing.T) {
 	if tok, err := userAPI.OpenTokens(ctx, testSub, integ.ID); err != nil || tok.Access != "second-access-token" {
 		t.Errorf("tokens = %+v %v", tok, err)
 	}
+	// A person no longer bound in the organization cannot save config (their row
+	// stays so they can revoke it), as OpenTokens refuses their tokens.
+	if _, err := pool.Exec(ctx, `DELETE FROM casbin_rule WHERE ptype = 'g' AND v0 = $1`, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setUser(other, theirs.ID, map[string]any{"display": "x"}, nil); levelErrStatus(err) != http.StatusForbidden {
+		t.Errorf("a removed member's save = %v, want 403", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES ('g', $1, 'organization_member', $2)`, other, db.OrganizationDomain(org)); err != nil {
+		t.Fatal(err)
+	}
+	// A box that does not open is reported on its row; the list still answers.
+	if _, err := pool.Exec(ctx, `UPDATE user_integration_connections SET config_secrets_ciphertext = '\x00' WHERE id = $1`, uuidOf(t, theirs.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if l2, err := userAPI.List(as(other), nil); err != nil || len(l2.Body.Connections) != 1 || !l2.Body.Connections[0].SecretsError || len(l2.Body.Connections[0].SecretsSet) != 0 {
+		t.Errorf("the list with one unreadable box = %+v, %v", l2, err)
+	}
 	// The list shows the schema, the public values and which secrets are set,
 	// to the owner only.
 	l, err := userAPI.List(as(testSub), nil)

@@ -10,15 +10,19 @@ The routes that install and configure an organization's integrations (IMM-2995, 
 | `PUT /api/v1/orgs/{orgID}/integrations/{kind}` | `OrganizationIntegrations: Patch` | install or replace; 404 for an unregistered kind, 409 for a GitHub installation or Slack team another organization holds, 422 names the rule broken |
 | `DELETE /api/v1/orgs/{orgID}/integrations/{kind}` | `OrganizationIntegrations: Delete` | removes the row and its project links; 404 while not installed |
 
-An answer is `{id, kind, enabled, config, secrets_set, updated_by, created_at, updated_at}`. `config` is the public fields; `secrets_set` names the secret fields that have a value. A secret is never returned.
+An answer is `{id, kind, enabled, config, secrets_set, updated_by, created_at, updated_at}`. `config` is the public properties of the org-level schema; `secrets_set` names the secret (`writeOnly`) properties that have a value. A secret is never returned.
 
 ## Secrets
 
-A PUT carries `config` (public fields, by name) and `secrets` (secret fields, by name). All of an integration's secret fields are one JSON object sealed as one secretbox into `secrets_ciphertext`, with the additional data `integrationAAD(row id, "secrets")`, so a box moved to another integration's row does not open. A secret left out keeps its stored value (an empty string counts as left out); a required secret with none stored is 422. To clear one, remove the integration. Unlike the email backend, no destination check ties a kept secret to unchanged fields: the framework cannot know which public fields a secret is sent to, so an integration whose secret must not follow a changed destination checks that in its `Validate` (which sees the kept secrets).
+A PUT carries `config` (public properties, by name) and `secrets` (secret properties, by name). All of an integration's secret properties are one JSON object sealed as one secretbox into `secrets_ciphertext`, with the additional data `integrationAAD(row id, "secrets")`, so a box moved to another integration's row does not open. A secret left out keeps its stored value (an empty string counts as left out); a required secret with none stored is 422. To clear one, remove the integration: clearing a single secret by sending an empty value is not supported (an empty value keeps it), a known limitation at every level. Unlike the email backend, no destination check ties a kept secret to unchanged fields: the framework cannot know which public fields a secret is sent to, so an integration whose secret must not follow a changed destination checks that in its `Validate` (which sees the kept secrets).
 
 ## Server-set fields
 
 A property whose schema says `"readOnly": true` is public and written only by the server (it is never required of a request). A request that names one is 422, and a save keeps the stored value. Whatever an integration declares, `installation_id` for GitHub and `team_id` for Slack are server-set: the binding to a GitHub installation happens only through GitHub's setup callback (ADR 0004 G1), so no route takes a typed installation id as proof of ownership.
+
+## Schema rules the core enforces
+
+`writeOnly` and `readOnly` are honoured only on a direct top-level property. A schema that puts either anywhere else (inside an object or array item, `$defs`, `allOf`/`anyOf`/`oneOf`, `if`/`then`, `additionalProperties`) or uses any `$ref`, `$dynamicRef` or `$recursiveRef` is refused when the kind is registered, because a nested flag would be stored and returned as ordinary public JSON. The compiler loads nothing from `file://` or the network. A 422 from schema validation reports `/path: keyword` for each failure (and the property names a `required` is missing), never a value: kept secrets are part of the validated document, so the validator's own message text is not used. A save keeps only the stored secrets the schema declares now.
 
 ## Audit
 
@@ -89,4 +93,21 @@ Not here: the connection test (`/{kind}/test`).
 
 ## Your own config (IMM-3025)
 
-`PUT /api/v1/me/integrations/{connectionID}` saves the caller's user-level config for a connection's integration, with the body and rules of every level above. `GET /api/v1/me/integrations` now carries, for each connection, `config_schema` (the kind's user-level schema, absent when the kind does not list it), `config` and `secrets_set`. A reconnect (`ConnectUser`) leaves both the config and its sealed box alone. 422 for a kind that does not list the user level or is turned off; another person's connection id is 404.
+`PUT /api/v1/me/integrations/{connectionID}` saves the caller's user-level config for a connection's integration, with the body and rules of every level above. `GET /api/v1/me/integrations` now carries, for each connection, `config_schema` (the kind's user-level schema, absent when the kind does not list it), `config` and `secrets_set`. A reconnect (`ConnectUser`) leaves both the config and its sealed box alone. 422 for a kind that does not list the user level or is turned off; another person's connection id is 404; a person no longer bound in the organization is 403 (as `OpenTokens` refuses their tokens). Like the connections, a person's own config is not written to the organization audit log, by design. In the list, a row whose secrets box does not open (a rotated key) is returned with `secrets_error: true` and an empty `secrets_set`; the project `configurable` entries do the same.
+
+## GitHub (IMM-2980)
+
+Kind `github`, auth model `app_install` (`integrations/github`). The deployment owns one GitHub App; an organization only binds an installation of it.
+
+**Operator setup.** Create a GitHub App with these repository permissions: pull requests read, checks read, metadata read, contents read and write (write is for push tokens in a later story). Subscribe it to the webhook events `pull_request`, `check_suite` and `check_run`. Then set, on the api:
+
+| Variable | Holds |
+|---|---|
+| `HUDDLE_INTEGRATION_GITHUB_CONFIG` | JSON: `app_id` (numeric id), `app_slug`, optional `api_base_url` (GitHub Enterprise Server or a test server; default `https://api.github.com`) |
+| `HUDDLE_INTEGRATION_GITHUB_SECRETS` or `..._SECRETS_FILE` | JSON: `private_key` (the App's RSA private key, PEM) and `webhook_secret` (at least 16 characters) |
+
+Without this config the kind is listed as "needs operator configuration" and cannot be used; a refused config is logged without any value and never stops the server. The key is checked at startup (it must be a PEM RSA key).
+
+**Org level.** `installation_id` and `account_login` are server-set (`readOnly`): only the install callback (IMM-2981) writes them, never a request. Until then the organization shows "Not installed yet". The org PUT accepts an empty config.
+
+**Client.** `github.Client` signs the App JWT (RS256, `iss` the App id, `iat` 60 seconds back, `exp` nine minutes ahead), reads `GET /app/installations/{id}` and mints installation tokens (`POST .../access_tokens`, optionally narrowed by `repositories` and `permissions`). A token is never stored or logged; `Token` prints and marshals as redacted and only `Reveal` returns it. `Test` reports whether the global config is present and, once installed, whether GitHub still answers for the installation.
