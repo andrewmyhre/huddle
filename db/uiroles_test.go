@@ -54,7 +54,7 @@ var uiRolePermissions = []string{
 	"ProjectProfiles: Create", "OrganizationProfiles: Read", "OrganizationProfiles: Patch",
 	"OrganizationPermissionRules: Read", "OrganizationPermissionRules: Create", "OrganizationPermissionRules: Delete",
 	"ProjectFiles: Read",
-	"Workflows: Read", "Workflows: Patch",
+	"Workflows: Read", "Workflows: Patch", "Workflows: Run", "WorkflowRuns: Read",
 	"OrganizationIntegrations: Read", "OrganizationIntegrations: Patch",
 	"ProjectIntegrations: Read", "ProjectIntegrations: Create",
 }

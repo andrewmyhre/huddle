@@ -148,6 +148,13 @@
 		"Organization Owner",
 		"Project Manager"
 	],
+	"WorkflowRuns: Read": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
 	"Workflows: Patch": [
 		"Organization Owner",
 		"Workflow Manager"
@@ -159,6 +166,13 @@
 		"Organization Owner",
 		"Project Manager",
 		"Workflow Manager"
+	],
+	"Workflows: Run": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
 	],
 	"scope: organization": [
 		"Organization Admin",
