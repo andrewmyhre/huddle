@@ -892,6 +892,11 @@ message Capabilities {
   // rewrites its session.md to match. Huddle never sends one to a harness
   // that does not say true here.
   bool live_session_context = 32;
+  // repo_clones: the harness clones the repositories listed in
+  // HUDDLE_REPO_CLONES before the agent's first turn (IMM-3041). A harness
+  // that does not say true here ignores the variable, so Huddle tells the
+  // session its repositories were not cloned (IMM-3052).
+  bool repo_clones = 33;
 }
 
 // Heartbeat carries the send time; Huddle judges liveness from when it
