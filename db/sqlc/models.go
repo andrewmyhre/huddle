@@ -169,6 +169,19 @@ type OrganizationInstructionRevision struct {
 	PreviousBody string
 }
 
+type OrganizationIntegration struct {
+	ID                pgtype.UUID
+	OrganizationID    pgtype.UUID
+	Kind              string
+	Enabled           bool
+	Config            []byte
+	SecretsCiphertext []byte
+	SecretsVersion    int32
+	UpdatedBy         string
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+}
+
 type OrganizationInvitation struct {
 	ID               pgtype.UUID
 	OrganizationID   pgtype.UUID
@@ -285,6 +298,17 @@ type ProjectInstruction struct {
 type ProjectInstructionRevision struct {
 	AuditEventID pgtype.UUID
 	PreviousBody string
+}
+
+type ProjectIntegrationLink struct {
+	ID            pgtype.UUID
+	ProjectID     pgtype.UUID
+	IntegrationID pgtype.UUID
+	ResourceKind  string
+	ResourceID    string
+	ResourceLabel string
+	CreatedBy     string
+	CreatedAt     pgtype.Timestamptz
 }
 
 type ProjectInternetEgress struct {
