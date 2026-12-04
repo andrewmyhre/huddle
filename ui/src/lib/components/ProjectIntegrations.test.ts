@@ -6,6 +6,7 @@ import {
 	linkIntegrationResource,
 	listIntegrationCandidates,
 	listProjectIntegrations,
+	listVolumeClasses,
 	removeProjectIntegrationConfig,
 	setProjectIntegrationConfig,
 	unlinkIntegrationResource,
@@ -15,7 +16,7 @@ import {
 
 vi.mock('$lib/api/integrations', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, listProjectIntegrations: vi.fn(), listIntegrationCandidates: vi.fn(), linkIntegrationResource: vi.fn(), unlinkIntegrationResource: vi.fn(), setProjectIntegrationConfig: vi.fn(), removeProjectIntegrationConfig: vi.fn() };
+	return { ...actual, listProjectIntegrations: vi.fn(), listIntegrationCandidates: vi.fn(), linkIntegrationResource: vi.fn(), unlinkIntegrationResource: vi.fn(), setProjectIntegrationConfig: vi.fn(), removeProjectIntegrationConfig: vi.fn(), listVolumeClasses: vi.fn() };
 });
 
 const listMock = vi.mocked(listProjectIntegrations);
@@ -24,6 +25,7 @@ const linkMock = vi.mocked(linkIntegrationResource);
 const unlinkMock = vi.mocked(unlinkIntegrationResource);
 const setConfigMock = vi.mocked(setProjectIntegrationConfig);
 const removeConfigMock = vi.mocked(removeProjectIntegrationConfig);
+const classesMock = vi.mocked(listVolumeClasses);
 
 const PROJECT = '44444444-4444-4444-8444-444444444444';
 const slack = { kind: 'slack', name: 'Slack', description: '' };
@@ -209,6 +211,132 @@ describe('project integrations tab (IMM-2999)', () => {
 			await fireEvent.input(screen.getByLabelText('API key'), { target: { value: KEY } });
 			await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 			expect((await screen.findByRole('alert')).textContent).toContain('maximum: got 9, want 5');
+		});
+	});
+	describe('volumes (IMM-3031)', () => {
+		const classes = [
+			{ name: 'longhorn', provisioner: 'driver.longhorn.io', default: false, smallest: '1Gi', largest: '20Gi' },
+			{ name: 'nfs', provisioner: 'nfs.csi.k8s.io', default: true, smallest: '1Gi', largest: '100Gi' }
+		];
+		const volumes = (config: Record<string, unknown>): ProjectConfigurableIntegration => ({
+			kind: 'volumes',
+			name: 'Volumes',
+			description: '',
+			schema: { type: 'object' },
+			configured: true,
+			config,
+			secrets_set: []
+		});
+		const withVolumes = (config: Record<string, unknown>) => listMock.mockResolvedValue({ links: [], linkable: [], configurable: [volumes(config)] });
+		const refusal = (detail: string) => new ApiError(422, 'x', { title: 'x', status: 422, detail } as never);
+
+		beforeEach(() => classesMock.mockResolvedValue(classes));
+
+		it('lists active and kept volumes read-only for a member, without asking for classes', async () => {
+			withVolumes({ volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }], retained: [{ name: 'old', size: '2Gi', class: 'nfs' }] });
+			mount(false);
+			const list = await screen.findByRole('list', { name: 'Volumes' });
+			expect(within(list).getByText('data', { selector: 'strong' })).toBeTruthy();
+			expect(within(list).getByText('Size 10Gi')).toBeTruthy();
+			expect(within(list).getByText('Class longhorn')).toBeTruthy();
+			expect(within(screen.getByRole('list', { name: 'Removed volumes' })).getByText('old', { selector: 'strong' })).toBeTruthy();
+			expect(screen.queryByRole('button')).toBeNull();
+			expect(screen.queryByRole('form', { name: 'Add a volume' })).toBeNull();
+			expect(screen.getAllByText(/Only a Project Manager can change them/).length).toBeGreaterThan(0);
+			expect(classesMock).not.toHaveBeenCalled();
+		});
+
+		it('preselects the cluster default class and shows each class with its provisioner', async () => {
+			withVolumes({ volumes: [], retained: [] });
+			mount(true);
+			const pick = (await screen.findByLabelText('Storage class')) as HTMLSelectElement;
+			await waitFor(() => expect(pick.options.length).toBe(2));
+			expect(pick.value).toBe('nfs');
+			expect(Array.from(pick.options).map((o) => o.textContent)).toEqual(['longhorn (driver.longhorn.io)', 'nfs (nfs.csi.k8s.io) - cluster default']);
+		});
+
+		it('adds a volume with the chosen class, sending the existing ones unchanged', async () => {
+			withVolumes({ volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }], retained: [] });
+			setConfigMock.mockResolvedValue({
+				kind: 'volumes',
+				configured: true,
+				config: { volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }, { name: 'cache', size: '5Gi', class: 'longhorn' }], retained: [] },
+				secrets_set: []
+			});
+			mount(true);
+			const pick = (await screen.findByLabelText('Storage class')) as HTMLSelectElement;
+			await waitFor(() => expect(pick.options.length).toBe(2));
+			await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'cache' } });
+			await fireEvent.input(screen.getByLabelText('Size'), { target: { value: '5Gi' } });
+			await fireEvent.change(pick, { target: { value: 'longhorn' } });
+			await fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledTimes(1));
+			expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', {
+				config: { volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }, { name: 'cache', size: '5Gi', class: 'longhorn' }] }
+			});
+			expect(await screen.findByText('cache added.')).toBeTruthy();
+			expect(within(screen.getByRole('list', { name: 'Volumes' })).getByText('cache', { selector: 'strong' })).toBeTruthy();
+			expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('');
+		});
+
+		it('removes after a confirmation that says the data is kept until the project is deleted', async () => {
+			withVolumes({ volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }], retained: [] });
+			setConfigMock.mockResolvedValue({
+				kind: 'volumes',
+				configured: true,
+				config: { volumes: [], retained: [{ name: 'data', size: '10Gi', class: 'longhorn' }] },
+				secrets_set: []
+			});
+			mount(true);
+			await fireEvent.click(await screen.findByRole('button', { name: 'Remove data' }));
+			const dialog = await screen.findByRole('alertdialog', { name: 'Remove data?' });
+			expect(dialog.textContent).toContain('its data is kept until the project is deleted');
+			expect(dialog.textContent).toContain('reattaches it');
+			expect(setConfigMock).not.toHaveBeenCalled();
+			await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', { config: { volumes: [] } }));
+			expect(await screen.findByText(/data removed\. Its data is kept until the project is deleted/)).toBeTruthy();
+			expect(within(await screen.findByRole('list', { name: 'Removed volumes' })).getByText('data', { selector: 'strong' })).toBeTruthy();
+			expect(screen.queryByRole('alertdialog')).toBeNull();
+		});
+
+		it('re-adds a kept volume with the size and class it was made with', async () => {
+			withVolumes({ volumes: [], retained: [{ name: 'old', size: '2Gi', class: 'nfs' }] });
+			setConfigMock.mockResolvedValue({ kind: 'volumes', configured: true, config: { volumes: [{ name: 'old', size: '2Gi', class: 'nfs' }], retained: [] }, secrets_set: [] });
+			mount(true);
+			await fireEvent.click(await screen.findByRole('button', { name: 'Re-add old' }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', { config: { volumes: [{ name: 'old', size: '2Gi', class: 'nfs' }] } }));
+			expect(await screen.findByText('old reattached with its data.')).toBeTruthy();
+		});
+
+		it('shows the server’s own words for each refusal', async () => {
+			withVolumes({ volumes: [], retained: [] });
+			mount(true);
+			const pick = (await screen.findByLabelText('Storage class')) as HTMLSelectElement;
+			await waitFor(() => expect(pick.options.length).toBe(2));
+			await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'big' } });
+			await fireEvent.input(screen.getByLabelText('Size'), { target: { value: '500Gi' } });
+			for (const detail of [
+				'volume "big" is 500Gi, above the 100Gi largest for class nfs',
+				"the organization's volumes would total 600Gi, above the 50Gi cap",
+				'volume "big" is 5Gi of class nfs and cannot be resized or moved to another class',
+				'storage class "ebs" is not offered'
+			]) {
+				setConfigMock.mockRejectedValueOnce(refusal(detail));
+				await fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
+				await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(detail));
+			}
+		});
+
+		it('shows an existing volume’s class as text, not a picker, and a classes failure as an alert', async () => {
+			withVolumes({ volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }], retained: [] });
+			classesMock.mockRejectedValueOnce(new ApiError(502, 'x', { title: 'x', status: 502, detail: "the cluster's storage classes could not be listed; try again" } as never));
+			mount(true);
+						const list = await screen.findByRole('list', { name: 'Volumes' });
+						expect(within(list).queryByRole('combobox')).toBeNull();
+			expect(within(list).getByText('Class longhorn')).toBeTruthy();
+						expect((await screen.findByRole('alert')).textContent).toContain('could not be listed');
+						expect((screen.getByRole('button', { name: 'Add volume' }) as HTMLButtonElement).disabled).toBe(true);
 		});
 	});
 });

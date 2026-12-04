@@ -17,6 +17,7 @@ import type { components, paths } from './openapi';
  *   GET    /api/v1/projects/{projectID}/integrations/config/{kind}    the project's own config for a kind
  *   PUT    /api/v1/projects/{projectID}/integrations/config/{kind}    save it
  *   DELETE /api/v1/projects/{projectID}/integrations/config/{kind}    remove it
+ *   GET    /api/v1/projects/{projectID}/integrations/volumes/classes  the storage classes a volume may use (IMM-3031)
  *
  * Secrets are write-only: an answer says only which secret fields have a stored
  * value (secrets_set), and nothing here keeps or logs one: it goes up once.
@@ -31,6 +32,7 @@ export type SetIntegrationInput = Omit<components['schemas']['SetOrganizationInt
 export type ProjectIntegrationLink = components['schemas']['ProjectIntegrationLink'];
 export type ProjectLinkableIntegration = components['schemas']['ProjectLinkableIntegration'];
 export type ProjectIntegrationResource = components['schemas']['ProjectIntegrationResource'];
+export type ProjectVolumeClass = components['schemas']['ProjectVolumeClass'];
 export type ProjectIntegrations = {
 	links: ProjectIntegrationLink[];
 	linkable: ProjectLinkableIntegration[];
@@ -43,6 +45,7 @@ export const ORG_INTEGRATION_PATH = '/api/v1/orgs/{orgID}/integrations/{kind}' s
 export const PROJECT_INTEGRATIONS_PATH = '/api/v1/projects/{projectID}/integrations' satisfies keyof paths;
 export const PROJECT_INTEGRATION_CANDIDATES_PATH = '/api/v1/projects/{projectID}/integrations/candidates/{kind}' satisfies keyof paths;
 export const PROJECT_INTEGRATION_CONFIG_PATH = '/api/v1/projects/{projectID}/integrations/config/{kind}' satisfies keyof paths;
+export const PROJECT_VOLUME_CLASSES_PATH = '/api/v1/projects/{projectID}/integrations/volumes/classes' satisfies keyof paths;
 export const PROJECT_INTEGRATION_LINK_PATH = '/api/v1/projects/{projectID}/integrations/links/{linkID}' satisfies keyof paths;
 
 type Problem = ConstructorParameters<typeof ApiError>[2];
@@ -125,6 +128,13 @@ export async function setProjectIntegrationConfig(
 export async function removeProjectIntegrationConfig(client: ApiClient = createApiClient(), projectID: string, kind: string): Promise<void> {
 	const { error, response } = await client.DELETE(PROJECT_INTEGRATION_CONFIG_PATH, { params: { path: { projectID, kind } } });
 	if (!response.ok) throw fail(`DELETE ${proj(projectID)}/config/${kind}`, response, error);
+}
+
+/** GET .../integrations/volumes/classes (ProjectIntegrations: Read): the classes the cluster has and the operator allows, with each one's size limits. 404 while volumes is not installed, 422 while it is off. */
+export async function listVolumeClasses(client: ApiClient = createApiClient(), projectID: string): Promise<ProjectVolumeClass[]> {
+	const { data, error, response } = await client.GET(PROJECT_VOLUME_CLASSES_PATH, { params: { path: { projectID } } });
+	if (!response.ok || !data) throw fail(`GET ${proj(projectID)}/volumes/classes`, response, error);
+	return data.classes ?? [];
 }
 
 /**

@@ -8131,6 +8131,57 @@
         ],
         "type": "object"
       },
+      "ProjectVolumeClass": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "description": "Whether it is the cluster's default class.",
+            "type": "boolean"
+          },
+          "largest": {
+            "description": "The largest volume of this class, a quantity such as 50Gi.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provisioner": {
+            "description": "The storage driver behind the class, such as driver.longhorn.io.",
+            "type": "string"
+          },
+          "smallest": {
+            "description": "The smallest volume of this class, a quantity such as 1Gi.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "provisioner",
+          "default",
+          "smallest",
+          "largest"
+        ],
+        "type": "object"
+      },
+      "ProjectVolumeClassesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "classes": {
+            "description": "The classes the cluster has and the global config allows, by name.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectVolumeClass"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "classes"
+        ],
+        "type": "object"
+      },
       "Provider": {
         "additionalProperties": false,
         "properties": {
@@ -24229,6 +24280,58 @@
           }
         },
         "summary": "Unlink a resource from the project",
+        "tags": [
+          "project-integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/integrations/volumes/classes": {
+      "get": {
+        "description": "The classes the cluster has that the global config allows, each with its provisioner, whether it is the cluster default, and the smallest and largest volume allowed. 404 while the organization has not installed volumes, 422 while it is turned off, 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member). Every token (project, organization and install) is refused.",
+        "operationId": "list-project-volume-classes",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectVolumeClassesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the storage classes a project may pick for a volume",
         "tags": [
           "project-integrations"
         ]
