@@ -6,7 +6,7 @@ import type { components, paths } from './openapi';
  * calls. A step sends one prompt and declares the answers it can return; every
  * step also has an implicit "Any" output that the server never stores, so it is
  * not in `answers` and may not be declared. A step may name a skill, by name,
- * which resolves when the workflow runs. The routes:
+ * and a profile, also by name (IMM-3034), which resolve when the workflow runs. The routes:
  *
  *   GET, POST               /api/v1/orgs/{orgID}/workflows/{workflowID}/steps
  *   GET, PATCH, DELETE      .../steps/{stepID}
@@ -39,6 +39,8 @@ export interface StepFields {
 	prompt: string;
 	answers: AnswerInput[];
 	skill: string;
+	/** The profile the step runs on, by name; empty is the project default. */
+	profile: string;
 }
 
 export interface WorkflowStepsRegistry {

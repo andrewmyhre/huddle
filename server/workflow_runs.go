@@ -1,0 +1,703 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.uber.org/zap"
+
+	"github.com/andrewmyhre/go-web-base/core/logging"
+	"github.com/andrewmyhre/huddle/db/sqlc"
+)
+
+// The workflow runs API (IMM-3034, epic IMM-3032): start, list, read and
+// cancel a run of an organization's workflow in a project. This story stores
+// runs and nothing more: a started run stays "pending" until the engine
+// (IMM-3035) picks it up through WorkflowRunner, which here is a no-op.
+//
+// These are PROJECT routes, because a project runs its organization's
+// workflows (docs/workflows.md). Starting and cancelling need Workflows: Run
+// in the project, reading and listing need WorkflowRuns: Read in the project (the
+// Contributor and above, never the organization-scoped Workflow Manager), so
+// everyone who may read agents in the project sees every run of the project
+// and its step sessions (owner decision 2026-12-04), not only the person who
+// started it. A run is found only through its project: every query names the
+// project, so another project's run is a 404.
+//
+// Starting refuses a workflow the engine could not finish: one with a no_exit
+// warning (a loop with no way out) or no steps, with the warnings in the 422.
+// An unreachable step does not stop a run. It also refuses a missing required
+// input, and any input the workflow does not declare.
+//
+// The run keeps a SNAPSHOT of the workflow (name, inputs, steps with their
+// answers, links) taken in the same transaction that reads it, so editing or
+// deleting the workflow, or one of its steps, never changes a run that has
+// started. The engine walks the snapshot, not the live workflow.
+
+// Run statuses.
+const (
+	RunPending   = "pending"
+	RunRunning   = "running"
+	RunFinished  = "finished"
+	RunFailed    = "failed"
+	RunCancelled = "cancelled"
+)
+
+const (
+	defaultRunListLimit = 50
+	maxRunListLimit     = 200
+)
+
+// WorkflowRunner is what executes a run. The engine (IMM-3035) implements it;
+// until then the API is wired to a no-op, so a started run stays pending.
+// Both calls are best effort from the API's side: the run is already stored
+// (or cancelled) when they are made, so an error is logged and does not fail
+// the request. The engine must also pick up runs that are pending when it
+// starts, which covers a Start that was lost.
+type WorkflowRunner interface {
+	// Start is told a run was stored as pending.
+	Start(ctx context.Context, run pgtype.UUID) error
+	// Cancel is told a run was cancelled, so it can stop the current step.
+	Cancel(ctx context.Context, run pgtype.UUID) error
+}
+
+type noopWorkflowRunner struct{}
+
+func (noopWorkflowRunner) Start(context.Context, pgtype.UUID) error  { return nil }
+func (noopWorkflowRunner) Cancel(context.Context, pgtype.UUID) error { return nil }
+
+var (
+	errRunNotFound = errors.New("workflow run not found")
+	// errRunFinished is a cancel of a run that already ended.
+	errRunFinished = errors.New("workflow run already ended")
+)
+
+// RunSnapshotStep is a step as it was when the run started.
+type RunSnapshotStep struct {
+	ID       string       `json:"id" format:"uuid"`
+	Name     string       `json:"name"`
+	Prompt   string       `json:"prompt" doc:"With its {{name}} placeholders unsubstituted."`
+	Skill    string       `json:"skill"`
+	Profile  string       `json:"profile"`
+	Position int          `json:"position"`
+	Answers  []StepAnswer `json:"answers"`
+}
+
+// RunSnapshotLink is a link as it was when the run started. AnswerID absent is
+// the Any output; ToStepID absent is End.
+type RunSnapshotLink struct {
+	FromStepID string `json:"from_step_id" format:"uuid"`
+	AnswerID   string `json:"answer_id,omitempty" required:"false" format:"uuid"`
+	ToStepID   string `json:"to_step_id,omitempty" required:"false" format:"uuid"`
+}
+
+// WorkflowRunSnapshot is the workflow as the run walks it.
+type WorkflowRunSnapshot struct {
+	WorkflowID  string                  `json:"workflow_id" format:"uuid"`
+	Name        string                  `json:"name"`
+	Description string                  `json:"description"`
+	Inputs      []WorkflowDeclaredInput `json:"inputs"`
+	Steps       []RunSnapshotStep       `json:"steps" doc:"In the workflow's order; the first is where the run starts."`
+	Links       []RunSnapshotLink       `json:"links"`
+}
+
+// WorkflowRun is a run as the list shows it.
+type WorkflowRun struct {
+	ID           string            `json:"id" format:"uuid"`
+	ProjectID    string            `json:"project_id" format:"uuid"`
+	WorkflowID   string            `json:"workflow_id,omitempty" required:"false" format:"uuid" doc:"The workflow the run was started from; absent once that workflow is deleted (the run stays)."`
+	WorkflowName string            `json:"workflow_name" doc:"The workflow's name when the run started."`
+	Status       string            `json:"status" enum:"pending,running,finished,failed,cancelled" doc:"pending until the engine picks the run up. finished, failed and cancelled are final."`
+	Inputs       map[string]string `json:"inputs" doc:"The values the person gave, by input name."`
+	Error        string            `json:"error" doc:"Why a failed run failed; empty otherwise."`
+	StartedBy    string            `json:"started_by" doc:"The OIDC subject of the person who started it."`
+	CancelledBy  string            `json:"cancelled_by,omitempty" required:"false" doc:"The OIDC subject of the person who cancelled it."`
+	CreatedAt    time.Time         `json:"created_at"`
+	UpdatedAt    time.Time         `json:"updated_at"`
+	FinishedAt   *time.Time        `json:"finished_at,omitempty" required:"false" doc:"When it reached a final status."`
+}
+
+// WorkflowRunStep is one execution of one step of a run.
+type WorkflowRunStep struct {
+	ID         string          `json:"id" format:"uuid"`
+	Seq        int             `json:"seq" doc:"0 for the first execution; a step in a loop runs more than once."`
+	StepID     string          `json:"step_id" format:"uuid" doc:"The step in the run's snapshot (the live step may be gone)."`
+	StepName   string          `json:"step_name"`
+	Status     string          `json:"status" enum:"pending,running,finished,failed,cancelled"`
+	AnswerID   string          `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"The declared answer the agent chose."`
+	Answer     string          `json:"answer" doc:"The chosen answer's label, Any when none matched, empty until the step has answered."`
+	Output     json.RawMessage `json:"output,omitempty" required:"false" doc:"The structured output the agent returned." type:"object"`
+	SessionID  string          `json:"session_id,omitempty" required:"false" format:"uuid" doc:"The step's own session, which holds its full log. It may since have been deleted."`
+	Error      string          `json:"error"`
+	CreatedAt  time.Time       `json:"created_at"`
+	StartedAt  *time.Time      `json:"started_at,omitempty" required:"false"`
+	FinishedAt *time.Time      `json:"finished_at,omitempty" required:"false"`
+}
+
+// WorkflowRunDetail is one run with its snapshot and its step executions.
+type WorkflowRunDetail struct {
+	WorkflowRun
+	Snapshot WorkflowRunSnapshot `json:"snapshot"`
+	Steps    []WorkflowRunStep   `json:"steps" doc:"The executions in the order they ran; empty until the engine starts."`
+}
+
+func tsPtr(t pgtype.Timestamptz) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	v := t.Time
+	return &v
+}
+
+func runUUID(u pgtype.UUID) string {
+	if !u.Valid {
+		return ""
+	}
+	return uuidString(u)
+}
+
+func runInputsOf(raw []byte) map[string]string {
+	out := map[string]string{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+func runOut(r sqlc.WorkflowRun) WorkflowRun {
+	return runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt)
+}
+
+func runFields(id, project, workflow pgtype.UUID, name, status string, inputs []byte, errText, startedBy, cancelledBy string, created, updated, finished pgtype.Timestamptz) WorkflowRun {
+	return WorkflowRun{
+		ID: uuidString(id), ProjectID: uuidString(project), WorkflowID: runUUID(workflow), WorkflowName: name, Status: status,
+		Inputs: runInputsOf(inputs), Error: errText, StartedBy: startedBy, CancelledBy: cancelledBy,
+		CreatedAt: created.Time, UpdatedAt: updated.Time, FinishedAt: tsPtr(finished),
+	}
+}
+
+func runStepOut(s sqlc.WorkflowRunStep) WorkflowRunStep {
+	return WorkflowRunStep{
+		ID: uuidString(s.ID), Seq: int(s.Seq), StepID: uuidString(s.StepID), StepName: s.StepName, Status: s.Status,
+		AnswerID: runUUID(s.AnswerID), Answer: s.Answer, Output: json.RawMessage(s.Output), SessionID: runUUID(s.SessionID),
+		Error: s.Error, CreatedAt: s.CreatedAt.Time, StartedAt: tsPtr(s.StartedAt), FinishedAt: tsPtr(s.FinishedAt),
+	}
+}
+
+// runRow is a stored run with its executions.
+type runRow struct {
+	Run   sqlc.WorkflowRun
+	Steps []sqlc.WorkflowRunStep
+}
+
+func runDetailOut(r runRow) WorkflowRunDetail {
+	var snap WorkflowRunSnapshot
+	_ = json.Unmarshal(r.Run.Snapshot, &snap)
+	if snap.Inputs == nil {
+		snap.Inputs = []WorkflowDeclaredInput{}
+	}
+	if snap.Steps == nil {
+		snap.Steps = []RunSnapshotStep{}
+	}
+	if snap.Links == nil {
+		snap.Links = []RunSnapshotLink{}
+	}
+	steps := make([]WorkflowRunStep, 0, len(r.Steps))
+	for _, s := range r.Steps {
+		steps = append(steps, runStepOut(s))
+	}
+	return WorkflowRunDetail{WorkflowRun: runOut(r.Run), Snapshot: snap, Steps: steps}
+}
+
+// snapshotOf reads a workflow's steps and links into the run's snapshot.
+func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
+	snap := WorkflowRunSnapshot{
+		WorkflowID: uuidString(w.ID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs),
+		Steps: make([]RunSnapshotStep, 0, len(g.Steps)), Links: make([]RunSnapshotLink, 0, len(g.Links)),
+	}
+	for _, s := range g.Steps {
+		out := workflowStepOut(s)
+		snap.Steps = append(snap.Steps, RunSnapshotStep{
+			ID: out.ID, Name: out.Name, Prompt: out.Prompt, Skill: out.Skill, Profile: out.Profile, Position: out.Position, Answers: out.Answers,
+		})
+	}
+	for _, l := range g.Links {
+		snap.Links = append(snap.Links, RunSnapshotLink{FromStepID: uuidString(l.FromStepID), AnswerID: runUUID(l.AnswerID), ToStepID: runUUID(l.ToStepID)})
+	}
+	return snap
+}
+
+// snapshotWarnings is the graph check over a snapshot (the same check the
+// links list shows).
+func snapshotWarnings(s WorkflowRunSnapshot) []GraphWarning {
+	steps := make([]graphStep, 0, len(s.Steps))
+	for _, st := range s.Steps {
+		gs := graphStep{ID: st.ID, Name: st.Name}
+		for _, a := range st.Answers {
+			gs.Answers = append(gs.Answers, graphAnswer{ID: a.ID, Label: a.Label})
+		}
+		steps = append(steps, gs)
+	}
+	links := make([]graphLink, 0, len(s.Links))
+	for _, l := range s.Links {
+		links = append(links, graphLink{From: l.FromStepID, Answer: l.AnswerID, To: l.ToStepID})
+	}
+	return validateGraph(steps, links)
+}
+
+// blockingWarnings are the warnings that refuse a start: nowhere to start, and
+// a loop with no way out. An unreachable step is only dead weight.
+func blockingWarnings(all []GraphWarning) []GraphWarning {
+	var out []GraphWarning
+	for _, w := range all {
+		if w.Kind == warnNoExit || w.Kind == warnNoSteps {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// cleanRunInputs checks the values a person gave against the declared inputs:
+// every key declared, no NUL, at most 10000 characters, every required input
+// present and not blank. A run keeps the values as given.
+func cleanRunInputs(declared []WorkflowDeclaredInput, given map[string]string) (map[string]string, error) {
+	known := map[string]WorkflowDeclaredInput{}
+	for _, d := range declared {
+		known[d.Name] = d
+	}
+	keys := make([]string, 0, len(given))
+	for k := range given {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := given[k]
+		switch {
+		case hasNULChar(k) || hasNULChar(v):
+			return nil, huma.Error422UnprocessableEntity("inputs must not contain a NUL character")
+		}
+		if _, ok := known[k]; !ok {
+			return nil, huma.Error422UnprocessableEntity("this workflow declares no input " + quote(k))
+		}
+		if utf8.RuneCountInString(v) > maxWorkflowInputValue {
+			return nil, huma.Error422UnprocessableEntity("input " + quote(k) + " must be at most 10000 characters")
+		}
+	}
+	var missing []string
+	for _, d := range declared {
+		if d.Required && strings.TrimSpace(given[d.Name]) == "" {
+			missing = append(missing, d.Name)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, huma.Error422UnprocessableEntity("required inputs are missing: " + strings.Join(missing, ", "))
+	}
+	out := make(map[string]string, len(given))
+	for k, v := range given {
+		out[k] = v
+	}
+	return out, nil
+}
+
+type insertRunIn struct {
+	ID, Project, Workflow pgtype.UUID
+	Inputs                map[string]string
+	Snapshot              WorkflowRunSnapshot
+	Actor                 string
+}
+
+// workflowRunStore is what the run API reads and writes through.
+type workflowRunStore interface {
+	GetProject(ctx context.Context, id pgtype.UUID) (sqlc.Project, error)
+	// Snapshot reads the workflow and its steps and links from one snapshot of
+	// the database; errWorkflowNotFound when the project's organization has no
+	// such workflow.
+	Snapshot(ctx context.Context, project, workflow pgtype.UUID) (WorkflowRunSnapshot, error)
+	Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error)
+	List(ctx context.Context, p sqlc.ListWorkflowRunsParams) ([]sqlc.ListWorkflowRunsRow, error)
+	Get(ctx context.Context, project, id pgtype.UUID) (runRow, error)
+	Cancel(ctx context.Context, project, id pgtype.UUID, actor string) (sqlc.WorkflowRun, error)
+}
+
+type pgWorkflowRunStore struct {
+	pool *pgxpool.Pool
+	*sqlc.Queries
+}
+
+func (s pgWorkflowRunStore) Snapshot(ctx context.Context, project, workflow pgtype.UUID) (WorkflowRunSnapshot, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return WorkflowRunSnapshot{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := sqlc.New(tx)
+	w, err := q.GetWorkflowForProject(ctx, sqlc.GetWorkflowForProjectParams{WorkflowID: workflow, ProjectID: project})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return WorkflowRunSnapshot{}, errWorkflowNotFound
+	} else if err != nil {
+		return WorkflowRunSnapshot{}, err
+	}
+	steps, err := readSteps(ctx, q, w.OrganizationID, w.ID)
+	if err != nil {
+		return WorkflowRunSnapshot{}, err
+	}
+	links, err := q.ListWorkflowStepLinks(ctx, sqlc.ListWorkflowStepLinksParams{WorkflowID: w.ID, OrganizationID: w.OrganizationID})
+	if err != nil {
+		return WorkflowRunSnapshot{}, err
+	}
+	return snapshotOf(w, workflowGraph{Steps: steps, Links: links}), nil
+}
+
+func (s pgWorkflowRunStore) Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error) {
+	snap, err := json.Marshal(in.Snapshot)
+	if err != nil {
+		return sqlc.WorkflowRun{}, err
+	}
+	inputs, err := json.Marshal(in.Inputs)
+	if err != nil {
+		return sqlc.WorkflowRun{}, err
+	}
+	r, err := s.Queries.InsertWorkflowRun(ctx, sqlc.InsertWorkflowRunParams{
+		ID: in.ID, ProjectID: in.Project, WorkflowID: in.Workflow, Inputs: inputs, Snapshot: snap, StartedBy: in.Actor})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, errWorkflowNotFound
+	}
+	return r, err
+}
+
+func (s pgWorkflowRunStore) List(ctx context.Context, p sqlc.ListWorkflowRunsParams) ([]sqlc.ListWorkflowRunsRow, error) {
+	return s.Queries.ListWorkflowRuns(ctx, p)
+}
+
+func (s pgWorkflowRunStore) Get(ctx context.Context, project, id pgtype.UUID) (runRow, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return runRow{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := sqlc.New(tx)
+	r, err := q.GetWorkflowRun(ctx, sqlc.GetWorkflowRunParams{ID: id, ProjectID: project})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return runRow{}, errRunNotFound
+	} else if err != nil {
+		return runRow{}, err
+	}
+	steps, err := q.ListWorkflowRunSteps(ctx, sqlc.ListWorkflowRunStepsParams{RunID: id, ProjectID: project})
+	if err != nil {
+		return runRow{}, err
+	}
+	return runRow{Run: r, Steps: steps}, nil
+}
+
+func (s pgWorkflowRunStore) Cancel(ctx context.Context, project, id pgtype.UUID, actor string) (sqlc.WorkflowRun, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return sqlc.WorkflowRun{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := sqlc.New(tx)
+	r, err := q.CancelWorkflowRun(ctx, sqlc.CancelWorkflowRunParams{ID: id, ProjectID: project, CancelledBy: actor})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Either no such run in the project, or it already ended.
+		if _, gerr := q.GetWorkflowRun(ctx, sqlc.GetWorkflowRunParams{ID: id, ProjectID: project}); errors.Is(gerr, pgx.ErrNoRows) {
+			return r, errRunNotFound
+		} else if gerr != nil {
+			return r, gerr
+		}
+		return r, errRunFinished
+	} else if err != nil {
+		return r, err
+	}
+	if err := q.CancelWorkflowRunSteps(ctx, sqlc.CancelWorkflowRunStepsParams{RunID: id, ProjectID: project}); err != nil {
+		return r, err
+	}
+	return r, tx.Commit(ctx)
+}
+
+// WorkflowRunAPI serves the run routes.
+type WorkflowRunAPI struct {
+	store  workflowRunStore
+	runner WorkflowRunner
+	log    *zap.Logger
+}
+
+// NewWorkflowRunAPI returns the handlers, with a runner that does nothing.
+// pool is used only when a handler runs, so the OpenAPI command passes nil.
+func NewWorkflowRunAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowRunAPI {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	a := &WorkflowRunAPI{runner: noopWorkflowRunner{}, log: log.With(zap.String("scope", logging.ScopeAPI))}
+	if pool != nil {
+		a.store = pgWorkflowRunStore{pool: pool, Queries: sqlc.New(pool)}
+	}
+	return a
+}
+
+// WithRunner sets what executes a started run (the engine, IMM-3035).
+func (a *WorkflowRunAPI) WithRunner(r WorkflowRunner) *WorkflowRunAPI {
+	if r != nil {
+		a.runner = r
+	}
+	return a
+}
+
+// WorkflowRunsInput names a project's runs.
+type WorkflowRunsInput struct {
+	ProjectID  string `path:"projectID" doc:"The project's id or its slug."`
+	WorkflowID string `query:"workflow_id" required:"false" format:"uuid" doc:"Only the runs of this workflow."`
+	Status     string `query:"status" required:"false" enum:"pending,running,finished,failed,cancelled" doc:"Only the runs in this status."`
+	Limit      int    `query:"limit" required:"false" minimum:"1" maximum:"200" default:"50" doc:"At most this many runs, newest first."`
+	Before     string `query:"before" required:"false" doc:"The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned."`
+}
+
+// WorkflowRunInput names one run.
+type WorkflowRunInput struct {
+	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
+	RunID     string `path:"runID" format:"uuid" doc:"The run's id."`
+}
+
+// StartWorkflowRunInput is the request of POST .../workflow-runs.
+type StartWorkflowRunInput struct {
+	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
+	Body      struct {
+		WorkflowID string            `json:"workflow_id" format:"uuid" doc:"The workflow to run: one of the project's organization. 404 for another organization's."`
+		Inputs     map[string]string `json:"inputs,omitempty" required:"false" doc:"A value for each input the workflow declares, by name. An input the workflow does not declare is 422, and so is a required one that is missing or blank."`
+	}
+}
+
+// ListWorkflowRunsOutput is a project's runs, newest first.
+type ListWorkflowRunsOutput struct {
+	Body struct {
+		Runs       []WorkflowRun `json:"runs"`
+		NextBefore string        `json:"next_before,omitempty" required:"false" doc:"Present when there may be older runs: pass it as before for the next page. Absent on the last page."`
+	}
+}
+
+// WorkflowRunOutput is one run.
+type WorkflowRunOutput struct {
+	Status int
+	Body   struct {
+		Run WorkflowRunDetail `json:"run"`
+	}
+}
+
+func errNoSuchWorkflowRun() error { return huma.Error404NotFound("no such workflow run") }
+
+func (a *WorkflowRunAPI) internal(ctx context.Context, what string, err error) error {
+	a.log.Warn(what+" failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+	return huma.Error500InternalServerError("the workflow store failed; try again")
+}
+
+func (a *WorkflowRunAPI) project(ctx context.Context, raw string) (pgtype.UUID, error) {
+	id, err := parseProjectID(raw)
+	if err != nil {
+		return id, err
+	}
+	if _, err := a.store.GetProject(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+		return id, errNoSuchProject()
+	} else if err != nil {
+		return id, a.internal(ctx, "read project", err)
+	}
+	return id, nil
+}
+
+// runCursor is the keyset cursor of a list: the created_at (microseconds, as
+// Postgres keeps it) and id of the last run of a page.
+func runCursor(t time.Time, id pgtype.UUID) string {
+	return strconv.FormatInt(t.UnixMicro(), 10) + "_" + uuidString(id)
+}
+
+func parseRunCursor(s string) (pgtype.Timestamptz, pgtype.UUID, error) {
+	us, id, ok := strings.Cut(s, "_")
+	n, err := strconv.ParseInt(us, 10, 64)
+	u, uerr := parseUUID(id)
+	if !ok || err != nil || uerr != nil || !u.Valid {
+		return pgtype.Timestamptz{}, pgtype.UUID{}, errors.New("bad cursor")
+	}
+	return pgtype.Timestamptz{Time: time.UnixMicro(n).UTC(), Valid: true}, u, nil
+}
+
+func parseRunID(raw string) (pgtype.UUID, error) {
+	u, err := parseUUID(raw)
+	if err != nil || !u.Valid {
+		return u, errNoSuchWorkflowRun()
+	}
+	return u, nil
+}
+
+// List is GET /api/v1/projects/{projectID}/workflow-runs.
+func (a *WorkflowRunAPI) List(ctx context.Context, in *WorkflowRunsInput) (*ListWorkflowRunsOutput, error) {
+	if err := refuseToken(ctx, "read workflow runs"); err != nil {
+		return nil, err
+	}
+	project, err := a.project(ctx, in.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	var workflow pgtype.UUID
+	if in.WorkflowID != "" {
+		if workflow, err = parseUUID(in.WorkflowID); err != nil || !workflow.Valid {
+			return nil, huma.Error422UnprocessableEntity("workflow_id must be a uuid")
+		}
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = defaultRunListLimit
+	} else if limit > maxRunListLimit {
+		limit = maxRunListLimit
+	}
+	p := sqlc.ListWorkflowRunsParams{ProjectID: project, WorkflowID: workflow, RowLimit: int32(limit) + 1}
+	if in.Status != "" {
+		p.Status = pgtype.Text{String: in.Status, Valid: true}
+	}
+	if in.Before != "" {
+		if p.BeforeCreatedAt, p.BeforeID, err = parseRunCursor(in.Before); err != nil {
+			return nil, huma.Error422UnprocessableEntity("before is not a cursor this API returned")
+		}
+	}
+	// One more than asked for says whether there is an older page.
+	rows, err := a.store.List(ctx, p)
+	if err != nil {
+		return nil, a.internal(ctx, "list workflow runs", err)
+	}
+	out := &ListWorkflowRunsOutput{}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		out.Body.NextBefore = runCursor(last.CreatedAt.Time, last.ID)
+	}
+	out.Body.Runs = make([]WorkflowRun, 0, len(rows))
+	for _, r := range rows {
+		out.Body.Runs = append(out.Body.Runs, runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt))
+	}
+	return out, nil
+}
+
+// Get is GET /api/v1/projects/{projectID}/workflow-runs/{runID}.
+func (a *WorkflowRunAPI) Get(ctx context.Context, in *WorkflowRunInput) (*WorkflowRunOutput, error) {
+	if err := refuseToken(ctx, "read workflow runs"); err != nil {
+		return nil, err
+	}
+	project, err := a.project(ctx, in.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseRunID(in.RunID)
+	if err != nil {
+		return nil, err
+	}
+	r, err := a.store.Get(ctx, project, id)
+	if errors.Is(err, errRunNotFound) {
+		return nil, errNoSuchWorkflowRun()
+	} else if err != nil {
+		return nil, a.internal(ctx, "read workflow run", err)
+	}
+	out := &WorkflowRunOutput{}
+	out.Body.Run = runDetailOut(r)
+	return out, nil
+}
+
+// Start is POST /api/v1/projects/{projectID}/workflow-runs.
+func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (*WorkflowRunOutput, error) {
+	actor, err := workflowActor(ctx, "start workflow runs")
+	if err != nil {
+		return nil, err
+	}
+	project, err := a.project(ctx, in.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	wf, err := parseWorkflowID(in.Body.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := a.store.Snapshot(ctx, project, wf)
+	if errors.Is(err, errWorkflowNotFound) {
+		return nil, errNoSuchWorkflow()
+	} else if err != nil {
+		return nil, a.internal(ctx, "read workflow", err)
+	}
+	if block := blockingWarnings(snapshotWarnings(snap)); len(block) > 0 {
+		details := make([]error, 0, len(block))
+		kinds := map[string]bool{}
+		for _, w := range block {
+			kinds[w.Kind] = true
+			// Location is kind:step_id (a no_steps warning has no step); this
+			// API drops ErrorDetail.Value from every error (router.go).
+			details = append(details, &huma.ErrorDetail{Message: w.Message, Location: w.Kind + ":" + w.StepID})
+		}
+		var names []string
+		for k := range kinds {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("the workflow cannot run: %s (fix the workflow, see its links' validation)", strings.Join(names, ", ")), details...)
+	}
+	inputs, err := cleanRunInputs(snap.Inputs, in.Body.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	id, err := newUUID()
+	if err != nil {
+		return nil, a.internal(ctx, "mint run id", err)
+	}
+	r, err := a.store.Insert(ctx, insertRunIn{ID: id, Project: project, Workflow: wf, Inputs: inputs, Snapshot: snap, Actor: actor})
+	if errors.Is(err, errWorkflowNotFound) {
+		return nil, errNoSuchWorkflow()
+	} else if err != nil {
+		return nil, a.internal(ctx, "store workflow run", err)
+	}
+	a.log.Info("workflow run started", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("run", uuidString(r.ID)), zap.String("project", uuidString(project)), zap.String("by", actor))
+	if err := a.runner.Start(ctx, r.ID); err != nil {
+		a.log.Warn("workflow runner start failed; the run stays pending", zap.String("run", uuidString(r.ID)), zap.Error(err))
+	}
+	out := &WorkflowRunOutput{Status: 201}
+	out.Body.Run = runDetailOut(runRow{Run: r})
+	return out, nil
+}
+
+// Cancel is POST /api/v1/projects/{projectID}/workflow-runs/{runID}/cancel.
+func (a *WorkflowRunAPI) Cancel(ctx context.Context, in *WorkflowRunInput) (*WorkflowRunOutput, error) {
+	actor, err := workflowActor(ctx, "cancel workflow runs")
+	if err != nil {
+		return nil, err
+	}
+	project, err := a.project(ctx, in.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseRunID(in.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := a.store.Cancel(ctx, project, id, actor); errors.Is(err, errRunNotFound) {
+		return nil, errNoSuchWorkflowRun()
+	} else if errors.Is(err, errRunFinished) {
+		return nil, huma.Error409Conflict("the run has already ended")
+	} else if err != nil {
+		return nil, a.internal(ctx, "cancel workflow run", err)
+	}
+	a.log.Info("workflow run cancelled", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("run", uuidString(id)), zap.String("by", actor))
+	if err := a.runner.Cancel(ctx, id); err != nil {
+		a.log.Warn("workflow runner cancel failed", zap.String("run", uuidString(id)), zap.Error(err))
+	}
+	r, err := a.store.Get(ctx, project, id)
+	if err != nil {
+		return nil, a.internal(ctx, "read workflow run", err)
+	}
+	out := &WorkflowRunOutput{}
+	out.Body.Run = runDetailOut(r)
+	return out, nil
+}

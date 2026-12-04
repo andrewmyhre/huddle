@@ -53,6 +53,11 @@ type Querier interface {
 	// finds the session running and changes nothing (0 rows, as for a message
 	// that is not queued).
 	CancelQueuedSessionMessage(ctx context.Context, arg CancelQueuedSessionMessageParams) (int64, error)
+	// Cancels a run that has not finished. No rows: no such run in the project, or
+	// it is already finished, failed or cancelled.
+	CancelWorkflowRun(ctx context.Context, arg CancelWorkflowRunParams) (WorkflowRun, error)
+	// The unfinished executions of a run that was just cancelled.
+	CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error
 	// Changes the image a session launches with (IMM-2780) and writes the
 	// project's audit row (kind session_image) in the same statement, so the two
 	// cannot part. Fenced as ChangeSessionModel is: on the generation the caller
@@ -649,6 +654,15 @@ type Querier interface {
 	// in, or a token:<name>) is simply not returned.
 	GetUsersBySubject(ctx context.Context, subjects []string) ([]User, error)
 	GetWorkflow(ctx context.Context, arg GetWorkflowParams) (Workflow, error)
+	// IMM-3034: runs of a workflow in a project. The project is the scope of a
+	// run: every query that reads or changes a run names the project, so a run of
+	// another project (and so of another organization) is never found through this
+	// one's route. Starting names the workflow too, and finds it only when the
+	// project belongs to the workflow's organization.
+	// The workflow when it belongs to the organization of the project. No rows: no
+	// such project, no such workflow, or they are of different organizations.
+	GetWorkflowForProject(ctx context.Context, arg GetWorkflowForProjectParams) (Workflow, error)
+	GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) (WorkflowRun, error)
 	GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams) (WorkflowStep, error)
 	// Whether the project inherits a server of this name (its organization's or
 	// the install's): a server the project creates of that name shadows it, and
@@ -729,6 +743,9 @@ type Querier interface {
 	// A second workflow of the same name (ignoring case) in the organization is a
 	// unique violation.
 	InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) (Workflow, error)
+	// Stores a pending run. No rows: the project and the workflow are not of one
+	// organization (the guard is repeated here so a handler bug cannot cross it).
+	InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunParams) (WorkflowRun, error)
 	// Appends the step after the last one. No rows: no such workflow in the
 	// organization. A name the workflow already has (ignoring case) is a unique
 	// violation, as is a concurrent append that took the same position.
@@ -1259,6 +1276,13 @@ type Querier interface {
 	// The directory for the Admin, by subject, after the subject the last page
 	// ended on (empty for the first page).
 	ListUsersPage(ctx context.Context, arg ListUsersPageParams) ([]User, error)
+	// The executions of a run in the order they ran.
+	ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunStepsParams) ([]WorkflowRunStep, error)
+	// Newest first, at most row_limit, without the snapshot (it is large and the
+	// list does not show it). workflow_id and status NULL mean every one. The keyset
+	// cursor is the (created_at, id) of the last row of the previous page: both
+	// before_* NULL is the first page. It walks workflow_runs_project_created.
+	ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error)
 	// Every answer of every step of the workflow, by step then place.
 	ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowStepAnswersParams) ([]WorkflowStepAnswer, error)
 	// IMM-2030: the links between a workflow's steps. As for the steps, every query

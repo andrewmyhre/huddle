@@ -124,19 +124,20 @@ func NewWorkflowAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowAPI {
 
 // Workflow is a workflow as the API shows it.
 type Workflow struct {
-	ID             string    `json:"id" format:"uuid"`
-	OrganizationID string    `json:"organization_id" format:"uuid" doc:"The organization the workflow belongs to."`
-	Name           string    `json:"name" doc:"A human name such as \"Issue flow\": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case."`
-	Description    string    `json:"description" doc:"What the workflow is for, at most 2000 characters; empty when none."`
-	CreatedBy      string    `json:"created_by" doc:"The OIDC subject of the person who created it."`
-	UpdatedBy      string    `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string                  `json:"id" format:"uuid"`
+	OrganizationID string                  `json:"organization_id" format:"uuid" doc:"The organization the workflow belongs to."`
+	Name           string                  `json:"name" doc:"A human name such as \"Issue flow\": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case."`
+	Description    string                  `json:"description" doc:"What the workflow is for, at most 2000 characters; empty when none."`
+	Inputs         []WorkflowDeclaredInput `json:"inputs" doc:"The inputs a run takes, in order: a step's prompt uses {{name}} for each (IMM-3034)."`
+	CreatedBy      string                  `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy      string                  `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
+	CreatedAt      time.Time               `json:"created_at"`
+	UpdatedAt      time.Time               `json:"updated_at"`
 }
 
 func workflowOut(w sqlc.Workflow) Workflow {
 	return Workflow{
-		ID: uuidString(w.ID), OrganizationID: uuidString(w.OrganizationID), Name: w.Name, Description: w.Description,
+		ID: uuidString(w.ID), OrganizationID: uuidString(w.OrganizationID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs),
 		CreatedBy: w.CreatedBy, UpdatedBy: w.UpdatedBy, CreatedAt: w.CreatedAt.Time, UpdatedAt: w.UpdatedAt.Time,
 	}
 }
@@ -171,8 +172,9 @@ type WorkflowInput struct {
 type CreateWorkflowInput struct {
 	OrgID string `path:"orgID" doc:"The organization's id or its slug."`
 	Body  struct {
-		Name        string `json:"name" doc:"The workflow's name: 1 to 100 characters once trimmed. 409 if the organization already has one of that name, ignoring case."`
-		Description string `json:"description,omitempty" required:"false" doc:"At most 2000 characters. Omitted is empty."`
+		Name        string                    `json:"name" doc:"The workflow's name: 1 to 100 characters once trimmed. 409 if the organization already has one of that name, ignoring case."`
+		Description string                    `json:"description,omitempty" required:"false" doc:"At most 2000 characters. Omitted is empty."`
+		Inputs      []WorkflowDeclaredInputIn `json:"inputs,omitempty" required:"false" doc:"The inputs a run takes: at most 20, unique names. Omitted is none."`
 	}
 }
 
@@ -181,8 +183,9 @@ type PatchWorkflowInput struct {
 	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
 	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
 	Body       struct {
-		Name        Omittable[string] `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
-		Description Omittable[string] `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Name        Omittable[string]                    `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
+		Description Omittable[string]                    `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Inputs      Omittable[[]WorkflowDeclaredInputIn] `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create."`
 	}
 }
 
@@ -327,11 +330,15 @@ func (a *WorkflowAPI) Create(ctx context.Context, in *CreateWorkflowInput) (*Wor
 	if err != nil {
 		return nil, err
 	}
+	inputs, err := cleanWorkflowInputs(in.Body.Inputs)
+	if err != nil {
+		return nil, err
+	}
 	id, err := newUUID()
 	if err != nil {
 		return nil, a.internal(ctx, "mint workflow id", err)
 	}
-	w, err := a.store.Create(ctx, sqlc.InsertWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, CreatedBy: actor})
+	w, err := a.store.Create(ctx, sqlc.InsertWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputsJSON(inputs), CreatedBy: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "store workflow", err)
 	}
@@ -350,6 +357,9 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 	}
 	if in.Body.Name.Null {
 		return nil, huma.Error422UnprocessableEntity("name may be left out but not null")
+	}
+	if in.Body.Inputs.Null {
+		return nil, huma.Error422UnprocessableEntity("inputs may be left out but not null")
 	}
 	org, err := a.workflowOrg(ctx, in.OrgID)
 	if err != nil {
@@ -378,7 +388,15 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 			return nil, err
 		}
 	}
-	w, err := a.store.Update(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, UpdatedBy: actor})
+	var inputs []byte // nil keeps the stored inputs
+	if in.Body.Inputs.Sent {
+		list, err := cleanWorkflowInputs(in.Body.Inputs.Value)
+		if err != nil {
+			return nil, err
+		}
+		inputs = inputsJSON(list)
+	}
+	w, err := a.store.Update(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, UpdatedBy: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "change workflow", err)
 	}

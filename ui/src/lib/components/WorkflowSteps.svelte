@@ -71,6 +71,7 @@
 	// An answer being edited keeps the id it has, so a rename is not a delete and an add.
 	let answers: { id?: string; label: string; condition: string }[] = $state([]);
 	let skill = $state('');
+	let profile = $state('');
 	let formError: string | null = $state(null);
 	let formEl: HTMLFormElement | undefined = $state();
 
@@ -160,6 +161,7 @@
 		prompt = s?.prompt ?? '';
 		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label, condition: a.condition ?? '' }));
 		skill = s?.skill ?? '';
+		profile = s?.profile ?? '';
 		form = { id: s?.id ?? null };
 		await tick();
 		formEl?.scrollIntoView?.({ block: 'nearest' });
@@ -183,7 +185,7 @@
 			return;
 		}
 		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
-		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim() };
+		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
 		const id = form.id;
 		busy = true;
 		try {
@@ -286,6 +288,7 @@
 						<span class="place" aria-hidden="true">{i + 1}</span>
 						<span class="name">{s.name}</span>
 						{#if s.skill}<span class="skill">Skill: {s.skill}</span>{/if}
+						{#if s.profile}<span class="skill">Profile: {s.profile}</span>{/if}
 					</div>
 					{#if s.prompt}<p class="prompt">{s.prompt}</p>{/if}
 					<ul class="answers" aria-label="Answers of {s.name}">
@@ -404,6 +407,25 @@
 					<p class="field-note" id="step-skill-note">
 						Pick an organization or install skill, or type any skill name. A project’s own skills are looked up when the workflow runs, so a
 						name that is not listed is fine.
+					</p>
+				</div>
+
+				<div class="field">
+					<label for="step-profile">Profile (optional)</label>
+					<input
+						id="step-profile"
+						type="text"
+						bind:value={profile}
+						disabled={busy}
+						maxlength="64"
+						autocomplete="off"
+						autocapitalize="none"
+						spellcheck="false"
+						aria-describedby="step-profile-note"
+					/>
+					<p class="field-note" id="step-profile-note">
+						The name of the profile the step runs on, such as coder or reviewer. Leave it empty for the project’s default. The name is looked
+						up in the running project when the workflow runs, so it is not checked here.
 					</p>
 				</div>
 

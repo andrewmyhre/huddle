@@ -1,0 +1,60 @@
+package main
+
+import (
+	"net/http"
+
+	"github.com/andrewmyhre/huddle/server"
+)
+
+// The workflow run routes (IMM-3034, epic IMM-3032): a project's runs of its
+// organization's workflows under /projects/{projectID}/workflow-runs. Unlike
+// the authoring routes these are PROJECT routes: Workflows: Run starts and
+// cancels a run, WorkflowRuns: Read lists and reads them. The Contributor and
+// every role that inherits it hold both; the organization-scoped Workflow
+// Manager holds neither (docs/roles.md).
+// No token holds either, and every handler refuses one.
+var (
+	workflowsRunInProject = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Run})
+	workflowRunsRead      = server.InProject(server.Permission{Resource: server.WorkflowRuns, Verb: server.Read})
+)
+
+const (
+	workflowRunReadNeeds = " in the project (every member: a Contributor and above); every token is refused."
+	workflowRunNeeds     = " in the project (every member: a Contributor and above); every token is refused."
+)
+
+// registerWorkflowRuns registers the workflow run routes.
+func registerWorkflowRuns(router *server.Router, a *server.WorkflowRunAPI) error {
+	tags := []string{"workflows"}
+	for _, err := range []error{
+		server.Register(router, server.Operation{
+			OperationID: "list-workflow-runs", Method: http.MethodGet, Path: server.ProjectWorkflowRunsPath,
+			Summary:     "List a project's workflow runs",
+			Description: "The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read" + workflowRunReadNeeds,
+			Tags:        tags, Permission: workflowRunsRead,
+		}, a.List),
+		server.Register(router, server.Operation{
+			OperationID: "start-workflow-run", Method: http.MethodPost, Path: server.ProjectWorkflowRunsPath,
+			Summary:     "Start a run of a workflow in the project",
+			Description: "Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. Needs Workflows: Run" + workflowRunNeeds,
+			Tags:        tags, Permission: workflowsRunInProject, DefaultStatus: http.StatusCreated,
+		}, a.Start),
+		server.Register(router, server.Operation{
+			OperationID: "get-workflow-run", Method: http.MethodGet, Path: server.ProjectWorkflowRunPath,
+			Summary:     "Read one workflow run",
+			Description: "The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read" + workflowRunReadNeeds,
+			Tags:        tags, Permission: workflowRunsRead,
+		}, a.Get),
+		server.Register(router, server.Operation{
+			OperationID: "cancel-workflow-run", Method: http.MethodPost, Path: server.ProjectWorkflowRunCancelPath,
+			Summary:     "Cancel a workflow run",
+			Description: "Marks a pending or running run, and its unfinished step executions, cancelled, and tells the engine to stop the current step. 409 for a run that has already finished, failed or been cancelled. 404 for a run of another project. Needs Workflows: Run" + workflowRunNeeds,
+			Tags:        tags, Permission: workflowsRunInProject,
+		}, a.Cancel),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

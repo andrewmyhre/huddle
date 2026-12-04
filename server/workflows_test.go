@@ -504,13 +504,6 @@ func TestWorkflowHandlersRefuseATokenAndNeedASession(t *testing.T) {
 	org, id := uuidString(rig.orgA), w.ID
 	tok := context.WithValue(context.Background(), tokenKey{}, &Token{ID: "t1", Name: "bot", ProjectID: "p1"})
 	noSession := context.Background()
-	body := func(n string) (b struct {
-		Name        string `json:"name" doc:"The workflow's name: 1 to 100 characters once trimmed. 409 if the organization already has one of that name, ignoring case."`
-		Description string `json:"description,omitempty" required:"false" doc:"At most 2000 characters. Omitted is empty."`
-	}) {
-		b.Name = n
-		return b
-	}
 	calls := map[string]func(ctx context.Context) error{
 		"list": func(ctx context.Context) error { _, err := rig.api.List(ctx, &WorkflowsInput{OrgID: org}); return err },
 		"get": func(ctx context.Context) error {
@@ -518,7 +511,9 @@ func TestWorkflowHandlersRefuseATokenAndNeedASession(t *testing.T) {
 			return err
 		},
 		"create": func(ctx context.Context) error {
-			_, err := rig.api.Create(ctx, &CreateWorkflowInput{OrgID: org, Body: body("x")})
+			in := &CreateWorkflowInput{OrgID: org}
+			in.Body.Name = "x"
+			_, err := rig.api.Create(ctx, in)
 			return err
 		},
 		"patch": func(ctx context.Context) error {

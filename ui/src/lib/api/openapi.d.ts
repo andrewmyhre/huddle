@@ -5039,6 +5039,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectID}/workflow-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a project's workflow runs
+         * @description The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.
+         */
+        get: operations["list-workflow-runs"];
+        put?: never;
+        /**
+         * Start a run of a workflow in the project
+         * @description Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. Needs Workflows: Run in the project (every member: a Contributor and above); every token is refused.
+         */
+        post: operations["start-workflow-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/workflow-runs/{runID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one workflow run
+         * @description The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.
+         */
+        get: operations["get-workflow-run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a workflow run
+         * @description Marks a pending or running run, and its unfinished step executions, cancelled, and tells the engine to stop the current step. 409 for a run that has already finished, failed or been cancelled. 404 for a run of another project. Needs Workflows: Run in the project (every member: a Contributor and above); every token is refused.
+         */
+        post: operations["cancel-workflow-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/requests": {
         parameters: {
             query?: never;
@@ -6175,6 +6239,8 @@ export interface components {
         CreateWorkflowInputBody: {
             /** @description At most 2000 characters. Omitted is empty. */
             description?: string;
+            /** @description The inputs a run takes: at most 20, unique names. Omitted is none. */
+            inputs?: components["schemas"]["WorkflowDeclaredInputIn"][] | null;
             /** @description The workflow's name: 1 to 100 characters once trimmed. 409 if the organization already has one of that name, ignoring case. */
             name: string;
         };
@@ -6200,6 +6266,8 @@ export interface components {
             answers?: components["schemas"]["AnswerInput"][] | null;
             /** @description The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case. */
             name: string;
+            /** @description The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default. */
+            profile?: string;
             /** @description At most 20000 characters. Omitted is empty. */
             prompt?: string;
             /** @description The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none. */
@@ -7174,6 +7242,11 @@ export interface components {
             links: components["schemas"]["WorkflowStepLink"][] | null;
             validation: components["schemas"]["WorkflowValidation"];
         };
+        ListWorkflowRunsOutputBody: {
+            /** @description Present when there may be older runs: pass it as before for the next page. Absent on the last page. */
+            next_before?: string;
+            runs: components["schemas"]["WorkflowRun"][] | null;
+        };
         ListWorkflowStepsOutputBody: {
             steps: components["schemas"]["WorkflowStep"][] | null;
         };
@@ -7571,6 +7644,8 @@ export interface components {
         PatchWorkflowInputBody: {
             /** @description Omit to keep. Null or an empty string clears it. */
             description?: string;
+            /** @description Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create. */
+            inputs?: components["schemas"]["WorkflowDeclaredInputIn"][] | null;
             /** @description Omit to keep. Not null; the same rules as on create. */
             name?: string;
         };
@@ -7584,6 +7659,8 @@ export interface components {
              * @description Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places.
              */
             position?: number;
+            /** @description Omit to keep. Null or an empty string clears it (the project default). */
+            profile?: string | null;
             /** @description Omit to keep. Null or an empty string clears it. */
             prompt?: string | null;
             /** @description Omit to keep. Null or an empty string clears it. */
@@ -8435,6 +8512,26 @@ export interface components {
             /** @description The bound user's Google account id (sub). */
             subject: string;
         };
+        RunSnapshotLink: {
+            /** Format: uuid */
+            answer_id?: string;
+            /** Format: uuid */
+            from_step_id: string;
+            /** Format: uuid */
+            to_step_id?: string;
+        };
+        RunSnapshotStep: {
+            answers: components["schemas"]["StepAnswer"][] | null;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            position: number;
+            profile: string;
+            /** @description With its {{name}} placeholders unsubstituted. */
+            prompt: string;
+            skill: string;
+        };
         SendConversationMessageInputBody: {
             /** @description Files for this message, of any type, by URL (IMM-2220): at most 20, each fetched once, when the message is accepted, from an origin the server allows (HUDDLE_ATTACHMENT_ORIGINS), each at most 20 MiB and all of them at most 32 MiB. The server sniffs each one's type: an image (PNG, JPEG, WebP, GIF) or a PDF of at most 3750000 bytes goes to the model as a content block after the text when the provider's inline_attachments is true; every other attachment is written as a file into the session's working directory, at attachments/<prompt_id>/<sanitised name>, and named in a note appended to the message. A URL on an origin not allowed, too many, too large, a bad name or a media_type that disagrees with image or PDF bytes is 422, and nothing on an origin not allowed is ever fetched; a host that cannot be reached or answers 5xx is 502. A message with attachments is never folded into a running turn: it waits for its own. A URL's query string is never stored, logged or shown. */
             attachments?: components["schemas"]["AttachmentInput"][];
@@ -8792,6 +8889,17 @@ export interface components {
         SkillOutputBody: {
             skill: components["schemas"]["Skill"];
         };
+        StartWorkflowRunInputBody: {
+            /** @description A value for each input the workflow declares, by name. An input the workflow does not declare is 422, and so is a required one that is missing or blank. */
+            inputs?: {
+                [key: string]: string;
+            };
+            /**
+             * Format: uuid
+             * @description The workflow to run: one of the project's organization. 404 for another organization's.
+             */
+            workflow_id: string;
+        };
         StepAnswer: {
             /** @description The text telling the agent when to pick this answer: at most 1000 characters, empty when there is none. */
             condition: string;
@@ -9006,6 +9114,8 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            /** @description The inputs a run takes, in order: a step's prompt uses {{name}} for each (IMM-3034). */
+            inputs: components["schemas"]["WorkflowDeclaredInput"][] | null;
             /** @description A human name such as "Issue flow": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case. */
             name: string;
             /**
@@ -9017,6 +9127,26 @@ export interface components {
             updated_at: string;
             /** @description The OIDC subject of the person who last changed it. */
             updated_by: string;
+        };
+        WorkflowDeclaredInput: {
+            /** @description Help for the person filling it in, at most 500 characters; empty when none. */
+            description: string;
+            /** @description What the person starting a run sees: 1 to 100 characters once trimmed. */
+            label: string;
+            /** @description The placeholder name: a prompt writes {{name}}. A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow. */
+            name: string;
+            /** @description A run cannot start without a value for a required input. */
+            required: boolean;
+        };
+        WorkflowDeclaredInputIn: {
+            /** @description At most 500 characters. Omitted is empty. */
+            description?: string;
+            /** @description What the person starting a run sees: 1 to 100 characters once trimmed. */
+            label: string;
+            /** @description The placeholder name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow. */
+            name: string;
+            /** @description Omitted is false. */
+            required?: boolean;
         };
         WorkflowLayoutStep: {
             /**
@@ -9040,6 +9170,134 @@ export interface components {
         };
         WorkflowOutputBody: {
             workflow: components["schemas"]["Workflow"];
+        };
+        WorkflowRun: {
+            /** @description The OIDC subject of the person who cancelled it. */
+            cancelled_by?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Why a failed run failed; empty otherwise. */
+            error: string;
+            /**
+             * Format: date-time
+             * @description When it reached a final status.
+             */
+            finished_at?: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The values the person gave, by input name. */
+            inputs: {
+                [key: string]: string;
+            };
+            /** Format: uuid */
+            project_id: string;
+            /** @description The OIDC subject of the person who started it. */
+            started_by: string;
+            /**
+             * @description pending until the engine picks the run up. finished, failed and cancelled are final.
+             * @enum {string}
+             */
+            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: uuid
+             * @description The workflow the run was started from; absent once that workflow is deleted (the run stays).
+             */
+            workflow_id?: string;
+            /** @description The workflow's name when the run started. */
+            workflow_name: string;
+        };
+        WorkflowRunDetail: {
+            /** @description The OIDC subject of the person who cancelled it. */
+            cancelled_by?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Why a failed run failed; empty otherwise. */
+            error: string;
+            /**
+             * Format: date-time
+             * @description When it reached a final status.
+             */
+            finished_at?: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The values the person gave, by input name. */
+            inputs: {
+                [key: string]: string;
+            };
+            /** Format: uuid */
+            project_id: string;
+            snapshot: components["schemas"]["WorkflowRunSnapshot"];
+            /** @description The OIDC subject of the person who started it. */
+            started_by: string;
+            /**
+             * @description pending until the engine picks the run up. finished, failed and cancelled are final.
+             * @enum {string}
+             */
+            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            /** @description The executions in the order they ran; empty until the engine starts. */
+            steps: components["schemas"]["WorkflowRunStep"][] | null;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: uuid
+             * @description The workflow the run was started from; absent once that workflow is deleted (the run stays).
+             */
+            workflow_id?: string;
+            /** @description The workflow's name when the run started. */
+            workflow_name: string;
+        };
+        WorkflowRunOutputBody: {
+            run: components["schemas"]["WorkflowRunDetail"];
+        };
+        WorkflowRunSnapshot: {
+            description: string;
+            inputs: components["schemas"]["WorkflowDeclaredInput"][] | null;
+            links: components["schemas"]["RunSnapshotLink"][] | null;
+            name: string;
+            /** @description In the workflow's order; the first is where the run starts. */
+            steps: components["schemas"]["RunSnapshotStep"][] | null;
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowRunStep: {
+            /** @description The chosen answer's label, Any when none matched, empty until the step has answered. */
+            answer: string;
+            /**
+             * Format: uuid
+             * @description The declared answer the agent chose.
+             */
+            answer_id?: string;
+            /** Format: date-time */
+            created_at: string;
+            error: string;
+            /** Format: date-time */
+            finished_at?: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The structured output the agent returned. */
+            output?: unknown;
+            /**
+             * Format: int64
+             * @description 0 for the first execution; a step in a loop runs more than once.
+             */
+            seq: number;
+            /**
+             * Format: uuid
+             * @description The step's own session, which holds its full log. It may since have been deleted.
+             */
+            session_id?: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** @enum {string} */
+            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            /**
+             * Format: uuid
+             * @description The step in the run's snapshot (the live step may be gone).
+             */
+            step_id: string;
+            step_name: string;
         };
         WorkflowStep: {
             /** @description The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared. */
@@ -9067,6 +9325,8 @@ export interface components {
              * @description The step's place in the workflow, counting from 0 with no gaps.
              */
             position: number;
+            /** @description The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists. */
+            profile: string;
             /** @description The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft. */
             prompt: string;
             /** @description The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists. */
@@ -21310,6 +21570,163 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectTokenRotatedOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-workflow-runs": {
+        parameters: {
+            query?: {
+                /** @description Only the runs of this workflow. */
+                workflow_id?: string;
+                /** @description Only the runs in this status. */
+                status?: "pending" | "running" | "finished" | "failed" | "cancelled";
+                /** @description At most this many runs, newest first. */
+                limit?: number;
+                /** @description The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned. */
+                before?: string;
+            };
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListWorkflowRunsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "start-workflow-run": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartWorkflowRunInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-workflow-run": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The run's id. */
+                runID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "cancel-workflow-run": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The run's id. */
+                runID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunOutputBody"];
                 };
             };
             /** @description Error */

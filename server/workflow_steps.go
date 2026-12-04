@@ -93,14 +93,14 @@ type stepRow struct {
 }
 
 type createStepIn struct {
-	ID, Organization, Workflow pgtype.UUID
-	Name, Prompt, Skill, Actor string
-	Answers                    []answerIn
+	ID, Organization, Workflow          pgtype.UUID
+	Name, Prompt, Skill, Profile, Actor string
+	Answers                             []answerIn
 }
 
 type changeStepIn struct {
-	ID, Organization, Workflow pgtype.UUID
-	Name, Prompt, Skill, Actor string
+	ID, Organization, Workflow          pgtype.UUID
+	Name, Prompt, Skill, Profile, Actor string
 	// SetAnswers replaces the answers with Answers; false keeps them.
 	SetAnswers bool
 	Answers    []answerIn
@@ -251,7 +251,7 @@ func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepR
 	var out stepRow
 	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, CreatedBy: in.Actor})
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -319,7 +319,7 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 			}
 		}
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, UpdatedBy: in.Actor}); err != nil {
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if in.SetAnswers {
@@ -455,6 +455,7 @@ type WorkflowStep struct {
 	Prompt     string       `json:"prompt" doc:"The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft."`
 	Answers    []StepAnswer `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
 	Skill      string       `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
+	Profile    string       `json:"profile" doc:"The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists."`
 	Position   int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
 	CanvasX    *float64     `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
 	CanvasY    *float64     `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
@@ -491,7 +492,7 @@ func workflowStepOut(s stepRow) WorkflowStep {
 	return WorkflowStep{
 		CanvasX: cx, CanvasY: cy,
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
-		Skill: s.SkillName, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
+		Skill: s.SkillName, Profile: s.ProfileName, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
 	}
 }
@@ -533,6 +534,7 @@ type CreateWorkflowStepInput struct {
 		Prompt  string        `json:"prompt,omitempty" required:"false" doc:"At most 20000 characters. Omitted is empty."`
 		Answers []AnswerInput `json:"answers,omitempty" required:"false" doc:"The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none."`
 		Skill   string        `json:"skill,omitempty" required:"false" doc:"The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none."`
+		Profile string        `json:"profile,omitempty" required:"false" doc:"The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default."`
 	}
 }
 
@@ -546,6 +548,7 @@ type PatchWorkflowStepInput struct {
 		Prompt   OmittableNullable[string] `json:"prompt,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
 		Answers  Omittable[[]AnswerInput]  `json:"answers,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create."`
 		Skill    OmittableNullable[string] `json:"skill,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Profile  OmittableNullable[string] `json:"profile,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it (the project default)."`
 		Position Omittable[int]            `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 	}
 }
@@ -690,6 +693,16 @@ func cleanStepAnswers(raw []AnswerInput, allowIDs bool) ([]answerIn, error) {
 	return out, nil
 }
 
+// cleanStepProfile is cleanStepSkill for the profile name (IMM-3034): the same
+// name rule, resolved by name when the workflow runs.
+func cleanStepProfile(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s != "" && skills.ValidateName(s) != nil {
+		return "", huma.Error422UnprocessableEntity("profile must be a profile name: 1 to 64 lowercase letters, digits and single hyphens, or empty for the project default")
+	}
+	return s, nil
+}
+
 // cleanStepSkill trims the skill name and refuses one that is not a skill name.
 func cleanStepSkill(s string) (string, error) {
 	s = strings.TrimSpace(s)
@@ -772,7 +785,11 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err != nil {
 		return nil, a.internal(ctx, "mint workflow step id", err)
 	}
-	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Name: name, Prompt: prompt, Skill: skill, Answers: answers, Actor: actor})
+	profile, err := cleanStepProfile(in.Body.Profile)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Answers: answers, Actor: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "store workflow step", err)
 	}
@@ -809,7 +826,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, a.storeErr(ctx, "read workflow step", err)
 	}
-	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Actor: actor}
+	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor}
 	if in.Body.Name.Sent {
 		if c.Name, err = cleanStepName(in.Body.Name.Value); err != nil {
 			return nil, err
@@ -836,6 +853,15 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 			v = ""
 		}
 		if c.Skill, err = cleanStepSkill(v); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Profile.Sent {
+		v := in.Body.Profile.Value
+		if in.Body.Profile.Null {
+			v = ""
+		}
+		if c.Profile, err = cleanStepProfile(v); err != nil {
 			return nil, err
 		}
 	}

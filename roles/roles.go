@@ -112,6 +112,10 @@ func Resources() []server.ResourceDef {
 		{Name: "ProjectFiles"},
 		{Name: "Workflows", Verbs: []server.Verb{"Run"}},
 		{Name: "WorkflowSteps"},
+		// The runs of a workflow in a project (IMM-3034): read by the
+		// project roles that read its agents, never by the organization-scoped
+		// Workflow Manager. Starting and cancelling a run is Workflows: Run.
+		{Name: "WorkflowRuns"},
 		{Name: "Secrets"},
 		// A project's egress allow-list and the discovered targets its
 		// picker offers (ADR 0002 D6, IMM-2462).
@@ -205,6 +209,7 @@ func Roles() []coredb.RoleDef {
 				"Requests: Read", "Requests: Patch",
 				"ProjectFiles: Read", "ProjectFiles: Create", "ProjectFiles: Patch", "ProjectFiles: Delete",
 				"Workflows: Read", "Workflows: Run",
+				"WorkflowRuns: Read",
 				"WorkflowSteps: Read",
 				// Every member sees what the project can reach (ADR 0002 D6).
 				"ProjectEgress: Read",

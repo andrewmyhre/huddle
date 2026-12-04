@@ -2475,6 +2475,16 @@
             "description": "At most 2000 characters. Omitted is empty.",
             "type": "string"
           },
+          "inputs": {
+            "description": "The inputs a run takes: at most 20, unique names. Omitted is none.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredInputIn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "description": "The workflow's name: 1 to 100 characters once trimmed. 409 if the organization already has one of that name, ignoring case.",
             "type": "string"
@@ -2524,6 +2534,10 @@
           },
           "name": {
             "description": "The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default.",
             "type": "string"
           },
           "prompt": {
@@ -5246,6 +5260,28 @@
         ],
         "type": "object"
       },
+      "ListWorkflowRunsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "next_before": {
+            "description": "Present when there may be older runs: pass it as before for the next page. Absent on the last page.",
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowRun"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
       "ListWorkflowStepsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6304,6 +6340,16 @@
             "description": "Omit to keep. Null or an empty string clears it.",
             "type": "string"
           },
+          "inputs": {
+            "description": "Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredInputIn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "description": "Omit to keep. Not null; the same rules as on create.",
             "type": "string"
@@ -6332,6 +6378,13 @@
             "description": "Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places.",
             "format": "int64",
             "type": "integer"
+          },
+          "profile": {
+            "description": "Omit to keep. Null or an empty string clears it (the project default).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "prompt": {
             "description": "Omit to keep. Null or an empty string clears it.",
@@ -8612,6 +8665,72 @@
         ],
         "type": "object"
       },
+      "RunSnapshotLink": {
+        "additionalProperties": false,
+        "properties": {
+          "answer_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "from_step_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "to_step_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_step_id"
+        ],
+        "type": "object"
+      },
+      "RunSnapshotStep": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/StepAnswer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "prompt": {
+            "description": "With its {{name}} placeholders unsubstituted.",
+            "type": "string"
+          },
+          "skill": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prompt",
+          "skill",
+          "profile",
+          "position",
+          "answers"
+        ],
+        "type": "object"
+      },
       "SendConversationMessageInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9543,6 +9662,27 @@
         ],
         "type": "object"
       },
+      "StartWorkflowRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "A value for each input the workflow declares, by name. An input the workflow does not declare is 422, and so is a required one that is missing or blank.",
+            "type": "object"
+          },
+          "workflow_id": {
+            "description": "The workflow to run: one of the project's organization. 404 for another organization's.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow_id"
+        ],
+        "type": "object"
+      },
       "StepAnswer": {
         "additionalProperties": false,
         "properties": {
@@ -10086,6 +10226,16 @@
             "format": "uuid",
             "type": "string"
           },
+          "inputs": {
+            "description": "The inputs a run takes, in order: a step's prompt uses {{name}} for each (IMM-3034).",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "description": "A human name such as \"Issue flow\": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case.",
             "type": "string"
@@ -10109,10 +10259,67 @@
           "organization_id",
           "name",
           "description",
+          "inputs",
           "created_by",
           "updated_by",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowDeclaredInput": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "Help for the person filling it in, at most 500 characters; empty when none.",
+            "type": "string"
+          },
+          "label": {
+            "description": "What the person starting a run sees: 1 to 100 characters once trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The placeholder name: a prompt writes {{name}}. A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow.",
+            "maxLength": 40,
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "required": {
+            "description": "A run cannot start without a value for a required input.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "required",
+          "description"
+        ],
+        "type": "object"
+      },
+      "WorkflowDeclaredInputIn": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "At most 500 characters. Omitted is empty.",
+            "type": "string"
+          },
+          "label": {
+            "description": "What the person starting a run sees: 1 to 100 characters once trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The placeholder name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow.",
+            "type": "string"
+          },
+          "required": {
+            "description": "Omitted is false.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "label"
         ],
         "type": "object"
       },
@@ -10170,6 +10377,314 @@
         ],
         "type": "object"
       },
+      "WorkflowRun": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled_by": {
+            "description": "The OIDC subject of the person who cancelled it.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "description": "Why a failed run failed; empty otherwise.",
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "When it reached a final status.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The values the person gave, by input name.",
+            "type": "object"
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "started_by": {
+            "description": "The OIDC subject of the person who started it.",
+            "type": "string"
+          },
+          "status": {
+            "description": "pending until the engine picks the run up. finished, failed and cancelled are final.",
+            "enum": [
+              "pending",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workflow_id": {
+            "description": "The workflow the run was started from; absent once that workflow is deleted (the run stays).",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workflow_name": {
+            "description": "The workflow's name when the run started.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "workflow_name",
+          "status",
+          "inputs",
+          "error",
+          "started_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowRunDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled_by": {
+            "description": "The OIDC subject of the person who cancelled it.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "description": "Why a failed run failed; empty otherwise.",
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "When it reached a final status.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The values the person gave, by input name.",
+            "type": "object"
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/WorkflowRunSnapshot"
+          },
+          "started_by": {
+            "description": "The OIDC subject of the person who started it.",
+            "type": "string"
+          },
+          "status": {
+            "description": "pending until the engine picks the run up. finished, failed and cancelled are final.",
+            "enum": [
+              "pending",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "description": "The executions in the order they ran; empty until the engine starts.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowRunStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workflow_id": {
+            "description": "The workflow the run was started from; absent once that workflow is deleted (the run stays).",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workflow_name": {
+            "description": "The workflow's name when the run started.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot",
+          "steps",
+          "id",
+          "project_id",
+          "workflow_name",
+          "status",
+          "inputs",
+          "error",
+          "started_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowRunOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/WorkflowRunDetail"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "type": "object"
+      },
+      "WorkflowRunSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/RunSnapshotLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "steps": {
+            "description": "In the workflow's order; the first is where the run starts.",
+            "items": {
+              "$ref": "#/components/schemas/RunSnapshotStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workflow_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "name",
+          "description",
+          "inputs",
+          "steps",
+          "links"
+        ],
+        "type": "object"
+      },
+      "WorkflowRunStep": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "description": "The chosen answer's label, Any when none matched, empty until the step has answered.",
+            "type": "string"
+          },
+          "answer_id": {
+            "description": "The declared answer the agent chose.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "output": {
+            "description": "The structured output the agent returned."
+          },
+          "seq": {
+            "description": "0 for the first execution; a step in a loop runs more than once.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "The step's own session, which holds its full log. It may since have been deleted.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "step_id": {
+            "description": "The step in the run's snapshot (the live step may be gone).",
+            "format": "uuid",
+            "type": "string"
+          },
+          "step_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "step_id",
+          "step_name",
+          "status",
+          "answer",
+          "error",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "WorkflowStep": {
         "additionalProperties": false,
         "properties": {
@@ -10220,6 +10735,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "profile": {
+            "description": "The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists.",
+            "type": "string"
+          },
           "prompt": {
             "description": "The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft.",
             "type": "string"
@@ -10249,6 +10768,7 @@
           "prompt",
           "answers",
           "skill",
+          "profile",
           "position",
           "canvas_x",
           "canvas_y",
@@ -30227,6 +30747,296 @@
         "summary": "Rotate a project token",
         "tags": [
           "project-tokens"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/workflow-runs": {
+      "get": {
+        "description": "The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.",
+        "operationId": "list-workflow-runs",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the runs of this workflow.",
+            "explode": false,
+            "in": "query",
+            "name": "workflow_id",
+            "schema": {
+              "description": "Only the runs of this workflow.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the runs in this status.",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Only the runs in this status.",
+              "enum": [
+                "pending",
+                "running",
+                "finished",
+                "failed",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "At most this many runs, newest first.",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "At most this many runs, newest first.",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned.",
+            "explode": false,
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "description": "The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowRunsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a project's workflow runs",
+        "tags": [
+          "workflows"
+        ]
+      },
+      "post": {
+        "description": "Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. Needs Workflows: Run in the project (every member: a Contributor and above); every token is refused.",
+        "operationId": "start-workflow-run",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartWorkflowRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a run of a workflow in the project",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/workflow-runs/{runID}": {
+      "get": {
+        "description": "The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.",
+        "operationId": "get-workflow-run",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The run's id.",
+            "in": "path",
+            "name": "runID",
+            "required": true,
+            "schema": {
+              "description": "The run's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read one workflow run",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel": {
+      "post": {
+        "description": "Marks a pending or running run, and its unfinished step executions, cancelled, and tells the engine to stop the current step. 409 for a run that has already finished, failed or been cancelled. 404 for a run of another project. Needs Workflows: Run in the project (every member: a Contributor and above); every token is refused.",
+        "operationId": "cancel-workflow-run",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The run's id.",
+            "in": "path",
+            "name": "runID",
+            "required": true,
+            "schema": {
+              "description": "The run's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel a workflow run",
+        "tags": [
+          "workflows"
         ]
       }
     },

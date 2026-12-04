@@ -1,0 +1,63 @@
+-- IMM-3034: runs of a workflow in a project. The project is the scope of a
+-- run: every query that reads or changes a run names the project, so a run of
+-- another project (and so of another organization) is never found through this
+-- one's route. Starting names the workflow too, and finds it only when the
+-- project belongs to the workflow's organization.
+
+-- name: GetWorkflowForProject :one
+-- The workflow when it belongs to the organization of the project. No rows: no
+-- such project, no such workflow, or they are of different organizations.
+SELECT w.* FROM workflows w
+JOIN projects p ON p.organization_id = w.organization_id
+WHERE w.id = sqlc.arg(workflow_id) AND p.id = sqlc.arg(project_id);
+
+-- name: InsertWorkflowRun :one
+-- Stores a pending run. No rows: the project and the workflow are not of one
+-- organization (the guard is repeated here so a handler bug cannot cross it).
+INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by)
+SELECT sqlc.arg(id), p.id, w.id, w.name, sqlc.arg(inputs)::jsonb, sqlc.arg(snapshot)::jsonb, sqlc.arg(started_by)
+FROM workflows w JOIN projects p ON p.organization_id = w.organization_id
+WHERE w.id = sqlc.arg(workflow_id) AND p.id = sqlc.arg(project_id)
+RETURNING *;
+
+-- name: ListWorkflowRuns :many
+-- Newest first, at most row_limit, without the snapshot (it is large and the
+-- list does not show it). workflow_id and status NULL mean every one. The keyset
+-- cursor is the (created_at, id) of the last row of the previous page: both
+-- before_* NULL is the first page. It walks workflow_runs_project_created.
+SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
+    r.cancelled_by, r.created_at, r.updated_at, r.finished_at
+FROM workflow_runs r
+WHERE r.project_id = sqlc.arg(project_id)
+  AND (sqlc.narg(workflow_id)::uuid IS NULL OR r.workflow_id = sqlc.narg(workflow_id)::uuid)
+  AND (sqlc.narg(status)::text IS NULL OR r.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(before_created_at)::timestamptz IS NULL
+       OR r.created_at < sqlc.narg(before_created_at)::timestamptz
+       OR (r.created_at = sqlc.narg(before_created_at)::timestamptz AND r.id > sqlc.narg(before_id)::uuid))
+ORDER BY r.created_at DESC, r.id
+LIMIT sqlc.arg(row_limit);
+
+-- name: GetWorkflowRun :one
+SELECT * FROM workflow_runs
+WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id);
+
+-- name: ListWorkflowRunSteps :many
+-- The executions of a run in the order they ran.
+SELECT s.* FROM workflow_run_steps s
+WHERE s.run_id = sqlc.arg(run_id)
+  AND s.run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id))
+ORDER BY s.seq;
+
+-- name: CancelWorkflowRun :one
+-- Cancels a run that has not finished. No rows: no such run in the project, or
+-- it is already finished, failed or cancelled.
+UPDATE workflow_runs SET status = 'cancelled', cancelled_by = sqlc.arg(cancelled_by),
+    finished_at = now(), updated_at = now()
+WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running')
+RETURNING *;
+
+-- name: CancelWorkflowRunSteps :exec
+-- The unfinished executions of a run that was just cancelled.
+UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
+WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running')
+  AND run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id));

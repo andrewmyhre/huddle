@@ -20,8 +20,8 @@ WHERE s.id = sqlc.arg(id) AND s.workflow_id = sqlc.arg(workflow_id)
 -- Appends the step after the last one. No rows: no such workflow in the
 -- organization. A name the workflow already has (ignoring case) is a unique
 -- violation, as is a concurrent append that took the same position.
-INSERT INTO workflow_steps (id, workflow_id, name, prompt, skill_name, position, created_by, updated_by)
-SELECT sqlc.arg(id), w.id, sqlc.arg(name), sqlc.arg(prompt), sqlc.arg(skill_name),
+INSERT INTO workflow_steps (id, workflow_id, name, prompt, skill_name, profile_name, position, created_by, updated_by)
+SELECT sqlc.arg(id), w.id, sqlc.arg(name), sqlc.arg(prompt), sqlc.arg(skill_name), sqlc.arg(profile_name),
     coalesce((SELECT max(s.position) + 1 FROM workflow_steps s WHERE s.workflow_id = w.id), 0),
     sqlc.arg(created_by), sqlc.arg(created_by)
 FROM workflows w
@@ -32,7 +32,7 @@ RETURNING *;
 -- Sets the name, the prompt and the skill; the caller sends the
 -- values to keep. The position is not here: ReorderWorkflowSteps moves a step.
 UPDATE workflow_steps s SET name = sqlc.arg(name), prompt = sqlc.arg(prompt),
-    skill_name = sqlc.arg(skill_name), updated_by = sqlc.arg(updated_by), updated_at = now()
+    skill_name = sqlc.arg(skill_name), profile_name = sqlc.arg(profile_name), updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE s.id = sqlc.arg(id) AND s.workflow_id = sqlc.arg(workflow_id)
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id) AND w.organization_id = sqlc.arg(organization_id))
 RETURNING *;

@@ -215,6 +215,7 @@ func specDeps(cd app.Deps) deps {
 		profiles:                 server.NewProfileAPI(nil, nil),
 		workflows:                server.NewWorkflowAPI(nil, nil),
 		workflowSteps:            server.NewWorkflowStepAPI(nil, nil),
+		workflowRuns:             server.NewWorkflowRunAPI(nil, nil),
 		tierRules:                server.NewTierPermissionRuleAPI(nil, nil),
 		tierPermissionMode:       server.NewTierPermissionModeAPI(nil, nil),
 		projectHuddleMail:        server.NewProjectHuddleMailAPI(nil, nil),
@@ -501,6 +502,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	d.profiles = server.NewProfileAPI(pool, log)
 	d.workflows = server.NewWorkflowAPI(pool, log)
 	d.workflowSteps = server.NewWorkflowStepAPI(pool, log)
+	// The engine (IMM-3035) replaces the no-op runner with WithRunner.
+	d.workflowRuns = server.NewWorkflowRunAPI(pool, log)
 	d.tierRules = server.NewTierPermissionRuleAPI(pool, log).WithRuleDelivery(d.sessionAPI)
 	d.tierPermissionMode = server.NewTierPermissionModeAPI(pool, log)
 	d.projectHuddleMail = server.NewProjectHuddleMailAPI(pool, log).WithRulesChanged(d.sessionAPI.RevokeRules)

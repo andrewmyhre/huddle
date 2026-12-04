@@ -211,6 +211,7 @@ const (
 	ProjectFiles       Resource = "ProjectFiles"       // Contributor
 	Workflows          Resource = "Workflows"          // Contributor
 	WorkflowSteps      Resource = "WorkflowSteps"      // Contributor
+	WorkflowRuns       Resource = "WorkflowRuns"       // Contributor (Read), project scope (IMM-3034)
 	Secrets            Resource = "Secrets"            // Secrets Manager
 	// ProjectEgress is a project's egress allow-list and the discovery that
 	// feeds its picker (ADR 0002 D6).
