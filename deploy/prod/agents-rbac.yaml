@@ -12,7 +12,8 @@
 #   network-rule change reads the policy, then replaces it, IMM-2767), delete.
 # - persistentvolumeclaims: create (project create, and re-provision before
 #   a launch), get (re-provision reads an existing files claim to check its
-#   class and access mode, IMM-2422), delete (project delete).
+#   class and access mode, IMM-2422), list (project delete finds the
+#   project's volume claims by label, IMM-3027), delete (project delete).
 #
 # - serviceaccounts: create (a project's Kubernetes API account, IMM-2763:
 #   proj-<project id>, made before every launch) and delete (project delete). No get, update or patch, so it never reads or edits
@@ -45,7 +46,7 @@ rules:
     verbs: [create, get, update, delete]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
-    verbs: [create, get, delete]
+    verbs: [create, get, list, delete]
   - apiGroups: [""]
     resources: [serviceaccounts]
     verbs: [create, delete]
