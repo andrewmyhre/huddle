@@ -70,7 +70,7 @@ describe('the goal Stop hook (IMM-3058)', () => {
     const out = (await run(goal)) as { decision: string; reason: string };
     expect(out.decision).toBe('block');
     expect(out.reason).toContain('ship the report');
-    expect(out.reason).toContain('tests pass\nPR open');
+    expect(out.reason).toContain('> tests pass\n> PR open');
     expect(out.reason).toContain(GOAL_TOOL);
     expect(out.reason).toContain('evidence');
     expect(out.reason).toContain('"blocked"');
@@ -171,6 +171,28 @@ describe('the goal Stop hook (IMM-3058)', () => {
     expect(sent).toEqual([{ status: 'met', text: 'ok', goalVersion: V1 }]);
     await run(goal);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('a person stopping the session (IMM-3058)', () => {
+  it('is never blocked and costs no count', async () => {
+    const { goal, sent } = make(2);
+    goal.set(spec());
+    let person = true;
+    const hook = goalStopHook(goal, () => person);
+    for (let i = 0; i < 5; i++) expect(await hook(stopInput as never, undefined, { signal: AbortSignal.abort() })).toEqual({});
+    expect(sent).toEqual([]);
+    person = false;
+    expect(((await hook(stopInput as never, undefined, { signal: AbortSignal.abort() })) as { decision: string }).decision).toBe('block');
+    expect(((await hook(stopInput as never, undefined, { signal: AbortSignal.abort() })) as { decision: string }).decision).toBe('block');
+    expect(await hook(stopInput as never, undefined, { signal: AbortSignal.abort() })).toEqual({});
+    expect(sent.map((o) => o.status)).toEqual(['stop_limit']);
+  });
+
+  it('quotes every line of criteria in the reason, a lone CR included', () => {
+    const r = stopReason({ objective: 'o', criteria: 'a\r# Heading\r\nb\nc', version: V1 }, 1, 3);
+    expect(r).not.toContain('\r');
+    expect(r).toContain('> a\n> # Heading\n> b\n> c');
   });
 });
 

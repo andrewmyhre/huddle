@@ -1350,6 +1350,13 @@ export class Runner {
   private started = false;
   private stopped = false;
   /**
+   * A person cut the running turn short (interruptTurn, which Cancel turn and
+   * Send now also use) and its Stop has not come yet: the goal hook must let
+   * that stop through (IMM-3058). Cleared by the hook that lets it through, and
+   * by a prompt that arrives with no turn open.
+   */
+  private interrupted = false;
+  /**
    * Tool calls held for a human decision (IMM-2063), by request id: each
    * settles its canUseTool wait, with undefined for a cancel.
    */
@@ -1587,6 +1594,7 @@ export class Runner {
     if (!this.started) throw new Error('runner: prompt() before start()');
     if (this.stopped) throw new Error('runner: prompt() after stop()');
     const { outputSchema, temperature, fresh = false, attachments = [] } = opts;
+    if (!this.mapper.turnOpen()) this.interrupted = false;
     const q: QueuedPrompt = { promptId, text, key: '', temperature, fresh, attachments };
     let fileProblem: string | undefined;
     try {
@@ -1941,12 +1949,14 @@ export class Runner {
     const seg = this.live;
     if (!seg || seg.closing || seg.ended !== undefined) return false;
     if (!this.mapper.interruptRequested(turnId)) return false;
+    this.interrupted = true;
     try {
       await seg.handle.interrupt();
     } catch {
       // The query is gone or refused: the turn is not interrupted, and a
       // dead query fails it through its own end.
       this.mapper.interruptFailed(turnId);
+      this.interrupted = false;
       return false;
     }
     // The turn's pending dispatch_agent calls end with it, and the server
@@ -2180,7 +2190,11 @@ export class Runner {
     // held to it. It stays registered when no goal is set and then lets every
     // stop through, so a goal that arrives mid-run needs no new query.
     const heldToGoal = this.goal !== undefined && !structured && !fresh;
-    if (this.goal && heldToGoal) hooks.Stop = [...(hooks.Stop ?? []), { hooks: [goalStopHook(this.goal)] }];
+    if (this.goal && heldToGoal) hooks.Stop = [...(hooks.Stop ?? []), { hooks: [goalStopHook(this.goal, () => {
+      const held = this.stopped || this.interrupted;
+      this.interrupted = false;
+      return held;
+    })] }];
     // settingSources []: load no settings files (SDK isolation mode). With it
     // omitted the SDK reads user, project and local settings, and a project's
     // .claude/settings.json can define hooks or an apiKeyHelper that run shell
@@ -2377,6 +2391,10 @@ export class Runner {
       // denial (sdk.d.ts, SDKPermissionDeniedMessage). The mapper then
       // finishes it from its tool_result as usual.
       const toolName = (input as { tool_name?: unknown }).tool_name;
+      // The goal is the session's: only the root agent reports on it (IMM-3058).
+      if (toolName === GOAL_TOOL && typeof (input as { agent_id?: unknown }).agent_id === 'string' && (input as { agent_id: string }).agent_id !== '') {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only the main agent may report on the session goal.' } };
+      }
       if (isToolAllowed(toolName, allowedSet)) {
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
       }

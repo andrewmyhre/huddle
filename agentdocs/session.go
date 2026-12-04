@@ -210,7 +210,7 @@ func renderGoal(b *strings.Builder, g *GoalFact) {
 	fmt.Fprintf(b, "\n## Goal\n- Objective: %s\n", g.Objective)
 	if g.Criteria != "" {
 		fmt.Fprintln(b, "- Criteria (done when all of these hold):")
-		for _, l := range strings.Split(strings.ReplaceAll(g.Criteria, "\r\n", "\n"), "\n") {
+		for _, l := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(g.Criteria, "\r\n", "\n"), "\r", "\n"), "\n") {
 			fmt.Fprintf(b, "  > %s\n", l)
 		}
 	}

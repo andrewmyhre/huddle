@@ -579,7 +579,8 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   either ends the hold for that goal version and is sent as a
   `GoalOutcome` with the version. A tool, not parsed text, so the verdict is
   typed. `HUDDLE_GOAL_STOP_LIMIT` (a whole number from 1 to 20, default 3)
-  bounds the hold: after that many blocked stops in a row the hook lets the
+  bounds the hold: after that many blocked stops (counted per harness process
+  and goal version, not only consecutive ones) the hook lets the
   stop through and sends `GoalOutcome` `stop_limit`; the goal is not
   enforced again until it is edited. The hook and the tool are registered on
   every attended query (a utility query, structured or fresh, is not held)

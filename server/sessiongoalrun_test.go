@@ -296,3 +296,21 @@ func TestGoalMessageIsClearedForAnInactiveGoal(t *testing.T) {
 		t.Fatalf("version round trip = %v, %v", back, err)
 	}
 }
+
+// The in-process goal server's name is reserved at every tier: validateMCPName
+// is what the project, personal, organization and install creates share.
+// Killed by: deleting the mcpReservedGoalName check.
+func TestMCPServerNameHuddleGoalIsReserved(t *testing.T) {
+	t.Parallel()
+	if err := validateMCPName("huddle_goal"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("validateMCPName(huddle_goal) = %v, want a reserved refusal", err)
+	}
+	for _, tier := range []string{"project", "personal", "organization", "install"} {
+		if err := validateMCPServerName("huddle_goal", tier); err == nil {
+			t.Errorf("tier %s accepted huddle_goal", tier)
+		}
+	}
+	if err := validateMCPName("huddle_goals"); err != nil {
+		t.Fatalf("a different name was refused: %v", err)
+	}
+}

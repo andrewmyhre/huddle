@@ -3476,6 +3476,16 @@ describe('session goal in the runner (IMM-3058)', () => {
     await runner.stop();
   });
 
+  it('refuses goal_report from a sub-agent', async () => {
+    const { runner, fake } = goalRunner();
+    runner.start();
+    const call = (agent?: string) =>
+      hooksOf(fake).PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: GOAL_TOOL, tool_use_id: 't', ...(agent ? { agent_id: agent } : {}) }, 't', { signal: AbortSignal.abort() });
+    expect(await call('sub-1')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    expect(await call()).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+    await runner.stop();
+  });
+
   it('holds neither an unattended session nor one under a profile to a goal', async () => {
     for (const opts of [{ unattended: true }, { profile: 'coder', profilePrompt: 'P' }] as Partial<RunnerOptions>[]) {
       const { runner, fake } = goalRunner(opts);
@@ -3486,6 +3496,34 @@ describe('session goal in the runner (IMM-3058)', () => {
       expect(JSON.stringify(Object.keys((fake.calls[0].options.mcpServers as object | undefined) ?? {}))).not.toContain(GOAL_SERVER);
       await runner.stop();
     }
+  });
+
+  it('never blocks the stop of a turn a person interrupted, and blocks again for the next turn', async () => {
+    const a = goalRunner();
+    a.runner.setGoal({ objective: 'o', criteria: '', version: V1 });
+    a.runner.start();
+    a.runner.prompt('p1', 'go');
+    await flush();
+    a.fake.feed(assistantText('working'));
+    await flush();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    await expect(a.runner.interruptTurn('turn-1')).resolves.toBe(true);
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(false);
+    // The interrupt was one stop's: the goal holds again afterwards.
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    expect(a.sent).toEqual([]);
+    await a.runner.stop();
+  });
+
+  it('never blocks a stop once the runner is stopping', async () => {
+    const a = goalRunner();
+    a.runner.setGoal({ objective: 'o', criteria: '', version: V1 });
+    a.runner.start();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    const stopping = a.runner.stop();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(false);
+    await stopping;
+    expect(a.sent).toEqual([]);
   });
 
   it('a session built without a goal enforcer has one Stop hook and no goal tool', async () => {

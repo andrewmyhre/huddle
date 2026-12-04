@@ -7,10 +7,14 @@
 // against evidence, until the agent calls goal_report with status "met" (the
 // text is the evidence) or "blocked" (the text says why it needs the owner).
 // Either report ends the loop for that goal version and goes to the server as
-// a GoalOutcome. The loop is bounded: after `limit` blocked stops in a row the
+// a GoalOutcome. The loop is bounded: after `limit` blocked stops (counted
+// per harness process and per goal version, not only consecutive ones) the
 // hook lets the stop through and tells the server (status "stop_limit"), so a
 // stuck agent cannot spin forever. After that the goal is not enforced again
-// until a person edits it.
+// for the rest of this process unless a person edits it. A resume or relaunch
+// is a new process with a fresh count, so the goal is enforced again: at most
+// `limit` blocked stops per resume. A person's stop, cancel or interrupt is
+// never blocked and is not counted.
 //
 // Why a tool and not the agent's words: free text would have to be parsed for
 // a verdict, and "all criteria met, except..." parses either way. A tool call
@@ -25,7 +29,7 @@ import { z } from 'zod/v4';
 
 /** The launch variable carrying the active goal as JSON {objective, criteria, version}. */
 export const SESSION_GOAL_ENV = 'HUDDLE_SESSION_GOAL';
-/** The variable that sets how many blocked stops in a row end the enforcement (default 3). */
+/** The variable that sets how many blocked stops, per harness process and goal version, end the enforcement (default 3). */
 export const GOAL_STOP_LIMIT_ENV = 'HUDDLE_GOAL_STOP_LIMIT';
 export const DEFAULT_GOAL_STOP_LIMIT = 3;
 /** The most a limit may be set to: a bound on how long a stuck agent can be held. */
@@ -165,7 +169,7 @@ export class GoalEnforcer {
 
 /** The reason a blocked stop gives the agent. */
 export function stopReason(goal: GoalSpec, n: number, limit: number): string {
-  const criteria = goal.criteria.trim() === '' ? '(no criteria were written: judge the objective itself)' : goal.criteria.trim();
+  const criteria = goal.criteria.trim() === '' ? '(no criteria were written: judge the objective itself)' : goal.criteria.trim().split(/\r\n|\r|\n/).map((l) => `> ${l}`).join('\n');
   return [
     `You are not done yet: this session has a goal set by its owner, and you have not reported on it (stop ${n} of ${limit} held).`,
     `Objective: ${goal.objective}`,
@@ -176,9 +180,11 @@ export function stopReason(goal: GoalSpec, n: number, limit: number): string {
   ].join('\n\n');
 }
 
-/** The Stop hook: blocks the stop while the goal is being enforced. */
-export function goalStopHook(goal: GoalEnforcer): HookCallback {
+/** The Stop hook: blocks the stop while the goal is being enforced, unless a person is stopping the session. */
+export function goalStopHook(goal: GoalEnforcer, personStopped: () => boolean = () => false): HookCallback {
   return async () => {
+    // A person's stop, cancel or interrupt is never blocked, and costs no count.
+    if (personStopped()) return {};
     const d = goal.decide();
     return d ? { decision: 'block', reason: d.reason } : {};
   };
