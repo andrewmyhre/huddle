@@ -2354,6 +2354,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/layout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Place steps on the graph editor's canvas
+         * @description Sets the canvas x and y of the listed steps (1 to 500, each once, from -100000 to 100000) in one request, for a drag of one card or many. It changes nothing else: not the order, and not updated_at or updated_by of the workflow or the steps, so it is not a content edit and takes no lock. All or nothing: 422 if a step is not in this workflow. Returns the workflow's steps in order. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         */
+        put: operations["set-workflow-layout"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}": {
         parameters: {
             query?: never;
@@ -5484,6 +5504,8 @@ export interface components {
             undelivered_conversations: string[];
         };
         AnswerInput: {
+            /** @description When to pick this answer, for the agent: at most 1000 characters once trimmed, no NUL character. Omitted keeps the stored condition of an answer that has an id, and is none for a new answer. Null or an empty string clears it. */
+            condition?: string | null;
             /**
              * Format: uuid
              * @description The id of an existing answer of this step, to keep it under this label and at this place in the list; 422 for an id that is not one of the step's. Omit for a new answer.
@@ -8827,6 +8849,10 @@ export interface components {
                 [key: string]: string;
             };
         };
+        SetWorkflowLayoutInputBody: {
+            /** @description The steps to place: 1 to 500, each once. A step left out keeps its place. */
+            steps: components["schemas"]["WorkflowLayoutStep"][] | null;
+        };
         Skill: {
             /** Format: date-time */
             created_at: string;
@@ -8875,6 +8901,8 @@ export interface components {
             workflow_id: string;
         };
         StepAnswer: {
+            /** @description The text telling the agent when to pick this answer: at most 1000 characters, empty when there is none. */
+            condition: string;
             /** Format: uuid */
             id: string;
             /** @description 1 to 50 characters, no leading or trailing space, never Any (in any case), unique in the step ignoring case. */
@@ -9120,6 +9148,23 @@ export interface components {
             /** @description Omitted is false. */
             required?: boolean;
         };
+        WorkflowLayoutStep: {
+            /**
+             * Format: uuid
+             * @description A step of this workflow.
+             */
+            id: string;
+            /**
+             * Format: double
+             * @description The card's x on the canvas.
+             */
+            x: number;
+            /**
+             * Format: double
+             * @description The card's y on the canvas.
+             */
+            y: number;
+        };
         WorkflowLinkOutputBody: {
             link: components["schemas"]["WorkflowStepLink"];
         };
@@ -9257,6 +9302,16 @@ export interface components {
         WorkflowStep: {
             /** @description The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared. */
             answers: components["schemas"]["StepAnswer"][] | null;
+            /**
+             * Format: double
+             * @description The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step.
+             */
+            canvas_x: number | null;
+            /**
+             * Format: double
+             * @description The step card's y on the canvas; null exactly when canvas_x is.
+             */
+            canvas_y: number | null;
             /** Format: date-time */
             created_at: string;
             /** @description The OIDC subject of the person who created it. */
@@ -14882,6 +14937,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowStepOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "set-workflow-layout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetWorkflowLayoutInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListWorkflowStepsOutputBody"];
                 };
             };
             /** @description Error */

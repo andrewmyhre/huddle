@@ -144,9 +144,9 @@ Create the App once per deployment at GitHub (Settings, Developer settings, GitH
 |---|---|
 | GitHub App name | any unique name; its URL slug is `app_slug` in `HUDDLE_INTEGRATION_GITHUB_CONFIG` |
 | Homepage URL | `https://<huddle host>` |
-| Callback URL | the same as the Setup URL: `https://<huddle host>/api/v1/integrations/github/setup` |
+| Redirect URI ("Callback URL" on older forms), under "Identifying and authorizing users" | the same as the Setup URL: `https://<huddle host>/api/v1/integrations/github/setup`; leave "Allow wildcard matching" off |
 | Request user authorization (OAuth) during installation | **on** (the install check needs the code GitHub then adds to the Setup URL) |
-| Setup URL | `https://<huddle host>/api/v1/integrations/github/setup` |
+| Setup URL | `https://<huddle host>/api/v1/integrations/github/setup` (GitHub greys this out while OAuth during installation is on, and sends users to the Redirect URI instead, which is the same address) |
 | Redirect on update | **on** (an owner's later approval, or a repository change, brings the browser back through the same callback) |
 | Webhook: Active | on |
 | Webhook URL | `https://<huddle host>/api/v1/integrations/github/events` |

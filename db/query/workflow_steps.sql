@@ -87,8 +87,8 @@ ORDER BY a.step_id, a.position;
 
 -- name: InsertWorkflowStepAnswer :one
 -- No rows: the step is not in that workflow of that organization.
-INSERT INTO workflow_step_answers (id, step_id, label, position)
-SELECT sqlc.arg(id), s.id, sqlc.arg(label), sqlc.arg(position)::int
+INSERT INTO workflow_step_answers (id, step_id, label, condition, position)
+SELECT sqlc.arg(id), s.id, sqlc.arg(label), sqlc.arg(condition), sqlc.arg(position)::int
 FROM workflow_steps s
 WHERE s.id = sqlc.arg(step_id) AND s.workflow_id = sqlc.arg(workflow_id)
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id) AND w.organization_id = sqlc.arg(organization_id))
@@ -111,11 +111,29 @@ WHERE a.step_id = sqlc.arg(step_id)
 
 -- name: SetWorkflowStepAnswers :execrows
 -- Gives the listed answers of the step their label and place, in one
--- statement. ids, labels and positions are the same length.
-UPDATE workflow_step_answers a SET label = l.label, position = p.pos
+-- statement. ids, labels, positions, conditions and set_conditions are the
+-- same length. An answer's condition is replaced only where set_conditions is
+-- true (the caller sent one); otherwise the stored condition is kept.
+UPDATE workflow_step_answers a SET label = l.label, position = p.pos,
+    condition = CASE WHEN c1.is_set THEN c0.condition ELSE a.condition END
 FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY AS i(id, n),
      unnest(sqlc.arg(labels)::text[]) WITH ORDINALITY AS l(label, n),
-     unnest(sqlc.arg(positions)::int[]) WITH ORDINALITY AS p(pos, n)
-WHERE i.n = l.n AND i.n = p.n AND a.id = i.id AND a.step_id = sqlc.arg(step_id)
+     unnest(sqlc.arg(positions)::int[]) WITH ORDINALITY AS p(pos, n),
+     unnest(sqlc.arg(conditions)::text[]) WITH ORDINALITY AS c0(condition, n),
+     unnest(sqlc.arg(set_conditions)::bool[]) WITH ORDINALITY AS c1(is_set, n)
+WHERE i.n = l.n AND i.n = p.n AND i.n = c0.n AND i.n = c1.n AND a.id = i.id AND a.step_id = sqlc.arg(step_id)
   AND a.step_id IN (SELECT s.id FROM workflow_steps s WHERE s.id = sqlc.arg(step_id) AND s.workflow_id = sqlc.arg(workflow_id)
     AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id) AND w.organization_id = sqlc.arg(organization_id)));
+
+-- name: SetWorkflowStepLayout :execrows
+-- IMM-3037: places the listed steps on the canvas. It touches only the two
+-- canvas columns: not the step's or the workflow's updated_at, and not the
+-- order, so it takes no row lock. A step of another workflow named here is not
+-- touched; the caller compares the count with the list. ids, xs and ys are the
+-- same length.
+UPDATE workflow_steps s SET canvas_x = x.v, canvas_y = y.v
+FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY AS i(id, n),
+     unnest(sqlc.arg(xs)::float8[]) WITH ORDINALITY AS x(v, n),
+     unnest(sqlc.arg(ys)::float8[]) WITH ORDINALITY AS y(v, n)
+WHERE i.n = x.n AND i.n = y.n AND s.id = i.id AND s.workflow_id = sqlc.arg(workflow_id)
+  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id) AND w.organization_id = sqlc.arg(organization_id));

@@ -69,7 +69,7 @@
 	let name = $state('');
 	let prompt = $state('');
 	// An answer being edited keeps the id it has, so a rename is not a delete and an add.
-	let answers: { id?: string; label: string }[] = $state([]);
+	let answers: { id?: string; label: string; condition: string }[] = $state([]);
 	let skill = $state('');
 	let profile = $state('');
 	let formError: string | null = $state(null);
@@ -159,7 +159,7 @@
 		formError = null;
 		name = s?.name ?? '';
 		prompt = s?.prompt ?? '';
-		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label }));
+		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label, condition: a.condition ?? '' }));
 		skill = s?.skill ?? '';
 		profile = s?.profile ?? '';
 		form = { id: s?.id ?? null };
@@ -168,7 +168,7 @@
 	}
 
 	function addAnswer() {
-		answers = [...answers, { label: '' }];
+		answers = [...answers, { label: '', condition: '' }];
 	}
 
 	function removeAnswer(i: number) {
@@ -185,7 +185,7 @@
 			return;
 		}
 		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
-		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
+		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
 		const id = form.id;
 		busy = true;
 		try {
@@ -296,6 +296,7 @@
 							<li class="output">
 								<span class="answer">{a.label}</span>
 								{@render target(s, a.id, a.label)}
+								{#if a.condition}<span class="condition">When: {a.condition}</span>{/if}
 							</li>
 						{/each}
 						<li class="output">
@@ -370,6 +371,15 @@
 						<div class="answer-row">
 							<input type="text" aria-label="Answer {i + 1}" bind:value={answers[i].label} disabled={busy} maxlength="50" autocomplete="off" />
 							<button type="button" class="button" disabled={busy} onclick={() => removeAnswer(i)} aria-label="Remove answer {i + 1}">Remove</button>
+							<textarea
+								class="condition-input"
+								rows="2"
+								aria-label="When to pick answer {i + 1} (optional)"
+								placeholder="When should the agent pick this answer? (optional)"
+								bind:value={answers[i].condition}
+								disabled={busy}
+								maxlength="1000"
+							></textarea>
 						</div>
 					{/each}
 					<div>
@@ -616,6 +626,7 @@
 
 	.answer-row {
 		display: flex;
+		flex-wrap: wrap;
 		gap: var(--space-s, 0.5rem);
 		align-items: center;
 		max-width: 40rem;
@@ -624,6 +635,19 @@
 	.answer-row input {
 		flex: 1;
 		min-width: 0;
+	}
+
+	.condition-input {
+		flex: 1 1 100%;
+		min-width: 0;
+		resize: vertical;
+	}
+
+	.condition {
+		flex-basis: 100%;
+		font-size: var(--font-size-s, 0.875rem);
+		color: var(--ink-dim);
+		overflow-wrap: anywhere;
 	}
 
 	.steps-editor :global(.button) {

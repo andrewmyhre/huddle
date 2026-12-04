@@ -36,6 +36,22 @@ describe('the workflow steps registry client (IMM-2029)', () => {
 		expect(await a.seen[2].json()).toEqual({ position: 2 });
 	});
 
+	it('places steps with one PUT of the layout, and sends a condition as given (IMM-3037)', async () => {
+		const a = answering(json(200, { steps: [{ id: S, canvas_x: 1.5, canvas_y: -2 }], step: { id: S } }));
+		const reg = workflowStepsRegistry('acme', W, a.client);
+		expect(await reg.setLayout([{ id: S, x: 1.5, y: -2 }])).toEqual([{ id: S, canvas_x: 1.5, canvas_y: -2 }]);
+		await reg.patch(S, { answers: [{ id: S, label: 'a', condition: null }, { label: 'b', condition: 'when b' }, { id: W, label: 'c' }] });
+		expect(`${a.seen[0].method} ${path(a.seen[0])}`).toBe(`PUT /api/v1/orgs/acme/workflows/${W}/steps/layout`);
+		expect(await a.seen[0].json()).toEqual({ steps: [{ id: S, x: 1.5, y: -2 }] });
+		// null clears, a missing key keeps: both reach the wire as written.
+		expect(await a.seen[1].json()).toEqual({ answers: [{ id: S, label: 'a', condition: null }, { label: 'b', condition: 'when b' }, { id: W, label: 'c' }] });
+	});
+
+	it('throws an ApiError for a refused layout', async () => {
+		const a = answering(json(422, { title: 't', detail: 'not in this workflow' }));
+		await expect(workflowStepsRegistry('acme', W, a.client).setLayout([{ id: S, x: 0, y: 0 }])).rejects.toMatchObject({ status: 422 });
+	});
+
 	it('reads a null list as empty', async () => {
 		const a = answering(json(200, { steps: null }));
 		expect(await workflowStepsRegistry('acme', W, a.client).list()).toEqual([]);

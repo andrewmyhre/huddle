@@ -1646,8 +1646,16 @@ type Querier interface {
 	// to no project. A personal or project row never matches.
 	SetSharedMCPServerStatus(ctx context.Context, arg SetSharedMCPServerStatusParams) (int64, error)
 	// Gives the listed answers of the step their label and place, in one
-	// statement. ids, labels and positions are the same length.
+	// statement. ids, labels, positions, conditions and set_conditions are the
+	// same length. An answer's condition is replaced only where set_conditions is
+	// true (the caller sent one); otherwise the stored condition is kept.
 	SetWorkflowStepAnswers(ctx context.Context, arg SetWorkflowStepAnswersParams) (int64, error)
+	// IMM-3037: places the listed steps on the canvas. It touches only the two
+	// canvas columns: not the step's or the workflow's updated_at, and not the
+	// order, so it takes no row lock. A step of another workflow named here is not
+	// touched; the caller compares the count with the list. ids, xs and ys are the
+	// same length.
+	SetWorkflowStepLayout(ctx context.Context, arg SetWorkflowStepLayoutParams) (int64, error)
 	SettleHuddleMailSend(ctx context.Context, arg SettleHuddleMailSendParams) error
 	// Records the turn a message started, once the harness says TurnStarted
 	// for it (IMM-2017), so a stored message with a turn id reached the

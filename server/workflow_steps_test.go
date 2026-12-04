@@ -135,7 +135,15 @@ func (m *memStepStore) answers(step pgtype.UUID, have []sqlc.WorkflowStepAnswer,
 		if !id.Valid {
 			id, _ = newUUID()
 		}
-		out = append(out, sqlc.WorkflowStepAnswer{ID: id, StepID: step, Label: e.Label, Position: int32(i)})
+		cond := deref(e.Condition)
+		if e.Condition == nil {
+			for _, h := range have {
+				if h.ID == id {
+					cond = h.Condition
+				}
+			}
+		}
+		out = append(out, sqlc.WorkflowStepAnswer{ID: id, StepID: step, Label: e.Label, Condition: cond, Position: int32(i)})
 	}
 	return out
 }
@@ -195,6 +203,29 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 		}
 	}
 	return stepRow{}, errStepNotFound
+}
+
+func (m *memStepStore) SetLayout(_ context.Context, org, wf pgtype.UUID, in []layoutIn) ([]stepRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.flows[wf] != org {
+		return nil, errWorkflowNotFound
+	}
+	idx := map[pgtype.UUID]int{}
+	for i, r := range m.rows {
+		if r.WorkflowID == wf {
+			idx[r.ID] = i
+		}
+	}
+	for _, e := range in {
+		if _, ok := idx[e.ID]; !ok {
+			return nil, errLayoutStep
+		}
+	}
+	for _, e := range in {
+		m.rows[idx[e.ID]].CanvasX, m.rows[idx[e.ID]].CanvasY = pgtype.Float8{Float64: e.X, Valid: true}, pgtype.Float8{Float64: e.Y, Valid: true}
+	}
+	return m.sorted(wf), nil
 }
 
 func (m *memStepStore) Delete(_ context.Context, org, wf, id pgtype.UUID, actor string) error {

@@ -826,13 +826,16 @@ type WorkflowStep struct {
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
 	ProfileName string
+	CanvasX     pgtype.Float8
+	CanvasY     pgtype.Float8
 }
 
 type WorkflowStepAnswer struct {
-	ID       pgtype.UUID
-	StepID   pgtype.UUID
-	Label    string
-	Position int32
+	ID        pgtype.UUID
+	StepID    pgtype.UUID
+	Label     string
+	Position  int32
+	Condition string
 }
 
 type WorkflowStepLink struct {

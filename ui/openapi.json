@@ -686,6 +686,13 @@
       "AnswerInput": {
         "additionalProperties": false,
         "properties": {
+          "condition": {
+            "description": "When to pick this answer, for the agent: at most 1000 characters once trimmed, no NUL character. Omitted keeps the stored condition of an answer that has an id, and is none for a new answer. Null or an empty string clears it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "The id of an existing answer of this step, to keep it under this label and at this place in the list; 422 for an id that is not one of the step's. Omit for a new answer.",
             "format": "uuid",
@@ -9554,6 +9561,25 @@
         },
         "type": "object"
       },
+      "SetWorkflowLayoutInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "steps": {
+            "description": "The steps to place: 1 to 500, each once. A step left out keeps its place.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowLayoutStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
       "Skill": {
         "additionalProperties": false,
         "properties": {
@@ -9660,6 +9686,10 @@
       "StepAnswer": {
         "additionalProperties": false,
         "properties": {
+          "condition": {
+            "description": "The text telling the agent when to pick this answer: at most 1000 characters, empty when there is none.",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -9671,7 +9701,8 @@
         },
         "required": [
           "id",
-          "label"
+          "label",
+          "condition"
         ],
         "type": "object"
       },
@@ -10292,6 +10323,36 @@
         ],
         "type": "object"
       },
+      "WorkflowLayoutStep": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "A step of this workflow.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "x": {
+            "description": "The card's x on the canvas.",
+            "format": "double",
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "number"
+          },
+          "y": {
+            "description": "The card's y on the canvas.",
+            "format": "double",
+            "maximum": 100000,
+            "minimum": -100000,
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
       "WorkflowLinkOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -10637,6 +10698,22 @@
               "null"
             ]
           },
+          "canvas_x": {
+            "description": "The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "canvas_y": {
+            "description": "The step card's y on the canvas; null exactly when canvas_x is.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -10693,6 +10770,8 @@
           "skill",
           "profile",
           "position",
+          "canvas_x",
+          "canvas_y",
           "created_by",
           "updated_by",
           "created_at",
@@ -19008,6 +19087,71 @@
           }
         },
         "summary": "Add a step to a workflow",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/layout": {
+      "put": {
+        "description": "Sets the canvas x and y of the listed steps (1 to 500, each once, from -100000 to 100000) in one request, for a drag of one card or many. It changes nothing else: not the order, and not updated_at or updated_by of the workflow or the steps, so it is not a content edit and takes no lock. All or nothing: 422 if a step is not in this workflow. Returns the workflow's steps in order. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.",
+        "operationId": "set-workflow-layout",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workflow's id.",
+            "in": "path",
+            "name": "workflowID",
+            "required": true,
+            "schema": {
+              "description": "The workflow's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetWorkflowLayoutInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowStepsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Place steps on the graph editor's canvas",
         "tags": [
           "workflows"
         ]

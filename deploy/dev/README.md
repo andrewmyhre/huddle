@@ -57,6 +57,7 @@ admin applies it by hand.
 | `google-oauth-sealed.yaml` | Google OAuth client id and secret (`huddle-go-google-oauth`) |
 | `credentials-key-sealed.yaml` | The AES-256-GCM key provider credentials are encrypted with (`huddle-go-credentials-key`, key `key`: 32 random bytes, base64). Losing it makes every stored credential unreadable |
 | `ses-invitations-sealed.yaml` | SES credential for invitation emails (`huddle-go-ses-invitations`, keys `access-key-id`, `secret-access-key`; IMM-2690), read by `api.yaml` with `optional: true` |
+| `github-app-sealed.yaml` | The GitHub App for the GitHub integration (`huddle-go-github-app`, keys `config` and `secrets`, each a JSON object; `docs/integrations.md`, GitHub), read by `api.yaml` with `optional: true`. Admin-sealed and applied, then committed |
 
 ## One-time setup
 
