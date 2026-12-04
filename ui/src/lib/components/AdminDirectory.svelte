@@ -390,10 +390,6 @@
 	select {
 		font: inherit;
 		min-height: 44px;
-		padding: 0 var(--space-s);
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--page);
 		color: inherit;
 	}
 

@@ -140,10 +140,6 @@
 	.field input[type='text'],
 	.field select {
 		font: inherit;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: inherit;
 		max-width: min(30rem, 100%);
 	}
@@ -216,11 +212,7 @@
 	.model-input-row input[type='text'],
 	.model-input-row select {
 		font: inherit;
-		padding: 6px 8px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
 		min-width: 12rem;
-		background: var(--surface);
 		color: inherit;
 	}
 

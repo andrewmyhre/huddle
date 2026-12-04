@@ -604,6 +604,30 @@ describe('card controls', () => {
 		expect(screen.queryByRole('alertdialog')).toBeNull();
 	});
 
+	it('a tap on the hidden remove control before it is revealed removes nothing; after the reveal it does', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		const button = screen.getByRole('button', { name: 'Remove answer done of Code' });
+		// A touch tap (detail 1) on the invisible hit area only reveals.
+		await fireEvent.click(button, { detail: 1 });
+		expect(reg.patch).not.toHaveBeenCalled();
+		expect((node('[data-answer="a-done"]').parentElement as HTMLElement).classList.contains('revealed')).toBe(true);
+		await fireEvent.click(button, { detail: 1 });
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { answers: [{ id: 'a-stuck', label: 'stuck' }] }));
+	});
+
+	it('a mouse over the row reveals its remove control', async () => {
+		stub();
+		mount(true);
+		await ready();
+		const row = node('[data-answer="a-done"]').parentElement as HTMLElement;
+		await fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+		expect(row.classList.contains('revealed')).toBe(true);
+		await fireEvent.pointerLeave(row, { pointerType: 'mouse' });
+		expect(row.classList.contains('revealed')).toBe(false);
+	});
+
 	it('a tap on an output’s label reveals its remove control (touch has no hover)', async () => {
 		stub();
 		mount(true);
@@ -645,6 +669,78 @@ describe('card controls', () => {
 		expect(plus.classList.contains('node')).toBe(true);
 		expect(plus.textContent).toBe('+');
 		expect(plus.parentElement?.classList.contains('plus')).toBe(true);
+	});
+});
+
+describe('a gesture that creates a step and then fails', () => {
+	const warn = /A step was created/;
+
+	it('reloads the workflow and says a step was created when its place cannot be saved', async () => {
+		const { reg } = stub({ setLayout: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await fireEvent.dblClick(screen.getByTestId('graph'), { clientX: 900, clientY: 500 });
+		expect((await screen.findByRole('alert')).textContent).toMatch(warn);
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
+	});
+
+	it('does the same when the link from the output cannot be made', async () => {
+		const { reg } = stub({}, { set: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await dragTo(node('[data-answer="a-stuck"]'), { clientX: 1500, clientY: 300 });
+		expect((await screen.findByRole('alert')).textContent).toMatch(warn);
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
+	});
+
+	it('does the same when Start’s new step cannot be made first', async () => {
+		const { reg } = stub({ patch: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await dragTo(node('[data-node="out"][data-step="__start"]'), { clientX: 1500, clientY: 300 });
+		expect((await screen.findByRole('alert')).textContent).toMatch(warn);
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
+	});
+
+	it('a failure before anything is created does not claim a step was', async () => {
+		const { reg } = stub({ create: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await fireEvent.dblClick(screen.getByTestId('graph'), { clientX: 900, clientY: 500 });
+		expect((await screen.findByRole('alert')).textContent).not.toMatch(warn);
+		expect(reg.list).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('moves use the tap threshold', () => {
+	it('a 3px wobble on a card handle or the Start body moves and saves nothing', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		const canvas = screen.getByTestId('graph');
+		const startBefore = node('[data-start]').style.left;
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerUp(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerDown(node('.start-body'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerUp(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
+		await new Promise((r) => setTimeout(r, 600));
+		expect(reg.setLayout).not.toHaveBeenCalled();
+		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(100);
+		expect(node('[data-start]').style.left).toBe(startBefore);
+	});
+});
+
+describe('keeping the other answers when one is removed', () => {
+	it('sends the others without a condition key, which the server reads as keep (docs/workflows.md, Answer condition)', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove answer stuck of Code' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { answers: [{ id: 'a-done', label: 'done' }] }));
+		const sent = vi.mocked(reg.patch).mock.calls[0][1].answers as Record<string, unknown>[];
+		expect('condition' in sent[0]).toBe(false);
 	});
 });
 

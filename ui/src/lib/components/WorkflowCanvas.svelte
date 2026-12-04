@@ -229,11 +229,11 @@
 		const dy = cy(e) - g.start.y;
 		if (g.kind === 'pan') pan = { x: g.from.x + dx, y: g.from.y + dy };
 		else if (g.kind === 'start') {
-			if (Math.hypot(dx, dy) > 0) g.moved = true;
-			startSaved = { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom };
+			if (Math.hypot(dx, dy) > TAP) g.moved = true;
+			if (g.moved) startSaved = { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom };
 		} else if (g.kind === 'card') {
-			if (Math.hypot(dx, dy) > 0) g.moved = true;
-			moved = { ...moved, [g.id]: { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom } };
+			if (Math.hypot(dx, dy) > TAP) g.moved = true;
+			if (g.moved) moved = { ...moved, [g.id]: { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom } };
 		} else {
 			if (Math.hypot(dx, dy) > TAP) g.moved = true;
 			if (g.moved) dragTo = toWorld(cx(e), cy(e));
@@ -338,6 +338,7 @@
 		if (!canManage || busy || (e.target as Element).closest('[data-nopan]')) return;
 		void run(async () => {
 			await createAt(toWorld(e.clientX ?? 0, e.clientY ?? 0));
+			partialCreate = false;
 			await load(true);
 		});
 	}
@@ -384,14 +385,19 @@
 
 	// ---- writes ------------------------------------------------------------------------------------------------------
 
+	/** A step was created and the write that finishes the gesture (its place, its link, its position) has not succeeded yet. */
+	let partialCreate = false;
 	async function run(what: () => Promise<void>, kind: 'step' | 'link' = 'step') {
 		busy = true;
 		actionError = null;
+		partialCreate = false;
 		try {
 			await what();
 		} catch (e) {
 			actionError = kind === 'link' ? workflowLinkErrorText(e, 'change') : workflowStepErrorText(e, 'change');
-			if (e instanceof ApiError && (e.status === 404 || e.status === 422)) await load(true);
+			// A step that exists on the server but not on the canvas: say so, and read the workflow again so it shows.
+			if (partialCreate) actionError = `A step was created, but the rest of the change failed. ${actionError}`;
+			if (partialCreate || (e instanceof ApiError && (e.status === 404 || e.status === 422))) await load(true);
 		} finally {
 			busy = false;
 		}
@@ -428,6 +434,7 @@
 	/** Creates a step with its input node at a world point: one create and one layout write. Call inside run(). */
 	async function createAt(p: Point): Promise<WorkflowStep> {
 		const made = await reg.create({ name: nextName() });
+		partialCreate = true;
 		const place = placeAt(p);
 		await reg.setLayout([{ id: made.id, x: place.x, y: place.y }]);
 		return made;
@@ -445,6 +452,7 @@
 		await run(async () => {
 			const made = await createAt(p);
 			await linkReg.set(from.id, answerID, made.id);
+			partialCreate = false;
 			await load(true);
 		}, 'link');
 	}
@@ -460,6 +468,7 @@
 				const made = await createAt(p);
 				await reg.patch(made.id, { position: 0 });
 			}
+			partialCreate = false;
 			await load(true);
 		});
 	}
@@ -566,6 +575,19 @@
 		});
 	}
 	const removeAnswer = () => (output?.answer ? removeAnswerOf(output.step, output.answer.id) : undefined);
+	/**
+	 * The remove control is invisible until its row is revealed (a mouse over the row, focus in it, or a tap on the
+	 * label), and it takes no pointer until then. A click that is not a keyboard activation (detail 0) before the
+	 * reveal only reveals, so a touch user taps twice and a stray tap on the label's end deletes nothing.
+	 */
+	function tapRemove(e: MouseEvent, step: WorkflowStep, answerID: string) {
+		const key = `${step.id}:${answerID}`;
+		if (revealed !== key && e.detail !== 0) {
+			revealed = key;
+			return;
+		}
+		void removeAnswerOf(step, answerID);
+	}
 	/** The output whose remove control a tap on its label revealed (touch has no hover). */
 	let revealed: string | null = $state(null);
 
@@ -673,9 +695,10 @@
 							{/if}
 						</div>
 						{#each s.answers ?? [] as a, k (a.id)}
-							<div class="out" class:revealed={revealed === `${s.id}:${a.id}`} style="height: {OUT_H}px">
+							<!-- svelte-ignore a11y_no_static_element_interactions -->
+							<div class="out" class:revealed={revealed === `${s.id}:${a.id}`} style="height: {OUT_H}px" onpointerenter={(e) => e.pointerType === 'mouse' && (revealed = `${s.id}:${a.id}`)} onpointerleave={(e) => e.pointerType === 'mouse' && revealed === `${s.id}:${a.id}` && (revealed = null)}>
 								{#if canManage}
-									<button type="button" class="remove" aria-label="Remove answer {a.label} of {s.name}" title="Remove answer {a.label}" disabled={busy} onclick={() => removeAnswerOf(s, a.id)}>×</button>
+									<button type="button" class="remove" aria-label="Remove answer {a.label} of {s.name}" title="Remove answer {a.label}" disabled={busy} onclick={(e) => tapRemove(e, s, a.id)}>×</button>
 								{/if}
 								<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 								<span class="label" title={a.condition || undefined} onclick={() => (revealed = revealed === `${s.id}:${a.id}` ? null : `${s.id}:${a.id}`)}>{a.label}</span>
@@ -999,11 +1022,12 @@
 		border-radius: 50%;
 		cursor: pointer;
 		opacity: 0;
+		pointer-events: none;
 	}
-	.out:hover .remove,
 	.out:focus-within .remove,
 	.out.revealed .remove {
 		opacity: 1;
+		pointer-events: auto;
 	}
 	.node {
 		position: absolute;

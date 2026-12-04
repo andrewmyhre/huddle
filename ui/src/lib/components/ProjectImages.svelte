@@ -316,10 +316,6 @@
 	select {
 		font: inherit;
 		min-height: 44px;
-		padding: 0 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: var(--ink);
 		width: 100%;
 		max-width: 30rem;
