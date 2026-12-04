@@ -760,3 +760,304 @@ describe('the glyph toolbar', () => {
 		expect(within(readerBar).getAllByRole('button').length).toBe(3);
 	});
 });
+
+// IMM-3045: grabbing either end of a link and dropping it elsewhere.
+describe('rerouting a link by its ends', () => {
+	const canvas = () => screen.getByTestId('graph');
+	const three = () => [...two(), step({ id: 's3', name: 'Ship', prompt: '', answers: [], position: 2, canvas_x: 1300, canvas_y: 100 })];
+	const handle = (end: 'source' | 'target') => node(`[data-relink="${end}"]`);
+	const select = async () => await fireEvent.click(screen.getByRole('button', { name: 'Link from done of Code to Check' }));
+	const inOf = (id: string) => at(node(`[data-node="in"][data-step="${id}"]`));
+	const outOf = (step: string, answer: string) => at(node(`[data-node="out"][data-step="${step}"][data-answer="${answer}"]`));
+
+	it('shows the end handles only while the link is selected, never to a reader', async () => {
+		linkList = [linkRow({})];
+		stub();
+		const r = mount(true);
+		await ready();
+		expect(document.querySelectorAll('[data-relink]').length).toBe(0);
+		await select();
+		expect([...document.querySelectorAll('[data-relink]')].map((h) => (h as HTMLElement).dataset.relink)).toEqual(['source', 'target']);
+		// 44px: the invisible hit circle has a radius of 22 world pixels.
+		expect(document.querySelector('.handle-hit')?.getAttribute('r')).toBe('22');
+		r.unmount();
+		mount(false);
+		await ready();
+		expect(document.querySelectorAll('[data-relink]').length).toBe(0);
+		expect(document.querySelectorAll('[data-link-hit]').length).toBe(0);
+	});
+
+	it('dragging the target end to another card’s input node re-links that output to it, and nothing else', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub({ list: vi.fn(async () => three()) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('target'), inOf('s3'));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3'));
+		expect(links.set).toHaveBeenCalledTimes(1);
+		expect(links.remove).not.toHaveBeenCalled();
+	});
+
+	it('dragging the target end to empty canvas creates a step there linked from that output', async () => {
+		linkList = [linkRow({})];
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('target'), { clientX: 1500, clientY: 600 });
+		await waitFor(() => expect(links.set).toHaveBeenCalledTimes(1));
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3');
+		expect(reg.create).toHaveBeenCalledTimes(1);
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 1500, y: 574 }]);
+	});
+
+	it('dropping the target end back on its own target, or on a card body, writes nothing', async () => {
+		linkList = [linkRow({})];
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('target'), inOf('s2'));
+		await dragTo(handle('target'), { clientX: 800, clientY: 300 });
+		await new Promise((r) => setTimeout(r, 50));
+		expect(links.set).not.toHaveBeenCalled();
+		expect(links.remove).not.toHaveBeenCalled();
+		expect(reg.create).not.toHaveBeenCalled();
+	});
+
+	it('dragging the source end to another output moves the link: the new output gets the target first, then the old one is cleared', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
+		expect(links.remove).toHaveBeenCalledWith('l1');
+		expect(vi.mocked(links.set).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(links.remove).mock.invocationCallOrder[0]);
+	});
+
+	it('the source end can move to an output on another card, Any included', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s2', 'any'));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s2', null, 's2'));
+		expect(links.remove).toHaveBeenCalledWith('l1');
+	});
+
+	it('moving onto an output that already goes elsewhere asks first, and Move link replaces it', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', answer_id: 'a-stuck', to_step_id: 's3' })];
+		const { links } = stub({ list: vi.fn(async () => three()) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog.textContent).toMatch(/stuck of Code already goes to Ship; that link is replaced/);
+		expect(dialog.textContent).toMatch(/done of Code will end the run/);
+		expect(links.remove).not.toHaveBeenCalled();
+		expect(links.set).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Move link' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
+		expect(links.remove).toHaveBeenCalledWith('l1');
+	});
+
+	it('cancelling the confirmation changes nothing', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', answer_id: 'a-stuck', to_step_id: 's3' })];
+		const { links } = stub({ list: vi.fn(async () => three()) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		await screen.findByRole('alertdialog');
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(links.remove).not.toHaveBeenCalled();
+		expect(links.set).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('moving onto an output that already goes to the same target needs no confirmation', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', answer_id: 'a-stuck', to_step_id: 's2' })];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('a cancelled drag of either end, a tap on a handle, or a source dropped on nothing writes nothing', async () => {
+		linkList = [linkRow({})];
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		for (const end of ['source', 'target'] as const) {
+			const h = handle(end);
+			const to = end === 'source' ? outOf('s1', 'a-stuck') : inOf('s2');
+			await fireEvent.pointerDown(h, at(h));
+			await fireEvent.pointerMove(canvas(), { ...to, pointerId: 1 });
+			await fireEvent.pointerCancel(canvas(), { ...to, pointerId: 1 });
+			await fireEvent.pointerUp(canvas(), { ...to, pointerId: 1 });
+		}
+		const t = handle('target');
+		await fireEvent.pointerDown(t, at(t));
+		await fireEvent.pointerUp(canvas(), { ...at(t), pointerId: 1 });
+		await dragTo(handle('source'), { clientX: 1500, clientY: 600 });
+		await new Promise((r) => setTimeout(r, 50));
+		expect(links.set).not.toHaveBeenCalled();
+		expect(links.remove).not.toHaveBeenCalled();
+		expect(reg.create).not.toHaveBeenCalled();
+	});
+
+	it('when the new link cannot be made, nothing is cleared: the old link stays', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub({}, { set: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		expect((await screen.findByRole('alert')).textContent).not.toMatch(/new link was made/);
+		expect(links.remove).not.toHaveBeenCalled();
+	});
+
+	it('when the old output cannot be cleared after the new link was made, it says so and reloads', async () => {
+		linkList = [linkRow({})];
+		const { reg, links } = stub({}, { remove: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		expect((await screen.findByRole('alert')).textContent).toMatch(/new link was made, but the old output could not be cleared/);
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2');
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
+	});
+
+	it('a failed re-read after a good move is not reported as a half-made move', async () => {
+		linkList = [linkRow({})];
+		const list = vi.fn().mockResolvedValueOnce({ links: linkList, validation: { ok: true, warnings: [] } }).mockRejectedValue(problem(500));
+		stub({}, { list });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+		expect((await screen.findByRole('alert')).textContent).not.toMatch(/new link was made/);
+	});
+
+	it('the confirmation says an answer left unlinked will follow Any when Any is linked', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', answer_id: 'a-stuck', to_step_id: 's3' }), linkRow({ id: 'l3', answer_id: null, to_step_id: 's3' })];
+		stub({ list: vi.fn(async () => three()) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		expect((await screen.findByRole('alertdialog')).textContent).toMatch(/done of Code will follow Any \(Ship\)/);
+	});
+
+	it('moving Any’s link confirms even onto an unlinked output, and says the unlinked answers will end the run', async () => {
+		linkList = [linkRow({ id: 'l3', answer_id: null, to_step_id: 's2' })];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Link from Any of Code to Check' }));
+		await dragTo(handle('source'), outOf('s2', 'any'));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog.textContent).toMatch(/unlinked answers of Code \(done, stuck\) will end the run/);
+		expect(links.set).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Move link' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s2', null, 's2'));
+		expect(links.remove).toHaveBeenCalledWith('l3');
+	});
+
+	it('dropping the source end on its own output sends nothing', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-done'));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(links.set).not.toHaveBeenCalled();
+		expect(links.remove).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('keeps a 44 screen pixel hit area at zoom 0.5, and the source never overlaps the target on a short link', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		for (let i = 0; i < 3; i++) await fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+		await select();
+		const z = 1 / 1.25 ** 3;
+		const rs = [...document.querySelectorAll('.handle-hit')].map((c) => Number(c.getAttribute('r')));
+		expect(rs.length).toBe(2);
+		for (const r of rs) expect(r * z).toBeGreaterThanOrEqual(22 - 0.01);
+		const [s, t] = [...document.querySelectorAll('[data-relink]')].map((g) => g as HTMLElement);
+		const gap = Math.hypot(Number(t.dataset.cx) - Number(s.dataset.cx), Number(t.dataset.cy) - Number(s.dataset.cy));
+		expect(gap).toBeGreaterThan(rs[0] + rs[1] - 0.01);
+	});
+
+	it('on a short link the source handle shrinks so it cannot steal the target', async () => {
+		linkList = [linkRow({})];
+		stub({ list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 400, canvas_y: 232 })]) });
+		mount(true);
+		await ready();
+		await select();
+		const hs = [...document.querySelectorAll('[data-relink]')].map((g) => g as HTMLElement);
+		const t = hs.find((h) => h.dataset.relink === 'target')!;
+		const tr = Number(t.querySelector('.handle-hit')!.getAttribute('r'));
+		expect(tr).toBe(22);
+		const s = hs.find((h) => h.dataset.relink === 'source');
+		if (s) {
+			const sr = Number(s.querySelector('.handle-hit')!.getAttribute('r'));
+			const gap = Math.hypot(Number(t.dataset.cx) - Number(s.dataset.cx), Number(t.dataset.cy) - Number(s.dataset.cy));
+			expect(sr + tr).toBeLessThanOrEqual(gap + 0.01);
+			expect(sr).toBeLessThan(22);
+		}
+	});
+
+	it('a second finger on empty canvas while an end is held does not clear the selection', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		await select();
+		const h = handle('target');
+		await fireEvent.pointerDown(h, at(h));
+		await fireEvent.pointerMove(canvas(), { clientX: 900, clientY: 700, pointerId: 1 });
+		await fireEvent.pointerDown(canvas(), { clientX: 5, clientY: 5, pointerId: 2 });
+		await fireEvent.pointerCancel(canvas(), { clientX: 900, clientY: 700, pointerId: 1 });
+		expect(document.querySelectorAll('[data-relink]').length).toBe(2);
+	});
+
+	it('Start’s link can be re-targeted: the new card becomes first, and only the target end is offered', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-link-hit="start"]'));
+		expect([...document.querySelectorAll('[data-relink]')].map((h) => (h as HTMLElement).dataset.relink)).toEqual(['target']);
+		await dragTo(handle('target'), inOf('s2'));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s2', { position: 0 }));
+		expect(reg.patch).toHaveBeenCalledTimes(1);
+	});
+
+	it('Start’s target end dropped on empty canvas creates a first step; back on the first card writes nothing', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-link-hit="start"]'));
+		await dragTo(handle('target'), inOf('s1'));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(reg.patch).not.toHaveBeenCalled();
+		await dragTo(handle('target'), { clientX: 1500, clientY: 600 });
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { position: 0 }));
+	});
+});
