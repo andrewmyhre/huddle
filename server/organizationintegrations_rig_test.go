@@ -142,6 +142,10 @@ func (m *memIntegrationStore) inTx(_ context.Context, fn func(organizationIntegr
 	return nil
 }
 
+func (t *memIntegrationTx) ListProjectConfigsOfIntegration(context.Context, pgtype.UUID) ([]sqlc.ListProjectConfigsOfIntegrationRow, error) {
+	return nil, nil
+}
+
 type memIntegrationTx struct {
 	m     *memIntegrationStore
 	rows  map[string]sqlc.OrganizationIntegration

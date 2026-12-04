@@ -405,7 +405,7 @@ func TestGitHubInstallKeepsTheExistingRow(t *testing.T) {
 	r := newGHInstallRig(t)
 	r.gh.known[21] = fakeInstallation{login: "new-co", typ: "User"}
 	rowID, _ := newUUID()
-	if err := r.exec(`INSERT INTO organization_integrations (id, organization_id, kind, enabled, config, secrets_ciphertext, updated_by) VALUES ($1, $2, 'github', false, '{"installation_id":20,"account_login":"old-co","note":"keep"}'::jsonb, '\x0102', 'u')`, rowID, r.orgs["inst-a"]); err != nil {
+	if err := r.exec(`INSERT INTO organization_integrations (id, organization_id, kind, enabled, config, secrets_ciphertext, updated_by) VALUES ($1, $2, 'github', false, '{"installation_id":20,"account_login":"old-co","suspended":true,"note":"keep"}'::jsonb, '\x0102', 'u')`, rowID, r.orgs["inst-a"]); err != nil {
 		t.Fatal(err)
 	}
 	state := r.start("inst-a", adminA)
@@ -414,7 +414,7 @@ func TestGitHubInstallKeepsTheExistingRow(t *testing.T) {
 	}
 	row, _ := r.row("inst-a")
 	cfg, _ := publicOf(row.Config)
-	if row.ID != rowID || row.Enabled || string(row.SecretsCiphertext) != "\x01\x02" || cfg["note"] != "keep" || cfg["installation_id"] != float64(21) || cfg["account_login"] != "new-co" {
+	if row.ID != rowID || row.Enabled || string(row.SecretsCiphertext) != "\x01\x02" || cfg["note"] != "keep" || cfg["installation_id"] != float64(21) || cfg["account_login"] != "new-co" || cfg["suspended"] != false {
 		t.Errorf("row after reinstall = %+v cfg %v", row, cfg)
 	}
 }

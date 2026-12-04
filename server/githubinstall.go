@@ -305,6 +305,8 @@ func (a *GitHubInstallAPI) finish(ctx context.Context, app github.AppConfig, use
 		}
 		cfg["installation_id"] = id
 		cfg["account_login"] = inst.AccountLogin
+		// GitHub just reported it not suspended; clear a flag a webhook left behind.
+		cfg["suspended"] = false
 		if inst.AccountType != "" {
 			cfg["account_type"] = inst.AccountType
 		}

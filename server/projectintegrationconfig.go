@@ -232,6 +232,15 @@ func (a *ProjectIntegrationsAPI) SetConfig(ctx context.Context, in *SetProjectIn
 		} else if err != nil {
 			return a.internal(ctx, "lock organization", err)
 		}
+		// Hold the project row against a concurrent delete, so a guard that
+		// provisions claims cannot do it for a project that vanishes.
+		if pr, err := tx.LockProjectForShare(ctx, project); errors.Is(err, pgx.ErrNoRows) {
+			return errNoSuchProject()
+		} else if err != nil {
+			return a.internal(ctx, "lock project", err)
+		} else if pr.OrganizationID != t.org {
+			return errIntegration("the project changed organization while saving; try again")
+		}
 		// The integration may have been removed or turned off since the lookup.
 		cur, err := tx.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: t.org, Kind: in.Kind})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -264,9 +273,20 @@ func (a *ProjectIntegrationsAPI) SetConfig(ctx context.Context, in *SetProjectIn
 		if err != nil {
 			return err
 		}
+		if g, ok := t.integ.(integrations.ProjectConfigGuard); ok {
+			in, err := a.guardInput(ctx, tx, t.org, project, cur.ID, old, doc.Public)
+			if err != nil {
+				return err
+			}
+			pub, err := g.GuardProjectConfig(ctx, in)
+			if err != nil {
+				return a.guardError(ctx, in.ProjectID, err)
+			}
+			doc.Public = pub
+		}
 		raw, err := json.Marshal(doc.Public)
-		if err != nil {
-			return a.internal(ctx, "encode the config", err)
+		if err != nil || len(raw) > maxIntegrationConfig {
+			return errIntegration("config is not valid JSON or is too large")
 		}
 		arg := sqlc.UpsertProjectIntegrationConfigParams{ID: id, ProjectID: project, IntegrationID: cur.ID, Config: raw,
 			SecretsVersion: integrationSecretsVersion, UpdatedBy: s.UserID}
@@ -324,6 +344,18 @@ func (a *ProjectIntegrationsAPI) DeleteConfig(ctx context.Context, in *ProjectIn
 		} else if err != nil {
 			return a.internal(ctx, "read the organization integration", err)
 		}
+		if g, ok := a.regKind(in.Kind).(integrations.ProjectConfigGuard); ok {
+			prev, err := tx.GetProjectIntegrationConfig(ctx, sqlc.GetProjectIntegrationConfigParams{ProjectID: project, IntegrationID: cur.ID})
+			if err == nil {
+				old, err := publicOf(prev.Config)
+				if err != nil {
+					return a.internal(ctx, "read the stored config", err)
+				}
+				if err := g.GuardProjectConfigRemove(ctx, integrations.ProjectConfigSave{OrganizationID: uuidString(p.OrganizationID), ProjectID: uuidString(project), Old: old}); err != nil {
+					return a.guardError(ctx, uuidString(project), err)
+				}
+			}
+		}
 		n, err := tx.DeleteProjectIntegrationConfig(ctx, sqlc.DeleteProjectIntegrationConfigParams{ProjectID: project, IntegrationID: cur.ID})
 		if err != nil {
 			return a.internal(ctx, "delete the project integration config", err)
@@ -357,4 +389,45 @@ func (a *ProjectIntegrationsAPI) auditConfig(ctx context.Context, tx projectInte
 		return a.internal(ctx, "write organization audit event", err)
 	}
 	return nil
+}
+
+// regKind is the registered integration of kind, or nil.
+func (a *ProjectIntegrationsAPI) regKind(kind string) integrations.Integration {
+	i, err := a.reg.Get(kind)
+	if err != nil {
+		return nil
+	}
+	return i
+}
+
+// guardInput gathers what a ProjectConfigGuard sees: the other projects'
+// stored configs of the kind, read under the organization lock the save holds.
+func (a *ProjectIntegrationsAPI) guardInput(ctx context.Context, tx projectIntegrationTx, org, project, integration pgtype.UUID,
+	old, next map[string]any) (integrations.ProjectConfigSave, error) {
+	in := integrations.ProjectConfigSave{OrganizationID: uuidString(org), ProjectID: uuidString(project), Old: old, New: next}
+	rows, err := tx.ListOtherProjectIntegrationConfigs(ctx, sqlc.ListOtherProjectIntegrationConfigsParams{IntegrationID: integration, ProjectID: project})
+	if err != nil {
+		return in, a.internal(ctx, "list the organization's project configs", err)
+	}
+	for _, r := range rows {
+		pub, err := publicOf(r.Config)
+		if err != nil {
+			return in, a.internal(ctx, "read a stored config", err)
+		}
+		in.Others = append(in.Others, integrations.StoredProjectConfig{ProjectID: uuidString(r.ProjectID), Public: pub})
+	}
+	return in, nil
+}
+
+// guardError answers a guard's error: a Refusal is the user's (422), anything
+// else is the kind's backend failing (502), logged and not detailed.
+func (a *ProjectIntegrationsAPI) guardError(ctx context.Context, project string, err error) error {
+	var r integrations.Refusal
+	if errors.As(err, &r) {
+		return errIntegration(string(r))
+	}
+	if a.log != nil {
+		a.log.Error("project integration config guard failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("project", project), zap.Error(err))
+	}
+	return huma.Error502BadGateway("the change was not saved: the storage could not be set up; try again")
 }

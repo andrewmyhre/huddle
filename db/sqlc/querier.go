@@ -92,6 +92,13 @@ type Querier interface {
 	ClaimInvitationResend(ctx context.Context, arg ClaimInvitationResendParams) (pgtype.UUID, error)
 	// Run before SetClaudeSubscriptionDefault, so the partial unique index never sees two.
 	ClearClaudeSubscriptionDefault(ctx context.Context, ownerUserID string) (int64, error)
+	// The GitHub App installation an organization holds, changed by GitHub's own
+	// `installation` webhook (IMM-2982). Both statements match the installation id
+	// as well as the organization, so a late event about an installation the
+	// organization no longer holds changes nothing.
+	// Unbinds the installation: the id, account and suspended flag leave the
+	// config, so inbound routing for that installation stops.
+	ClearGitHubInstallation(ctx context.Context, arg ClearGitHubInstallationParams) (int64, error)
 	ClearProjectDefaultImage(ctx context.Context, projectID pgtype.UUID) error
 	// Disconnect: the tokens go, the registered client stays so Connect works
 	// again without registering or typing a client again.
@@ -970,6 +977,10 @@ type Querier interface {
 	// tokens of its projects are project tokens and are not listed.
 	ListOrganizationTokens(ctx context.Context, organizationID pgtype.UUID) ([]ListOrganizationTokensRow, error)
 	ListOrganizations(ctx context.Context) ([]Organization, error)
+	// Every other project's saved config of one organization integration: what an
+	// organization-wide limit (the volumes cap) sums over. Called under the
+	// organization lock a save takes.
+	ListOtherProjectIntegrationConfigs(ctx context.Context, arg ListOtherProjectIntegrationConfigsParams) ([]ListOtherProjectIntegrationConfigsRow, error)
 	// An organization's unexpired invitations, its own and its projects',
 	// newest first.
 	ListPendingInvitations(ctx context.Context, arg ListPendingInvitationsParams) ([]OrganizationInvitation, error)
@@ -999,6 +1010,9 @@ type Querier interface {
 	// The project's restricted built-in servers (IMM-3001): a built-in with no
 	// row offers all its tools.
 	ListProjectBuiltinToolSelections(ctx context.Context, projectID pgtype.UUID) ([]ProjectBuiltinToolSelection, error)
+	// Every project's saved config of one organization integration. The guard that
+	// runs before the integration is removed reads these (removal cascades them).
+	ListProjectConfigsOfIntegration(ctx context.Context, integrationID pgtype.UUID) ([]ListProjectConfigsOfIntegrationRow, error)
 	// The project's allow-list, by namespace, then Service, then port, which is
 	// the order a launch resolves it in.
 	ListProjectEgress(ctx context.Context, projectID pgtype.UUID) ([]ProjectEgress, error)
@@ -1281,6 +1295,9 @@ type Querier interface {
 	// one project's secrets run one after the other (the per-project count
 	// holds), and answers its organization. No rows: no such project.
 	LockProjectForSecrets(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	// Holds the project row against a concurrent delete for the rest of the
+	// transaction. No rows: the project is gone.
+	LockProjectForShare(ctx context.Context, id pgtype.UUID) (LockProjectForShareRow, error)
 	// The server's row, locked for the rest of the transaction.
 	LockProjectMCPServer(ctx context.Context, arg LockProjectMCPServerParams) (ProjectMcpServer, error)
 	// The skill's row, locked for the rest of the transaction, so two uploads to
@@ -1468,6 +1485,9 @@ type Querier interface {
 	// history that is only heartbeats is none.
 	SessionHasEventsBefore(ctx context.Context, arg SessionHasEventsBeforeParams) (bool, error)
 	SetClaudeSubscriptionDefault(ctx context.Context, arg SetClaudeSubscriptionDefaultParams) (int64, error)
+	// Flags (or unflags) the installation as suspended on GitHub. A row already in
+	// the requested state is not matched, so a repeat changes and audits nothing.
+	SetGitHubInstallationSuspended(ctx context.Context, arg SetGitHubInstallationSuspendedParams) (int64, error)
 	// Both null clears it. The caller checks the pair and the provider's tier;
 	// the table's CHECK and key hold the rest.
 	SetInstallDefault(ctx context.Context, arg SetInstallDefaultParams) (SetInstallDefaultRow, error)

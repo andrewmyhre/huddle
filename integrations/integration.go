@@ -15,10 +15,11 @@ import (
 // mirrored by the check on organization_integrations.kind, so a new kind needs
 // a migration.
 const (
-	KindGitHub = "github"
-	KindEmail  = "email"
-	KindSlack  = "slack"
-	KindGoogle = "google"
+	KindGitHub  = "github"
+	KindEmail   = "email"
+	KindSlack   = "slack"
+	KindGoogle  = "google"
+	KindVolumes = "volumes"
 )
 
 // AuthModel says how an integration's connection is made.
@@ -154,6 +155,13 @@ type Event struct {
 	Payload    []byte
 	Org        string
 	ExternalID string
+	// Type is the provider's own name for the event (GitHub's
+	// X-GitHub-Event). Empty when the provider has no such notion.
+	Type string
+	// NoRoute marks a verified event that names no organization and needs
+	// none (GitHub's ping). The route answers 200 without routing, claiming
+	// or handling it.
+	NoRoute bool
 }
 
 // Notification is an outbound message fed by the outbox.
@@ -220,4 +228,66 @@ type Mount struct {
 // runs and this one does.
 type SessionMounter interface {
 	SessionMounts(ctx context.Context, h Host, c Call) ([]Mount, error)
+}
+
+// Refusal is an error a kind returns when the user's request breaks one of
+// the kind's rules (a size over a limit, a name already used). The core
+// answers it as a 422 carrying the text. Any other error from a hook is a
+// failure of the kind's own backend (a cluster call) and is answered as a 502.
+type Refusal string
+
+func (r Refusal) Error() string { return string(r) }
+
+// StoredProjectConfig is another project's saved public config of the same
+// kind, in the same organization.
+type StoredProjectConfig struct {
+	ProjectID string
+	Public    map[string]any
+}
+
+// ProjectConfigSave is what a kind sees when a project-level save is about to
+// be stored (IMM-3029). It runs after the schema and Validate passed, inside
+// the transaction that holds the organization's integration lock, so a limit
+// that spans the organization's projects cannot be crossed by two requests.
+type ProjectConfigSave struct {
+	OrganizationID string
+	ProjectID      string
+	// Old is the project's stored public config (nil when it has none).
+	Old map[string]any
+	// New is the config to store: the request's, with the server-set values
+	// the project already had.
+	New map[string]any
+	// Others is every other project's stored config of this kind.
+	Others []StoredProjectConfig
+}
+
+// ProjectConfigGuard is an optional capability: a kind that must check or
+// complete a project-level save against state outside the document itself.
+// GuardProjectConfig returns the public config to store (it may set the
+// kind's server-set properties), or a Refusal. It may act on the outside
+// world (provision a claim): an error leaves nothing stored, and what it did
+// must be safe to repeat, because the transaction can still fail afterwards.
+type ProjectConfigGuard interface {
+	GuardProjectConfig(ctx context.Context, in ProjectConfigSave) (map[string]any, error)
+	// GuardProjectConfigRemove is asked before a project's saved config is
+	// removed, under the same lock. A Refusal keeps it.
+	GuardProjectConfigRemove(ctx context.Context, in ProjectConfigSave) error
+}
+
+// OrganizationRemove is what a kind sees before its organization integration
+// is removed.
+type OrganizationRemove struct {
+	OrganizationID string
+	// Projects is every project's stored config of this kind.
+	Projects []StoredProjectConfig
+}
+
+// OrganizationRemoveGuard is an optional capability: a kind whose project
+// configs record state that outlives the integration row (a claim kept for
+// its data). Removing the integration cascades its project configs, so the
+// core asks first, under the organization lock, and a Refusal keeps the
+// integration. Turning the integration off is not asked: the row and its
+// project configs are kept.
+type OrganizationRemoveGuard interface {
+	GuardOrganizationRemove(ctx context.Context, in OrganizationRemove) error
 }
