@@ -280,6 +280,7 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		// A project's integration links (IMM-2999).
 		"/api/v1/projects/{projectID}/integrations": true, "/api/v1/projects/{projectID}/integrations/links/{linkID}": true,
 		"/api/v1/projects/{projectID}/integrations/candidates/{kind}": true,
+		"/api/v1/projects/{projectID}/integrations/config/{kind}":     true,
 		// Leave project (IMM-2764).
 		"/api/v1/projects/{projectID}/bindings/me": true,
 	}
