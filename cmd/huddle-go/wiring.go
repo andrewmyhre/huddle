@@ -303,7 +303,8 @@ func (w *wiring) buildServing(cd app.Deps) error {
 			Files:    volumes.Volume{StorageClass: cfg.FilesStorageClass, Size: cfg.FilesSize, AccessMode: cfg.FilesAccessMode},
 			Sessions: volumes.Volume{StorageClass: cfg.SessionsStorageClass, Size: cfg.SessionsSize},
 			// A Claude subscription's auth volume (IMM-2956).
-			ClaudeAuth: volumes.Volume{StorageClass: cfg.ClaudeAuthStorageClass},
+			ClaudeAuth:          volumes.Volume{StorageClass: cfg.ClaudeAuthStorageClass},
+			ExtraStorageClasses: splitList(cfg.ExtraStorageClasses),
 			// Harness pods can only mount claims in their own namespace.
 			Namespace: cfg.AgentsNamespace,
 		})

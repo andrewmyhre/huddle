@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations"
 )
 
 const secretValue = "topsecret-huddle-value-42"
@@ -533,4 +534,23 @@ func TestStartRefusesLoginKind(t *testing.T) {
 		t.Fatalf("control: Start without the kind = %v", err)
 	}
 	<-h.Exited()
+}
+
+// TestStartIgnoresSessionMounts: the local driver has no volumes, so mounts
+// are ignored and the launch runs.
+func TestStartIgnoresSessionMounts(t *testing.T) {
+	d := New(zap.NewNop())
+	s := runtime.Spec{Command: []string{"true"}, Mounts: []integrations.Mount{{Name: "data", ClaimName: "c", Path: "/mnt/data"}}}
+	h, err := d.Start(context.Background(), "l1", s, runtime.DialInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-h.Exited():
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("harness did not exit")
+	}
 }
