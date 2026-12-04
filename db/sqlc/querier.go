@@ -137,7 +137,7 @@ type Querier interface {
 	// Takes a state exactly once: not used, not expired, issued to this user for
 	// this kind. No rows means forged, expired, replayed or someone else's, and a
 	// row of another user is left alone.
-	ConsumeIntegrationManifestState(ctx context.Context, arg ConsumeIntegrationManifestStateParams) ([]byte, error)
+	ConsumeIntegrationManifestState(ctx context.Context, arg ConsumeIntegrationManifestStateParams) (bool, error)
 	// Records when the agent took a message in (IMM-2209), once: the
 	// harness's PromptConsumed, or its turn starting from a harness that does
 	// not send one. It is no longer queued. Fenced like

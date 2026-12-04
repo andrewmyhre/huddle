@@ -6734,6 +6734,8 @@ export interface components {
             name?: string;
             /** @description A GitHub organization login that should own the App. Omit to create it under the signed-in GitHub user's own account. */
             organization?: string;
+            /** @description Must be true to create a new App while a valid one is already stored: the old App's installations stop working. Otherwise 409 naming the stored App. */
+            replace?: boolean;
         };
         GitHubManifestOutputBody: {
             /** Format: date-time */

@@ -32,6 +32,8 @@ CREATE TABLE integration_manifest_states (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     used_at timestamp with time zone,
+    -- The Admin confirmed replacing the App already stored (its installations stop working).
+    replace_confirmed boolean DEFAULT false NOT NULL,
     CONSTRAINT integration_manifest_states_pkey PRIMARY KEY (state_hash),
     CONSTRAINT integration_manifest_states_hash_check CHECK ((octet_length(state_hash) = 32)),
     CONSTRAINT integration_manifest_states_user_check CHECK ((user_id <> ''::text)),

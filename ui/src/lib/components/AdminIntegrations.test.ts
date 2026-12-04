@@ -125,6 +125,22 @@ describe('install integrations (IMM-3040)', () => {
 		expect(postMock.mock.calls[0][0]).toBe(document);
 	});
 
+	it('asks for confirmation naming the stored App before replacing it, then sends replace', async () => {
+		manifestMock.mockResolvedValue({ url: 'https://github.com/settings/apps/new?state=s3', method: 'POST', fields: { manifest: '{}' }, state: 's3', expires_at: '2026-12-04T12:30:00Z' });
+		listMock.mockResolvedValue([github({ status: { state: 'configured', source: 'stored', locked: false }, config: { app_id: '4242', app_slug: 'huddle-old' }, updated_at: '2026-12-04T00:00:00Z' })]);
+		render(AdminIntegrations);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Create GitHub App' }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog.textContent).toContain('huddle-old (id 4242)');
+		expect(dialog.textContent).toContain('stops working');
+		expect(manifestMock).not.toHaveBeenCalled();
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+		expect(manifestMock).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Create GitHub App' }));
+		await fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Create a new App' }));
+		await waitFor(() => expect(manifestMock).toHaveBeenCalledWith(undefined, { replace: true }));
+	});
+
 	it('sends the optional GitHub organization, trimmed', async () => {
 		manifestMock.mockResolvedValue({ url: 'https://github.com/organizations/acme-inc/settings/apps/new?state=s2', method: 'POST', fields: { manifest: '{}' }, state: 's2', expires_at: '2026-12-04T12:30:00Z' });
 		render(AdminIntegrations);

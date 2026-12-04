@@ -153,12 +153,13 @@ type IntegrationInstallState struct {
 }
 
 type IntegrationManifestState struct {
-	StateHash []byte
-	UserID    string
-	Kind      string
-	CreatedAt pgtype.Timestamptz
-	ExpiresAt pgtype.Timestamptz
-	UsedAt    pgtype.Timestamptz
+	StateHash        []byte
+	UserID           string
+	Kind             string
+	CreatedAt        pgtype.Timestamptz
+	ExpiresAt        pgtype.Timestamptz
+	UsedAt           pgtype.Timestamptz
+	ReplaceConfirmed bool
 }
 
 type IntegrationOutbox struct {

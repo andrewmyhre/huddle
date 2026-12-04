@@ -235,7 +235,7 @@ export async function removeInstallIntegration(client: ApiClient = createApiClie
  * from this deployment's own address. The browser POSTs `fields` to `url`; GitHub brings it back to the server's callback, which stores
  * the App and redirects to the Integrations page with ?github=<code>. 409 while the deployment supplies the config or has no public address.
  */
-export async function startGitHubManifest(client: ApiClient = createApiClient(), body: { organization?: string; name?: string } = {}): Promise<GitHubManifestForm> {
+export async function startGitHubManifest(client: ApiClient = createApiClient(), body: { organization?: string; name?: string; replace?: boolean } = {}): Promise<GitHubManifestForm> {
 	const { data, error, response } = await client.POST(GITHUB_MANIFEST_PATH, { body });
 	if (!response.ok || !data) throw fail(`POST ${installUrl('github')}/manifest`, response, error);
 	return data;
@@ -246,6 +246,7 @@ export const GITHUB_MANIFEST_MESSAGES: Record<string, { ok: boolean; text: strin
 	created: { ok: true, text: 'The GitHub App was created and is ready to use. Organizations can now install it.' },
 	set_by_deployment: { ok: false, text: 'The deployment supplies the GitHub config, so the new App was not stored. Remove it from the deployment first, or delete the App on GitHub.' },
 	github_unavailable: { ok: false, text: 'GitHub could not be reached to finish creating the App, or refused the code. If the App now exists on GitHub, delete it there and start again.' },
+	replace_not_confirmed: { ok: false, text: 'An App was stored while you were creating this one, so nothing was replaced. Start again and confirm the replacement.' },
 	app_invalid: { ok: false, text: 'GitHub made the App but its answer was not usable, so nothing was stored. Delete the App on GitHub and start again.' }
 };
 

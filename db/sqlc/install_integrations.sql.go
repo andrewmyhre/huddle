@@ -16,7 +16,7 @@ UPDATE integration_manifest_states
 SET used_at = $1
 WHERE state_hash = $2 AND user_id = $3 AND kind = $4
   AND used_at IS NULL AND expires_at > $1
-RETURNING state_hash
+RETURNING replace_confirmed
 `
 
 type ConsumeIntegrationManifestStateParams struct {
@@ -29,28 +29,29 @@ type ConsumeIntegrationManifestStateParams struct {
 // Takes a state exactly once: not used, not expired, issued to this user for
 // this kind. No rows means forged, expired, replayed or someone else's, and a
 // row of another user is left alone.
-func (q *Queries) ConsumeIntegrationManifestState(ctx context.Context, arg ConsumeIntegrationManifestStateParams) ([]byte, error) {
+func (q *Queries) ConsumeIntegrationManifestState(ctx context.Context, arg ConsumeIntegrationManifestStateParams) (bool, error) {
 	row := q.db.QueryRow(ctx, consumeIntegrationManifestState,
 		arg.Now,
 		arg.StateHash,
 		arg.UserID,
 		arg.Kind,
 	)
-	var state_hash []byte
-	err := row.Scan(&state_hash)
-	return state_hash, err
+	var replace_confirmed bool
+	err := row.Scan(&replace_confirmed)
+	return replace_confirmed, err
 }
 
 const createIntegrationManifestState = `-- name: CreateIntegrationManifestState :exec
-INSERT INTO integration_manifest_states (state_hash, user_id, kind, expires_at)
-VALUES ($1, $2, $3, $4)
+INSERT INTO integration_manifest_states (state_hash, user_id, kind, expires_at, replace_confirmed)
+VALUES ($1, $2, $3, $4, $5)
 `
 
 type CreateIntegrationManifestStateParams struct {
-	StateHash []byte
-	UserID    string
-	Kind      string
-	ExpiresAt pgtype.Timestamptz
+	StateHash        []byte
+	UserID           string
+	Kind             string
+	ExpiresAt        pgtype.Timestamptz
+	ReplaceConfirmed bool
 }
 
 // Stores the hash of a freshly issued manifest state.
@@ -60,6 +61,7 @@ func (q *Queries) CreateIntegrationManifestState(ctx context.Context, arg Create
 		arg.UserID,
 		arg.Kind,
 		arg.ExpiresAt,
+		arg.ReplaceConfirmed,
 	)
 	return err
 }

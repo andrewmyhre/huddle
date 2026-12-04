@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -426,7 +427,7 @@ func TestGitHubManifestPayload(t *testing.T) {
 		t.Errorf("name = %q", name)
 	}
 	// The state is stored hashed, never in the clear.
-	if n := r.count(`SELECT count(*) FROM integration_manifest_states WHERE user_id = $1 AND octet_length(state_hash) = 32 AND convert_from(state_hash, 'LATIN1') <> $2`, instAdmin, out.Body.State); n != 1 {
+	if n := r.count(`SELECT count(*) FROM integration_manifest_states WHERE user_id = $1 AND octet_length(state_hash) = 32 AND encode(state_hash, 'hex') <> $2 AND encode(state_hash, 'escape') <> $2`, instAdmin, out.Body.State); n != 1 {
 		t.Errorf("%d state rows", n)
 	}
 
@@ -442,10 +443,18 @@ func TestGitHubManifestPayload(t *testing.T) {
 			t.Errorf("organization %q accepted", bad)
 		}
 	}
-	// Without a public address there is nothing to point GitHub at.
-	r.api.publicURL = ""
-	if _, err := r.api.ManifestStart(r.ctx(instAdmin), &GitHubManifestInput{}); err == nil || !strings.Contains(err.Error(), "public address") {
-		t.Errorf("no public url = %v", err)
+	// Without a public https address there is nothing safe to point GitHub at.
+	for _, bad := range []string{"", "http://huddle.example.com", "ftp://x", "https://u:p@x.example"} {
+		r.api.publicURL = bad
+		if _, err := r.api.ManifestStart(r.ctx(instAdmin), &GitHubManifestInput{}); err == nil || !strings.Contains(err.Error(), "public address") {
+			t.Errorf("public url %q = %v", bad, err)
+		}
+	}
+	for _, ok := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "https://huddle.example.com"} {
+		r.api.publicURL = ok
+		if _, err := r.api.ManifestStart(r.ctx(instAdmin), &GitHubManifestInput{}); err != nil {
+			t.Errorf("public url %q = %v", ok, err)
+		}
 	}
 }
 
@@ -535,7 +544,13 @@ func TestGitHubManifestCallbackStoresTheApp(t *testing.T) {
 			t.Errorf("%s state accepted", name)
 		}
 	}
-	old := r.start(instAdmin, "").Body.State
+	oldIn := &GitHubManifestInput{}
+	oldIn.Body.Replace = true
+	oldOut, err := r.api.ManifestStart(r.ctx(instAdmin), oldIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := oldOut.Body.State
 	r.now = r.now.Add(githubManifestStateTTL + time.Second)
 	if _, err := r.callback(instAdmin, old, instManifestCode); err == nil {
 		t.Error("an expired state was accepted")
@@ -561,5 +576,118 @@ func TestGitHubManifestCallbackFailures(t *testing.T) {
 	}
 	if app, ok := r.gh.App(); ok {
 		t.Errorf("a failed conversion configured an App: %+v", app)
+	}
+}
+
+// Replacing a stored App orphans its installations, so it needs a confirmation
+// at the start and the callback honours only what the state recorded.
+func TestGitHubManifestReplaceNeedsConfirmation(t *testing.T) {
+	t.Parallel()
+	r := newInstRig(t, nil)
+	ctx := r.ctx(instAdmin)
+	// An unconfirmed state, issued while nothing was stored.
+	early := r.start(instAdmin, "").Body.State
+	if _, err := r.api.Set(ctx, r.validPut()); err != nil {
+		t.Fatal(err)
+	}
+	// Starting again with an App stored is 409 naming it, writing no state.
+	before := r.count(`SELECT count(*) FROM integration_manifest_states`)
+	_, err := r.api.ManifestStart(ctx, &GitHubManifestInput{})
+	if err == nil || !strings.Contains(err.Error(), "huddle-test, id 4242") || !strings.Contains(err.Error(), "replace: true") {
+		t.Fatalf("start over a stored App = %v", err)
+	}
+	if r.count(`SELECT count(*) FROM integration_manifest_states`) != before {
+		t.Error("a refused start wrote a state")
+	}
+	// The early state is not a confirmation: the callback does not call GitHub.
+	if code, err := r.callback(instAdmin, early, instManifestCode); err != nil || code != GitHubManifestNotConfirmed {
+		t.Errorf("unconfirmed callback = %q %v", code, err)
+	}
+	if r.conversions() != 0 {
+		t.Error("an unconfirmed replace reached GitHub")
+	}
+	if app, _ := r.gh.App(); app.AppID != "4242" {
+		t.Errorf("the stored App was replaced: %+v", app)
+	}
+	// Confirmed, it replaces.
+	in := &GitHubManifestInput{}
+	in.Body.Replace = true
+	out, err := r.api.ManifestStart(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := r.callback(instAdmin, out.Body.State, instManifestCode); err != nil || code != GitHubManifestCreated {
+		t.Fatalf("confirmed callback = %q %v", code, err)
+	}
+	if app, _ := r.gh.App(); app.AppID != "987654" {
+		t.Errorf("not replaced: %+v", app)
+	}
+}
+
+// The callback refuses to store over a deployment-supplied GitHub config.
+func TestGitHubManifestCallbackRefusesWhenEnvironmentSupplies(t *testing.T) {
+	t.Parallel()
+	r0 := newInstRig(t, nil)
+	secrets, _ := json.Marshal(map[string]string{"private_key": r0.pem, "webhook_secret": instWebhookValue, "client_secret": instClientSecret})
+	r := newInstRig(t, map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": `{"app_id":"777","app_slug":"from-env","client_id":"Iv1.env"}`, "HUDDLE_INTEGRATION_GITHUB_SECRETS": string(secrets)})
+	// A state issued directly, as if started before the deployment took over.
+	state := "env-state-0123456789"
+	if err := r.q.CreateIntegrationManifestState(context.Background(), sqlc.CreateIntegrationManifestStateParams{StateHash: hashState(state), UserID: instAdmin,
+		Kind: integrations.KindGitHub, ExpiresAt: pgTime(r.now.Add(time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := r.callback(instAdmin, state, instManifestCode); err != nil || code != GitHubManifestDeployment {
+		t.Fatalf("callback = %q %v, want 303 ?github=set_by_deployment", code, err)
+	}
+	if r.conversions() != 0 || r.count(`SELECT count(*) FROM install_integrations`) != 0 {
+		t.Error("the callback acted on a deployment-supplied kind")
+	}
+}
+
+// A code that is not URL-safe is never put in a path.
+func TestGitHubManifestCallbackRejectsOddCodes(t *testing.T) {
+	t.Parallel()
+	r := newInstRig(t, nil)
+	for _, code := range []string{"../../x", "a/b", "a b", "a?b=1", "a%2fb"} {
+		if got, err := r.callback(instAdmin, r.start(instAdmin, "").Body.State, code); err != nil || got != GitHubManifestUnavailable {
+			t.Errorf("code %q = %q %v", code, got, err)
+		}
+	}
+	if r.conversions() != 0 {
+		t.Error("GitHub was called with an odd code")
+	}
+}
+
+// Concurrent saves and removals leave the live config equal to the row.
+func TestInstallIntegrationConcurrentSavesEndInSync(t *testing.T) {
+	t.Parallel()
+	r := newInstRig(t, nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			in := r.validPut()
+			in.Body.Config["app_id"] = strconv.Itoa(1000 + i)
+			if i%5 == 4 {
+				_, _ = r.api.Delete(r.ctx(instAdmin), &InstallIntegrationInput{Kind: integrations.KindGitHub})
+				return
+			}
+			_, _ = r.api.Set(r.ctx(instAdmin), in)
+		}(i)
+	}
+	wg.Wait()
+	row, err := r.q.GetInstallIntegration(context.Background(), integrations.KindGitHub)
+	app, live := r.gh.App()
+	if err != nil {
+		if live {
+			t.Fatalf("row removed but the live config is %+v", app)
+		}
+		return
+	}
+	var stored map[string]any
+	_ = json.Unmarshal(row.Config, &stored)
+	if !live || app.AppID != stored["app_id"] {
+		t.Errorf("live %q (%v) differs from the stored row %v", app.AppID, live, stored["app_id"])
 	}
 }

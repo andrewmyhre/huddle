@@ -34,6 +34,8 @@
 	let actionError: string | null = $state(null);
 	let notice: string | null = $state(null);
 	let confirmRemove = $state<string | null>(null);
+	/** Set while the Admin is asked to confirm replacing the stored GitHub App. */
+	let confirmReplace = $state<InstallIntegration | null>(null);
 	/** The GitHub organization that should own a new App; empty for the Admin's own account. */
 	let appOwner = $state('');
 
@@ -99,17 +101,23 @@
 	}
 
 	/** Asks the server for the manifest form, then posts it to GitHub as the page navigation GitHub's flow needs. */
-	async function createGitHubApp() {
+	async function createGitHubApp(replace = false) {
 		busy = true;
 		actionError = notice = null;
+		confirmReplace = null;
 		try {
-			const form = await startGitHubManifest(undefined, appOwner.trim() ? { organization: appOwner.trim() } : {});
+			const body: { organization?: string; replace?: boolean } = appOwner.trim() ? { organization: appOwner.trim() } : {};
+			if (replace) body.replace = true;
+			const form = await startGitHubManifest(undefined, body);
 			postForm(document, form.url, form.fields);
 		} catch (err) {
 			actionError = integrationErrorText(err, 'create the GitHub App for');
 			busy = false;
 		}
 	}
+
+	/** "slug (id N)" of the App a stored GitHub config names. */
+	const appName = (k: InstallIntegration) => `${shown(k.config?.app_slug ?? '')} (id ${shown(k.config?.app_id ?? '')})`;
 
 	const STATE_LABEL: Record<string, string> = {
 		not_configured: 'Not configured',
@@ -187,7 +195,7 @@
 									Opens GitHub with the App already filled in from this deployment's address. Confirm there and you are brought
 									back with everything stored.{kind.status.state === 'configured' ? ' This replaces the current App.' : ''}
 								</p>
-								<button type="button" class="button primary" disabled={busy} onclick={createGitHubApp}>Create GitHub App</button>
+								<button type="button" class="button primary" disabled={busy} onclick={() => (kind.status.state === 'configured' ? (confirmReplace = kind) : createGitHubApp())}>Create GitHub App</button>
 							</div>
 						{/if}
 						<div class="row-actions">
@@ -216,6 +224,23 @@
 				</li>
 			{/each}
 		</ul>
+	{/if}
+
+	{#if confirmReplace}
+		{@const kind = confirmReplace}
+		<ConfirmDialog
+			title="Replace the GitHub App?"
+			confirmLabel="Create a new App"
+			busyLabel="Opening GitHub…"
+			{busy}
+			oncancel={() => (confirmReplace = null)}
+			onconfirm={() => createGitHubApp(true)}
+		>
+			<p>
+				GitHub is already set up with the App <strong>{appName(kind)}</strong>. Creating a new App replaces it here, and every
+				organization's installation of the old App stops working until it installs the new one.
+			</p>
+		</ConfirmDialog>
 	{/if}
 
 	{#if confirmRemove}

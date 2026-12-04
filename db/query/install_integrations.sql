@@ -28,8 +28,8 @@ DELETE FROM install_integrations WHERE kind = sqlc.arg(kind);
 
 -- name: CreateIntegrationManifestState :exec
 -- Stores the hash of a freshly issued manifest state.
-INSERT INTO integration_manifest_states (state_hash, user_id, kind, expires_at)
-VALUES (sqlc.arg(state_hash), sqlc.arg(user_id), sqlc.arg(kind), sqlc.arg(expires_at));
+INSERT INTO integration_manifest_states (state_hash, user_id, kind, expires_at, replace_confirmed)
+VALUES (sqlc.arg(state_hash), sqlc.arg(user_id), sqlc.arg(kind), sqlc.arg(expires_at), sqlc.arg(replace_confirmed));
 
 -- name: ConsumeIntegrationManifestState :one
 -- Takes a state exactly once: not used, not expired, issued to this user for
@@ -39,7 +39,7 @@ UPDATE integration_manifest_states
 SET used_at = sqlc.arg(now)
 WHERE state_hash = sqlc.arg(state_hash) AND user_id = sqlc.arg(user_id) AND kind = sqlc.arg(kind)
   AND used_at IS NULL AND expires_at > sqlc.arg(now)
-RETURNING state_hash;
+RETURNING replace_confirmed;
 
 -- name: DeleteExpiredIntegrationManifestStates :execrows
 DELETE FROM integration_manifest_states WHERE expires_at < sqlc.arg(cutoff);

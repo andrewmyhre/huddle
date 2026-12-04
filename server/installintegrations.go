@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -32,7 +33,7 @@ import (
 // 0004 section 3.3). A kind that lists the global level was configured from
 // the environment only (IMM-3025). The global Admin can now set it from the
 // UI: the public values and the sealed secrets are stored in install_integrations
-// (migration 000101), one row per kind, and handed to integrations.GlobalConfig
+// (migration 000100), one row per kind, and handed to integrations.GlobalConfig
 // at startup and on every save, so a save takes effect without a restart.
 //
 // The environment wins. While it supplies anything for a kind, the stored row
@@ -77,6 +78,9 @@ const (
 	GitHubManifestDeployment  = "set_by_deployment"
 	GitHubManifestUnavailable = "github_unavailable"
 	GitHubManifestInvalid     = "app_invalid"
+	// GitHubManifestNotConfirmed: an App was stored since the flow began and the
+	// Admin had not confirmed replacing it.
+	GitHubManifestNotConfirmed = "replace_not_confirmed"
 )
 
 const (
@@ -86,6 +90,8 @@ const (
 	githubManifestAuditDetail  = "created through GitHub's App manifest flow"
 	installIntegrationUIDetail = "set from the Integrations page"
 )
+
+var manifestCodeRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 var githubOrgLoginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 
@@ -122,6 +128,10 @@ type InstallIntegrationsAPI struct {
 	reg    *integrations.Registry
 	global *integrations.GlobalConfig
 	log    *zap.Logger
+	// mu serialises every write of the install tier together with applying it
+	// to the live config, so two saves cannot leave the live config differing
+	// from the row the last commit wrote.
+	mu sync.Mutex
 	// publicURL is the deployment's address (HUDDLE_PUBLIC_URL).
 	publicURL string
 	hc        *http.Client
@@ -388,6 +398,8 @@ func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, r
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.global.SetByDeployment(kind) {
 		return errSetByDeployment(kind)
 	}
@@ -434,8 +446,11 @@ func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, r
 	if err != nil {
 		return err
 	}
+	// The row is committed. A failure to apply it (the environment took the
+	// kind over meanwhile) is not "nothing was stored": log it and succeed;
+	// the status the caller reads next says what is in use.
 	if err := a.global.SetStored(ctx, a.reg, kind, doc.Public, doc.Secrets); err != nil {
-		return a.internal(ctx, "apply the install integration", err)
+		a.log.Warn("install integration stored but not applied", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("kind", kind), zap.Error(err))
 	}
 	a.log.Info("install integration changed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("kind", kind), zap.String("by", actor))
 	return nil
@@ -471,6 +486,8 @@ func (a *InstallIntegrationsAPI) Delete(ctx context.Context, in *InstallIntegrat
 	if _, _, err := a.globalKind(in.Kind); err != nil {
 		return nil, err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.global.SetByDeployment(in.Kind) {
 		return nil, errSetByDeployment(in.Kind)
 	}
@@ -492,7 +509,7 @@ func (a *InstallIntegrationsAPI) Delete(ctx context.Context, in *InstallIntegrat
 		return nil, err
 	}
 	if err := a.global.ClearStored(a.reg, in.Kind); err != nil {
-		return nil, a.internal(ctx, "apply the removal", err)
+		a.log.Warn("install integration removed but not applied", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("kind", in.Kind), zap.Error(err))
 	}
 	return a.Get(ctx, &InstallIntegrationInput{Kind: in.Kind})
 }
@@ -503,6 +520,7 @@ func (a *InstallIntegrationsAPI) Delete(ctx context.Context, in *InstallIntegrat
 type GitHubManifestInput struct {
 	Body struct {
 		Organization string `json:"organization,omitempty" doc:"A GitHub organization login that should own the App. Omit to create it under the signed-in GitHub user's own account."`
+		Replace      bool   `json:"replace,omitempty" doc:"Must be true to create a new App while a valid one is already stored: the old App's installations stop working. Otherwise 409 naming the stored App."`
 		Name         string `json:"name,omitempty" maxLength:"34" doc:"The App's name on GitHub (at most 34 characters, unique across GitHub). Default: Huddle and this deployment's host name."`
 	}
 }
@@ -558,6 +576,39 @@ func (a *InstallIntegrationsAPI) buildManifest(name string) githubManifest {
 	}
 }
 
+// manifestPublicURLOK: an https URL, or http for localhost only (GitHub posts
+// secrets to the webhook and redirect addresses built from it).
+func manifestPublicURLOK(raw string) bool {
+	u, err := url.Parse(raw)
+	if raw == "" || err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		h := u.Hostname()
+		return h == "localhost" || h == "127.0.0.1"
+	}
+	return false
+}
+
+// storedApp describes the valid stored GitHub App ("slug, id N"), when one is
+// in use from this page.
+func (a *InstallIntegrationsAPI) storedApp() (string, bool) {
+	st := a.global.Status(integrations.KindGitHub)
+	if !st.Valid || st.Source != integrations.GlobalSourceStored {
+		return "", false
+	}
+	c, ok := a.global.Config(integrations.KindGitHub)
+	if !ok {
+		return "", false
+	}
+	slug, _ := c.Public["app_slug"].(string)
+	id, _ := c.Public["app_id"].(string)
+	return slug + ", id " + id, true
+}
+
 func (a *InstallIntegrationsAPI) defaultAppName() string {
 	host := a.publicURL
 	if u, err := url.Parse(a.publicURL); err == nil && u.Host != "" {
@@ -582,8 +633,11 @@ func (a *InstallIntegrationsAPI) ManifestStart(ctx context.Context, in *GitHubMa
 	if a.global.SetByDeployment(integrations.KindGitHub) {
 		return nil, errSetByDeployment(integrations.KindGitHub)
 	}
-	if u, err := url.Parse(a.publicURL); a.publicURL == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, huma.Error409Conflict("this deployment's public address is not set (HUDDLE_PUBLIC_URL), so the GitHub App's URLs cannot be built")
+	if !manifestPublicURLOK(a.publicURL) {
+		return nil, huma.Error409Conflict("this deployment's public address (HUDDLE_PUBLIC_URL) is not set or is not an https URL (http is allowed only for localhost), so the GitHub App's URLs cannot be built")
+	}
+	if existing, ok := a.storedApp(); ok && !in.Body.Replace {
+		return nil, huma.Error409Conflict("a GitHub App is already stored (" + existing + "); creating another replaces it and every installation of the old App stops working. Send replace: true to confirm")
 	}
 	b := in.Body
 	if b.Organization != "" && !githubOrgLoginRe.MatchString(b.Organization) {
@@ -607,7 +661,7 @@ func (a *InstallIntegrationsAPI) ManifestStart(ctx context.Context, in *GitHubMa
 		a.log.Warn("expire manifest states failed", zap.Error(err))
 	}
 	if err := a.q.CreateIntegrationManifestState(ctx, sqlc.CreateIntegrationManifestStateParams{StateHash: hashState(state), UserID: s.UserID,
-		Kind: integrations.KindGitHub, ExpiresAt: pgtype.Timestamptz{Time: exp, Valid: true}}); err != nil {
+		Kind: integrations.KindGitHub, ExpiresAt: pgtype.Timestamptz{Time: exp, Valid: true}, ReplaceConfirmed: in.Body.Replace}); err != nil {
 		return nil, a.internal(ctx, "store manifest state", err)
 	}
 	manifest, err := json.Marshal(a.buildManifest(name))
@@ -698,7 +752,7 @@ func (a *InstallIntegrationsAPI) ManifestCallback(ctx context.Context, in *GitHu
 	if in.State == "" || len(in.State) > manifestStateMaxLength {
 		return nil, huma.Error400BadRequest(errManifestState)
 	}
-	_, err := a.q.ConsumeIntegrationManifestState(ctx, sqlc.ConsumeIntegrationManifestStateParams{StateHash: hashState(in.State), UserID: s.UserID,
+	replaceOK, err := a.q.ConsumeIntegrationManifestState(ctx, sqlc.ConsumeIntegrationManifestStateParams{StateHash: hashState(in.State), UserID: s.UserID,
 		Kind: integrations.KindGitHub, Now: pgtype.Timestamptz{Time: a.now(), Valid: true}})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, huma.Error400BadRequest(errManifestState)
@@ -708,7 +762,10 @@ func (a *InstallIntegrationsAPI) ManifestCallback(ctx context.Context, in *GitHu
 	if a.global.SetByDeployment(integrations.KindGitHub) {
 		return manifestRedirect(GitHubManifestDeployment), nil
 	}
-	if in.Code == "" || len(in.Code) > manifestCodeMaxLength {
+	if _, stored := a.storedApp(); stored && !replaceOK {
+		return manifestRedirect(GitHubManifestNotConfirmed), nil
+	}
+	if in.Code == "" || len(in.Code) > manifestCodeMaxLength || !manifestCodeRe.MatchString(in.Code) {
 		return manifestRedirect(GitHubManifestUnavailable), nil
 	}
 	app, err := a.convert(ctx, in.Code)
