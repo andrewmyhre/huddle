@@ -134,10 +134,6 @@
 
 	select {
 		font: inherit;
-		padding: 0.4rem 0.5rem;
-		border: var(--edge-control) solid var(--border);
-		border-radius: 0.35rem;
-		background: transparent;
 		color: inherit;
 		width: 100%;
 		min-height: var(--touch, 44px);
