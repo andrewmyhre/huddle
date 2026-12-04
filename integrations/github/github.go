@@ -1,0 +1,200 @@
+// Package github is the GitHub integration (IMM-2980, ADR 0004 section 8): the
+// Huddle GitHub App. The deployment holds the App itself (global level: its
+// id, slug, private key and webhook secret); an organization holds only the
+// installation that binds the App to a GitHub account (org level). The
+// installation id and account login are server-set: only the install callback
+// (IMM-2981) writes them, never a request.
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/andrewmyhre/huddle/integrations"
+)
+
+// DefaultAPIBase is GitHub's REST API.
+const DefaultAPIBase = "https://api.github.com"
+
+const globalSchema = `{
+ "type": "object",
+ "required": ["app_id", "app_slug", "private_key", "webhook_secret"],
+ "additionalProperties": false,
+ "properties": {
+  "app_id": {"type": "string", "title": "App ID", "pattern": "^[0-9]{1,18}$"},
+  "app_slug": {"type": "string", "title": "App slug", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,99}$"},
+  "api_base_url": {"type": "string", "title": "API base URL", "maxLength": 200},
+  "private_key": {"type": "string", "title": "Private key (PEM)", "writeOnly": true, "maxLength": 8192},
+  "webhook_secret": {"type": "string", "title": "Webhook secret", "writeOnly": true, "minLength": 16, "maxLength": 512}
+ }
+}`
+
+const orgSchema = `{
+ "type": "object",
+ "additionalProperties": false,
+ "properties": {
+  "installation_id": {"type": "integer", "title": "Installation ID", "minimum": 1, "readOnly": true},
+  "account_login": {"type": "string", "title": "GitHub account", "maxLength": 100, "readOnly": true}
+ }
+}`
+
+var (
+	appIDRe = regexp.MustCompile(`^[0-9]{1,18}$`)
+)
+
+// GitHub is the integration. Build it with New and give it the deployment's
+// global config with SetGlobal once that is loaded: the registry needs the
+// integration before the global config can be read.
+type GitHub struct {
+	mu     sync.RWMutex
+	global func() (integrations.Config, bool)
+}
+
+// New returns the integration, with no global config yet (inert).
+func New() *GitHub { return &GitHub{} }
+
+// SetGlobal supplies the deployment's validated global config (for example
+// GlobalConfig.Config bound to KindGitHub).
+func (g *GitHub) SetGlobal(fn func() (integrations.Config, bool)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.global = fn
+}
+
+func (g *GitHub) App() (AppConfig, bool) {
+	g.mu.RLock()
+	fn := g.global
+	g.mu.RUnlock()
+	if fn == nil {
+		return AppConfig{}, false
+	}
+	cfg, ok := fn()
+	if !ok {
+		return AppConfig{}, false
+	}
+	app, err := ParseGlobal(cfg)
+	if err != nil {
+		return AppConfig{}, false
+	}
+	return app, true
+}
+
+func (*GitHub) Kind() string { return integrations.KindGitHub }
+
+func (*GitHub) Display() integrations.Display {
+	return integrations.Display{
+		Name:        "GitHub",
+		Description: "Connect the organization's GitHub account through the Huddle GitHub App, so projects can follow repositories and pull requests.",
+		Icon:        "github",
+		DocsURL:     "https://docs.github.com/en/apps",
+	}
+}
+
+func (*GitHub) Levels() []integrations.Level {
+	return []integrations.Level{integrations.LevelGlobal, integrations.LevelOrg}
+}
+
+func (*GitHub) Schema(level integrations.Level) json.RawMessage {
+	switch level {
+	case integrations.LevelGlobal:
+		return json.RawMessage(globalSchema)
+	case integrations.LevelOrg:
+		return json.RawMessage(orgSchema)
+	}
+	return nil
+}
+
+func (*GitHub) Requires() []integrations.Kind { return nil }
+
+func (*GitHub) AuthModel() integrations.AuthModel { return integrations.AuthAppInstall }
+
+// Validate applies the rules a schema cannot say. A message never carries a
+// secret value.
+func (*GitHub) Validate(_ context.Context, level integrations.Level, cfg integrations.Config) error {
+	if level != integrations.LevelGlobal {
+		return nil
+	}
+	_, err := ParseGlobal(cfg)
+	return err
+}
+
+// ParseGlobal turns a global config into an AppConfig, checking that the
+// private key is an RSA key and the API base URL is a plain http(s) URL.
+func ParseGlobal(cfg integrations.Config) (AppConfig, error) {
+	str := func(k string) string { s, _ := cfg.Public[k].(string); return strings.TrimSpace(s) }
+	app := AppConfig{AppID: str("app_id"), Slug: str("app_slug"), APIBase: str("api_base_url"), WebhookSecret: cfg.Secrets["webhook_secret"]}
+	if !appIDRe.MatchString(app.AppID) {
+		return AppConfig{}, errors.New("app_id must be the App's numeric id")
+	}
+	if app.Slug == "" {
+		return AppConfig{}, errors.New("app_slug is required")
+	}
+	if app.APIBase == "" {
+		app.APIBase = DefaultAPIBase
+	}
+	u, err := url.Parse(app.APIBase)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return AppConfig{}, errors.New("api_base_url must be an http or https URL without credentials, query or fragment")
+	}
+	app.APIBase = strings.TrimRight(app.APIBase, "/")
+	key, err := parsePrivateKey(cfg.Secrets["private_key"])
+	if err != nil {
+		return AppConfig{}, err
+	}
+	app.Key = key
+	if len(app.WebhookSecret) < 16 {
+		return AppConfig{}, errors.New("webhook_secret must be at least 16 characters")
+	}
+	return app, nil
+}
+
+// InstallURL is where an admin starts installing the App. IMM-2981 adds the
+// signed state to it; this is only the base.
+func (a AppConfig) InstallURL() string {
+	return "https://github.com/apps/" + url.PathEscape(a.Slug) + "/installations/new"
+}
+
+// Test reports whether the deployment's App is configured and, when the
+// organization has an installation, whether GitHub still answers for it. The
+// message names no secret.
+func (g *GitHub) Test(ctx context.Context, h integrations.Host, cfg integrations.Config) (integrations.TestResult, error) {
+	app, ok := g.App()
+	if !ok {
+		return integrations.TestResult{Message: "GitHub needs operator configuration: the App id, slug, private key and webhook secret are not set (or are invalid)."}, nil
+	}
+	id, ok := InstallationID(cfg.Public)
+	if !ok {
+		return integrations.TestResult{OK: true, Message: "The GitHub App is configured. Not installed yet."}, nil
+	}
+	var hc = h.HTTP()
+	inst, err := NewClient(app, hc).Installation(ctx, id)
+	if err != nil {
+		return integrations.TestResult{Message: "GitHub did not confirm the installation: " + err.Error()}, nil
+	}
+	return integrations.TestResult{OK: true, Message: fmt.Sprintf("Installed on %s.", inst.AccountLogin)}, nil
+}
+
+// InstallationID reads the server-set installation id from an org config.
+func InstallationID(public map[string]any) (int64, bool) {
+	switch v := public["installation_id"].(type) {
+	case float64:
+		if v >= 1 && v == float64(int64(v)) {
+			return int64(v), true
+		}
+	case int64:
+		return v, v >= 1
+	case int:
+		return int64(v), v >= 1
+	case json.Number:
+		n, err := strconv.ParseInt(v.String(), 10, 64)
+		return n, err == nil && n >= 1
+	}
+	return 0, false
+}
