@@ -560,6 +560,7 @@ func TestOrganizationRoutesAreTheInstallGuardedSet(t *testing.T) {
 		"PUT /api/v1/orgs/{orgID}/profiles/{profileID}",
 		"PUT /api/v1/orgs/{orgID}/provider-default",
 		"PUT /api/v1/orgs/{orgID}/skills/{skillID}/bundle",
+		"PUT /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/layout",
 	}; !slices.Equal(got, want) {
 		t.Errorf("organization routes = %v\nwant (server.installGuardedRoutes) %v", got, want)
 	}

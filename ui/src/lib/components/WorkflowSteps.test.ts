@@ -31,8 +31,8 @@ const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
 		name: 'Code',
 		prompt: 'write the change',
 		answers: [
-			{ id: 'a-done', label: 'done' },
-			{ id: 'a-stuck', label: 'stuck' }
+			{ id: 'a-done', label: 'done', condition: 'when the change is finished' },
+			{ id: 'a-stuck', label: 'stuck', condition: '' }
 		],
 		skill: 'issue-flow',
 		position: 0,
@@ -62,6 +62,7 @@ function stub(over: Partial<WorkflowStepsRegistry> = {}): WorkflowStepsRegistry 
 		create: vi.fn(async (b) => step({ id: 's3', name: b.name })),
 		patch: vi.fn(async (id, b) => step({ id, name: b.name ?? 'x' })),
 		remove: vi.fn(async () => undefined),
+		setLayout: vi.fn(async () => []),
 		...over
 	};
 	registryMock.mockReturnValue(reg);
@@ -148,7 +149,7 @@ describe('adding a step', () => {
 		await submit();
 		await waitFor(() => expect(reg.create).toHaveBeenCalledTimes(1));
 		// The blank second row is left out, and everything is trimmed.
-		expect(reg.create).toHaveBeenCalledWith({ name: 'Review', prompt: 'review it', answers: [{ label: 'blocking' }, { label: 'clean' }], skill: 'code-review' });
+		expect(reg.create).toHaveBeenCalledWith({ name: 'Review', prompt: 'review it', answers: [{ label: 'blocking', condition: '' }, { label: 'clean', condition: '' }], skill: 'code-review' });
 		expect((await screen.findByRole('status')).textContent).toBe('Review added.');
 		expect(reg.list).toHaveBeenCalledTimes(2);
 		expect(screen.queryByRole('form')).toBeNull();
@@ -241,15 +242,31 @@ describe('editing a step', () => {
 		expect(field('Prompt').value).toBe('write the change');
 		expect(field('Answer 1').value).toBe('done');
 		expect(field('Answer 2').value).toBe('stuck');
+		expect(field('When to pick answer 1 (optional)').value).toBe('when the change is finished');
+		expect(field('When to pick answer 2 (optional)').value).toBe('');
 		expect(field('Skill (optional)').value).toBe('issue-flow');
 		await fireEvent.input(field('Name'), { target: { value: 'Build' } });
 		await submit();
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
 		expect(reg.patch).toHaveBeenCalledWith('s1', { name: 'Build', prompt: 'write the change', answers: [
-				{ id: 'a-done', label: 'done' },
-				{ id: 'a-stuck', label: 'stuck' }
+				{ id: 'a-done', label: 'done', condition: 'when the change is finished' },
+				{ id: 'a-stuck', label: 'stuck', condition: '' }
 			], skill: 'issue-flow' });
 		expect((await screen.findByRole('status')).textContent).toBe('Build saved.');
+	});
+
+	it('shows an answer’s condition to a reader and sends an edited or cleared one', async () => {
+		const reg = stub();
+		mount(true);
+		const r = await row('Code');
+		expect(within(r).getByText('When: when the change is finished')).toBeTruthy();
+		expect(within(r).queryAllByText(/^When:/)).toHaveLength(1);
+		await fireEvent.click(within(r).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('When to pick answer 1 (optional)'), { target: { value: '  when it is done  ' } });
+		await fireEvent.input(field('When to pick answer 2 (optional)'), { target: { value: 'when blocked' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ answers: [{ id: 'a-done', label: 'done', condition: 'when it is done' }, { id: 'a-stuck', label: 'stuck', condition: 'when blocked' }] }));
 	});
 
 	it('keeps an answer’s id through a rename and a removal, and sends a new answer without one', async () => {
@@ -262,7 +279,7 @@ describe('editing a step', () => {
 		await fireEvent.input(field('Answer 2'), { target: { value: 'new one' } });
 		await submit();
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
-		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ answers: [{ id: 'a-done', label: 'finished' }, { label: 'new one' }] }));
+		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ answers: [{ id: 'a-done', label: 'finished', condition: 'when the change is finished' }, { label: 'new one', condition: '' }] }));
 	});
 
 	it('clears the skill by sending an empty one', async () => {

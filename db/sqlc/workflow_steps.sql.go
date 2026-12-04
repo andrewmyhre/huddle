@@ -80,7 +80,7 @@ func (q *Queries) DeleteWorkflowStepAnswersExcept(ctx context.Context, arg Delet
 }
 
 const getWorkflowStep = `-- name: GetWorkflowStep :one
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y FROM workflow_steps s
 WHERE s.id = $1 AND s.workflow_id = $2
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $2 AND w.organization_id = $3)
 `
@@ -105,6 +105,8 @@ func (q *Queries) GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CanvasX,
+		&i.CanvasY,
 	)
 	return i, err
 }
@@ -116,7 +118,7 @@ SELECT $1, w.id, $2, $3, $4,
     $5, $5
 FROM workflows w
 WHERE w.id = $6 AND w.organization_id = $7
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y
 `
 
 type InsertWorkflowStepParams struct {
@@ -154,22 +156,25 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CanvasX,
+		&i.CanvasY,
 	)
 	return i, err
 }
 
 const insertWorkflowStepAnswer = `-- name: InsertWorkflowStepAnswer :one
-INSERT INTO workflow_step_answers (id, step_id, label, position)
-SELECT $1, s.id, $2, $3::int
+INSERT INTO workflow_step_answers (id, step_id, label, condition, position)
+SELECT $1, s.id, $2, $3, $4::int
 FROM workflow_steps s
-WHERE s.id = $4 AND s.workflow_id = $5
-  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $5 AND w.organization_id = $6)
-RETURNING id, step_id, label, position
+WHERE s.id = $5 AND s.workflow_id = $6
+  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $6 AND w.organization_id = $7)
+RETURNING id, step_id, label, position, condition
 `
 
 type InsertWorkflowStepAnswerParams struct {
 	ID             pgtype.UUID
 	Label          string
+	Condition      string
 	Position       int32
 	StepID         pgtype.UUID
 	WorkflowID     pgtype.UUID
@@ -181,6 +186,7 @@ func (q *Queries) InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkfl
 	row := q.db.QueryRow(ctx, insertWorkflowStepAnswer,
 		arg.ID,
 		arg.Label,
+		arg.Condition,
 		arg.Position,
 		arg.StepID,
 		arg.WorkflowID,
@@ -192,12 +198,13 @@ func (q *Queries) InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkfl
 		&i.StepID,
 		&i.Label,
 		&i.Position,
+		&i.Condition,
 	)
 	return i, err
 }
 
 const listWorkflowStepAnswers = `-- name: ListWorkflowStepAnswers :many
-SELECT a.id, a.step_id, a.label, a.position FROM workflow_step_answers a
+SELECT a.id, a.step_id, a.label, a.position, a.condition FROM workflow_step_answers a
 JOIN workflow_steps s ON s.id = a.step_id
 WHERE s.workflow_id = $1
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
@@ -224,6 +231,7 @@ func (q *Queries) ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowS
 			&i.StepID,
 			&i.Label,
 			&i.Position,
+			&i.Condition,
 		); err != nil {
 			return nil, err
 		}
@@ -237,7 +245,7 @@ func (q *Queries) ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowS
 
 const listWorkflowSteps = `-- name: ListWorkflowSteps :many
 
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y FROM workflow_steps s
 WHERE s.workflow_id = $1
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
 ORDER BY s.position, s.id
@@ -274,6 +282,8 @@ func (q *Queries) ListWorkflowSteps(ctx context.Context, arg ListWorkflowStepsPa
 			&i.UpdatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CanvasX,
+			&i.CanvasY,
 		); err != nil {
 			return nil, err
 		}
@@ -352,11 +362,14 @@ func (q *Queries) ReorderWorkflowSteps(ctx context.Context, arg ReorderWorkflowS
 }
 
 const setWorkflowStepAnswers = `-- name: SetWorkflowStepAnswers :execrows
-UPDATE workflow_step_answers a SET label = l.label, position = p.pos
+UPDATE workflow_step_answers a SET label = l.label, position = p.pos,
+    condition = CASE WHEN c1.is_set THEN c0.condition ELSE a.condition END
 FROM unnest($4::uuid[]) WITH ORDINALITY AS i(id, n),
      unnest($5::text[]) WITH ORDINALITY AS l(label, n),
-     unnest($6::int[]) WITH ORDINALITY AS p(pos, n)
-WHERE i.n = l.n AND i.n = p.n AND a.id = i.id AND a.step_id = $1
+     unnest($6::int[]) WITH ORDINALITY AS p(pos, n),
+     unnest($7::text[]) WITH ORDINALITY AS c0(condition, n),
+     unnest($8::bool[]) WITH ORDINALITY AS c1(is_set, n)
+WHERE i.n = l.n AND i.n = p.n AND i.n = c0.n AND i.n = c1.n AND a.id = i.id AND a.step_id = $1
   AND a.step_id IN (SELECT s.id FROM workflow_steps s WHERE s.id = $1 AND s.workflow_id = $2
     AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $2 AND w.organization_id = $3))
 `
@@ -368,10 +381,14 @@ type SetWorkflowStepAnswersParams struct {
 	Ids            []pgtype.UUID
 	Labels         []string
 	Positions      []int32
+	Conditions     []string
+	SetConditions  []bool
 }
 
 // Gives the listed answers of the step their label and place, in one
-// statement. ids, labels and positions are the same length.
+// statement. ids, labels, positions, conditions and set_conditions are the
+// same length. An answer's condition is replaced only where set_conditions is
+// true (the caller sent one); otherwise the stored condition is kept.
 func (q *Queries) SetWorkflowStepAnswers(ctx context.Context, arg SetWorkflowStepAnswersParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setWorkflowStepAnswers,
 		arg.StepID,
@@ -380,6 +397,44 @@ func (q *Queries) SetWorkflowStepAnswers(ctx context.Context, arg SetWorkflowSte
 		arg.Ids,
 		arg.Labels,
 		arg.Positions,
+		arg.Conditions,
+		arg.SetConditions,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setWorkflowStepLayout = `-- name: SetWorkflowStepLayout :execrows
+UPDATE workflow_steps s SET canvas_x = x.v, canvas_y = y.v
+FROM unnest($3::uuid[]) WITH ORDINALITY AS i(id, n),
+     unnest($4::float8[]) WITH ORDINALITY AS x(v, n),
+     unnest($5::float8[]) WITH ORDINALITY AS y(v, n)
+WHERE i.n = x.n AND i.n = y.n AND s.id = i.id AND s.workflow_id = $1
+  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
+`
+
+type SetWorkflowStepLayoutParams struct {
+	WorkflowID     pgtype.UUID
+	OrganizationID pgtype.UUID
+	Ids            []pgtype.UUID
+	Xs             []float64
+	Ys             []float64
+}
+
+// IMM-3037: places the listed steps on the canvas. It touches only the two
+// canvas columns: not the step's or the workflow's updated_at, and not the
+// order, so it takes no row lock. A step of another workflow named here is not
+// touched; the caller compares the count with the list. ids, xs and ys are the
+// same length.
+func (q *Queries) SetWorkflowStepLayout(ctx context.Context, arg SetWorkflowStepLayoutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setWorkflowStepLayout,
+		arg.WorkflowID,
+		arg.OrganizationID,
+		arg.Ids,
+		arg.Xs,
+		arg.Ys,
 	)
 	if err != nil {
 		return 0, err
@@ -409,7 +464,7 @@ UPDATE workflow_steps s SET name = $1, prompt = $2,
     skill_name = $3, updated_by = $4, updated_at = now()
 WHERE s.id = $5 AND s.workflow_id = $6
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $6 AND w.organization_id = $7)
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y
 `
 
 type UpdateWorkflowStepParams struct {
@@ -446,6 +501,8 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CanvasX,
+		&i.CanvasY,
 	)
 	return i, err
 }
