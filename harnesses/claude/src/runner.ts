@@ -2053,11 +2053,6 @@ export class Runner {
   }
 
   /**
-   * What this session's picked rules say about a call: 'deny' when a deny
-   * rule matches (deny wins, as the SDK's own rules do), 'allow' when only
-   * an allow rule does, undefined when none does.
-   */
-  /**
    * The linked repositories' actual clone outcomes (IMM-3051), set before the
    * first query: they add a line to the system prompt and each usable clone to
    * additionalDirectories.
@@ -2068,6 +2063,11 @@ export class Runner {
 
   private repos: RepoOutcome[] = [];
 
+  /**
+   * What this session's picked rules say about a call: 'deny' when a deny
+   * rule matches (deny wins, as the SDK's own rules do), 'allow' when only
+   * an allow rule does, undefined when none does.
+   */
   /** Replace the project's always-allow rules (IMM-2417). */
   setProjectRules(rules: ReadonlyArray<{ toolName: string; ruleContent: string; tier?: string }>): void {
     // tier (IMM-2907) is where Huddle holds the rule; an older Huddle sends none.

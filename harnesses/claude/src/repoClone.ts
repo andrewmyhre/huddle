@@ -270,6 +270,13 @@ export async function sendRepoCloneReport(
   }
 }
 
+const SAFE_BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
+
+/** A failure reason as plain text for session.md: no backticks or newlines, capped. */
+function plain(reason: string): string {
+  return reason.replace(/[`\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
 /** One linked repository as the agent should be told of it (IMM-3051): the clone's ACTUAL outcome. */
 export interface RepoOutcome {
   repository: string;
@@ -300,7 +307,8 @@ export async function describeRepos(reports: readonly RepoCloneReport[], git: Re
       try {
         const b = await git(r.path, ['rev-parse', '--abbrev-ref', 'HEAD']);
         const name = b.stdout.trim();
-        if (b.code === 0 && name !== '' && name !== 'HEAD') o.branch = name;
+        // A branch name is repository-controlled text: only a plain one is kept.
+        if (b.code === 0 && name !== 'HEAD' && SAFE_BRANCH.test(name)) o.branch = name;
       } catch {
         // the branch is a nicety
       }
@@ -315,7 +323,7 @@ export function repoSection(outcomes: readonly RepoOutcome[]): string {
   if (outcomes.length === 0) return '';
   const lines = ['## Repositories', '', 'The project\'s linked GitHub repositories, as the launch actually cloned them. Work in these paths; do not clone them again.', ''];
   for (const o of outcomes) {
-    const detail = o.status === 'failed' || o.status === 'skipped' ? `${o.status}${o.reason ? `: ${o.reason}` : ''}` : o.status === 'updated' ? 'updated (existing clone, fetched only)' : 'cloned';
+    const detail = o.status === 'failed' || o.status === 'skipped' ? `${o.status}${plain(o.reason) ? `: ${plain(o.reason)}` : ''}` : o.status === 'updated' ? 'updated (existing clone, fetched only)' : 'cloned';
     lines.push(`- \`${o.path}\`: ${o.repository}, ${detail}${o.branch ? `, branch \`${o.branch}\`` : ''}`);
   }
   return lines.join('\n');
@@ -327,6 +335,6 @@ export function repoPromptLine(outcomes: readonly RepoOutcome[]): string {
   if (ok.length === 0) return '';
   let line = `Linked GitHub repositories are cloned under /repos: ${ok.map((o) => o.path).join(', ')}. See session.md.`;
   const bad = outcomes.filter((o) => !repoUsable(o));
-  if (bad.length > 0) line += ` Not cloned (do not retry blindly): ${bad.map((o) => `${o.repository} (${o.reason || o.status})`).join('; ')}.`;
+  if (bad.length > 0) line += ` Not cloned (do not retry blindly): ${bad.map((o) => o.repository).join(', ')}; see session.md for why.`;
   return line;
 }

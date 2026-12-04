@@ -3358,7 +3358,8 @@ describe('the session skills plugin (IMM-2879)', () => {
       const append = (o.systemPrompt as { append: string }).append;
       expect(append).toContain('Reply in French.');
       expect(append).toContain('cloned under /repos: /repos/a, /repos/b. See session.md.');
-      expect(append).toContain('o/c (auth failed)');
+      expect(append).toContain('Not cloned (do not retry blindly): o/c; see session.md');
+      expect(append).not.toContain('auth failed');
     });
 
     it('sets the prompt from the line alone when there are no instructions', () => {

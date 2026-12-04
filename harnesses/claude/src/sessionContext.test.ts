@@ -174,4 +174,19 @@ describe('the Repositories section (IMM-3051)', () => {
     expect(repoSection([])).toBe('');
     expect(repoPromptLine([got[3]])).toBe('');
   });
+
+  it('keeps repository-controlled text out of the markup and the prompt', async () => {
+    const git: RepoGit = async (cwd) => ({ code: 0, stdout: cwd === '/repos/a' ? 'x`\n# injected\n' : 'feature/ok-1.2_x\n', stderr: '' });
+    const mk = (repository: string, path: string, status: string, reason = '') => create(RepoCloneReportSchema, { repository, path, status, reason });
+    const got = await describeRepos([mk('o/a', '/repos/a', 'cloned'), mk('o/b', '/repos/b', 'cloned'), mk('o/c', '/repos/c', 'failed')], git);
+    expect(got.map((o) => o.branch)).toEqual([undefined, 'feature/ok-1.2_x', undefined]);
+    const long = await describeRepos([mk('o/d', '/repos/d', 'cloned')], async () => ({ code: 0, stdout: 'a'.repeat(101), stderr: '' }));
+    expect(long[0].branch).toBeUndefined();
+    const sec = repoSection([{ repository: 'o/c', path: '/repos/c', status: 'failed', reason: 'bad `x`\n# Heading ' + 'z'.repeat(400) }]);
+    expect(sec).not.toMatch(/bad `x`/);
+    expect(sec.split('\n').filter((l) => l.startsWith('#')).length).toBe(1);
+    expect(sec.split('\n').length).toBe(5);
+    expect(sec.length).toBeLessThan(600);
+    expect(repoPromptLine([{ repository: 'o/a', path: '/repos/a', status: 'cloned', reason: '' }, { repository: 'o/c', path: '/repos/c', status: 'failed', reason: 'secret reason' }])).not.toContain('secret reason');
+  });
 });
