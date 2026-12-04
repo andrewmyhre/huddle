@@ -269,6 +269,9 @@ func TestProjectIntegrationRoutesPermissions(t *testing.T) {
 		{http.MethodGet, "list-project-integration-candidates", "/api/v1/projects/{projectID}/integrations/candidates/{kind}", p(server.Create)},
 		{http.MethodPost, "create-project-integration-link", "/api/v1/projects/{projectID}/integrations", p(server.Create)},
 		{http.MethodDelete, "delete-project-integration-link", "/api/v1/projects/{projectID}/integrations/links/{linkID}", p(server.Delete)},
+		{http.MethodGet, "get-project-integration-config", "/api/v1/projects/{projectID}/integrations/config/{kind}", p(server.Read)},
+		{http.MethodPut, "set-project-integration-config", "/api/v1/projects/{projectID}/integrations/config/{kind}", p(server.Create)},
+		{http.MethodDelete, "delete-project-integration-config", "/api/v1/projects/{projectID}/integrations/config/{kind}", p(server.Delete)},
 	} {
 		r, ok := got[w.id]
 		if !ok {

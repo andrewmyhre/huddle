@@ -63,8 +63,37 @@ type memLinkStore struct {
 	projects  map[pgtype.UUID]sqlc.Project
 	integs    map[string]sqlc.OrganizationIntegration // org uuid + "/" + kind
 	links     []sqlc.ProjectIntegrationLink
+	configs   []sqlc.ProjectIntegrationConfig
 	audit     []sqlc.OrganizationAuditEvent
 	failAudit bool
+}
+
+func (m *memLinkStore) GetProjectIntegrationConfig(_ context.Context, a sqlc.GetProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return findConfig(m.configs, a)
+}
+
+func findConfig(cs []sqlc.ProjectIntegrationConfig, a sqlc.GetProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error) {
+	for _, c := range cs {
+		if c.ProjectID == a.ProjectID && c.IntegrationID == a.IntegrationID {
+			return c, nil
+		}
+	}
+	return sqlc.ProjectIntegrationConfig{}, pgx.ErrNoRows
+}
+
+func (m *memLinkStore) ListProjectIntegrationConfigs(_ context.Context, project pgtype.UUID) ([]sqlc.ListProjectIntegrationConfigsRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []sqlc.ListProjectIntegrationConfigsRow
+	for _, c := range m.configs {
+		if c.ProjectID == project {
+			out = append(out, sqlc.ListProjectIntegrationConfigsRow{ID: c.ID, ProjectID: c.ProjectID, IntegrationID: c.IntegrationID, IntegrationKind: m.kindOf(c.IntegrationID),
+				Config: c.Config, SecretsCiphertext: c.SecretsCiphertext, SecretsVersion: c.SecretsVersion, UpdatedBy: c.UpdatedBy, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt})
+		}
+	}
+	return out, nil
 }
 
 func (m *memLinkStore) GetProject(_ context.Context, id pgtype.UUID) (sqlc.Project, error) {
@@ -119,18 +148,48 @@ func (m *memLinkStore) ListProjectIntegrationLinks(_ context.Context, project pg
 func (m *memLinkStore) inTx(_ context.Context, fn func(projectIntegrationTx) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	tx := &memLinkTx{m: m, links: append([]sqlc.ProjectIntegrationLink(nil), m.links...), audit: append([]sqlc.OrganizationAuditEvent(nil), m.audit...)}
+	tx := &memLinkTx{m: m, links: append([]sqlc.ProjectIntegrationLink(nil), m.links...), configs: append([]sqlc.ProjectIntegrationConfig(nil), m.configs...),
+		audit: append([]sqlc.OrganizationAuditEvent(nil), m.audit...)}
 	if err := fn(tx); err != nil {
 		return err
 	}
-	m.links, m.audit = tx.links, tx.audit
+	m.links, m.configs, m.audit = tx.links, tx.configs, tx.audit
 	return nil
 }
 
 type memLinkTx struct {
-	m     *memLinkStore
-	links []sqlc.ProjectIntegrationLink
-	audit []sqlc.OrganizationAuditEvent
+	m       *memLinkStore
+	links   []sqlc.ProjectIntegrationLink
+	configs []sqlc.ProjectIntegrationConfig
+	audit   []sqlc.OrganizationAuditEvent
+}
+
+func (t *memLinkTx) GetProjectIntegrationConfig(_ context.Context, a sqlc.GetProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error) {
+	return findConfig(t.configs, a)
+}
+
+func (t *memLinkTx) UpsertProjectIntegrationConfig(_ context.Context, a sqlc.UpsertProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error) {
+	c := sqlc.ProjectIntegrationConfig{ID: a.ID, ProjectID: a.ProjectID, IntegrationID: a.IntegrationID, Config: a.Config, SecretsCiphertext: a.SecretsCiphertext,
+		SecretsVersion: a.SecretsVersion, UpdatedBy: a.UpdatedBy, CreatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}, UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}}
+	for i, e := range t.configs {
+		if e.ProjectID == a.ProjectID && e.IntegrationID == a.IntegrationID {
+			c.ID, c.CreatedAt = e.ID, e.CreatedAt
+			t.configs[i] = c
+			return c, nil
+		}
+	}
+	t.configs = append(t.configs, c)
+	return c, nil
+}
+
+func (t *memLinkTx) DeleteProjectIntegrationConfig(_ context.Context, a sqlc.DeleteProjectIntegrationConfigParams) (int64, error) {
+	for i, e := range t.configs {
+		if e.ProjectID == a.ProjectID && e.IntegrationID == a.IntegrationID {
+			t.configs = append(t.configs[:i], t.configs[i+1:]...)
+			return 1, nil
+		}
+	}
+	return 0, nil
 }
 
 func (t *memLinkTx) LockOrganizationForIntegrations(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) {
@@ -202,7 +261,8 @@ func newLinkRig(t *testing.T) *linkRig {
 		t.Fatal(err)
 	}
 	reg := integrations.NewRegistry()
-	linker := &linkerIntegration{fakeIntegration: &fakeIntegration{kind: integrations.KindSlack},
+	linker := &linkerIntegration{fakeIntegration: &fakeIntegration{kind: integrations.KindSlack,
+		schemas: map[integrations.Level]string{integrations.LevelOrg: orgFakeSchema, integrations.LevelProject: projectFakeSchema}},
 		offered: []integrations.Resource{{Kind: "channel", ID: "C1", Label: "#general"}, {Kind: "channel", ID: "C2", Label: "#secret"}},
 		denied:  map[string]bool{"C2": true}}
 	if err := reg.Register(linker); err != nil {
@@ -242,6 +302,9 @@ func newLinkRig(t *testing.T) *linkRig {
 		Register(r, op(http.MethodGet, ProjectIntegrationCandidatesPath, cr), rig.api.Candidates),
 		Register(r, Operation{Method: http.MethodPost, Path: ProjectIntegrationsPath, Permission: cr, DefaultStatus: http.StatusCreated}, rig.api.Create),
 		Register(r, op(http.MethodDelete, ProjectIntegrationLinkPath, del), rig.api.Delete),
+		Register(r, op(http.MethodGet, ProjectIntegrationConfigPath, rd), rig.api.GetConfig),
+		Register(r, op(http.MethodPut, ProjectIntegrationConfigPath, cr), rig.api.SetConfig),
+		Register(r, op(http.MethodDelete, ProjectIntegrationConfigPath, del), rig.api.DeleteConfig),
 	} {
 		if err != nil {
 			t.Fatal(err)

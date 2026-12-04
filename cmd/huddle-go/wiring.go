@@ -231,7 +231,7 @@ func specDeps(cd app.Deps) deps {
 		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
 		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
 		projectIntegrations:      server.NewProjectIntegrationsAPI(nil, nil, nil, nil),
-		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil),
+		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
 		userSettings:             server.NewUserSettingsAPI(nil, nil),
 		projectFiles:             server.NewProjectFilesAPI(nil, nil),
@@ -550,11 +550,22 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// An organization's integrations (IMM-2995): the table of compiled-in
 	// integrations is empty until a story registers one, and their secrets are
 	// sealed with the same credentials key.
-	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log)
+	// Each kind's requirements must name registered kinds without a cycle, and
+	// its global config (deploy environment, never the database) is read once
+	// here. A refused global config is logged without its values and leaves
+	// that kind without global config; it does not stop the server.
+	if err := integrationKinds.CheckRequires(); err != nil {
+		return fmt.Errorf("integration kinds: %w", err)
+	}
+	integrationGlobal := integrations.LoadGlobal(context.Background(), integrationKinds, os.Getenv, os.ReadFile)
+	for _, problem := range integrationGlobal.Problems() {
+		log.Warn("integration global config refused", zap.String("problem", problem))
+	}
+	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log).WithGlobal(integrationGlobal)
 	// The project links (IMM-2999) read the same registry.
 	d.projectIntegrations = server.NewProjectIntegrationsAPI(pool, box, integrationKinds, log)
 	// A person's own connections to them (IMM-3002), sealed with the same key.
-	d.userIntegrations = server.NewUserIntegrationsAPI(pool, box, log)
+	d.userIntegrations = server.NewUserIntegrationsAPI(pool, box, integrationKinds, log)
 	// The built-in Huddle Mail MCP server (IMM-2754): listed at launch for a
 	// project that opted in, and answered by the proxy itself through the
 	// organization's email backend.

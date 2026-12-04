@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import SchemaForm from '$lib/components/SchemaForm.svelte';
+	import { fieldsOf, keepConfig, levelSchema } from '$lib/integrationSchema';
 	import {
 		integrationErrorText,
 		listIntegrationKinds,
@@ -14,8 +16,9 @@
 
 	/**
 	 * An organization's integrations (IMM-2999, epic IMM-2989, ADR 0004): the
-	 * kinds this server can install, each with the fields an admin sets, and the
-	 * ones installed. For whoever holds OrganizationIntegrations (an Organization
+	 * kinds this server can install, each with the org-level JSON Schema an admin
+	 * fills in (IMM-3025; a kind that does not list the org level has no fields and
+	 * is only turned on or off), and the ones installed. For whoever holds OrganizationIntegrations (an Organization
 	 * Admin or Owner); the page gates it, and a refusal from the API is shown as
 	 * it comes.
 	 *
@@ -35,10 +38,8 @@
 	let kinds = $state<IntegrationKind[]>([]);
 	let installed = $state<OrgIntegration[]>([]);
 
-	/** The kind being added or edited, with the form's values; one at a time. */
+	/** The kind being added or edited; one at a time. */
 	let editing = $state<string | null>(null);
-	let config = $state<Record<string, string>>({});
-	let secrets = $state<Record<string, string>>({});
 	let enabled = $state(true);
 
 	let busy = $state(false);
@@ -69,52 +70,26 @@
 	});
 
 	function open(kind: IntegrationKind) {
-		const cur = byKind.get(kind.kind);
 		editing = kind.kind;
-		config = {};
-		for (const f of fieldsOf(kind)) {
-			if (f.secret) continue;
-			const v = cur?.config?.[f.name];
-			config[f.name] = v === undefined || v === null ? '' : String(v);
-		}
-		// A secret is never filled in.
-		secrets = {};
-		enabled = cur?.enabled ?? true;
+		enabled = byKind.get(kind.kind)?.enabled ?? true;
 		actionError = notice = null;
 	}
 
 	function close() {
 		editing = null;
-		config = {};
-		secrets = {};
 	}
 
 	const isSet = (cur: OrgIntegration | undefined, name: string) => !!cur?.secrets_set?.includes(name);
-
-	function body(kind: IntegrationKind): SetIntegrationInput {
-		const cfg: Record<string, string> = {};
-		const sec: Record<string, string> = {};
-		for (const f of fieldsOf(kind)) {
-			if (f.server_set) continue;
-			if (f.secret) {
-				if (secrets[f.name]) sec[f.name] = secrets[f.name];
-			} else if ((config[f.name] ?? '').trim() !== '') {
-				cfg[f.name] = config[f.name].trim();
-			}
-		}
-		return { enabled, config: cfg, ...(Object.keys(sec).length > 0 ? { secrets: sec } : {}) };
-	}
 
 	function replace(next: OrgIntegration) {
 		installed = [...installed.filter((i) => i.kind !== next.kind), next].sort((a, b) => a.kind.localeCompare(b.kind));
 	}
 
-	async function save(e: Event, kind: IntegrationKind) {
-		e.preventDefault();
+	async function save(kind: IntegrationKind, form: SetIntegrationInput) {
 		busy = true;
 		actionError = notice = null;
 		try {
-			replace(await setOrgIntegration(undefined, orgID, kind.kind, body(kind)));
+			replace(await setOrgIntegration(undefined, orgID, kind.kind, { ...form, enabled }));
 			notice = `${kind.name} saved.`;
 			close();
 		} catch (err) {
@@ -129,12 +104,7 @@
 		actionError = notice = null;
 		try {
 			// Everything the row holds public goes back as it is; no secret is sent, so every stored one is kept.
-			const cfg: Record<string, string> = {};
-			for (const f of fieldsOf(kind)) {
-				const v = cur.config?.[f.name];
-				if (!f.secret && !f.server_set && v !== undefined && v !== null) cfg[f.name] = String(v);
-			}
-			replace(await setOrgIntegration(undefined, orgID, kind.kind, { enabled: on, config: cfg }));
+			replace(await setOrgIntegration(undefined, orgID, kind.kind, { enabled: on, config: keepConfig(orgFields(kind), cur.config) }));
 		} catch (err) {
 			actionError = integrationErrorText(err);
 		} finally {
@@ -159,7 +129,8 @@
 		}
 	}
 
-	const fieldsOf = (k: IntegrationKind) => k.fields ?? [];
+	const orgSchema = (k: IntegrationKind) => levelSchema(k.levels, 'org') ?? {};
+	const orgFields = (k: IntegrationKind) => fieldsOf(orgSchema(k));
 	const labelOf = (kind: string) => kinds.find((k) => k.kind === kind)?.name ?? kind;
 </script>
 
@@ -202,19 +173,22 @@
 					{#if kind.docs_url}<p class="meta"><a href={kind.docs_url} rel="noreferrer noopener" target="_blank">Documentation</a></p>{/if}
 					{#if cur}
 						<ul class="meta fields" aria-label="{kind.name} settings">
-							{#each fieldsOf(kind) as f (f.name)}
+							{#each orgFields(kind) as f (f.name)}
 								<li>
-									{f.label || f.name}:
+									{f.label}:
 									{#if f.secret}
 										{#if isSet(cur, f.name)}<span class="set-mark">Set</span>{:else}<span class="unset-mark">Not set</span>{/if}
 									{:else if cur.config?.[f.name] !== undefined && cur.config?.[f.name] !== null && cur.config?.[f.name] !== ''}
-										<code>{String(cur.config[f.name])}</code>
+										<code>{typeof cur.config[f.name] === 'object' ? JSON.stringify(cur.config[f.name]) : String(cur.config[f.name])}</code>
 									{:else}
-										<span class="unset-mark">{f.server_set ? 'Set by Huddle when connected' : 'Not set'}</span>
+										<span class="unset-mark">{f.serverSet ? 'Set by Huddle when connected' : 'Not set'}</span>
 									{/if}
 								</li>
 							{/each}
 						</ul>
+					{/if}
+					{#if kind.requires && kind.requires.length > 0}
+						<p class="meta">Needs {kind.requires.map(labelOf).join(', ')} installed and turned on first.</p>
 					{/if}
 					<div class="row-actions">
 						{#if cur}
@@ -232,37 +206,18 @@
 					</div>
 
 					{#if editing === kind.kind}
-						<form class="set" onsubmit={(e) => save(e, kind)} aria-label="{cur ? 'Edit' : 'Add'} {kind.name}">
-							{#each fieldsOf(kind) as f (f.name)}
-								<div class="field">
-									{#if f.server_set}
-										<span class="label">{f.label || f.name}</span>
-										<p class="readonly">
-											{#if cur?.config?.[f.name]}<code>{String(cur.config[f.name])}</code>{:else}Set by Huddle when the account is connected.{/if}
-										</p>
-									{:else if f.secret}
-										<label for="int-{kind.kind}-{f.name}">{f.label || f.name}</label>
-										<input
-											id="int-{kind.kind}-{f.name}"
-											type="password"
-											autocomplete="new-password"
-											bind:value={secrets[f.name]}
-											placeholder={isSet(cur, f.name) ? 'Stored. Leave empty to keep it.' : ''}
-											required={f.required && !isSet(cur, f.name)}
-										/>
-										{#if isSet(cur, f.name)}<p class="field-note">A value is stored and is never shown.</p>{/if}
-									{:else}
-										<label for="int-{kind.kind}-{f.name}">{f.label || f.name}</label>
-										<input id="int-{kind.kind}-{f.name}" type="text" autocomplete="off" bind:value={config[f.name]} required={f.required} />
-									{/if}
-								</div>
-							{/each}
+						<SchemaForm
+							schema={orgSchema(kind)}
+							config={cur?.config ?? {}}
+							secretsSet={cur?.secrets_set ?? []}
+							idPrefix="int-{kind.kind}"
+							label="{cur ? 'Edit' : 'Add'} {kind.name}"
+							{busy}
+							onsave={(form) => save(kind, form)}
+							oncancel={close}
+						>
 							<label class="check"><input type="checkbox" bind:checked={enabled} /> <span>Agents and projects may use this integration</span></label>
-							<div class="form-actions">
-								<button type="submit" class="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
-								<button type="button" class="button" disabled={busy} onclick={close}>Cancel</button>
-							</div>
-						</form>
+						</SchemaForm>
 					{/if}
 				</li>
 			{/each}
@@ -343,8 +298,7 @@
 	}
 
 	.row-head,
-	.row-actions,
-	.form-actions {
+	.row-actions {
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
@@ -373,32 +327,11 @@
 		color: var(--ink-dim);
 	}
 
-	.meta,
-	.field-note,
-	.readonly {
+	.meta {
 		margin: 0;
 		color: var(--ink-dim);
 		font-size: 0.85rem;
 		overflow-wrap: anywhere;
-	}
-
-	.set {
-		display: grid;
-		gap: var(--space-m, 1rem);
-		max-width: 30rem;
-		min-width: 0;
-		margin-top: var(--space-s, 0.5rem);
-	}
-
-	.field {
-		display: grid;
-		gap: var(--space-xs, 0.25rem);
-		min-width: 0;
-	}
-
-	.field label,
-	.field .label {
-		font-weight: var(--font-semibold);
 	}
 
 	.check {

@@ -3708,33 +3708,21 @@
         ],
         "type": "object"
       },
-      "IntegrationField": {
+      "IntegrationGlobalStatus": {
         "additionalProperties": false,
         "properties": {
-          "label": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "required": {
+          "present": {
+            "description": "Whether the deployment supplied any global config or secrets for the kind.",
             "type": "boolean"
           },
-          "secret": {
-            "description": "Write-only: the server stores it sealed and never returns it.",
-            "type": "boolean"
-          },
-          "server_set": {
-            "description": "Set by the server (a provider account bound through the provider's own callback), never by a request. Shown read-only.",
+          "valid": {
+            "description": "Whether what was supplied passed the kind's global schema and rules. The values are never returned.",
             "type": "boolean"
           }
         },
         "required": [
-          "name",
-          "label",
-          "secret",
-          "required",
-          "server_set"
+          "present",
+          "valid"
         ],
         "type": "object"
       },
@@ -3751,14 +3739,9 @@
           "docs_url": {
             "type": "string"
           },
-          "fields": {
-            "items": {
-              "$ref": "#/components/schemas/IntegrationField"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
+          "global": {
+            "$ref": "#/components/schemas/IntegrationGlobalStatus",
+            "description": "Present only when the kind lists the global level."
           },
           "icon": {
             "type": "string"
@@ -3766,12 +3749,32 @@
           "kind": {
             "type": "string"
           },
+          "levels": {
+            "description": "The levels the kind is configured at, widest first, each with its schema. A level not listed shows nothing.",
+            "items": {
+              "$ref": "#/components/schemas/IntegrationLevel"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "linkable": {
             "description": "Whether a project can link resources of this kind (a repository, a channel).",
             "type": "boolean"
           },
           "name": {
             "type": "string"
+          },
+          "requires": {
+            "description": "Kinds that must be installed and enabled in the organization before this one can be installed or enabled.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3779,7 +3782,8 @@
           "name",
           "description",
           "auth_model",
-          "fields",
+          "levels",
+          "requires",
           "linkable"
         ],
         "type": "object"
@@ -3800,6 +3804,31 @@
         },
         "required": [
           "kinds"
+        ],
+        "type": "object"
+      },
+      "IntegrationLevel": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "description": "global is deploy config (never stored or returned); org, project and user are stored per organization, project and person.",
+            "enum": [
+              "global",
+              "org",
+              "project",
+              "user"
+            ],
+            "type": "string"
+          },
+          "schema": {
+            "additionalProperties": {},
+            "description": "A JSON Schema (draft 2020-12) object for the level's config. A property with writeOnly true is a secret: send it in secrets, it is stored sealed and never returned. A property with readOnly true is set by the server only.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "level",
+          "schema"
         ],
         "type": "object"
       },
@@ -6762,6 +6791,61 @@
         ],
         "type": "object"
       },
+      "ProjectConfigurableIntegration": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The public properties.",
+            "type": "object"
+          },
+          "configured": {
+            "description": "Whether the project has saved config for the kind. False: config is empty and no secret is set.",
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "additionalProperties": {},
+            "description": "The kind's project-level JSON Schema. writeOnly properties are secrets; readOnly ones are set by the server.",
+            "type": "object"
+          },
+          "secrets_set": {
+            "description": "The names of the secret properties that have a stored value. A secret is never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "schema",
+          "kind",
+          "configured",
+          "config",
+          "secrets_set"
+        ],
+        "type": "object"
+      },
       "ProjectEffectiveProfilesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -7051,6 +7135,47 @@
         ],
         "type": "object"
       },
+      "ProjectIntegrationConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The public properties.",
+            "type": "object"
+          },
+          "configured": {
+            "description": "Whether the project has saved config for the kind. False: config is empty and no secret is set.",
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "secrets_set": {
+            "description": "The names of the secret properties that have a stored value. A secret is never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "configured",
+          "config",
+          "secrets_set"
+        ],
+        "type": "object"
+      },
       "ProjectIntegrationLink": {
         "additionalProperties": false,
         "properties": {
@@ -7118,6 +7243,16 @@
       "ProjectIntegrationsOutputBody": {
         "additionalProperties": false,
         "properties": {
+          "configurable": {
+            "description": "The enabled organization integrations whose kind lists the project level, each with its project-level schema and the project's config (no secret). Empty when none does.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectConfigurableIntegration"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "linkable": {
             "description": "The enabled organization integrations a link can be made to. Empty while the organization has installed none.",
             "items": {
@@ -7140,7 +7275,8 @@
         },
         "required": [
           "links",
-          "linkable"
+          "linkable",
+          "configurable"
         ],
         "type": "object"
       },
@@ -8921,18 +9057,18 @@
         "properties": {
           "config": {
             "additionalProperties": {},
-            "description": "The integration's public fields, by name. Replaces the stored config, except the fields the server sets.",
+            "description": "The public properties of the kind's org-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly).",
             "type": "object"
           },
           "enabled": {
-            "description": "Default true. A disabled integration is kept and acts for no one.",
+            "description": "Default true. A disabled integration is kept and acts for no one. Enabling or installing is refused while a kind it requires is not installed and enabled; disabling is refused while an enabled kind requires it.",
             "type": "boolean"
           },
           "secrets": {
             "additionalProperties": {
               "type": "string"
             },
-            "description": "The integration's secret fields, by name. Write-only. A field left out keeps its stored value.",
+            "description": "The secret (writeOnly) properties of the org-level schema, by name. Write-only. A property left out or empty keeps its stored value.",
             "type": "object"
           }
         },
@@ -9025,6 +9161,24 @@
         ],
         "type": "object"
       },
+      "SetProjectIntegrationConfigInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The public properties of the kind's project-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly).",
+            "type": "object"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The secret (writeOnly) properties of the project-level schema, by name. Write-only. A property left out or empty keeps its stored value.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "SetProjectLimitInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9087,6 +9241,24 @@
           "secret",
           "created"
         ],
+        "type": "object"
+      },
+      "SetUserIntegrationConfigInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The public properties of the kind's user-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly).",
+            "type": "object"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The secret (writeOnly) properties of the user-level schema, by name. Write-only. A property left out or empty keeps its stored value.",
+            "type": "object"
+          }
+        },
         "type": "object"
       },
       "Skill": {
@@ -9486,9 +9658,53 @@
         ],
         "type": "object"
       },
+      "UserIntegrationConfigOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The person's public values.",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "secrets_set": {
+            "description": "The names of the secret properties that have a stored value. A secret is never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "config",
+          "secrets_set"
+        ],
+        "type": "object"
+      },
       "UserIntegrationConnection": {
         "additionalProperties": false,
         "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The person's public values for that schema.",
+            "type": "object"
+          },
+          "config_schema": {
+            "additionalProperties": {},
+            "description": "The kind's user-level JSON Schema; absent when the kind does not list the user level. writeOnly properties are secrets, readOnly ones are set by the server.",
+            "type": "object"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -9523,6 +9739,16 @@
               "null"
             ]
           },
+          "secrets_set": {
+            "description": "The names of the person's secret properties that have a stored value. A secret is never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "status": {
             "description": "needs_reauth: the provider refused the stored token, so connect again.",
             "enum": [
@@ -9545,7 +9771,9 @@
           "scopes",
           "status",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "config",
+          "secrets_set"
         ],
         "type": "object"
       },
@@ -13058,6 +13286,58 @@
           }
         },
         "summary": "Revoke one of your integration connections",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "put": {
+        "description": "Replaces your public values and sets the secrets given for the kind's user-level JSON Schema; a secret left out or empty keeps its stored value. 422 for a kind that does not list the user level or is turned off, and for values the schema refuses. No answer carries a secret. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.",
+        "operationId": "set-my-integration-config",
+        "parameters": [
+          {
+            "description": "The connection's id.",
+            "in": "path",
+            "name": "connectionID",
+            "required": true,
+            "schema": {
+              "description": "The connection's id.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetUserIntegrationConfigInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserIntegrationConfigOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Save your own config for an integration",
         "tags": [
           "integrations"
         ]
@@ -23697,6 +23977,191 @@
           }
         },
         "summary": "List the resources an integration offers the project to link",
+        "tags": [
+          "project-integrations"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/integrations/config/{kind}": {
+      "delete": {
+        "description": "Deletes the saved config and its sealed secrets; 404 when none is saved. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager). Every token (project, organization and install) is refused.",
+        "operationId": "delete-project-integration-config",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove the project's config for an integration",
+        "tags": [
+          "project-integrations"
+        ]
+      },
+      "get": {
+        "description": "The project's own saved values for the kind's project-level JSON Schema, and which secret properties are set (never a secret). Empty and configured false when nothing is saved. 404 while the organization has not installed the kind, 422 while it is turned off or does not list the project level. Needs ProjectIntegrations: Read in the project (every member). Every token (project, organization and install) is refused.",
+        "operationId": "get-project-integration-config",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectIntegrationConfig"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read the project's config for an integration",
+        "tags": [
+          "project-integrations"
+        ]
+      },
+      "put": {
+        "description": "Replaces the project's public config and sets the secrets given; a secret left out or empty keeps its stored value. Validated against the kind's project-level JSON Schema (422 with the failing properties; secrets are sealed and never echoed). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager). Every token (project, organization and install) is refused.",
+        "operationId": "set-project-integration-config",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProjectIntegrationConfigInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectIntegrationConfig"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Save the project's config for an integration",
         "tags": [
           "project-integrations"
         ]

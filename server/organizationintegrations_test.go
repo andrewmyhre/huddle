@@ -333,23 +333,24 @@ func TestOrganizationIntegrationKinds(t *testing.T) {
 	if len(out.Body.Kinds) != 1 || out.Body.Kinds[0].Kind != "slack" || out.Body.Kinds[0].Name != "Fake" || out.Body.Kinds[0].Linkable || out.Body.Kinds[0].AuthModel != "keys" {
 		t.Fatalf("kinds = %+v", out.Body.Kinds)
 	}
-	got := map[string]IntegrationField{}
-	for _, f := range out.Body.Kinds[0].Fields {
-		got[f.Name] = f
+	k := out.Body.Kinds[0]
+	if len(k.Levels) != 1 || k.Levels[0].Level != "org" || len(k.Requires) != 0 || k.Global != nil {
+		t.Fatalf("levels = %+v requires = %v global = %v", k.Levels, k.Requires, k.Global)
 	}
-	for name, want := range map[string]IntegrationField{
-		"workspace":      {Name: "workspace", Label: "Workspace", Required: true},
-		"team_id":        {Name: "team_id", Label: "Team", ServerSet: true},
-		"bot_token":      {Name: "bot_token", Label: "Bot token", Secret: true, Required: true},
-		"signing_secret": {Name: "signing_secret", Label: "Signing secret", Secret: true},
-	} {
-		if got[name] != want {
-			t.Errorf("field %s = %+v, want %+v", name, got[name], want)
+	props, _ := k.Levels[0].Schema["properties"].(map[string]any)
+	for name, flag := range map[string]string{"bot_token": "writeOnly", "signing_secret": "writeOnly", "team_id": "readOnly", "app_ref": "readOnly"} {
+		p, _ := props[name].(map[string]any)
+		if p[flag] != true {
+			t.Errorf("%s is not marked %s in the schema the route returns: %v", name, flag, p)
 		}
 	}
-	// A field the core reserves is server-set even when the integration says not.
-	if f := (integrations.Field{Name: "team_id"}); !serverSetField(integrations.KindSlack, f) {
-		t.Error("team_id of slack is not reserved server-set")
+	if p, _ := props["workspace"].(map[string]any); p["writeOnly"] != nil || p["readOnly"] != nil {
+		t.Errorf("workspace is marked: %v", p)
+	}
+	// A field the core reserves is server-set even when the schema says not.
+	sc, _ := rig.api.reg.Schema(integrations.KindSlack, integrations.LevelOrg)
+	if !serverSetIn(integrations.KindSlack, sc, "team_id") || !serverSetIn(integrations.KindGitHub, sc, "installation_id") || serverSetIn(integrations.KindSlack, sc, "workspace") {
+		t.Error("server-set classification is wrong")
 	}
 	// The static segment does not take the per-kind route's place.
 	if code, _, _ := rig.get(t); code != http.StatusNotFound {

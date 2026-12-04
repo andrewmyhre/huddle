@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -9,10 +10,12 @@ import (
 
 type fake struct{ kind string }
 
-func (f fake) Kind() string                           { return f.kind }
-func (f fake) Display() Display                       { return Display{Name: f.kind} }
-func (f fake) Config() ConfigSchema                   { return ConfigSchema{} }
-func (f fake) Validate(context.Context, Config) error { return nil }
+func (f fake) Kind() string                                  { return f.kind }
+func (f fake) Display() Display                              { return Display{Name: f.kind} }
+func (f fake) Levels() []Level                               { return nil }
+func (f fake) Schema(Level) json.RawMessage                  { return nil }
+func (f fake) Requires() []Kind                              { return nil }
+func (f fake) Validate(context.Context, Level, Config) error { return nil }
 func (f fake) Test(context.Context, Host, Config) (TestResult, error) {
 	return TestResult{OK: true}, nil
 }

@@ -291,6 +291,7 @@ type Querier interface {
 	// from the row it read under the lock).
 	DeleteProjectImage(ctx context.Context, arg DeleteProjectImageParams) (ProjectImage, error)
 	DeleteProjectInstructions(ctx context.Context, projectID pgtype.UUID) (int64, error)
+	DeleteProjectIntegrationConfig(ctx context.Context, arg DeleteProjectIntegrationConfigParams) (int64, error)
 	DeleteProjectIntegrationLink(ctx context.Context, arg DeleteProjectIntegrationLinkParams) (int64, error)
 	// Drops a server's connection: the tokens, the registered client and what
 	// discovery found.
@@ -513,6 +514,8 @@ type Querier interface {
 	GetProjectIDBySlug(ctx context.Context, arg GetProjectIDBySlugParams) (pgtype.UUID, error)
 	// No rows: the project has none.
 	GetProjectInstructions(ctx context.Context, projectID pgtype.UUID) (ProjectInstruction, error)
+	// No rows: the project has saved no config for that integration.
+	GetProjectIntegrationConfig(ctx context.Context, arg GetProjectIntegrationConfigParams) (ProjectIntegrationConfig, error)
 	// No rows: the project has no such link (a link of another project is none).
 	GetProjectIntegrationLink(ctx context.Context, arg GetProjectIntegrationLinkParams) (GetProjectIntegrationLinkRow, error)
 	// IMM-2486. No rows: the project's internet egress is off.
@@ -994,6 +997,10 @@ type Querier interface {
 	// The images a project allows, with the catalog's fields, the default
 	// first, then by name.
 	ListProjectImages(ctx context.Context, projectID pgtype.UUID) ([]ListProjectImagesRow, error)
+	// A project's saved config with the kind of the integration each is for. The
+	// join drops one whose integration is in another organization than the
+	// project's (which no route can create).
+	ListProjectIntegrationConfigs(ctx context.Context, projectID pgtype.UUID) ([]ListProjectIntegrationConfigsRow, error)
 	// A project's links with the kind of the integration each names, ordered so
 	// the answer is stable. The join also drops a link whose integration is in
 	// another organization than the project's (which no route can create).
@@ -1271,6 +1278,12 @@ type Querier interface {
 	// The skill's row, locked for the rest of the transaction, so two uploads to
 	// one skill run one after the other.
 	LockSkillInRealm(ctx context.Context, arg LockSkillInRealmParams) (Skill, error)
+	// The caller's own connection with its integration's kind and state and its
+	// stored config, locked for the rest of the transaction so two saves run one
+	// after the other and a secret left out of the second is read from what the
+	// first stored. Keyed by the owner as well as the id. No rows: not theirs, or
+	// no such connection.
+	LockUserIntegrationConnectionConfig(ctx context.Context, arg LockUserIntegrationConnectionConfigParams) (LockUserIntegrationConnectionConfigRow, error)
 	// Takes the workflow's row lock for the rest of the transaction. Every write
 	// of the workflow's step or answer positions takes it first, so two of them
 	// never interleave: a move cannot be computed from an order that a delete or an
@@ -1584,6 +1597,8 @@ type Querier interface {
 	// the prefix of the server's tool names, and rules refer to it.
 	UpdateProjectMCPServer(ctx context.Context, arg UpdateProjectMCPServerParams) (int64, error)
 	UpdateProvider(ctx context.Context, arg UpdateProviderParams) (Provider, error)
+	// Keyed by the owner as well as the id.
+	UpdateUserIntegrationConfig(ctx context.Context, arg UpdateUserIntegrationConfigParams) (int64, error)
 	// Sets the name and the description; the caller sends the values to keep. A
 	// rename may clash with another workflow in the organization. No rows: no such
 	// workflow in the organization.
@@ -1604,6 +1619,9 @@ type Querier interface {
 	UpsertOrganizationIntegration(ctx context.Context, arg UpsertOrganizationIntegrationParams) (OrganizationIntegration, error)
 	UpsertProjectBuiltinToolSelection(ctx context.Context, arg UpsertProjectBuiltinToolSelectionParams) error
 	UpsertProjectInstructions(ctx context.Context, arg UpsertProjectInstructionsParams) (ProjectInstruction, error)
+	// The row keeps its id when it exists (the sealed secrets are bound to it), so
+	// the id argument only counts for a first insert.
+	UpsertProjectIntegrationConfig(ctx context.Context, arg UpsertProjectIntegrationConfigParams) (ProjectIntegrationConfig, error)
 	// Writes the registration and the tokens. connected_by and connected_at are
 	// not touched: MarkProjectMCPOAuthConnected sets them when a sign-in finishes,
 	// so a refresh does not claim to be one.

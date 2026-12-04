@@ -30,11 +30,21 @@ const slack: IntegrationKind = {
 	description: 'Post to channels.',
 	auth_model: 'keys',
 	linkable: true,
-	fields: [
-		{ name: 'workspace', label: 'Workspace', secret: false, required: true, server_set: false },
-		{ name: 'team_id', label: 'Team', secret: false, required: false, server_set: true },
-		{ name: 'bot_token', label: 'Bot token', secret: true, required: true, server_set: false },
-		{ name: 'signing_secret', label: 'Signing secret', secret: true, required: false, server_set: false }
+	requires: [],
+	levels: [
+		{
+			level: 'org',
+			schema: {
+				type: 'object',
+				required: ['workspace', 'bot_token'],
+				properties: {
+					workspace: { type: 'string', title: 'Workspace' },
+					team_id: { type: 'string', title: 'Team', readOnly: true },
+					bot_token: { type: 'string', title: 'Bot token', writeOnly: true },
+					signing_secret: { type: 'string', title: 'Signing secret', writeOnly: true }
+				}
+			}
+		}
 	]
 };
 
@@ -193,5 +203,71 @@ describe('organization integrations (IMM-2999)', () => {
 		kindsMock.mockRejectedValue(problem(403, ''));
 		mount();
 		expect((await screen.findByRole('alert')).textContent).toContain('do not have permission');
+	});
+
+	it('draws typed inputs from the org-level schema, sends numbers, booleans and JSON typed, and shows what the kind requires (IMM-3025)', async () => {
+		const typed: IntegrationKind = {
+			kind: 'email',
+			name: 'Mail',
+			description: '',
+			auth_model: 'keys',
+			linkable: false,
+			requires: ['slack'],
+			levels: [
+				{ level: 'project', schema: { type: 'object', properties: { never: { type: 'string' } } } },
+				{
+					level: 'org',
+					schema: {
+						type: 'object',
+						properties: {
+							port: { type: 'integer', minimum: 1, maximum: 65535 },
+							mode: { type: 'string', enum: ['plain', 'tls'] },
+							verbose: { type: 'boolean' },
+							routes: { type: 'array', items: { type: 'object' } }
+						}
+					}
+				}
+			]
+		};
+		kindsMock.mockResolvedValue([slack, typed]);
+		setMock.mockResolvedValue(row({ kind: 'email', config: {}, secrets_set: [] }));
+		mount();
+		await screen.findByRole('list', { name: 'Integrations' });
+		expect(screen.getByText(/Needs Slack installed and turned on first/)).toBeTruthy();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Add/ })[1]);
+		// Only the org-level schema is drawn, not the project one.
+		expect(screen.queryByLabelText('never')).toBeNull();
+		await fireEvent.input(input('port'), { target: { value: '587' } });
+		expect(input('port').type).toBe('number');
+		await fireEvent.change(screen.getByLabelText('mode'), { target: { value: 'tls' } });
+		await fireEvent.click(input('verbose'));
+		await fireEvent.input(screen.getByLabelText('routes (JSON)'), { target: { value: '[{"to":"a"}]' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(setMock).toHaveBeenCalledTimes(1));
+		expect(setMock).toHaveBeenCalledWith(undefined, ORG, 'email', { enabled: true, config: { port: 587, mode: 'tls', verbose: true, routes: [{ to: 'a' }] } });
+	});
+
+	it('shows JSON that does not parse as a field problem and sends nothing', async () => {
+		kindsMock.mockResolvedValue([
+			{ ...slack, levels: [{ level: 'org', schema: { type: 'object', properties: { routes: { type: 'array', items: { type: 'object' } } } } }] }
+		]);
+		mount();
+		await screen.findByRole('list', { name: 'Integrations' });
+		await fireEvent.click(screen.getByRole('button', { name: /^Add/ }));
+		await fireEvent.input(screen.getByLabelText('routes (JSON)'), { target: { value: '[{' } });
+		await fireEvent.submit(screen.getByRole('form', { name: 'Add Slack' }));
+		expect((await screen.findByText(/routes is not valid JSON/)).textContent).toContain('JSON');
+		expect(setMock).not.toHaveBeenCalled();
+	});
+
+	it('shows the server’s refusal of a requirement as it comes', async () => {
+		setMock.mockRejectedValue(problem(422, '"slack" requires "github", which is not installed and enabled in this organization'));
+		mount();
+		await screen.findByRole('list', { name: 'Integrations' });
+		await fireEvent.click(screen.getByRole('button', { name: /^Add/ }));
+		await fireEvent.input(input('Workspace'), { target: { value: 'a' } });
+		await fireEvent.input(input('Bot token'), { target: { value: TOKEN } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		expect((await screen.findByRole('alert')).textContent).toContain('requires "github"');
 	});
 });

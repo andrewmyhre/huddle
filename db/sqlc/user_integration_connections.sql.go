@@ -30,7 +30,7 @@ func (q *Queries) DeleteUserIntegrationConnection(ctx context.Context, arg Delet
 }
 
 const getActiveUserIntegrationConnection = `-- name: GetActiveUserIntegrationConnection :one
-SELECT c.id, c.user_id, c.integration_id, c.external_id, c.external_label, c.scopes, c.tokens_ciphertext, c.status, c.created_at, c.updated_at
+SELECT c.id, c.user_id, c.integration_id, c.external_id, c.external_label, c.scopes, c.tokens_ciphertext, c.status, c.created_at, c.updated_at, c.config, c.config_secrets_ciphertext
 FROM user_integration_connections c
 JOIN organization_integrations i ON i.id = c.integration_id
 WHERE c.user_id = $1 AND c.integration_id = $2 AND i.enabled
@@ -63,12 +63,14 @@ func (q *Queries) GetActiveUserIntegrationConnection(ctx context.Context, arg Ge
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Config,
+		&i.ConfigSecretsCiphertext,
 	)
 	return i, err
 }
 
 const getUserIntegrationConnection = `-- name: GetUserIntegrationConnection :one
-SELECT id, user_id, integration_id, external_id, external_label, scopes, tokens_ciphertext, status, created_at, updated_at
+SELECT id, user_id, integration_id, external_id, external_label, scopes, tokens_ciphertext, status, created_at, updated_at, config, config_secrets_ciphertext
 FROM user_integration_connections
 WHERE user_id = $1 AND integration_id = $2
 `
@@ -94,6 +96,8 @@ func (q *Queries) GetUserIntegrationConnection(ctx context.Context, arg GetUserI
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Config,
+		&i.ConfigSecretsCiphertext,
 	)
 	return i, err
 }
@@ -120,7 +124,7 @@ func (q *Queries) IsUserBoundInOrganization(ctx context.Context, arg IsUserBound
 
 const listUserIntegrationConnections = `-- name: ListUserIntegrationConnections :many
 SELECT c.id, c.integration_id, i.organization_id, i.kind, c.external_id, c.external_label,
-       c.scopes, c.status, c.created_at, c.updated_at
+       c.scopes, c.status, c.created_at, c.updated_at, c.config, c.config_secrets_ciphertext
 FROM user_integration_connections c
 JOIN organization_integrations i ON i.id = c.integration_id
 WHERE c.user_id = $1
@@ -128,16 +132,18 @@ ORDER BY i.kind, c.created_at, c.id
 `
 
 type ListUserIntegrationConnectionsRow struct {
-	ID             pgtype.UUID
-	IntegrationID  pgtype.UUID
-	OrganizationID pgtype.UUID
-	Kind           string
-	ExternalID     string
-	ExternalLabel  string
-	Scopes         []string
-	Status         string
-	CreatedAt      pgtype.Timestamptz
-	UpdatedAt      pgtype.Timestamptz
+	ID                      pgtype.UUID
+	IntegrationID           pgtype.UUID
+	OrganizationID          pgtype.UUID
+	Kind                    string
+	ExternalID              string
+	ExternalLabel           string
+	Scopes                  []string
+	Status                  string
+	CreatedAt               pgtype.Timestamptz
+	UpdatedAt               pgtype.Timestamptz
+	Config                  []byte
+	ConfigSecretsCiphertext []byte
 }
 
 // One person's own connections, never the tokens, with the kind and the
@@ -162,6 +168,8 @@ func (q *Queries) ListUserIntegrationConnections(ctx context.Context, userID str
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Config,
+			&i.ConfigSecretsCiphertext,
 		); err != nil {
 			return nil, err
 		}
@@ -173,13 +181,85 @@ func (q *Queries) ListUserIntegrationConnections(ctx context.Context, userID str
 	return items, nil
 }
 
+const lockUserIntegrationConnectionConfig = `-- name: LockUserIntegrationConnectionConfig :one
+SELECT c.id, c.user_id, c.integration_id, i.organization_id, i.kind, i.enabled, c.config, c.config_secrets_ciphertext
+FROM user_integration_connections c
+JOIN organization_integrations i ON i.id = c.integration_id
+WHERE c.id = $1 AND c.user_id = $2
+FOR UPDATE OF c
+`
+
+type LockUserIntegrationConnectionConfigParams struct {
+	ID     pgtype.UUID
+	UserID string
+}
+
+type LockUserIntegrationConnectionConfigRow struct {
+	ID                      pgtype.UUID
+	UserID                  string
+	IntegrationID           pgtype.UUID
+	OrganizationID          pgtype.UUID
+	Kind                    string
+	Enabled                 bool
+	Config                  []byte
+	ConfigSecretsCiphertext []byte
+}
+
+// The caller's own connection with its integration's kind and state and its
+// stored config, locked for the rest of the transaction so two saves run one
+// after the other and a secret left out of the second is read from what the
+// first stored. Keyed by the owner as well as the id. No rows: not theirs, or
+// no such connection.
+func (q *Queries) LockUserIntegrationConnectionConfig(ctx context.Context, arg LockUserIntegrationConnectionConfigParams) (LockUserIntegrationConnectionConfigRow, error) {
+	row := q.db.QueryRow(ctx, lockUserIntegrationConnectionConfig, arg.ID, arg.UserID)
+	var i LockUserIntegrationConnectionConfigRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.IntegrationID,
+		&i.OrganizationID,
+		&i.Kind,
+		&i.Enabled,
+		&i.Config,
+		&i.ConfigSecretsCiphertext,
+	)
+	return i, err
+}
+
+const updateUserIntegrationConfig = `-- name: UpdateUserIntegrationConfig :execrows
+UPDATE user_integration_connections
+SET config = $1, config_secrets_ciphertext = $2, updated_at = now()
+WHERE id = $3 AND user_id = $4
+`
+
+type UpdateUserIntegrationConfigParams struct {
+	Config                  []byte
+	ConfigSecretsCiphertext []byte
+	ID                      pgtype.UUID
+	UserID                  string
+}
+
+// Keyed by the owner as well as the id.
+func (q *Queries) UpdateUserIntegrationConfig(ctx context.Context, arg UpdateUserIntegrationConfigParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserIntegrationConfig,
+		arg.Config,
+		arg.ConfigSecretsCiphertext,
+		arg.ID,
+		arg.UserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertUserIntegrationConnection = `-- name: UpsertUserIntegrationConnection :one
 INSERT INTO user_integration_connections (id, user_id, integration_id, external_id, external_label, scopes, tokens_ciphertext)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (user_id, integration_id) DO UPDATE
 SET external_id = excluded.external_id, external_label = excluded.external_label, scopes = excluded.scopes,
     tokens_ciphertext = excluded.tokens_ciphertext, status = 'connected', updated_at = now()
-RETURNING id, user_id, integration_id, external_id, external_label, scopes, tokens_ciphertext, status, created_at, updated_at
+RETURNING id, user_id, integration_id, external_id, external_label, scopes, tokens_ciphertext, status, created_at, updated_at, config, config_secrets_ciphertext
 `
 
 type UpsertUserIntegrationConnectionParams struct {
@@ -217,6 +297,8 @@ func (q *Queries) UpsertUserIntegrationConnection(ctx context.Context, arg Upser
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Config,
+		&i.ConfigSecretsCiphertext,
 	)
 	return i, err
 }

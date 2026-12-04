@@ -7,6 +7,7 @@ package integrations
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 )
 
@@ -38,26 +39,41 @@ type Display struct {
 	DocsURL     string
 }
 
-// Field is one setting an admin provides. Secret fields are write-only: the
-// core seals them and never returns one. A ServerSet field is public but is
-// written only by the server (a GitHub installation id bound through GitHub's
-// own setup callback, ADR 0004 G1): an admin's request never sets it, and a
-// save keeps the value already stored.
-type Field struct {
-	Name      string
-	Label     string
-	Secret    bool
-	Required  bool
-	ServerSet bool
+// Level is one place an integration is configured. A kind lists the levels it
+// needs (Levels) and a JSON Schema for each (Schema); the core stores one
+// document per level. IMM-3025.
+type Level string
+
+const (
+	// LevelGlobal is the deployment's own config (environment or mounted file,
+	// read at startup). It is never stored in the database and never returned
+	// by an API.
+	LevelGlobal Level = "global"
+	// LevelOrg is an organization's config, set by its admins.
+	LevelOrg Level = "org"
+	// LevelProject is a project's config, set by its managers.
+	LevelProject Level = "project"
+	// LevelUser is one person's config for the kind.
+	LevelUser Level = "user"
+)
+
+// AllLevels lists the four levels, widest first.
+var AllLevels = []Level{LevelGlobal, LevelOrg, LevelProject, LevelUser}
+
+// Valid reports whether l is one of the four levels.
+func (l Level) Valid() bool {
+	for _, a := range AllLevels {
+		if a == l {
+			return true
+		}
+	}
+	return false
 }
 
-// ConfigSchema describes what an admin sets: public fields and write-only
-// secret fields.
-type ConfigSchema struct {
-	Fields []Field
-}
+// Kind names an integration kind (the Kind* constants).
+type Kind = string
 
-// Config is an integration's settings, public and secret fields by name.
+// Config is one level's settings, public and secret fields by name.
 type Config struct {
 	Public  map[string]any
 	Secrets map[string]string
@@ -75,11 +91,25 @@ type Integration interface {
 	Kind() string
 	Display() Display
 
-	// Config describes the fields; the core validates, seals and stores.
-	Config() ConfigSchema
-	// Validate adds the kind's own rules (an SMTP host is public, a Slack
-	// token has the right shape).
-	Validate(ctx context.Context, cfg Config) error
+	// Levels lists the levels this kind needs configured, in any order. A
+	// kind may list any subset of the four, including none.
+	Levels() []Level
+	// Schema is the JSON Schema (an object schema) of the config at one level.
+	// A property marked "writeOnly": true is a secret: the core seals it and
+	// returns only whether it is set. A property marked "readOnly": true is set
+	// by the server only (a GitHub installation id bound through GitHub's own
+	// callback, ADR 0004 G1): a request never sets it and a save keeps the
+	// stored value. The core validates every document against it on write. It
+	// is called for the levels Levels lists, and returns the same bytes each
+	// time.
+	Schema(level Level) json.RawMessage
+	// Requires lists the kinds that must be installed and enabled in the same
+	// organization before this one can be installed or enabled, and that
+	// cannot be disabled or removed while this one is enabled.
+	Requires() []Kind
+	// Validate adds the kind's own rules for one level (an SMTP host is
+	// public, a Slack token has the right shape), after the schema passed.
+	Validate(ctx context.Context, level Level, cfg Config) error
 	Test(ctx context.Context, h Host, cfg Config) (TestResult, error)
 
 	AuthModel() AuthModel

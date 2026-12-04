@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrewmyhre/go-web-base/core/logging"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/secretbox"
 )
 
@@ -44,6 +45,16 @@ import (
 // revoke only forgets the tokens, and the grant stays live at the provider. A person's connections are not written to the
 // organization audit log: the ADR audits an organization's own changes, and a
 // token is the person's, not the organization's.
+//
+// The user level of an integration's config (IMM-3025) lives on the same row: a
+// kind that lists the user level gives a JSON Schema, and PUT
+// /api/v1/me/integrations/{connectionID} saves the person's own public values
+// and secrets for it (validated against that schema, secrets sealed as a
+// second box under the same user domain string and the column config_secrets,
+// never returned, a secret left out keeps its stored value). The answer says
+// only which secrets are set. It needs a connection, because the row is the
+// connection: a kind whose user level has settings but no provider sign-in
+// would need a connection-less row, which this does not add.
 
 // The connection routes' paths.
 const (
@@ -116,28 +127,48 @@ type UserConnectionInput struct {
 type userIntegrationStore interface {
 	ListUserIntegrationConnections(ctx context.Context, userID string) ([]sqlc.ListUserIntegrationConnectionsRow, error)
 	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
+	// inTx runs fn in one transaction, committed only when fn returns nil.
+	inTx(ctx context.Context, fn func(userIntegrationTx) error) error
 	GetActiveUserIntegrationConnection(ctx context.Context, arg sqlc.GetActiveUserIntegrationConnectionParams) (sqlc.UserIntegrationConnection, error)
 	IsUserBoundInOrganization(ctx context.Context, arg sqlc.IsUserBoundInOrganizationParams) (bool, error)
 	UpsertUserIntegrationConnection(ctx context.Context, arg sqlc.UpsertUserIntegrationConnectionParams) (sqlc.UserIntegrationConnection, error)
 	DeleteUserIntegrationConnection(ctx context.Context, arg sqlc.DeleteUserIntegrationConnectionParams) (int64, error)
 }
 
+type userIntegrationTx interface {
+	LockUserIntegrationConnectionConfig(ctx context.Context, arg sqlc.LockUserIntegrationConnectionConfigParams) (sqlc.LockUserIntegrationConnectionConfigRow, error)
+	UpdateUserIntegrationConfig(ctx context.Context, arg sqlc.UpdateUserIntegrationConfigParams) (int64, error)
+}
+
+type pgUserIntegrationStore struct {
+	*sqlc.Queries
+	pool *pgxpool.Pool
+}
+
+func (s pgUserIntegrationStore) inTx(ctx context.Context, fn func(userIntegrationTx) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(sqlc.New(tx)) })
+}
+
 // UserIntegrationsAPI serves the signed-in user's own connections.
 type UserIntegrationsAPI struct {
 	store userIntegrationStore
 	box   *secretbox.Box
+	reg   *integrations.Registry
 	log   *zap.Logger
 }
 
 // NewUserIntegrationsAPI returns the handlers. pool is used only when a
 // handler runs, so the OpenAPI command passes nil.
-func NewUserIntegrationsAPI(pool *pgxpool.Pool, box *secretbox.Box, log *zap.Logger) *UserIntegrationsAPI {
+func NewUserIntegrationsAPI(pool *pgxpool.Pool, box *secretbox.Box, reg *integrations.Registry, log *zap.Logger) *UserIntegrationsAPI {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	a := &UserIntegrationsAPI{box: box, log: log.With(zap.String("scope", logging.ScopeAPI))}
+	if reg == nil {
+		reg = integrations.NewRegistry()
+	}
+	a := &UserIntegrationsAPI{box: box, reg: reg, log: log.With(zap.String("scope", logging.ScopeAPI))}
 	if pool != nil {
-		a.store = sqlc.New(pool)
+		a.store = pgUserIntegrationStore{Queries: sqlc.New(pool), pool: pool}
 	}
 	return a
 }
@@ -154,6 +185,29 @@ type UserIntegrationConnection struct {
 	Status         string    `json:"status" enum:"connected,needs_reauth" doc:"needs_reauth: the provider refused the stored token, so connect again."`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// The person's own config for the kind (IMM-3025).
+	ConfigSchema map[string]any `json:"config_schema,omitempty" doc:"The kind's user-level JSON Schema; absent when the kind does not list the user level. writeOnly properties are secrets, readOnly ones are set by the server."`
+	Config       map[string]any `json:"config" doc:"The person's public values for that schema."`
+	SecretsSet   []string       `json:"secrets_set" doc:"The names of the person's secret properties that have a stored value. A secret is never returned."`
+}
+
+// UserIntegrationConfigOutput is the answer of PUT /me/integrations/{connectionID}.
+type UserIntegrationConfigOutput struct {
+	Body struct {
+		ID         string         `json:"id" format:"uuid"`
+		Kind       string         `json:"kind"`
+		Config     map[string]any `json:"config" doc:"The person's public values."`
+		SecretsSet []string       `json:"secrets_set" doc:"The names of the secret properties that have a stored value. A secret is never returned."`
+	}
+}
+
+// SetUserIntegrationConfigInput is the request of PUT /me/integrations/{connectionID}.
+type SetUserIntegrationConfigInput struct {
+	ConnectionID string `path:"connectionID" doc:"The connection's id."`
+	Body         struct {
+		Config  map[string]any    `json:"config,omitempty" doc:"The public properties of the kind's user-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly)."`
+		Secrets map[string]string `json:"secrets,omitempty" doc:"The secret (writeOnly) properties of the user-level schema, by name. Write-only. A property left out or empty keeps its stored value."`
+	}
 }
 
 // UserIntegrationConnectionsOutput is the answer of the list.
@@ -190,11 +244,26 @@ func (a *UserIntegrationsAPI) List(ctx context.Context, _ *struct{}) (*UserInteg
 		if scopes == nil {
 			scopes = []string{}
 		}
-		out.Body.Connections = append(out.Body.Connections, UserIntegrationConnection{
+		c := UserIntegrationConnection{
 			ID: uuidString(r.ID), IntegrationID: uuidString(r.IntegrationID), OrganizationID: uuidString(r.OrganizationID),
 			Kind: r.Kind, Label: r.ExternalLabel, Scopes: scopes, Status: r.Status,
-			CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
-		})
+			CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time, Config: map[string]any{}, SecretsSet: []string{},
+		}
+		if sc, ok := a.reg.Schema(r.Kind, integrations.LevelUser); ok {
+			if err := json.Unmarshal(sc.Raw(), &c.ConfigSchema); err != nil {
+				return nil, a.internal(ctx, "read an integration schema", err)
+			}
+		}
+		cfg, err := publicOf(r.Config)
+		if err != nil {
+			return nil, a.internal(ctx, "read the stored config", err)
+		}
+		secrets, err := openMap(a.box, userIntegrationAAD(r.ID, userIntegrationColConfigSecrets), r.ConfigSecretsCiphertext)
+		if err != nil {
+			return nil, a.internal(ctx, "open the stored config secrets", err)
+		}
+		c.Config, c.SecretsSet = cfg, setNames(secrets)
+		out.Body.Connections = append(out.Body.Connections, c)
 	}
 	return out, nil
 }
@@ -221,6 +290,71 @@ func (a *UserIntegrationsAPI) Revoke(ctx context.Context, in *RevokeUserIntegrat
 	a.log.Info("integration connection revoked", zap.String("request_id", RequestIDFromContext(ctx)),
 		zap.String("connection", uuidString(id)), zap.String("by", s.UserID))
 	return &struct{}{}, nil
+}
+
+// SetConfig is PUT /api/v1/me/integrations/{connectionID}: it saves the
+// caller's own user-level config for the connection's integration. A
+// connection that is not theirs is 404, the same as one that does not exist.
+func (a *UserIntegrationsAPI) SetConfig(ctx context.Context, in *SetUserIntegrationConfigInput) (*UserIntegrationConfigOutput, error) {
+	s, ok := SessionFromContext(ctx)
+	if !ok {
+		return nil, huma.Error401Unauthorized("not signed in")
+	}
+	id, err := parseUUID(in.ConnectionID)
+	if err != nil {
+		return nil, huma.Error404NotFound("no such connection")
+	}
+	out := &UserIntegrationConfigOutput{}
+	err = a.store.inTx(ctx, func(tx userIntegrationTx) error {
+		row, err := tx.LockUserIntegrationConnectionConfig(ctx, sqlc.LockUserIntegrationConnectionConfigParams{ID: id, UserID: s.UserID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return huma.Error404NotFound("no such connection")
+		} else if err != nil {
+			return a.internal(ctx, "read the integration connection", err)
+		}
+		integ, err := a.reg.Get(row.Kind)
+		sc, hasLevel := a.reg.Schema(row.Kind, integrations.LevelUser)
+		switch {
+		case err != nil || !hasLevel:
+			return errIntegration(quoteKind(row.Kind) + " has no user-level config")
+		case !row.Enabled:
+			return errIntegration(quoteKind(row.Kind) + " is turned off for this organization")
+		}
+		old, err := publicOf(row.Config)
+		if err != nil {
+			return a.internal(ctx, "read the stored config", err)
+		}
+		aad := userIntegrationAAD(row.ID, userIntegrationColConfigSecrets)
+		stored, err := openMap(a.box, aad, row.ConfigSecretsCiphertext)
+		if err != nil {
+			return a.internal(ctx, "open the stored config secrets", err)
+		}
+		doc, err := resolveLevel(ctx, integ, integrations.LevelUser, sc, levelRequest{Config: in.Body.Config, Secrets: in.Body.Secrets}, old, stored)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(doc.Public)
+		if err != nil {
+			return a.internal(ctx, "encode the config", err)
+		}
+		sealed, err := sealMap(a.box, aad, doc.Secrets)
+		if err != nil {
+			return a.internal(ctx, "seal the config secrets", err)
+		}
+		if n, err := tx.UpdateUserIntegrationConfig(ctx, sqlc.UpdateUserIntegrationConfigParams{ID: id, UserID: s.UserID, Config: raw, ConfigSecretsCiphertext: sealed}); err != nil {
+			return a.internal(ctx, "store the integration config", err)
+		} else if n == 0 {
+			return huma.Error404NotFound("no such connection")
+		}
+		out.Body.ID, out.Body.Kind, out.Body.Config, out.Body.SecretsSet = uuidString(row.ID), row.Kind, doc.Public, setNames(doc.Secrets)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.log.Info("integration config changed", zap.String("request_id", RequestIDFromContext(ctx)),
+		zap.String("connection", uuidString(id)), zap.String("by", s.UserID))
+	return out, nil
 }
 
 // ConnectUser stores a person's tokens for an organization's integration,
