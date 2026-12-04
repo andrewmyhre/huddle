@@ -19,6 +19,7 @@
 	import ContextDialog from './ContextDialog.svelte';
 	import FollowUpBox from './FollowUpBox.svelte';
 	import GoalPanel from './GoalPanel.svelte';
+	import { goalCanManage } from '$lib/api/goal';
 	import LiveRegion from './LiveRegion.svelte';
 	import { Announcer } from './liveAnnouncements.svelte';
 	import MessageActions from './MessageActions.svelte';
@@ -464,7 +465,7 @@
 			projectID={projectFiles.projectID}
 			sessionID={s.id}
 			events={s.events}
-			canManage={participants?.loaded ? participants.you.can_manage : undefined} />
+			canManage={goalCanManage(participants)} />
 	{/if}
 	<!-- The stream's own box, so its growth can be watched (IMM-2569). -->
 	{#if tabs.ids.length > 0}

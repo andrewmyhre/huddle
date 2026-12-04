@@ -60,3 +60,11 @@ export async function clearSessionGoal(client: ApiClient = createApiClient(), pr
 	if (!response.ok || !data) throw new ApiError(response.status, `DELETE ${GOAL_PATH}`, problemOf(error));
 	return data.goal ?? null;
 }
+
+/**
+ * Whether the viewer may change the goal, from the participants read: undefined until that read has succeeded, so a
+ * failed read (which leaves `you` empty) never takes the controls away; the server's 403 decides then.
+ */
+export function goalCanManage(p?: { loaded: boolean; loadError: string; you: { can_manage: boolean } } | null): boolean | undefined {
+	return p && p.loaded && !p.loadError ? p.you.can_manage : undefined;
+}

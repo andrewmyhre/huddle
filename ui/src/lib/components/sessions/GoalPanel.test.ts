@@ -135,6 +135,17 @@ describe('GoalPanel (IMM-3059)', () => {
 		expect(api.get).toHaveBeenCalledTimes(2);
 	});
 
+	it('reads again for every goal_changed notice, not just the first', async () => {
+		const api = fakeApi(goal());
+		render(GoalPanelHarness, { props: { api, push: ['goal_changed'] } as never });
+		await screen.findByTestId('goal-status');
+		const push = screen.getByRole('button', { name: 'push goal_changed' });
+		await fireEvent.click(push);
+		await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+		await fireEvent.click(push);
+		await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+	});
+
 	it('keeps the newer read when an older one answers late', async () => {
 		let late!: (g: SessionGoal) => void;
 		const api = fakeApi(null);

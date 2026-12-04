@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './index';
-import { clearSessionGoal, getSessionGoal, goalBody, goalProblems, setSessionGoal } from './goal';
+import { goalCanManage, clearSessionGoal, getSessionGoal, goalBody, goalProblems, setSessionGoal } from './goal';
 
 const res = (ok: boolean, status = 200) => ({ ok, status }) as Response;
 
@@ -40,5 +40,15 @@ describe('the session goal client (IMM-3059)', () => {
 	it('trims and leaves empty criteria out of the body', () => {
 		expect(goalBody(' x ', '  ')).toEqual({ objective: 'x' });
 		expect(goalBody('x', ' y ')).toEqual({ objective: 'x', criteria: 'y' });
+	});
+
+	it('reports the viewer right only after a successful participants read', () => {
+		const you = (m: boolean) => ({ can_manage: m });
+		expect(goalCanManage(null)).toBeUndefined();
+		expect(goalCanManage({ loaded: false, loadError: '', you: you(false) })).toBeUndefined();
+		// A failed read leaves `you` empty: the controls must stay, so this is unknown, not false.
+		expect(goalCanManage({ loaded: true, loadError: 'Could not read the participants (500).', you: you(false) })).toBeUndefined();
+		expect(goalCanManage({ loaded: true, loadError: '', you: you(false) })).toBe(false);
+		expect(goalCanManage({ loaded: true, loadError: '', you: you(true) })).toBe(true);
 	});
 });
