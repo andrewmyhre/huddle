@@ -45,7 +45,7 @@
 #   sum 2826Gi, plus headroom of 246Gi (8.7 percent), rounded to    3Ti = 3072Gi
 # Claim count: 1 broker + 100 project + 20 auth + 100 volumes + 100 repo = 321,
 # rounded up to 400. One repo claim set to the 1Ti install maximum fits once
-# beside the broker's; a second is refused, which is the intended brake.
+# beside the broker's; a second fits only while the other budgets are unspent, so the cap brakes growth rather than counting 1Ti claims.
 # The broker's static 1Ti claim counts too although NFS enforces no size, so
 # the quota is mostly spent before a single session exists: that is why the
 # number is in Ti.
