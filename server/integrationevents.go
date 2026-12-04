@@ -119,6 +119,11 @@ func (a *IntegrationEventsAPI) serve(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnauthorized, integrationEventUnauth)
 		return
 	}
+	if ev.NoRoute {
+		// Verified, and about no organization (GitHub's ping): acknowledged.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	org, ok := a.route(ctx, kind, ev.ExternalID)
 	if !ok {
 		// Same answer as a bad signature: an unbound installation is not
