@@ -29,6 +29,44 @@ func (q *Queries) DeleteUserIntegrationConnection(ctx context.Context, arg Delet
 	return result.RowsAffected(), nil
 }
 
+const getActiveUserIntegrationConnection = `-- name: GetActiveUserIntegrationConnection :one
+SELECT c.id, c.user_id, c.integration_id, c.external_id, c.external_label, c.scopes, c.tokens_ciphertext, c.status, c.created_at, c.updated_at
+FROM user_integration_connections c
+JOIN organization_integrations i ON i.id = c.integration_id
+WHERE c.user_id = $1 AND c.integration_id = $2 AND i.enabled
+  AND EXISTS (SELECT 1 FROM casbin_rule b
+              WHERE b.ptype = 'g' AND b.v0 = c.user_id
+                AND (b.v2 = 'org:' || i.organization_id::text
+                     OR b.v2 IN (SELECT p.id::text FROM projects p WHERE p.organization_id = i.organization_id)))
+`
+
+type GetActiveUserIntegrationConnectionParams struct {
+	UserID        string
+	IntegrationID pgtype.UUID
+}
+
+// The caller's connection to one integration, for use: only while the
+// integration is enabled and the person is still bound in its organization
+// (in the organization itself or one of its projects). No rows: none, or not
+// usable now.
+func (q *Queries) GetActiveUserIntegrationConnection(ctx context.Context, arg GetActiveUserIntegrationConnectionParams) (UserIntegrationConnection, error) {
+	row := q.db.QueryRow(ctx, getActiveUserIntegrationConnection, arg.UserID, arg.IntegrationID)
+	var i UserIntegrationConnection
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.IntegrationID,
+		&i.ExternalID,
+		&i.ExternalLabel,
+		&i.Scopes,
+		&i.TokensCiphertext,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getUserIntegrationConnection = `-- name: GetUserIntegrationConnection :one
 SELECT id, user_id, integration_id, external_id, external_label, scopes, tokens_ciphertext, status, created_at, updated_at
 FROM user_integration_connections
@@ -58,6 +96,26 @@ func (q *Queries) GetUserIntegrationConnection(ctx context.Context, arg GetUserI
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const isUserBoundInOrganization = `-- name: IsUserBoundInOrganization :one
+SELECT EXISTS (SELECT 1 FROM casbin_rule b
+               WHERE b.ptype = 'g' AND b.v0 = $1::text
+                 AND (b.v2 = 'org:' || $2::uuid::text
+                      OR b.v2 IN (SELECT p.id::text FROM projects p WHERE p.organization_id = $2::uuid)))::bool AS bound
+`
+
+type IsUserBoundInOrganizationParams struct {
+	UserID         string
+	OrganizationID pgtype.UUID
+}
+
+// Whether the person holds a binding in the organization or one of its projects.
+func (q *Queries) IsUserBoundInOrganization(ctx context.Context, arg IsUserBoundInOrganizationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isUserBoundInOrganization, arg.UserID, arg.OrganizationID)
+	var bound bool
+	err := row.Scan(&bound)
+	return bound, err
 }
 
 const listUserIntegrationConnections = `-- name: ListUserIntegrationConnections :many

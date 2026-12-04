@@ -379,6 +379,11 @@ type Querier interface {
 	// is the user's intent, so it is not compare-and-set. The status detail is the
 	// fixed text of an MCPDetailKind. A server of another project is not touched.
 	ForceProjectMCPServerStatus(ctx context.Context, arg ForceProjectMCPServerStatusParams) (int64, error)
+	// The caller's connection to one integration, for use: only while the
+	// integration is enabled and the person is still bound in its organization
+	// (in the organization itself or one of its projects). No rows: none, or not
+	// usable now.
+	GetActiveUserIntegrationConnection(ctx context.Context, arg GetActiveUserIntegrationConnectionParams) (UserIntegrationConnection, error)
 	GetClaudeSubscription(ctx context.Context, arg GetClaudeSubscriptionParams) (UserClaudeSubscription, error)
 	GetHarnessImage(ctx context.Context, id pgtype.UUID) (HarnessImage, error)
 	// Locks the row for the rest of the transaction. No rows: none.
@@ -668,6 +673,8 @@ type Querier interface {
 	// the guard's cached copy: a block must hold on the very next sign-in, on
 	// any replica. A subject with no row is not blocked.
 	IsSubjectBlocked(ctx context.Context, subject string) (bool, error)
+	// Whether the person holds a binding in the organization or one of its projects.
+	IsUserBoundInOrganization(ctx context.Context, arg IsUserBoundInOrganizationParams) (bool, error)
 	// The person accepts their invitation. No rows: they have none open.
 	JoinSession(ctx context.Context, arg JoinSessionParams) (JoinSessionRow, error)
 	// The latest completed turn of a session (IMM-2867), for the session read's

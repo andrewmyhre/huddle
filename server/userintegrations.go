@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"time"
@@ -36,9 +37,11 @@ import (
 // tokens_ciphertext, bound to the connection id and the column by
 // userIntegrationAAD, and are never returned: an answer says only the kind,
 // the account label, the scopes, the status and the times. Revoking deletes
-// the row, and the sealed tokens with it. Revoking at the provider first
-// (RFC 7009, ADR 0004 section 5.2) belongs to each provider's story; nothing
-// is registered to do it yet. A person's connections are not written to the
+// the row, and the sealed tokens with it. GAP against ADR 0004 section 5.2,
+// which says a delete revokes at the provider (RFC 7009) before deleting the
+// row: this does not, because no provider is registered yet. Each provider's
+// story adds it (IMM-3009 Slack, IMM-3016 and IMM-3017 Google); until then a
+// revoke only forgets the tokens, and the grant stays live at the provider. A person's connections are not written to the
 // organization audit log: the ADR audits an organization's own changes, and a
 // token is the person's, not the organization's.
 
@@ -71,7 +74,10 @@ var (
 	ErrNoConnection = errors.New("no such connection")
 	// ErrNoUserIntegration is ConnectUser's answer when the organization has not
 	// installed the integration, or has disabled it.
-	ErrNoUserIntegration = errors.New("the organization has not enabled that integration")
+	// ErrNotOrganizationMember is ConnectUser's answer for a person who is not
+	// bound in the integration's organization.
+	ErrNotOrganizationMember = errors.New("the person is not a member of the organization")
+	ErrNoUserIntegration     = errors.New("the organization has not enabled that integration")
 )
 
 // userIntegrationAAD binds a sealed token box to its connection row and
@@ -110,7 +116,8 @@ type UserConnectionInput struct {
 type userIntegrationStore interface {
 	ListUserIntegrationConnections(ctx context.Context, userID string) ([]sqlc.ListUserIntegrationConnectionsRow, error)
 	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
-	GetUserIntegrationConnection(ctx context.Context, arg sqlc.GetUserIntegrationConnectionParams) (sqlc.UserIntegrationConnection, error)
+	GetActiveUserIntegrationConnection(ctx context.Context, arg sqlc.GetActiveUserIntegrationConnectionParams) (sqlc.UserIntegrationConnection, error)
+	IsUserBoundInOrganization(ctx context.Context, arg sqlc.IsUserBoundInOrganizationParams) (bool, error)
 	UpsertUserIntegrationConnection(ctx context.Context, arg sqlc.UpsertUserIntegrationConnectionParams) (sqlc.UserIntegrationConnection, error)
 	DeleteUserIntegrationConnection(ctx context.Context, arg sqlc.DeleteUserIntegrationConnectionParams) (int64, error)
 }
@@ -241,17 +248,18 @@ func (a *UserIntegrationsAPI) ConnectUser(ctx context.Context, in UserConnection
 	} else if err != nil {
 		return UserIntegrationConnection{}, err
 	}
-	id, err := newUUID()
+	bound, err := a.store.IsUserBoundInOrganization(ctx, sqlc.IsUserBoundInOrganizationParams{UserID: in.UserID, OrganizationID: in.OrganizationID})
 	if err != nil {
 		return UserIntegrationConnection{}, err
 	}
-	// A second connect keeps the stored row's id, which the box is bound to, so
-	// the box must be sealed under that id rather than the fresh one.
-	if prev, err := a.existingID(ctx, in.UserID, integ.ID); err != nil {
-		return UserIntegrationConnection{}, err
-	} else if prev.Valid {
-		id = prev
+	if !bound {
+		return UserIntegrationConnection{}, ErrNotOrganizationMember
 	}
+	// The row id is derived from the person and the integration, so two
+	// connects that race all seal under the id the stored row will have; a
+	// random id would let the loser overwrite the winner's box with one sealed
+	// under an id that is not stored, which never opens.
+	id := userConnectionID(in.UserID, integ.ID)
 	plain, err := json.Marshal(in.Tokens)
 	if err != nil {
 		return UserIntegrationConnection{}, err
@@ -269,30 +277,41 @@ func (a *UserIntegrationsAPI) ConnectUser(ctx context.Context, in UserConnection
 	if err != nil {
 		return UserIntegrationConnection{}, err
 	}
-	if row.ID != id {
-		// Two connects raced: the other one's row won, and ours is bound to an id
-		// that is not stored. Fail rather than leave a box that cannot open.
-		return UserIntegrationConnection{}, errors.New("the connection changed while it was stored; connect again")
-	}
 	return UserIntegrationConnection{ID: uuidString(row.ID), IntegrationID: uuidString(row.IntegrationID), OrganizationID: uuidString(integ.OrganizationID),
 		Kind: integ.Kind, Label: row.ExternalLabel, Scopes: row.Scopes, Status: row.Status, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}, nil
 }
 
-func (a *UserIntegrationsAPI) existingID(ctx context.Context, userID string, integrationID pgtype.UUID) (pgtype.UUID, error) {
-	row, err := a.store.GetUserIntegrationConnection(ctx, sqlc.GetUserIntegrationConnectionParams{UserID: userID, IntegrationID: integrationID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return pgtype.UUID{}, nil
-	}
-	return row.ID, err
+// userConnectionNamespace is the fixed namespace of userConnectionID.
+var userConnectionNamespace = [16]byte{0x8a, 0x3c, 0x61, 0x0e, 0x5d, 0x2b, 0x4f, 0x77, 0x9e, 0x14, 0xc0, 0x6b, 0x33, 0xa5, 0x71, 0xd2}
+
+// userConnectionID is the id of the one connection a person can have to an
+// integration: a version 5 UUID (SHA-1 over a fixed namespace, the user id, a
+// zero byte and the integration id).
+func userConnectionID(userID string, integrationID pgtype.UUID) pgtype.UUID {
+	h := sha1.New()
+	h.Write(userConnectionNamespace[:])
+	h.Write([]byte(userID))
+	h.Write([]byte{0})
+	h.Write(integrationID.Bytes[:])
+	var u pgtype.UUID
+	copy(u.Bytes[:], h.Sum(nil)[:16])
+	u.Bytes[6] = u.Bytes[6]&0x0f | 0x50
+	u.Bytes[8] = u.Bytes[8]&0x3f | 0x80
+	u.Valid = true
+	return u
 }
 
-// OpenTokens returns the caller's tokens for one integration, opened, for the
-// server-side code that acts on them. They never reach a response.
+// OpenTokens returns the person's tokens for one integration, opened, for the
+// server-side code that acts on them. They never reach a response. It answers
+// ErrNoConnection when the person has none, when the organization has disabled
+// the integration, and when the person is no longer bound in its organization,
+// so a removed member's stored tokens stop working at once (List still shows
+// the row, so they can revoke it).
 func (a *UserIntegrationsAPI) OpenTokens(ctx context.Context, userID string, integrationID pgtype.UUID) (ConnectionTokens, error) {
 	if a.box == nil {
 		return ConnectionTokens{}, errors.New("no credentials key")
 	}
-	row, err := a.store.GetUserIntegrationConnection(ctx, sqlc.GetUserIntegrationConnectionParams{UserID: userID, IntegrationID: integrationID})
+	row, err := a.store.GetActiveUserIntegrationConnection(ctx, sqlc.GetActiveUserIntegrationConnectionParams{UserID: userID, IntegrationID: integrationID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ConnectionTokens{}, ErrNoConnection
 	} else if err != nil {

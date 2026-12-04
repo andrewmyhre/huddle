@@ -29,3 +29,24 @@ WHERE user_id = sqlc.arg(user_id) AND integration_id = sqlc.arg(integration_id);
 -- name: DeleteUserIntegrationConnection :execrows
 -- Keyed by the owner as well as the id: another person's id deletes nothing.
 DELETE FROM user_integration_connections WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id);
+
+-- name: GetActiveUserIntegrationConnection :one
+-- The caller's connection to one integration, for use: only while the
+-- integration is enabled and the person is still bound in its organization
+-- (in the organization itself or one of its projects). No rows: none, or not
+-- usable now.
+SELECT c.id, c.user_id, c.integration_id, c.external_id, c.external_label, c.scopes, c.tokens_ciphertext, c.status, c.created_at, c.updated_at
+FROM user_integration_connections c
+JOIN organization_integrations i ON i.id = c.integration_id
+WHERE c.user_id = sqlc.arg(user_id) AND c.integration_id = sqlc.arg(integration_id) AND i.enabled
+  AND EXISTS (SELECT 1 FROM casbin_rule b
+              WHERE b.ptype = 'g' AND b.v0 = c.user_id
+                AND (b.v2 = 'org:' || i.organization_id::text
+                     OR b.v2 IN (SELECT p.id::text FROM projects p WHERE p.organization_id = i.organization_id)));
+
+-- name: IsUserBoundInOrganization :one
+-- Whether the person holds a binding in the organization or one of its projects.
+SELECT EXISTS (SELECT 1 FROM casbin_rule b
+               WHERE b.ptype = 'g' AND b.v0 = sqlc.arg(user_id)::text
+                 AND (b.v2 = 'org:' || sqlc.arg(organization_id)::uuid::text
+                      OR b.v2 IN (SELECT p.id::text FROM projects p WHERE p.organization_id = sqlc.arg(organization_id)::uuid)))::bool AS bound;

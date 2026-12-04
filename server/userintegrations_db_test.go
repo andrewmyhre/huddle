@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -60,6 +62,14 @@ func TestUserIntegrationConnectionsOverPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	bind := func(user string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES ('g', $1, 'organization_member', $2)`, user, db.OrganizationDomain(org)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind(testSub)
+	bind(other)
 	a := NewUserIntegrationsAPI(pool, box, nil)
 	as := func(user string) context.Context {
 		return noteRequestSession(ctx, &Session{UserID: user, Email: user + "@example.com"})
@@ -116,12 +126,71 @@ func TestUserIntegrationConnectionsOverPostgres(t *testing.T) {
 		t.Errorf("open tokens = %+v, %v", tok, err)
 	}
 
-	// A second connect replaces the first and keeps the row id.
-	if again := connect(testSub, "me2"); again.ID != mine.ID || again.Label != "me2@example.com" {
-		t.Errorf("reconnect = %+v, want id %s", again, mine.ID)
+	// A second connect replaces the first, keeps the row id, and the new
+	// tokens are the ones that open.
+	again, err := a.ConnectUser(ctx, UserConnectionInput{UserID: testSub, OrganizationID: org, Kind: integrations.KindSlack, ExternalID: "me2",
+		Label: "me2@example.com", Tokens: ConnectionTokens{Access: "second-access-token", Refresh: "second-refresh-token"}})
+	if err != nil || again.ID != mine.ID || again.Label != "me2@example.com" {
+		t.Errorf("reconnect = %+v, %v, want id %s", again, err, mine.ID)
 	}
-	if tok, err := a.OpenTokens(ctx, testSub, integ.ID); err != nil || tok.Access != access {
-		t.Errorf("tokens after a reconnect = %+v, %v", tok, err)
+	if tok, err := a.OpenTokens(ctx, testSub, integ.ID); err != nil || tok.Access != "second-access-token" || tok.Refresh != "second-refresh-token" {
+		t.Errorf("tokens after a reconnect = %+v, %v; want the second set", tok, err)
+	}
+
+	// Many connects at once for one person and integration all succeed, and the
+	// stored box opens as one of the submitted sets.
+	racer := "100000000000000000077"
+	bind(racer)
+	const racers = 24
+	var wg sync.WaitGroup
+	errs := make([]error, racers)
+	for i := range racers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = a.ConnectUser(ctx, UserConnectionInput{UserID: racer, OrganizationID: org, Kind: integrations.KindSlack, ExternalID: "racer",
+				Tokens: ConnectionTokens{Access: fmt.Sprintf("racer-access-%d", i)}})
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("concurrent connect %d: %v", i, err)
+		}
+	}
+	if tok, err := a.OpenTokens(ctx, racer, integ.ID); err != nil || !strings.HasPrefix(tok.Access, "racer-access-") {
+		t.Errorf("tokens after concurrent connects = %+v, %v; want one of the submitted sets", tok, err)
+	}
+
+	// A person who is not bound in the organization cannot connect.
+	if _, err := a.ConnectUser(ctx, UserConnectionInput{UserID: "100000000000000000555", OrganizationID: org, Kind: integrations.KindSlack, ExternalID: "x",
+		Tokens: ConnectionTokens{Access: access}}); !errors.Is(err, ErrNotOrganizationMember) {
+		t.Errorf("connect by a non-member = %v, want ErrNotOrganizationMember", err)
+	}
+	// A removed member's tokens stop opening, and come back with the binding;
+	// the row stays listed so it can be revoked.
+	if _, err := pool.Exec(ctx, `DELETE FROM casbin_rule WHERE ptype = 'g' AND v0 = $1`, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.OpenTokens(ctx, other, integ.ID); !errors.Is(err, ErrNoConnection) {
+		t.Errorf("tokens of a removed member = %v, want ErrNoConnection", err)
+	}
+	if l, _ := a.List(as(other), nil); len(l.Body.Connections) != 1 {
+		t.Errorf("a removed member's list = %+v, want the row still shown", l)
+	}
+	bind(other)
+	if _, err := a.OpenTokens(ctx, other, integ.ID); err != nil {
+		t.Errorf("tokens after the binding came back = %v", err)
+	}
+	// A disabled integration's connections do not open.
+	if _, err := pool.Exec(ctx, `UPDATE organization_integrations SET enabled = false WHERE id = $1`, integ.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.OpenTokens(ctx, other, integ.ID); !errors.Is(err, ErrNoConnection) {
+		t.Errorf("tokens of a disabled integration = %v, want ErrNoConnection", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE organization_integrations SET enabled = true WHERE id = $1`, integ.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// Revoking another person's connection is a 404 and deletes nothing.
