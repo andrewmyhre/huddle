@@ -1,6 +1,6 @@
 # ADR 0004: Organization integrations
 
-Status: Proposed 2026-12-03. Decision record under parent epic IMM-2979. Owner decisions already made (2026-12-03), recorded in section 11: D1 in-tree and plugin-shaped, D2 organization-wide and admin-configured, D3 GitHub through a new Huddle GitHub App, D4 email becomes an integration and Gmail a third backend, D5 Google Workspace per user, D6 Slack with all four capabilities, D7 notifications to channels and to opted-in users. This ADR settles the shape that carries all four and the order of work. Section 12 lists the questions still open, each with a recommendation.
+Status: Accepted 2026-12-03. The owner accepted every open question as recommended, O1 to O9 (section 12). Proposed the same day. Decision record under parent epic IMM-2979. Owner decisions already made (2026-12-03), recorded in section 11: D1 in-tree and plugin-shaped, D2 organization-wide and admin-configured, D3 GitHub through a new Huddle GitHub App, D4 email becomes an integration and Gmail a third backend, D5 Google Workspace per user, D6 Slack with all four capabilities, D7 notifications to channels and to opted-in users. This ADR settles the shape that carries all four and the order of work. Section 12 lists the questions that were open, each with the recommendation the owner accepted.
 
 Every claim about the code was read on `main` at `553aac09` and cites a file and a symbol, not a line. Anything not measured is marked **unverified**. Where the code disagrees with the owner's brief or with the proposal, the text says so (sections 4.3, 7.2, 8.2 and 9.2 hold the four that matter).
 
@@ -293,7 +293,9 @@ Channel posts (finished, failed, needs approval) go to the channel the project l
 
 D3 is the one the code refines: "which grants them access" cannot mean a durable credential in the pod (section 8.2).
 
-## 12. Open questions
+## 12. Open questions (accepted as recommended, 2026-12-03)
+
+The owner accepted every recommendation below as written. O3's numbers and O9's confirmation remain to be measured in the stories that build them.
 
 | id | question | recommendation |
 |---|---|---|
