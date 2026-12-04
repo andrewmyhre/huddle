@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.uber.org/zap"
 
 	"github.com/andrewmyhre/huddle/integrations"
 )
@@ -188,10 +189,59 @@ func (s *providerMCPServer) Call(ctx context.Context, c BuiltinMCPCall) BuiltinM
 	if !on {
 		return BuiltinMCPResult{Text: "the server is not enabled for this project", IsError: true}
 	}
+	tools, err := s.p.Tools(ctx, s.host, integrations.Call{ProjectID: uuidString(c.Project)})
+	if err != nil {
+		return BuiltinMCPResult{Text: "the tool list could not be read: " + err.Error(), IsError: true}
+	}
+	known := false
+	for _, t := range tools {
+		known = known || t.Name == c.Tool
+	}
+	if !known {
+		return BuiltinMCPResult{Text: "the server has no tool " + quoteName(c.Tool), IsError: true}
+	}
 	call := integrations.Call{OrganizationID: c.Organization, ProjectID: uuidString(c.Project), SessionID: uuidString(c.Session), Requester: c.StartedBy}
 	res, err := s.p.CallTool(ctx, s.host, call, c.Tool, []byte(c.Args))
 	if err != nil {
 		return BuiltinMCPResult{Text: "the tool failed: " + err.Error(), IsError: true}
 	}
 	return BuiltinMCPResult{Text: string(res.Content), IsError: res.IsError}
+}
+
+// Names wraps a launch's server-name source: the project's stored servers
+// (base), minus any stored under a built-in's name (a legacy row never shadows
+// a built-in; it is logged and skipped), plus every registered built-in whose
+// Enabled is true for the project. A failure to read a built-in's opt-in leaves
+// that built-in out and logs; it never fails the launch.
+func (b *builtinMCPRegistry) Names(base func(ctx context.Context, project pgtype.UUID) ([]string, error), log *zap.Logger) func(ctx context.Context, project pgtype.UUID) ([]string, error) {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	return func(ctx context.Context, project pgtype.UUID) ([]string, error) {
+		var names []string
+		if base != nil {
+			stored, err := base(ctx, project)
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range stored {
+				if isBuiltinMCPName(n) {
+					log.Warn("mcp: a stored project server has a built-in server's name and is skipped", zap.String("project_id", uuidString(project)), zap.String("server", n))
+					continue
+				}
+				names = append(names, n)
+			}
+		}
+		for _, n := range b.names() {
+			on, err := b.get(n).Enabled(ctx, project)
+			if err != nil {
+				log.Warn("mcp: read a built-in server's opt-in failed", zap.String("project_id", uuidString(project)), zap.String("server", n), zap.Error(err))
+				continue
+			}
+			if on {
+				names = append(names, n)
+			}
+		}
+		return names, nil
+	}
 }

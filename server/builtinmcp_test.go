@@ -164,3 +164,89 @@ func TestToolProviderNotEnabledIsRefused(t *testing.T) {
 		t.Fatalf("unlisted built-in = %+v", c2)
 	}
 }
+
+// TestLaunchNamesReachAProviderCall: from the launch's name list to a provider
+// call, with no name injected by hand.
+func TestLaunchNamesReachAProviderCall(t *testing.T) {
+	rig := newMCPRig(t)
+	mail := newMailRig(t)
+	si := &stubIntegration{}
+	reg := integrations.NewRegistry()
+	if err := reg.Register(si); err != nil {
+		t.Fatal(err)
+	}
+	on := func(_ context.Context, kind string, _ pgtype.UUID) (bool, error) {
+		return kind == integrations.KindSlack, nil
+	}
+	launch := newBuiltinMCPRegistry()
+	if err := launch.register(HuddleMailServer, mail.h.builtinMCP()); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.addIntegrations(reg, nil, on); err != nil {
+		t.Fatal(err)
+	}
+	base := func(context.Context, pgtype.UUID) ([]string, error) { return []string{"monarch"}, nil }
+	names, err := launch.Names(base, nil)(context.Background(), rig.project)
+	if err != nil || strings.Join(names, ",") != "monarch,huddle_mail,huddle_slack" {
+		t.Fatalf("launch names = %v, %v", names, err)
+	}
+	_, s := rig.mailRun(t, mail, names...)
+	if err := rig.runner.builtins.addIntegrations(reg, nil, on); err != nil {
+		t.Fatal(err)
+	}
+	s.send(mcpCallMsg("c1", "huddle_slack", "post", `{}`))
+	c := s.waitMCPCall(t, "c1")
+	if c.GetError() != "" || c.GetIsError() || len(si.seen) != 1 {
+		t.Fatalf("call = %+v, seen %d", c, len(si.seen))
+	}
+}
+
+// TestLaunchNamesSkipAStoredBuiltinName: a legacy stored row named for a
+// built-in is never listed by itself; the registry decides.
+func TestLaunchNamesSkipAStoredBuiltinName(t *testing.T) {
+	b := newBuiltinMCPRegistry()
+	_ = b.register("huddle_slack", &stubBuiltin{on: false})
+	base := func(context.Context, pgtype.UUID) ([]string, error) {
+		return []string{"huddle_slack", "huddle_github", "monarch"}, nil
+	}
+	names, err := b.Names(base, nil)(context.Background(), pgtype.UUID{})
+	if err != nil || strings.Join(names, ",") != "monarch" {
+		t.Fatalf("names = %v, %v", names, err)
+	}
+}
+
+// TestProviderRejectsAnUnknownTool: a name outside Tools() never reaches
+// CallTool.
+func TestProviderRejectsAnUnknownTool(t *testing.T) {
+	si := &stubIntegration{}
+	s := &providerMCPServer{p: si, enabled: func(context.Context, pgtype.UUID) (bool, error) { return true, nil }}
+	res := s.Call(context.Background(), BuiltinMCPCall{Tool: "drop_everything", Args: `{}`})
+	if !res.IsError || !strings.Contains(res.Text, "no tool") || len(si.seen) != 0 {
+		t.Fatalf("res = %+v, seen %d", res, len(si.seen))
+	}
+}
+
+func TestSetHuddleMailSecondCallIsAnError(t *testing.T) {
+	rig := newMCPRig(t)
+	mail := newMailRig(t)
+	api := &SessionAPI{runner: rig.runner}
+	if err := api.SetHuddleMail(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.SetHuddleMail(mail.h); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.SetHuddleMail(mail.h); err == nil {
+		t.Fatal("second SetHuddleMail succeeded")
+	}
+}
+
+// TestAlwaysAllowRefusedForEveryBuiltin: no stored rule lets an agent call any
+// built-in server's tool unasked.
+func TestAlwaysAllowRefusedForEveryBuiltin(t *testing.T) {
+	for _, n := range builtinMCPNames {
+		if err := validateAlwaysAllow("mcp__"+n+"__tool", ""); err == nil || !strings.Contains(err.Error(), "always asks") {
+			t.Errorf("%s: err = %v", n, err)
+		}
+	}
+}

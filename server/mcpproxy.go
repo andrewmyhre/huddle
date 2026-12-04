@@ -132,14 +132,20 @@ type MCPClient interface {
 
 // SetHuddleMail makes the API serve the built-in Huddle Mail server (IMM-2754)
 // to sessions that were launched with it. Without it the built-in server is
-// refused as not configured.
-func (a *SessionAPI) SetHuddleMail(h *HuddleMail) {
+// refused as not configured. A nil h is a no-op (Huddle Mail stays unwired); a
+// second call is an error, because the name is taken.
+func (a *SessionAPI) SetHuddleMail(h *HuddleMail) error {
 	if h == nil {
-		return
+		return nil
 	}
-	if err := a.builtinRegistry().register(HuddleMailServer, h.builtinMCP()); err != nil {
-		panic(err)
-	}
+	return a.builtinRegistry().register(HuddleMailServer, h.builtinMCP())
+}
+
+// WithBuiltinMCPServers has every session launch list the project's stored
+// servers (base) plus every built-in server the project has on. A stored
+// server named for a built-in is skipped: the name belongs to the registry.
+func (a *SessionAPI) WithBuiltinMCPServers(base func(ctx context.Context, project pgtype.UUID) ([]string, error)) *SessionAPI {
+	return a.WithMCPServers(a.builtinRegistry().Names(base, a.log))
 }
 
 // builtinRegistry returns the run's built-in server table, making it first.
