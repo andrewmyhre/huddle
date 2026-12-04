@@ -94,9 +94,11 @@ type InstanceBootstrap struct {
 }
 
 type IntegrationEventSeen struct {
-	Kind        string
-	DeliveryKey string
-	ReceivedAt  pgtype.Timestamptz
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
+	ClaimedAt      pgtype.Timestamptz
+	DoneAt         pgtype.Timestamptz
 }
 
 type McpServerHeaderSecret struct {

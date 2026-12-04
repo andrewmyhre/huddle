@@ -11,9 +11,48 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimIntegrationEvent = `-- name: ClaimIntegrationEvent :execrows
+INSERT INTO integration_event_seen (kind, organization_id, delivery_key)
+VALUES ($1, $2, $3)
+ON CONFLICT (kind, organization_id, delivery_key) DO NOTHING
+`
+
+type ClaimIntegrationEventParams struct {
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
+}
+
+// Claims a delivery for an organization. One row inserted means it is new;
+// zero means it was claimed before (see ReclaimIntegrationEvent).
+func (q *Queries) ClaimIntegrationEvent(ctx context.Context, arg ClaimIntegrationEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimIntegrationEvent, arg.Kind, arg.OrganizationID, arg.DeliveryKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const completeIntegrationEvent = `-- name: CompleteIntegrationEvent :exec
+UPDATE integration_event_seen SET done_at = now()
+WHERE kind = $1 AND organization_id = $2 AND delivery_key = $3
+`
+
+type CompleteIntegrationEventParams struct {
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
+}
+
+// Marks a delivery handled: from now on it is a replay.
+func (q *Queries) CompleteIntegrationEvent(ctx context.Context, arg CompleteIntegrationEventParams) error {
+	_, err := q.db.Exec(ctx, completeIntegrationEvent, arg.Kind, arg.OrganizationID, arg.DeliveryKey)
+	return err
+}
+
 const expireIntegrationEventsSeen = `-- name: ExpireIntegrationEventsSeen :execrows
 DELETE FROM integration_event_seen
-WHERE received_at < now() - make_interval(secs => $1::float8)
+WHERE claimed_at < now() - make_interval(secs => $1::float8)
 `
 
 // The sweep: deliveries recorded more than retention_seconds ago.
@@ -27,18 +66,19 @@ func (q *Queries) ExpireIntegrationEventsSeen(ctx context.Context, retentionSeco
 
 const forgetIntegrationEvent = `-- name: ForgetIntegrationEvent :exec
 DELETE FROM integration_event_seen
-WHERE kind = $1 AND delivery_key = $2
+WHERE kind = $1 AND organization_id = $2 AND delivery_key = $3
 `
 
 type ForgetIntegrationEventParams struct {
-	Kind        string
-	DeliveryKey string
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
 }
 
-// Removes a delivery's record after its handler failed, so the provider's
-// redelivery is handled and not dropped as a replay.
+// Removes a claim after its handler failed, so the provider's redelivery is
+// handled and not dropped as a replay.
 func (q *Queries) ForgetIntegrationEvent(ctx context.Context, arg ForgetIntegrationEventParams) error {
-	_, err := q.db.Exec(ctx, forgetIntegrationEvent, arg.Kind, arg.DeliveryKey)
+	_, err := q.db.Exec(ctx, forgetIntegrationEvent, arg.Kind, arg.OrganizationID, arg.DeliveryKey)
 	return err
 }
 
@@ -85,20 +125,30 @@ func (q *Queries) GetSlackIntegrationByTeam(ctx context.Context, teamID string) 
 	return i, err
 }
 
-const markIntegrationEventSeen = `-- name: MarkIntegrationEventSeen :execrows
-INSERT INTO integration_event_seen (kind, delivery_key)
-VALUES ($1, $2)
-ON CONFLICT (kind, delivery_key) DO NOTHING
+const reclaimIntegrationEvent = `-- name: ReclaimIntegrationEvent :execrows
+UPDATE integration_event_seen
+SET claimed_at = now()
+WHERE kind = $1 AND organization_id = $2 AND delivery_key = $3
+  AND done_at IS NULL
+  AND claimed_at < now() - make_interval(secs => $4::float8)
 `
 
-type MarkIntegrationEventSeenParams struct {
-	Kind        string
-	DeliveryKey string
+type ReclaimIntegrationEventParams struct {
+	Kind           string
+	OrganizationID pgtype.UUID
+	DeliveryKey    string
+	StaleSeconds   float64
 }
 
-// Records a delivery. One row inserted means it is new; zero means a replay.
-func (q *Queries) MarkIntegrationEventSeen(ctx context.Context, arg MarkIntegrationEventSeenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markIntegrationEventSeen, arg.Kind, arg.DeliveryKey)
+// Takes over a claim whose handler never finished: not done, and claimed
+// longer ago than stale_seconds. One row means this caller owns it now.
+func (q *Queries) ReclaimIntegrationEvent(ctx context.Context, arg ReclaimIntegrationEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reclaimIntegrationEvent,
+		arg.Kind,
+		arg.OrganizationID,
+		arg.DeliveryKey,
+		arg.StaleSeconds,
+	)
 	if err != nil {
 		return 0, err
 	}

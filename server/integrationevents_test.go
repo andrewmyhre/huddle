@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -80,51 +81,95 @@ func (e *evReceiver) Handle(_ context.Context, _ integrations.Host, ev integrati
 	return nil
 }
 
-// evStore is an in-memory IntegrationEventStore: installation "42" is bound.
+// evClaim is one row of the fake integration_event_seen.
+type evClaim struct{ done, stale bool }
+
+// evStore is an in-memory IntegrationEventStore: installation "42" is bound
+// to evOrg and "43" to evOrg2.
 type evStore struct {
 	mu       sync.Mutex
-	seen     map[string]bool
+	seen     map[string]*evClaim
 	lookups  int
 	expired  float64
 	expireOK int64
+	staleArg float64
+}
+
+const evOrg2 = "44444444-4444-4444-4444-444444444444"
+
+func evKey(kind string, org pgtype.UUID, key string) string {
+	return kind + "/" + uuidString(org) + "/" + key
 }
 
 func (s *evStore) GetGitHubIntegrationByInstallation(_ context.Context, id string) (sqlc.GetGitHubIntegrationByInstallationRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lookups++
-	if id != "42" {
+	org := map[string]string{"42": evOrg, "43": evOrg2}[id]
+	if org == "" {
 		return sqlc.GetGitHubIntegrationByInstallationRow{}, pgx.ErrNoRows
 	}
 	var u pgtype.UUID
-	_ = u.Scan(evOrg)
+	_ = u.Scan(org)
 	return sqlc.GetGitHubIntegrationByInstallationRow{OrganizationID: u}, nil
 }
 func (s *evStore) GetSlackIntegrationByTeam(context.Context, string) (sqlc.GetSlackIntegrationByTeamRow, error) {
 	return sqlc.GetSlackIntegrationByTeamRow{}, pgx.ErrNoRows
 }
-func (s *evStore) MarkIntegrationEventSeen(_ context.Context, a sqlc.MarkIntegrationEventSeenParams) (int64, error) {
+func (s *evStore) ClaimIntegrationEvent(_ context.Context, a sqlc.ClaimIntegrationEventParams) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.seen == nil {
-		s.seen = map[string]bool{}
+		s.seen = map[string]*evClaim{}
 	}
-	k := a.Kind + "/" + a.DeliveryKey
-	if s.seen[k] {
+	k := evKey(a.Kind, a.OrganizationID, a.DeliveryKey)
+	if s.seen[k] != nil {
 		return 0, nil
 	}
-	s.seen[k] = true
+	s.seen[k] = &evClaim{}
 	return 1, nil
+}
+func (s *evStore) ReclaimIntegrationEvent(_ context.Context, a sqlc.ReclaimIntegrationEventParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.staleArg = a.StaleSeconds
+	c := s.seen[evKey(a.Kind, a.OrganizationID, a.DeliveryKey)]
+	if c == nil || c.done || !c.stale {
+		return 0, nil
+	}
+	c.stale = false
+	return 1, nil
+}
+func (s *evStore) CompleteIntegrationEvent(_ context.Context, a sqlc.CompleteIntegrationEventParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.seen[evKey(a.Kind, a.OrganizationID, a.DeliveryKey)]; c != nil {
+		c.done = true
+	}
+	return nil
 }
 func (s *evStore) ForgetIntegrationEvent(_ context.Context, a sqlc.ForgetIntegrationEventParams) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.seen, a.Kind+"/"+a.DeliveryKey)
+	delete(s.seen, evKey(a.Kind, a.OrganizationID, a.DeliveryKey))
 	return nil
 }
 func (s *evStore) ExpireIntegrationEventsSeen(_ context.Context, secs float64) (int64, error) {
 	s.expired = secs
 	return s.expireOK, nil
+}
+
+// plant puts a claim for the github delivery key in org, as a handler that
+// started and never finished would have left it.
+func (s *evStore) plant(org, key string, c evClaim) {
+	var u pgtype.UUID
+	_ = u.Scan(org)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = map[string]*evClaim{}
+	}
+	s.seen[evKey("github", u, key)] = &c
 }
 
 type evRig struct {
@@ -205,8 +250,8 @@ func TestIntegrationEventsUnknownInstallationLooksLikeABadSignature(t *testing.T
 	b := evBody("999")
 	unknown := g.post("github", b, sign(b), "d-1")
 	forged := g.post("github", b, "sha256="+strings.Repeat("0", 64), "d-2")
-	if unknown.Code != http.StatusUnauthorized || forged.Code != unknown.Code || forged.Body.String() != unknown.Body.String() {
-		t.Fatalf("unknown = %d %q, forged = %d %q, want identical 401s", unknown.Code, unknown.Body, forged.Code, forged.Body)
+	if unknown.Code != http.StatusUnauthorized || forged.Code != unknown.Code || forged.Body.String() != unknown.Body.String() || !reflect.DeepEqual(evHeaders(forged), evHeaders(unknown)) {
+		t.Fatalf("unknown = %d %q, forged = %d %q, want identical 401s (headers %v vs %v)", unknown.Code, unknown.Body, forged.Code, forged.Body, evHeaders(unknown), evHeaders(forged))
 	}
 	if len(g.recv.handled) != 0 {
 		t.Error("an event for an unbound installation was handled")
@@ -303,4 +348,70 @@ func TestIntegrationEventsSweepUsesTheRetention(t *testing.T) {
 	if st.expired != 7*24*3600 {
 		t.Errorf("retention = %v seconds, want 7 days", st.expired)
 	}
+}
+
+// A claim whose handler never finished is taken over once stale; one that is
+// still fresh is in flight and is not handled twice; a finished one is a replay.
+func TestIntegrationEventsClaimStates(t *testing.T) {
+	t.Parallel()
+	b := evBody("42")
+	for _, tc := range []struct {
+		name        string
+		claim       evClaim
+		wantHandled int
+	}{
+		{"stale unfinished claim is re-handled", evClaim{stale: true}, 1},
+		{"fresh in-flight claim is not handled", evClaim{}, 0},
+		{"done row is a replay", evClaim{done: true, stale: true}, 0},
+	} {
+		st := &evStore{}
+		st.plant(evOrg, "d-claim", tc.claim)
+		g := newEvRig(t, st)
+		if rec := g.post("github", b, sign(b), "d-claim"); rec.Code != http.StatusOK {
+			t.Errorf("%s: status = %d, want 200", tc.name, rec.Code)
+		}
+		if len(g.recv.handled) != tc.wantHandled {
+			t.Errorf("%s: handled %d, want %d", tc.name, len(g.recv.handled), tc.wantHandled)
+		}
+		if tc.wantHandled == 1 && !st.seen[evKey("github", evUUID(evOrg), "d-claim")].done {
+			t.Errorf("%s: the re-handled claim was not marked done", tc.name)
+		}
+	}
+	// The stale window is the constant.
+	st := &evStore{}
+	st.plant(evOrg, "d-claim", evClaim{})
+	g := newEvRig(t, st)
+	g.post("github", b, sign(b), "d-claim")
+	if st.staleArg != IntegrationEventClaimStale.Seconds() {
+		t.Errorf("stale window = %v, want %v", st.staleArg, IntegrationEventClaimStale.Seconds())
+	}
+}
+
+// Slack Connect can send one event id to several organizations: each handles it.
+func TestIntegrationEventsSameDeliveryIDInTwoOrganizations(t *testing.T) {
+	t.Parallel()
+	g := newEvRig(t, &evStore{})
+	for _, install := range []string{"42", "43"} {
+		b := evBody(install)
+		if rec := g.post("github", b, sign(b), "d-shared"); rec.Code != http.StatusOK {
+			t.Fatalf("installation %s: status %d", install, rec.Code)
+		}
+	}
+	if len(g.recv.handled) != 2 || g.recv.handled[0].Org == g.recv.handled[1].Org {
+		t.Fatalf("handled = %+v, want one event per organization", g.recv.handled)
+	}
+}
+
+func evUUID(s string) pgtype.UUID {
+	var u pgtype.UUID
+	_ = u.Scan(s)
+	return u
+}
+
+// evHeaders is a response's header map without X-Request-Id, which is unique
+// per request by design.
+func evHeaders(rec *httptest.ResponseRecorder) http.Header {
+	h := rec.Header().Clone()
+	h.Del("X-Request-Id")
+	return h
 }

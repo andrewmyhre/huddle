@@ -148,6 +148,9 @@ type ToolProvider interface {
 type EventReceiver interface {
 	// Verify checks signature, timestamp and replay key.
 	Verify(r *http.Request, body []byte, cfg Config) (Event, error)
+	// Handle does the work of a verified event. Delivery is at-least-once: a
+	// pod that dies mid-Handle leaves a claim the provider's redelivery takes
+	// over after a stale window, so Handle must be idempotent.
 	Handle(ctx context.Context, h Host, ev Event) error
 }
 

@@ -54,20 +54,46 @@ func TestIntegrationEventsOverPostgres(t *testing.T) {
 	if len(g.recv.handled) != 1 || g.recv.handled[0].Org != "22222222-2222-2222-2222-222222222222" {
 		t.Fatalf("handled = %+v, want one event for the github organization", g.recv.handled)
 	}
-	// The same delivery id under another kind is a different key.
-	n, err := q.MarkIntegrationEventSeen(ctx, sqlc.MarkIntegrationEventSeenParams{Kind: "slack", DeliveryKey: "d-pg"})
-	if err != nil || n != 1 {
-		t.Fatalf("the same id under another kind = %d, %v, want a new row", n, err)
+	// The handled delivery is done, so a stale clock cannot re-claim it.
+	var done bool
+	if err := pool.QueryRow(ctx, `SELECT done_at IS NOT NULL FROM integration_event_seen WHERE kind = 'github'`).Scan(&done); err != nil || !done {
+		t.Fatalf("done_at set = %v, %v, want true", done, err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE integration_event_seen SET received_at = now() - interval '8 days' WHERE kind = 'github'`); err != nil {
+	// The same delivery id under another organization is a different key.
+	slackOrg := evUUID("33333333-3333-3333-3333-333333333333")
+	ghOrg := evUUID("22222222-2222-2222-2222-222222222222")
+	n, err := q.ClaimIntegrationEvent(ctx, sqlc.ClaimIntegrationEventParams{Kind: "github", OrganizationID: slackOrg, DeliveryKey: "d-pg"})
+	if err != nil || n != 1 {
+		t.Fatalf("the same id under another organization = %d, %v, want a new row", n, err)
+	}
+	// A fresh unfinished claim is not reclaimable; an old one is, once.
+	re := sqlc.ReclaimIntegrationEventParams{Kind: "github", OrganizationID: slackOrg, DeliveryKey: "d-pg", StaleSeconds: IntegrationEventClaimStale.Seconds()}
+	if n, err := q.ReclaimIntegrationEvent(ctx, re); err != nil || n != 0 {
+		t.Fatalf("reclaim of a fresh claim = %d, %v, want 0", n, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE integration_event_seen SET claimed_at = now() - interval '3 minutes' WHERE organization_id = $1`, slackOrg); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := q.ReclaimIntegrationEvent(ctx, re); err != nil || n != 1 {
+		t.Fatalf("reclaim of a stale claim = %d, %v, want 1", n, err)
+	}
+	if n, err := q.ReclaimIntegrationEvent(ctx, re); err != nil || n != 0 {
+		t.Fatalf("second reclaim = %d, %v, want 0 (the first took it)", n, err)
+	}
+	// A done row is never reclaimed, however old.
+	if _, err := pool.Exec(ctx, `UPDATE integration_event_seen SET claimed_at = now() - interval '8 days' WHERE organization_id = $1`, ghOrg); err != nil {
+		t.Fatal(err)
+	}
+	re.OrganizationID = ghOrg
+	if n, err := q.ReclaimIntegrationEvent(ctx, re); err != nil || n != 0 {
+		t.Fatalf("reclaim of a done row = %d, %v, want 0", n, err)
 	}
 	gone, err := q.ExpireIntegrationEventsSeen(ctx, IntegrationEventRetention.Seconds())
 	if err != nil || gone != 1 {
-		t.Fatalf("sweep removed %d, %v, want the 8-day-old github row only", gone, err)
+		t.Fatalf("sweep removed %d, %v, want the 8-day-old row only", gone, err)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM integration_event_seen`).Scan(&left); err != nil || left != 1 {
-		t.Fatalf("rows left = %d, %v, want the slack row", left, err)
+		t.Fatalf("rows left = %d, %v, want 1", left, err)
 	}
 }

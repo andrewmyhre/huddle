@@ -42,6 +42,10 @@ const (
 	// IntegrationEventRetention is how long a delivery id is remembered.
 	IntegrationEventRetention = 7 * 24 * time.Hour
 
+	// IntegrationEventClaimStale is how long a claim whose handler has not
+	// finished is believed to be running. Past it, a redelivery takes over.
+	IntegrationEventClaimStale = 2 * time.Minute
+
 	integrationEventSweepEvery = time.Hour
 	integrationEventUnauth     = "the delivery could not be verified"
 )
@@ -51,7 +55,9 @@ const (
 type IntegrationEventStore interface {
 	GetGitHubIntegrationByInstallation(ctx context.Context, installationID string) (sqlc.GetGitHubIntegrationByInstallationRow, error)
 	GetSlackIntegrationByTeam(ctx context.Context, teamID string) (sqlc.GetSlackIntegrationByTeamRow, error)
-	MarkIntegrationEventSeen(ctx context.Context, arg sqlc.MarkIntegrationEventSeenParams) (int64, error)
+	ClaimIntegrationEvent(ctx context.Context, arg sqlc.ClaimIntegrationEventParams) (int64, error)
+	ReclaimIntegrationEvent(ctx context.Context, arg sqlc.ReclaimIntegrationEventParams) (int64, error)
+	CompleteIntegrationEvent(ctx context.Context, arg sqlc.CompleteIntegrationEventParams) error
 	ForgetIntegrationEvent(ctx context.Context, arg sqlc.ForgetIntegrationEventParams) error
 	ExpireIntegrationEventsSeen(ctx context.Context, retentionSeconds float64) (int64, error)
 }
@@ -113,7 +119,7 @@ func (a *IntegrationEventsAPI) serve(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnauthorized, integrationEventUnauth)
 		return
 	}
-	orgID, ok := a.route(ctx, kind, ev.ExternalID)
+	org, ok := a.route(ctx, kind, ev.ExternalID)
 	if !ok {
 		// Same answer as a bad signature: an unbound installation is not
 		// told apart from a forged delivery.
@@ -125,8 +131,17 @@ func (a *IntegrationEventsAPI) serve(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "the delivery has no usable id")
 		return
 	}
-	key := sqlc.MarkIntegrationEventSeenParams{Kind: kind, DeliveryKey: ev.ReplayKey}
-	n, err := a.store.MarkIntegrationEventSeen(ctx, key)
+	orgID := uuidString(org)
+	claim := sqlc.ClaimIntegrationEventParams{Kind: kind, OrganizationID: org, DeliveryKey: ev.ReplayKey}
+	n, err := a.store.ClaimIntegrationEvent(ctx, claim)
+	if err == nil && n == 0 {
+		// Seen before. A claim whose handler never finished (a pod died
+		// mid-handle) is taken over once it is stale; a finished or
+		// in-flight one is a replay.
+		n, err = a.store.ReclaimIntegrationEvent(ctx, sqlc.ReclaimIntegrationEventParams{
+			Kind: kind, OrganizationID: org, DeliveryKey: ev.ReplayKey, StaleSeconds: IntegrationEventClaimStale.Seconds(),
+		})
+	}
 	if err != nil {
 		a.log.Warn("integrations: record delivery failed", zap.String("scope", logging.ScopeAPI), zap.String("kind", kind), zap.Error(err))
 		writeProblem(w, http.StatusInternalServerError, "the delivery could not be recorded")
@@ -143,12 +158,17 @@ func (a *IntegrationEventsAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := recv.Handle(ctx, h, ev); err != nil {
 		// Forget the delivery so the provider's redelivery is handled.
-		if ferr := a.store.ForgetIntegrationEvent(context.WithoutCancel(ctx), sqlc.ForgetIntegrationEventParams(key)); ferr != nil {
+		if ferr := a.store.ForgetIntegrationEvent(context.WithoutCancel(ctx), sqlc.ForgetIntegrationEventParams(claim)); ferr != nil {
 			a.log.Warn("integrations: forget delivery failed", zap.String("scope", logging.ScopeAPI), zap.String("kind", kind), zap.Error(ferr))
 		}
 		a.log.Warn("integrations: inbound event failed", zap.String("scope", logging.ScopeAPI), zap.String("kind", kind), zap.Error(err))
 		writeProblem(w, http.StatusInternalServerError, "the event could not be handled")
 		return
+	}
+	if err := a.store.CompleteIntegrationEvent(context.WithoutCancel(ctx), sqlc.CompleteIntegrationEventParams(claim)); err != nil {
+		// Handled, but not marked: a redelivery after the stale window runs
+		// Handle again, which is why Handle must be idempotent.
+		a.log.Warn("integrations: mark delivery done failed", zap.String("scope", logging.ScopeAPI), zap.String("kind", kind), zap.Error(err))
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -164,9 +184,9 @@ func (a *IntegrationEventsAPI) receiver(kind string) integrations.EventReceiver 
 }
 
 // route finds the organization bound to the verified external id.
-func (a *IntegrationEventsAPI) route(ctx context.Context, kind, externalID string) (string, bool) {
+func (a *IntegrationEventsAPI) route(ctx context.Context, kind, externalID string) (pgtype.UUID, bool) {
 	if externalID == "" {
-		return "", false
+		return pgtype.UUID{}, false
 	}
 	var org pgtype.UUID
 	switch kind {
@@ -174,20 +194,20 @@ func (a *IntegrationEventsAPI) route(ctx context.Context, kind, externalID strin
 		row, err := a.store.GetGitHubIntegrationByInstallation(ctx, externalID)
 		if err != nil {
 			a.logLookup(kind, err)
-			return "", false
+			return pgtype.UUID{}, false
 		}
 		org = row.OrganizationID
 	case integrations.KindSlack:
 		row, err := a.store.GetSlackIntegrationByTeam(ctx, externalID)
 		if err != nil {
 			a.logLookup(kind, err)
-			return "", false
+			return pgtype.UUID{}, false
 		}
 		org = row.OrganizationID
 	default:
-		return "", false
+		return pgtype.UUID{}, false
 	}
-	return uuidString(org), true
+	return org, true
 }
 
 func (a *IntegrationEventsAPI) logLookup(kind string, err error) {

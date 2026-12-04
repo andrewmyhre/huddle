@@ -77,6 +77,9 @@ type Querier interface {
 	// NULL for a change between providers. Only a session with no subscription
 	// is touched, so a session on one never changes here.
 	ChangeSessionModel(ctx context.Context, arg ChangeSessionModelParams) (ChangeSessionModelRow, error)
+	// Claims a delivery for an organization. One row inserted means it is new;
+	// zero means it was claimed before (see ReclaimIntegrationEvent).
+	ClaimIntegrationEvent(ctx context.Context, arg ClaimIntegrationEventParams) (int64, error)
 	// Takes the right to resend an invitation's email: it succeeds only when the
 	// last attempt is older than the cutoff (or there was none) and the invitation
 	// is unexpired, and stamps the attempt in the same statement, so two resends
@@ -96,6 +99,8 @@ type Querier interface {
 	// Renumbers the workflow's steps 0, 1, 2 ... in their current order, closing
 	// the gap a delete leaves.
 	CompactWorkflowSteps(ctx context.Context, arg CompactWorkflowStepsParams) error
+	// Marks a delivery handled: from now on it is a replay.
+	CompleteIntegrationEvent(ctx context.Context, arg CompleteIntegrationEventParams) error
 	// Sets the turn a message was answered with once that turn completes:
 	// whether it succeeded, its error, and for a structured message its
 	// structured reply or why it has none (IMM-2191), and its reply text
@@ -378,8 +383,8 @@ type Querier interface {
 	// is the user's intent, so it is not compare-and-set. The status detail is the
 	// fixed text of an MCPDetailKind. A server of another project is not touched.
 	ForceProjectMCPServerStatus(ctx context.Context, arg ForceProjectMCPServerStatusParams) (int64, error)
-	// Removes a delivery's record after its handler failed, so the provider's
-	// redelivery is handled and not dropped as a replay.
+	// Removes a claim after its handler failed, so the provider's redelivery is
+	// handled and not dropped as a replay.
 	ForgetIntegrationEvent(ctx context.Context, arg ForgetIntegrationEventParams) error
 	GetClaudeSubscription(ctx context.Context, arg GetClaudeSubscriptionParams) (UserClaudeSubscription, error)
 	// Inbound integration events (IMM-2997, ADR 0004 section 4). The routing
@@ -1230,8 +1235,6 @@ type Querier interface {
 	// the subscription is active and has not been signed in again since the run
 	// began (since), so a stale error cannot undo a fresh login.
 	MarkClaudeSubscriptionSignedOutSince(ctx context.Context, arg MarkClaudeSubscriptionSignedOutSinceParams) (int64, error)
-	// Records a delivery. One row inserted means it is new; zero means a replay.
-	MarkIntegrationEventSeen(ctx context.Context, arg MarkIntegrationEventSeenParams) (int64, error)
 	MarkProjectMCPOAuthConnected(ctx context.Context, arg MarkProjectMCPOAuthConnectedParams) (int64, error)
 	// A server that restarts mid-session cannot finish its sessions;
 	// on the next start every session still running is marked interrupted,
@@ -1298,6 +1301,9 @@ type Querier interface {
 	// the LockProjectCreates lock. The limit is the organization's own, else the
 	// default the caller passes (db.DefaultProjectLimit).
 	ReadOrganizationForProjectCreate(ctx context.Context, arg ReadOrganizationForProjectCreateParams) (ReadOrganizationForProjectCreateRow, error)
+	// Takes over a claim whose handler never finished: not done, and claimed
+	// longer ago than stale_seconds. One row means this caller owns it now.
+	ReclaimIntegrationEvent(ctx context.Context, arg ReclaimIntegrationEventParams) (int64, error)
 	// Moves a session to another provider and/or model (IMM-2027): its next
 	// launch (a resume) runs on them. Fenced on the generation the caller read,
 	// so a resume that claimed the row since (or a newer launch) gets no rows,

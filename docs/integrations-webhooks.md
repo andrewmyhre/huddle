@@ -21,10 +21,25 @@ this order:
    An id nobody bound, or a disabled integration, is the same 401 with the same
    body as a bad signature, so the route does not say which installations
    exist.
-4. The delivery id is inserted into `integration_event_seen (kind,
-   delivery_key)`. A conflict is a replay: 200, no work. If `Handle` fails the
-   row is deleted so the provider's redelivery runs. Rows older than 7 days are
-   deleted hourly (`IntegrationEventsAPI.Sweep`).
+4. The delivery is claimed in `integration_event_seen (kind, organization_id,
+   delivery_key, claimed_at, done_at)`. The organization is in the key because
+   Slack Connect can send one event id to several workspaces of the same app.
+   - A new key is claimed and handled; on success `done_at` is set.
+   - A key that exists and is `done` is a replay: 200, no work.
+   - A key that exists, is not done and was claimed less than
+     `IntegrationEventClaimStale` (2 minutes) ago is in flight: 200, no work.
+   - A key that exists, is not done and was claimed longer ago is a handler
+     that died (a pod killed mid-handle); the redelivery re-claims it
+     (`UPDATE ... WHERE done_at IS NULL AND claimed_at < now() - window`, rows
+     affected decides) and handles it.
+   - If `Handle` returns an error the claim is deleted and the route answers
+     500, so the provider's redelivery runs at once.
+
+   **Delivery is therefore at-least-once, and `EventReceiver.Handle` must be
+   idempotent.** Rows older than 7 days are deleted hourly
+   (`IntegrationEventsAPI.Sweep`). Seven days deliberately deviates from the
+   ADR's 24 hours: it covers GitHub's redelivery window, so a late manual
+   redelivery is still recognised as a replay.
 
 Open point for the Slack story: Slack's signing secret is per organization, so
 it needs candidate rows found before verification. `EventReceiver.Verify`
@@ -62,15 +77,15 @@ not a GitHub or Slack one).
 | POST, `curl-baseline/1` | 403 | `challenge` | `cloudflare` | "Just a moment..." HTML |
 | GET `/api/v1/health` | 403 | `challenge` | `cloudflare` | (headers only) |
 
-**Result: the edge challenges every non-browser request, including webhook-like
-ones.** Each response carries `cf-mitigated: challenge` and a `cf-ray`, so it
+**Result: from this IP, for these three user agents, the edge challenges
+every request, including webhook-like ones.** Each response carries `cf-mitigated: challenge` and a `cf-ray`, so it
 came from Cloudflare and never reached the origin. A webhook delivery
 cannot solve a managed challenge, so as things stand **GitHub and Slack
 deliveries to the public host would be refused at the edge**.
 
 What this does and does not show:
 
-- The user agent made no difference, so the check is not keyed on it. It also
+- The user agent made no difference among the three tried. It also
   challenged `/api/v1/health`, so it is not specific to POST or to this path.
 - The source address is not GitHub's or Slack's. Cloudflare treats some
   providers' published address ranges and "verified bots" differently, so a
