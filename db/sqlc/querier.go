@@ -915,6 +915,12 @@ type Querier interface {
 	// organization's own, enabled GitHub row routes; the join to projects drops a
 	// link whose project is in another organization than the integration.
 	ListGitHubRepositoryLinkProjects(ctx context.Context, arg ListGitHubRepositoryLinkProjectsParams) ([]pgtype.UUID, error)
+	// The repositories a session of the project may push to (IMM-3004): its links
+	// under the organization's own, enabled GitHub integration. A link whose
+	// integration is in another organization than the project's is dropped, as
+	// everywhere else. resource_external_id is GitHub's numeric repository id as
+	// text ('' for a link that stored none).
+	ListGitHubSessionRepositories(ctx context.Context, projectID pgtype.UUID) ([]ListGitHubSessionRepositoriesRow, error)
 	// The catalog, the builtin stock image first, then by name.
 	ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
 	ListInstallPermissionRules(ctx context.Context) ([]InstallPermissionRule, error)
