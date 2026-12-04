@@ -4,7 +4,7 @@
 	import { ApiError, problemText } from '$lib/api';
 
 	/**
-	 * The theme picker (IMM-2802): the 20 palettes of the theme gallery, each a name and a small swatch (its page,
+	 * The theme picker (IMM-2802): the 21 palettes of the theme gallery, each a name and a small swatch (its page,
 	 * surface, accent and ink in the current mode). It is a modal dialog like the account one, opened from the avatar
 	 * menu. A radio group, so the arrow keys move and select, Tab reaches it and Escape closes it; every row is at
 	 * least 44px high. A choice applies at once and saves; a failed save puts the old one back and says so. The

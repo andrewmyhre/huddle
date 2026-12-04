@@ -7816,7 +7816,7 @@ export interface components {
              * @description Omit to keep. Not null.
              * @enum {string}
              */
-            palette?: "baseline" | "paper" | "slate-pro" | "terminal" | "high-contrast" | "pastel-mint" | "earth" | "ink-mono" | "nordic" | "solar" | "sunset" | "ocean" | "lavender" | "newsprint" | "vampire" | "forest" | "brutalist" | "soft" | "rose" | "amber";
+            palette?: "baseline" | "paper" | "slate-pro" | "terminal" | "high-contrast" | "pastel-mint" | "earth" | "ink-mono" | "nordic" | "solar" | "sunset" | "ocean" | "lavender" | "newsprint" | "vampire" | "forest" | "brutalist" | "soft" | "rose" | "amber" | "zinc";
             /**
              * @description Omit to keep. Not null.
              * @enum {string}
@@ -9294,7 +9294,7 @@ export interface components {
              * @description The palette: colours, type, radius and shadow, one of the 20 in the theme gallery. Independent of theme, which picks the light or dark half. baseline is the app's palette from before the picker. The UI applies it (ui/src/lib/palette.svelte.ts).
              * @enum {string}
              */
-            palette: "baseline" | "paper" | "slate-pro" | "terminal" | "high-contrast" | "pastel-mint" | "earth" | "ink-mono" | "nordic" | "solar" | "sunset" | "ocean" | "lavender" | "newsprint" | "vampire" | "forest" | "brutalist" | "soft" | "rose" | "amber";
+            palette: "baseline" | "paper" | "slate-pro" | "terminal" | "high-contrast" | "pastel-mint" | "earth" | "ink-mono" | "nordic" | "solar" | "sunset" | "ocean" | "lavender" | "newsprint" | "vampire" | "forest" | "brutalist" | "soft" | "rose" | "amber" | "zinc";
             /**
              * @description The colour theme: system follows the device's light or dark setting, light and dark force one. The UI applies it (ui/src/lib/theme.svelte.ts).
              * @enum {string}

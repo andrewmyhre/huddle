@@ -70,11 +70,11 @@ describe('avatar menu Theme entry', () => {
 });
 
 describe('the palette picker', () => {
-	it('offers all 20 as one radio group with Soft checked by default', async () => {
+	it('offers all 21 as one radio group with Soft checked by default', async () => {
 		const { dialog } = await openPicker();
 		const radios = within(dialog).getAllByRole('radio') as HTMLInputElement[];
 		expect(radios.map((r) => r.value)).toEqual(PALETTES.map((p) => p.id));
-		expect(radios).toHaveLength(20);
+		expect(radios).toHaveLength(21);
 		expect(radios.filter((r) => r.checked).map((r) => r.value)).toEqual(['soft']);
 		expect(within(dialog).getByRole('radiogroup', { name: 'Theme' })).toBeTruthy();
 	});
@@ -82,7 +82,7 @@ describe('the palette picker', () => {
 	it('names every palette and draws a swatch for each', async () => {
 		const { dialog } = await openPicker();
 		for (const p of PALETTES) expect(within(dialog).getByRole('radio', { name: new RegExp(`^${p.name}\\b`) })).toBeTruthy();
-		expect(dialog.querySelectorAll('.swatch')).toHaveLength(20);
+		expect(dialog.querySelectorAll('.swatch')).toHaveLength(21);
 	});
 
 	it('choosing one applies it at once and saves only the palette', async () => {
