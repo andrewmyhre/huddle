@@ -9228,6 +9228,11 @@
             "description": "The public properties of the kind's project-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly).",
             "type": "object"
           },
+          "expected_updated_at": {
+            "description": "Optional. The updated_at the caller last read, or the zero time (0001-01-01T00:00:00Z) to say none was saved. When it is given and the stored config has changed since (or exists, for the zero time), nothing is written and the answer is 409. Left out, the save replaces whatever is stored.",
+            "format": "date-time",
+            "type": "string"
+          },
           "secrets": {
             "additionalProperties": {
               "type": "string"

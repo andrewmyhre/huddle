@@ -8599,6 +8599,11 @@ export interface components {
             config?: {
                 [key: string]: unknown;
             };
+            /**
+             * Format: date-time
+             * @description Optional. The updated_at the caller last read, or the zero time (0001-01-01T00:00:00Z) to say none was saved. When it is given and the stored config has changed since (or exists, for the zero time), nothing is written and the answer is 409. Left out, the save replaces whatever is stored.
+             */
+            expected_updated_at?: string;
             /** @description The secret (writeOnly) properties of the project-level schema, by name. Write-only. A property left out or empty keeps its stored value. */
             secrets?: {
                 [key: string]: string;

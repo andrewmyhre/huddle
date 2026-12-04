@@ -272,7 +272,8 @@ describe('project integrations tab (IMM-2999)', () => {
 			await fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
 			await waitFor(() => expect(setConfigMock).toHaveBeenCalledTimes(1));
 			expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', {
-				config: { volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }, { name: 'cache', size: '5Gi', class: 'longhorn' }] }
+				config: { volumes: [{ name: 'data', size: '10Gi', class: 'longhorn' }, { name: 'cache', size: '5Gi', class: 'longhorn' }] },
+				expected_updated_at: '0001-01-01T00:00:00Z'
 			});
 			expect(await screen.findByText('cache added.')).toBeTruthy();
 			expect(within(screen.getByRole('list', { name: 'Volumes' })).getByText('cache', { selector: 'strong' })).toBeTruthy();
@@ -294,7 +295,7 @@ describe('project integrations tab (IMM-2999)', () => {
 			expect(dialog.textContent).toContain('reattaches it');
 			expect(setConfigMock).not.toHaveBeenCalled();
 			await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-			await waitFor(() => expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', { config: { volumes: [] } }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', { config: { volumes: [] }, expected_updated_at: '0001-01-01T00:00:00Z' }));
 			expect(await screen.findByText(/data removed\. Its data is kept until the project is deleted/)).toBeTruthy();
 			expect(within(await screen.findByRole('list', { name: 'Removed volumes' })).getByText('data', { selector: 'strong' })).toBeTruthy();
 			expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -305,7 +306,7 @@ describe('project integrations tab (IMM-2999)', () => {
 			setConfigMock.mockResolvedValue({ kind: 'volumes', configured: true, config: { volumes: [{ name: 'old', size: '2Gi', class: 'nfs' }], retained: [] }, secrets_set: [] });
 			mount(true);
 			await fireEvent.click(await screen.findByRole('button', { name: 'Re-add old' }));
-			await waitFor(() => expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', { config: { volumes: [{ name: 'old', size: '2Gi', class: 'nfs' }] } }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledWith(undefined, PROJECT, 'volumes', { config: { volumes: [{ name: 'old', size: '2Gi', class: 'nfs' }] }, expected_updated_at: '0001-01-01T00:00:00Z' }));
 			expect(await screen.findByText('old reattached with its data.')).toBeTruthy();
 		});
 
@@ -337,6 +338,46 @@ describe('project integrations tab (IMM-2999)', () => {
 			expect(within(list).getByText('Class longhorn')).toBeTruthy();
 						expect((await screen.findByRole('alert')).textContent).toContain('could not be listed');
 						expect((screen.getByRole('button', { name: 'Add volume' }) as HTMLButtonElement).disabled).toBe(true);
+		});
+
+		it('sends the updated_at it read, and on a 409 reloads the list and says so', async () => {
+			const read = '2026-12-04T10:00:00.123456Z';
+			listMock.mockResolvedValueOnce({ links: [], linkable: [], configurable: [{ ...volumes({ volumes: [{ name: 'a', size: '1Gi', class: 'nfs' }], retained: [] }), updated_at: read }] });
+			mount(true);
+			const pick = (await screen.findByLabelText('Storage class')) as HTMLSelectElement;
+			await waitFor(() => expect(pick.options.length).toBe(2));
+			await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'b' } });
+			await fireEvent.input(screen.getByLabelText('Size'), { target: { value: '1Gi' } });
+			// Another tab has since moved a to kept and added c.
+			listMock.mockResolvedValueOnce({
+				links: [],
+				linkable: [],
+				configurable: [{ ...volumes({ volumes: [{ name: 'c', size: '1Gi', class: 'nfs' }], retained: [{ name: 'a', size: '1Gi', class: 'nfs' }] }), updated_at: '2026-12-04T10:05:00Z' }]
+			});
+			setConfigMock.mockRejectedValueOnce(new ApiError(409, 'x', { title: 'x', status: 409, detail: 'this config changed since it was read; reload it and try again' } as never));
+			await fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledTimes(1));
+			expect(setConfigMock.mock.calls[0][3]).toMatchObject({ expected_updated_at: read });
+			expect((await screen.findByRole('alert')).textContent).toBe('Volumes changed elsewhere; the list was reloaded. Try again.');
+			expect(within(await screen.findByRole('list', { name: 'Volumes' })).getByText('c', { selector: 'strong' })).toBeTruthy();
+			expect(within(screen.getByRole('list', { name: 'Removed volumes' })).getByText('a', { selector: 'strong' })).toBeTruthy();
+			// The next try is made from the reloaded version.
+			setConfigMock.mockResolvedValueOnce({ kind: 'volumes', configured: true, config: { volumes: [] }, secrets_set: [], updated_at: '2026-12-04T10:06:00Z' });
+			await fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
+			await waitFor(() => expect(setConfigMock).toHaveBeenCalledTimes(2));
+			expect(setConfigMock.mock.calls[1][3]).toMatchObject({ expected_updated_at: '2026-12-04T10:05:00Z' });
+		});
+
+		it('retries loading the classes after a failure', async () => {
+			withVolumes({ volumes: [], retained: [] });
+			classesMock.mockRejectedValueOnce(new ApiError(502, 'x', { title: 'x', status: 502, detail: 'could not be listed' } as never));
+			mount(true);
+			expect((await screen.findByRole('alert')).textContent).toContain('could not be listed');
+			await fireEvent.click(screen.getByRole('button', { name: /Retry/ }));
+			const pick = (await screen.findByLabelText('Storage class')) as HTMLSelectElement;
+			await waitFor(() => expect(pick.options.length).toBe(2));
+			expect(pick.value).toBe('nfs');
+			expect(screen.queryByRole('alert')).toBeNull();
 		});
 	});
 });

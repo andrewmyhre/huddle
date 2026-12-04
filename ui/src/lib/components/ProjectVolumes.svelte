@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { ApiError } from '$lib/api';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import {
 		integrationErrorText,
+		listProjectIntegrations,
 		listVolumeClasses,
 		setProjectIntegrationConfig,
 		type ProjectConfigurableIntegration,
@@ -44,8 +46,13 @@
 		return Array.isArray(raw) ? (raw as Vol[]).filter((v) => v && typeof v.name === 'string') : [];
 	};
 
-	// The saved answer replaces the prop's copy until the parent hands a newer one.
+	// The saved answer stands in for the prop until the parent hands a new one,
+	// which always wins (a refetch is never ignored).
 	let saved = $state<ProjectConfigurableIntegration | null>(null);
+	$effect.pre(() => {
+		void integration;
+		saved = null;
+	});
 	const current = $derived(saved ?? integration);
 	const active = $derived(volsOf(current.config, 'volumes'));
 	const kept = $derived(volsOf(current.config, 'retained'));
@@ -63,8 +70,8 @@
 	const selected = $derived(classes.find((c) => c.name === chosenClass));
 	const reattaching = $derived(kept.find((v) => v.name === name.trim()));
 
-	onMount(() => {
-		if (!canManage) return;
+	function loadClasses() {
+		classesError = null;
 		listVolumeClasses(undefined, projectID).then(
 			(got) => {
 				classes = got;
@@ -74,19 +81,43 @@
 				classesError = integrationErrorText(e, 'list storage classes for');
 			}
 		);
+	}
+
+	onMount(() => {
+		if (canManage) loadClasses();
 	});
+
+	/** The version this view last read; the zero time says nothing was saved. */
+	const NONE_SAVED = '0001-01-01T00:00:00Z';
 
 	async function save(volumes: Vol[], done: string): Promise<boolean> {
 		busy = true;
 		actionError = notice = null;
 		try {
-			const answer = await setProjectIntegrationConfig(undefined, projectID, current.kind, { config: { volumes } });
+			const answer = await setProjectIntegrationConfig(undefined, projectID, current.kind, {
+				config: { volumes },
+				expected_updated_at: current.updated_at ?? NONE_SAVED
+			});
 			saved = { ...current, ...answer };
 			onchange?.(saved);
 			notice = done;
 			return true;
 		} catch (err) {
-			actionError = integrationErrorText(err, 'change');
+			if (err instanceof ApiError && err.status === 409) {
+				// A stale read: another tab or person changed the list. Reload it and let the person decide again.
+				try {
+					const fresh = (await listProjectIntegrations(undefined, projectID)).configurable.find((x) => x.kind === current.kind);
+					if (fresh) {
+						saved = fresh;
+						onchange?.(fresh);
+					}
+				} catch {
+					// The message below still tells them to reload.
+				}
+				actionError = 'Volumes changed elsewhere; the list was reloaded. Try again.';
+			} else {
+				actionError = integrationErrorText(err, 'change');
+			}
 			return false;
 		} finally {
 			busy = false;
@@ -171,7 +202,10 @@
 	{#if canManage}
 		<form class="set" onsubmit={add} aria-label="Add a volume">
 			<h5>Add a volume</h5>
-			{#if classesError}<p class="error" role="alert">{classesError}</p>{/if}
+			{#if classesError}
+				<p class="error" role="alert">{classesError}</p>
+				<button type="button" class="button" onclick={loadClasses}>Retry<span class="sr-only"> loading storage classes</span></button>
+			{/if}
 			<div class="field">
 				<label for="pvol-name">Name</label>
 				<input id="pvol-name" bind:value={name} maxlength="14" autocomplete="off" required />
