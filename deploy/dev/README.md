@@ -599,7 +599,10 @@ Dev cutover (IMM-2437): `api.yaml` now sets `HUDDLE_VOLUMES_FILES_STORAGE_CLASS=
   leave it in the workspace (`.api-image-digest`, `.ui-image-digest`,
   `.harness-image-digest`). `deploy-dev` renders
   `huddle-go-api@sha256:<digest>`, `huddle-go-ui@sha256:<digest>` and the API's
-  `HUDDLE_LAB_CLAUDE_IMAGE` (`huddle-go-harness-claude@sha256:<digest>`). The
+  `HUDDLE_LAB_CLAUDE_IMAGE` (`huddle-go-harness-claude@sha256:<digest>`) and,
+  from `build-catalog-images` (`.type-images`, one `type=reference` pair per
+  `docker/<type>`, IMM-3053), `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES`; the
+  ConfigMap records it as `types` for `deploy-prod`. The
   Deployments name digests, so a re-pushed tag changes nothing. (The runtime
   driver's `HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO` is only an allow-list of
   repositories and is not an image to pull.)

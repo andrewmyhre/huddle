@@ -3211,11 +3211,11 @@ export const PROJECT_WORKFLOW_RUN_ROLES = ['Contributor', 'Project Manager', 'Or
 /** Every user role with WorkflowRuns: Read (IMM-3036). A test pins it to the role table. */
 export const PROJECT_WORKFLOW_RUNS_READ_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
 
-/** The catalog, stock first, then by name: GET /api/v1/admin/images (HarnessImages: Read, the global Admin). */
-export async function listHarnessImages(client: ApiClient = createApiClient()): Promise<HarnessImage[]> {
+/** The catalog and the build types this deploy builds (IMM-3053): GET /api/v1/admin/images. A type is what an image may follow. */
+export async function listHarnessCatalog(client: ApiClient = createApiClient()): Promise<{ images: HarnessImage[]; types: string[] }> {
 	const { data, error, response } = await client.GET(ADMIN_IMAGES_PATH);
 	if (!response.ok || !data) throw new ApiError(response.status, `GET ${ADMIN_IMAGES_PATH}`, asProblem(error));
-	return data.images;
+	return { images: data.images, types: data.types };
 }
 
 /** Add a catalog image: POST /api/v1/admin/images. 422 for a bad shape, 409 for a duplicate name, 503 with no prefix. */

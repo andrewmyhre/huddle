@@ -25,6 +25,7 @@ through it.
 | `HUDDLE_PROVIDER_IP` | the private model provider's address | `api.yaml`, `agents-policy.yaml` |
 | `HUDDLE_ADMIN_SUB` | the first Admin's Google account ID | `api.yaml` |
 | `HUDDLE_ATTACHMENT_ORIGINS` | comma list of attachment store origins | `api.yaml` |
+| `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES` | the catalog images this deploy built, `type=reference,type=reference` (IMM-3053); the manifests carry the placeholder `types-set-by-pipeline`, which `deploy-dev` fills from `build-catalog-images` and `deploy-prod` from the recorded dev build; empty (a record from before) names none | `api.yaml` |
 | `HUDDLE_PROJECT_NAMESPACES` | comma list of the existing `proj-*` namespaces | `agents-policy.yaml` (as a CEL list, derived) |
 
 ## Woodpecker repo secrets
@@ -35,7 +36,7 @@ events only, never `pull_request` (a fork's pull request must not see them;
 
 | secret | variable | read by | events |
 |---|---|---|---|
-| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-catalog-images`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_host_ip` | `HUDDLE_HOST_IP` | `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_node_cidrs` | `HUDDLE_NODE_CIDRS` | `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_provider_ip` | `HUDDLE_PROVIDER_IP` | `deploy-dev`, `deploy-prod` | push, manual |
