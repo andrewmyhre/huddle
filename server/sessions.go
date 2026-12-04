@@ -1296,7 +1296,7 @@ func (a *SessionAPI) withMounts(ctx context.Context, project sqlc.Project, p lab
 		if err != nil {
 			a.log.Warn("session: an integration's volume mounts could not be read", zap.String("request_id", RequestIDFromContext(ctx)),
 				zap.String("project_id", call.ProjectID), zap.String("kind", kind), zap.Error(err))
-			return labPlan{}, huma.Error503ServiceUnavailable("the project's volumes could not be prepared, so the conversation was not started; try again")
+			return labPlan{}, huma.Error503ServiceUnavailable("the project's volumes could not be prepared; ask a project manager to check the Volumes settings")
 		}
 		mounts = append(mounts, ms...)
 	}

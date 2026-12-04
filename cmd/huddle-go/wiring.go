@@ -550,7 +550,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	var integrationGlobal *integrations.GlobalConfig
 	// Generic project volumes (IMM-3029): only where the cluster provisioner
 	// exists; the global config then says whether they are on.
-	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q)
+	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q, func(m string) { log.Warn(m) })
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {
 		return fmt.Errorf("integration kinds: %w", err)
