@@ -274,6 +274,11 @@ const (
 	// no transcript, message, event, file, prompt or secret. Read only, held
 	// by the Admin and by no organization role, project role or token.
 	InstallDirectory Resource = "InstallDirectory" // Admin (Read)
+	// OrganizationIntegrations is what an organization installs and
+	// configures, and ProjectIntegrations a project's links to it (IMM-2996,
+	// epic IMM-2989, ADR 0004). No token can hold either.
+	OrganizationIntegrations Resource = "OrganizationIntegrations" // Organization Admin (Read, Create, Patch, Delete)
+	ProjectIntegrations      Resource = "ProjectIntegrations"      // Contributor (Read); Project Manager (Create, Delete)
 	// OrganizationEmail is an organization's email backend and its test send
 	// (IMM-2753, epic IMM-2752).
 	OrganizationEmail Resource = "OrganizationEmail" // Organization Admin (Read, Patch)

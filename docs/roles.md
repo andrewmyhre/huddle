@@ -47,6 +47,8 @@ An organization's agent instructions (IMM-2567) are read with `Organizations: Re
 
 `InstallDirectory` (IMM-2931) is the Admin's read-only directory of organizations, projects and sessions and the people in each: Read only, held by the global Admin and by no organization role, project role or token (the handlers refuse a token too), under `/api/v1/admin/directory/`. It returns metadata only (names, counts, states, times, people and their roles) and never a transcript, message, event, file, prompt or secret, so it is not a way into any project's content. Every list is audited (instance audit, kind `directory`, action `list`). See `docs/organizations.md`, "The Admin page".
 
+`OrganizationIntegrations` and `ProjectIntegrations` (IMM-2996, epic IMM-2989, ADR 0004) are the integrations framework's two resources. `OrganizationIntegrations` is what an organization installs and configures (GitHub, Slack, Google and the others): Read, Create, Patch and Delete, held by an Organization Admin and so an Organization Owner, because an integration holds the organization's credentials and reaches every project of it. `ProjectIntegrations` is a project's links to what the organization installed: every member reads it (`Read`, a Contributor's, as with `ProjectEgress`), and a Project Manager, with the Organization Manager, Admin and Owner who inherit one, links and unlinks (`Create`, `Delete`; there is no `Patch`). A Project Manager links only what the organization's admin installed, so cannot widen the project's reach, as `ProjectMCPServers` differs from `OrganizationMCPServers`. Neither is grantable to a token, and a user's own connections under `/api/v1/me/integrations` need no permission beyond being signed in. The routes that use these come with the stories that build them.
+
 `OrganizationEmail` (IMM-2753, epic IMM-2752) is an organization's email backend: AWS SES or SMTP, the sender address, and the test send. `Read` shows the settings, never a secret (the answer says only whether a secret access key or a password is stored); `Patch` replaces them and sends the test message, which goes to the caller's own address only. An Organization Admin holds both, and an Organization Owner inherits them. A Project Manager, a Contributor, both project token roles, a custom token (an organization permission is never grantable to one) and the global Admin do not: the backend's credentials are the organization's, and the Admin reads no organization's content. The verbs are `Read` and `Patch` only; there is no `Update` verb in the vocabulary. The routes are `GET` and `PUT /api/v1/orgs/{orgID}/email` and `POST .../email/test`. See `docs/email.md`.
 
 `InstallTokens` (IMM-2840, epic IMM-2836) is the install tokens the global Admin mints, lists and revokes under `/api/v1/admin/tokens`: API tokens that reach the install-wide operator reads and nothing else (never session or file content). Only the Admin holds it (Read, Create, Patch, Delete; the routes use Read, Create and Delete); an Organization Owner does not, and no token can, because it is not in the install allow-list.
@@ -104,6 +106,7 @@ Two resources belong to organizations: `Organizations` (the organization itself:
 - ProjectMCPServers: Read
 - ProjectSkills: Read
 - ProjectProfiles: Read
+- ProjectIntegrations: Read
 
 ## Secrets Manager (project scope)
 A narrow role. Bind it on its own to delegate secret management for one project.
@@ -130,6 +133,8 @@ Everything a Contributor and a Secrets Manager have, plus:
 - ProjectProfiles: Create
 - ProjectProfiles: Patch
 - ProjectProfiles: Delete
+- ProjectIntegrations: Create
+- ProjectIntegrations: Delete
 
 ## Workflow Manager (organization scope)
 A narrow role. Bind it on its own to delegate an organization's workflows. Running a workflow inside a project still needs `Workflows: Run` and `AgentMessages: Create` in that project, so this role does not give access to any project's agents.
@@ -177,6 +182,10 @@ Everything an Organization Manager has, plus the organization itself and its rol
 - OrganizationPermissionRules: Read
 - OrganizationPermissionRules: Create
 - OrganizationPermissionRules: Delete
+- OrganizationIntegrations: Read
+- OrganizationIntegrations: Create
+- OrganizationIntegrations: Patch
+- OrganizationIntegrations: Delete
 
 ## Provider Manager (organization scope)
 A narrow role. Bind it on its own to delegate an organization's providers. It holds no `Projects: Read`, so it sees no project or session, and no `RoleBindings`, so it grants nothing. A Provider Manager can read the lab runs of everyone in its organization, which are scratch. `Providers: Read` and `Patch` also cover the organization's default provider and model (IMM-2730): `GET` and `PUT /api/v1/orgs/{orgID}/provider-default`. `Providers: Read` also covers `GET /api/v1/orgs/{orgID}/inherited-providers` (IMM-2731).
