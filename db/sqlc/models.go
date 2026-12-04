@@ -93,6 +93,12 @@ type InstanceBootstrap struct {
 	AdminSubject   string
 }
 
+type IntegrationEventSeen struct {
+	Kind        string
+	DeliveryKey string
+	ReceivedAt  pgtype.Timestamptz
+}
+
 type McpServerHeaderSecret struct {
 	ServerID        pgtype.UUID
 	ValueCiphertext []byte

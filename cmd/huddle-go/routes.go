@@ -155,6 +155,8 @@ type deps struct {
 	personalMCPSwitches *server.PersonalMCPSwitchAPI
 	// organizationEmail is an organization's email backend (IMM-2753).
 	organizationEmail *server.OrganizationEmailAPI
+	// integrationEvents is the shared inbound webhook route (IMM-2997).
+	integrationEvents *server.IntegrationEventsAPI
 	// projectEgress is the project egress allow-list (IMM-2464).
 	// Registered like projects.
 	projectEgress *server.ProjectEgressAPI
@@ -272,6 +274,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.organizationInstructions != nil, func() error { return registerOrganizationInstructions(router, d.organizationInstructions) }},
 		{d.personalMCPSwitches != nil, func() error { return registerPersonalMCPSwitches(router, d.personalMCPSwitches) }},
 		{d.organizationEmail != nil, func() error { return registerOrganizationEmail(router, d.organizationEmail) }},
+		{d.integrationEvents != nil, func() error { return registerIntegrationEvents(router, d.integrationEvents) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.projectFiles != nil, func() error { return registerProjectFilesRead(router, d.projectFiles, d.sessions) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},

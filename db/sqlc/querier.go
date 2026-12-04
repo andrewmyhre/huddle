@@ -360,6 +360,8 @@ type Querier interface {
 	// (IMM-2727; migration 000037 leaves the row out). Idempotent on the fixed
 	// id; a different organization already holding the slug fails the insert.
 	EnsureInstallOrganizationInternal(ctx context.Context, arg EnsureInstallOrganizationInternalParams) error
+	// The sweep: deliveries recorded more than retention_seconds ago.
+	ExpireIntegrationEventsSeen(ctx context.Context, retentionSeconds float64) (int64, error)
 	// Clears one follow-up key past retention, so a new message can take it.
 	// Not fenced: it changes only a key the API already ignores.
 	ExpireMessageKey(ctx context.Context, arg ExpireMessageKeyParams) (int64, error)
@@ -376,7 +378,16 @@ type Querier interface {
 	// is the user's intent, so it is not compare-and-set. The status detail is the
 	// fixed text of an MCPDetailKind. A server of another project is not touched.
 	ForceProjectMCPServerStatus(ctx context.Context, arg ForceProjectMCPServerStatusParams) (int64, error)
+	// Removes a delivery's record after its handler failed, so the provider's
+	// redelivery is handled and not dropped as a replay.
+	ForgetIntegrationEvent(ctx context.Context, arg ForgetIntegrationEventParams) error
 	GetClaudeSubscription(ctx context.Context, arg GetClaudeSubscriptionParams) (UserClaudeSubscription, error)
+	// Inbound integration events (IMM-2997, ADR 0004 section 4). The routing
+	// lookups name the kind as a literal so the planner can use the partial
+	// unique indexes of migration 000086.
+	// The enabled GitHub integration bound to an App installation id, compared
+	// as text as the index expression does.
+	GetGitHubIntegrationByInstallation(ctx context.Context, installationID string) (GetGitHubIntegrationByInstallationRow, error)
 	GetHarnessImage(ctx context.Context, id pgtype.UUID) (HarnessImage, error)
 	// Locks the row for the rest of the transaction. No rows: none.
 	GetHarnessImageForUpdate(ctx context.Context, id pgtype.UUID) (HarnessImage, error)
@@ -538,6 +549,8 @@ type Querier interface {
 	// The stored zip. No rows: no such skill in the realm.
 	GetSkillBundleInRealm(ctx context.Context, arg GetSkillBundleInRealmParams) ([]byte, error)
 	GetSkillInRealm(ctx context.Context, arg GetSkillInRealmParams) (Skill, error)
+	// The enabled Slack integration bound to a Slack team id.
+	GetSlackIntegrationByTeam(ctx context.Context, teamID string) (GetSlackIntegrationByTeamRow, error)
 	// The token a rotation replaces (IMM-2842), locked so two rotations of one
 	// token serialize: the second reads it after the first committed and sees
 	// rotated_at. The row must be of the scope and the target the route names:
@@ -1217,6 +1230,8 @@ type Querier interface {
 	// the subscription is active and has not been signed in again since the run
 	// began (since), so a stale error cannot undo a fresh login.
 	MarkClaudeSubscriptionSignedOutSince(ctx context.Context, arg MarkClaudeSubscriptionSignedOutSinceParams) (int64, error)
+	// Records a delivery. One row inserted means it is new; zero means a replay.
+	MarkIntegrationEventSeen(ctx context.Context, arg MarkIntegrationEventSeenParams) (int64, error)
 	MarkProjectMCPOAuthConnected(ctx context.Context, arg MarkProjectMCPOAuthConnectedParams) (int64, error)
 	// A server that restarts mid-session cannot finish its sessions;
 	// on the next start every session still running is marked interrupted,
