@@ -10,6 +10,7 @@ import (
 	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/egress"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations/outbox"
 	"github.com/andrewmyhre/huddle/mcpclient"
 	"github.com/andrewmyhre/huddle/server"
 	"github.com/andrewmyhre/huddle/settings"
@@ -39,6 +40,9 @@ type deps struct {
 	// started by runBackground once the server is serving. Nil without a
 	// database.
 	backfill *personalBackfill
+	// integrationOutbox is the store the integration outbox's worker and
+	// sweeper run on (IMM-2998). Nil without a database.
+	integrationOutbox outbox.Store
 	// policy is the enforcer whose in-memory policy runBackground keeps in
 	// step with the stored one across API pods (IMM-2194). Nil without a
 	// database.
