@@ -583,10 +583,10 @@ func (c cancelSender) Send(context.Context, huddlemail.Message) (string, error) 
 // the tool, and the prompt does not offer one.
 func TestHuddleMailAlwaysAllowIsRefused(t *testing.T) {
 	err := validateMCPToolRule("mcp__huddle_mail__send_email", "")
-	if err == nil || !strings.Contains(err.Error(), "Huddle Mail always asks") {
+	if err == nil || !strings.Contains(err.Error(), "huddle_mail always asks") {
 		t.Fatalf("validateMCPToolRule = %v, want the explicit refusal", err)
 	}
-	if err := validateAlwaysAllow("mcp__huddle_mail__send_email", ""); err == nil || !strings.Contains(err.Error(), "Huddle Mail always asks") {
+	if err := validateAlwaysAllow("mcp__huddle_mail__send_email", ""); err == nil || !strings.Contains(err.Error(), "huddle_mail always asks") {
 		t.Fatalf("validateAlwaysAllow = %v, want the explicit refusal", err)
 	}
 	if tool, _, ok := ruleFromCall("mcp__huddle_mail__send_email", `{}`, false); ok {
