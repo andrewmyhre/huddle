@@ -12,6 +12,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/andrewmyhre/huddle/integrations"
 )
 
 // Spec describes one harness to start.
@@ -82,6 +84,11 @@ type Spec struct {
 	// variable that would take precedence over the login from the pod's
 	// Secret (SubscriptionEnvWithheld). The local driver ignores it.
 	SubscriptionID string
+	// Mounts are extra volumes mounted into the session (IMM-3028), from an
+	// integrations.SessionMounter. The Kubernetes driver mounts each at
+	// /mnt/<name> and refuses a claim that is not the project's own or any
+	// mount on a Scratch launch; the local driver ignores them.
+	Mounts []integrations.Mount
 	// LaunchKind is what the launch runs: empty for an agent session, or
 	// LaunchKindClaudeLogin for a login relay (IMM-2961), which has its own
 	// pod shape and ignores the project fields above.
