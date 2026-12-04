@@ -235,9 +235,12 @@ func TestSessionRenameMigration(t *testing.T) {
 
 	// Down: the schema is what 000031 left, signature line for line. (The
 	// rows were deleted above; the schema is what is compared.)
-	// 000033 (IMM-2673), 000034 (IMM-2702), 000035 (IMM-2708), 000036 (IMM-2710), 000037 (IMM-2725), 000038 (IMM-2716), 000039 (IMM-2718), 000040 (IMM-2753), 000041 (IMM-2741), 000042 (IMM-2733), 000043 (IMM-2754), 000045 (IMM-2761), 000046 (IMM-2728), 000047 (IMM-2742), 000048 (IMM-2730) 000049 (IMM-2762), 000050 (IMM-2747) 000051 (IMM-2744) and 000052 (IMM-2740), 000053 (IMM-2749) 000054 (IMM-2780) 000055 (IMM-2802) 000056 (IMM-2830), 000057 (IMM-2837) 000058 (IMM-2839), 000059 (IMM-2849), 000060 (IMM-2842) 000061 (IMM-2870), 000062 (IMM-2871) 000063 (IMM-2876) 000064 (IMM-2877) 000065 (IMM-2883), 000066 (IMM-2878), 000067 (IMM-2905), 000068 (IMM-2906), 000069 (IMM-2914), 000070 (IMM-2890), 000071 (IMM-2891), 000074 (IMM-2892), 000075 (IMM-2927), 000076 (IMM-2928), 000077 (IMM-2931), 000078 (IMM-2690), 000079 (IMM-2028), 000080 (IMM-2952), 000081 (IMM-2029), 000082 (IMM-2030), 000083 (IMM-2956), 000084 (IMM-2958), 000085 (IMM-2959) and 000086 (IMM-2994) sit on top of 000032 and are
+	// 000033 (IMM-2673), 000034 (IMM-2702), 000035 (IMM-2708), 000036 (IMM-2710), 000037 (IMM-2725), 000038 (IMM-2716), 000039 (IMM-2718), 000040 (IMM-2753), 000041 (IMM-2741), 000042 (IMM-2733), 000043 (IMM-2754), 000045 (IMM-2761), 000046 (IMM-2728), 000047 (IMM-2742), 000048 (IMM-2730) 000049 (IMM-2762), 000050 (IMM-2747) 000051 (IMM-2744) and 000052 (IMM-2740), 000053 (IMM-2749) 000054 (IMM-2780) 000055 (IMM-2802) 000056 (IMM-2830), 000057 (IMM-2837) 000058 (IMM-2839), 000059 (IMM-2849), 000060 (IMM-2842) 000061 (IMM-2870), 000062 (IMM-2871) 000063 (IMM-2876) 000064 (IMM-2877) 000065 (IMM-2883), 000066 (IMM-2878), 000067 (IMM-2905), 000068 (IMM-2906), 000069 (IMM-2914), 000070 (IMM-2890), 000071 (IMM-2891), 000074 (IMM-2892), 000075 (IMM-2927), 000076 (IMM-2928), 000077 (IMM-2931), 000078 (IMM-2690), 000079 (IMM-2028), 000080 (IMM-2952), 000081 (IMM-2029), 000082 (IMM-2030), 000083 (IMM-2956), 000084 (IMM-2958), 000085 (IMM-2959) 000086 (IMM-2994) and 000089 (IMM-3002) sit on top of 000032 and are
 	// applied by migrateUp: take them off first, newest first, and put them
 	// back after the up below.
+	if _, err := pool.Exec(ctx, migrationSection(t, "000089_user_integration_connections.sql", false)); err != nil {
+		t.Fatalf("down 000089: %v", err)
+	}
 	if _, err := pool.Exec(ctx, migrationSection(t, "000086_organization_integrations.sql", false)); err != nil {
 		t.Fatalf("down 000086: %v", err)
 	}
@@ -554,6 +557,9 @@ func TestSessionRenameMigration(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, migrationSection(t, "000086_organization_integrations.sql", true)); err != nil {
 		t.Fatalf("up 000086 again: %v", err)
+	}
+	if _, err := pool.Exec(ctx, migrationSection(t, "000089_user_integration_connections.sql", true)); err != nil {
+		t.Fatalf("up 000089 again: %v", err)
 	}
 	if diff := signatureDiff(sigAfter, schemaSignature(t, pool)); diff != "" {
 		t.Errorf("up after down left a different schema than the first up:\n%s", diff)

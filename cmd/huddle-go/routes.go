@@ -158,6 +158,9 @@ type deps struct {
 	// organizationIntegrations is an organization's installed integrations
 	// (IMM-2995).
 	organizationIntegrations *server.OrganizationIntegrationsAPI
+	// userIntegrations is the signed-in user's own integration connections
+	// (IMM-3002).
+	userIntegrations *server.UserIntegrationsAPI
 	// projectEgress is the project egress allow-list (IMM-2464).
 	// Registered like projects.
 	projectEgress *server.ProjectEgressAPI
@@ -276,6 +279,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.personalMCPSwitches != nil, func() error { return registerPersonalMCPSwitches(router, d.personalMCPSwitches) }},
 		{d.organizationEmail != nil, func() error { return registerOrganizationEmail(router, d.organizationEmail) }},
 		{d.organizationIntegrations != nil, func() error { return registerOrganizationIntegrations(router, d.organizationIntegrations) }},
+		{d.userIntegrations != nil, func() error { return registerUserIntegrations(router, d.userIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.projectFiles != nil, func() error { return registerProjectFilesRead(router, d.projectFiles, d.sessions) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},
@@ -1318,6 +1322,37 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Delete) }},
 	} {
 		x.op.Tags = []string{"organization-integrations"}
+		if err := x.h(router, x.op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// registerUserIntegrations registers the signed-in user's own integration
+// connection routes (IMM-3002): Authenticated, so any signed-in user sees and
+// revokes their own, and every token is refused. There is no connect route: a
+// provider's callback stores the tokens server-side.
+func registerUserIntegrations(router *server.Router, a *server.UserIntegrationsAPI) error {
+	const own = " Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token."
+	for _, x := range []struct {
+		op server.Operation
+		h  func(*server.Router, server.Operation) error
+	}{
+		{server.Operation{
+			OperationID: "list-my-integration-connections", Method: http.MethodGet, Path: server.MeIntegrationsPath,
+			Summary:     "List your integration connections",
+			Description: "The accounts you have connected to an organization's integration (your Google account, your Slack user): the kind, the account label, the scopes and the status." + own,
+			Permission:  server.Authenticated,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.List) }},
+		{server.Operation{
+			OperationID: "revoke-my-integration-connection", Method: http.MethodDelete, Path: server.MeIntegrationPath,
+			Summary:     "Revoke one of your integration connections",
+			Description: "Deletes the connection and its stored tokens and answers 204. A connection that is not yours is 404." + own,
+			Permission:  server.Authenticated,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Revoke) }},
+	} {
+		x.op.Tags = []string{"integrations"}
 		if err := x.h(router, x.op); err != nil {
 			return err
 		}

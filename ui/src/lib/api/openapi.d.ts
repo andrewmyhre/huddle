@@ -954,6 +954,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your integration connections
+         * @description The accounts you have connected to an organization's integration (your Google account, your Slack user): the kind, the account label, the scopes and the status. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.
+         */
+        get: operations["list-my-integration-connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/integrations/{connectionID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of your integration connections
+         * @description Deletes the connection and its stored tokens and answers 204. A connection that is not yours is 404. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.
+         */
+        delete: operations["revoke-my-integration-connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/mcp-servers": {
         parameters: {
             query?: never;
@@ -8443,6 +8483,34 @@ export interface components {
             /** @description The OIDC subject asked for. */
             subject: string;
         };
+        UserIntegrationConnection: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The organization's integration this connection belongs to.
+             */
+            integration_id: string;
+            /** @description The integration kind, such as google or slack. */
+            kind: string;
+            /** @description The account as the provider names it, such as an email address. */
+            label: string;
+            /** Format: uuid */
+            organization_id: string;
+            scopes: string[] | null;
+            /**
+             * @description needs_reauth: the provider refused the stored token, so connect again.
+             * @enum {string}
+             */
+            status: "connected" | "needs_reauth";
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UserIntegrationConnectionsOutputBody: {
+            connections: components["schemas"]["UserIntegrationConnection"][] | null;
+        };
         UserSettings: {
             display: components["schemas"]["DisplaySettings"];
             /** @description Launch my sessions on my Claude subscription by default (IMM-2959). Off by default. When on, and you have a default subscription (Account, Subscriptions) that is signed in and allowed in the project, a new session defaults to it ahead of the project, organization and install defaults, and GET .../providers reports default_source subscription. Otherwise the ordinary defaults decide. */
@@ -10661,6 +10729,65 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MeOutputBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-my-integration-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserIntegrationConnectionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "revoke-my-integration-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The connection's id. */
+                connectionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

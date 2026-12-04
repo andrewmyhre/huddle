@@ -327,6 +327,8 @@ type Querier interface {
 	// and the server's start for every session, so an unnamed attachment
 	// goes at the first of those after it is an hour old.
 	DeleteSpentSessionAttachments(ctx context.Context, sessionID pgtype.UUID) (int64, error)
+	// Keyed by the owner as well as the id: another person's id deletes nothing.
+	DeleteUserIntegrationConnection(ctx context.Context, arg DeleteUserIntegrationConnectionParams) (int64, error)
 	DeleteWorkflow(ctx context.Context, arg DeleteWorkflowParams) (int64, error)
 	DeleteWorkflowStep(ctx context.Context, arg DeleteWorkflowStepParams) (int64, error)
 	// Removes the step's answers whose id is not listed.
@@ -552,6 +554,9 @@ type Querier interface {
 	// predecessor_name is the name of the token this one replaced, empty if it
 	// replaced none. Never the secret's hash.
 	GetTokenForRotation(ctx context.Context, arg GetTokenForRotationParams) (GetTokenForRotationRow, error)
+	// The caller's own connection to one integration, with its sealed tokens, for
+	// the server-side code that acts on it. No rows: the person has none.
+	GetUserIntegrationConnection(ctx context.Context, arg GetUserIntegrationConnectionParams) (UserIntegrationConnection, error)
 	// A user's stored settings. No row means every setting is its default.
 	GetUserSettings(ctx context.Context, userID string) (UserSetting, error)
 	// One of a user's personal tokens, revoked or not, without its hash: a
@@ -1106,6 +1111,9 @@ type Querier interface {
 	// bundle; GetSkillBundleInRealm is the only reader of it.
 	// By name.
 	ListSkillsInRealm(ctx context.Context, arg ListSkillsInRealmParams) ([]Skill, error)
+	// One person's own connections, never the tokens, with the kind and the
+	// organization of the integration each belongs to.
+	ListUserIntegrationConnections(ctx context.Context, userID string) ([]ListUserIntegrationConnectionsRow, error)
 	// One user's personal tokens (IMM-2871), newest first, revoked and expired
 	// ones included. created_by is the user the token acts as. Never the hash.
 	ListUserTokens(ctx context.Context, createdBy string) ([]ListUserTokensRow, error)
@@ -1539,6 +1547,10 @@ type Querier interface {
 	// keeping first_seen. An empty claim replaces a stored one too: an email
 	// Google no longer says is verified must not stay shown.
 	UpsertUser(ctx context.Context, arg UpsertUserParams) error
+	// The row keeps its id when the person already has a connection to this
+	// integration (the sealed tokens are bound to it), so the id argument only
+	// counts for a first insert. A reconnect makes the connection healthy again.
+	UpsertUserIntegrationConnection(ctx context.Context, arg UpsertUserIntegrationConnectionParams) (UserIntegrationConnection, error)
 }
 
 var _ Querier = (*Queries)(nil)
