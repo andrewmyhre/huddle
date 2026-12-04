@@ -39,10 +39,10 @@ admin applies it by hand.
 | `dev-deployer-guard-policy.yaml` | A ValidatingAdmissionPolicy and binding (Deny), cluster-scoped: no pod in `woodpecker` or `huddle-go-dev` may run as `huddle-go-deployer`, so the old account stays unusable even if it is never deleted |
 | `image-digests.yaml` | The empty ConfigMap `huddle-go-image-digests` that `deploy-dev` fills and `deploy-prod` reads, a Role letting the dev deployer `get` and `patch` only it, and a Role letting the prod deployer `get` only it |
 | `api-rbac.yaml` | ServiceAccount `huddle-go-api` (the API's own identity, named in `api.yaml`), and a Role plus RoleBinding in `huddle-go-dev` allowing create, get, list and delete on PersistentVolumeClaims and nothing else, for each project's volumes |
-| `api-pvc-policy.yaml` | A ValidatingAdmissionPolicy and its binding (Deny) that let `huddle-go-api` create or delete a claim only if it is a project claim: named `project-<uuid>-files` or `project-<uuid>-sessions` and labelled `huddle-go/project=<uuid>`. Cluster-scoped; it matches only `huddle-go-dev` |
+| `api-pvc-policy.yaml` | A ValidatingAdmissionPolicy and its binding (Deny) that let `huddle-go-api` create or delete a claim only if it is a project claim: named `project-<uuid>-files`, `project-<uuid>-sessions` or `project-<uuid>-vol-<name>` (IMM-3027) and labelled `huddle-go/project=<uuid>`. Cluster-scoped; it matches only `huddle-go-dev` |
 | `agents-namespace.yaml` | Namespace `huddle-go-agents` (Pod Security `restricted` enforced), where every harness pod and every project's claims live; a default-deny NetworkPolicy; a ResourceQuota (21 pods, and exactly 20 times the driver's per-pod cpu and memory requests plus the broker's, with no limits totals, IMM-2651) and a LimitRange holding each container to the driver's limits (default memory 2Gi) (`docs/harness-runtime-kubernetes.md`) |
-| `agents-rbac.yaml` | A Role plus RoleBinding in `huddle-go-agents` for `huddle-go-api`: pods create, get, list, delete; secrets create, delete; networkpolicies create, get, update, delete; claims create, delete; serviceaccounts create, delete (a project's Kubernetes API access, IMM-2763) |
-| `agents-policy.yaml` | Four ValidatingAdmissionPolicies and bindings (Deny; the fourth, IMM-2763, lets the API make or delete only `proj-<uuid>` ServiceAccounts), cluster-scoped, matching only `huddle-go-api` in `huddle-go-agents`: pods must be hardened harness pods with cpu and memory limits, from an allowed harness repository (today `192.168.77.10:30500/huddle-go-harness-claude`), mounting only their own project's claims, reading only their own launch's Secret (IMM-2461) and choosing no node, priority, runtime class or scheduler; claims must be project claims, or (IMM-2965) a subscription's `claude-auth-<uuid>` claim, and name no volume, selector or data source; NetworkPolicies must select one launch pod, allow no ingress and only the driver's egress shapes, and only harness policies may be updated or deleted |
+| `agents-rbac.yaml` | A Role plus RoleBinding in `huddle-go-agents` for `huddle-go-api`: pods create, get, list, delete; secrets create, delete; networkpolicies create, get, update, delete; claims create, get, list, delete; serviceaccounts create, delete (a project's Kubernetes API access, IMM-2763) |
+| `agents-policy.yaml` | Four ValidatingAdmissionPolicies and bindings (Deny; the fourth, IMM-2763, lets the API make or delete only `proj-<uuid>` ServiceAccounts), cluster-scoped, matching only `huddle-go-api` in `huddle-go-agents`: pods must be hardened harness pods with cpu and memory limits, from an allowed harness repository (today `192.168.77.10:30500/huddle-go-harness-claude`), mounting only their own project's claims (including its `-vol-<name>` volumes), reading only their own launch's Secret (IMM-2461) and choosing no node, priority, runtime class or scheduler; claims must be project claims (`-files`, `-sessions` or `-vol-<name>` in an allowed class, IMM-3027), or (IMM-2965) a subscription's `claude-auth-<uuid>` claim, and name no volume, selector or data source; NetworkPolicies must select one launch pod, allow no ingress and only the driver's egress shapes, and only harness policies may be updated or deleted |
 | `agents-apiserver-cnp.yaml` | CiliumNetworkPolicy `harness-apiserver-egress` (IMM-2912): every harness pod may reach Cilium's `kube-apiserver` entity on TCP 6443. A Kubernetes `ipBlock` cannot select that identity, so the per-launch API server rule needs this allow beside it. Admin-applied |
 | `api-egress-discovery-rbac.yaml` | A ClusterRole and ClusterRoleBinding for `huddle-go-api`: `list, watch` on namespaces, services, endpointslices and nodes, for egress discovery (IMM-2462), and nothing else. Cluster-scoped; see "Egress discovery" |
 | `api-storageclass-rbac.yaml` | A ClusterRole and ClusterRoleBinding for `huddle-go-api`: `get` on storageclasses and nothing else (IMM-2965), so the startup check of the Claude auth class runs. Cluster-scoped; see "Claude subscriptions" |
@@ -213,6 +213,30 @@ accepted for deletion and stays `Terminating` until the pod lets go. If the
 cleanup after a failed create also fails, the API logs the claims' label
 selector at error level; delete them with
 `kubectl delete pvc -n huddle-go-dev -l huddle-go/project=<id>`.
+
+## Project volumes (IMM-3027, owner step)
+
+A project may have extra named volumes, `project-<uuid>-vol-<name>` in `huddle-go-agents` (IMM-3026; `<name>` is a DNS label of 1 to 14 characters), mounted by its session pods at `/mnt/<name>`. `deploy-dev` does not apply these files, so **an admin applies them once after merging, before an API that provisions volumes is in use on dev**. Until then volume provisioning is refused by admission; nothing else changes.
+
+| File | What |
+|---|---|
+| `agents-policy.yaml` (changed) | `huddle-go-api-agents-claims` admits `project-<uuid>-vol-<name>` labelled `huddle-go/project=<that uuid>` and `huddle-go/volume-kind=extra`; on create it refuses a class outside `allowedVolumeClasses` (a list variable in the policy, `['longhorn']`) and `volumeName`, `selector`, `dataSource` and `dataSourceRef`. `huddle-go-api-harness-pods` lets a pod mount only `project-<its own huddle-go/project uuid>-vol-<name>` |
+| `api-pvc-policy.yaml` (changed) | The same name shape and class check for `huddle-go-api-project-claims` |
+| `agents-rbac.yaml` (changed) | `list` added to `persistentvolumeclaims` in the agents namespace, so project delete can list a project's claims by `huddle-go/project` and delete each |
+
+The policy deliberately refuses a volume claim with no storage class: an empty class would mean the cluster default, which is not admitted, so the API must always send an explicit allowed class. There is no size cap in policy; the per-class largest size is enforced by the API (IMM-3029).
+
+The class list is a literal in the policy rather than a `ValidatingAdmissionPolicy` parameter (no policy here uses a param resource, and a literal cannot be edited by the API). **To allow another class**: add it to `allowedVolumeClasses` in both `agents-policy.yaml` and `api-pvc-policy.yaml`, add it to the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`, then re-apply both policies. Pick a class whose reclaim policy is Delete. The API reads classes with the existing get-only ClusterRole (`api-storageclass-rbac.yaml`, unchanged).
+
+```sh
+sh scripts/render-deploy.sh deploy/dev/agents-policy.yaml | kubectl apply -f -   # from the repo root, with the HUDDLE_ variables set
+kubectl apply -f deploy/dev/api-pvc-policy.yaml -f deploy/dev/agents-rbac.yaml
+kubectl get validatingadmissionpolicy huddle-go-api-agents-claims huddle-go-api-harness-pods huddle-go-api-project-claims -o jsonpath='{.items[*].status.typeChecking}'   # no expressionWarnings
+kubectl auth can-i list persistentvolumeclaims -n huddle-go-agents --as=system:serviceaccount:huddle-go-dev:huddle-go-api   # yes
+kubectl auth can-i list storageclasses.storage.k8s.io --as=system:serviceaccount:huddle-go-dev:huddle-go-api               # no
+```
+
+To undo: re-apply the previous `agents-policy.yaml`, `api-pvc-policy.yaml` and `agents-rbac.yaml`.
 
 ## Harness pods (huddle-go-agents)
 

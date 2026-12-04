@@ -360,6 +360,30 @@ kubectl get storageclass longhorn -o jsonpath='{.reclaimPolicy}'                
 
 Rollout order (IMM-2969): merge, wait for the dev deploy, then apply the dev policy; for prod, apply the policy at the prod deploy. Adding a subscription fails for the minutes in between; existing subscriptions and sessions are unaffected. The role goes with the policy. To undo: delete the ClusterRole and binding and re-apply the previous `agents-policy.yaml`.
 
+## Project volumes (IMM-3027, owner step)
+
+A project may have extra named volumes, `project-<uuid>-vol-<name>` in `huddle-go-prod-agents` (IMM-3026; `<name>` is a DNS label of 1 to 14 characters), mounted by its session pods at `/mnt/<name>`. **An admin applies the changed manifests once, before any API that provisions volumes deploys to prod** (a merge reaches dev only). Until then volume provisioning is refused by admission; nothing else changes.
+
+| File | What |
+|---|---|
+| `agents-policy.yaml` (changed) | `huddle-go-prod-api-agents-claims` admits `project-<uuid>-vol-<name>` labelled `huddle-go/project=<that uuid>` and `huddle-go/volume-kind=extra`; on create it refuses a storage class outside `allowedVolumeClasses` (a list variable in the policy, `['longhorn']`) and, as for every claim, `volumeName`, `selector`, `dataSource` and `dataSourceRef`. `huddle-go-prod-api-harness-pods` lets a pod mount only `project-<its own huddle-go/project uuid>-vol-<name>` claims, never another project's |
+| `api-pvc-policy.yaml` (changed) | The same name shape and class check for `huddle-go-prod-api-project-claims` |
+| `agents-rbac.yaml` (changed) | `list` added to `persistentvolumeclaims` in the agents namespace, so project delete can list a project's claims by `huddle-go/project` and delete each |
+
+The class list is a literal in the policy rather than a `ValidatingAdmissionPolicy` parameter: no policy here uses a param resource, a param would need its own object and a `paramRef` binding, and a literal is reviewed with the policy and cannot be edited by the API. **To allow another class** (for example `efs-sc`): add it to `allowedVolumeClasses` in both `agents-policy.yaml` and `api-pvc-policy.yaml`, add it to the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`, then re-apply both policies. Pick a class whose reclaim policy is Delete, or deleting a project leaves its data behind. The policy deliberately refuses a volume claim with no storage class: an empty class would mean the cluster default, which is not admitted, so the API must always send an explicit allowed class. There is no size cap in policy; the per-class largest size is enforced by the API (IMM-3029).
+
+The API reads classes with the existing get-only ClusterRole (`api-storageclass-rbac.yaml`, unchanged: `list` stays refused).
+
+```sh
+sh scripts/render-deploy.sh deploy/prod/agents-policy.yaml | kubectl apply -f -   # from the repo root, with the HUDDLE_ variables set
+kubectl apply -f deploy/prod/api-pvc-policy.yaml -f deploy/prod/agents-rbac.yaml
+kubectl get validatingadmissionpolicy huddle-go-prod-api-agents-claims huddle-go-prod-api-harness-pods huddle-go-prod-api-project-claims -o jsonpath='{.items[*].status.typeChecking}'   # no expressionWarnings
+kubectl auth can-i list persistentvolumeclaims -n huddle-go-prod-agents --as=system:serviceaccount:huddle-go-prod:huddle-go-api   # yes
+kubectl auth can-i list storageclasses.storage.k8s.io --as=system:serviceaccount:huddle-go-prod:huddle-go-api                      # no
+```
+
+To undo: re-apply the previous `agents-policy.yaml`, `api-pvc-policy.yaml` and `agents-rbac.yaml`.
+
 ## Internet egress (IMM-2486, owner step)
 
 Same as dev (`deploy/dev/README.md`, "Internet egress on dev"), after dev has passed it: `agents-policy.yaml` now admits the IPv4 internet rule in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking`) before any prod project's toggle is turned on. Until then a prod project with the toggle on cannot launch.
