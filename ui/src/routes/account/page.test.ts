@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import { goto } from '$app/navigation';
 import Page from './+page.svelte';
 import { listMcpServers } from '$lib/api/personalMcp';
-import { listPersonalTokens } from '$lib/api';
+import { listPersonalTokens, getMe } from '$lib/api';
 
 const state = vi.hoisted(() => ({ search: '' }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(async () => {}) }));
@@ -21,14 +21,43 @@ vi.mock('$lib/api/personalMcp', async (importOriginal) => {
 
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, listPersonalTokens: vi.fn() };
+	return { ...actual, listPersonalTokens: vi.fn(), getMe: vi.fn() };
 });
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.mocked(listPersonalTokens).mockResolvedValue([]);
+	vi.mocked(getMe).mockResolvedValue({ id: 'g-1234', name: 'Robin', email: 'r@x', avatar: '', roles: [], multiple_organizations: false } as never);
 	state.search = '';
 	vi.mocked(listMcpServers).mockResolvedValue([]);
+});
+
+describe('/account user id (IMM-3063)', () => {
+	it('shows the signed-in id as a labelled code element', async () => {
+		render(Page);
+		const code = await screen.findByText('g-1234');
+		expect(code.tagName).toBe('CODE');
+		expect(screen.getByLabelText('User id').textContent).toBe('g-1234');
+	});
+
+	it('Copy writes the id to the clipboard', async () => {
+		const writeText = vi.fn(async () => {});
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+		render(Page);
+		await screen.findByText('g-1234');
+		await fireEvent.click(screen.getByRole('button', { name: 'Copy user id' }));
+		expect(writeText).toHaveBeenCalledWith('g-1234');
+		expect((await screen.findByRole('status')).textContent).toBe('Copied');
+	});
+
+	it('a refused clipboard selects the id instead', async () => {
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn(async () => { throw new Error('no'); }) }, configurable: true });
+		render(Page);
+		await screen.findByText('g-1234');
+		await fireEvent.click(screen.getByRole('button', { name: 'Copy user id' }));
+		await waitFor(() => expect(window.getSelection()?.toString()).toBe('g-1234'));
+		expect(screen.getByRole('status').textContent).toMatch(/Could not copy/);
+	});
 });
 
 describe('/account (IMM-2750)', () => {

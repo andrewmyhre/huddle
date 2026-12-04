@@ -5,10 +5,11 @@
 	import { themeStore } from '$lib/theme.svelte';
 	import { onGoToOpening } from '$lib/goTo';
 	import type { Theme } from '$lib/theme';
+	import PalettePicker from './PalettePicker.svelte';
 
 	/**
 	 * The footer's avatar and its popout (IMM-2940, step C of IMM-2937): the signed-in user's name and email, the theme
-	 * choice (the server-backed themeStore; Auto is the `system` theme), a link to Account and Log out. The popout
+	 * choice (the server-backed themeStore; Auto is the `system` theme), a Theme item that opens the palette picker (IMM-3063; the one avatar menu, the top-right one is gone), a link to Account and Log out. The popout
 	 * closes on Escape and on a pointer down outside it (the avatar is inside, so its own tap toggles), and when the
 	 * go-to switcher opens, so the two never fight over Escape. Focus moves into the panel on open and returns to the
 	 * avatar on Escape or a close from inside. Log out ends the session on the API, then loads `/` in full, which shows
@@ -36,6 +37,7 @@
 	let wrap: HTMLDivElement | undefined = $state();
 	let trigger: HTMLButtonElement | undefined = $state();
 	let panel: HTMLDivElement | undefined = $state();
+	let paletteOpen = $state(false);
 
 	async function show() {
 		open = true;
@@ -48,6 +50,18 @@
 		if (!open) return;
 		open = false;
 		if (restoreFocus) trigger?.focus();
+	}
+
+	/** Closes the popout without taking focus back (the picker is a modal that takes it), then opens the picker. */
+	function openPalette() {
+		close(false);
+		paletteOpen = true;
+	}
+
+	/** The picker's Close and Escape put focus back on the avatar, where the popout was opened from. */
+	function closePalette() {
+		paletteOpen = false;
+		trigger?.focus();
 	}
 
 	function toggle() {
@@ -132,11 +146,13 @@
 				{/each}
 			</div>
 			{#if saveError}<p class="error" role="alert">{saveError}</p>{/if}
+			<button type="button" class="item" onclick={openPalette}>Theme</button>
 			<a class="item" href="/account" onclick={() => close(false)}>Account</a>
 			<button type="button" class="item logout" disabled={loggingOut} onclick={logOut}>Log out</button>
 			{#if logoutError}<p class="error" role="alert">{logoutError}</p>{/if}
 		</div>
 	{/if}
+	<PalettePicker open={paletteOpen} onclose={closePalette} />
 </div>
 
 <style>
