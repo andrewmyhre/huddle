@@ -231,6 +231,7 @@ func specDeps(cd app.Deps) deps {
 		organizationEmail:        server.NewOrganizationEmailAPI(nil, nil, nil),
 		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
 		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
+		githubInstall:            server.NewGitHubInstallAPI(nil, nil, nil, nil),
 		projectIntegrations:      server.NewProjectIntegrationsAPI(nil, nil, nil, nil),
 		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
@@ -583,6 +584,13 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		log.Warn("integration global config refused", zap.String("problem", problem))
 	}
 	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log).WithGlobal(integrationGlobal)
+	// The GitHub App install flow (IMM-2981) binds an installation to an
+	// organization; it reads the deployment's App from the github kind.
+	if i, err := integrationKinds.Get(integrations.KindGitHub); err == nil {
+		if gh, ok := i.(*github.GitHub); ok {
+			d.githubInstall = server.NewGitHubInstallAPI(pool, gh, d.authorizer, log)
+		}
+	}
 	// The project links (IMM-2999) read the same registry.
 	d.projectIntegrations = server.NewProjectIntegrationsAPI(pool, box, integrationKinds, log)
 	// A person's own connections to them (IMM-3002), sealed with the same key.

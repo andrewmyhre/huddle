@@ -29,7 +29,17 @@ type AppConfig struct {
 	APIBase       string
 	Key           *rsa.PrivateKey
 	WebhookSecret string
+	// WebBase, ClientID and ClientSecret are the App's OAuth side, used only to
+	// check that the person finishing an install can see the installation
+	// (IMM-2981). ClientID and ClientSecret are empty together when the
+	// operator has not set them.
+	WebBase      string
+	ClientID     string
+	ClientSecret string
 }
+
+// OAuthConfigured reports whether the ownership check can run.
+func (a AppConfig) OAuthConfigured() bool { return a.ClientID != "" && a.ClientSecret != "" }
 
 // String and GoString keep the key and secret out of any formatted value.
 func (a AppConfig) String() string   { return "github.AppConfig{app " + a.AppID + ", [redacted]}" }
@@ -117,6 +127,15 @@ type TokenOptions struct {
 	Permissions  map[string]string
 }
 
+// APIError is a non-2xx answer from GitHub. Message is already shortened and
+// has the App JWT removed.
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("github: %d %s", e.Status, e.Message) }
+
 // maxResponse bounds how much of a GitHub answer is read.
 const maxResponse = 1 << 20
 
@@ -172,7 +191,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		_ = json.Unmarshal(raw, &e)
 		msg := strings.ReplaceAll(e.Message, jwt, "[redacted]")
 		msg = cutUTF8(msg, 200)
-		return fmt.Errorf("github: %d %s", resp.StatusCode, msg)
+		return &APIError{Status: resp.StatusCode, Message: msg}
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return errors.New("github: unreadable answer")

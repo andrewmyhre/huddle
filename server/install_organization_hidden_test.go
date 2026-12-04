@@ -178,6 +178,7 @@ var installGuardedRoutes = []string{
 	"PATCH /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}",
 	"POST /api/v1/orgs/{orgID}/bindings",
 	"POST /api/v1/orgs/{orgID}/email/test",
+	"POST /api/v1/orgs/{orgID}/integrations/github/install",
 	"POST /api/v1/orgs/{orgID}/invitations",
 	"POST /api/v1/orgs/{orgID}/invitations/{invitationID}/resend",
 	"POST /api/v1/orgs/{orgID}/mcp-servers",
