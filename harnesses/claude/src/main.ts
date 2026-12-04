@@ -18,10 +18,10 @@ import { applyFilesUmask } from './umask.js';
 import { sdkEnv, startAccountScrub } from './subscription.js';
 import { Mapper } from './mapper.js';
 import { ALLOWED_TOOLS_ENV, answerFromWire, decisionFromWire, HOOK_NAMES, Runner } from './runner.js';
-import { SESSION_CONTEXT_ENV, refreshSessionContext, writeSessionContext } from './sessionContext.js';
+import { SESSION_CONTEXT_ENV, refreshSessionContext, setRepoSection, writeSessionContext } from './sessionContext.js';
 import { chooseSession } from './session.js';
 import { BranchWatcher } from './branch.js';
-import { cloneRepos, parseRepoClones, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
+import { cloneRepos, describeRepos, parseRepoClones, repoSection, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
 import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
 import { WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
@@ -287,11 +287,15 @@ async function main(): Promise<number> {
   if (repoClones.ignored.length > 0) report(new Error(`${REPO_CLONES_ENV}: ignoring entries that could not be used: ${repoClones.ignored.join(', ')}`));
   if (repoClones.clones.length > 0 && !stopping) {
     // Each report goes out as it is ready, so the session shows "Cloning x" while it runs (IMM-3043).
-    await cloneRepos(repoClones.clones, {
+    const reports = await cloneRepos(repoClones.clones, {
       scrub,
       log: (line) => process.stderr.write(`harness: ${scrub(line)}\n`),
       onReport: (r) => sendRepoCloneReport(r, (x) => hub.sendRepoCloneReport(x), () => stopping),
     });
+    // IMM-3051: tell the agent what actually happened: session.md, the system prompt, the readable directories.
+    const outcomes = await describeRepos(reports);
+    runner.setRepos(outcomes);
+    setRepoSection(repoSection(outcomes), undefined, report);
   }
   await reportSharedEarly(sharedReason, (m) => hub.sendWorktreeReport(m), () => stopping);
   // At start, beside the session and never awaited: a slow git must not hold up its start. The stream
