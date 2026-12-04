@@ -337,3 +337,129 @@ describe('the view', () => {
 		expect(world.style.transform).toContain('scale(1.25)');
 	});
 });
+
+describe('review fixes', () => {
+	const canvas = () => screen.getByTestId('graph');
+	const scale = () => parseFloat(/scale\(([\d.]+)\)/.exec((canvas().querySelector('.world') as HTMLElement).style.transform)![1]);
+	async function zoomTo(button: 'Zoom in' | 'Zoom out', times: number) {
+		for (let i = 0; i < times; i++) await fireEvent.click(screen.getByRole('button', { name: button }));
+	}
+
+	it('shows a refused prompt save inside the open dialog, in the server’s words', async () => {
+		stub({ patch: vi.fn(async () => Promise.reject(problem(422, 'prompt is too long'))) });
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[0]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect((await within(dialog).findByRole('alert')).textContent).toContain('prompt is too long');
+	});
+
+	it('shows a refused answer save inside its dialog', async () => {
+		stub({ patch: vi.fn(async () => Promise.reject(problem(422, 'label already used'))) });
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer to Code' }));
+		await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'x' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		expect((await within(await screen.findByRole('alertdialog')).findByRole('alert')).textContent).toContain('label already used');
+	});
+
+	it('a cancelled link drag creates no link', async () => {
+		const { links } = stub();
+		mount(true);
+		await ready();
+		const out = node('[data-answer="a-stuck"]');
+		const to = at(node('[data-node="in"][data-step="s2"]'));
+		await fireEvent.pointerDown(out, at(out));
+		await fireEvent.pointerMove(canvas(), { ...to, pointerId: 1 });
+		await fireEvent.pointerCancel(canvas(), { ...to, pointerId: 1 });
+		await fireEvent.pointerUp(canvas(), { ...to, pointerId: 1 });
+		expect(links.set).not.toHaveBeenCalled();
+	});
+
+	it('a cancelled tap opens no dialog', async () => {
+		stub();
+		mount(true);
+		await ready();
+		const out = node('[data-answer="a-done"]');
+		await fireEvent.pointerDown(out, at(out));
+		await fireEvent.pointerCancel(canvas(), at(out));
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('a cancelled card move writes nothing and puts the card back', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas(), { clientX: 50, clientY: 50, pointerId: 1 });
+		await fireEvent.pointerCancel(canvas(), { clientX: 50, clientY: 50, pointerId: 1 });
+		await new Promise((r) => setTimeout(r, 600));
+		expect(reg.setLayout).not.toHaveBeenCalled();
+		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(100);
+	});
+
+	it('a rename keeps the page mounted and an unsaved move', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		const view = canvas();
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas(), { clientX: 30, clientY: 30, pointerId: 1 });
+		await fireEvent.pointerUp(canvas(), { clientX: 30, clientY: 30, pointerId: 1 });
+		await fireEvent.change(screen.getByLabelText('Name of step 1'), { target: { value: 'Build' } });
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
+		expect(canvas()).toBe(view);
+		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(130);
+	});
+
+	it('sends a move still waiting for its save when the view is left', async () => {
+		const { reg } = stub();
+		const r = mount(true);
+		await ready();
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas(), { clientX: 20, clientY: 10, pointerId: 1 });
+		await fireEvent.pointerUp(canvas(), { clientX: 20, clientY: 10, pointerId: 1 });
+		r.unmount();
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's1', x: 120, y: 110 }]);
+	});
+
+	it('a drop within 44 screen pixels of an input node links it at any zoom', async () => {
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await zoomTo('Zoom out', 3);
+		const z = scale();
+		expect(z).toBeLessThan(0.6);
+		const inn = at(node('[data-node="in"][data-step="s2"]'));
+		// 30 screen pixels off: 59 world pixels, beyond the old 30 world pixel radius.
+		await dragTo(node('[data-answer="a-stuck"]'), { clientX: inn.clientX * z + 30, clientY: inn.clientY * z, pointerId: 1 } as never);
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
+	});
+
+	it('moves a card by the world delta at zoom 0.5 and 2, so the screen delta is divided by the zoom', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await zoomTo('Zoom out', 3);
+		const lo = scale();
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
+		await fireEvent.pointerUp(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
+		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
+		const first = vi.mocked(reg.setLayout).mock.calls[0][0][0];
+		expect(first.x).toBeCloseTo(100 + 100 / lo, 6);
+		expect(first.y).toBeCloseTo(100 + 50 / lo, 6);
+		await zoomTo('Zoom in', 7);
+		expect(scale()).toBe(2);
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
+		await fireEvent.pointerMove(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
+		await fireEvent.pointerUp(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
+		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(2));
+		const second = vi.mocked(reg.setLayout).mock.calls[1][0][0];
+		expect(second.x).toBeCloseTo(100 + 50, 6);
+		expect(second.y).toBeCloseTo(100 + 25, 6);
+	});
+});

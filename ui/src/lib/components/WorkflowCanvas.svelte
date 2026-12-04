@@ -60,16 +60,26 @@
 	});
 	const endIn = $derived<Point>({ x: endAt.x, y: endAt.y + END_H / 2 });
 
-	async function load() {
-		loading = true;
-		listError = null;
+	/**
+	 * Reads the steps and links. `silent` (every refresh after a write) keeps the page as it is: the viewport stays
+	 * mounted, so focus, a gesture and any place not yet saved survive; a failed silent read keeps what is shown.
+	 */
+	async function load(silent = false) {
+		if (!silent) {
+			loading = true;
+			listError = null;
+		}
 		try {
 			steps = await reg.list();
-			moved = {};
+			if (!silent) moved = {};
 			await loadLinks();
 		} catch (e) {
-			steps = [];
-			listError = e instanceof ApiError && e.status === 403 ? 'You do not have permission to see this workflow’s steps.' : 'Could not load the steps. Please try again.';
+			const text = e instanceof ApiError && e.status === 403 ? 'You do not have permission to see this workflow’s steps.' : 'Could not load the steps. Please try again.';
+			if (silent) actionError = text;
+			else {
+				steps = [];
+				listError = text;
+			}
 		} finally {
 			loading = false;
 		}
@@ -94,7 +104,12 @@
 		await load();
 		fit();
 	});
-	onDestroy(() => clearTimeout(saveTimer));
+	onDestroy(() => {
+		clearTimeout(saveTimer);
+		// A move still waiting for its save (the view was switched within the delay) is sent now.
+		const body = Object.entries(moved).map(([id, p]) => ({ id, x: p.x, y: p.y }));
+		if (body.length > 0) void reg.setLayout(body).catch(() => undefined);
+	});
 
 	// ---- view: pan, zoom, fit -------------------------------------------------------------------------------------
 
@@ -147,7 +162,7 @@
 
 	type Gesture =
 		| { kind: 'pan'; start: Point; from: Point }
-		| { kind: 'card'; id: string; start: Point; from: Point; moved: boolean }
+		| { kind: 'card'; id: string; start: Point; from: Point; prior: Point | undefined; moved: boolean }
 		| { kind: 'link'; stepID: string; answerID: string | null; start: Point; moved: boolean };
 	let gesture: Gesture | null = $state(null);
 	/** Fingers on empty canvas, for a pinch. */
@@ -170,6 +185,8 @@
 	function downBackground(e: PointerEvent) {
 		if ((e.target as Element).closest('[data-nopan]')) return;
 		selectedLink = null;
+		// A second finger while a card or a link is held is not a pinch: the held gesture goes on.
+		if (gesture && gesture.kind !== 'pan') return;
 		touches.set(pid(e), { x: cx(e), y: cy(e) });
 		if (touches.size === 2) {
 			const [a, b] = [...touches.values()];
@@ -202,6 +219,21 @@
 		}
 	}
 
+	/** The browser took the pointer (a scroll, a system gesture): nothing is written, and a half-made move is undone. */
+	function cancel(e: PointerEvent) {
+		touches.delete(pid(e));
+		if (touches.size < 2) pinch = null;
+		const g = gesture;
+		gesture = null;
+		dragTo = null;
+		if (g?.kind === 'card') {
+			const rest = { ...moved };
+			if (g.prior) rest[g.id] = g.prior;
+			else delete rest[g.id];
+			moved = rest;
+		}
+	}
+
 	function up(e: PointerEvent) {
 		touches.delete(pid(e));
 		if (touches.size < 2) pinch = null;
@@ -225,10 +257,12 @@
 
 	/** What a link dropped at a world point lands on: a step's input node, End, or nothing. */
 	function dropTarget(p: Point): { stepID: string | null } | null {
-		if (Math.hypot(p.x - endIn.x, p.y - endIn.y) <= DROP_R || (p.x >= endAt.x && p.x <= endAt.x + END_W && p.y >= endAt.y && p.y <= endAt.y + END_H)) return { stepID: null };
+		// At least 44 screen pixels wide, whatever the zoom: at Fit on a phone 30 world pixels would be a few.
+		const r = Math.max(DROP_R, 44 / zoom);
+		if (Math.hypot(p.x - endIn.x, p.y - endIn.y) <= r || (p.x >= endAt.x && p.x <= endAt.x + END_W && p.y >= endAt.y && p.y <= endAt.y + END_H)) return { stepID: null };
 		for (const s of steps) {
 			const n = inputNode(at(s.id));
-			if (Math.hypot(p.x - n.x, p.y - n.y) <= DROP_R) return { stepID: s.id };
+			if (Math.hypot(p.x - n.x, p.y - n.y) <= r) return { stepID: s.id };
 		}
 		return null;
 	}
@@ -242,7 +276,7 @@
 		if (!canManage) return;
 		e.stopPropagation();
 		capture(e);
-		gesture = { kind: 'card', id: s.id, start: { x: cx(e), y: cy(e) }, from: at(s.id), moved: false };
+		gesture = { kind: 'card', id: s.id, start: { x: cx(e), y: cy(e) }, from: at(s.id), prior: moved[s.id], moved: false };
 	}
 
 	function startLink(e: PointerEvent, s: WorkflowStep, answerID: string | null) {
@@ -259,19 +293,36 @@
 		saveTimer = setTimeout(() => void saveLayout(), SAVE_MS);
 	}
 
+	let saving = false;
+	let saveAgain = false;
+	/** One layout request in flight at a time; a move made meanwhile is sent after it, with the latest places. */
 	async function saveLayout() {
-		const sent = { ...moved };
-		const body = Object.entries(sent).map(([id, p]) => ({ id, x: p.x, y: p.y }));
-		if (body.length === 0) return;
+		if (saving) {
+			saveAgain = true;
+			return;
+		}
+		saving = true;
 		try {
-			steps = await reg.setLayout(body);
-			const rest = { ...moved };
-			for (const [id, p] of Object.entries(sent)) if (rest[id]?.x === p.x && rest[id]?.y === p.y) delete rest[id];
-			moved = rest;
-		} catch (e) {
-			// A refused layout (a step gone, a place out of range): show the server's words and redraw from the server.
-			actionError = workflowStepErrorText(e, 'change');
-			await load();
+			do {
+				saveAgain = false;
+				const sent = { ...moved };
+				const body = Object.entries(sent).map(([id, p]) => ({ id, x: p.x, y: p.y }));
+				if (body.length === 0) break;
+				try {
+					steps = await reg.setLayout(body);
+					const rest = { ...moved };
+					for (const [id, p] of Object.entries(sent)) if (rest[id]?.x === p.x && rest[id]?.y === p.y) delete rest[id];
+					moved = rest;
+				} catch (e) {
+					// A refused layout (a step gone, a place out of range): show the server's words and redraw from the server.
+					actionError = workflowStepErrorText(e, 'change');
+					moved = {};
+					saveAgain = false;
+					await load(true);
+				}
+			} while (saveAgain);
+		} finally {
+			saving = false;
 		}
 	}
 
@@ -284,7 +335,7 @@
 			await what();
 		} catch (e) {
 			actionError = kind === 'link' ? workflowLinkErrorText(e, 'change') : workflowStepErrorText(e, 'change');
-			if (e instanceof ApiError && (e.status === 404 || e.status === 422)) await load();
+			if (e instanceof ApiError && (e.status === 404 || e.status === 422)) await load(true);
 		} finally {
 			busy = false;
 		}
@@ -294,16 +345,6 @@
 		if (!target) return;
 		await run(async () => {
 			await linkReg.set(from.id, answerID, target.stepID);
-			await loadLinks();
-		}, 'link');
-	}
-
-	async function setTarget(from: WorkflowStep, answerID: string | null, value: string) {
-		await run(async () => {
-			const have = linkOf(from.id, answerID);
-			if (value === '') {
-				if (have) await linkReg.remove(have.id);
-			} else await linkReg.set(from.id, answerID, value === 'end' ? null : value);
 			await loadLinks();
 		}, 'link');
 	}
@@ -318,7 +359,7 @@
 		}
 		await run(async () => {
 			await reg.patch(s.id, { name });
-			await load();
+			await load(true);
 		});
 	}
 
@@ -327,14 +368,14 @@
 		while (steps.some((s) => s.name === `Step ${n}`)) n++;
 		await run(async () => {
 			await reg.create({ name: `Step ${n}` });
-			await load();
+			await load(true);
 		});
 	}
 
 	async function makeFirst(s: WorkflowStep) {
 		await run(async () => {
 			await reg.patch(s.id, { position: 0 });
-			await load();
+			await load(true);
 		});
 	}
 
@@ -343,9 +384,8 @@
 		await run(async () => {
 			await reg.remove(s.id);
 			confirmDelete = null;
-			await load();
+			await load(true);
 		});
-		confirmDelete = null;
 	}
 
 	// ---- dialogs -----------------------------------------------------------------------------------------------------
@@ -354,6 +394,7 @@
 	let promptText = $state('');
 	let skillText = $state('');
 	function openPrompt(s: WorkflowStep) {
+		actionError = null;
 		promptFor = s;
 		promptText = s.prompt ?? '';
 		skillText = s.skill ?? '';
@@ -364,7 +405,7 @@
 		await run(async () => {
 			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim() });
 			promptFor = null;
-			await load();
+			await load(true);
 		});
 	}
 
@@ -376,6 +417,7 @@
 	let outputError: string | null = $state(null);
 	function openOutput(s: WorkflowStep, answerID: string | null) {
 		const a = answerID === null ? null : ((s.answers ?? []).find((x) => x.id === answerID) ?? null);
+		actionError = null;
 		output = { step: s, answer: a, isNew: false };
 		label = a?.label ?? ANY_ANSWER;
 		condition = a?.condition ?? '';
@@ -384,6 +426,7 @@
 		outputError = null;
 	}
 	function openNewAnswer(s: WorkflowStep) {
+		actionError = null;
 		output = { step: s, answer: null, isNew: true };
 		label = '';
 		condition = '';
@@ -417,7 +460,7 @@
 				await applyTarget(s, null, target);
 			}
 			output = null;
-			await load();
+			await load(true);
 		});
 	}
 	async function applyTarget(s: WorkflowStep, answerID: string | null, value: string) {
@@ -435,7 +478,7 @@
 		await run(async () => {
 			await reg.patch(o.step.id, { answers: (o.step.answers ?? []).filter((x) => x.id !== a.id).map((x) => ({ id: x.id, label: x.label })) });
 			output = null;
-			await load();
+			await load(true);
 		});
 	}
 
@@ -474,6 +517,8 @@
 		}
 	};
 
+	/** A dialog hides the page behind it, so a refused write is shown inside it. */
+	const dialogOpen = $derived(promptFor !== null || output !== null || confirmDelete !== null);
 	const preview = (s: WorkflowStep) => (s.prompt ?? '').trim();
 	const dragLine = $derived.by(() => {
 		const g = gesture;
@@ -484,7 +529,7 @@
 </script>
 
 <div class="graph-editor">
-	{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
+	{#if actionError && !dialogOpen}<p class="error" role="alert">{actionError}</p>{/if}
 	{#if loading}
 		<p role="status">Loading steps…</p>
 	{:else if listError}
@@ -501,7 +546,7 @@
 		</div>
 		{#if steps.length === 0}<p class="empty">This workflow has no steps yet.</p>{/if}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="viewport" data-testid="graph" bind:this={viewport} onpointerdown={downBackground} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
+		<div class="viewport" data-testid="graph" bind:this={viewport} onpointerdown={downBackground} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel}>
 			<div class="world" style="transform: translate({pan.x}px, {pan.y}px) scale({zoom})">
 				<svg class="links" width="1" height="1" overflow="visible" aria-hidden={false}>
 					{#each drawn as d (d.link.id)}
@@ -576,6 +621,7 @@
 		<ConfirmDialog title="Prompt of {promptFor.name}" confirmLabel="Save prompt" busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
 			<label class="field">Prompt<textarea rows="12" maxlength="20000" bind:value={promptText}></textarea></label>
 			<label class="field">Skill (optional)<input type="text" list="graph-skill-options" bind:value={skillText} /></label>
+			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 			<datalist id="graph-skill-options">{#each skillNames as n (n)}<option value={n}></option>{/each}</datalist>
 		</ConfirmDialog>
 	{/if}
@@ -596,6 +642,7 @@
 				</select>
 			</label>
 			{#if outputError}<p class="error" role="alert">{outputError}</p>{/if}
+			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 			{#if o.answer}<button type="button" class="button danger" disabled={busy} onclick={removeAnswer}>Remove answer</button>{/if}
 		</ConfirmDialog>
 	{/if}
@@ -604,6 +651,7 @@
 		{@const d = confirmDelete}
 		<ConfirmDialog title="Delete {d.name}?" confirmLabel="Delete step" busyLabel="Deleting…" {busy} oncancel={() => (confirmDelete = null)} onconfirm={() => removeStep(d)}>
 			<p>This removes the step, its answers and every link to or from it.</p>
+			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}
 </div>
