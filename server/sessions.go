@@ -150,6 +150,11 @@ type sessionQueries interface {
 	LatestSessionContextUsage(ctx context.Context, sessionID pgtype.UUID) (sqlc.LatestSessionContextUsageRow, error)
 	// IMM-2958: the owner's opt-in for participants on a subscription session.
 	GetSessionSubscriptionShare(ctx context.Context, sessionID pgtype.UUID) (sqlc.SessionSubscriptionShare, error)
+	// IMM-3057, sessiongoal.go.
+	GetSessionGoal(ctx context.Context, sessionID pgtype.UUID) (sqlc.SessionGoal, error)
+	SetSessionGoal(ctx context.Context, arg sqlc.SetSessionGoalParams) (sqlc.SessionGoal, error)
+	ClearSessionGoal(ctx context.Context, arg sqlc.ClearSessionGoalParams) (sqlc.SessionGoal, error)
+	RecordSessionGoalOutcome(ctx context.Context, arg sqlc.RecordSessionGoalOutcomeParams) (sqlc.SessionGoal, error)
 	SetSessionSubscriptionShare(ctx context.Context, arg sqlc.SetSessionSubscriptionShareParams) error
 	DeleteSessionSubscriptionShare(ctx context.Context, sessionID pgtype.UUID) error
 	// IMM-2959: the caller's own subscriptions and personal default setting.
@@ -615,6 +620,13 @@ func (a *SessionAPI) Create(ctx context.Context, in *CreateConversationInput) (*
 			return nil, huma.Error403Forbidden("starting a session in Auto or Auto-accept edits needs " + rulesCreatePermission.String() + " held by a signed-in person, not a token")
 		}
 	}
+	var goalObjective, goalCriteria string
+	if b.Goal != nil {
+		var gerr error
+		if goalObjective, goalCriteria, gerr = checkedGoal(*b.Goal); gerr != nil {
+			return nil, gerr
+		}
+	}
 	// A repeat of a create whose key the creator already holds in the
 	// project answers that create (IMM-2218), before any check that could
 	// have changed since: a provider deleted or a model no longer allowed
@@ -712,6 +724,16 @@ func (a *SessionAPI) Create(ctx context.Context, in *CreateConversationInput) (*
 		}
 		clearKey()
 		return nil, err
+	}
+	// The goal given at create (IMM-3057), stored before the harness launches.
+	if b.Goal != nil {
+		if _, gerr := a.q.SetSessionGoal(ctx, sqlc.SetSessionGoalParams{SessionID: row.ID, Objective: goalObjective, Criteria: goalCriteria, UpdatedBy: by}); gerr != nil {
+			if _, serr := a.q.SetSessionStatus(ctx, sqlc.SetSessionStatusParams{ID: row.ID, Status: SessionFailed, Generation: row.Generation}); serr != nil {
+				a.log.Warn("session: mark unstarted session failed", zap.Error(serr))
+			}
+			clearKey()
+			return nil, a.internal(ctx, "set session goal", gerr)
+		}
 	}
 	// The first message is recorded before launchSession returns and
 	// before the harness can say Hello, so it is answered here as stored.
@@ -3169,7 +3191,7 @@ type CreateConversationInput struct {
 		Message        string `json:"message" minLength:"1" maxLength:"100000" doc:"The first message, sent once the harness says Hello."`
 		Title          string `json:"title,omitempty" required:"false" maxLength:"200"`
 		// IMM-2218.
-		IdempotencyKey string `json:"idempotency_key,omitempty" required:"false" minLength:"1" maxLength:"255" pattern:"^[!-~]+$" doc:"Optional (IMM-2218). 1 to 255 printable ASCII characters, no space (so no NUL or control character). Kept for 7 days, then a new key. Unique per caller in the project: a repeat of this create with the key answers the first one's session and first message as they are now, with replayed true, and starts nothing. The same key with a different request (any field: sender, message, harness, provider_id, model, title, single_reply, unattended, output_schema, temperature, image_id, attachments) is 422; an attachment counts by its URL without the query string, its media_type and its name, so a re-signed URL replays. A repeat while another server has not yet stored the first message waits up to 10 s, then 409 (try again). If that session ended without storing its first message, the repeat is 410 with idempotency_key_lost at body.idempotency_key: the message is never sent again; use a new key."`
+		IdempotencyKey string `json:"idempotency_key,omitempty" required:"false" minLength:"1" maxLength:"255" pattern:"^[!-~]+$" doc:"Optional (IMM-2218). 1 to 255 printable ASCII characters, no space (so no NUL or control character). Kept for 7 days, then a new key. Unique per caller in the project: a repeat of this create with the key answers the first one's session and first message as they are now, with replayed true, and starts nothing. The same key with a different request (any field: sender, message, harness, provider_id, model, title, single_reply, unattended, output_schema, temperature, image_id, goal, attachments) is 422; an attachment counts by its URL without the query string, its media_type and its name, so a re-signed URL replays. A repeat while another server has not yet stored the first message waits up to 10 s, then 409 (try again). If that session ended without storing its first message, the repeat is 410 with idempotency_key_lost at body.idempotency_key: the message is never sent again; use a new key."`
 		// SingleReply stops the session once the first message's turn
 		// completes (IMM-2222).
 		SingleReply bool `json:"single_reply,omitempty" required:"false" doc:"Stop the session once this first message's turn completes, success or failure, after its turn_completed event and reply are stored, as POST .../stop does, so it ends stopped and its harness is freed. Every follow-up message is refused with 409. Default false."`
@@ -3184,7 +3206,9 @@ type CreateConversationInput struct {
 		Temperature *float64 `json:"temperature,omitempty" required:"false" minimum:"0" maximum:"2" doc:"The sampling temperature for this message's turn (IMM-2219): the turn's main model calls are made with it (other calls, such as a title, are not promised it). Absent: the provider's default, as before. 0 to 2 on ollama and openai_compatible. Refused on an anthropic_api_key provider, whose Claude models take no temperature (use output_schema for repeatable answers). Out of range, on Anthropic, or on a harness that cannot honour it, is 422 naming body.temperature. A per-turn sampling hint only: Huddle still chooses the model."`
 		// Attachments are the message's attachments, by reference (IMM-2220).
 		// ImageID is the harness image it runs (IMM-2483).
-		ImageID     string            `json:"image_id,omitempty" required:"false" maxLength:"64" doc:"The catalog image the session's harness runs (IMM-2483), one the project allows: GET .../images lists them. Omit it (or send it empty) for the project's default image. Kept for the session's life: every resume runs the image its first launch ran, even after the image is removed from the project or its catalog reference changes; the stock image runs the deploy's current stock harness on each launch. An image the project does not allow (removed from it, or never allowed) is 422 naming body.image_id."`
+		ImageID string `json:"image_id,omitempty" required:"false" maxLength:"64" doc:"The catalog image the session's harness runs (IMM-2483), one the project allows: GET .../images lists them. Omit it (or send it empty) for the project's default image. Kept for the session's life: every resume runs the image its first launch ran, even after the image is removed from the project or its catalog reference changes; the stock image runs the deploy's current stock harness on each launch. An image the project does not allow (removed from it, or never allowed) is 422 naming body.image_id."`
+		// Goal is the session's goal from its start (IMM-3057).
+		Goal        *GoalInput        `json:"goal,omitempty" required:"false" doc:"The session's goal from the start (IMM-3057): an objective and free-text criteria that say it is done, as PUT .../goal takes them and checked the same way (422 naming body.goal.objective or body.goal.criteria). Omit it for a session with none; set, edit or clear it later with PUT and DELETE .../goal."`
 		Attachments []AttachmentInput `json:"attachments,omitempty" required:"false" nullable:"false" doc:"Files for this message, of any type, by URL (IMM-2220): at most 20, each fetched once, when the message is accepted, from an origin the server allows (HUDDLE_ATTACHMENT_ORIGINS), each at most 20 MiB and all of them at most 32 MiB. The server sniffs each one's type: an image (PNG, JPEG, WebP, GIF) or a PDF of at most 3750000 bytes goes to the model as a content block after the text when the provider's inline_attachments is true; every other attachment is written as a file into the session's working directory, at attachments/<prompt_id>/<sanitised name>, and named in a note appended to the message. A URL on an origin not allowed, too many, too large, a bad name or a media_type that disagrees with image or PDF bytes is 422, and nothing on an origin not allowed is ever fetched; a host that cannot be reached or answers 5xx is 502. A message with attachments is never folded into a running turn: it waits for its own. A URL's query string is never stored, logged or shown."`
 	}
 }

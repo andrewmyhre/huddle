@@ -253,3 +253,16 @@ type SessionsRouteAlwaysAllowOutput struct {
 		UndeliveredConversations []string                `json:"undelivered_sessions" nullable:"false" doc:"Running conversations of the project that did not take the new list (the send was retried and failed). They keep asking about calls the rule covers until they reconnect or the rules change again."`
 	}
 }
+
+// SessionsRouteSessionGoalInput is SessionGoalInput for the /sessions family.
+type SessionsRouteSessionGoalInput struct {
+	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
+	SessionID string `path:"sessionID" format:"uuid" doc:"Session id."`
+}
+
+// SessionsRouteSetSessionGoalInput is SetSessionGoalInput for the /sessions family.
+type SessionsRouteSetSessionGoalInput struct {
+	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
+	SessionID string `path:"sessionID" format:"uuid" doc:"Session id."`
+	Body      GoalInput
+}
