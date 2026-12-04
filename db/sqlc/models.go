@@ -845,9 +845,9 @@ type WorkflowStep struct {
 	UpdatedBy   string
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
-	ProfileName string
 	CanvasX     pgtype.Float8
 	CanvasY     pgtype.Float8
+	ProfileName string
 }
 
 type WorkflowStepAnswer struct {

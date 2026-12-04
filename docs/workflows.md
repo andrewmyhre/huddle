@@ -1,6 +1,6 @@
 # Workflows
 
-IMM-1997 epic; this page covers the first vertical, IMM-2028 (migration 000079): create, list, read, edit and delete workflows, and the second, IMM-2029 (migration 000081): the steps of a workflow (see *Steps* below). IMM-2030 (migration 000082) links the steps (see *Links* below). IMM-3034 (migration 000098) adds declared inputs, the step profile and the run API (see *Inputs*, *Step profile* and *Runs* below). Nothing executes a step yet, and there are no triggers.
+IMM-1997 epic; this page covers the first vertical, IMM-2028 (migration 000079): create, list, read, edit and delete workflows, and the second, IMM-2029 (migration 000081): the steps of a workflow (see *Steps* below). IMM-2030 (migration 000082) links the steps (see *Links* below). IMM-3034 (migration 000101) adds declared inputs, the step profile and the run API (see *Inputs*, *Step profile* and *Runs* below). Nothing executes a step yet, and there are no triggers.
 
 A workflow is a graph of steps that each send one prompt to an agent harness and branch on the structured answers (see *Workflow* and *Workflow Step* in `docs/plan-high-level.md`). A workflow is a name and a description, plus its steps.
 
@@ -203,7 +203,7 @@ The workflow page's Steps section (`WorkflowEditor.svelte`) opens on the graph c
 
 ## Inputs (IMM-3034)
 
-A workflow declares **named inputs** that the person starting a run fills in (owner decision, 2026-12-04). A step's prompt uses a `{{name}}` placeholder for each, substituted when the run executes the step (the engine, IMM-3035: this story stores and validates, it does not substitute). They are a jsonb array `inputs` on `workflows` (migration 000098), edited with the workflow: `POST` and `PATCH .../workflows` take `inputs`, and every workflow read returns it (an empty list, never null). On `PATCH`, `inputs` is the whole new list, omitted keeps it, null is 422, and an empty list removes them all.
+A workflow declares **named inputs** that the person starting a run fills in (owner decision, 2026-12-04). A step's prompt uses a `{{name}}` placeholder for each, substituted when the run executes the step (the engine, IMM-3035: this story stores and validates, it does not substitute). They are a jsonb array `inputs` on `workflows` (migration 000101), edited with the workflow: `POST` and `PATCH .../workflows` take `inputs`, and every workflow read returns it (an empty list, never null). On `PATCH`, `inputs` is the whole new list, omitted keeps it, null is 422, and an empty list removes them all.
 
 Each input is `{name, label, required, description}`:
 
@@ -239,7 +239,7 @@ A run is stored **`pending`** and stays so until the engine (IMM-3035) picks it 
 
 **The snapshot.** A run stores the workflow as it was when it started (`workflow_runs.snapshot`): its name and description, inputs, steps (name, prompt, skill, profile, position, answers with their ids) and links. It is read in one repeatable-read transaction and is what the engine walks, so editing or deleting the workflow, or a step, never changes a run that has started. That is why the table copies `workflow_name`, why `workflow_id` is `SET NULL` when the workflow is deleted (a run is history and stays), and why `workflow_run_steps.step_id` has no foreign key. The cost is a few KB of jsonb per run, and the list leaves it out. The alternative, resolving steps live, would let an edit change a step mid-run and a deleted step break one.
 
-**Tables** (migration 000098):
+**Tables** (migration 000101):
 
 - `workflow_runs`: `project_id` (cascade), `workflow_id`, `workflow_name`, `status` (`pending`, `running`, `finished`, `failed`, `cancelled`; the last three are final and carry `finished_at`, a CHECK), `inputs` (the values given), `snapshot`, `error`, `started_by`, `cancelled_by`.
 - `workflow_run_steps`: one row per execution of a step, `seq` unique in the run (a step in a review loop runs more than once), the snapshot's `step_id` and `step_name`, `status`, `answer_id` and `answer` (the label chosen, `Any` when none matched, empty until it has answered), `output` (the structured JSON, which later steps receive), `session_id` (the step's own session: one session per step, owner decision) and `error`. `session_id` has **no foreign key**: every foreign key onto `sessions` must cascade (`TestDeleteConversation` pins that), and deleting a session must not delete the record of the run, so a deleted session leaves the id dangling and the run view must tolerate it.

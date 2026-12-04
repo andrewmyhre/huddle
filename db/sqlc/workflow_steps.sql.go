@@ -80,7 +80,7 @@ func (q *Queries) DeleteWorkflowStepAnswersExcept(ctx context.Context, arg Delet
 }
 
 const getWorkflowStep = `-- name: GetWorkflowStep :one
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.profile_name, s.canvas_x, s.canvas_y FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name FROM workflow_steps s
 WHERE s.id = $1 AND s.workflow_id = $2
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $2 AND w.organization_id = $3)
 `
@@ -105,9 +105,9 @@ func (q *Queries) GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.ProfileName,
 		&i.CanvasX,
 		&i.CanvasY,
+		&i.ProfileName,
 	)
 	return i, err
 }
@@ -119,7 +119,7 @@ SELECT $1, w.id, $2, $3, $4, $5,
     $6, $6
 FROM workflows w
 WHERE w.id = $7 AND w.organization_id = $8
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, profile_name, canvas_x, canvas_y
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name
 `
 
 type InsertWorkflowStepParams struct {
@@ -159,9 +159,9 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.ProfileName,
 		&i.CanvasX,
 		&i.CanvasY,
+		&i.ProfileName,
 	)
 	return i, err
 }
@@ -249,7 +249,7 @@ func (q *Queries) ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowS
 
 const listWorkflowSteps = `-- name: ListWorkflowSteps :many
 
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.profile_name, s.canvas_x, s.canvas_y FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name FROM workflow_steps s
 WHERE s.workflow_id = $1
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
 ORDER BY s.position, s.id
@@ -286,9 +286,9 @@ func (q *Queries) ListWorkflowSteps(ctx context.Context, arg ListWorkflowStepsPa
 			&i.UpdatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.ProfileName,
 			&i.CanvasX,
 			&i.CanvasY,
+			&i.ProfileName,
 		); err != nil {
 			return nil, err
 		}
@@ -469,7 +469,7 @@ UPDATE workflow_steps s SET name = $1, prompt = $2,
     skill_name = $3, profile_name = $4, updated_by = $5, updated_at = now()
 WHERE s.id = $6 AND s.workflow_id = $7
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $7 AND w.organization_id = $8)
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, profile_name, canvas_x, canvas_y
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name
 `
 
 type UpdateWorkflowStepParams struct {
@@ -508,9 +508,9 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.ProfileName,
 		&i.CanvasX,
 		&i.CanvasY,
+		&i.ProfileName,
 	)
 	return i, err
 }
