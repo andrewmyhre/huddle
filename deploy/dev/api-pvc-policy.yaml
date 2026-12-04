@@ -3,7 +3,7 @@
 # the Role would let anything running as huddle-go-api create or delete ANY
 # claim in huddle-go-dev, Postgres's included. This policy denies every
 # claim create or delete by that ServiceAccount unless the claim is a
-# project claim: named project-<uuid>-files or project-<uuid>-sessions, with
+# project claim: named project-<uuid>-files, project-<uuid>-sessions or project-<uuid>-vol-<name> (IMM-3027), with
 # label huddle-go/project equal to that uuid. For a delete the stored claim
 # (oldObject) is checked, so the label cannot be forged by the request.
 #
@@ -30,16 +30,26 @@ spec:
   variables:
     - name: claim
       expression: "request.operation == 'DELETE' ? oldObject : object"
+    # IMM-3027: the same allow-list as agents-policy.yaml.
+    - name: allowedVolumeClasses
+      expression: "['longhorn']"
   validations:
     - expression: |-
-        variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions)$') &&
+        variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions|vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?)$') &&
         has(variables.claim.metadata.labels) &&
         'huddle-go/project' in variables.claim.metadata.labels &&
         variables.claim.metadata.labels['huddle-go/project'] == variables.claim.metadata.name.substring(8, 44)
       messageExpression: |-
         'huddle-go-api may only ' + request.operation.lowerAscii() +
-        ' project claims (project-<uuid>-files or -sessions, labelled huddle-go/project=<uuid>), not ' +
+        ' project claims (project-<uuid>-files, -sessions or -vol-<name>, labelled huddle-go/project=<uuid>), not ' +
         variables.claim.metadata.name
+      reason: Forbidden
+    # Create only: a project volume's class is on the allow-list (IMM-3027).
+    - expression: |-
+        request.operation != 'CREATE' || !variables.claim.metadata.name.contains('-vol-') || (
+          has(object.spec.storageClassName) &&
+          object.spec.storageClassName in variables.allowedVolumeClasses)
+      message: a project volume claim must use an allowed storage class
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

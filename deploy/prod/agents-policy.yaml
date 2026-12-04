@@ -30,7 +30,9 @@
 # Secret in the namespace, such as the files broker's token.
 #
 # huddle-go-prod-api-agents-claims: only project claims, named project-<uuid>-files
-# or -sessions and labelled with that uuid, and a Claude subscription's auth
+# or -sessions, or a volume project-<uuid>-vol-<name> (IMM-3027: name a DNS
+# label of 1 to 14 characters, labelled huddle-go/volume-kind=extra, created
+# only in a class on the allow-list below), all labelled with that uuid, and a Claude subscription's auth
 # claim (IMM-2965): claude-auth-<uuid>, labelled huddle-go/claude-subscription
 # with that uuid, class longhorn, ReadWriteMany, at most 128Mi; on create, no volumeName,
 # selector, dataSource or dataSourceRef, so a claim cannot bind or clone an
@@ -205,7 +207,12 @@ spec:
         object.spec.volumes.all(v,
           (has(v.persistentVolumeClaim) &&
             (v.persistentVolumeClaim.claimName == 'project-' + variables.project + '-files' ||
-             v.persistentVolumeClaim.claimName == 'project-' + variables.project + '-sessions')) ||
+             v.persistentVolumeClaim.claimName == 'project-' + variables.project + '-sessions' ||
+             // A project volume (IMM-3027): project-<this uuid>-vol-<name>, the name a
+             // DNS label of at most 14 characters. Another project's prefix never matches.
+             (variables.project != '' &&
+              v.persistentVolumeClaim.claimName.startsWith('project-' + variables.project + '-vol-') &&
+              v.persistentVolumeClaim.claimName.substring(size('project-' + variables.project + '-vol-')).matches('^[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?$')))) ||
           // A subscription's auth volume (IMM-2961), only under its own
           // huddle-go/subscription label, which must be a uuid.
           (has(v.persistentVolumeClaim) && variables.subscription != '' &&
@@ -225,7 +232,7 @@ spec:
             v.projected.sources.exists(s, has(s.configMap) && s.configMap.name == 'kube-root-ca.crt') &&
             v.projected.sources.exists(s, has(s.downwardAPI) && size(s.downwardAPI.items) == 1 &&
               s.downwardAPI.items[0].fieldRef.fieldPath == 'metadata.namespace')))
-      message: a harness pod may only mount its own project's claims (project-<uuid>-files or -sessions, uuid from its huddle-go/project label), its own subscription's auth claim (claude-auth-<uuid>, uuid from its huddle-go/subscription label), emptyDirs and, with its own proj-<uuid> ServiceAccount, the one kube-api-access token volume
+      message: a harness pod may only mount its own project's claims (project-<uuid>-files, -sessions or -vol-<name>, uuid from its huddle-go/project label), its own subscription's auth claim (claude-auth-<uuid>, uuid from its huddle-go/subscription label), emptyDirs and, with its own proj-<uuid> ServiceAccount, the one kube-api-access token volume
       reason: Forbidden
     - expression: |-
         object.spec.containers.all(c,
@@ -314,6 +321,16 @@ spec:
     # A subscription's auth claim (IMM-2965), or false for any other name.
     - name: authClaim
       expression: "variables.claim.metadata.name.startsWith('claude-auth-')"
+    # A project volume (IMM-3027): project-<uuid>-vol-<name>, name a DNS label
+    # of 1 to 14 characters (63 less 8 + 36 + 5 for the rest).
+    - name: volClaim
+      expression: "variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?$')"
+    # The storage classes a project volume may use (IMM-3027), a list here
+    # because the API's own account cannot be trusted to supply it. To allow
+    # another class, add it here, re-apply this policy (README.md) and add it
+    # to HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES.
+    - name: allowedVolumeClasses
+      expression: "['longhorn']"
   validations:
     # Two shapes of claim, nothing else: a project's (project-<uuid>-files or
     # -sessions, labelled huddle-go/project=<uuid>) and a Claude subscription's
@@ -324,13 +341,19 @@ spec:
         has(variables.claim.metadata.labels) &&
         'huddle-go/project' in variables.claim.metadata.labels &&
         variables.claim.metadata.labels['huddle-go/project'] == variables.claim.metadata.name.substring(8, 44) ||
+        variables.volClaim &&
+        has(variables.claim.metadata.labels) &&
+        'huddle-go/project' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/project'] == variables.claim.metadata.name.substring(8, 44) &&
+        'huddle-go/volume-kind' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/volume-kind'] == 'extra' ||
         variables.claim.metadata.name.matches('^claude-auth-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') &&
         has(variables.claim.metadata.labels) &&
         'huddle-go/claude-subscription' in variables.claim.metadata.labels &&
         variables.claim.metadata.labels['huddle-go/claude-subscription'] == variables.claim.metadata.name.substring(12, 48)
       messageExpression: |-
         'huddle-go-api may only ' + request.operation.lowerAscii() +
-        ' project claims (project-<uuid>-files or -sessions, labelled huddle-go/project=<uuid>) and subscription auth claims (claude-auth-<uuid>, labelled huddle-go/claude-subscription=<uuid>), not ' +
+        ' project claims (project-<uuid>-files, -sessions or -vol-<name>, labelled huddle-go/project=<uuid>) and subscription auth claims (claude-auth-<uuid>, labelled huddle-go/claude-subscription=<uuid>), not ' +
         variables.claim.metadata.name
       reason: Forbidden
     # Create only, and only for a subscription's auth claim: the one class
@@ -351,6 +374,15 @@ spec:
           quantity(object.spec.resources.requests['storage']).compareTo(quantity('128Mi')) <= 0 &&
           quantity(object.spec.resources.requests['storage']).isGreaterThan(quantity('0')))
       message: a subscription auth claim must use storage class longhorn, access mode ReadWriteMany and request at most 128Mi
+      reason: Forbidden
+    # Create only, and only for a project volume (IMM-3027): its class must be
+    # on the allow-list. No class at all is refused too (the cluster default
+    # could be any class).
+    - expression: |-
+        request.operation != 'CREATE' || !variables.volClaim || (
+          has(object.spec.storageClassName) &&
+          object.spec.storageClassName in variables.allowedVolumeClasses)
+      message: a project volume claim must use an allowed storage class (the allowedVolumeClasses list in this policy)
       reason: Forbidden
     # Create only: a bound claim being deleted has a volumeName.
     - expression: |-
