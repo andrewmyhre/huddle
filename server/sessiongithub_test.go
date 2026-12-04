@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -500,6 +501,13 @@ func TestRepoClonesUnsupportedNoticePredicate(t *testing.T) {
 	}
 	if n := repoClonesUnsupportedNotice(one, &harnessv1.Hello{Capabilities: &harnessv1.Capabilities{RepoClones: true}}); n != nil {
 		t.Errorf("capable: %v", n)
+	}
+	var many []RepoClone
+	for i := 1; i <= 7; i++ {
+		many = append(many, RepoClone{Repository: "acme/r" + strconv.Itoa(i)})
+	}
+	if m := repoClonesUnsupportedNotice(many, &harnessv1.Hello{}); m == nil || !strings.Contains(m.Text, "acme/r5, and 2 more was not cloned") || strings.Contains(m.Text, "acme/r6") {
+		t.Fatalf("seven clones: want five names and 2 more, got %+v", m)
 	}
 	n := repoClonesUnsupportedNotice(one, &harnessv1.Hello{})
 	if n == nil || n.Code != NoticeRepoClonesUnsupported || !strings.Contains(n.Text, "acme/api was not cloned") {

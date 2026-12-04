@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/integrations/github"
@@ -267,8 +267,13 @@ func repoClonesUnsupportedNotice(clones []RepoClone, h *harnessv1.Hello) *Sessio
 	if len(clones) == 0 || h.GetCapabilities().GetRepoClones() {
 		return nil
 	}
-	names := make([]string, 0, len(clones))
-	for _, c := range clones {
+	const shown = 5
+	names := make([]string, 0, shown+1)
+	for i, c := range clones {
+		if i == shown {
+			names = append(names, "and "+strconv.Itoa(len(clones)-shown)+" more")
+			break
+		}
 		names = append(names, c.Repository)
 	}
 	return &SessionNotice{Code: NoticeRepoClonesUnsupported, Text: "This session's image does not clone repositories: " + strings.Join(names, ", ") + " was not cloned. Rebuild the image on the current harness (docker/build.sh)."}
