@@ -125,6 +125,8 @@ type deps struct {
 	workflowSteps *server.WorkflowStepAPI
 	// workflowRuns is a project's runs of its organization's workflows (IMM-3034).
 	workflowRuns *server.WorkflowRunAPI
+	// workflowEngine executes them (IMM-3035); begun by hub.go with sessions.
+	workflowEngine *server.WorkflowEngine
 	// tierRules serves the organization and install always-allow rule routes and a project's switch-offs (IMM-2906).
 	tierRules *server.TierPermissionRuleAPI
 	// tierPermissionMode serves the organization and install default permission mode (IMM-2928).

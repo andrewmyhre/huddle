@@ -503,8 +503,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	d.profiles = server.NewProfileAPI(pool, log)
 	d.workflows = server.NewWorkflowAPI(pool, log)
 	d.workflowSteps = server.NewWorkflowStepAPI(pool, log)
-	// The engine (IMM-3035) replaces the no-op runner with WithRunner.
-	d.workflowRuns = server.NewWorkflowRunAPI(pool, log)
+	// The engine (IMM-3035) executes the runs; hub.go begins it once sessions run.
+	stepRunner := server.NewSessionStepRunner(d.sessionAPI, pool)
+	d.workflowEngine = server.NewWorkflowEngine(pool, stepRunner, stepRunner.MayHold, log)
+	d.workflowRuns = server.NewWorkflowRunAPI(pool, log).WithRunner(d.workflowEngine)
 	d.tierRules = server.NewTierPermissionRuleAPI(pool, log).WithRuleDelivery(d.sessionAPI)
 	d.tierPermissionMode = server.NewTierPermissionModeAPI(pool, log)
 	d.projectHuddleMail = server.NewProjectHuddleMailAPI(pool, log).WithRulesChanged(d.sessionAPI.RevokeRules)

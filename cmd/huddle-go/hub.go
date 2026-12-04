@@ -102,6 +102,9 @@ func runBackground(ctx context.Context, d deps, cfg settings.Config, log *zap.Lo
 		convCtx, convCancel := context.WithCancel(ctx)
 		defer func() {
 			convCancel()
+			if d.workflowEngine != nil {
+				d.workflowEngine.Wait()
+			}
 			d.sessionAPI.Wait()
 			if d.mcpClient != nil {
 				d.mcpClient.Close()
@@ -110,6 +113,14 @@ func runBackground(ctx context.Context, d deps, cfg settings.Config, log *zap.Lo
 		if err := d.sessionAPI.Start(convCtx, server.HubLauncher(hb.hub)); err != nil {
 			log.Error("sessions failed to start", zap.Error(err))
 			return err
+		}
+		if d.workflowEngine != nil {
+			// After the sessions' sweep, so a step whose session the last
+			// server left running reads as interrupted, not live.
+			if err := d.workflowEngine.Begin(convCtx); err != nil {
+				log.Error("workflow engine failed to start", zap.Error(err))
+				return err
+			}
 		}
 	}
 	if d.claudeLogin != nil {
