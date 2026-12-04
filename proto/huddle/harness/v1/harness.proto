@@ -491,7 +491,8 @@ message RepoCloneReport {
   string repository = 1;
   // path is where it lives in the session, /repos/<folder>.
   string path = 2;
-  // status is "cloned", "updated" or "failed".
+  // status is "cloning" (progress, sent as the clone starts and replaced by
+  // the outcome), "cloned", "updated" or "failed".
   string status = 3;
   // reason says why a clone failed. It never carries a token or a URL with
   // credentials: the harness scrubs it, and the server scrubs it again.

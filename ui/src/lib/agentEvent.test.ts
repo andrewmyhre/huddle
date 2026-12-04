@@ -181,6 +181,32 @@ describe('sessionStream shows the repository clone audit (IMM-3041)', () => {
 		expect(entries.every((e) => isVisible(e, off))).toBe(true);
 	});
 
+	it('shows a cloning line until its final line replaces it, keyed by repository and path (IMM-3043)', () => {
+		const at = '2026-12-04T00:00:01Z';
+		const live = sessionStream([], [clone(1, at, { repository: 'acme/api', path: '/repos/api', status: 'cloning' })]);
+		expect(live.map((e) => e.detail)).toEqual(['Cloning acme/api\u2026']);
+		expect(live[0].result?.failed).toBe(false);
+		const done = sessionStream(
+			[],
+			[
+				clone(1, at, { repository: 'acme/api', path: '/repos/api', status: 'cloning' }),
+				clone(2, at, { repository: 'acme/web', path: '/repos/web', status: 'cloning' }),
+				clone(3, at, { repository: 'acme/api', path: '/repos/api', status: 'cloned' }),
+				clone(4, at, { repository: 'acme/web', path: '/repos/web', status: 'failed', reason: 'skipped' })
+			]
+		);
+		expect(done.map((e) => e.detail)).toEqual(['Cloned acme/api to /repos/api \u2713', 'Failed: skipped (acme/web at /repos/web) \u2717']);
+		// The same repository at another path is another line.
+		const two = sessionStream(
+			[],
+			[
+				clone(1, at, { repository: 'acme/api', path: '/repos/api', status: 'cloning' }),
+				clone(2, at, { repository: 'acme/api', path: '/repos/api-2', status: 'cloned' })
+			]
+		);
+		expect(two.map((e) => e.detail)).toEqual(['Cloning acme/api\u2026', 'Cloned acme/api to /repos/api-2 \u2713']);
+	});
+
 	it('puts the audit at the start of the session even when it was reported after the first message', () => {
 		const msg = { n: 1, message: 'hello', prompt_id: 'conv-c-1', turn_id: '', sent_at: '2026-12-04T00:00:00Z', completed_at: null, consumed_at: null, queued: false } as unknown as SessionMessage;
 		const entries = sessionStream([msg], [clone(1, '2026-12-04T00:00:05Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' })]);

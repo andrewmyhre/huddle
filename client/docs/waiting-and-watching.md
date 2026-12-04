@@ -231,7 +231,7 @@ Each kind's struct is in `client/events.go`. The raw `Event` that `Any` and `Lis
 | `state_changed`, `agent_finished` | `StateChanged`, `AgentFinished` | an agent's state, and its end |
 | `hook`, `progress`, `usage`, `task_updated`, `compaction`, `workspace_changed` | the same names | observation |
 | `hello`, `heartbeat`, `snapshot` | `Hello`, `Heartbeat`, `Snapshot` | the harness itself: its capabilities, liveness, and a full view of its agent tree |
-| `repo_clone` | `RepoCloneReport` | a linked repository was `cloned`, `updated` or `failed` (with a `Reason`) into the session under `/repos/`; the harness's `repo_clone_report`, stored under the shorter kind |
+| `repo_clone` | `RepoCloneReport` | a linked repository was `cloning` (started; the final report of the same `Repository` and `Path` replaces it), `cloned`, `updated` or `failed` (with a `Reason`) into the session under `/repos/`; the harness's `repo_clone_report`, stored under the shorter kind |
 
 
 `Hello` carries the harness's `Capabilities`: what it can report and do, such as `StructuredOutput`, `Unattended`, `FreshTurns`, `Temperature`, `InlineMediaTypes` and `AttachmentFiles`. The server checks the ones a request needs before it sends the message, so you rarely need them, but they say why a session ended `failed` before a message was sent. `PermissionRequested` and the question events are in [Questions and permissions](questions-and-permissions.md).

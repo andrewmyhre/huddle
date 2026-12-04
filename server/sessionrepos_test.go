@@ -229,6 +229,8 @@ func TestRepoCloneReportIsStoredScrubbed(t *testing.T) {
 	sendRepoClone(s, "acme/x", "/etc/passwd", "cloned", "")
 	sendRepoClone(s, "acme/x", "/repos/../etc", "cloned", "")
 	sendRepoClone(s, "acme/x", "/repos/x", "exploded", "")
+	sendRepoClone(s, "acme/x", "/repos/x", "Cloning", "")
+	sendRepoClone(s, "acme/x", "/repos/x", "", "")
 	sendRepoClone(s, "", "/repos/x", "cloned", "")
 	rig.barrier(t, s, c.ID)
 	got := rig.repoCloneEvents(c.ID)
@@ -240,6 +242,28 @@ func TestRepoCloneReportIsStoredScrubbed(t *testing.T) {
 	}
 	if !strings.Contains(got[1], `"status":"failed"`) || !strings.Contains(got[1], "[redacted]") || strings.Contains(got[1], secret) {
 		t.Errorf("failed event = %s", got[1])
+	}
+}
+
+// A cloning report is progress (IMM-3043), stored ahead of its final one, in order.
+// Kills: leaving `cloning` out of the allow-list (dropped).
+func TestRepoCloneProgressIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newActivityRig(t, &sessionPlan{hang: map[int]bool{1: true}})
+	c := rig.create(t, "go")
+	s := rig.liveSession(t)
+	sendRepoClone(s, "acme/api", "/repos/api", "cloning", "")
+	sendRepoClone(s, "acme/api", "/repos/api", "cloned", "")
+	rig.barrier(t, s, c.ID)
+	got := rig.repoCloneEvents(c.ID)
+	if len(got) != 2 {
+		t.Fatalf("stored %d repo_clone events, want 2: %v", len(got), got)
+	}
+	if got[0] != `{"repo_clone":{"repository":"acme/api","path":"/repos/api","status":"cloning"}}` {
+		t.Errorf("cloning event = %s", got[0])
+	}
+	if got[1] != `{"repo_clone":{"repository":"acme/api","path":"/repos/api","status":"cloned"}}` {
+		t.Errorf("cloned event = %s", got[1])
 	}
 }
 

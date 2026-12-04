@@ -472,6 +472,8 @@ export function repoCloneText(c: { repository?: string; path?: string; status?: 
 	const repo = c?.repository ?? '';
 	const path = c?.path ?? '';
 	switch (c?.status) {
+		case 'cloning':
+			return `Cloning ${repo}\u2026`;
 		case 'cloned':
 			return `Cloned ${repo} to ${path} \u2713`;
 		case 'updated':
@@ -516,9 +518,19 @@ function fromEvent(e: LabEvent, names: Names): StreamEntry {
 export function sessionStream(messages: SessionMessage[], events: LabEvent[], live = true): StreamEntry[] {
 	// Events are in seq order, so a tool or agent is named before it finishes.
 	const names: Names = { tools: new Map(), agents: new Map() };
+	// A repository's `cloning` line is replaced by its final one (IMM-3043),
+	// keyed by repository and path: only the last report of each stays.
+	const lastClone = new Map<string, number>();
+	const cloneKey = (e: LabEvent) => {
+		const c = (e.event as AgentEventJSON | null)?.repo_clone;
+		return `${c?.repository ?? ''}\u0000${c?.path ?? ''}`;
+	};
+	for (const e of events) if (e.kind === 'repo_clone') lastClone.set(cloneKey(e), e.seq);
 	const all = [
 		...messages.map((m, i) => ({ entry: fromMessage(m, live), rank: 0, i })),
-		...events.filter((e) => e.kind !== 'heartbeat').map((e, i) => ({ entry: fromEvent(e, names), rank: 1, i }))
+		...events
+			.filter((e) => e.kind !== 'heartbeat' && (e.kind !== 'repo_clone' || lastClone.get(cloneKey(e)) === e.seq))
+			.map((e, i) => ({ entry: fromEvent(e, names), rank: 1, i }))
 	];
 	const ms = (iso: string) => {
 		const t = Date.parse(iso);

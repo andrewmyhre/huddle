@@ -22,6 +22,10 @@ const repoCloneEventKind = "repo_clone"
 
 // The statuses of a clone report.
 const (
+	// RepoCloning is progress, not an outcome (IMM-3043): the harness sends it
+	// as a repository's clone starts, and its final status replaces it in the
+	// session view.
+	RepoCloning = "cloning"
 	RepoCloned  = "cloned"
 	RepoUpdated = "updated"
 	RepoFailed  = "failed"
@@ -31,8 +35,9 @@ const (
 	maxRepoCloneReason = 300
 	maxRepoCloneName   = 200
 	// maxRepoCloneEvents bounds the reports one run stores: a harness sends
-	// one per linked repository, so a flood is a bug or an attack.
-	maxRepoCloneEvents = 100
+	// two per linked repository (cloning, then the outcome), so a flood is a
+	// bug or an attack.
+	maxRepoCloneEvents = 200
 )
 
 // RepoCloneEvent is the stored event body, {"repo_clone": {...}}.
@@ -76,7 +81,7 @@ func (r *sessionRun) recordRepoClone(c *harnessv1.RepoCloneReport) {
 		ev.Reason = cleanRepoCloneText(c.GetReason(), maxRepoCloneReason, r.scrub.text)
 	}
 	switch {
-	case ev.Status != RepoCloned && ev.Status != RepoUpdated && ev.Status != RepoFailed,
+	case ev.Status != RepoCloning && ev.Status != RepoCloned && ev.Status != RepoUpdated && ev.Status != RepoFailed,
 		ev.Repository == "", !strings.HasPrefix(ev.Path, volumes.SessionReposPath+"/"), strings.Contains(ev.Path, ".."):
 		r.log.Warn("session: a malformed repository clone report was dropped")
 		return
