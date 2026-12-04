@@ -75,14 +75,16 @@ describe('one workflow (IMM-2028)', () => {
 		stub(async () => flow);
 		const org = renderTab(Page, { me: acmeOwner });
 		const steps = await screen.findByRole('region', { name: 'Steps' });
+		await fireEvent.click(within(steps).getByRole('button', { name: 'List' }));
 		expect(stepsMock).toHaveBeenCalledWith(acme.id, flow.id);
 		expect(await within(steps).findByText('Code', { selector: '.name' })).toBeTruthy();
 		expect(within(steps).getByRole('button', { name: 'Add a step' })).toBeTruthy();
 		org.unmount();
 		renderTab(Page, { me: acmeManager });
 		const readOnly = await screen.findByRole('region', { name: 'Steps' });
+		await fireEvent.click(within(readOnly).getByRole('button', { name: 'List' }));
 		expect(await within(readOnly).findByText('Code', { selector: '.name' })).toBeTruthy();
-		expect(within(readOnly).queryByRole('button')).toBeNull();
+		expect(within(readOnly).queryByRole('button', { name: /^(Add a step|Edit|Move|Delete)/ })).toBeNull();
 	});
 
 	it('offers the organization’s skills to someone who may read them and the install’s to a global Admin, and nothing to a Workflow Manager', async () => {
@@ -93,6 +95,7 @@ describe('one workflow (IMM-2028)', () => {
 			skillsMock.mockClear();
 			const r = renderTab(Page, { me });
 			const steps = await screen.findByRole('region', { name: 'Steps' });
+			await fireEvent.click(within(steps).getByRole('button', { name: 'List' }));
 			await within(steps).findByText('Code', { selector: '.name' });
 			await fireEvent.click(within(steps).getByRole('button', { name: 'Add a step' }));
 			await new Promise((res) => setTimeout(res, 20));
