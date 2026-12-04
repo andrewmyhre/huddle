@@ -680,6 +680,19 @@ type UserClaudeSubscription struct {
 	LoginErrorAt   pgtype.Timestamptz
 }
 
+type UserIntegrationConnection struct {
+	ID               pgtype.UUID
+	UserID           string
+	IntegrationID    pgtype.UUID
+	ExternalID       string
+	ExternalLabel    string
+	Scopes           []string
+	TokensCiphertext []byte
+	Status           string
+	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
+}
+
 type UserSetting struct {
 	UserID               string
 	ShowMessages         bool

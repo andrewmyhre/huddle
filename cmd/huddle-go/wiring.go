@@ -230,6 +230,7 @@ func specDeps(cd app.Deps) deps {
 		organizationEmail:        server.NewOrganizationEmailAPI(nil, nil, nil),
 		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
 		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
+		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
 		userSettings:             server.NewUserSettingsAPI(nil, nil),
 		projectFiles:             server.NewProjectFilesAPI(nil, nil),
@@ -549,6 +550,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// integrations is empty until a story registers one, and their secrets are
 	// sealed with the same credentials key.
 	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log)
+	// A person's own connections to them (IMM-3002), sealed with the same key.
+	d.userIntegrations = server.NewUserIntegrationsAPI(pool, box, log)
 	// The built-in Huddle Mail MCP server (IMM-2754): listed at launch for a
 	// project that opted in, and answered by the proxy itself through the
 	// organization's email backend.

@@ -9233,6 +9233,87 @@
         ],
         "type": "object"
       },
+      "UserIntegrationConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "integration_id": {
+            "description": "The organization's integration this connection belongs to.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The integration kind, such as google or slack.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The account as the provider names it, such as an email address.",
+            "type": "string"
+          },
+          "organization_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "needs_reauth: the provider refused the stored token, so connect again.",
+            "enum": [
+              "connected",
+              "needs_reauth"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "integration_id",
+          "organization_id",
+          "kind",
+          "label",
+          "scopes",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "UserIntegrationConnectionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/UserIntegrationConnection"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "connections"
+        ],
+        "type": "object"
+      },
       "UserSettings": {
         "additionalProperties": false,
         "properties": {
@@ -12657,6 +12738,75 @@
         "summary": "Return the signed-in user",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/api/v1/me/integrations": {
+      "get": {
+        "description": "The accounts you have connected to an organization's integration (your Google account, your Slack user): the kind, the account label, the scopes and the status. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.",
+        "operationId": "list-my-integration-connections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserIntegrationConnectionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List your integration connections",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/me/integrations/{connectionID}": {
+      "delete": {
+        "description": "Deletes the connection and its stored tokens and answers 204. A connection that is not yours is 404. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.",
+        "operationId": "revoke-my-integration-connection",
+        "parameters": [
+          {
+            "description": "The connection's id.",
+            "in": "path",
+            "name": "connectionID",
+            "required": true,
+            "schema": {
+              "description": "The connection's id.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke one of your integration connections",
+        "tags": [
+          "integrations"
         ]
       }
     },

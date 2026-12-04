@@ -267,6 +267,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/admin/projects/{targetProjectID}/egress-grants/{entryID}": true,
 		// The caller's own Claude subscriptions (IMM-2956).
 		"/api/v1/me/subscriptions": true, "/api/v1/me/subscriptions/{subscriptionID}": true,
+		// The caller's own integration connections (IMM-3002).
+		"/api/v1/me/integrations": true, "/api/v1/me/integrations/{connectionID}": true,
 		// An organization's workflows (IMM-2028).
 		"/api/v1/orgs/{orgID}/workflows": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}": true,
 		// A workflow's steps (IMM-2029).
