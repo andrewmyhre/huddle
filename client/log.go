@@ -105,7 +105,7 @@ func eventLevel(kind string, p logPayload) slog.Level {
 			return slog.LevelError
 		}
 		return slog.LevelInfo
-	case "hello", "agent_started", "tool_started", "tool_finished", "turn_started", "message",
+	case "hello", "repo_clone", "agent_started", "tool_started", "tool_finished", "turn_started", "message",
 		"compaction", "workspace_changed", "task_updated", "permission_resolved", "question_answered":
 		return slog.LevelInfo
 	}

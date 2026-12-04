@@ -48,6 +48,7 @@ type Handlers struct {
 	Hello                  func(Hello) error
 	Heartbeat              func(Heartbeat) error
 	Snapshot               func(Snapshot) error
+	RepoCloneReport        func(RepoCloneReport) error
 	// Any gets every event, as ListEvents answers it, those of a kind
 	// this client does not know included.
 	Any func(Event) error
@@ -592,6 +593,10 @@ func (w *watcher) deliver(s storedEvent, env envelope) error {
 			err = decodeHarness(h.Heartbeat, p, meta)
 		case "snapshot":
 			err = decodeHarness(h.Snapshot, p, meta)
+		case "repo_clone":
+			// The server files the harness's repo_clone_report under the
+			// kind repo_clone, with the body {"repo_clone": {...}}.
+			err = decodeHarness(h.RepoCloneReport, p, meta)
 		}
 	default:
 		switch s.Kind {
