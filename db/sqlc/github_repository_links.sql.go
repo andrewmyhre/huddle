@@ -85,6 +85,48 @@ func (q *Queries) ListGitHubRepositoryLinkProjects(ctx context.Context, arg List
 	return items, nil
 }
 
+const listProjectGitHubRepositoryLinks = `-- name: ListProjectGitHubRepositoryLinks :many
+SELECT l.resource_id, l.resource_external_id
+FROM project_integration_links l
+JOIN organization_integrations i ON i.id = l.integration_id
+JOIN projects p ON p.id = l.project_id AND p.organization_id = i.organization_id
+WHERE l.project_id = $1
+  AND i.kind = 'github'
+  AND l.resource_kind = 'repository'
+ORDER BY l.resource_id
+`
+
+type ListProjectGitHubRepositoryLinksRow struct {
+	ResourceID         string
+	ResourceExternalID string
+}
+
+// The repositories a project has linked through its organization's GitHub
+// integration (IMM-3003), for the huddle_github tools. The name is the
+// lowercased "owner/name" and external_id GitHub's numeric repository id as
+// text. Resolved server-side from the session's project on every call, never
+// from tool input. Only links of the organization's own GitHub row count: the
+// join to projects drops a link whose integration is in another organization.
+func (q *Queries) ListProjectGitHubRepositoryLinks(ctx context.Context, projectID pgtype.UUID) ([]ListProjectGitHubRepositoryLinksRow, error) {
+	rows, err := q.db.Query(ctx, listProjectGitHubRepositoryLinks, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectGitHubRepositoryLinksRow
+	for rows.Next() {
+		var i ListProjectGitHubRepositoryLinksRow
+		if err := rows.Scan(&i.ResourceID, &i.ResourceExternalID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const renameGitHubRepositoryLinks = `-- name: RenameGitHubRepositoryLinks :execrows
 UPDATE project_integration_links l
 SET resource_id = $1, resource_label = $2

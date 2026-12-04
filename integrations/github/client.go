@@ -124,7 +124,10 @@ func (Token) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil 
 // (permission to "read" or "write"). Empty means the installation's own.
 type TokenOptions struct {
 	Repositories []string
-	Permissions  map[string]string
+	// RepositoryIDs narrows by GitHub's numeric repository id, which survives
+	// a rename; it is sent as repository_ids (IMM-3004).
+	RepositoryIDs []int64
+	Permissions   map[string]string
 }
 
 // APIError is a non-2xx answer from GitHub. Message is already shortened and
@@ -221,6 +224,9 @@ func (c *Client) InstallationToken(ctx context.Context, id int64, opts TokenOpti
 	body := map[string]any{}
 	if len(opts.Repositories) > 0 {
 		body["repositories"] = opts.Repositories
+	}
+	if len(opts.RepositoryIDs) > 0 {
+		body["repository_ids"] = opts.RepositoryIDs
 	}
 	if len(opts.Permissions) > 0 {
 		body["permissions"] = opts.Permissions

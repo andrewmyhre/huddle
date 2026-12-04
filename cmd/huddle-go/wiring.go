@@ -581,6 +581,9 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 			// Which projects follow a repository (IMM-2983).
 			gh.WithRepositoryLinks(server.NewGitHubRepositoryLinks(pool).WithLogger(log))
 			gh.WithEventSink(server.NewGitHubPullRequests(pool, log))
+			// Every launch and resume mints a token narrowed to the project's
+			// linked repositories (IMM-3004).
+			d.sessionAPI.WithGitHubAccess(server.NewGitHubSessionAccess(pool, gh, log))
 		}
 	}
 	for _, problem := range integrationGlobal.Problems() {
@@ -604,6 +607,16 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	huddleMail := server.NewHuddleMail(q, d.organizationEmail.SenderFor, fileReaderOf(folders, log), log)
 	if err := d.sessionAPI.SetHuddleMail(huddleMail); err != nil {
 		return fmt.Errorf("register Huddle Mail: %w", err)
+	}
+	// The built-in huddle_github server (IMM-3003): listed for a project whose
+	// organization has the GitHub App installed and that has linked a
+	// repository, and answered by the proxy itself through the App.
+	if i, err := integrationKinds.Get(integrations.KindGitHub); err == nil {
+		if gh, ok := i.(*github.GitHub); ok {
+			if err := d.sessionAPI.SetHuddleGitHub(server.NewHuddleGitHub(q, gh, log)); err != nil {
+				return fmt.Errorf("register huddle_github: %w", err)
+			}
+		}
 	}
 	d.sessionAPI.WithBuiltinMCPServers(d.mcpStore.EnabledNames)
 	d.sessionAPI.WithInstructions(d.projectInstructions.LaunchInstructions)

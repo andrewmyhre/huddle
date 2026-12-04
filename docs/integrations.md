@@ -122,6 +122,20 @@ Without this config the kind is listed as "needs operator configuration" and can
 
 **Client.** `github.Client` signs the App JWT (RS256, `iss` the App id, `iat` 60 seconds back, `exp` nine minutes ahead), reads `GET /app/installations/{id}` and mints installation tokens (`POST .../access_tokens`, optionally narrowed by `repositories` and `permissions`). A token is never stored or logged; `Token` prints and marshals as redacted and only `Reveal` returns it. `Test` reports whether the global config is present and, once installed, whether GitHub still answers for the installation.
 
+### Git access in a session (IMM-3004, ADR 0004 section 8.2 option B)
+
+A session of a project with linked repositories under an enabled, installed, not-suspended GitHub integration gets a scoped installation token in its pod's env. It is minted at every launch: a create, a dispatched sub-agent, a resume and a restart (`SessionAPI.withGitHubAccess`, beside `withMounts`), so a link removed since applies from the next launch.
+
+- *Scope.* One token per launch, narrowed to exactly the project's linked repositories (by numeric repository id when every link stored one, otherwise by name; never the installation's whole set) and to `contents: write`, `pull_requests: write`, `metadata: read`. Never `workflows` or `administration`. The App must hold those permissions; GitHub refuses a request for one it does not, and the mint then fails rather than widening. No links, no installation, a turned-off or suspended integration: no token and no GitHub env.
+- *Delivery.* The way every project secret travels: `runtime.Spec.Env`, which the Kubernetes driver puts in the per-launch Secret. The env is `GH_TOKEN` (for `gh`), `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0` (an `http.https://github.com/.extraheader` so plain `git push` authenticates, as `flow_git` does for one process; skipped when the env already has a `GIT_CONFIG_COUNT`), `HUDDLE_GITHUB_TOKEN_EXPIRES_AT` and `HUDDLE_GITHUB_REPOSITORIES`. The token and its encodings are added to the run's scrubber and the harness's redaction names. It is not a file in the pod, so nothing persists past the pod.
+- *Never stored.* The token lives in the launch plan (`gitHubLaunch`, which prints and marshals as redacted) and the spec. It is in no table, event, stored session row or log line; `server/sessiongithub_test.go` scans every public table, the stored events and rows and the logs.
+- *Expiry.* An installation token lasts one hour (GitHub's rule). A session that runs longer has a pod whose pushes fail with 401 until its next launch; a resume or restart mints a new one. There is no refresh inside a running pod: ADR 0004 option C (a credential helper that asks the API) is deferred, and it would hand the token to a prompt-injected agent as readily as the env does, so it only shortens a token's life. `HUDDLE_GITHUB_TOKEN_EXPIRES_AT` lets an agent tell an expired token from a refused one.
+- *A mint failure.* The launch goes ahead without git access and the session's first event is a notice: `github_unavailable` (GitHub, the App or a store read failed) or `github_suspended`. A refusal was rejected because the failure is GitHub's or the App's, not the project's data, and most sessions do not need git; refusing would stop every conversation of a project whenever GitHub is down (a missing volume is refused, a missing push right is not, since the agent can say it has no access). It is never silent: a warn log (the error carries GitHub's own words, never a token) and the notice.
+- *Network.* The mint uses the public-address client, as the link calls do.
+- *Who gets push rights.* Anyone who can start or resume a session of the project (a Contributor included) gets, through the agent, push and pull request rights to every linked repository, for the token's life. Linking a repository is therefore a grant to everyone who can run the project's sessions; branch protection is the only control over what lands.
+- *No refresh.* A running pod's token expires after one hour and is not refreshed: pushes then fail with 401 until a resume or restart mints a new one. When narrowing by name, a link whose owner is not the installation's `account_login` (case-insensitive) is left out with a warn log, since only the name half is sent.
+- *Weaker than the tools.* A leaked token is valid for an hour and only for the linked repositories; require branch protection on their default branches (the link check warns when it is absent).
+
 ### Registering the App on GitHub (operator, IMM-2981)
 
 Create the App once per deployment at GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; for an organization-owned App use the organization's settings). With `https://<huddle host>` the public address of the deployment:
@@ -159,6 +173,30 @@ Once the state is consumed every outcome is a 303 to `/orgs/<slug>/integrations?
 All GitHub traffic of the flow, including the OAuth calls, uses the public-address client (the dialer that refuses private and loopback addresses, a timeout, no redirects), never `http.DefaultClient`; `TestGitHubCodeNeverUsesTheDefaultHTTPClient` fails if a default client appears in the `integrations/github` package or the install handler. An `api_base_url` or `web_base_url` that points at a private GitHub Enterprise Server address is therefore refused by the install flow until a private-network allow-list is wired for it.
 
 The Integrations page shows the installed account and an **Uninstall on GitHub** link (`https://github.com/settings/installations/<id>` for a user, `https://github.com/organizations/<login>/settings/installations/<id>` for an organization). `Test` tells an uninstalled App ("GitHub no longer has this installation") from a suspended one. Removing the integration in Huddle does not uninstall the App on GitHub.
+
+### Agent tools: `huddle_github` (IMM-3003)
+
+A built-in MCP server (reserved name `huddle_github`, tools `mcp__huddle_github__<tool>`) served by the api itself, in the same dispatch as `huddle_mail`. It is listed at launch, and answered on every call, only for a project whose organization has the GitHub integration installed, turned on, not suspended, with the App configured, and that has linked at least one repository. The project's tool selection (`/api/v1/projects/{projectID}/builtin-mcp-servers/huddle_github/tools`) works as it does for `huddle_mail`: a project may load only some of the tools. Seven tools, about 3.9 KB of definitions (roughly 1,000 tokens):
+
+| tool | kind | what it does | token permission |
+|---|---|---|---|
+| `github_list_pull_requests` | read | number, title, state, draft, author, head and base branch; `state` open, closed or all; 20 per page, `page` 1 to 10 | pull requests: read |
+| `github_get_pull_request` | read | state, draft, merged, mergeable, mergeable state, head and base, size, the first 4 KiB of the description, and a count of the head commit's checks by conclusion (`unavailable` when the App lacks checks: read) | pull requests: read, plus a second token with checks: read for the summary |
+| `github_list_issues` | read | number, title, state, author, labels of issues (pull requests are left out); 20 per page | issues: read |
+| `github_get_issue` | read | state, author, labels, comment count, the first 4 KiB of the description | issues: read |
+| `github_get_checks` | read | check runs (at most 50: name, status, conclusion) and the combined commit status (at most 30) of a branch, tag or sha | checks: read, statuses: read |
+| `github_comment` | write | comment on an issue or pull request (at most 8 KiB, signed "Posted by an agent through Huddle, session <id>.") | issues: write |
+| `github_create_issue` | write | open an issue (title at most 256 bytes, body at most 8 KiB) | issues: write |
+
+Merge, close, delete, push and review are not provided. The set is the smallest that lets an agent answer "what is the state of this branch" and "tell the humans": listing and reading PRs and issues, the checks on a ref, one comment and one new issue. Operators must give the App Issues: read and write and Checks: read and Commit statuses: read as well as the permissions above; a tool whose permission the App lacks answers that an administrator must grant it, and no other tool is affected.
+
+**Repository set.** Every tool takes `repo` as `owner/name`. It is matched, case-insensitively, against the links of the session's own project, read from the database on every call (so unlinking stops a running session at its next call). It is never read from anything else: not from a tool answer, an issue body or the model's earlier text. An unlinked repository, a nonexistent one and one in another organization are refused with the same words (`the repository is not linked to this project`), and GitHub is not contacted. The link's stored numeric repository id must equal the id GitHub reports for the name, so a repository deleted and recreated under a linked name is refused; a link with no stored id is not honoured.
+
+**Tokens.** A call mints its own installation token, narrowed to that one repository and to the single permission set in the table, uses it and drops it. A read token never carries a write permission. The token is not stored, logged or returned.
+
+**Approval.** Every call to every `huddle_github` tool waits for a person: the harness asks before any MCP tool runs, auto mode never allows an MCP tool, and no always-allow rule can be stored for a built-in server's tool (`validateMCPToolRule`; the harness ignores a stored one), so the prompt shows the whole input of a write. The server cannot see that approval (the same arrangement as `huddle_mail`: its refusals run after it). A call whose arguments are over 16 KiB, which is what the prompt shows, is refused whole.
+
+**Prompt injection.** Issue, PR and check text is attacker-controlled. Answers say so (`note`), and nothing in them can change the repository set or the tools (the guards above are structural). Answers are bounded (20 items a page, 4 KiB of any description, 50 checks) and carry no token, no URL and no GitHub error text: a failure is one of a few fixed sentences, and GitHub's own words go only to the server log.
 
 ## Volumes (IMM-3029)
 

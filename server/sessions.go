@@ -214,6 +214,9 @@ type SessionAPI struct {
 	// (volumes) never touches.
 	mounters  *integrations.Registry
 	mountHost func(orgID string) integrations.Host
+	// githubAccess mints a launch's scoped GitHub token (IMM-3004); nil
+	// launches without one.
+	githubAccess *GitHubSessionAccess
 	// kubeNamespace is the agents namespace the project ServiceAccounts live
 	// in (IMM-2763), empty when the runtime is not Kubernetes; a launch's
 	// session.md names the account's subject from it.
@@ -773,6 +776,8 @@ func (a *SessionAPI) createPlan(ctx context.Context, project sqlc.Project, harne
 	if p, err = a.withMounts(ctx, project, p); err != nil {
 		return labPlan{}, LaunchedImage{}, pgtype.UUID{}, err
 	}
+	// And a token for its linked GitHub repositories (IMM-3004).
+	p = a.withGitHubAccess(ctx, project, p)
 	// And its image's pod resources (IMM-2619).
 	if p, err = a.withImageResources(ctx, image.ID, p); err != nil {
 		return labPlan{}, LaunchedImage{}, pgtype.UUID{}, err
@@ -2233,6 +2238,9 @@ func (a *SessionAPI) resume(ctx context.Context, row sqlc.Session, text, by stri
 	if p, err = a.withMounts(ctx, project, p); err != nil {
 		return LabPrompt{}, nil, err
 	}
+	// And a fresh GitHub token for its linked repositories (IMM-3004): the
+	// last launch's has expired or soon will.
+	p = a.withGitHubAccess(ctx, project, p)
 	// And its image's pod resources as they are now (IMM-2619), so an edit
 	// applies from this launch.
 	imageID := ""
