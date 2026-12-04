@@ -96,6 +96,7 @@ import {
   SDK_SUBAGENT_TOOLS,
 } from './runner.js';
 import { DISPATCH_TOOL, DispatchBroker, runDispatchTool } from './dispatch.js';
+import { GoalEnforcer, GOAL_SERVER, GOAL_TOOL, type GoalOutcomeOut } from './goal.js';
 
 const MAIN = 'main';
 
@@ -3383,5 +3384,153 @@ describe('the session skills plugin (IMM-2879)', () => {
       const p = make({ profile: 'coder', profilePrompt: 'PROFILE' }, [outs[2]]);
       expect(p.systemPrompt).toBe('PROFILE');
     });
+  });
+});
+
+describe('session goal in the runner (IMM-3058)', () => {
+  const V1 = '2026-12-04T10:00:00.123456Z';
+  const V2 = '2026-12-04T10:05:00.000001Z';
+  function goalRunner(opts: Partial<RunnerOptions> = {}, limit = 3) {
+    const fake = fakeQuery();
+    const sent: GoalOutcomeOut[] = [];
+    const goal = new GoalEnforcer({ limit, send: (o) => (sent.push(o), true) });
+    const runner = new Runner(makeMapper(), { cwd: '/work', goal, ...opts }, () => undefined, fake.queryFn);
+    return { runner, fake, goal, sent };
+  }
+  const stopHooks = (fake: ReturnType<typeof fakeQuery>) => hooksOf(fake).Stop;
+  // What the SDK does at a stop: every Stop matcher's hooks run, and any block wins.
+  async function stop(fake: ReturnType<typeof fakeQuery>): Promise<Array<{ decision?: string; reason?: string }>> {
+    const out: Array<{ decision?: string; reason?: string }> = [];
+    for (const m of stopHooks(fake)) {
+      for (const h of m.hooks) out.push((await h({ hook_event_name: 'Stop', session_id: 's', stop_hook_active: false }, undefined, { signal: AbortSignal.abort() })) as never);
+    }
+    return out;
+  }
+
+  it('keeps the observing Stop hook first and adds the goal hook after it', async () => {
+    const { runner, fake } = goalRunner();
+    runner.start();
+    expect(stopHooks(fake)).toHaveLength(2);
+    // Observer first: it reports the Stop and never blocks.
+    expect(await stopHooks(fake)[0].hooks[0]({ hook_event_name: 'Stop', session_id: 's' }, undefined, { signal: AbortSignal.abort() })).toEqual({});
+    await runner.stop();
+  });
+
+  it('blocks the stop without a report, passes after met, and passes after blocked', async () => {
+    const a = goalRunner();
+    a.runner.setGoal({ objective: 'o', criteria: 'c', version: V1 });
+    a.runner.start();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    a.goal.report('met', 'evidence');
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(false);
+    expect(a.sent).toEqual([{ status: 'met', text: 'evidence', goalVersion: V1 }]);
+    await a.runner.stop();
+
+    const b = goalRunner();
+    b.runner.setGoal({ objective: 'o', criteria: 'c', version: V1 });
+    b.runner.start();
+    expect((await stop(b.fake)).some((o) => o.decision === 'block')).toBe(true);
+    b.goal.report('blocked', 'needs a key');
+    expect((await stop(b.fake)).some((o) => o.decision === 'block')).toBe(false);
+    expect(b.sent).toEqual([{ status: 'blocked', text: 'needs a key', goalVersion: V1 }]);
+    await b.runner.stop();
+  });
+
+  it('lets the stop through at the bound and reports the stop limit', async () => {
+    const { runner, fake, sent } = goalRunner({}, 2);
+    runner.setGoal({ objective: 'o', criteria: '', version: V1 });
+    runner.start();
+    expect((await stop(fake)).some((o) => o.decision === 'block')).toBe(true);
+    expect((await stop(fake)).some((o) => o.decision === 'block')).toBe(true);
+    expect((await stop(fake)).some((o) => o.decision === 'block')).toBe(false);
+    expect(sent.map((o) => o.status)).toEqual(['stop_limit']);
+    await runner.stop();
+  });
+
+  it('a goal set after the query started is enforced, a cleared goal is not, and an edit replaces the criteria', async () => {
+    const { runner, fake } = goalRunner();
+    runner.start();
+    expect((await stop(fake)).some((o) => o.decision === 'block')).toBe(false);
+    runner.setGoal({ objective: 'o', criteria: 'first', version: V1 });
+    const first = (await stop(fake)).find((o) => o.decision === 'block');
+    expect(first?.reason).toContain('first');
+    runner.setGoal({ objective: 'o', criteria: 'second', version: V2 });
+    const second = (await stop(fake)).find((o) => o.decision === 'block');
+    expect(second?.reason).toContain('second');
+    expect(second?.reason).not.toContain('first');
+    runner.setGoal(undefined);
+    expect((await stop(fake)).some((o) => o.decision === 'block')).toBe(false);
+    await runner.stop();
+  });
+
+  it('offers goal_report as an allowed in-process tool without changing the Hello tool list', async () => {
+    const { runner, fake } = goalRunner();
+    runner.start();
+    const servers = fake.calls[0].options.mcpServers as Record<string, unknown>;
+    expect(Object.keys(servers)).toEqual([GOAL_SERVER]);
+    expect(await hooksOf(fake).PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: GOAL_TOOL, tool_use_id: 't' }, 't', { signal: AbortSignal.abort() })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'allow' },
+    });
+    expect(runner.allowedTools()).not.toContain(GOAL_TOOL);
+    expect(runner.goalEnforced()).toBe(true);
+    await runner.stop();
+  });
+
+  it('refuses goal_report from a sub-agent', async () => {
+    const { runner, fake } = goalRunner();
+    runner.start();
+    const call = (agent?: string) =>
+      hooksOf(fake).PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: GOAL_TOOL, tool_use_id: 't', ...(agent ? { agent_id: agent } : {}) }, 't', { signal: AbortSignal.abort() });
+    expect(await call('sub-1')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    expect(await call()).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+    await runner.stop();
+  });
+
+  it('holds neither an unattended session nor one under a profile to a goal', async () => {
+    for (const opts of [{ unattended: true }, { profile: 'coder', profilePrompt: 'P' }] as Partial<RunnerOptions>[]) {
+      const { runner, fake } = goalRunner(opts);
+      runner.setGoal({ objective: 'o', criteria: '', version: V1 });
+      runner.start();
+      expect(runner.goalEnforced()).toBe(false);
+      expect(stopHooks(fake)).toHaveLength(1);
+      expect(JSON.stringify(Object.keys((fake.calls[0].options.mcpServers as object | undefined) ?? {}))).not.toContain(GOAL_SERVER);
+      await runner.stop();
+    }
+  });
+
+  it('never blocks the stop of a turn a person interrupted, and blocks again for the next turn', async () => {
+    const a = goalRunner();
+    a.runner.setGoal({ objective: 'o', criteria: '', version: V1 });
+    a.runner.start();
+    a.runner.prompt('p1', 'go');
+    await flush();
+    a.fake.feed(assistantText('working'));
+    await flush();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    await expect(a.runner.interruptTurn('turn-1')).resolves.toBe(true);
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(false);
+    // The interrupt was one stop's: the goal holds again afterwards.
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    expect(a.sent).toEqual([]);
+    await a.runner.stop();
+  });
+
+  it('never blocks a stop once the runner is stopping', async () => {
+    const a = goalRunner();
+    a.runner.setGoal({ objective: 'o', criteria: '', version: V1 });
+    a.runner.start();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(true);
+    const stopping = a.runner.stop();
+    expect((await stop(a.fake)).some((o) => o.decision === 'block')).toBe(false);
+    await stopping;
+    expect(a.sent).toEqual([]);
+  });
+
+  it('a session built without a goal enforcer has one Stop hook and no goal tool', async () => {
+    const { runner, fake } = makeRunner();
+    runner.start();
+    expect(stopHooks(fake)).toHaveLength(1);
+    expect(runner.goalEnforced()).toBe(false);
+    await runner.stop();
   });
 });

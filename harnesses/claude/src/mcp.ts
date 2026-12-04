@@ -35,6 +35,7 @@ import {
   type McpListToolsResult,
 } from './gen/huddle/harness/v1/harness_pb.js';
 import { DISPATCH_SERVER } from './dispatch.js';
+import { GOAL_SERVER } from './goal.js';
 
 /** The launch variable naming the project's MCP servers: comma separated names, never a URL or token. */
 export const MCP_SERVERS_ENV = 'HUDDLE_MCP_SERVERS';
@@ -67,7 +68,7 @@ const MCP_SERVER_VERSION = '1.0.0';
 
 /** Whether name is a server name the API would accept, and not the harness's own `huddle` server. */
 export function validMcpName(name: string): boolean {
-  return name.length <= MCP_NAME_MAX && MCP_NAME_RE.test(name) && name !== DISPATCH_SERVER;
+  return name.length <= MCP_NAME_MAX && MCP_NAME_RE.test(name) && name !== DISPATCH_SERVER && name !== GOAL_SERVER;
 }
 
 /**

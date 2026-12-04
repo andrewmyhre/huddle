@@ -21,10 +21,11 @@ import { ALLOWED_TOOLS_ENV, answerFromWire, decisionFromWire, HOOK_NAMES, Runner
 import { SESSION_CONTEXT_ENV, refreshSessionContext, setRepoSection, writeSessionContext } from './sessionContext.js';
 import { chooseSession } from './session.js';
 import { BranchWatcher } from './branch.js';
+import { GOAL_STOP_LIMIT_ENV, GoalEnforcer, goalStopLimit, parseGoalEnv, SESSION_GOAL_ENV, type GoalSpec } from './goal.js';
 import { cloneRepos, describeRepos, parseRepoClones, repoSection, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
 import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
-import { WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
+import { GoalOutcomeSchema, WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
 import { dispatchHandlers, helloCapabilities, mcpHandlers, promptHandler, runnerOptions, skillHandlers } from './wiring.js';
 import type { BranchReport, Prompt } from './gen/huddle/harness/v1/harness_pb.js';
 
@@ -152,9 +153,17 @@ async function main(): Promise<number> {
   // The session's git branch (IMM-2952), reported when it changes.
   let hubBranch: (r: BranchReport) => boolean = () => false;
   const branchWatcher = new BranchWatcher(config.workdir, { send: (r) => hubBranch(r), onError: report });
+  // The session's goal (IMM-3058): the launch's, then every SessionGoal push.
+  // An unattended session or one under a profile has no tool to report with.
+  let hubGoalOutcome: (o: { status: string; text: string; goalVersion: string }) => boolean = () => false;
+  const goal =
+    config.unattended || config.profile
+      ? undefined
+      : new GoalEnforcer({ limit: goalStopLimit(process.env[GOAL_STOP_LIMIT_ENV]), send: (o) => hubGoalOutcome(o) });
+  goal?.set(parseGoalEnv(process.env[SESSION_GOAL_ENV]));
   const runner = new Runner(
     mapper,
-    runnerOptions(config, { env: sdkEnv(), onError: report, session, dispatch, mcp, skillsPlugin: () => skillsPluginDir }),
+    runnerOptions(config, { env: sdkEnv(), onError: report, session, dispatch, mcp, skillsPlugin: () => skillsPluginDir, goal }),
     branchWatcher.tap((ev) => hubSend(ev)),
   );
   const onPrompt = promptHandler(runner);
@@ -195,6 +204,10 @@ async function main(): Promise<number> {
       refreshSessionContext(c.markdown, undefined, report);
     },
     // The session's whole MCP server list (IMM-2773); the runner applies it between turns.
+    onSessionGoal: (g) => {
+      const spec: GoalSpec | undefined = g.cleared || g.objective === '' ? undefined : { objective: g.objective, criteria: g.criteria, version: g.version };
+      runner.setGoal(spec);
+    },
     onMcpServers: (m) => {
       runner.setMcpServers(m.servers.map((s) => ({ name: s.name, tier: s.tier })));
     },
@@ -211,6 +224,7 @@ async function main(): Promise<number> {
   });
   hubSend = (ev) => hub.send(ev);
   hubBranch = (r) => hub.sendBranchReport(r);
+  hubGoalOutcome = (o) => hub.sendGoalOutcome(create(GoalOutcomeSchema, o));
   hubDispatch = (req) => hub.sendDispatch(req);
   hubDispatchCancel = (id) => hub.sendDispatchCancel(id);
   hubSkillFetch = (r) => hub.sendSkillFetch(r);

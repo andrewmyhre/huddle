@@ -208,6 +208,10 @@ type sessionRunner struct {
 	// afterLaunch, when set, runs once a run's harness is launched, before
 	// any prompt: SessionAPI.catchUpNetwork (IMM-2771).
 	afterLaunch func(ctx context.Context, r *sessionRun)
+	// loadGoal reads a session's goal for its launch (IMM-3058); nil reads
+	// none. goalOutcome records the agent's outcome (RecordGoalOutcome).
+	loadGoal    func(ctx context.Context, id pgtype.UUID) (*SessionGoal, error)
+	goalOutcome func(ctx context.Context, id pgtype.UUID, expected time.Time, status, text, by string) error
 	store       sessionStore
 	log         *zap.Logger
 	// names reads the user directory for a message's sender (IMM-2023); nil
@@ -1250,6 +1254,16 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 	// the values just put in env, so the file cannot say more or less than
 	// the pod has.
 	launchFacts := sessionFacts(p, id, row.Unattended, launchMCP, names)
+	if !row.Unattended {
+		// The goal (IMM-3058): in the env for the harness and in session.md.
+		gctx, gcancel := context.WithTimeout(base, labWriteTimeout)
+		g := c.readGoal(gctx, row.ID)
+		gcancel()
+		if v := goalEnvValue(g); v != "" {
+			env[SessionGoalEnv] = v
+			launchFacts.Goal = goalFactOf(g)
+		}
+	}
 	launchDoc := agentdocs.RenderSession(launchFacts)
 	env[SessionContextEnv] = launchDoc
 	ctx, cancel := context.WithCancel(base)
@@ -1947,6 +1961,12 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 				// The git branch the agent works on (IMM-2952): stored for
 				// the session's reads, not an event.
 				r.recordBranch(b)
+				continue
+			}
+			if o := m.GetGoalOutcome(); o != nil {
+				// How the agent ended its work on the goal (IMM-3058). Not
+				// stored as an event: RecordGoalOutcome stores a notice.
+				r.recordGoalOutcome(o)
 				continue
 			}
 			if c := m.GetRepoCloneReport(); c != nil {

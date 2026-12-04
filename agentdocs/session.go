@@ -65,6 +65,16 @@ type SessionFacts struct {
 	// IntegrationsUnreadable: the launch could not read which integrations it
 	// has, so the section says so instead of listing a partial set.
 	IntegrationsUnreadable bool
+	// Goal is the session's active goal (IMM-3058), nil when it has none: a
+	// goal that was never set, was cleared or already has an outcome is left
+	// out. The section is a note for the agent; the harness enforces the goal
+	// on its own.
+	Goal *GoalFact
+}
+
+// GoalFact is a session's active goal as session.md says it.
+type GoalFact struct {
+	Objective, Criteria string
 }
 
 // IntegrationFact is one integration session.md lists. Kind orders the list;
@@ -122,6 +132,10 @@ func (f SessionFacts) Clone() SessionFacts {
 	f.SecretNames = append([]string(nil), f.SecretNames...)
 	f.KubeBindings = append([]KubeBinding(nil), f.KubeBindings...)
 	f.Integrations = append([]IntegrationFact(nil), f.Integrations...)
+	if f.Goal != nil {
+		g := *f.Goal
+		f.Goal = &g
+	}
 	f.Services = make([]ServiceFact, len(f.Services))
 	copy(f.Services, s0)
 	for i := range f.Services {
@@ -182,7 +196,25 @@ func RenderSession(f SessionFacts) string {
 		line("- Approvals: tools outside your set wait for a person in the chat. Participants: see the session's Participants tab.")
 	}
 	renderIntegrations(&b, f.Integrations, f.IntegrationsUnreadable)
+	renderGoal(&b, f.Goal)
 	return b.String()
+}
+
+// renderGoal writes the "## Goal" section (IMM-3058), and nothing when the
+// session has no active goal. The goal changes while the session runs; this
+// file is rewritten when it does.
+func renderGoal(b *strings.Builder, g *GoalFact) {
+	if g == nil {
+		return
+	}
+	fmt.Fprintf(b, "\n## Goal\n- Objective: %s\n", g.Objective)
+	if g.Criteria != "" {
+		fmt.Fprintln(b, "- Criteria (done when all of these hold):")
+		for _, l := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(g.Criteria, "\r\n", "\n"), "\r", "\n"), "\n") {
+			fmt.Fprintf(b, "  > %s\n", l)
+		}
+	}
+	fmt.Fprintln(b, "- You cannot end your turn until you call the goal_report tool: status \"met\" with evidence for each criterion, or status \"blocked\" with why you need the owner. The owner may edit or clear the goal at any time.")
 }
 
 // renderIntegrations writes the "## Integrations" section in kind order, and

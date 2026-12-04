@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
@@ -336,6 +337,12 @@ type Session struct {
 	ctxDoc     *harnessv1.SessionContext
 	ctxCapable bool
 	ctxMu      sync.Mutex
+	// goal is the goal last given to SetSessionGoal (IMM-3058), nil until
+	// then; goalCapable is whether the live Hello advertised session_goal.
+	// goalMu orders the sends like ctxMu.
+	goal        *harnessv1.SessionGoal
+	goalCapable bool
+	goalMu      sync.Mutex
 	// rulesMu is held while the list is read and sent, by SetPermissionRules
 	// and by the handler after Attached, so the newest list is always the
 	// last one a harness is sent: a handler that read the list before a
@@ -839,6 +846,60 @@ func sessionContextMsg(markdown string) *harnessv1.ToHarness {
 	}
 }
 
+// SetSessionGoal makes goal the session's goal (IMM-3058). It is kept, and
+// sent to a harness whose Hello advertised session_goal right after every
+// Attached, and at once to the live stream. A harness without the capability
+// is sent nothing; a session with no live stream sends it when one attaches.
+// A cleared goal (goal.Cleared) is kept and sent too, so a harness that held
+// an earlier goal stops enforcing it.
+func (s *Session) SetSessionGoal(ctx context.Context, goal *harnessv1.SessionGoal) error {
+	if goal == nil {
+		return errors.New("hub: nil session goal")
+	}
+	s.goalMu.Lock()
+	defer s.goalMu.Unlock()
+	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+		return ErrNotConnected
+	}
+	s.goal = goal
+	st, capable := s.live, s.goalCapable
+	s.mu.Unlock()
+	if st == nil || !capable {
+		return nil
+	}
+	return st.send(sessionGoalMsg(goal))
+}
+
+// SessionGoalSupported reports whether the live harness's Hello advertised
+// session_goal: false before any Hello.
+func (s *Session) SessionGoalSupported() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live != nil && s.goalCapable
+}
+
+// sendGoalAfterAttached sends st the goal set so far, if it should get one,
+// under goalMu so a SetSessionGoal that lands in between sends its newer goal
+// after this one.
+func (s *Session) sendGoalAfterAttached(st *attach) error {
+	s.goalMu.Lock()
+	defer s.goalMu.Unlock()
+	s.mu.Lock()
+	if s.live != st || !s.goalCapable || s.goal == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	msg := sessionGoalMsg(s.goal)
+	s.mu.Unlock()
+	return st.send(msg)
+}
+
+func sessionGoalMsg(g *harnessv1.SessionGoal) *harnessv1.ToHarness {
+	return &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_SessionGoal{SessionGoal: proto.Clone(g).(*harnessv1.SessionGoal)}}
+}
+
 // RequestSnapshot asks the harness for a fresh snapshot under requestID,
 // which the Snapshot on Events echoes.
 func (s *Session) RequestSnapshot(ctx context.Context, requestID string) error {
@@ -1111,6 +1172,7 @@ func (s *Session) hello(st *attach, m *harnessv1.FromHarness, now time.Time) (ap
 	s.rulesCapable = m.GetHello().GetCapabilities().GetProjectPermissionRules()
 	s.mcpCapable = m.GetHello().GetCapabilities().GetLiveMcpServers()
 	s.ctxCapable = m.GetHello().GetCapabilities().GetLiveSessionContext()
+	s.goalCapable = m.GetHello().GetCapabilities().GetSessionGoal()
 	resync = s.helloSeen
 	s.helloSeen = true
 	s.applyLocked(m, now)
@@ -1252,6 +1314,11 @@ func (h *Hub) Attach(stream grpc.BidiStreamingServer[harnessv1.FromHarness, harn
 	// Then the session context, so a relaunch or a reconnect has the current
 	// file (IMM-2776).
 	if err := s.sendSessionContextAfterAttached(st); err != nil {
+		return causeStatus(st.ctx)
+	}
+	// And the session's goal, so a relaunch or a reconnect enforces the
+	// current one (IMM-3058).
+	if err := s.sendGoalAfterAttached(st); err != nil {
 		return causeStatus(st.ctx)
 	}
 	if resync {

@@ -28,6 +28,8 @@ import {
   PermissionRulesSchema,
   McpServerSchema,
   McpServersSchema,
+  SessionGoalSchema,
+  GoalOutcomeSchema,
   SessionContextSchema,
   SnapshotSchema,
   ToHarnessSchema,
@@ -1118,6 +1120,51 @@ describe('HubClient', () => {
     const hello = seen[0];
     if (hello.msg.case === 'hello') expect(hello.msg.value.capabilities?.liveSessionContext).toBe(true);
     else throw new Error('first message is not Hello');
+    client.close();
+    await runP;
+  }, 10000);
+
+  it('hands each SessionGoal to its callback, and says session_goal in Hello only when asked (IMM-3058)', async () => {
+    const seen: FromHarness[] = [];
+    const { server: s, addr } = await listen(
+      connectNodeAdapter({
+        routes: (router) =>
+          router.service(HarnessHub, {
+            async *attach(reqs) {
+              yield attachAck({});
+              yield create(ToHarnessSchema, { msg: { case: 'sessionGoal', value: create(SessionGoalSchema, { objective: 'ship', criteria: 'c', version: 'v1' }) } });
+              yield create(ToHarnessSchema, { msg: { case: 'sessionGoal', value: create(SessionGoalSchema, { cleared: true }) } });
+              yield create(ToHarnessSchema, {
+                msg: { case: 'snapshotRequest', value: create(SnapshotRequestSchema, { requestId: 'after' }) },
+              });
+              for await (const m of reqs) seen.push(m);
+            },
+          }),
+      }),
+    );
+    server = s;
+    const goals: Array<[boolean, string, string]> = [];
+    const { client } = makeClient(addr, {
+      sessionGoal: true,
+      onSessionGoal: (g) => {
+        goals.push([g.cleared, g.objective, g.version]);
+        if (goals.length === 1) throw new Error('goal handler bug');
+      },
+    });
+    const runP = client.run();
+    await until(() => seen.some((m) => m.msg.case === 'snapshot'), 4000);
+    expect(goals).toEqual([
+      [false, 'ship', 'v1'],
+      [true, '', ''],
+    ]);
+    const hello = seen[0];
+    if (hello.msg.case === 'hello') expect(hello.msg.value.capabilities?.sessionGoal).toBe(true);
+    else throw new Error('first message is not Hello');
+    // An outcome goes up the stream.
+    expect(client.sendGoalOutcome(create(GoalOutcomeSchema, { status: 'met', text: 'ok', goalVersion: 'v1' }))).toBe(true);
+    await until(() => seen.some((m) => m.msg.case === 'goalOutcome'), 4000);
+    const out = seen.find((m) => m.msg.case === 'goalOutcome');
+    expect(out?.msg.value).toMatchObject({ status: 'met', text: 'ok', goalVersion: 'v1' });
     client.close();
     await runP;
   }, 10000);

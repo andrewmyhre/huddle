@@ -29,6 +29,8 @@ import {
   DispatchRequestedSchema,
   BranchReportSchema,
   RepoCloneReportSchema,
+  GoalOutcomeSchema,
+  SessionGoalSchema,
   WorktreeReportSchema,
   DispatchResultSchema,
   McpCallToolResultSchema,
@@ -207,6 +209,7 @@ export const wireFixtures: Record<string, WireFixture> = {
         liveMcpServers: true,
         liveSessionContext: true,
         repoClones: true,
+        sessionGoal: true,
         compactContext: true,
         contextUsageEvents: true,
         inlineMediaTypes: ['image/png', 'application/pdf'],
@@ -550,6 +553,16 @@ export const wireFixtures: Record<string, WireFixture> = {
   'worktree-report': fromHarness({
     case: 'worktreeReport',
     value: create(WorktreeReportSchema, { path: '/workspace/.huddle/worktrees/c1', branch: 'huddle/c1', head: 'abc123', hasCommits: true, dirty: true, error: 'could not remove', state: 'kept' }),
+  }),
+
+  'goal-outcome': fromHarness({
+    case: 'goalOutcome',
+    value: create(GoalOutcomeSchema, { status: 'blocked', text: 'needs the production key', goalVersion: '2026-12-04T10:00:00.123456Z' }),
+  }),
+
+  'session-goal': toHarness({
+    case: 'sessionGoal',
+    value: create(SessionGoalSchema, { cleared: true, objective: 'ship the report', criteria: 'tests pass\nPR open', version: '2026-12-04T10:00:00.123456Z' }),
   }),
 
   'repo-clone-report': fromHarness({

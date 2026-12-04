@@ -1162,6 +1162,7 @@ type ToHarness struct {
 	//	*ToHarness_SessionContext
 	//	*ToHarness_SkillBundle
 	//	*ToHarness_LoginCode
+	//	*ToHarness_SessionGoal
 	Msg           isToHarness_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1339,6 +1340,15 @@ func (x *ToHarness) GetLoginCode() *LoginCode {
 	return nil
 }
 
+func (x *ToHarness) GetSessionGoal() *SessionGoal {
+	if x != nil {
+		if x, ok := x.Msg.(*ToHarness_SessionGoal); ok {
+			return x.SessionGoal
+		}
+	}
+	return nil
+}
+
 type isToHarness_Msg interface {
 	isToHarness_Msg()
 }
@@ -1434,6 +1444,14 @@ type ToHarness_LoginCode struct {
 	LoginCode *LoginCode `protobuf:"bytes,15,opt,name=login_code,json=loginCode,proto3,oneof"`
 }
 
+type ToHarness_SessionGoal struct {
+	// SessionGoal is the session's goal as it is now, or that it is cleared
+	// (IMM-3058). Huddle sends it after Attached when the session has had a
+	// goal and on every edit or clear, only to a harness whose Hello says
+	// Capabilities.session_goal.
+	SessionGoal *SessionGoal `protobuf:"bytes,16,opt,name=session_goal,json=sessionGoal,proto3,oneof"`
+}
+
 func (*ToHarness_Prompt) isToHarness_Msg() {}
 
 func (*ToHarness_SnapshotRequest) isToHarness_Msg() {}
@@ -1464,6 +1482,90 @@ func (*ToHarness_SkillBundle) isToHarness_Msg() {}
 
 func (*ToHarness_LoginCode) isToHarness_Msg() {}
 
+func (*ToHarness_SessionGoal) isToHarness_Msg() {}
+
+// SessionGoal is a session's goal (IMM-3058, epic IMM-2949). While it is
+// active the harness does not let the agent end its turn until the agent has
+// reported, through its goal_report tool, that every criterion is met with
+// evidence or that it is blocked and needs the owner. It replaces any goal
+// sent before. The launch also carries the goal, in HUDDLE_SESSION_GOAL (JSON
+// with the same three fields), so a harness has it before its first turn.
+type SessionGoal struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// cleared is true when the session has no active goal: it never had one,
+	// a person cleared it, or an outcome is already recorded. The other
+	// fields are then empty and the harness enforces nothing.
+	Cleared bool `protobuf:"varint,1,opt,name=cleared,proto3" json:"cleared,omitempty"`
+	// objective is what the session is to achieve: one line.
+	Objective string `protobuf:"bytes,2,opt,name=objective,proto3" json:"objective,omitempty"`
+	// criteria is free text that says when the objective is done; may be empty.
+	Criteria string `protobuf:"bytes,3,opt,name=criteria,proto3" json:"criteria,omitempty"`
+	// version identifies this goal: the goal's updated_at as RFC3339 with
+	// nanoseconds, UTC. A GoalOutcome echoes it, and Huddle records the outcome
+	// only when it is still the active goal's version.
+	Version       string `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionGoal) Reset() {
+	*x = SessionGoal{}
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionGoal) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionGoal) ProtoMessage() {}
+
+func (x *SessionGoal) ProtoReflect() protoreflect.Message {
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionGoal.ProtoReflect.Descriptor instead.
+func (*SessionGoal) Descriptor() ([]byte, []int) {
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SessionGoal) GetCleared() bool {
+	if x != nil {
+		return x.Cleared
+	}
+	return false
+}
+
+func (x *SessionGoal) GetObjective() string {
+	if x != nil {
+		return x.Objective
+	}
+	return ""
+}
+
+func (x *SessionGoal) GetCriteria() string {
+	if x != nil {
+		return x.Criteria
+	}
+	return ""
+}
+
+func (x *SessionGoal) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
 // SessionContext is the whole re-rendered session.md (IMM-2766): what this
 // session can reach (MCP servers, network, secret names), as the server
 // sees it now. It replaces the file written before, so a fact that is gone
@@ -1484,7 +1586,7 @@ type SessionContext struct {
 
 func (x *SessionContext) Reset() {
 	*x = SessionContext{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[2]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1496,7 +1598,7 @@ func (x *SessionContext) String() string {
 func (*SessionContext) ProtoMessage() {}
 
 func (x *SessionContext) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[2]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1509,7 +1611,7 @@ func (x *SessionContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionContext.ProtoReflect.Descriptor instead.
 func (*SessionContext) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{2}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SessionContext) GetMarkdown() string {
@@ -1535,7 +1637,7 @@ type McpServers struct {
 
 func (x *McpServers) Reset() {
 	*x = McpServers{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[3]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1547,7 +1649,7 @@ func (x *McpServers) String() string {
 func (*McpServers) ProtoMessage() {}
 
 func (x *McpServers) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[3]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1560,7 +1662,7 @@ func (x *McpServers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpServers.ProtoReflect.Descriptor instead.
 func (*McpServers) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{3}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *McpServers) GetServers() []*McpServer {
@@ -1582,7 +1684,7 @@ type McpServer struct {
 
 func (x *McpServer) Reset() {
 	*x = McpServer{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[4]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1594,7 +1696,7 @@ func (x *McpServer) String() string {
 func (*McpServer) ProtoMessage() {}
 
 func (x *McpServer) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[4]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1607,7 +1709,7 @@ func (x *McpServer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpServer.ProtoReflect.Descriptor instead.
 func (*McpServer) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{4}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *McpServer) GetName() string {
@@ -1650,7 +1752,7 @@ type DispatchResult struct {
 
 func (x *DispatchResult) Reset() {
 	*x = DispatchResult{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[5]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1662,7 +1764,7 @@ func (x *DispatchResult) String() string {
 func (*DispatchResult) ProtoMessage() {}
 
 func (x *DispatchResult) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[5]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1675,7 +1777,7 @@ func (x *DispatchResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchResult.ProtoReflect.Descriptor instead.
 func (*DispatchResult) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{5}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *DispatchResult) GetRequestId() string {
@@ -1734,7 +1836,7 @@ type CompactContext struct {
 
 func (x *CompactContext) Reset() {
 	*x = CompactContext{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[6]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1746,7 +1848,7 @@ func (x *CompactContext) String() string {
 func (*CompactContext) ProtoMessage() {}
 
 func (x *CompactContext) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[6]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1759,7 +1861,7 @@ func (x *CompactContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactContext.ProtoReflect.Descriptor instead.
 func (*CompactContext) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{6}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CompactContext) GetRequestId() string {
@@ -1782,7 +1884,7 @@ type PermissionRules struct {
 
 func (x *PermissionRules) Reset() {
 	*x = PermissionRules{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[7]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1794,7 +1896,7 @@ func (x *PermissionRules) String() string {
 func (*PermissionRules) ProtoMessage() {}
 
 func (x *PermissionRules) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[7]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1807,7 +1909,7 @@ func (x *PermissionRules) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionRules.ProtoReflect.Descriptor instead.
 func (*PermissionRules) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{7}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PermissionRules) GetRules() []*PermissionRule {
@@ -1836,7 +1938,7 @@ type PermissionRule struct {
 
 func (x *PermissionRule) Reset() {
 	*x = PermissionRule{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[8]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1848,7 +1950,7 @@ func (x *PermissionRule) String() string {
 func (*PermissionRule) ProtoMessage() {}
 
 func (x *PermissionRule) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[8]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1861,7 +1963,7 @@ func (x *PermissionRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionRule.ProtoReflect.Descriptor instead.
 func (*PermissionRule) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{8}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PermissionRule) GetToolName() string {
@@ -1917,7 +2019,7 @@ type InterruptTurn struct {
 
 func (x *InterruptTurn) Reset() {
 	*x = InterruptTurn{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[9]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1929,7 +2031,7 @@ func (x *InterruptTurn) String() string {
 func (*InterruptTurn) ProtoMessage() {}
 
 func (x *InterruptTurn) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[9]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1942,7 +2044,7 @@ func (x *InterruptTurn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterruptTurn.ProtoReflect.Descriptor instead.
 func (*InterruptTurn) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{9}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *InterruptTurn) GetTurnId() string {
@@ -2013,7 +2115,7 @@ type Prompt struct {
 
 func (x *Prompt) Reset() {
 	*x = Prompt{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[10]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2025,7 +2127,7 @@ func (x *Prompt) String() string {
 func (*Prompt) ProtoMessage() {}
 
 func (x *Prompt) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[10]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2038,7 +2140,7 @@ func (x *Prompt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Prompt.ProtoReflect.Descriptor instead.
 func (*Prompt) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{10}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Prompt) GetPromptId() string {
@@ -2103,7 +2205,7 @@ type PromptAttachment struct {
 
 func (x *PromptAttachment) Reset() {
 	*x = PromptAttachment{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[11]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2115,7 +2217,7 @@ func (x *PromptAttachment) String() string {
 func (*PromptAttachment) ProtoMessage() {}
 
 func (x *PromptAttachment) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[11]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2128,7 +2230,7 @@ func (x *PromptAttachment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromptAttachment.ProtoReflect.Descriptor instead.
 func (*PromptAttachment) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{11}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PromptAttachment) GetMediaType() string {
@@ -2169,7 +2271,7 @@ type SnapshotRequest struct {
 
 func (x *SnapshotRequest) Reset() {
 	*x = SnapshotRequest{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[12]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2181,7 +2283,7 @@ func (x *SnapshotRequest) String() string {
 func (*SnapshotRequest) ProtoMessage() {}
 
 func (x *SnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[12]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2194,7 +2296,7 @@ func (x *SnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotRequest.ProtoReflect.Descriptor instead.
 func (*SnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{12}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SnapshotRequest) GetRequestId() string {
@@ -2239,7 +2341,7 @@ type PermissionDecision struct {
 
 func (x *PermissionDecision) Reset() {
 	*x = PermissionDecision{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[13]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2251,7 +2353,7 @@ func (x *PermissionDecision) String() string {
 func (*PermissionDecision) ProtoMessage() {}
 
 func (x *PermissionDecision) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[13]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2264,7 +2366,7 @@ func (x *PermissionDecision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionDecision.ProtoReflect.Descriptor instead.
 func (*PermissionDecision) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{13}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PermissionDecision) GetRequestId() string {
@@ -2345,7 +2447,7 @@ type QuestionAnswer struct {
 
 func (x *QuestionAnswer) Reset() {
 	*x = QuestionAnswer{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[14]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2357,7 +2459,7 @@ func (x *QuestionAnswer) String() string {
 func (*QuestionAnswer) ProtoMessage() {}
 
 func (x *QuestionAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[14]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2370,7 +2472,7 @@ func (x *QuestionAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuestionAnswer.ProtoReflect.Descriptor instead.
 func (*QuestionAnswer) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{14}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *QuestionAnswer) GetRequestId() string {
@@ -2420,7 +2522,7 @@ type QuestionReply struct {
 
 func (x *QuestionReply) Reset() {
 	*x = QuestionReply{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[15]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2432,7 +2534,7 @@ func (x *QuestionReply) String() string {
 func (*QuestionReply) ProtoMessage() {}
 
 func (x *QuestionReply) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[15]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2445,7 +2547,7 @@ func (x *QuestionReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuestionReply.ProtoReflect.Descriptor instead.
 func (*QuestionReply) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{15}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *QuestionReply) GetSelected() []string {
@@ -2490,6 +2592,7 @@ type FromHarness struct {
 	//	*FromHarness_LoginResult
 	//	*FromHarness_BranchReport
 	//	*FromHarness_RepoCloneReport
+	//	*FromHarness_GoalOutcome
 	Msg           isFromHarness_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2497,7 +2600,7 @@ type FromHarness struct {
 
 func (x *FromHarness) Reset() {
 	*x = FromHarness{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[16]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2509,7 +2612,7 @@ func (x *FromHarness) String() string {
 func (*FromHarness) ProtoMessage() {}
 
 func (x *FromHarness) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[16]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2522,7 +2625,7 @@ func (x *FromHarness) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FromHarness.ProtoReflect.Descriptor instead.
 func (*FromHarness) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{16}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *FromHarness) GetMsg() isFromHarness_Msg {
@@ -2676,6 +2779,15 @@ func (x *FromHarness) GetRepoCloneReport() *RepoCloneReport {
 	return nil
 }
 
+func (x *FromHarness) GetGoalOutcome() *GoalOutcome {
+	if x != nil {
+		if x, ok := x.Msg.(*FromHarness_GoalOutcome); ok {
+			return x.GoalOutcome
+		}
+	}
+	return nil
+}
+
 type isFromHarness_Msg interface {
 	isFromHarness_Msg()
 }
@@ -2776,6 +2888,12 @@ type FromHarness_RepoCloneReport struct {
 	RepoCloneReport *RepoCloneReport `protobuf:"bytes,16,opt,name=repo_clone_report,json=repoCloneReport,proto3,oneof"`
 }
 
+type FromHarness_GoalOutcome struct {
+	// GoalOutcome is how the agent ended its work on the session's goal, or
+	// that the harness gave up enforcing it (IMM-3058).
+	GoalOutcome *GoalOutcome `protobuf:"bytes,17,opt,name=goal_outcome,json=goalOutcome,proto3,oneof"`
+}
+
 func (*FromHarness_Hello) isFromHarness_Msg() {}
 
 func (*FromHarness_Heartbeat) isFromHarness_Msg() {}
@@ -2808,6 +2926,77 @@ func (*FromHarness_BranchReport) isFromHarness_Msg() {}
 
 func (*FromHarness_RepoCloneReport) isFromHarness_Msg() {}
 
+func (*FromHarness_GoalOutcome) isFromHarness_Msg() {}
+
+// GoalOutcome is what the agent reported about the goal it was given
+// (IMM-3058), or that the harness stopped holding it to the goal.
+type GoalOutcome struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// status is "met" (text is the evidence for each criterion), "blocked"
+	// (text is why the agent cannot go on and needs the owner) or "stop_limit"
+	// (the agent tried to end its turn the configured number of times in a row
+	// without a report, so the harness let it stop; text says how many). Any
+	// other value is dropped.
+	Status string `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	Text   string `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
+	// goal_version is the SessionGoal.version the report is about. Huddle drops
+	// a report whose version is no longer the active goal's.
+	GoalVersion   string `protobuf:"bytes,3,opt,name=goal_version,json=goalVersion,proto3" json:"goal_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GoalOutcome) Reset() {
+	*x = GoalOutcome{}
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GoalOutcome) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GoalOutcome) ProtoMessage() {}
+
+func (x *GoalOutcome) ProtoReflect() protoreflect.Message {
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GoalOutcome.ProtoReflect.Descriptor instead.
+func (*GoalOutcome) Descriptor() ([]byte, []int) {
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *GoalOutcome) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *GoalOutcome) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *GoalOutcome) GetGoalVersion() string {
+	if x != nil {
+		return x.GoalVersion
+	}
+	return ""
+}
+
 // LoginUrl is the CLI's authorize URL, an https URL on claude.com or
 // claude.ai.
 type LoginUrl struct {
@@ -2819,7 +3008,7 @@ type LoginUrl struct {
 
 func (x *LoginUrl) Reset() {
 	*x = LoginUrl{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[17]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2831,7 +3020,7 @@ func (x *LoginUrl) String() string {
 func (*LoginUrl) ProtoMessage() {}
 
 func (x *LoginUrl) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[17]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2844,7 +3033,7 @@ func (x *LoginUrl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginUrl.ProtoReflect.Descriptor instead.
 func (*LoginUrl) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{17}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *LoginUrl) GetUrl() string {
@@ -2864,7 +3053,7 @@ type LoginCode struct {
 
 func (x *LoginCode) Reset() {
 	*x = LoginCode{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[18]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2876,7 +3065,7 @@ func (x *LoginCode) String() string {
 func (*LoginCode) ProtoMessage() {}
 
 func (x *LoginCode) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[18]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2889,7 +3078,7 @@ func (x *LoginCode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginCode.ProtoReflect.Descriptor instead.
 func (*LoginCode) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{18}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *LoginCode) GetCode() string {
@@ -2914,7 +3103,7 @@ type LoginResult struct {
 
 func (x *LoginResult) Reset() {
 	*x = LoginResult{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[19]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2926,7 +3115,7 @@ func (x *LoginResult) String() string {
 func (*LoginResult) ProtoMessage() {}
 
 func (x *LoginResult) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[19]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2939,7 +3128,7 @@ func (x *LoginResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginResult.ProtoReflect.Descriptor instead.
 func (*LoginResult) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{19}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *LoginResult) GetSuccess() bool {
@@ -2993,7 +3182,7 @@ type BranchReport struct {
 
 func (x *BranchReport) Reset() {
 	*x = BranchReport{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[20]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3005,7 +3194,7 @@ func (x *BranchReport) String() string {
 func (*BranchReport) ProtoMessage() {}
 
 func (x *BranchReport) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[20]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3018,7 +3207,7 @@ func (x *BranchReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BranchReport.ProtoReflect.Descriptor instead.
 func (*BranchReport) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{20}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *BranchReport) GetBranch() string {
@@ -3054,7 +3243,7 @@ type RepoCloneReport struct {
 
 func (x *RepoCloneReport) Reset() {
 	*x = RepoCloneReport{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[21]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3066,7 +3255,7 @@ func (x *RepoCloneReport) String() string {
 func (*RepoCloneReport) ProtoMessage() {}
 
 func (x *RepoCloneReport) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[21]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3079,7 +3268,7 @@ func (x *RepoCloneReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoCloneReport.ProtoReflect.Descriptor instead.
 func (*RepoCloneReport) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{21}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RepoCloneReport) GetRepository() string {
@@ -3124,7 +3313,7 @@ type SkillFetch struct {
 
 func (x *SkillFetch) Reset() {
 	*x = SkillFetch{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[22]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3136,7 +3325,7 @@ func (x *SkillFetch) String() string {
 func (*SkillFetch) ProtoMessage() {}
 
 func (x *SkillFetch) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[22]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3149,7 +3338,7 @@ func (x *SkillFetch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkillFetch.ProtoReflect.Descriptor instead.
 func (*SkillFetch) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{22}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *SkillFetch) GetRequestId() string {
@@ -3184,7 +3373,7 @@ type SkillsLoaded struct {
 
 func (x *SkillsLoaded) Reset() {
 	*x = SkillsLoaded{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[23]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3196,7 +3385,7 @@ func (x *SkillsLoaded) String() string {
 func (*SkillsLoaded) ProtoMessage() {}
 
 func (x *SkillsLoaded) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[23]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3209,7 +3398,7 @@ func (x *SkillsLoaded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkillsLoaded.ProtoReflect.Descriptor instead.
 func (*SkillsLoaded) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{23}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *SkillsLoaded) GetLoaded() []string {
@@ -3243,7 +3432,7 @@ type SkillSkipped struct {
 
 func (x *SkillSkipped) Reset() {
 	*x = SkillSkipped{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[24]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3255,7 +3444,7 @@ func (x *SkillSkipped) String() string {
 func (*SkillSkipped) ProtoMessage() {}
 
 func (x *SkillSkipped) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[24]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3268,7 +3457,7 @@ func (x *SkillSkipped) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkillSkipped.ProtoReflect.Descriptor instead.
 func (*SkillSkipped) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{24}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *SkillSkipped) GetSkillId() string {
@@ -3315,7 +3504,7 @@ type SkillBundle struct {
 
 func (x *SkillBundle) Reset() {
 	*x = SkillBundle{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[25]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3327,7 +3516,7 @@ func (x *SkillBundle) String() string {
 func (*SkillBundle) ProtoMessage() {}
 
 func (x *SkillBundle) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[25]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3340,7 +3529,7 @@ func (x *SkillBundle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkillBundle.ProtoReflect.Descriptor instead.
 func (*SkillBundle) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{25}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *SkillBundle) GetRequestId() string {
@@ -3401,7 +3590,7 @@ type McpListTools struct {
 
 func (x *McpListTools) Reset() {
 	*x = McpListTools{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[26]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3413,7 +3602,7 @@ func (x *McpListTools) String() string {
 func (*McpListTools) ProtoMessage() {}
 
 func (x *McpListTools) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[26]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3426,7 +3615,7 @@ func (x *McpListTools) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpListTools.ProtoReflect.Descriptor instead.
 func (*McpListTools) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{26}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *McpListTools) GetRequestId() string {
@@ -3460,7 +3649,7 @@ type McpListToolsResult struct {
 
 func (x *McpListToolsResult) Reset() {
 	*x = McpListToolsResult{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[27]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3472,7 +3661,7 @@ func (x *McpListToolsResult) String() string {
 func (*McpListToolsResult) ProtoMessage() {}
 
 func (x *McpListToolsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[27]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3485,7 +3674,7 @@ func (x *McpListToolsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpListToolsResult.ProtoReflect.Descriptor instead.
 func (*McpListToolsResult) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{27}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *McpListToolsResult) GetRequestId() string {
@@ -3532,7 +3721,7 @@ type McpCallTool struct {
 
 func (x *McpCallTool) Reset() {
 	*x = McpCallTool{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[28]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3544,7 +3733,7 @@ func (x *McpCallTool) String() string {
 func (*McpCallTool) ProtoMessage() {}
 
 func (x *McpCallTool) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[28]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3557,7 +3746,7 @@ func (x *McpCallTool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpCallTool.ProtoReflect.Descriptor instead.
 func (*McpCallTool) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{28}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *McpCallTool) GetRequestId() string {
@@ -3611,7 +3800,7 @@ type McpCallToolResult struct {
 
 func (x *McpCallToolResult) Reset() {
 	*x = McpCallToolResult{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[29]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3623,7 +3812,7 @@ func (x *McpCallToolResult) String() string {
 func (*McpCallToolResult) ProtoMessage() {}
 
 func (x *McpCallToolResult) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[29]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3636,7 +3825,7 @@ func (x *McpCallToolResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpCallToolResult.ProtoReflect.Descriptor instead.
 func (*McpCallToolResult) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{29}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *McpCallToolResult) GetRequestId() string {
@@ -3694,7 +3883,7 @@ type McpCancel struct {
 
 func (x *McpCancel) Reset() {
 	*x = McpCancel{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[30]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3706,7 +3895,7 @@ func (x *McpCancel) String() string {
 func (*McpCancel) ProtoMessage() {}
 
 func (x *McpCancel) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[30]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3719,7 +3908,7 @@ func (x *McpCancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpCancel.ProtoReflect.Descriptor instead.
 func (*McpCancel) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{30}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *McpCancel) GetRequestId() string {
@@ -3745,7 +3934,7 @@ type DispatchCancel struct {
 
 func (x *DispatchCancel) Reset() {
 	*x = DispatchCancel{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[31]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3757,7 +3946,7 @@ func (x *DispatchCancel) String() string {
 func (*DispatchCancel) ProtoMessage() {}
 
 func (x *DispatchCancel) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[31]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3770,7 +3959,7 @@ func (x *DispatchCancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchCancel.ProtoReflect.Descriptor instead.
 func (*DispatchCancel) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{31}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *DispatchCancel) GetRequestId() string {
@@ -3819,7 +4008,7 @@ type WorktreeReport struct {
 
 func (x *WorktreeReport) Reset() {
 	*x = WorktreeReport{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[32]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3831,7 +4020,7 @@ func (x *WorktreeReport) String() string {
 func (*WorktreeReport) ProtoMessage() {}
 
 func (x *WorktreeReport) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[32]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3844,7 +4033,7 @@ func (x *WorktreeReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorktreeReport.ProtoReflect.Descriptor instead.
 func (*WorktreeReport) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{32}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *WorktreeReport) GetPath() string {
@@ -3937,7 +4126,7 @@ type DispatchRequested struct {
 
 func (x *DispatchRequested) Reset() {
 	*x = DispatchRequested{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[33]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3949,7 +4138,7 @@ func (x *DispatchRequested) String() string {
 func (*DispatchRequested) ProtoMessage() {}
 
 func (x *DispatchRequested) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[33]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3962,7 +4151,7 @@ func (x *DispatchRequested) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchRequested.ProtoReflect.Descriptor instead.
 func (*DispatchRequested) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{33}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *DispatchRequested) GetRequestId() string {
@@ -4036,7 +4225,7 @@ type Hello struct {
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[34]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4048,7 +4237,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[34]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4061,7 +4250,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{34}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *Hello) GetHarnessId() string {
@@ -4227,14 +4416,18 @@ type Capabilities struct {
 	// HUDDLE_REPO_CLONES before the agent's first turn (IMM-3041). A harness
 	// that does not say true here ignores the variable, so Huddle tells the
 	// session its repositories were not cloned (IMM-3052).
-	RepoClones    bool `protobuf:"varint,33,opt,name=repo_clones,json=repoClones,proto3" json:"repo_clones,omitempty"`
+	RepoClones bool `protobuf:"varint,33,opt,name=repo_clones,json=repoClones,proto3" json:"repo_clones,omitempty"`
+	// session_goal: the harness honours SessionGoal (IMM-3058): it holds the
+	// agent to the goal with a Stop hook and reports a GoalOutcome. Huddle
+	// never sends a SessionGoal to a harness that does not say true here.
+	SessionGoal   bool `protobuf:"varint,34,opt,name=session_goal,json=sessionGoal,proto3" json:"session_goal,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Capabilities) Reset() {
 	*x = Capabilities{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[35]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4246,7 +4439,7 @@ func (x *Capabilities) String() string {
 func (*Capabilities) ProtoMessage() {}
 
 func (x *Capabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[35]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4259,7 +4452,7 @@ func (x *Capabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Capabilities.ProtoReflect.Descriptor instead.
 func (*Capabilities) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{35}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *Capabilities) GetSubagentTools() bool {
@@ -4486,6 +4679,13 @@ func (x *Capabilities) GetRepoClones() bool {
 	return false
 }
 
+func (x *Capabilities) GetSessionGoal() bool {
+	if x != nil {
+		return x.SessionGoal
+	}
+	return false
+}
+
 // Heartbeat carries the send time; Huddle judges liveness from when it
 // receives any message.
 type Heartbeat struct {
@@ -4497,7 +4697,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[36]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4509,7 +4709,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[36]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4522,7 +4722,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{36}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *Heartbeat) GetSentAt() *timestamppb.Timestamp {
@@ -4572,7 +4772,7 @@ type AgentEvent struct {
 
 func (x *AgentEvent) Reset() {
 	*x = AgentEvent{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[37]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4584,7 +4784,7 @@ func (x *AgentEvent) String() string {
 func (*AgentEvent) ProtoMessage() {}
 
 func (x *AgentEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[37]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4597,7 +4797,7 @@ func (x *AgentEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentEvent.ProtoReflect.Descriptor instead.
 func (*AgentEvent) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{37}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *AgentEvent) GetAgentId() string {
@@ -5053,7 +5253,7 @@ type BackgroundTasksChanged struct {
 
 func (x *BackgroundTasksChanged) Reset() {
 	*x = BackgroundTasksChanged{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[38]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5065,7 +5265,7 @@ func (x *BackgroundTasksChanged) String() string {
 func (*BackgroundTasksChanged) ProtoMessage() {}
 
 func (x *BackgroundTasksChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[38]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5078,7 +5278,7 @@ func (x *BackgroundTasksChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundTasksChanged.ProtoReflect.Descriptor instead.
 func (*BackgroundTasksChanged) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{38}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *BackgroundTasksChanged) GetTasks() []*BackgroundTask {
@@ -5106,7 +5306,7 @@ type BackgroundTask struct {
 
 func (x *BackgroundTask) Reset() {
 	*x = BackgroundTask{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[39]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5118,7 +5318,7 @@ func (x *BackgroundTask) String() string {
 func (*BackgroundTask) ProtoMessage() {}
 
 func (x *BackgroundTask) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[39]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5131,7 +5331,7 @@ func (x *BackgroundTask) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundTask.ProtoReflect.Descriptor instead.
 func (*BackgroundTask) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{39}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *BackgroundTask) GetTaskId() string {
@@ -5175,7 +5375,7 @@ type AgentModelChanged struct {
 
 func (x *AgentModelChanged) Reset() {
 	*x = AgentModelChanged{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[40]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5187,7 +5387,7 @@ func (x *AgentModelChanged) String() string {
 func (*AgentModelChanged) ProtoMessage() {}
 
 func (x *AgentModelChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[40]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5200,7 +5400,7 @@ func (x *AgentModelChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentModelChanged.ProtoReflect.Descriptor instead.
 func (*AgentModelChanged) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{40}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *AgentModelChanged) GetModel() string {
@@ -5232,7 +5432,7 @@ type AgentStarted struct {
 
 func (x *AgentStarted) Reset() {
 	*x = AgentStarted{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[41]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5244,7 +5444,7 @@ func (x *AgentStarted) String() string {
 func (*AgentStarted) ProtoMessage() {}
 
 func (x *AgentStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[41]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5257,7 +5457,7 @@ func (x *AgentStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentStarted.ProtoReflect.Descriptor instead.
 func (*AgentStarted) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{41}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *AgentStarted) GetParentAgentId() string {
@@ -5322,7 +5522,7 @@ type StateChanged struct {
 
 func (x *StateChanged) Reset() {
 	*x = StateChanged{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[42]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5334,7 +5534,7 @@ func (x *StateChanged) String() string {
 func (*StateChanged) ProtoMessage() {}
 
 func (x *StateChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[42]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5347,7 +5547,7 @@ func (x *StateChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateChanged.ProtoReflect.Descriptor instead.
 func (*StateChanged) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{42}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *StateChanged) GetState() AgentState {
@@ -5390,7 +5590,7 @@ type ToolStarted struct {
 
 func (x *ToolStarted) Reset() {
 	*x = ToolStarted{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[43]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5402,7 +5602,7 @@ func (x *ToolStarted) String() string {
 func (*ToolStarted) ProtoMessage() {}
 
 func (x *ToolStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[43]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5415,7 +5615,7 @@ func (x *ToolStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolStarted.ProtoReflect.Descriptor instead.
 func (*ToolStarted) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{43}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ToolStarted) GetToolCallId() string {
@@ -5471,7 +5671,7 @@ type ToolFinished struct {
 
 func (x *ToolFinished) Reset() {
 	*x = ToolFinished{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[44]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5483,7 +5683,7 @@ func (x *ToolFinished) String() string {
 func (*ToolFinished) ProtoMessage() {}
 
 func (x *ToolFinished) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[44]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5496,7 +5696,7 @@ func (x *ToolFinished) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolFinished.ProtoReflect.Descriptor instead.
 func (*ToolFinished) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{44}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ToolFinished) GetToolCallId() string {
@@ -5550,7 +5750,7 @@ type TurnStarted struct {
 
 func (x *TurnStarted) Reset() {
 	*x = TurnStarted{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[45]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5562,7 +5762,7 @@ func (x *TurnStarted) String() string {
 func (*TurnStarted) ProtoMessage() {}
 
 func (x *TurnStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[45]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5575,7 +5775,7 @@ func (x *TurnStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnStarted.ProtoReflect.Descriptor instead.
 func (*TurnStarted) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{45}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *TurnStarted) GetTurnId() string {
@@ -5612,7 +5812,7 @@ type PromptConsumed struct {
 
 func (x *PromptConsumed) Reset() {
 	*x = PromptConsumed{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[46]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5624,7 +5824,7 @@ func (x *PromptConsumed) String() string {
 func (*PromptConsumed) ProtoMessage() {}
 
 func (x *PromptConsumed) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[46]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5637,7 +5837,7 @@ func (x *PromptConsumed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromptConsumed.ProtoReflect.Descriptor instead.
 func (*PromptConsumed) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{46}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *PromptConsumed) GetPromptId() string {
@@ -5684,7 +5884,7 @@ type TurnCompleted struct {
 
 func (x *TurnCompleted) Reset() {
 	*x = TurnCompleted{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[47]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5696,7 +5896,7 @@ func (x *TurnCompleted) String() string {
 func (*TurnCompleted) ProtoMessage() {}
 
 func (x *TurnCompleted) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[47]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5709,7 +5909,7 @@ func (x *TurnCompleted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnCompleted.ProtoReflect.Descriptor instead.
 func (*TurnCompleted) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{47}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *TurnCompleted) GetTurnId() string {
@@ -5774,7 +5974,7 @@ type TurnCancellation struct {
 
 func (x *TurnCancellation) Reset() {
 	*x = TurnCancellation{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[48]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5786,7 +5986,7 @@ func (x *TurnCancellation) String() string {
 func (*TurnCancellation) ProtoMessage() {}
 
 func (x *TurnCancellation) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[48]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5799,7 +5999,7 @@ func (x *TurnCancellation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnCancellation.ProtoReflect.Descriptor instead.
 func (*TurnCancellation) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{48}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *TurnCancellation) GetBy() string {
@@ -5825,7 +6025,7 @@ type Message struct {
 
 func (x *Message) Reset() {
 	*x = Message{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[49]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5837,7 +6037,7 @@ func (x *Message) String() string {
 func (*Message) ProtoMessage() {}
 
 func (x *Message) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[49]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5850,7 +6050,7 @@ func (x *Message) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Message.ProtoReflect.Descriptor instead.
 func (*Message) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{49}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *Message) GetText() string {
@@ -5873,7 +6073,7 @@ type Thought struct {
 
 func (x *Thought) Reset() {
 	*x = Thought{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[50]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5885,7 +6085,7 @@ func (x *Thought) String() string {
 func (*Thought) ProtoMessage() {}
 
 func (x *Thought) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[50]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5898,7 +6098,7 @@ func (x *Thought) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Thought.ProtoReflect.Descriptor instead.
 func (*Thought) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{50}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *Thought) GetText() string {
@@ -5919,7 +6119,7 @@ type AgentFinished struct {
 
 func (x *AgentFinished) Reset() {
 	*x = AgentFinished{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[51]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5931,7 +6131,7 @@ func (x *AgentFinished) String() string {
 func (*AgentFinished) ProtoMessage() {}
 
 func (x *AgentFinished) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[51]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5944,7 +6144,7 @@ func (x *AgentFinished) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentFinished.ProtoReflect.Descriptor instead.
 func (*AgentFinished) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{51}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *AgentFinished) GetState() AgentState {
@@ -5990,7 +6190,7 @@ type ProviderError struct {
 
 func (x *ProviderError) Reset() {
 	*x = ProviderError{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[52]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6002,7 +6202,7 @@ func (x *ProviderError) String() string {
 func (*ProviderError) ProtoMessage() {}
 
 func (x *ProviderError) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[52]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6015,7 +6215,7 @@ func (x *ProviderError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProviderError.ProtoReflect.Descriptor instead.
 func (*ProviderError) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{52}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ProviderError) GetStatusCode() int32 {
@@ -6087,7 +6287,7 @@ type Compaction struct {
 
 func (x *Compaction) Reset() {
 	*x = Compaction{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[53]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6099,7 +6299,7 @@ func (x *Compaction) String() string {
 func (*Compaction) ProtoMessage() {}
 
 func (x *Compaction) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[53]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6112,7 +6312,7 @@ func (x *Compaction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Compaction.ProtoReflect.Descriptor instead.
 func (*Compaction) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{53}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *Compaction) GetPhase() CompactionPhase {
@@ -6167,7 +6367,7 @@ type ContextUsage struct {
 
 func (x *ContextUsage) Reset() {
 	*x = ContextUsage{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[54]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6179,7 +6379,7 @@ func (x *ContextUsage) String() string {
 func (*ContextUsage) ProtoMessage() {}
 
 func (x *ContextUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[54]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6192,7 +6392,7 @@ func (x *ContextUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContextUsage.ProtoReflect.Descriptor instead.
 func (*ContextUsage) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{54}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ContextUsage) GetUsedTokens() int64 {
@@ -6242,7 +6442,7 @@ type WorkspaceChanged struct {
 
 func (x *WorkspaceChanged) Reset() {
 	*x = WorkspaceChanged{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[55]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6254,7 +6454,7 @@ func (x *WorkspaceChanged) String() string {
 func (*WorkspaceChanged) ProtoMessage() {}
 
 func (x *WorkspaceChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[55]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6267,7 +6467,7 @@ func (x *WorkspaceChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkspaceChanged.ProtoReflect.Descriptor instead.
 func (*WorkspaceChanged) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{55}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *WorkspaceChanged) GetCwd() string {
@@ -6308,7 +6508,7 @@ type TaskUpdated struct {
 
 func (x *TaskUpdated) Reset() {
 	*x = TaskUpdated{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[56]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6320,7 +6520,7 @@ func (x *TaskUpdated) String() string {
 func (*TaskUpdated) ProtoMessage() {}
 
 func (x *TaskUpdated) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[56]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6333,7 +6533,7 @@ func (x *TaskUpdated) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskUpdated.ProtoReflect.Descriptor instead.
 func (*TaskUpdated) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{56}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *TaskUpdated) GetTaskId() string {
@@ -6376,7 +6576,7 @@ type Progress struct {
 
 func (x *Progress) Reset() {
 	*x = Progress{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[57]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6388,7 +6588,7 @@ func (x *Progress) String() string {
 func (*Progress) ProtoMessage() {}
 
 func (x *Progress) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[57]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6401,7 +6601,7 @@ func (x *Progress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Progress.ProtoReflect.Descriptor instead.
 func (*Progress) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{57}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *Progress) GetSummary() string {
@@ -6450,7 +6650,7 @@ type Usage struct {
 
 func (x *Usage) Reset() {
 	*x = Usage{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[58]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6462,7 +6662,7 @@ func (x *Usage) String() string {
 func (*Usage) ProtoMessage() {}
 
 func (x *Usage) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[58]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6475,7 +6675,7 @@ func (x *Usage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Usage.ProtoReflect.Descriptor instead.
 func (*Usage) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{58}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *Usage) GetInputTokens() int64 {
@@ -6553,7 +6753,7 @@ type PermissionSuggestion struct {
 
 func (x *PermissionSuggestion) Reset() {
 	*x = PermissionSuggestion{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[59]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6565,7 +6765,7 @@ func (x *PermissionSuggestion) String() string {
 func (*PermissionSuggestion) ProtoMessage() {}
 
 func (x *PermissionSuggestion) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[59]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6578,7 +6778,7 @@ func (x *PermissionSuggestion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionSuggestion.ProtoReflect.Descriptor instead.
 func (*PermissionSuggestion) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{59}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *PermissionSuggestion) GetAllow() bool {
@@ -6664,7 +6864,7 @@ type PermissionRequested struct {
 
 func (x *PermissionRequested) Reset() {
 	*x = PermissionRequested{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[60]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6676,7 +6876,7 @@ func (x *PermissionRequested) String() string {
 func (*PermissionRequested) ProtoMessage() {}
 
 func (x *PermissionRequested) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[60]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6689,7 +6889,7 @@ func (x *PermissionRequested) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionRequested.ProtoReflect.Descriptor instead.
 func (*PermissionRequested) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{60}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *PermissionRequested) GetRequestId() string {
@@ -6786,7 +6986,7 @@ type PermissionResolved struct {
 
 func (x *PermissionResolved) Reset() {
 	*x = PermissionResolved{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[61]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6798,7 +6998,7 @@ func (x *PermissionResolved) String() string {
 func (*PermissionResolved) ProtoMessage() {}
 
 func (x *PermissionResolved) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[61]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6811,7 +7011,7 @@ func (x *PermissionResolved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionResolved.ProtoReflect.Descriptor instead.
 func (*PermissionResolved) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{61}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *PermissionResolved) GetRequestId() string {
@@ -6879,7 +7079,7 @@ type QuestionAsked struct {
 
 func (x *QuestionAsked) Reset() {
 	*x = QuestionAsked{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[62]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6891,7 +7091,7 @@ func (x *QuestionAsked) String() string {
 func (*QuestionAsked) ProtoMessage() {}
 
 func (x *QuestionAsked) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[62]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6904,7 +7104,7 @@ func (x *QuestionAsked) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuestionAsked.ProtoReflect.Descriptor instead.
 func (*QuestionAsked) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{62}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *QuestionAsked) GetRequestId() string {
@@ -6946,7 +7146,7 @@ type Question struct {
 
 func (x *Question) Reset() {
 	*x = Question{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[63]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6958,7 +7158,7 @@ func (x *Question) String() string {
 func (*Question) ProtoMessage() {}
 
 func (x *Question) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[63]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6971,7 +7171,7 @@ func (x *Question) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Question.ProtoReflect.Descriptor instead.
 func (*Question) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{63}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *Question) GetQuestion() string {
@@ -7014,7 +7214,7 @@ type QuestionOption struct {
 
 func (x *QuestionOption) Reset() {
 	*x = QuestionOption{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[64]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7026,7 +7226,7 @@ func (x *QuestionOption) String() string {
 func (*QuestionOption) ProtoMessage() {}
 
 func (x *QuestionOption) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[64]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7039,7 +7239,7 @@ func (x *QuestionOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuestionOption.ProtoReflect.Descriptor instead.
 func (*QuestionOption) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{64}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *QuestionOption) GetLabel() string {
@@ -7077,7 +7277,7 @@ type QuestionAnswered struct {
 
 func (x *QuestionAnswered) Reset() {
 	*x = QuestionAnswered{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[65]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7089,7 +7289,7 @@ func (x *QuestionAnswered) String() string {
 func (*QuestionAnswered) ProtoMessage() {}
 
 func (x *QuestionAnswered) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[65]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7102,7 +7302,7 @@ func (x *QuestionAnswered) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuestionAnswered.ProtoReflect.Descriptor instead.
 func (*QuestionAnswered) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{65}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *QuestionAnswered) GetRequestId() string {
@@ -7157,7 +7357,7 @@ type QuestionResponse struct {
 
 func (x *QuestionResponse) Reset() {
 	*x = QuestionResponse{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[66]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7169,7 +7369,7 @@ func (x *QuestionResponse) String() string {
 func (*QuestionResponse) ProtoMessage() {}
 
 func (x *QuestionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[66]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7182,7 +7382,7 @@ func (x *QuestionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuestionResponse.ProtoReflect.Descriptor instead.
 func (*QuestionResponse) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{66}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *QuestionResponse) GetQuestion() string {
@@ -7259,7 +7459,7 @@ type Hook struct {
 
 func (x *Hook) Reset() {
 	*x = Hook{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[67]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7271,7 +7471,7 @@ func (x *Hook) String() string {
 func (*Hook) ProtoMessage() {}
 
 func (x *Hook) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[67]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7284,7 +7484,7 @@ func (x *Hook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hook.ProtoReflect.Descriptor instead.
 func (*Hook) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{67}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *Hook) GetName() string {
@@ -7369,7 +7569,7 @@ type Snapshot struct {
 
 func (x *Snapshot) Reset() {
 	*x = Snapshot{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[68]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7381,7 +7581,7 @@ func (x *Snapshot) String() string {
 func (*Snapshot) ProtoMessage() {}
 
 func (x *Snapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[68]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7394,7 +7594,7 @@ func (x *Snapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
 func (*Snapshot) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{68}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *Snapshot) GetRequestId() string {
@@ -7463,7 +7663,7 @@ type AgentNode struct {
 
 func (x *AgentNode) Reset() {
 	*x = AgentNode{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[69]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7475,7 +7675,7 @@ func (x *AgentNode) String() string {
 func (*AgentNode) ProtoMessage() {}
 
 func (x *AgentNode) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[69]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7488,7 +7688,7 @@ func (x *AgentNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentNode.ProtoReflect.Descriptor instead.
 func (*AgentNode) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{69}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *AgentNode) GetAgentId() string {
@@ -7636,7 +7836,7 @@ type Task struct {
 
 func (x *Task) Reset() {
 	*x = Task{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[70]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7648,7 +7848,7 @@ func (x *Task) String() string {
 func (*Task) ProtoMessage() {}
 
 func (x *Task) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[70]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7661,7 +7861,7 @@ func (x *Task) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Task.ProtoReflect.Descriptor instead.
 func (*Task) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{70}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *Task) GetTaskId() string {
@@ -7698,7 +7898,7 @@ type ToolCall struct {
 
 func (x *ToolCall) Reset() {
 	*x = ToolCall{}
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[71]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7710,7 +7910,7 @@ func (x *ToolCall) String() string {
 func (*ToolCall) ProtoMessage() {}
 
 func (x *ToolCall) ProtoReflect() protoreflect.Message {
-	mi := &file_huddle_harness_v1_harness_proto_msgTypes[71]
+	mi := &file_huddle_harness_v1_harness_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7723,7 +7923,7 @@ func (x *ToolCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCall.ProtoReflect.Descriptor instead.
 func (*ToolCall) Descriptor() ([]byte, []int) {
-	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{71}
+	return file_huddle_harness_v1_harness_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ToolCall) GetToolCallId() string {
@@ -7764,7 +7964,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"appliedSeq\x1a=\n" +
 	"\x0fAppliedSeqEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xfc\b\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xc1\t\n" +
 	"\tToHarness\x123\n" +
 	"\x06prompt\x18\x01 \x01(\v2\x19.huddle.harness.v1.PromptH\x00R\x06prompt\x12O\n" +
 	"\x10snapshot_request\x18\x02 \x01(\v2\".huddle.harness.v1.SnapshotRequestH\x00R\x0fsnapshotRequest\x129\n" +
@@ -7783,8 +7983,14 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x0fsession_context\x18\r \x01(\v2!.huddle.harness.v1.SessionContextH\x00R\x0esessionContext\x12C\n" +
 	"\fskill_bundle\x18\x0e \x01(\v2\x1e.huddle.harness.v1.SkillBundleH\x00R\vskillBundle\x12=\n" +
 	"\n" +
-	"login_code\x18\x0f \x01(\v2\x1c.huddle.harness.v1.LoginCodeH\x00R\tloginCodeB\x05\n" +
-	"\x03msg\",\n" +
+	"login_code\x18\x0f \x01(\v2\x1c.huddle.harness.v1.LoginCodeH\x00R\tloginCode\x12C\n" +
+	"\fsession_goal\x18\x10 \x01(\v2\x1e.huddle.harness.v1.SessionGoalH\x00R\vsessionGoalB\x05\n" +
+	"\x03msg\"{\n" +
+	"\vSessionGoal\x12\x18\n" +
+	"\acleared\x18\x01 \x01(\bR\acleared\x12\x1c\n" +
+	"\tobjective\x18\x02 \x01(\tR\tobjective\x12\x1a\n" +
+	"\bcriteria\x18\x03 \x01(\tR\bcriteria\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\tR\aversion\",\n" +
 	"\x0eSessionContext\x12\x1a\n" +
 	"\bmarkdown\x18\x01 \x01(\tR\bmarkdown\"D\n" +
 	"\n" +
@@ -7848,7 +8054,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\rQuestionReply\x12\x1a\n" +
 	"\bselected\x18\x01 \x03(\tR\bselected\x12\x16\n" +
 	"\x06custom\x18\x02 \x01(\tR\x06custom\x12\x18\n" +
-	"\adiscuss\x18\x03 \x01(\bR\adiscuss\"\xe7\b\n" +
+	"\adiscuss\x18\x03 \x01(\bR\adiscuss\"\xac\t\n" +
 	"\vFromHarness\x120\n" +
 	"\x05hello\x18\x01 \x01(\v2\x18.huddle.harness.v1.HelloH\x00R\x05hello\x12<\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x1c.huddle.harness.v1.HeartbeatH\x00R\theartbeat\x12@\n" +
@@ -7869,8 +8075,13 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\tlogin_url\x18\r \x01(\v2\x1b.huddle.harness.v1.LoginUrlH\x00R\bloginUrl\x12C\n" +
 	"\flogin_result\x18\x0e \x01(\v2\x1e.huddle.harness.v1.LoginResultH\x00R\vloginResult\x12F\n" +
 	"\rbranch_report\x18\x0f \x01(\v2\x1f.huddle.harness.v1.BranchReportH\x00R\fbranchReport\x12P\n" +
-	"\x11repo_clone_report\x18\x10 \x01(\v2\".huddle.harness.v1.RepoCloneReportH\x00R\x0frepoCloneReportB\x05\n" +
-	"\x03msg\"\x1c\n" +
+	"\x11repo_clone_report\x18\x10 \x01(\v2\".huddle.harness.v1.RepoCloneReportH\x00R\x0frepoCloneReport\x12C\n" +
+	"\fgoal_outcome\x18\x11 \x01(\v2\x1e.huddle.harness.v1.GoalOutcomeH\x00R\vgoalOutcomeB\x05\n" +
+	"\x03msg\"\\\n" +
+	"\vGoalOutcome\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x12\n" +
+	"\x04text\x18\x02 \x01(\tR\x04text\x12!\n" +
+	"\fgoal_version\x18\x03 \x01(\tR\vgoalVersion\"\x1c\n" +
 	"\bLoginUrl\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\"\x1f\n" +
 	"\tLoginCode\x12\x12\n" +
@@ -7969,7 +8180,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"harness_id\x18\x01 \x01(\tR\tharnessId\x12!\n" +
 	"\fharness_kind\x18\x02 \x01(\tR\vharnessKind\x12'\n" +
 	"\x0fharness_version\x18\x03 \x01(\tR\x0eharnessVersion\x12C\n" +
-	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\xa0\n" +
+	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\xc3\n" +
 	"\n" +
 	"\fCapabilities\x12%\n" +
 	"\x0esubagent_tools\x18\x01 \x01(\bR\rsubagentTools\x12%\n" +
@@ -8012,7 +8223,8 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x10live_mcp_servers\x18\x1f \x01(\bR\x0eliveMcpServers\x120\n" +
 	"\x14live_session_context\x18  \x01(\bR\x12liveSessionContext\x12\x1f\n" +
 	"\vrepo_clones\x18! \x01(\bR\n" +
-	"repoClones\"@\n" +
+	"repoClones\x12!\n" +
+	"\fsession_goal\x18\" \x01(\bR\vsessionGoal\"@\n" +
 	"\tHeartbeat\x123\n" +
 	"\asent_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\"\xc1\x0e\n" +
 	"\n" +
@@ -8397,7 +8609,7 @@ func file_huddle_harness_v1_harness_proto_rawDescGZIP() []byte {
 }
 
 var file_huddle_harness_v1_harness_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
-var file_huddle_harness_v1_harness_proto_msgTypes = make([]protoimpl.MessageInfo, 73)
+var file_huddle_harness_v1_harness_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
 var file_huddle_harness_v1_harness_proto_goTypes = []any{
 	(McpTier)(0),                   // 0: huddle.harness.v1.McpTier
 	(PermissionAnswerer)(0),        // 1: huddle.harness.v1.PermissionAnswerer
@@ -8417,197 +8629,201 @@ var file_huddle_harness_v1_harness_proto_goTypes = []any{
 	(QuestionOutcome)(0),           // 15: huddle.harness.v1.QuestionOutcome
 	(*Attached)(nil),               // 16: huddle.harness.v1.Attached
 	(*ToHarness)(nil),              // 17: huddle.harness.v1.ToHarness
-	(*SessionContext)(nil),         // 18: huddle.harness.v1.SessionContext
-	(*McpServers)(nil),             // 19: huddle.harness.v1.McpServers
-	(*McpServer)(nil),              // 20: huddle.harness.v1.McpServer
-	(*DispatchResult)(nil),         // 21: huddle.harness.v1.DispatchResult
-	(*CompactContext)(nil),         // 22: huddle.harness.v1.CompactContext
-	(*PermissionRules)(nil),        // 23: huddle.harness.v1.PermissionRules
-	(*PermissionRule)(nil),         // 24: huddle.harness.v1.PermissionRule
-	(*InterruptTurn)(nil),          // 25: huddle.harness.v1.InterruptTurn
-	(*Prompt)(nil),                 // 26: huddle.harness.v1.Prompt
-	(*PromptAttachment)(nil),       // 27: huddle.harness.v1.PromptAttachment
-	(*SnapshotRequest)(nil),        // 28: huddle.harness.v1.SnapshotRequest
-	(*PermissionDecision)(nil),     // 29: huddle.harness.v1.PermissionDecision
-	(*QuestionAnswer)(nil),         // 30: huddle.harness.v1.QuestionAnswer
-	(*QuestionReply)(nil),          // 31: huddle.harness.v1.QuestionReply
-	(*FromHarness)(nil),            // 32: huddle.harness.v1.FromHarness
-	(*LoginUrl)(nil),               // 33: huddle.harness.v1.LoginUrl
-	(*LoginCode)(nil),              // 34: huddle.harness.v1.LoginCode
-	(*LoginResult)(nil),            // 35: huddle.harness.v1.LoginResult
-	(*BranchReport)(nil),           // 36: huddle.harness.v1.BranchReport
-	(*RepoCloneReport)(nil),        // 37: huddle.harness.v1.RepoCloneReport
-	(*SkillFetch)(nil),             // 38: huddle.harness.v1.SkillFetch
-	(*SkillsLoaded)(nil),           // 39: huddle.harness.v1.SkillsLoaded
-	(*SkillSkipped)(nil),           // 40: huddle.harness.v1.SkillSkipped
-	(*SkillBundle)(nil),            // 41: huddle.harness.v1.SkillBundle
-	(*McpListTools)(nil),           // 42: huddle.harness.v1.McpListTools
-	(*McpListToolsResult)(nil),     // 43: huddle.harness.v1.McpListToolsResult
-	(*McpCallTool)(nil),            // 44: huddle.harness.v1.McpCallTool
-	(*McpCallToolResult)(nil),      // 45: huddle.harness.v1.McpCallToolResult
-	(*McpCancel)(nil),              // 46: huddle.harness.v1.McpCancel
-	(*DispatchCancel)(nil),         // 47: huddle.harness.v1.DispatchCancel
-	(*WorktreeReport)(nil),         // 48: huddle.harness.v1.WorktreeReport
-	(*DispatchRequested)(nil),      // 49: huddle.harness.v1.DispatchRequested
-	(*Hello)(nil),                  // 50: huddle.harness.v1.Hello
-	(*Capabilities)(nil),           // 51: huddle.harness.v1.Capabilities
-	(*Heartbeat)(nil),              // 52: huddle.harness.v1.Heartbeat
-	(*AgentEvent)(nil),             // 53: huddle.harness.v1.AgentEvent
-	(*BackgroundTasksChanged)(nil), // 54: huddle.harness.v1.BackgroundTasksChanged
-	(*BackgroundTask)(nil),         // 55: huddle.harness.v1.BackgroundTask
-	(*AgentModelChanged)(nil),      // 56: huddle.harness.v1.AgentModelChanged
-	(*AgentStarted)(nil),           // 57: huddle.harness.v1.AgentStarted
-	(*StateChanged)(nil),           // 58: huddle.harness.v1.StateChanged
-	(*ToolStarted)(nil),            // 59: huddle.harness.v1.ToolStarted
-	(*ToolFinished)(nil),           // 60: huddle.harness.v1.ToolFinished
-	(*TurnStarted)(nil),            // 61: huddle.harness.v1.TurnStarted
-	(*PromptConsumed)(nil),         // 62: huddle.harness.v1.PromptConsumed
-	(*TurnCompleted)(nil),          // 63: huddle.harness.v1.TurnCompleted
-	(*TurnCancellation)(nil),       // 64: huddle.harness.v1.TurnCancellation
-	(*Message)(nil),                // 65: huddle.harness.v1.Message
-	(*Thought)(nil),                // 66: huddle.harness.v1.Thought
-	(*AgentFinished)(nil),          // 67: huddle.harness.v1.AgentFinished
-	(*ProviderError)(nil),          // 68: huddle.harness.v1.ProviderError
-	(*Compaction)(nil),             // 69: huddle.harness.v1.Compaction
-	(*ContextUsage)(nil),           // 70: huddle.harness.v1.ContextUsage
-	(*WorkspaceChanged)(nil),       // 71: huddle.harness.v1.WorkspaceChanged
-	(*TaskUpdated)(nil),            // 72: huddle.harness.v1.TaskUpdated
-	(*Progress)(nil),               // 73: huddle.harness.v1.Progress
-	(*Usage)(nil),                  // 74: huddle.harness.v1.Usage
-	(*PermissionSuggestion)(nil),   // 75: huddle.harness.v1.PermissionSuggestion
-	(*PermissionRequested)(nil),    // 76: huddle.harness.v1.PermissionRequested
-	(*PermissionResolved)(nil),     // 77: huddle.harness.v1.PermissionResolved
-	(*QuestionAsked)(nil),          // 78: huddle.harness.v1.QuestionAsked
-	(*Question)(nil),               // 79: huddle.harness.v1.Question
-	(*QuestionOption)(nil),         // 80: huddle.harness.v1.QuestionOption
-	(*QuestionAnswered)(nil),       // 81: huddle.harness.v1.QuestionAnswered
-	(*QuestionResponse)(nil),       // 82: huddle.harness.v1.QuestionResponse
-	(*Hook)(nil),                   // 83: huddle.harness.v1.Hook
-	(*Snapshot)(nil),               // 84: huddle.harness.v1.Snapshot
-	(*AgentNode)(nil),              // 85: huddle.harness.v1.AgentNode
-	(*Task)(nil),                   // 86: huddle.harness.v1.Task
-	(*ToolCall)(nil),               // 87: huddle.harness.v1.ToolCall
-	nil,                            // 88: huddle.harness.v1.Attached.AppliedSeqEntry
-	(*structpb.Struct)(nil),        // 89: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),  // 90: google.protobuf.Timestamp
-	(*structpb.Value)(nil),         // 91: google.protobuf.Value
+	(*SessionGoal)(nil),            // 18: huddle.harness.v1.SessionGoal
+	(*SessionContext)(nil),         // 19: huddle.harness.v1.SessionContext
+	(*McpServers)(nil),             // 20: huddle.harness.v1.McpServers
+	(*McpServer)(nil),              // 21: huddle.harness.v1.McpServer
+	(*DispatchResult)(nil),         // 22: huddle.harness.v1.DispatchResult
+	(*CompactContext)(nil),         // 23: huddle.harness.v1.CompactContext
+	(*PermissionRules)(nil),        // 24: huddle.harness.v1.PermissionRules
+	(*PermissionRule)(nil),         // 25: huddle.harness.v1.PermissionRule
+	(*InterruptTurn)(nil),          // 26: huddle.harness.v1.InterruptTurn
+	(*Prompt)(nil),                 // 27: huddle.harness.v1.Prompt
+	(*PromptAttachment)(nil),       // 28: huddle.harness.v1.PromptAttachment
+	(*SnapshotRequest)(nil),        // 29: huddle.harness.v1.SnapshotRequest
+	(*PermissionDecision)(nil),     // 30: huddle.harness.v1.PermissionDecision
+	(*QuestionAnswer)(nil),         // 31: huddle.harness.v1.QuestionAnswer
+	(*QuestionReply)(nil),          // 32: huddle.harness.v1.QuestionReply
+	(*FromHarness)(nil),            // 33: huddle.harness.v1.FromHarness
+	(*GoalOutcome)(nil),            // 34: huddle.harness.v1.GoalOutcome
+	(*LoginUrl)(nil),               // 35: huddle.harness.v1.LoginUrl
+	(*LoginCode)(nil),              // 36: huddle.harness.v1.LoginCode
+	(*LoginResult)(nil),            // 37: huddle.harness.v1.LoginResult
+	(*BranchReport)(nil),           // 38: huddle.harness.v1.BranchReport
+	(*RepoCloneReport)(nil),        // 39: huddle.harness.v1.RepoCloneReport
+	(*SkillFetch)(nil),             // 40: huddle.harness.v1.SkillFetch
+	(*SkillsLoaded)(nil),           // 41: huddle.harness.v1.SkillsLoaded
+	(*SkillSkipped)(nil),           // 42: huddle.harness.v1.SkillSkipped
+	(*SkillBundle)(nil),            // 43: huddle.harness.v1.SkillBundle
+	(*McpListTools)(nil),           // 44: huddle.harness.v1.McpListTools
+	(*McpListToolsResult)(nil),     // 45: huddle.harness.v1.McpListToolsResult
+	(*McpCallTool)(nil),            // 46: huddle.harness.v1.McpCallTool
+	(*McpCallToolResult)(nil),      // 47: huddle.harness.v1.McpCallToolResult
+	(*McpCancel)(nil),              // 48: huddle.harness.v1.McpCancel
+	(*DispatchCancel)(nil),         // 49: huddle.harness.v1.DispatchCancel
+	(*WorktreeReport)(nil),         // 50: huddle.harness.v1.WorktreeReport
+	(*DispatchRequested)(nil),      // 51: huddle.harness.v1.DispatchRequested
+	(*Hello)(nil),                  // 52: huddle.harness.v1.Hello
+	(*Capabilities)(nil),           // 53: huddle.harness.v1.Capabilities
+	(*Heartbeat)(nil),              // 54: huddle.harness.v1.Heartbeat
+	(*AgentEvent)(nil),             // 55: huddle.harness.v1.AgentEvent
+	(*BackgroundTasksChanged)(nil), // 56: huddle.harness.v1.BackgroundTasksChanged
+	(*BackgroundTask)(nil),         // 57: huddle.harness.v1.BackgroundTask
+	(*AgentModelChanged)(nil),      // 58: huddle.harness.v1.AgentModelChanged
+	(*AgentStarted)(nil),           // 59: huddle.harness.v1.AgentStarted
+	(*StateChanged)(nil),           // 60: huddle.harness.v1.StateChanged
+	(*ToolStarted)(nil),            // 61: huddle.harness.v1.ToolStarted
+	(*ToolFinished)(nil),           // 62: huddle.harness.v1.ToolFinished
+	(*TurnStarted)(nil),            // 63: huddle.harness.v1.TurnStarted
+	(*PromptConsumed)(nil),         // 64: huddle.harness.v1.PromptConsumed
+	(*TurnCompleted)(nil),          // 65: huddle.harness.v1.TurnCompleted
+	(*TurnCancellation)(nil),       // 66: huddle.harness.v1.TurnCancellation
+	(*Message)(nil),                // 67: huddle.harness.v1.Message
+	(*Thought)(nil),                // 68: huddle.harness.v1.Thought
+	(*AgentFinished)(nil),          // 69: huddle.harness.v1.AgentFinished
+	(*ProviderError)(nil),          // 70: huddle.harness.v1.ProviderError
+	(*Compaction)(nil),             // 71: huddle.harness.v1.Compaction
+	(*ContextUsage)(nil),           // 72: huddle.harness.v1.ContextUsage
+	(*WorkspaceChanged)(nil),       // 73: huddle.harness.v1.WorkspaceChanged
+	(*TaskUpdated)(nil),            // 74: huddle.harness.v1.TaskUpdated
+	(*Progress)(nil),               // 75: huddle.harness.v1.Progress
+	(*Usage)(nil),                  // 76: huddle.harness.v1.Usage
+	(*PermissionSuggestion)(nil),   // 77: huddle.harness.v1.PermissionSuggestion
+	(*PermissionRequested)(nil),    // 78: huddle.harness.v1.PermissionRequested
+	(*PermissionResolved)(nil),     // 79: huddle.harness.v1.PermissionResolved
+	(*QuestionAsked)(nil),          // 80: huddle.harness.v1.QuestionAsked
+	(*Question)(nil),               // 81: huddle.harness.v1.Question
+	(*QuestionOption)(nil),         // 82: huddle.harness.v1.QuestionOption
+	(*QuestionAnswered)(nil),       // 83: huddle.harness.v1.QuestionAnswered
+	(*QuestionResponse)(nil),       // 84: huddle.harness.v1.QuestionResponse
+	(*Hook)(nil),                   // 85: huddle.harness.v1.Hook
+	(*Snapshot)(nil),               // 86: huddle.harness.v1.Snapshot
+	(*AgentNode)(nil),              // 87: huddle.harness.v1.AgentNode
+	(*Task)(nil),                   // 88: huddle.harness.v1.Task
+	(*ToolCall)(nil),               // 89: huddle.harness.v1.ToolCall
+	nil,                            // 90: huddle.harness.v1.Attached.AppliedSeqEntry
+	(*structpb.Struct)(nil),        // 91: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),  // 92: google.protobuf.Timestamp
+	(*structpb.Value)(nil),         // 93: google.protobuf.Value
 }
 var file_huddle_harness_v1_harness_proto_depIdxs = []int32{
-	88,  // 0: huddle.harness.v1.Attached.applied_seq:type_name -> huddle.harness.v1.Attached.AppliedSeqEntry
-	26,  // 1: huddle.harness.v1.ToHarness.prompt:type_name -> huddle.harness.v1.Prompt
-	28,  // 2: huddle.harness.v1.ToHarness.snapshot_request:type_name -> huddle.harness.v1.SnapshotRequest
+	90,  // 0: huddle.harness.v1.Attached.applied_seq:type_name -> huddle.harness.v1.Attached.AppliedSeqEntry
+	27,  // 1: huddle.harness.v1.ToHarness.prompt:type_name -> huddle.harness.v1.Prompt
+	29,  // 2: huddle.harness.v1.ToHarness.snapshot_request:type_name -> huddle.harness.v1.SnapshotRequest
 	16,  // 3: huddle.harness.v1.ToHarness.attached:type_name -> huddle.harness.v1.Attached
-	29,  // 4: huddle.harness.v1.ToHarness.permission_decision:type_name -> huddle.harness.v1.PermissionDecision
-	30,  // 5: huddle.harness.v1.ToHarness.question_answer:type_name -> huddle.harness.v1.QuestionAnswer
-	25,  // 6: huddle.harness.v1.ToHarness.interrupt_turn:type_name -> huddle.harness.v1.InterruptTurn
-	23,  // 7: huddle.harness.v1.ToHarness.permission_rules:type_name -> huddle.harness.v1.PermissionRules
-	22,  // 8: huddle.harness.v1.ToHarness.compact_context:type_name -> huddle.harness.v1.CompactContext
-	21,  // 9: huddle.harness.v1.ToHarness.dispatch_result:type_name -> huddle.harness.v1.DispatchResult
-	43,  // 10: huddle.harness.v1.ToHarness.mcp_list_tools_result:type_name -> huddle.harness.v1.McpListToolsResult
-	45,  // 11: huddle.harness.v1.ToHarness.mcp_call_tool_result:type_name -> huddle.harness.v1.McpCallToolResult
-	19,  // 12: huddle.harness.v1.ToHarness.mcp_servers:type_name -> huddle.harness.v1.McpServers
-	18,  // 13: huddle.harness.v1.ToHarness.session_context:type_name -> huddle.harness.v1.SessionContext
-	41,  // 14: huddle.harness.v1.ToHarness.skill_bundle:type_name -> huddle.harness.v1.SkillBundle
-	34,  // 15: huddle.harness.v1.ToHarness.login_code:type_name -> huddle.harness.v1.LoginCode
-	20,  // 16: huddle.harness.v1.McpServers.servers:type_name -> huddle.harness.v1.McpServer
-	0,   // 17: huddle.harness.v1.McpServer.tier:type_name -> huddle.harness.v1.McpTier
-	24,  // 18: huddle.harness.v1.PermissionRules.rules:type_name -> huddle.harness.v1.PermissionRule
-	89,  // 19: huddle.harness.v1.Prompt.output_schema:type_name -> google.protobuf.Struct
-	27,  // 20: huddle.harness.v1.Prompt.attachments:type_name -> huddle.harness.v1.PromptAttachment
-	1,   // 21: huddle.harness.v1.PermissionDecision.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
-	31,  // 22: huddle.harness.v1.QuestionAnswer.replies:type_name -> huddle.harness.v1.QuestionReply
-	1,   // 23: huddle.harness.v1.QuestionAnswer.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
-	50,  // 24: huddle.harness.v1.FromHarness.hello:type_name -> huddle.harness.v1.Hello
-	52,  // 25: huddle.harness.v1.FromHarness.heartbeat:type_name -> huddle.harness.v1.Heartbeat
-	53,  // 26: huddle.harness.v1.FromHarness.agent_event:type_name -> huddle.harness.v1.AgentEvent
-	84,  // 27: huddle.harness.v1.FromHarness.snapshot:type_name -> huddle.harness.v1.Snapshot
-	49,  // 28: huddle.harness.v1.FromHarness.dispatch_requested:type_name -> huddle.harness.v1.DispatchRequested
-	48,  // 29: huddle.harness.v1.FromHarness.worktree_report:type_name -> huddle.harness.v1.WorktreeReport
-	47,  // 30: huddle.harness.v1.FromHarness.dispatch_cancel:type_name -> huddle.harness.v1.DispatchCancel
-	42,  // 31: huddle.harness.v1.FromHarness.mcp_list_tools:type_name -> huddle.harness.v1.McpListTools
-	44,  // 32: huddle.harness.v1.FromHarness.mcp_call_tool:type_name -> huddle.harness.v1.McpCallTool
-	46,  // 33: huddle.harness.v1.FromHarness.mcp_cancel:type_name -> huddle.harness.v1.McpCancel
-	38,  // 34: huddle.harness.v1.FromHarness.skill_fetch:type_name -> huddle.harness.v1.SkillFetch
-	39,  // 35: huddle.harness.v1.FromHarness.skills_loaded:type_name -> huddle.harness.v1.SkillsLoaded
-	33,  // 36: huddle.harness.v1.FromHarness.login_url:type_name -> huddle.harness.v1.LoginUrl
-	35,  // 37: huddle.harness.v1.FromHarness.login_result:type_name -> huddle.harness.v1.LoginResult
-	36,  // 38: huddle.harness.v1.FromHarness.branch_report:type_name -> huddle.harness.v1.BranchReport
-	37,  // 39: huddle.harness.v1.FromHarness.repo_clone_report:type_name -> huddle.harness.v1.RepoCloneReport
-	40,  // 40: huddle.harness.v1.SkillsLoaded.skipped:type_name -> huddle.harness.v1.SkillSkipped
-	2,   // 41: huddle.harness.v1.SkillBundle.error_kind:type_name -> huddle.harness.v1.SkillErrorKind
-	3,   // 42: huddle.harness.v1.McpListToolsResult.error_kind:type_name -> huddle.harness.v1.McpErrorKind
-	3,   // 43: huddle.harness.v1.McpCallToolResult.error_kind:type_name -> huddle.harness.v1.McpErrorKind
-	51,  // 44: huddle.harness.v1.Hello.capabilities:type_name -> huddle.harness.v1.Capabilities
-	90,  // 45: huddle.harness.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
-	90,  // 46: huddle.harness.v1.AgentEvent.at:type_name -> google.protobuf.Timestamp
-	57,  // 47: huddle.harness.v1.AgentEvent.agent_started:type_name -> huddle.harness.v1.AgentStarted
-	58,  // 48: huddle.harness.v1.AgentEvent.state_changed:type_name -> huddle.harness.v1.StateChanged
-	59,  // 49: huddle.harness.v1.AgentEvent.tool_started:type_name -> huddle.harness.v1.ToolStarted
-	60,  // 50: huddle.harness.v1.AgentEvent.tool_finished:type_name -> huddle.harness.v1.ToolFinished
-	61,  // 51: huddle.harness.v1.AgentEvent.turn_started:type_name -> huddle.harness.v1.TurnStarted
-	63,  // 52: huddle.harness.v1.AgentEvent.turn_completed:type_name -> huddle.harness.v1.TurnCompleted
-	65,  // 53: huddle.harness.v1.AgentEvent.message:type_name -> huddle.harness.v1.Message
-	67,  // 54: huddle.harness.v1.AgentEvent.agent_finished:type_name -> huddle.harness.v1.AgentFinished
-	83,  // 55: huddle.harness.v1.AgentEvent.hook:type_name -> huddle.harness.v1.Hook
-	68,  // 56: huddle.harness.v1.AgentEvent.provider_error:type_name -> huddle.harness.v1.ProviderError
-	69,  // 57: huddle.harness.v1.AgentEvent.compaction:type_name -> huddle.harness.v1.Compaction
-	71,  // 58: huddle.harness.v1.AgentEvent.workspace_changed:type_name -> huddle.harness.v1.WorkspaceChanged
-	72,  // 59: huddle.harness.v1.AgentEvent.task_updated:type_name -> huddle.harness.v1.TaskUpdated
-	73,  // 60: huddle.harness.v1.AgentEvent.progress:type_name -> huddle.harness.v1.Progress
-	74,  // 61: huddle.harness.v1.AgentEvent.usage:type_name -> huddle.harness.v1.Usage
-	76,  // 62: huddle.harness.v1.AgentEvent.permission_requested:type_name -> huddle.harness.v1.PermissionRequested
-	77,  // 63: huddle.harness.v1.AgentEvent.permission_resolved:type_name -> huddle.harness.v1.PermissionResolved
-	66,  // 64: huddle.harness.v1.AgentEvent.thought:type_name -> huddle.harness.v1.Thought
-	78,  // 65: huddle.harness.v1.AgentEvent.question_asked:type_name -> huddle.harness.v1.QuestionAsked
-	81,  // 66: huddle.harness.v1.AgentEvent.question_answered:type_name -> huddle.harness.v1.QuestionAnswered
-	62,  // 67: huddle.harness.v1.AgentEvent.prompt_consumed:type_name -> huddle.harness.v1.PromptConsumed
-	70,  // 68: huddle.harness.v1.AgentEvent.context_usage:type_name -> huddle.harness.v1.ContextUsage
-	56,  // 69: huddle.harness.v1.AgentEvent.agent_model_changed:type_name -> huddle.harness.v1.AgentModelChanged
-	54,  // 70: huddle.harness.v1.AgentEvent.background_tasks_changed:type_name -> huddle.harness.v1.BackgroundTasksChanged
-	55,  // 71: huddle.harness.v1.BackgroundTasksChanged.tasks:type_name -> huddle.harness.v1.BackgroundTask
-	12,  // 72: huddle.harness.v1.BackgroundTask.kind:type_name -> huddle.harness.v1.BackgroundTaskKind
-	90,  // 73: huddle.harness.v1.BackgroundTask.started_at:type_name -> google.protobuf.Timestamp
-	4,   // 74: huddle.harness.v1.StateChanged.state:type_name -> huddle.harness.v1.AgentState
-	8,   // 75: huddle.harness.v1.StateChanged.activity:type_name -> huddle.harness.v1.Activity
-	5,   // 76: huddle.harness.v1.ToolFinished.status:type_name -> huddle.harness.v1.ToolStatus
-	91,  // 77: huddle.harness.v1.TurnCompleted.structured_output:type_name -> google.protobuf.Value
-	13,  // 78: huddle.harness.v1.TurnCompleted.failure:type_name -> huddle.harness.v1.TurnFailure
-	64,  // 79: huddle.harness.v1.TurnCompleted.cancellation:type_name -> huddle.harness.v1.TurnCancellation
-	90,  // 80: huddle.harness.v1.TurnCancellation.at:type_name -> google.protobuf.Timestamp
-	4,   // 81: huddle.harness.v1.AgentFinished.state:type_name -> huddle.harness.v1.AgentState
-	9,   // 82: huddle.harness.v1.Compaction.phase:type_name -> huddle.harness.v1.CompactionPhase
-	10,  // 83: huddle.harness.v1.Compaction.trigger:type_name -> huddle.harness.v1.CompactionTrigger
-	11,  // 84: huddle.harness.v1.TaskUpdated.status:type_name -> huddle.harness.v1.TaskStatus
-	75,  // 85: huddle.harness.v1.PermissionRequested.suggestions:type_name -> huddle.harness.v1.PermissionSuggestion
-	14,  // 86: huddle.harness.v1.PermissionResolved.outcome:type_name -> huddle.harness.v1.PermissionOutcome
-	1,   // 87: huddle.harness.v1.PermissionResolved.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
-	79,  // 88: huddle.harness.v1.QuestionAsked.questions:type_name -> huddle.harness.v1.Question
-	80,  // 89: huddle.harness.v1.Question.options:type_name -> huddle.harness.v1.QuestionOption
-	15,  // 90: huddle.harness.v1.QuestionAnswered.outcome:type_name -> huddle.harness.v1.QuestionOutcome
-	82,  // 91: huddle.harness.v1.QuestionAnswered.answers:type_name -> huddle.harness.v1.QuestionResponse
-	1,   // 92: huddle.harness.v1.QuestionAnswered.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
-	6,   // 93: huddle.harness.v1.Hook.category:type_name -> huddle.harness.v1.HookCategory
-	7,   // 94: huddle.harness.v1.Hook.source:type_name -> huddle.harness.v1.HookSource
-	90,  // 95: huddle.harness.v1.Snapshot.taken_at:type_name -> google.protobuf.Timestamp
-	85,  // 96: huddle.harness.v1.Snapshot.agents:type_name -> huddle.harness.v1.AgentNode
-	4,   // 97: huddle.harness.v1.AgentNode.state:type_name -> huddle.harness.v1.AgentState
-	87,  // 98: huddle.harness.v1.AgentNode.tools_in_flight:type_name -> huddle.harness.v1.ToolCall
-	90,  // 99: huddle.harness.v1.AgentNode.updated_at:type_name -> google.protobuf.Timestamp
-	8,   // 100: huddle.harness.v1.AgentNode.activity:type_name -> huddle.harness.v1.Activity
-	86,  // 101: huddle.harness.v1.AgentNode.tasks:type_name -> huddle.harness.v1.Task
-	76,  // 102: huddle.harness.v1.AgentNode.pending_permissions:type_name -> huddle.harness.v1.PermissionRequested
-	78,  // 103: huddle.harness.v1.AgentNode.pending_questions:type_name -> huddle.harness.v1.QuestionAsked
-	55,  // 104: huddle.harness.v1.AgentNode.background_tasks:type_name -> huddle.harness.v1.BackgroundTask
-	11,  // 105: huddle.harness.v1.Task.status:type_name -> huddle.harness.v1.TaskStatus
-	5,   // 106: huddle.harness.v1.ToolCall.status:type_name -> huddle.harness.v1.ToolStatus
-	90,  // 107: huddle.harness.v1.ToolCall.started_at:type_name -> google.protobuf.Timestamp
-	32,  // 108: huddle.harness.v1.HarnessHub.Attach:input_type -> huddle.harness.v1.FromHarness
-	17,  // 109: huddle.harness.v1.HarnessHub.Attach:output_type -> huddle.harness.v1.ToHarness
-	109, // [109:110] is the sub-list for method output_type
-	108, // [108:109] is the sub-list for method input_type
-	108, // [108:108] is the sub-list for extension type_name
-	108, // [108:108] is the sub-list for extension extendee
-	0,   // [0:108] is the sub-list for field type_name
+	30,  // 4: huddle.harness.v1.ToHarness.permission_decision:type_name -> huddle.harness.v1.PermissionDecision
+	31,  // 5: huddle.harness.v1.ToHarness.question_answer:type_name -> huddle.harness.v1.QuestionAnswer
+	26,  // 6: huddle.harness.v1.ToHarness.interrupt_turn:type_name -> huddle.harness.v1.InterruptTurn
+	24,  // 7: huddle.harness.v1.ToHarness.permission_rules:type_name -> huddle.harness.v1.PermissionRules
+	23,  // 8: huddle.harness.v1.ToHarness.compact_context:type_name -> huddle.harness.v1.CompactContext
+	22,  // 9: huddle.harness.v1.ToHarness.dispatch_result:type_name -> huddle.harness.v1.DispatchResult
+	45,  // 10: huddle.harness.v1.ToHarness.mcp_list_tools_result:type_name -> huddle.harness.v1.McpListToolsResult
+	47,  // 11: huddle.harness.v1.ToHarness.mcp_call_tool_result:type_name -> huddle.harness.v1.McpCallToolResult
+	20,  // 12: huddle.harness.v1.ToHarness.mcp_servers:type_name -> huddle.harness.v1.McpServers
+	19,  // 13: huddle.harness.v1.ToHarness.session_context:type_name -> huddle.harness.v1.SessionContext
+	43,  // 14: huddle.harness.v1.ToHarness.skill_bundle:type_name -> huddle.harness.v1.SkillBundle
+	36,  // 15: huddle.harness.v1.ToHarness.login_code:type_name -> huddle.harness.v1.LoginCode
+	18,  // 16: huddle.harness.v1.ToHarness.session_goal:type_name -> huddle.harness.v1.SessionGoal
+	21,  // 17: huddle.harness.v1.McpServers.servers:type_name -> huddle.harness.v1.McpServer
+	0,   // 18: huddle.harness.v1.McpServer.tier:type_name -> huddle.harness.v1.McpTier
+	25,  // 19: huddle.harness.v1.PermissionRules.rules:type_name -> huddle.harness.v1.PermissionRule
+	91,  // 20: huddle.harness.v1.Prompt.output_schema:type_name -> google.protobuf.Struct
+	28,  // 21: huddle.harness.v1.Prompt.attachments:type_name -> huddle.harness.v1.PromptAttachment
+	1,   // 22: huddle.harness.v1.PermissionDecision.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
+	32,  // 23: huddle.harness.v1.QuestionAnswer.replies:type_name -> huddle.harness.v1.QuestionReply
+	1,   // 24: huddle.harness.v1.QuestionAnswer.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
+	52,  // 25: huddle.harness.v1.FromHarness.hello:type_name -> huddle.harness.v1.Hello
+	54,  // 26: huddle.harness.v1.FromHarness.heartbeat:type_name -> huddle.harness.v1.Heartbeat
+	55,  // 27: huddle.harness.v1.FromHarness.agent_event:type_name -> huddle.harness.v1.AgentEvent
+	86,  // 28: huddle.harness.v1.FromHarness.snapshot:type_name -> huddle.harness.v1.Snapshot
+	51,  // 29: huddle.harness.v1.FromHarness.dispatch_requested:type_name -> huddle.harness.v1.DispatchRequested
+	50,  // 30: huddle.harness.v1.FromHarness.worktree_report:type_name -> huddle.harness.v1.WorktreeReport
+	49,  // 31: huddle.harness.v1.FromHarness.dispatch_cancel:type_name -> huddle.harness.v1.DispatchCancel
+	44,  // 32: huddle.harness.v1.FromHarness.mcp_list_tools:type_name -> huddle.harness.v1.McpListTools
+	46,  // 33: huddle.harness.v1.FromHarness.mcp_call_tool:type_name -> huddle.harness.v1.McpCallTool
+	48,  // 34: huddle.harness.v1.FromHarness.mcp_cancel:type_name -> huddle.harness.v1.McpCancel
+	40,  // 35: huddle.harness.v1.FromHarness.skill_fetch:type_name -> huddle.harness.v1.SkillFetch
+	41,  // 36: huddle.harness.v1.FromHarness.skills_loaded:type_name -> huddle.harness.v1.SkillsLoaded
+	35,  // 37: huddle.harness.v1.FromHarness.login_url:type_name -> huddle.harness.v1.LoginUrl
+	37,  // 38: huddle.harness.v1.FromHarness.login_result:type_name -> huddle.harness.v1.LoginResult
+	38,  // 39: huddle.harness.v1.FromHarness.branch_report:type_name -> huddle.harness.v1.BranchReport
+	39,  // 40: huddle.harness.v1.FromHarness.repo_clone_report:type_name -> huddle.harness.v1.RepoCloneReport
+	34,  // 41: huddle.harness.v1.FromHarness.goal_outcome:type_name -> huddle.harness.v1.GoalOutcome
+	42,  // 42: huddle.harness.v1.SkillsLoaded.skipped:type_name -> huddle.harness.v1.SkillSkipped
+	2,   // 43: huddle.harness.v1.SkillBundle.error_kind:type_name -> huddle.harness.v1.SkillErrorKind
+	3,   // 44: huddle.harness.v1.McpListToolsResult.error_kind:type_name -> huddle.harness.v1.McpErrorKind
+	3,   // 45: huddle.harness.v1.McpCallToolResult.error_kind:type_name -> huddle.harness.v1.McpErrorKind
+	53,  // 46: huddle.harness.v1.Hello.capabilities:type_name -> huddle.harness.v1.Capabilities
+	92,  // 47: huddle.harness.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
+	92,  // 48: huddle.harness.v1.AgentEvent.at:type_name -> google.protobuf.Timestamp
+	59,  // 49: huddle.harness.v1.AgentEvent.agent_started:type_name -> huddle.harness.v1.AgentStarted
+	60,  // 50: huddle.harness.v1.AgentEvent.state_changed:type_name -> huddle.harness.v1.StateChanged
+	61,  // 51: huddle.harness.v1.AgentEvent.tool_started:type_name -> huddle.harness.v1.ToolStarted
+	62,  // 52: huddle.harness.v1.AgentEvent.tool_finished:type_name -> huddle.harness.v1.ToolFinished
+	63,  // 53: huddle.harness.v1.AgentEvent.turn_started:type_name -> huddle.harness.v1.TurnStarted
+	65,  // 54: huddle.harness.v1.AgentEvent.turn_completed:type_name -> huddle.harness.v1.TurnCompleted
+	67,  // 55: huddle.harness.v1.AgentEvent.message:type_name -> huddle.harness.v1.Message
+	69,  // 56: huddle.harness.v1.AgentEvent.agent_finished:type_name -> huddle.harness.v1.AgentFinished
+	85,  // 57: huddle.harness.v1.AgentEvent.hook:type_name -> huddle.harness.v1.Hook
+	70,  // 58: huddle.harness.v1.AgentEvent.provider_error:type_name -> huddle.harness.v1.ProviderError
+	71,  // 59: huddle.harness.v1.AgentEvent.compaction:type_name -> huddle.harness.v1.Compaction
+	73,  // 60: huddle.harness.v1.AgentEvent.workspace_changed:type_name -> huddle.harness.v1.WorkspaceChanged
+	74,  // 61: huddle.harness.v1.AgentEvent.task_updated:type_name -> huddle.harness.v1.TaskUpdated
+	75,  // 62: huddle.harness.v1.AgentEvent.progress:type_name -> huddle.harness.v1.Progress
+	76,  // 63: huddle.harness.v1.AgentEvent.usage:type_name -> huddle.harness.v1.Usage
+	78,  // 64: huddle.harness.v1.AgentEvent.permission_requested:type_name -> huddle.harness.v1.PermissionRequested
+	79,  // 65: huddle.harness.v1.AgentEvent.permission_resolved:type_name -> huddle.harness.v1.PermissionResolved
+	68,  // 66: huddle.harness.v1.AgentEvent.thought:type_name -> huddle.harness.v1.Thought
+	80,  // 67: huddle.harness.v1.AgentEvent.question_asked:type_name -> huddle.harness.v1.QuestionAsked
+	83,  // 68: huddle.harness.v1.AgentEvent.question_answered:type_name -> huddle.harness.v1.QuestionAnswered
+	64,  // 69: huddle.harness.v1.AgentEvent.prompt_consumed:type_name -> huddle.harness.v1.PromptConsumed
+	72,  // 70: huddle.harness.v1.AgentEvent.context_usage:type_name -> huddle.harness.v1.ContextUsage
+	58,  // 71: huddle.harness.v1.AgentEvent.agent_model_changed:type_name -> huddle.harness.v1.AgentModelChanged
+	56,  // 72: huddle.harness.v1.AgentEvent.background_tasks_changed:type_name -> huddle.harness.v1.BackgroundTasksChanged
+	57,  // 73: huddle.harness.v1.BackgroundTasksChanged.tasks:type_name -> huddle.harness.v1.BackgroundTask
+	12,  // 74: huddle.harness.v1.BackgroundTask.kind:type_name -> huddle.harness.v1.BackgroundTaskKind
+	92,  // 75: huddle.harness.v1.BackgroundTask.started_at:type_name -> google.protobuf.Timestamp
+	4,   // 76: huddle.harness.v1.StateChanged.state:type_name -> huddle.harness.v1.AgentState
+	8,   // 77: huddle.harness.v1.StateChanged.activity:type_name -> huddle.harness.v1.Activity
+	5,   // 78: huddle.harness.v1.ToolFinished.status:type_name -> huddle.harness.v1.ToolStatus
+	93,  // 79: huddle.harness.v1.TurnCompleted.structured_output:type_name -> google.protobuf.Value
+	13,  // 80: huddle.harness.v1.TurnCompleted.failure:type_name -> huddle.harness.v1.TurnFailure
+	66,  // 81: huddle.harness.v1.TurnCompleted.cancellation:type_name -> huddle.harness.v1.TurnCancellation
+	92,  // 82: huddle.harness.v1.TurnCancellation.at:type_name -> google.protobuf.Timestamp
+	4,   // 83: huddle.harness.v1.AgentFinished.state:type_name -> huddle.harness.v1.AgentState
+	9,   // 84: huddle.harness.v1.Compaction.phase:type_name -> huddle.harness.v1.CompactionPhase
+	10,  // 85: huddle.harness.v1.Compaction.trigger:type_name -> huddle.harness.v1.CompactionTrigger
+	11,  // 86: huddle.harness.v1.TaskUpdated.status:type_name -> huddle.harness.v1.TaskStatus
+	77,  // 87: huddle.harness.v1.PermissionRequested.suggestions:type_name -> huddle.harness.v1.PermissionSuggestion
+	14,  // 88: huddle.harness.v1.PermissionResolved.outcome:type_name -> huddle.harness.v1.PermissionOutcome
+	1,   // 89: huddle.harness.v1.PermissionResolved.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
+	81,  // 90: huddle.harness.v1.QuestionAsked.questions:type_name -> huddle.harness.v1.Question
+	82,  // 91: huddle.harness.v1.Question.options:type_name -> huddle.harness.v1.QuestionOption
+	15,  // 92: huddle.harness.v1.QuestionAnswered.outcome:type_name -> huddle.harness.v1.QuestionOutcome
+	84,  // 93: huddle.harness.v1.QuestionAnswered.answers:type_name -> huddle.harness.v1.QuestionResponse
+	1,   // 94: huddle.harness.v1.QuestionAnswered.answered_by:type_name -> huddle.harness.v1.PermissionAnswerer
+	6,   // 95: huddle.harness.v1.Hook.category:type_name -> huddle.harness.v1.HookCategory
+	7,   // 96: huddle.harness.v1.Hook.source:type_name -> huddle.harness.v1.HookSource
+	92,  // 97: huddle.harness.v1.Snapshot.taken_at:type_name -> google.protobuf.Timestamp
+	87,  // 98: huddle.harness.v1.Snapshot.agents:type_name -> huddle.harness.v1.AgentNode
+	4,   // 99: huddle.harness.v1.AgentNode.state:type_name -> huddle.harness.v1.AgentState
+	89,  // 100: huddle.harness.v1.AgentNode.tools_in_flight:type_name -> huddle.harness.v1.ToolCall
+	92,  // 101: huddle.harness.v1.AgentNode.updated_at:type_name -> google.protobuf.Timestamp
+	8,   // 102: huddle.harness.v1.AgentNode.activity:type_name -> huddle.harness.v1.Activity
+	88,  // 103: huddle.harness.v1.AgentNode.tasks:type_name -> huddle.harness.v1.Task
+	78,  // 104: huddle.harness.v1.AgentNode.pending_permissions:type_name -> huddle.harness.v1.PermissionRequested
+	80,  // 105: huddle.harness.v1.AgentNode.pending_questions:type_name -> huddle.harness.v1.QuestionAsked
+	57,  // 106: huddle.harness.v1.AgentNode.background_tasks:type_name -> huddle.harness.v1.BackgroundTask
+	11,  // 107: huddle.harness.v1.Task.status:type_name -> huddle.harness.v1.TaskStatus
+	5,   // 108: huddle.harness.v1.ToolCall.status:type_name -> huddle.harness.v1.ToolStatus
+	92,  // 109: huddle.harness.v1.ToolCall.started_at:type_name -> google.protobuf.Timestamp
+	33,  // 110: huddle.harness.v1.HarnessHub.Attach:input_type -> huddle.harness.v1.FromHarness
+	17,  // 111: huddle.harness.v1.HarnessHub.Attach:output_type -> huddle.harness.v1.ToHarness
+	111, // [111:112] is the sub-list for method output_type
+	110, // [110:111] is the sub-list for method input_type
+	110, // [110:110] is the sub-list for extension type_name
+	110, // [110:110] is the sub-list for extension extendee
+	0,   // [0:110] is the sub-list for field type_name
 }
 
 func init() { file_huddle_harness_v1_harness_proto_init() }
@@ -8631,9 +8847,10 @@ func file_huddle_harness_v1_harness_proto_init() {
 		(*ToHarness_SessionContext)(nil),
 		(*ToHarness_SkillBundle)(nil),
 		(*ToHarness_LoginCode)(nil),
+		(*ToHarness_SessionGoal)(nil),
 	}
-	file_huddle_harness_v1_harness_proto_msgTypes[10].OneofWrappers = []any{}
-	file_huddle_harness_v1_harness_proto_msgTypes[16].OneofWrappers = []any{
+	file_huddle_harness_v1_harness_proto_msgTypes[11].OneofWrappers = []any{}
+	file_huddle_harness_v1_harness_proto_msgTypes[17].OneofWrappers = []any{
 		(*FromHarness_Hello)(nil),
 		(*FromHarness_Heartbeat)(nil),
 		(*FromHarness_AgentEvent)(nil),
@@ -8650,8 +8867,9 @@ func file_huddle_harness_v1_harness_proto_init() {
 		(*FromHarness_LoginResult)(nil),
 		(*FromHarness_BranchReport)(nil),
 		(*FromHarness_RepoCloneReport)(nil),
+		(*FromHarness_GoalOutcome)(nil),
 	}
-	file_huddle_harness_v1_harness_proto_msgTypes[37].OneofWrappers = []any{
+	file_huddle_harness_v1_harness_proto_msgTypes[39].OneofWrappers = []any{
 		(*AgentEvent_AgentStarted)(nil),
 		(*AgentEvent_StateChanged)(nil),
 		(*AgentEvent_ToolStarted)(nil),
@@ -8683,7 +8901,7 @@ func file_huddle_harness_v1_harness_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_huddle_harness_v1_harness_proto_rawDesc), len(file_huddle_harness_v1_harness_proto_rawDesc)),
 			NumEnums:      16,
-			NumMessages:   73,
+			NumMessages:   75,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

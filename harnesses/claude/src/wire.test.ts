@@ -119,6 +119,7 @@ const expected: Record<string, object> = {
           liveMcpServers: true,
           liveSessionContext: true,
           repoClones: true,
+          sessionGoal: true,
           compactContext: true,
           contextUsageEvents: true,
         },
@@ -135,6 +136,12 @@ const expected: Record<string, object> = {
     msg: { case: 'worktreeReport', value: { path: '/workspace/.huddle/worktrees/c1', branch: 'huddle/c1', head: 'abc123', hasCommits: true, dirty: true, error: 'could not remove', state: 'kept' } },
   },
   'repo-clone-report': { msg: { case: 'repoCloneReport', value: { repository: 'acme/api', path: '/repos/api', status: 'failed', reason: 'the folder holds something that is not a clone of this repository' } } },
+  'goal-outcome': {
+    msg: { case: 'goalOutcome', value: { status: 'blocked', text: 'needs the production key', goalVersion: '2026-12-04T10:00:00.123456Z' } },
+  },
+  'session-goal': {
+    msg: { case: 'sessionGoal', value: { cleared: true, objective: 'ship the report', criteria: 'tests pass\nPR open', version: '2026-12-04T10:00:00.123456Z' } },
+  },
   'branch-report': { msg: { case: 'branchReport', value: { branch: 'feat/imm-2952-session-branch' } } },
   heartbeat: { msg: { case: 'heartbeat', value: { sentAt: at } } },
   'event-agent-started': event(1n, {

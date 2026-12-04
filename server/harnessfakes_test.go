@@ -124,6 +124,8 @@ type fakeLabSession struct {
 	netBlock bool
 	// ctxDocs are the documents given to SetSessionContext (IMM-2776).
 	ctxDocs []string
+	// goals are the goals given to SetSessionGoal (IMM-3058).
+	goals []*harnessv1.SessionGoal
 	// ruleSets are the lists given to SetPermissionRules (IMM-2907).
 	ruleSets [][]*harnessv1.PermissionRule
 	// slowMcp makes SetMcpServers take that long.
@@ -158,6 +160,19 @@ func (s *fakeLabSession) SetSessionContext(_ context.Context, md string) error {
 	defer s.mu.Unlock()
 	s.ctxDocs = append(s.ctxDocs, md)
 	return nil
+}
+
+func (s *fakeLabSession) SetSessionGoal(_ context.Context, g *harnessv1.SessionGoal) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.goals = append(s.goals, g)
+	return nil
+}
+
+func (s *fakeLabSession) sentGoals() []*harnessv1.SessionGoal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*harnessv1.SessionGoal(nil), s.goals...)
 }
 
 func (s *fakeLabSession) SetMcpServers(_ context.Context, servers []*harnessv1.McpServer) error {

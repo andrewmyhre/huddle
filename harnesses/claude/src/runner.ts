@@ -53,6 +53,7 @@ import type { SessionChoice, TranscriptLookup } from './session.js';
 import { patternCheck, relaxPatterns } from './patterns.js';
 import { createMcpServer, createMcpServers, mcpServerOf, mcpToolOf, type McpBroker, type McpServerEntry } from './mcp.js';
 import { profileOf, type Profile } from './profile.js';
+import { createGoalServer, SESSION_GOAL_ENV, goalStopHook, GOAL_SERVER, GOAL_TOOL, type GoalEnforcer, type GoalSpec } from './goal.js';
 import { createDispatchServer, DISPATCH_SERVER, DISPATCH_TOOL, type DispatchBroker } from './dispatch.js';
 import { cdInside, cdTarget, splitCompound, startsWithAssignment } from './bashParts.js';
 
@@ -628,6 +629,13 @@ export interface RunnerOptions {
    * tool. An unattended session never gets the tool whatever this is.
    */
   dispatch?: DispatchBroker;
+  /**
+   * The session's goal (IMM-3058, goal.ts): a Stop hook holds the agent to it
+   * and the goal_report tool ends the hold. Undefined for none. An unattended
+   * session and one under a profile have no tools to report with, so they are
+   * never held to a goal whatever is passed.
+   */
+  goal?: GoalEnforcer;
   /**
    * The project's MCP servers for this launch (IMM-2676, mcp.ts). Undefined
    * offers none. Only a session that holds calls for a person (askPermission,
@@ -1342,6 +1350,13 @@ export class Runner {
   private started = false;
   private stopped = false;
   /**
+   * A person cut the running turn short (interruptTurn, which Cancel turn and
+   * Send now also use) and its Stop has not come yet: the goal hook must let
+   * that stop through (IMM-3058). Cleared by the hook that lets it through, and
+   * by a prompt that arrives with no turn open.
+   */
+  private interrupted = false;
+  /**
    * Tool calls held for a human decision (IMM-2063), by request id: each
    * settles its canUseTool wait, with undefined for a cancel.
    */
@@ -1398,8 +1413,10 @@ export class Runner {
     // the profile's tools, so a coder child keeps Read and nothing else of
     // the default list (no ToolSearch, Skill, dispatch_agent or plan tools).
     const profileTools = this.profile?.tools ? new Set<string>(this.profile.tools) : undefined;
+    const goalOn = opts.goal !== undefined && !opts.unattended && this.profile === undefined;
+    this.goal = goalOn ? opts.goal : undefined;
     this.allowed = new Set(
-      ALLOWED_TOOLS.filter((t) => requested.has(t) && (profileTools === undefined || profileTools.has(t)) && (!this.profile || t !== DISPATCH_TOOL) && (t !== 'ToolSearch' || usesToolSearch(opts.provider, opts.toolSearchOff))),
+      [...ALLOWED_TOOLS.filter((t) => requested.has(t) && (profileTools === undefined || profileTools.has(t)) && (!this.profile || t !== DISPATCH_TOOL) && (t !== 'ToolSearch' || usesToolSearch(opts.provider, opts.toolSearchOff))), ...(goalOn ? [GOAL_TOOL] : [])],
     );
   }
 
@@ -1414,6 +1431,19 @@ export class Runner {
     // A profile offers no MCP server (IMM-2883).
     if (this.profile) return undefined;
     return this.opts.mcp && this.opts.mcp.servers.length > 0 && this.holdsCalls() ? this.opts.mcp : undefined;
+  }
+
+  /** The goal enforcer, when this session is held to goals (IMM-3058). */
+  private readonly goal: GoalEnforcer | undefined;
+
+  /** Whether this session honours SessionGoal pushes (Capabilities.session_goal). */
+  goalEnforced(): boolean {
+    return this.goal !== undefined;
+  }
+
+  /** The session's goal as it is now (IMM-3058); undefined clears it. Takes effect at the next stop, mid-run included. */
+  setGoal(spec: GoalSpec | undefined): void {
+    this.goal?.set(spec);
   }
 
   /** Whether this session takes McpServers pushes (IMM-2773): attended, with a broker. */
@@ -1456,13 +1486,15 @@ export class Runner {
     if (!broker || this.profile || !seg || seg.closing || seg.ended !== undefined || this.swapping || this.stopped) return;
     if (seg.mcpApplying || seg.inFlight > 0 || this.mapper.turnOpen()) return;
     const want = this.holdsCalls() ? broker.servers : [];
-    const have = Object.keys(seg.mcpServers).filter((n) => n !== DISPATCH_SERVER);
+    const have = Object.keys(seg.mcpServers).filter((n) => n !== DISPATCH_SERVER && n !== GOAL_SERVER);
     if (want.length === have.length && want.every((n) => have.includes(n))) return;
     const set = seg.handle.setMcpServers;
     if (!set) return;
     const next: Record<string, McpSdkServerConfigWithInstance> = {};
     const dispatch = seg.mcpServers[DISPATCH_SERVER];
     if (dispatch) next[DISPATCH_SERVER] = dispatch;
+    const goalServer = seg.mcpServers[GOAL_SERVER];
+    if (goalServer) next[GOAL_SERVER] = goalServer;
     for (const name of want) next[name] = seg.mcpServers[name] ?? createMcpServer(broker, name);
     const previous = seg.mcpServers;
     seg.mcpServers = next;
@@ -1562,6 +1594,7 @@ export class Runner {
     if (!this.started) throw new Error('runner: prompt() before start()');
     if (this.stopped) throw new Error('runner: prompt() after stop()');
     const { outputSchema, temperature, fresh = false, attachments = [] } = opts;
+    if (!this.mapper.turnOpen()) this.interrupted = false;
     const q: QueuedPrompt = { promptId, text, key: '', temperature, fresh, attachments };
     let fileProblem: string | undefined;
     try {
@@ -1916,12 +1949,14 @@ export class Runner {
     const seg = this.live;
     if (!seg || seg.closing || seg.ended !== undefined) return false;
     if (!this.mapper.interruptRequested(turnId)) return false;
+    this.interrupted = true;
     try {
       await seg.handle.interrupt();
     } catch {
       // The query is gone or refused: the turn is not interrupted, and a
       // dead query fails it through its own end.
       this.mapper.interruptFailed(turnId);
+      this.interrupted = false;
       return false;
     }
     // The turn's pending dispatch_agent calls end with it, and the server
@@ -2149,6 +2184,17 @@ export class Runner {
     const structured = schema !== undefined;
     const hooks = {} as Partial<Record<HookEvent, HookCallbackMatcher[]>>;
     for (const name of HOOK_NAMES) hooks[name] = [{ hooks: [this.onHook(name, structured)] }];
+    // The goal (IMM-3058): a second Stop matcher, after the observer, that
+    // blocks the stop while the goal is being enforced. A utility query (a
+    // structured reply, a fresh turn) is not the session's work and is not
+    // held to it. It stays registered when no goal is set and then lets every
+    // stop through, so a goal that arrives mid-run needs no new query.
+    const heldToGoal = this.goal !== undefined && !structured && !fresh;
+    if (this.goal && heldToGoal) hooks.Stop = [...(hooks.Stop ?? []), { hooks: [goalStopHook(this.goal, () => {
+      const held = this.stopped || this.interrupted;
+      this.interrupted = false;
+      return held;
+    })] }];
     // settingSources []: load no settings files (SDK isolation mode). With it
     // omitted the SDK reads user, project and local settings, and a project's
     // .claude/settings.json can define hooks or an apiKeyHelper that run shell
@@ -2195,6 +2241,7 @@ export class Runner {
     // and canUseTool below). None for an unattended session.
     const mcp = this.mcp();
     if (mcp) options.mcpServers = { ...options.mcpServers, ...createMcpServers(mcp) };
+    if (this.goal && heldToGoal) options.mcpServers = { ...options.mcpServers, [GOAL_SERVER]: createGoalServer(this.goal) };
     if (this.opts.model) options.model = this.opts.model;
     // The SDK's env REPLACES process.env, so the flag joins whichever applies.
     options.env = { ...(this.opts.env ?? process.env), [EMIT_SESSION_STATE_ENV]: '1' };
@@ -2214,6 +2261,7 @@ export class Runner {
     delete options.env[AGENT_INSTRUCTIONS_ENV];
     // The rendered session file is on disk by now; a Bash call need not inherit it.
     delete options.env[SESSION_CONTEXT_ENV];
+    delete options.env[SESSION_GOAL_ENV];
     // IMM-3051: where the linked repositories were cloned, from what actually happened.
     const appended = [this.opts.instructions, repoPromptLine(this.repos)].filter((x) => x).join('\n\n');
     if (appended) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: appended };
@@ -2343,6 +2391,10 @@ export class Runner {
       // denial (sdk.d.ts, SDKPermissionDeniedMessage). The mapper then
       // finishes it from its tool_result as usual.
       const toolName = (input as { tool_name?: unknown }).tool_name;
+      // The goal is the session's: only the root agent reports on it (IMM-3058).
+      if (toolName === GOAL_TOOL && typeof (input as { agent_id?: unknown }).agent_id === 'string' && (input as { agent_id: string }).agent_id !== '') {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only the main agent may report on the session goal.' } };
+      }
       if (isToolAllowed(toolName, allowedSet)) {
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
       }

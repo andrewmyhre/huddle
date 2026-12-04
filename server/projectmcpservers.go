@@ -43,6 +43,10 @@ const (
 	maxMCPName = 20
 	// mcpReservedName is the in-process dispatch server's name.
 	mcpReservedName = "huddle"
+	// mcpReservedGoalName is the in-process goal_report server (IMM-3058). The
+	// DB CHECK on project_mcp_servers names only mcpReservedName; widening it
+	// needs a migration, so this is enforced in validateMCPName only.
+	mcpReservedGoalName = "huddle_goal"
 	// mcpPersonalPrefix starts the name of every personal-tier server (so its
 	// tools are mcp__my_<name>__) and is reserved at every other tier.
 	mcpPersonalPrefix = "my_"
@@ -98,6 +102,9 @@ func validateMCPName(name string) error {
 	}
 	if name == mcpReservedName {
 		return errMCPRule(mcpReservedName + " is reserved for the session's own dispatch tools")
+	}
+	if name == mcpReservedGoalName {
+		return errMCPRule(mcpReservedGoalName + " is reserved for the session's goal report tool")
 	}
 	if isBuiltinMCPName(name) {
 		return errMCPRule(name + " is reserved for a built-in server")

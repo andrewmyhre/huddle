@@ -137,6 +137,7 @@ func wireFixtures() map[string]proto.Message {
 				LiveMcpServers:         true,
 				LiveSessionContext:     true,
 				RepoClones:             true,
+				SessionGoal:            true,
 				CompactContext:         true,
 				ContextUsageEvents:     true,
 				InlineMediaTypes:       []string{"image/png", "application/pdf"},
@@ -461,6 +462,12 @@ func wireFixtures() map[string]proto.Message {
 		}},
 		"branch-report": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_BranchReport{
 			BranchReport: &harnessv1.BranchReport{Branch: "feat/imm-2952-session-branch"},
+		}},
+		"goal-outcome": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_GoalOutcome{
+			GoalOutcome: &harnessv1.GoalOutcome{Status: "blocked", Text: "needs the production key", GoalVersion: "2026-12-04T10:00:00.123456Z"},
+		}},
+		"session-goal": &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_SessionGoal{
+			SessionGoal: &harnessv1.SessionGoal{Cleared: true, Objective: "ship the report", Criteria: "tests pass\nPR open", Version: "2026-12-04T10:00:00.123456Z"},
 		}},
 		"repo-clone-report": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_RepoCloneReport{
 			RepoCloneReport: &harnessv1.RepoCloneReport{Repository: "acme/api", Path: "/repos/api", Status: "failed", Reason: "the folder holds something that is not a clone of this repository"},

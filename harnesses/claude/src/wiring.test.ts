@@ -58,6 +58,7 @@ describe('wiring (IMM-2217)', () => {
       projectPermissionRules: false,
       liveMcpServers: false,
       liveSessionContext: true,
+      sessionGoal: false,
       compactContext: false,
     });
   });
@@ -72,6 +73,8 @@ describe('wiring (IMM-2217)', () => {
     expect(caps.questionRequests).toBe(true);
     expect(caps.projectPermissionRules).toBe(true);
     expect(caps.compactContext).toBe(true);
+    // No goal enforcer was handed to this runner, so it does not claim to enforce goals (IMM-3058).
+    expect(caps.sessionGoal).toBe(false);
     expect(caps.allowedTools).toEqual(runner.allowedTools());
     expect(caps.allowedTools.length).toBeGreaterThan(0);
   });

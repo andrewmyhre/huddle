@@ -161,7 +161,10 @@ type Capabilities struct {
 	LiveSessionContext bool
 	// RepoClones is true when the harness clones the repositories in
 	// HUDDLE_REPO_CLONES (IMM-3052).
-	RepoClones    bool
+	RepoClones bool
+	// SessionGoal is true when the harness holds the agent to the session's
+	// goal (SessionGoal, IMM-3058) and reports a GoalOutcome.
+	SessionGoal   bool
 	AgentModel    bool
 	AgentProvider bool
 	// ModelCallActivity is true when the harness reports ACTIVITY_MODEL_CALL
@@ -517,6 +520,7 @@ func (t *Tree) Hello(h *harnessv1.Hello, now time.Time) {
 		LiveMcpServers:         c.GetLiveMcpServers(),
 		LiveSessionContext:     c.GetLiveSessionContext(),
 		RepoClones:             c.GetRepoClones(),
+		SessionGoal:            c.GetSessionGoal(),
 		AgentModel:             c.GetAgentModel(),
 		AgentProvider:          c.GetAgentProvider(),
 		ModelCallActivity:      c.GetModelCallActivity(),
