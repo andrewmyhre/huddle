@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
@@ -34,6 +35,9 @@ type SessionStepRunner struct {
 	api  *SessionAPI
 	q    *sqlc.Queries
 	poll time.Duration
+	// betweenReads, when set, runs in AwaitStep between reading the messages
+	// and reading the session row (a test seam for the race below).
+	betweenReads func()
 }
 
 // NewSessionStepRunner returns the runner over api.
@@ -123,6 +127,9 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 			Model: p.cfg.Model, Status: SessionRunning, SingleReply: true, ImageID: imageID, ImageReference: image.Reference,
 		})
 	}
+	if s.createdElsewhere(ctx, l.SessionID, err) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("create the session: %w", err)
 	}
@@ -142,13 +149,11 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 // that finished before an API restart.
 func (s *SessionStepRunner) AwaitStep(ctx context.Context, session pgtype.UUID) (StepResult, error) {
 	for {
-		msgs, err := s.q.ListSessionMessages(ctx, session)
-		if err != nil {
-			return StepResult{}, fmt.Errorf("read the session's messages: %w", err)
+		if res, ok, err := s.completed(ctx, session); err != nil || ok {
+			return res, err
 		}
-		if len(msgs) > 0 && msgs[0].CompletedAt.Valid {
-			m := msgs[0]
-			return StepResult{Succeeded: m.Success.Valid && m.Success.Bool, Output: m.StructuredOutput, Reply: m.Reply, Error: m.Error}, nil
+		if s.betweenReads != nil {
+			s.betweenReads()
 		}
 		row, err := s.q.GetSession(ctx, session)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -158,6 +163,12 @@ func (s *SessionStepRunner) AwaitStep(ctx context.Context, session pgtype.UUID) 
 			return StepResult{}, fmt.Errorf("read the session: %w", err)
 		}
 		if !sessionInFlightStatus(row.Status) {
+			// The turn may have completed and the single-reply session
+			// stopped between the two reads, so the messages are read once
+			// more before the step is called unanswered.
+			if res, ok, err := s.completed(ctx, session); err != nil || ok {
+				return res, err
+			}
 			// Over with no completed turn: failed, stopped, interrupted by a
 			// restart, or idle. The step is not run again (one session per
 			// step), so the run fails with that said.
@@ -169,6 +180,34 @@ func (s *SessionStepRunner) AwaitStep(ctx context.Context, session pgtype.UUID) 
 		case <-time.After(s.poll):
 		}
 	}
+}
+
+// completed is the result of the session's first message when its turn has
+// completed.
+func (s *SessionStepRunner) completed(ctx context.Context, session pgtype.UUID) (StepResult, bool, error) {
+	msgs, err := s.q.ListSessionMessages(ctx, session)
+	if err != nil {
+		return StepResult{}, false, fmt.Errorf("read the session's messages: %w", err)
+	}
+	if len(msgs) > 0 && msgs[0].CompletedAt.Valid {
+		m := msgs[0]
+		return StepResult{Succeeded: m.Success.Valid && m.Success.Bool, Output: m.StructuredOutput, Reply: m.Reply, Error: m.Error}, true, nil
+	}
+	return StepResult{}, false, nil
+}
+
+// createdElsewhere reports whether a failed create of session id is only
+// because the session already exists: two servers overlapping in a rolling
+// update both resume the same in-flight step, and the second create hits the
+// primary key. The step is then the other server's to start, and awaiting it
+// is right.
+func (s *SessionStepRunner) createdElsewhere(ctx context.Context, id pgtype.UUID, err error) bool {
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "23505" {
+		return false
+	}
+	_, gerr := s.q.GetSession(ctx, id)
+	return gerr == nil
 }
 
 // StopStep implements StepSessions.

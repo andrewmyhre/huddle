@@ -41,6 +41,8 @@ const (
 	// by pg_column_size of the jsonb value. The engine checks the same
 	// measure first so an over-cap output fails the step readably.
 	maxStepOutputBytes = 65536
+	// maxPriorContextBytes bounds the earlier steps' outputs in one prompt.
+	maxPriorContextBytes = 64 * 1024
 )
 
 // StepLaunch is what the engine asks of the session layer for one execution
@@ -94,6 +96,7 @@ type PermissionCheck func(ctx context.Context, sub string, project pgtype.UUID, 
 var (
 	runStartPermission = Permission{Resource: Workflows, Verb: Run}
 	runSendPermission  = Permission{Resource: AgentMessages, Verb: Create}
+	runConvPermission  = Permission{Resource: AgentConversations, Verb: Create}
 
 	errEngineNotStarted = errors.New("the workflow engine has not started; the run stays pending and is picked up when it does")
 	errRunCancelled     = errors.New("workflow run cancelled")
@@ -347,11 +350,11 @@ func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
 			if seen >= maxStepExecutions {
 				return stepFailure{fmt.Sprintf("step %q would run a %s time: a step may run %d times in a run, so the run stops here (a loop that never ends)", cur.Name, ordinal(seen+1), maxStepExecutions)}
 			}
-			if !e.may(ctx, run.StartedBy, run.ProjectID, runStartPermission) || !e.may(ctx, run.StartedBy, run.ProjectID, runSendPermission) {
+			if missing, ok := e.missingPermission(ctx, run); !ok {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				return stepFailure{fmt.Sprintf("the person who started the run no longer holds %s and %s in the project, so step %q was not started", runStartPermission, runSendPermission, cur.Name)}
+				return stepFailure{fmt.Sprintf("the person who started the run no longer holds %s in the project, so step %q was not started", missing, cur.Name)}
 			}
 			exec, err = e.beginExecution(ctx, id, len(execs), cur)
 			if err != nil {
@@ -375,6 +378,16 @@ func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
 			return stepFailure{"a link leads to a step that is not in the run's snapshot"}
 		}
 	}
+}
+
+// missingPermission is the first permission the run's starter no longer holds.
+func (e *WorkflowEngine) missingPermission(ctx context.Context, run sqlc.WorkflowRun) (Permission, bool) {
+	for _, p := range []Permission{runStartPermission, runSendPermission, runConvPermission} {
+		if !e.may(ctx, run.StartedBy, run.ProjectID, p) {
+			return p, false
+		}
+	}
+	return Permission{}, true
 }
 
 func ordinal(n int) string {
@@ -609,13 +622,32 @@ func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared [
 	b.WriteString(substitute(step.Prompt, declared, values))
 	if len(prior) > 0 {
 		b.WriteString("\n\n## Earlier steps of this workflow\n")
-		for _, x := range prior {
-			fmt.Fprintf(&b, "\n### %s (answered: %s)\n", x.StepName, x.Answer)
+		// Newest first against a total budget, so the oldest are dropped
+		// (with a marker) when the context would be too large.
+		var parts []string
+		used, dropped := 0, 0
+		for i := len(prior) - 1; i >= 0; i-- {
+			x := prior[i]
+			var p strings.Builder
+			fmt.Fprintf(&p, "\n### %s (answered: %s)\n", x.StepName, x.Answer)
 			if len(x.Output) > 0 {
-				b.WriteString("```json\n" + string(x.Output) + "\n```\n")
+				fence := fenceFor(string(x.Output))
+				p.WriteString(fence + "json\n" + string(x.Output) + "\n" + fence + "\n")
 			} else {
-				b.WriteString("It gave no structured output.\n")
+				p.WriteString("It gave no structured output.\n")
 			}
+			if used+p.Len() > maxPriorContextBytes && len(parts) > 0 {
+				dropped = i + 1
+				break
+			}
+			used += p.Len()
+			parts = append(parts, p.String())
+		}
+		if dropped > 0 {
+			fmt.Fprintf(&b, "\n(The %d oldest executions are left out to keep this short.)\n", dropped)
+		}
+		for i := len(parts) - 1; i >= 0; i-- {
+			b.WriteString(parts[i])
 		}
 	}
 	b.WriteString("\n\n## How to finish this step\n")
@@ -629,4 +661,23 @@ func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared [
 	}
 	fmt.Fprintf(&b, "- %q: none of the above applies\n", anyAnswer)
 	return b.String()
+}
+
+// fenceFor is a code fence longer than any run of backticks in content.
+func fenceFor(content string) string {
+	longest, run := 0, 0
+	for _, r := range content {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	if longest < 3 {
+		longest = 2
+	}
+	return strings.Repeat("`", longest+1)
 }

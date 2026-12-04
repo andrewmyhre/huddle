@@ -519,7 +519,7 @@ func TestWorkflowEngineInputSubstitution(t *testing.T) {
 
 func TestWorkflowEnginePermissionRevokedMidRun(t *testing.T) {
 	t.Parallel()
-	for _, p := range []Permission{runSendPermission, runStartPermission} {
+	for _, p := range []Permission{runSendPermission, runStartPermission, runConvPermission} {
 		f := newEngineFix(t, always("Ok"))
 		revoked := false
 		f.allow = func(sub string, got Permission) bool { return !(revoked && got == p) }
@@ -655,5 +655,72 @@ func TestSessionStepRunnerAwaitStep(t *testing.T) {
 	defer cancel()
 	if _, err := r.AwaitStep(ctx, live); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a live session returned: %v", err)
+	}
+}
+
+// The turn completes and the single-reply session stops between AwaitStep's
+// two reads: the step did answer.
+func TestSessionStepRunnerAwaitStepRaceWithStop(t *testing.T) {
+	t.Parallel()
+	f := newEngineFix(t, always("Ok"))
+	r := &SessionStepRunner{q: f.q, poll: 10 * time.Millisecond}
+	id, _ := newUUID()
+	if _, err := f.q.CreateSession(f.ctx, sqlc.CreateSessionParams{ID: id, ProjectID: f.project, CreatedBy: testSub, Title: "t", HarnessKind: "claude-agent-sdk", ProviderName: "p", Model: "m", Status: SessionRunning, SingleReply: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO session_messages (session_id, n, prompt_id, prompt, created_by, sent_at) VALUES ($1, 1, 'p1', 'x', $2, now())`, id, testSub); err != nil {
+		t.Fatal(err)
+	}
+	r.betweenReads = func() {
+		if _, err := f.pool.Exec(f.ctx, `UPDATE session_messages SET completed_at = now(), success = true, structured_output = '{"answer":"Ok"}' WHERE session_id = $1`, id); err != nil {
+			t.Error(err)
+		}
+		if _, err := f.pool.Exec(f.ctx, `UPDATE sessions SET status = 'stopped' WHERE id = $1`, id); err != nil {
+			t.Error(err)
+		}
+	}
+	res, err := r.AwaitStep(f.ctx, id)
+	if err != nil || !res.Succeeded || res.Error != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// A create that loses the race to another server's create of the same
+// session id is the other server's start, not a failure.
+func TestSessionStepRunnerCreatedElsewhere(t *testing.T) {
+	t.Parallel()
+	f := newEngineFix(t, always("Ok"))
+	r := &SessionStepRunner{q: f.q}
+	id, _ := newUUID()
+	p := sqlc.CreateSessionParams{ID: id, ProjectID: f.project, CreatedBy: testSub, Title: "t", HarnessKind: "claude-agent-sdk", ProviderName: "p", Model: "m", Status: SessionRunning}
+	if _, err := f.q.CreateSession(f.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.q.CreateSession(f.ctx, p)
+	if err == nil || !r.createdElsewhere(f.ctx, id, err) {
+		t.Fatalf("a duplicate create was not recognised: %v", err)
+	}
+	if r.createdElsewhere(f.ctx, id, errors.New("other")) || r.createdElsewhere(f.ctx, id, nil) {
+		t.Fatal("a different error was taken for a duplicate")
+	}
+}
+
+func TestWorkflowEnginePromptContextCapAndFence(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("x", 40000)
+	var prior []sqlc.WorkflowRunStep
+	for i := 0; i < 3; i++ {
+		prior = append(prior, sqlc.WorkflowRunStep{StepName: fmt.Sprintf("S%d", i), Answer: "Ok", Output: []byte(`{"v":"` + big + `"}`)})
+	}
+	prior[2].Output = []byte("{\"v\":\"```` ``` \"}")
+	got := buildStepPrompt(&RunSnapshotStep{Prompt: "p"}, nil, nil, prior)
+	if strings.Contains(got, "### S0") || !strings.Contains(got, "### S1") || !strings.Contains(got, "### S2") || !strings.Contains(got, "1 oldest") {
+		t.Fatalf("oldest not dropped: %d bytes", len(got))
+	}
+	if !strings.Contains(got, "`````json") {
+		t.Fatalf("fence not longer than the content's backticks: %s", got[len(got)-400:])
+	}
+	if fenceFor("") != "```" {
+		t.Fatal(fenceFor(""))
 	}
 }
