@@ -1,0 +1,220 @@
+// Clone the project's linked repositories into the session's repository
+// workspace before the agent's first turn (IMM-3041).
+//
+// The server lists them in HUDDLE_REPO_CLONES, a JSON array of
+// {repository, path} (path is /repos/<folder>). For each:
+//
+//   - the folder is missing or empty: `git clone`;
+//   - the folder is already a clone of that repository (a resume or a restart
+//     finds the session's own claim, IMM-3041): `git fetch` and nothing else,
+//     so the working tree, the index and the checked-out branch are untouched
+//     and unpushed commits stay where they are;
+//   - the folder holds anything else: that repository fails, and nothing is
+//     overwritten.
+//
+// A failure never stops the launch: it is reported (RepoCloneReport) and the
+// agent starts. The token reaches git only through the process env the server
+// set (GIT_CONFIG_* with an http.extraheader, IMM-3004), which git reads and
+// never writes down: the URL cloned is plain https://github.com/<repo>.git,
+// credential helpers are switched off for these commands, and a reason is
+// scrubbed of tokens, credential URLs and Authorization headers before it is
+// reported or logged.
+
+import { execFile } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { create } from '@bufbuild/protobuf';
+import { basename, dirname } from 'node:path';
+import { RepoCloneReportSchema, type RepoCloneReport } from './gen/huddle/harness/v1/harness_pb.js';
+
+export const REPO_CLONES_ENV = 'HUDDLE_REPO_CLONES';
+export const REPOS_ROOT = '/repos';
+export const GITHUB_BASE = 'https://github.com';
+
+export interface RepoClone {
+  repository: string;
+  path: string;
+}
+
+export interface RepoCloneOptions {
+  /** Runs git; the real one by default. */
+  git?: RepoGit;
+  /** Where repositories live; /repos. */
+  root?: string;
+  /** The host a repository is cloned from; https://github.com. */
+  base?: string;
+  /** Redacts the session's secret values from a message. */
+  scrub?: (s: string) => string;
+  log?: (line: string) => void;
+}
+
+export type RepoGit = (cwd: string, args: string[]) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+const CLONE_TIMEOUT_MS = 10 * 60 * 1000;
+const repoRe = /^[A-Za-z0-9][A-Za-z0-9-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
+
+/** Parses the env value. Entries that are not usable are named in ignored, never fatal. */
+export function parseRepoClones(raw: string | undefined, root = REPOS_ROOT): { clones: RepoClone[]; ignored: string[] } {
+  const out = { clones: [] as RepoClone[], ignored: [] as string[] };
+  if (!raw || raw.trim() === '') return out;
+  let list: unknown;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    out.ignored.push('(the whole value)');
+    return out;
+  }
+  if (!Array.isArray(list)) {
+    out.ignored.push('(the whole value)');
+    return out;
+  }
+  const seen = new Set<string>();
+  for (const e of list) {
+    const r = (e as { repository?: unknown })?.repository;
+    const p = (e as { path?: unknown })?.path;
+    const ok =
+      typeof r === 'string' && typeof p === 'string' && repoRe.test(r) && p.startsWith(root + '/') && !p.slice(root.length + 1).includes('/') &&
+      !p.includes('..') && p.length > root.length + 1 && !seen.has(p);
+    if (!ok) {
+      out.ignored.push(typeof r === 'string' ? r : '(entry)');
+      continue;
+    }
+    seen.add(p);
+    out.clones.push({ repository: r, path: p });
+  }
+  return out;
+}
+
+/** git with a time limit, no prompts and no credential helper. */
+export const repoGit: RepoGit = (cwd, args) =>
+  new Promise((resolve) => {
+    execFile(
+      'git',
+      ['-c', 'safe.directory=*', '-c', 'credential.helper=', ...args],
+      { cwd, maxBuffer: 16 * 1024 * 1024, timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (err, stdout, stderr) => {
+        if (err) {
+          const code = typeof (err as unknown as { code?: unknown }).code === 'number' ? (err as unknown as { code: number }).code : null;
+          resolve({ code, stdout: String(stdout), stderr: String(stderr) || err.message });
+          return;
+        }
+        resolve({ code: 0, stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
+  });
+
+/** What no reason may carry whatever the caller's scrubber knows. */
+export function scrubReason(text: string, scrub?: (s: string) => string): string {
+  let s = scrub ? scrub(text) : text;
+  s = s
+    .replace(/\b(ghs|ghp|gho|ghu|ghr|github_pat)_[A-Za-z0-9_]{10,}/g, '[redacted]')
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/(authorization:\s*)\S+(\s+\S+)?/gi, '$1[redacted]')
+    .replace(/x-access-token:\S+/gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s.length > 300 ? s.slice(0, 300) : s;
+}
+
+function sameRepo(url: string, repository: string, base: string): boolean {
+  const want = `${base}/${repository}`.toLowerCase();
+  const have = url.trim().toLowerCase().replace(/\.git$/, '');
+  return have === want;
+}
+
+function report(c: RepoClone, status: string, reason = ''): RepoCloneReport {
+  return create(RepoCloneReportSchema, { repository: c.repository, path: c.path, status, reason });
+}
+
+function isEmptyDir(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function one(c: RepoClone, git: RepoGit, base: string, scrub?: (s: string) => string): Promise<RepoCloneReport> {
+  const fail = (why: string) => report(c, 'failed', scrubReason(why, scrub));
+  const url = `${base}/${c.repository}.git`;
+  const parent = dirname(c.path);
+  if (!existsSync(parent)) return fail('the repository workspace is not mounted');
+  let kind: 'missing' | 'empty' | 'other' = 'missing';
+  if (existsSync(c.path) || safeLstat(c.path)) {
+    const st = lstatSync(c.path);
+    if (st.isSymbolicLink() || !st.isDirectory()) return fail('the folder holds something that is not a clone of this repository, so it was left alone');
+    kind = isEmptyDir(c.path) ? 'empty' : 'other';
+  }
+  if (kind !== 'other') {
+    const r = await git(parent, ['clone', '--quiet', url, basename(c.path)]);
+    if (r.code === 0) return report(c, 'cloned');
+    return fail(lastLines(r.stderr) || 'git clone failed');
+  }
+  // A folder with content: only an existing clone of this very repository is
+  // fetched. Its own top level must be the folder (not an enclosing repo).
+  const top = await git(c.path, ['rev-parse', '--show-toplevel']);
+  let isTop = false;
+  try {
+    isTop = top.code === 0 && realpathSync(top.stdout.trim()) === realpathSync(c.path);
+  } catch {
+    isTop = false;
+  }
+  const origin = isTop ? await git(c.path, ['config', '--get', 'remote.origin.url']) : undefined;
+  if (!origin || origin.code !== 0 || !sameRepo(origin.stdout, c.repository, base)) {
+    return fail('the folder holds something that is not a clone of this repository, so it was left alone');
+  }
+  // fetch moves remote-tracking refs only: no checkout, merge or reset.
+  const f = await git(c.path, ['fetch', '--quiet', 'origin']);
+  if (f.code === 0) return report(c, 'updated');
+  return fail(lastLines(f.stderr) || 'git fetch failed');
+}
+
+function safeLstat(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function lastLines(stderr: string): string {
+  const lines = stderr.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  return lines.slice(-2).join(' ');
+}
+
+/** Clones or fetches each repository in turn. Never throws: each outcome is a report. */
+export async function cloneRepos(clones: RepoClone[], opts: RepoCloneOptions = {}): Promise<RepoCloneReport[]> {
+  const git = opts.git ?? repoGit;
+  const base = (opts.base ?? GITHUB_BASE).replace(/\/+$/, '');
+  const out: RepoCloneReport[] = [];
+  for (const c of clones) {
+    let r: RepoCloneReport;
+    try {
+      r = await one(c, git, base, opts.scrub);
+    } catch (err) {
+      r = report(c, 'failed', scrubReason(err instanceof Error ? err.message : String(err), opts.scrub));
+    }
+    opts.log?.(`repository ${c.repository}: ${r.status}${r.reason ? ` (${r.reason})` : ''}`);
+    out.push(r);
+  }
+  return out;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Sends each report once the stream is up (best effort, like reportSharedEarly). */
+export async function sendRepoCloneReports(
+  reports: RepoCloneReport[],
+  send: (r: RepoCloneReport) => boolean,
+  stopped: () => boolean,
+  tries = 50,
+  delayMs = 100,
+): Promise<void> {
+  for (const r of reports) {
+    for (let i = 0; i < tries && !stopped(); i++) {
+      if (send(r)) break;
+      await sleep(delayMs);
+    }
+  }
+}
+

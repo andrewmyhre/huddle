@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
@@ -193,5 +194,50 @@ func TestSessionDeleteRemovesRepoWorkspaces(t *testing.T) {
 	}
 	if len(rem2.ids) != 1 || rem2.ids[0] != sibling {
 		t.Errorf("remover saw %v, want [%s]", rem2.ids, sibling)
+	}
+}
+
+func sendRepoClone(s *fakeLabSession, repo, path, status, reason string) {
+	s.send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_RepoCloneReport{RepoCloneReport: &harnessv1.RepoCloneReport{Repository: repo, Path: path, Status: status, Reason: reason}}})
+}
+
+func (rig *convAPIRig) repoCloneEvents(id string) []string {
+	rig.db.mu.Lock()
+	defer rig.db.mu.Unlock()
+	var out []string
+	for _, e := range rig.db.events[mustUUIDNoT(id)] {
+		if e.Kind == "repo_clone" {
+			out = append(out, string(e.Event))
+		}
+	}
+	return out
+}
+
+// A repo_clone report is stored as an event of its own kind, with the
+// session's credentials scrubbed from the reason; a malformed one is dropped.
+// Kills: deleting the GetRepoCloneReport case (nothing stored), skipping the
+// scrub (the secret survives), accepting any path or status.
+func TestRepoCloneReportIsStoredScrubbed(t *testing.T) {
+	t.Parallel()
+	rig := newActivityRig(t, &sessionPlan{hang: map[int]bool{1: true}})
+	c := rig.create(t, "go")
+	s := rig.liveSession(t)
+	secret := convSecret
+	sendRepoClone(s, "acme/api", "/repos/api", "cloned", "")
+	sendRepoClone(s, "acme/web", "/repos/web", "failed", "fatal: bad credentials "+secret+" in the url")
+	sendRepoClone(s, "acme/x", "/etc/passwd", "cloned", "")
+	sendRepoClone(s, "acme/x", "/repos/../etc", "cloned", "")
+	sendRepoClone(s, "acme/x", "/repos/x", "exploded", "")
+	sendRepoClone(s, "", "/repos/x", "cloned", "")
+	rig.barrier(t, s, c.ID)
+	got := rig.repoCloneEvents(c.ID)
+	if len(got) != 2 {
+		t.Fatalf("stored %d repo_clone events, want 2: %v", len(got), got)
+	}
+	if got[0] != `{"repo_clone":{"repository":"acme/api","path":"/repos/api","status":"cloned"}}` {
+		t.Errorf("first event = %s", got[0])
+	}
+	if !strings.Contains(got[1], `"status":"failed"`) || !strings.Contains(got[1], "[redacted]") || strings.Contains(got[1], secret) {
+		t.Errorf("failed event = %s", got[1])
 	}
 }

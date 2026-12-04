@@ -783,6 +783,9 @@ type sessionRun struct {
 	// worktree at its end (IMM-2656), under mu; nil when it said nothing
 	// (removed, shared, or the harness died first).
 	worktree *harnessv1.WorktreeReport
+	// repoClones counts the repository clone reports this run stored
+	// (IMM-3041), under r.mu.
+	repoClones int
 	// worktreeReported is set once the harness sent any worktree report;
 	// worktreeOrphan once its stream ended with none from a child that owed
 	// one. Both under mu.
@@ -1926,6 +1929,12 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 				// The git branch the agent works on (IMM-2952): stored for
 				// the session's reads, not an event.
 				r.recordBranch(b)
+				continue
+			}
+			if c := m.GetRepoCloneReport(); c != nil {
+				// What became of one linked repository's clone (IMM-3041):
+				// stored as a repo_clone event for the session view.
+				r.recordRepoClone(c)
 				continue
 			}
 			if w := m.GetWorktreeReport(); w != nil {
