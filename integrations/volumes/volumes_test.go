@@ -1,0 +1,394 @@
+package volumes
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/andrewmyhre/huddle/integrations"
+	kv "github.com/andrewmyhre/huddle/volumes"
+)
+
+const (
+	testProject = "11111111-1111-4111-8111-111111111111"
+	testOrg     = "22222222-2222-4222-8222-222222222222"
+	otherProj   = "33333333-3333-4333-8333-333333333333"
+)
+
+type rig struct {
+	k      *Integration
+	client *fake.Clientset
+}
+
+// newRig is the kind over the real Kubernetes provisioner on a fake client.
+// The cluster has classes longhorn (the default), nfs and ebs; the operator's
+// install allow-list names longhorn and nfs and the global config longhorn
+// (largest 20Gi, RWX) and nfs (largest 100Gi, RWO), cap 50Gi.
+func newRig(t *testing.T, global map[string]any) *rig {
+	t.Helper()
+	c := fake.NewSimpleClientset()
+	for name, def := range map[string]bool{"longhorn": true, "nfs": false, "ebs": false} {
+		sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Provisioner: "x"}
+		if def {
+			sc.Annotations = map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}
+		}
+		if _, err := c.StorageV1().StorageClasses().Create(context.Background(), sc, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k, err := kv.New(c, "agents", kv.Config{ExtraStorageClasses: []string{"longhorn", "nfs", "ebs"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if global == nil {
+		global = map[string]any{
+			"enabled": true,
+			"classes": []any{
+				map[string]any{"name": "longhorn", "largest": "20Gi"},
+				map[string]any{"name": "nfs", "access_mode": "ReadWriteOnce", "largest": "100Gi"},
+			},
+			"org_cap": "50Gi",
+		}
+	}
+	return &rig{k: New(k, func() (integrations.Config, bool) { return integrations.Config{Public: global}, true }, nil), client: c}
+}
+
+func volList(vs ...map[string]any) []any {
+	out := make([]any, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, v)
+	}
+	return out
+}
+
+func v(name, size, class string) map[string]any {
+	return map[string]any{"name": name, "size": size, "class": class}
+}
+
+// save runs the guard for a project whose stored config is old and whose
+// request is want, against other projects' stored configs.
+func (r *rig) save(old map[string]any, want []any, others ...integrations.StoredProjectConfig) (map[string]any, error) {
+	return r.k.GuardProjectConfig(context.Background(), integrations.ProjectConfigSave{
+		OrganizationID: testOrg, ProjectID: testProject, Old: old,
+		New: map[string]any{"volumes": want}, Others: others,
+	})
+}
+
+func refusal(t *testing.T, err error, contains string) {
+	t.Helper()
+	var ref integrations.Refusal
+	if !errors.As(err, &ref) || !strings.Contains(string(ref), contains) {
+		t.Fatalf("error = %v, want a refusal containing %q", err, contains)
+	}
+}
+
+func (r *rig) claimExists(t *testing.T, name string) bool {
+	t.Helper()
+	_, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(context.Background(), kv.ExtraClaim(testProject, name), metav1.GetOptions{})
+	return err == nil
+}
+
+func names(t *testing.T, cfg map[string]any, key string) []string {
+	t.Helper()
+	list, err := volsOf(cfg, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, x := range list {
+		out = append(out, x.Name)
+	}
+	return out
+}
+
+func TestSizeOverTheClassLargestIsRefused(t *testing.T) {
+	r := newRig(t, nil)
+	_, err := r.save(nil, volList(v("data", "21Gi", "longhorn")))
+	refusal(t, err, "over the largest 20Gi")
+	if r.claimExists(t, "data") {
+		t.Error("a refused save created a claim")
+	}
+	// Exactly the largest is allowed.
+	if _, err := r.save(nil, volList(v("data", "20Gi", "longhorn"))); err != nil {
+		t.Errorf("a volume of exactly the largest: %v", err)
+	}
+	// The limit is per class: 21Gi is fine on nfs.
+	if _, err := r.save(nil, volList(v("big", "21Gi", "nfs"))); err != nil {
+		t.Errorf("21Gi on nfs: %v", err)
+	}
+}
+
+func TestOrgCapOffByOne(t *testing.T) {
+	r := newRig(t, nil)
+	// 20Gi + 20Gi + 10Gi = 50Gi = the cap: allowed.
+	if _, err := r.save(nil, volList(v("a", "20Gi", "longhorn"), v("b", "20Gi", "longhorn"), v("c", "10Gi", "nfs"))); err != nil {
+		t.Errorf("a total equal to the cap: %v", err)
+	}
+	// One Gi more: refused (a fresh rig, so nothing above is in the way).
+	r = newRig(t, nil)
+	_, err := r.save(nil, volList(v("a", "20Gi", "longhorn"), v("b", "20Gi", "longhorn"), v("c", "11Gi", "nfs")))
+	refusal(t, err, "over its cap of 50Gi")
+	if r.claimExists(t, "a") {
+		t.Error("a refused save created a claim")
+	}
+}
+
+func TestOrgCapCountsEveryOtherProjectAndEveryClass(t *testing.T) {
+	r := newRig(t, nil)
+	other := integrations.StoredProjectConfig{ProjectID: otherProj, Public: map[string]any{
+		"volumes":  volList(v("x", "20Gi", "longhorn")),
+		"retained": volList(v("y", "20Gi", "nfs")),
+	}}
+	// 40Gi elsewhere (one of it removed but kept, on another class): 10Gi fits, 11Gi does not.
+	if _, err := r.save(nil, volList(v("a", "10Gi", "longhorn")), other); err != nil {
+		t.Errorf("fits exactly: %v", err)
+	}
+	_, err := r.save(nil, volList(v("a", "11Gi", "longhorn")), other)
+	refusal(t, err, "over its cap")
+}
+
+func TestRemovedVolumesAreKeptAndStillCounted(t *testing.T) {
+	r := newRig(t, nil)
+	first, err := r.save(nil, volList(v("a", "20Gi", "longhorn"), v("b", "20Gi", "longhorn")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove b: it moves to retained.
+	second, err := r.save(first, volList(v("a", "20Gi", "longhorn")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, second, "volumes"); len(got) != 1 || got[0] != "a" {
+		t.Errorf("volumes = %v", got)
+	}
+	if got := names(t, second, "retained"); len(got) != 1 || got[0] != "b" {
+		t.Errorf("retained = %v", got)
+	}
+	if !r.claimExists(t, "b") {
+		t.Error("removing a volume deleted its claim")
+	}
+	// b's 20Gi still counts: a new 11Gi volume would make 51Gi.
+	_, err = r.save(second, volList(v("a", "20Gi", "longhorn"), v("c", "11Gi", "nfs")))
+	refusal(t, err, "over its cap")
+	if _, err := r.save(second, volList(v("a", "20Gi", "longhorn"), v("c", "10Gi", "nfs"))); err != nil {
+		t.Errorf("10Gi beside a kept 20Gi: %v", err)
+	}
+}
+
+func TestReattachSameClaimIfSizeAndClassMatch(t *testing.T) {
+	r := newRig(t, nil)
+	first, _ := r.save(nil, volList(v("a", "5Gi", "longhorn")))
+	removed, _ := r.save(first, volList())
+	if got := names(t, removed, "retained"); len(got) != 1 {
+		t.Fatalf("retained = %v", got)
+	}
+	before, _ := r.client.CoreV1().PersistentVolumeClaims("agents").Get(context.Background(), kv.ExtraClaim(testProject, "a"), metav1.GetOptions{})
+
+	// A different size or class is refused, and the kept record stays.
+	_, err := r.save(removed, volList(v("a", "6Gi", "longhorn")))
+	refusal(t, err, "same size and class")
+	_, err = r.save(removed, volList(v("a", "5Gi", "nfs")))
+	refusal(t, err, "same size and class")
+
+	// The same size and class (spelled differently, and via the default
+	// class, which is longhorn) reattaches the same claim.
+	back, err := r.save(removed, volList(v("a", "5120Mi", "default")))
+	if err != nil {
+		t.Fatalf("reattach: %v", err)
+	}
+	if got := names(t, back, "volumes"); len(got) != 1 || got[0] != "a" {
+		t.Errorf("volumes = %v", got)
+	}
+	if got := names(t, back, "retained"); len(got) != 0 {
+		t.Errorf("retained = %v, want none", got)
+	}
+	after, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(context.Background(), kv.ExtraClaim(testProject, "a"), metav1.GetOptions{})
+	if err != nil || after.UID != before.UID || after.CreationTimestamp != before.CreationTimestamp {
+		t.Errorf("claim after reattach = %v %v, want the same claim", after, err)
+	}
+}
+
+func TestClassNotOfferedIsRefused(t *testing.T) {
+	r := newRig(t, nil)
+	// ebs is in the cluster and the install allow-list but not the global config.
+	_, err := r.save(nil, volList(v("a", "1Gi", "ebs")))
+	refusal(t, err, `storage class "ebs" is not offered`)
+	// Not in the cluster at all.
+	_, err = r.save(nil, volList(v("a", "1Gi", "nope")))
+	refusal(t, err, "is not offered")
+	if r.claimExists(t, "a") {
+		t.Error("a refused save created a claim")
+	}
+}
+
+func TestDefaultIsResolvedToAConcreteClass(t *testing.T) {
+	r := newRig(t, nil)
+	for _, spelled := range []string{"default", ""} {
+		got, err := r.save(nil, volList(v("a", "1Gi", spelled)))
+		if err != nil {
+			t.Fatalf("class %q: %v", spelled, err)
+		}
+		list, _ := volsOf(got, "volumes")
+		if len(list) != 1 || list[0].Class != "longhorn" {
+			t.Errorf("class %q stored as %+v, want longhorn", spelled, list)
+		}
+	}
+	pvc, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(context.Background(), kv.ExtraClaim(testProject, "a"), metav1.GetOptions{})
+	if err != nil || pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != "longhorn" {
+		t.Errorf("the claim's class = %v %v, want longhorn, never empty", pvc, err)
+	}
+	if len(pvc.Spec.AccessModes) != 1 || pvc.Spec.AccessModes[0] != corev1.ReadWriteMany {
+		t.Errorf("access modes = %v, want the default ReadWriteMany", pvc.Spec.AccessModes)
+	}
+	// The class's own access mode is used.
+	if _, err := r.save(nil, volList(v("n", "1Gi", "nfs"))); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := r.client.CoreV1().PersistentVolumeClaims("agents").Get(context.Background(), kv.ExtraClaim(testProject, "n"), metav1.GetOptions{})
+	if len(n.Spec.AccessModes) != 1 || n.Spec.AccessModes[0] != corev1.ReadWriteOnce {
+		t.Errorf("nfs access modes = %v, want ReadWriteOnce", n.Spec.AccessModes)
+	}
+}
+
+func TestDefaultNotOfferedIsRefused(t *testing.T) {
+	r := newRig(t, map[string]any{
+		"enabled": true, "org_cap": "50Gi",
+		"classes": []any{map[string]any{"name": "nfs", "largest": "10Gi"}}, // the cluster default is longhorn
+	})
+	_, err := r.save(nil, volList(v("a", "1Gi", "default")))
+	refusal(t, err, "default storage class is not one of the allowed ones")
+}
+
+func TestResizeAndClassChangeAreRefused(t *testing.T) {
+	r := newRig(t, nil)
+	first, err := r.save(nil, volList(v("a", "5Gi", "longhorn")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.save(first, volList(v("a", "6Gi", "longhorn")))
+	refusal(t, err, `volume "a"`)
+	refusal(t, err, "cannot be resized")
+	_, err = r.save(first, volList(v("a", "5Gi", "nfs")))
+	refusal(t, err, "cannot be resized or moved")
+	// Unchanged, and spelled differently, is fine.
+	if _, err := r.save(first, volList(v("a", "5120Mi", "longhorn"))); err != nil {
+		t.Errorf("the same size spelled differently: %v", err)
+	}
+}
+
+func TestNamesAreUniquePerProject(t *testing.T) {
+	r := newRig(t, nil)
+	err := r.k.Validate(context.Background(), integrations.LevelProject, integrations.Config{Public: map[string]any{
+		"volumes": volList(v("a", "1Gi", "longhorn"), v("a", "2Gi", "longhorn")),
+	}})
+	if err == nil || !strings.Contains(err.Error(), "listed twice") {
+		t.Errorf("duplicate names = %v", err)
+	}
+	for _, bad := range []string{"", "Data", "has_underscore", "fifteen-chars-xx", "-a"} {
+		err := r.k.Validate(context.Background(), integrations.LevelProject, integrations.Config{Public: map[string]any{
+			"volumes": volList(v(bad, "1Gi", "longhorn")),
+		}})
+		if err == nil {
+			t.Errorf("name %q was accepted", bad)
+		}
+	}
+}
+
+func TestMountsListOnlyActiveVolumes(t *testing.T) {
+	r := newRig(t, nil)
+	stored := map[string]any{
+		"volumes":  volList(v("a", "1Gi", "longhorn"), v("c", "1Gi", "nfs")),
+		"retained": volList(v("b", "1Gi", "longhorn")),
+	}
+	r.k.reader = fakeReader{cfg: stored}
+	got, err := r.k.SessionMounts(context.Background(), nil, integrations.Call{OrganizationID: testOrg, ProjectID: testProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []integrations.Mount{
+		{Name: "a", ClaimName: kv.ExtraClaim(testProject, "a"), Path: "/mnt/a"},
+		{Name: "c", ClaimName: kv.ExtraClaim(testProject, "c"), Path: "/mnt/c"},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("mounts = %+v, want %+v", got, want)
+	}
+	// Nothing saved: no mounts.
+	r.k.reader = fakeReader{}
+	if got, err := r.k.SessionMounts(context.Background(), nil, integrations.Call{ProjectID: testProject}); err != nil || len(got) != 0 {
+		t.Errorf("no config: %v %v", got, err)
+	}
+}
+
+type fakeReader struct{ cfg map[string]any }
+
+func (f fakeReader) ProjectConfig(context.Context, string, string) (map[string]any, error) {
+	return f.cfg, nil
+}
+
+func TestDisabledGlobalRefusesAndMountsNothing(t *testing.T) {
+	r := newRig(t, map[string]any{"enabled": false, "org_cap": "50Gi", "classes": []any{map[string]any{"name": "longhorn", "largest": "20Gi"}}})
+	_, err := r.save(nil, volList(v("a", "1Gi", "longhorn")))
+	refusal(t, err, "not turned on")
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}}
+	if got, err := r.k.SessionMounts(context.Background(), nil, integrations.Call{ProjectID: testProject}); err != nil || len(got) != 0 {
+		t.Errorf("mounts while off = %v %v", got, err)
+	}
+	// No global config at all behaves the same.
+	r.k.global = func() (integrations.Config, bool) { return integrations.Config{}, false }
+	_, err = r.save(nil, volList(v("a", "1Gi", "longhorn")))
+	refusal(t, err, "not turned on")
+}
+
+func TestProvisioningFailureStoresNothing(t *testing.T) {
+	r := newRig(t, nil)
+	// A claim of another size already exists: the provisioner refuses it.
+	if err := r.k.prov.ProvisionExtra(context.Background(), testProject, []kv.ExtraVolume{{Name: "a", Size: "9Gi", Class: "longhorn"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.save(nil, volList(v("a", "1Gi", "longhorn")))
+	refusal(t, err, "cannot be resized")
+	// A cluster failure is not a refusal: the core answers it as a 502.
+	r.client.PrependReactor("create", "persistentvolumeclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the cluster is down")
+	})
+	_, err = r.save(nil, volList(v("z", "1Gi", "longhorn")))
+	var ref integrations.Refusal
+	if err == nil || errors.As(err, &ref) {
+		t.Errorf("a cluster failure = %v, want a plain error (502), not a refusal", err)
+	}
+}
+
+func TestRemoveGuardKeepsConfigWithVolumes(t *testing.T) {
+	r := newRig(t, nil)
+	save := func(old map[string]any) error {
+		return r.k.GuardProjectConfigRemove(context.Background(), integrations.ProjectConfigSave{Old: old})
+	}
+	refusal(t, save(map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}), "cannot be removed")
+	refusal(t, save(map[string]any{"volumes": volList(), "retained": volList(v("a", "1Gi", "longhorn"))}), "cannot be removed")
+	if err := save(map[string]any{"volumes": volList()}); err != nil {
+		t.Errorf("an empty config is removable: %v", err)
+	}
+}
+
+func TestSchemasCompile(t *testing.T) {
+	r := newRig(t, nil)
+	reg := integrations.NewRegistry()
+	if err := reg.Register(r.k); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.k.Levels(); len(got) != 2 || got[0] != integrations.LevelGlobal || got[1] != integrations.LevelProject {
+		t.Errorf("levels = %v", got)
+	}
+	sc, _ := reg.Schema(Kind, integrations.LevelProject)
+	if !sc.IsServerSet("retained") {
+		t.Error("retained must be server-set so a request cannot write it")
+	}
+}

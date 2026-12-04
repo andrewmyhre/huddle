@@ -57,6 +57,46 @@ func (q *Queries) GetProjectIntegrationConfig(ctx context.Context, arg GetProjec
 	return i, err
 }
 
+const listOtherProjectIntegrationConfigs = `-- name: ListOtherProjectIntegrationConfigs :many
+SELECT project_id, config
+FROM project_integration_configs
+WHERE integration_id = $1 AND project_id <> $2
+ORDER BY project_id
+`
+
+type ListOtherProjectIntegrationConfigsParams struct {
+	IntegrationID pgtype.UUID
+	ProjectID     pgtype.UUID
+}
+
+type ListOtherProjectIntegrationConfigsRow struct {
+	ProjectID pgtype.UUID
+	Config    []byte
+}
+
+// Every other project's saved config of one organization integration: what an
+// organization-wide limit (the volumes cap) sums over. Called under the
+// organization lock a save takes.
+func (q *Queries) ListOtherProjectIntegrationConfigs(ctx context.Context, arg ListOtherProjectIntegrationConfigsParams) ([]ListOtherProjectIntegrationConfigsRow, error) {
+	rows, err := q.db.Query(ctx, listOtherProjectIntegrationConfigs, arg.IntegrationID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOtherProjectIntegrationConfigsRow
+	for rows.Next() {
+		var i ListOtherProjectIntegrationConfigsRow
+		if err := rows.Scan(&i.ProjectID, &i.Config); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectIntegrationConfigs = `-- name: ListProjectIntegrationConfigs :many
 SELECT c.id, c.project_id, c.integration_id, i.kind AS integration_kind, c.config, c.secrets_ciphertext,
        c.secrets_version, c.updated_by, c.created_at, c.updated_at

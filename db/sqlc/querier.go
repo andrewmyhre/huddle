@@ -962,6 +962,10 @@ type Querier interface {
 	// tokens of its projects are project tokens and are not listed.
 	ListOrganizationTokens(ctx context.Context, organizationID pgtype.UUID) ([]ListOrganizationTokensRow, error)
 	ListOrganizations(ctx context.Context) ([]Organization, error)
+	// Every other project's saved config of one organization integration: what an
+	// organization-wide limit (the volumes cap) sums over. Called under the
+	// organization lock a save takes.
+	ListOtherProjectIntegrationConfigs(ctx context.Context, arg ListOtherProjectIntegrationConfigsParams) ([]ListOtherProjectIntegrationConfigsRow, error)
 	// An organization's unexpired invitations, its own and its projects',
 	// newest first.
 	ListPendingInvitations(ctx context.Context, arg ListPendingInvitationsParams) ([]OrganizationInvitation, error)

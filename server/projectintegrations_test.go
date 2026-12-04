@@ -192,6 +192,16 @@ func (t *memLinkTx) DeleteProjectIntegrationConfig(_ context.Context, a sqlc.Del
 	return 0, nil
 }
 
+func (t *memLinkTx) ListOtherProjectIntegrationConfigs(_ context.Context, a sqlc.ListOtherProjectIntegrationConfigsParams) ([]sqlc.ListOtherProjectIntegrationConfigsRow, error) {
+	var out []sqlc.ListOtherProjectIntegrationConfigsRow
+	for _, e := range t.configs {
+		if e.IntegrationID == a.IntegrationID && e.ProjectID != a.ProjectID {
+			out = append(out, sqlc.ListOtherProjectIntegrationConfigsRow{ProjectID: e.ProjectID, Config: e.Config})
+		}
+	}
+	return out, nil
+}
+
 func (t *memLinkTx) LockOrganizationForIntegrations(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) {
 	return id, nil
 }

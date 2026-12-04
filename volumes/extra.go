@@ -59,8 +59,11 @@ func ExtraClaim(projectID, name string) string {
 }
 
 // ExtraVolume is one extra volume to provision. Size is a Kubernetes
-// quantity and is required. An empty Class asks for the cluster's default
-// class; an empty AccessMode is DefaultExtraAccessMode.
+// quantity and is required. An empty Class would ask the cluster for its
+// default class, but in practice an explicit allowed class is required: the
+// admission policies refuse a claim with no storage class, so a caller must
+// resolve "default" to the concrete name of the class flagged Default in
+// StorageClasses. An empty AccessMode is DefaultExtraAccessMode.
 type ExtraVolume struct {
 	Name       string
 	Size       string

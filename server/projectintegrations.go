@@ -80,6 +80,7 @@ type projectIntegrationTx interface {
 	GetProjectIntegrationConfig(ctx context.Context, arg sqlc.GetProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error)
 	UpsertProjectIntegrationConfig(ctx context.Context, arg sqlc.UpsertProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error)
 	DeleteProjectIntegrationConfig(ctx context.Context, arg sqlc.DeleteProjectIntegrationConfigParams) (int64, error)
+	ListOtherProjectIntegrationConfigs(ctx context.Context, arg sqlc.ListOtherProjectIntegrationConfigsParams) ([]sqlc.ListOtherProjectIntegrationConfigsRow, error)
 	InsertOrganizationAuditEvent(ctx context.Context, arg sqlc.InsertOrganizationAuditEventParams) error
 }
 
