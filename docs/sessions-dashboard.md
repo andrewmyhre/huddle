@@ -10,7 +10,7 @@ The landing page at `/` (`ui/src/routes/+page.svelte`) is the Sessions dashboard
 |---|---|
 | the sign-in link for a signed-out visitor, and the retry after an error | the same, on `/` |
 | the first-run form for a user in no organization (IMM-2249), and the Admin link | the same, on `/`; the dashboard is not drawn for such a user and polls nothing |
-| the account menu (avatar, name, sign out) | the same, in the dashboard's header; the `Home` heading and the repeated name badge are gone |
+| the account menu (avatar, name, sign out) | the avatar popout in the side menu footer (IMM-3063 removed the dashboard header's own copy); the `Home` heading and the repeated name badge are gone |
 
 ## Layout
 

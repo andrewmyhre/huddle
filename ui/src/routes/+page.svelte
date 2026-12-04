@@ -2,7 +2,6 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import AccountMenu from '$lib/components/AccountMenu.svelte';
 	import {
 		canCreateSession,
 		ApiError,
@@ -14,7 +13,6 @@
 		listOrganizations,
 		listProjects,
 		projectAccess,
-		signOut,
 		SIGN_IN_PATH,
 		type Me,
 		type Organization,
@@ -29,7 +27,7 @@
 	import Breadcrumb, { type Crumb } from '$lib/components/Breadcrumb.svelte';
 	import type { SessionController } from '$lib/components/sessions/sessionController.svelte';
 	import SessionView from '$lib/components/SessionView.svelte';
-	import { acquireSessions, dropSessions, newSessionAsk, releaseSessions } from '$lib/sessionsStore.svelte';
+	import { acquireSessions, newSessionAsk, releaseSessions } from '$lib/sessionsStore.svelte';
 	import { tabActivity, tabTitle } from '$lib/tabTitle';
 	import { invitationsIn } from '$lib/invitations';
 	import { isMultiOrg, organizationHref, projectEditHref, projectFilesHref, projectPageHref } from '$lib/routing';
@@ -63,7 +61,7 @@
 	 *
 	 * The session pane (IMM-2496, epic IMM-2494) uses the session page's own components. This page also keeps what the old home page
 	 * did: the sign-in link for a signed-out visitor, the retry on an error, and the first-run form for a user who is
-	 * in no organization yet (the account menu is in the header).
+	 * in no organization yet (the avatar menu is in the side menu footer).
 	 */
 
 	type State =
@@ -151,19 +149,6 @@
 		pane.destroy();
 		releaseSessions();
 	});
-
-	// Sign out ends the session server-side, then shows the sign-in page. The names and emails the directory held were
-	// the signed-out user's to see, so they go too (IMM-2202).
-	async function onSignOut() {
-		try {
-			await signOut();
-			userDirectory.clear();
-			dropSessions();
-			view = { kind: 'signed-out' };
-		} catch {
-			view = { kind: 'error' };
-		}
-	}
 
 	const me = $derived(view.kind === 'signed-in' ? view.user : null);
 	const organizations = $derived(view.kind === 'signed-in' ? (view.organizations ?? []) : []);
@@ -448,7 +433,6 @@
 		{:else}
 			<span class="grow"></span>
 		{/if}
-		<AccountMenu user={view.user} {onSignOut} showUserId />
 	</header>
 {/if}
 
@@ -659,11 +643,6 @@
 	/* The bar is one row of 44px: the tab bar's own rule under it would make it 45. */
 	.bar-tabs :global(.tabs) {
 		border-bottom: none;
-	}
-
-	/* A block holding an inline button leaves a line's descender under it at large text, which would sit the avatar low. */
-	.topbar :global(.account-menu) {
-		display: flex;
 	}
 
 	.first-run {

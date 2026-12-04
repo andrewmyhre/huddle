@@ -433,62 +433,10 @@ main {
 	margin-bottom: 1rem;
 }
 
-.account-menu {
-	position: relative;
-}
-
-.avatar-button {
-	display: inline-flex;
-	padding: 0;
-	border: none;
-	border-radius: 50%;
-	background: none;
-	cursor: pointer;
-	min-width: 44px;
-	min-height: 44px;
-	align-items: center;
-	justify-content: center;
-}
-
-.avatar-button:focus-visible,
-.account-menu-items button:focus-visible,
+/* The focus ring of the library AccountModal's buttons (the avatar menu itself is AvatarPopout). */
 .account-modal .button:focus-visible {
 	outline: 2px solid var(--focus-ring);
 	outline-offset: 2px;
-}
-
-.account-menu-items {
-	position: absolute;
-	right: 0;
-	top: calc(100% + 0.25rem);
-	z-index: 10;
-	list-style: none;
-	margin: 0;
-	padding: 0.25rem;
-	min-width: 10rem;
-	border: var(--edge-width) solid var(--border);
-	border-radius: var(--radius-s);
-	background: var(--surface-raised);
-	color: var(--ink);
-	box-shadow: var(--shadow-card);
-}
-
-.account-menu-items button {
-	display: block;
-	width: 100%;
-	min-height: 44px;
-	padding: 0.5rem 0.75rem;
-	border: none;
-	border-radius: var(--radius-xs);
-	background: none;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-}
-
-.account-menu-items button:hover {
-	background: var(--hover);
 }
 
 .account-modal {
