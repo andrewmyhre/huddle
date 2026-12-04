@@ -58,7 +58,7 @@ const (
 // DefaultPalette is what a user who never chose sees.
 var Palettes = []string{"baseline", "paper", "slate-pro", "terminal", "high-contrast", "pastel-mint", "earth", "ink-mono", "nordic", "solar", "sunset", "ocean", "lavender", "newsprint", "vampire", "forest", "brutalist", "soft", "rose", "amber", "zinc"}
 
-const DefaultPalette = "soft"
+const DefaultPalette = "zinc"
 
 // UserSettings is the signed-in user's settings as the API shows them.
 type UserSettings struct {

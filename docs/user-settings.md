@@ -15,7 +15,7 @@ The answer of both:
 {
   "display": { "messages": true, "thoughts": true, "tool_uses": true, "hooks": false, "timestamps": false },
   "theme": "system",
-  "palette": "soft",
+  "palette": "zinc",
   "updated_at": "2026-11-13T00:00:00Z"
 }
 ```
@@ -46,7 +46,7 @@ Refused PATCHes change nothing.
 | `display.hooks` | false | Show the lifecycle (the switch is labelled "Lifecycle"; off by default, IMM-2702): raw SDK hooks and the agent, turn, state, compaction, workspace, usage and context usage events. |
 | `display.timestamps` | false | Show the time on each row of the session stream (the switch is labelled "Timestamps"; off by default, IMM-2927). It is not an event kind: it changes only how rows are drawn, so it hides no event. |
 
-| `palette` | `soft` | The palette (IMM-2802): one of the 21 ids `baseline`, `paper`, `slate-pro`, `terminal`, `high-contrast`, `pastel-mint`, `earth`, `ink-mono`, `nordic`, `solar`, `sunset`, `ocean`, `lavender`, `newsprint`, `vampire`, `forest`, `brutalist`, `soft`, `rose`, `amber`, `zinc` (`server.Palettes`, the request and response enum, and `ui/src/lib/palettes.generated.ts`; `TestPaletteListsAgree` pins them). Independent of `theme`. Any other value is 422. The column (`text NOT NULL DEFAULT 'soft'`, migration `000055`) has no CHECK on purpose: the API enum is the one validation, so adding or retiring a palette is not a migration; a UI that reads a stored id it does not know shows Soft. Top level, like `theme`. `docs/theme.md`. |
+| `palette` | `zinc` | The palette (IMM-2802): one of the 21 ids `baseline`, `paper`, `slate-pro`, `terminal`, `high-contrast`, `pastel-mint`, `earth`, `ink-mono`, `nordic`, `solar`, `sunset`, `ocean`, `lavender`, `newsprint`, `vampire`, `forest`, `brutalist`, `soft`, `rose`, `amber`, `zinc` (`server.Palettes`, the request and response enum, and `ui/src/lib/palettes.generated.ts`; `TestPaletteListsAgree` pins them). Independent of `theme`. Any other value is 422. The column (`text NOT NULL DEFAULT 'soft'` from migration `000055`, `'zinc'` since `000106`, IMM-3064, which also moved every stored `soft` to `zinc`) has no CHECK on purpose: the API enum is the one validation, so adding or retiring a palette is not a migration; a UI that reads a stored id it does not know shows Zinc. Top level, like `theme`. `docs/theme.md`. |
 | `theme` | `system` | The colour theme (IMM-2710): `system` follows the device's light or dark setting, `light` and `dark` force one. Any other value is 422 (the request schema's enum), and the column's CHECK is behind it. Top level, not under `display`: it is not a session log filter. The UI applies it live (`docs/theme.md`). |
 
 | `launch_on_subscription` | false | Launch my sessions on my subscription by default (IMM-2959, migration `000085`). Top level, like `theme`; PATCH it as `{"launch_on_subscription": true}` (null is 422). Off by default for everyone, so no session lands on a person's plan unless they asked. With it on and a default subscription that is signed in and allowed in the project, a new session defaults to that subscription ahead of the project, organization and install defaults, and `default_source` on `GET .../providers` is `subscription`. Otherwise the ordinary defaults decide. The switch is under Account, Subscriptions. `docs/subscriptions.md`. |

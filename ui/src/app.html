@@ -13,12 +13,12 @@
 		<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 		<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)" />
 		<!-- The user's theme (IMM-2710) and palette (IMM-2802), applied before first paint so a forced Light or Dark never
-		     flashes the other and a chosen palette never flashes Soft. It reads the last applied values from
+		     flashes the other and a chosen palette never flashes Zinc. It reads the last applied values from
 		     localStorage (a cache only: the server settings are the truth and ui/src/lib/theme.ts and palette.ts replace
 		     them once the settings load). Any failure, a blocked store or a theme that is not light or dark, leaves the
 		     page following the system. A cached palette that is not one of the ids below is ignored, and with none the
-		     page has no data-palette: app.css's palettes answer with Soft, the default. PAGE is each palette's --page,
-		     light then dark (palettes.generated.ts): the two theme-color metas take the chosen palette's, or Soft's, so
+		     page has no data-palette: app.css's palettes answer with Zinc, the default. PAGE is each palette's --page,
+		     light then dark (palettes.generated.ts): the two theme-color metas take the chosen palette's, or Zinc's, so
 		     the browser bar matches the page. Keep it in step with applyTheme and applyPalette: theme.test.ts and
 		     palette.test.ts run this exact script against them. The CSP allows it by hash (docs/ui-csp.md). -->
 		<script>
@@ -46,7 +46,7 @@
 					'amber': ['#f7f0dc', '#0c0a04'],
 					'zinc': ['#ffffff', '#09090b']
 				};
-				var pal = 'soft';
+				var pal = 'zinc';
 				var t = '';
 				try {
 					var p = localStorage.getItem('huddle.palette');

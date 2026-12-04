@@ -141,7 +141,7 @@ var allShown = DisplaySettings{Messages: true, Thoughts: true, ToolUses: true, H
 func TestDefaultUserSettingsLifecycleOff(t *testing.T) {
 	t.Parallel()
 	d := DefaultUserSettings()
-	if d.Display != defaultDisplay || d.UpdatedAt != nil || d.Theme != "system" || d.Palette != "soft" {
+	if d.Display != defaultDisplay || d.UpdatedAt != nil || d.Theme != "system" || d.Palette != "zinc" {
 		t.Fatalf("DefaultUserSettings = %+v, want %+v, theme system and a null updated_at", d, defaultDisplay)
 	}
 }
@@ -179,8 +179,8 @@ func TestUserSettingsDefaults(t *testing.T) {
 	if userSettingsOut(row).LaunchOnSubscription || DefaultUserSettings().LaunchOnSubscription {
 		t.Error("launch_on_subscription defaults to on: a session must never land on a plan unless asked (IMM-2959)")
 	}
-	if p := userSettingsOut(row).Palette; p != "soft" {
-		t.Errorf("column default palette = %q, want soft (IMM-2802)", p)
+	if p := userSettingsOut(row).Palette; p != "zinc" {
+		t.Errorf("column default palette = %q, want zinc (IMM-2802)", p)
 	}
 
 	// The insert's defaults: an empty PATCH writes the row with them.
@@ -191,8 +191,8 @@ func TestUserSettingsDefaults(t *testing.T) {
 			t.Errorf("PATCH %s on no row = %+v, want the defaults and updated_at set", body, got)
 		}
 	}
-	if got.Theme != "system" || got.Palette != "soft" {
-		t.Errorf("an empty PATCH on no row stored theme %q palette %q, want system and soft", got.Theme, got.Palette)
+	if got.Theme != "system" || got.Palette != "zinc" {
+		t.Errorf("an empty PATCH on no row stored theme %q palette %q, want system and zinc", got.Theme, got.Palette)
 	}
 	if row, ok := rig.stored(t, setUserA); !ok || userSettingsOut(row).Display != defaultDisplay {
 		t.Errorf("after an empty PATCH the row is %+v (present %v), want the defaults", row, ok)
@@ -450,14 +450,14 @@ func TestUserSettingsTheme(t *testing.T) {
 }
 
 // TestUserSettingsPalette (IMM-2802): the palette is stored per user on both
-// paths of the upsert, defaults to soft, is kept when a PATCH leaves it out,
+// paths of the upsert, defaults to zinc, is kept when a PATCH leaves it out,
 // is independent of theme, and is refused when it is not one of the 21.
 func TestUserSettingsPalette(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsRig(t)
 
-	if got := rig.get(t, setUserA); got.Palette != "soft" {
-		t.Errorf("GET with no row: palette %q, want soft", got.Palette)
+	if got := rig.get(t, setUserA); got.Palette != "zinc" {
+		t.Errorf("GET with no row: palette %q, want zinc", got.Palette)
 	}
 
 	// The insert path stores the palette sent and leaves the mode at its default.
@@ -489,8 +489,8 @@ func TestUserSettingsPalette(t *testing.T) {
 	}
 
 	// It is the caller's own.
-	if other := rig.get(t, setUserB); other.Palette != "soft" {
-		t.Errorf("user B's palette = %q after A's PATCH, want soft", other.Palette)
+	if other := rig.get(t, setUserB); other.Palette != "zinc" {
+		t.Errorf("user B's palette = %q after A's PATCH, want zinc", other.Palette)
 	}
 
 	// An unknown id is refused by the request enum (422, in TestUserSettingsPatchRefusesBadBodies) and never reaches the column.
@@ -524,10 +524,26 @@ func TestPaletteListsAgree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The ids are validated by the API enum, not by the column: no CHECK, and the default is the default.
+	// The ids are validated by the API enum, not by the column: no CHECK. 000055 added the column with the original
+	// default (Soft); 000106 (IMM-3064) moved the default to the current one, and the upsert's COALESCE agrees.
 	stmt := string(mig)[strings.Index(string(mig), "ALTER TABLE"):strings.Index(string(mig), "-- +goose Down")]
-	if !strings.Contains(stmt, "ADD COLUMN palette text NOT NULL DEFAULT '"+DefaultPalette+"'") || strings.Contains(strings.ToUpper(stmt), "CHECK") {
-		t.Errorf("migration 000055 must add palette text NOT NULL DEFAULT %q with no CHECK, got %q", DefaultPalette, stmt)
+	if !strings.Contains(stmt, "ADD COLUMN palette text NOT NULL DEFAULT 'soft'") || strings.Contains(strings.ToUpper(stmt), "CHECK") {
+		t.Errorf("migration 000055 must add palette text NOT NULL DEFAULT 'soft' with no CHECK, got %q", stmt)
+	}
+	mig2, err := os.ReadFile("../db/migrations/000106_default_palette_zinc.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up2 := string(mig2)[:strings.Index(string(mig2), "-- +goose Down")]
+	if !strings.Contains(up2, "ALTER COLUMN palette SET DEFAULT '"+DefaultPalette+"'") || !strings.Contains(up2, "SET palette = '"+DefaultPalette+"' WHERE palette = 'soft'") {
+		t.Errorf("migration 000106 must set the column default to %q and move 'soft' rows, got %q", DefaultPalette, up2)
+	}
+	gensql, err := os.ReadFile("../db/sqlc/user_settings.sql.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gensql), "COALESCE($9::text, '"+DefaultPalette+"')") {
+		t.Errorf("the generated upsert's palette default is not %q", DefaultPalette)
 	}
 
 	gen, err := os.ReadFile("../ui/src/lib/palettes.generated.ts")
