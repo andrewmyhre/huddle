@@ -89,6 +89,7 @@ const (
 // classes they may use.
 type ExtraProvisioner interface {
 	ProvisionExtra(ctx context.Context, projectID string, vols []ExtraVolume) error
+	EnsureExtra(ctx context.Context, projectID string, vols []ExtraVolume) (created, differing []string, err error)
 	RemoveExtras(ctx context.Context, projectID string) error
 	StorageClasses(ctx context.Context) ([]StorageClass, error)
 }
@@ -102,32 +103,9 @@ var _ ExtraProvisioner = (*Kube)(nil)
 // and access mode equal the request; otherwise the error wraps
 // ErrClaimMismatch naming the volume, and the claim is left as it is.
 func (k *Kube) ProvisionExtra(ctx context.Context, projectID string, vols []ExtraVolume) error {
-	if !canonicalUUID.MatchString(projectID) {
-		return ErrProjectID
-	}
-	claims := make([]claim, 0, len(vols))
-	seen := map[string]bool{}
-	for _, v := range vols {
-		if !ValidVolumeName(v.Name) {
-			return fmt.Errorf("%w: %q", ErrVolumeName, v.Name)
-		}
-		if seen[v.Name] {
-			return fmt.Errorf("volumes: volume %q is listed twice", v.Name)
-		}
-		seen[v.Name] = true
-		size := strings.TrimSpace(v.Size)
-		q, err := resource.ParseQuantity(size)
-		if err != nil {
-			return fmt.Errorf("volumes: volume %q size %q: %w", v.Name, size, err)
-		}
-		if q.Sign() <= 0 {
-			return fmt.Errorf("volumes: volume %q size %q is not positive", v.Name, size)
-		}
-		mode, err := parseAccessMode(v.AccessMode)
-		if err != nil {
-			return fmt.Errorf("volume %q: %w", v.Name, err)
-		}
-		claims = append(claims, claim{name: ExtraClaim(projectID, v.Name), accessMode: mode, storageClass: strings.TrimSpace(v.Class), size: q})
+	claims, err := extraClaims(projectID, vols)
+	if err != nil {
+		return err
 	}
 	pvcs := k.client.CoreV1().PersistentVolumeClaims(k.namespace)
 	for _, c := range claims {
@@ -145,6 +123,70 @@ func (k *Kube) ProvisionExtra(ctx context.Context, projectID string, vols []Extr
 		}
 	}
 	return nil
+}
+
+func extraClaims(projectID string, vols []ExtraVolume) ([]claim, error) {
+	if !canonicalUUID.MatchString(projectID) {
+		return nil, ErrProjectID
+	}
+	claims := make([]claim, 0, len(vols))
+	seen := map[string]bool{}
+	for _, v := range vols {
+		if !ValidVolumeName(v.Name) {
+			return nil, fmt.Errorf("%w: %q", ErrVolumeName, v.Name)
+		}
+		if seen[v.Name] {
+			return nil, fmt.Errorf("volumes: volume %q is listed twice", v.Name)
+		}
+		seen[v.Name] = true
+		size := strings.TrimSpace(v.Size)
+		q, err := resource.ParseQuantity(size)
+		if err != nil {
+			return nil, fmt.Errorf("volumes: volume %q size %q: %w", v.Name, size, err)
+		}
+		if q.Sign() <= 0 {
+			return nil, fmt.Errorf("volumes: volume %q size %q is not positive", v.Name, size)
+		}
+		mode, err := parseAccessMode(v.AccessMode)
+		if err != nil {
+			return nil, fmt.Errorf("volume %q: %w", v.Name, err)
+		}
+		claims = append(claims, claim{name: ExtraClaim(projectID, v.Name), accessMode: mode, storageClass: strings.TrimSpace(v.Class), size: q})
+	}
+	return claims, nil
+}
+
+// EnsureExtra is the launch-time half of ProvisionExtra (IMM-3030): it creates
+// a claim only when it is absent and otherwise leaves it alone, so a claim
+// that exists is mounted whatever its settings, and a change to the class
+// allow-list or a global access mode cannot stop every launch of a project.
+// created names the claims it made; differing names the existing ones whose
+// size, class or access mode no longer equal the request (ProvisionExtra
+// would refuse them), for the caller to log.
+func (k *Kube) EnsureExtra(ctx context.Context, projectID string, vols []ExtraVolume) (created, differing []string, err error) {
+	claims, err := extraClaims(projectID, vols)
+	if err != nil {
+		return nil, nil, err
+	}
+	pvcs := k.client.CoreV1().PersistentVolumeClaims(k.namespace)
+	for _, c := range claims {
+		pvc := k.object(projectID, c)
+		pvc.Labels[VolumeKindLabel] = VolumeKindExtra
+		_, err := pvcs.Create(ctx, pvc, metav1.CreateOptions{})
+		if err == nil {
+			created = append(created, c.name)
+			continue
+		}
+		if !apierrors.IsAlreadyExists(err) {
+			return created, differing, fmt.Errorf("create claim %s: %w", c.name, err)
+		}
+		if err := k.checkExtra(ctx, projectID, c); errors.Is(err, ErrClaimMismatch) {
+			differing = append(differing, c.name)
+		} else if err != nil {
+			return created, differing, err
+		}
+	}
+	return created, differing, nil
 }
 
 // checkExtra compares an existing extra claim with the request: it must carry

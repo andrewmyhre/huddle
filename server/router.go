@@ -327,6 +327,9 @@ const (
 	// ProjectIntegrationConfigPath reads (GET), saves (PUT) and removes
 	// (DELETE) a project's own config for an integration kind (IMM-3025).
 	ProjectIntegrationConfigPath = ProjectIntegrationsPath + "/config/{kind}"
+	// ProjectVolumeClassesPath lists (GET) the storage classes a project may
+	// pick for a volume (IMM-3031).
+	ProjectVolumeClassesPath = ProjectIntegrationsPath + "/volumes/classes"
 	// OrganizationProvidersPath lists and creates the organization's model
 	// providers (IMM-2242).
 	// The organization's MCP servers (IMM-2742) and their sign-in routes.

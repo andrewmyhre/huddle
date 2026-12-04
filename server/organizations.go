@@ -140,6 +140,7 @@ type OrganizationAPI struct {
 	// personalStore and volumes serve the ensure route (personalorganization.go).
 	personalStore PersonalOrganizations
 	volumes       ProjectVolumes
+	extras        ProjectExtraVolumes
 }
 
 // ProjectDeleter is the project delete path (ProjectAPI.Delete): the

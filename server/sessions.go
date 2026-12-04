@@ -22,6 +22,7 @@ import (
 	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations"
 )
 
 // The session endpoints (IMM-2107) serve sessionRunner over HTTP.
@@ -204,6 +205,13 @@ type SessionAPI struct {
 	// (ProjectEgressAPI.LaunchInternetEgress, IMM-2486); nil launches
 	// without it.
 	internetEgress func(ctx context.Context, project pgtype.UUID) (bool, error)
+	// mounters is the registry whose kinds add volumes to a session's pod
+	// (integrations.SessionMounter, IMM-3030); nil mounts none. mountHost
+	// builds the Host a mounter is handed for an organization; nil hands it
+	// a nil Host, which a mounter that reads only its own stored config
+	// (volumes) never touches.
+	mounters  *integrations.Registry
+	mountHost func(orgID string) integrations.Host
 	// kubeNamespace is the agents namespace the project ServiceAccounts live
 	// in (IMM-2763), empty when the runtime is not Kubernetes; a launch's
 	// session.md names the account's subject from it.
@@ -759,6 +767,10 @@ func (a *SessionAPI) createPlan(ctx context.Context, project sqlc.Project, harne
 	if p, err = a.withProjectEgress(ctx, project.ID, p); err != nil {
 		return labPlan{}, LaunchedImage{}, pgtype.UUID{}, err
 	}
+	// And the project's volume mounts (IMM-3030).
+	if p, err = a.withMounts(ctx, project, p); err != nil {
+		return labPlan{}, LaunchedImage{}, pgtype.UUID{}, err
+	}
 	// And its image's pod resources (IMM-2619).
 	if p, err = a.withImageResources(ctx, image.ID, p); err != nil {
 		return labPlan{}, LaunchedImage{}, pgtype.UUID{}, err
@@ -1245,6 +1257,52 @@ func (a *SessionAPI) KubeBindingsWired() bool { return a.kubeBindings != nil }
 
 // KubeNamespace is the namespace WithKubeNamespace set, empty when none.
 func (a *SessionAPI) KubeNamespace() string { return a.kubeNamespace }
+
+// WithSessionMounters makes every launch and resume mount, into the session's
+// pod, what each kind in reg that implements integrations.SessionMounter says
+// the project has (IMM-3030).
+func (a *SessionAPI) WithSessionMounters(reg *integrations.Registry, host func(orgID string) integrations.Host) *SessionAPI {
+	a.mounters, a.mountHost = reg, host
+	return a
+}
+
+// withMounts is p with the project's volume mounts as they are now, asked of
+// every kind that is a SessionMounter in kind order. Create, a dispatched
+// child (createPlan) and a resume or restart (resume) all call it, so the
+// four launch paths get the same mounts. A mounter that fails refuses the
+// launch (503) rather than launching without its volumes: a session that
+// expects /mnt/<name> and does not have it would write to the pod's own disk
+// and lose the data when the pod goes.
+func (a *SessionAPI) withMounts(ctx context.Context, project sqlc.Project, p labPlan) (labPlan, error) {
+	if a.mounters == nil {
+		return p, nil
+	}
+	call := integrations.Call{OrganizationID: uuidString(project.OrganizationID), ProjectID: uuidString(project.ID)}
+	var h integrations.Host
+	if a.mountHost != nil {
+		h = a.mountHost(call.OrganizationID)
+	}
+	var mounts []integrations.Mount
+	for _, kind := range a.mounters.Kinds() {
+		i, err := a.mounters.Get(kind)
+		if err != nil {
+			return labPlan{}, a.internal(ctx, "read the integration "+kind, err)
+		}
+		m, ok := i.(integrations.SessionMounter)
+		if !ok {
+			continue
+		}
+		ms, err := m.SessionMounts(ctx, h, call)
+		if err != nil {
+			a.log.Warn("session: an integration's volume mounts could not be read", zap.String("request_id", RequestIDFromContext(ctx)),
+				zap.String("project_id", call.ProjectID), zap.String("kind", kind), zap.Error(err))
+			return labPlan{}, huma.Error503ServiceUnavailable("the project's volumes could not be prepared; ask a project manager to check the Volumes settings")
+		}
+		mounts = append(mounts, ms...)
+	}
+	p.mounts = mounts
+	return p, nil
+}
 
 // withProjectEgress is p with the project's allow-list resolved and its
 // internet egress toggle read (IMM-2486), for a path
@@ -2158,6 +2216,11 @@ func (a *SessionAPI) resume(ctx context.Context, row sqlc.Session, text, by stri
 	// so an entry added or removed, or a Service gone, applies from this
 	// launch.
 	if p, err = a.withProjectEgress(ctx, project.ID, p); err != nil {
+		return LabPrompt{}, nil, err
+	}
+	// And its volume mounts as they are now (IMM-3030), so a volume added or
+	// removed applies from this launch.
+	if p, err = a.withMounts(ctx, project, p); err != nil {
 		return LabPrompt{}, nil, err
 	}
 	// And its image's pod resources as they are now (IMM-2619), so an edit

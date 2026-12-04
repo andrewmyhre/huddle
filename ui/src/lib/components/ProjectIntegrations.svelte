@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ProjectVolumes from '$lib/components/ProjectVolumes.svelte';
 	import SchemaForm from '$lib/components/SchemaForm.svelte';
 	import { fieldsOf } from '$lib/integrationSchema';
 	import {
@@ -30,6 +31,10 @@
 	 * values and which secrets are set, a Project Manager saves or removes them.
 	 * A secret is never returned or shown; an empty secret input keeps the stored
 	 * value.
+	 *
+	 * The `volumes` kind (IMM-3031) is the exception: its project config is a list
+	 * of named volumes with a class picked from what the cluster offers, so it gets
+	 * its own small view (ProjectVolumes) over the same config route.
 	 *
 	 * Until the organization installs an integration there is nothing to link;
 	 * the tab says so and who can change that.
@@ -178,6 +183,11 @@
 		{#if configurable.length > 0}
 			<ul class="list" aria-label="Integration settings">
 				{#each configurable as c (c.kind)}
+					{#if c.kind === 'volumes'}
+						<li class="row settings" data-kind={c.kind}>
+							<ProjectVolumes {projectID} integration={c} {canManage} onchange={(saved) => (configurable = configurable.map((x) => (x.kind === saved.kind ? saved : x)))} />
+						</li>
+					{:else}
 					<li class="row settings" data-kind={c.kind}>
 						<div class="row-line">
 							<strong class="label">{c.name}</strong>
@@ -222,6 +232,7 @@
 							{/if}
 						{/if}
 					</li>
+					{/if}
 				{/each}
 			</ul>
 		{/if}
