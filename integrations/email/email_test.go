@@ -1,31 +1,23 @@
 package email
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/andrewmyhre/huddle/integrations"
 )
 
-// The kind registers (its closed-set name, no level, no requirement), reads
-// whatever the reader says, and says where it is edited.
+// The kind registers with an organization-level schema, no requirement and
+// the route that edits it.
 func TestEmailKind(t *testing.T) {
 	t.Parallel()
-	read := func(_ context.Context, org string) (integrations.OrganizationState, bool, error) {
-		return integrations.OrganizationState{ID: org, Enabled: true}, true, nil
-	}
-	i := New(read)
+	i := New()
 	reg := integrations.NewRegistry()
 	if err := reg.Register(i); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := reg.Get(integrations.KindEmail); got == nil || got.Kind() != "email" || len(got.Levels()) != 0 || len(got.Requires()) != 0 {
+	got, _ := reg.Get(integrations.KindEmail)
+	if got == nil || got.Kind() != "email" || len(got.Levels()) != 1 || got.Levels()[0] != integrations.LevelOrg || len(got.Requires()) != 0 {
 		t.Errorf("registered kind = %+v", got)
-	}
-	st, ok, err := i.OrganizationState(context.Background(), "org-1")
-	if err != nil || !ok || st.ID != "org-1" || !st.Enabled {
-		t.Errorf("state = %+v %v %v", st, ok, err)
 	}
 	if i.ManagedPath() != "/api/v1/orgs/{orgID}/email" {
 		t.Errorf("ManagedPath = %q", i.ManagedPath())
@@ -35,16 +27,19 @@ func TestEmailKind(t *testing.T) {
 	}
 }
 
-func TestEmailKindWithoutReaderOrWithFailingReader(t *testing.T) {
+// The two secrets are the schema's write-only properties and nothing else is.
+func TestEmailSchemaSecrets(t *testing.T) {
 	t.Parallel()
-	if _, ok, err := New(nil).OrganizationState(context.Background(), "o"); ok || err != nil {
-		t.Errorf("no reader = %v %v, want not configured", ok, err)
+	reg := integrations.NewRegistry()
+	if err := reg.Register(New()); err != nil {
+		t.Fatal(err)
 	}
-	boom := errors.New("boom")
-	_, _, err := New(func(context.Context, string) (integrations.OrganizationState, bool, error) {
-		return integrations.OrganizationState{}, false, boom
-	}).OrganizationState(context.Background(), "o")
-	if !errors.Is(err, boom) {
-		t.Errorf("reader error = %v", err)
+	sc, ok := reg.Schema(integrations.KindEmail, integrations.LevelOrg)
+	if !ok {
+		t.Fatal("no org schema")
+	}
+	secrets := sc.SecretNames()
+	if len(secrets) != 2 || secrets[0] != "ses_secret_access_key" || secrets[1] != "smtp_password" {
+		t.Errorf("secrets = %v", secrets)
 	}
 }

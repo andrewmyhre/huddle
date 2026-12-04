@@ -35,7 +35,7 @@ var (
 type memEmailStore struct {
 	mu        sync.Mutex
 	orgs      map[pgtype.UUID]string
-	rows      map[pgtype.UUID]sqlc.OrganizationEmailBackend
+	rows      map[pgtype.UUID]sqlc.OrganizationIntegration
 	audit     []sqlc.OrganizationAuditEvent
 	failAudit bool
 }
@@ -50,12 +50,12 @@ func (m *memEmailStore) GetOrganization(_ context.Context, id pgtype.UUID) (sqlc
 	return sqlc.Organization{ID: id, Name: name}, nil
 }
 
-func (m *memEmailStore) GetOrganizationEmailBackend(_ context.Context, id pgtype.UUID) (sqlc.OrganizationEmailBackend, error) {
+func (m *memEmailStore) GetOrganizationIntegration(_ context.Context, a sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.rows[id]
-	if !ok {
-		return r, pgx.ErrNoRows
+	r, ok := m.rows[a.OrganizationID]
+	if !ok || a.Kind != "email" {
+		return sqlc.OrganizationIntegration{}, pgx.ErrNoRows
 	}
 	return r, nil
 }
@@ -63,7 +63,7 @@ func (m *memEmailStore) GetOrganizationEmailBackend(_ context.Context, id pgtype
 func (m *memEmailStore) inTx(_ context.Context, fn func(organizationEmailTx) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	tx := &memEmailTx{m: m, rows: map[pgtype.UUID]sqlc.OrganizationEmailBackend{}, audit: append([]sqlc.OrganizationAuditEvent(nil), m.audit...)}
+	tx := &memEmailTx{m: m, rows: map[pgtype.UUID]sqlc.OrganizationIntegration{}, audit: append([]sqlc.OrganizationAuditEvent(nil), m.audit...)}
 	for k, v := range m.rows {
 		tx.rows[k] = v
 	}
@@ -76,7 +76,7 @@ func (m *memEmailStore) inTx(_ context.Context, fn func(organizationEmailTx) err
 
 type memEmailTx struct {
 	m     *memEmailStore
-	rows  map[pgtype.UUID]sqlc.OrganizationEmailBackend
+	rows  map[pgtype.UUID]sqlc.OrganizationIntegration
 	audit []sqlc.OrganizationAuditEvent
 }
 
@@ -87,19 +87,21 @@ func (t *memEmailTx) LockOrganizationForEmail(_ context.Context, id pgtype.UUID)
 	return id, nil
 }
 
-func (t *memEmailTx) GetOrganizationEmailBackend(_ context.Context, id pgtype.UUID) (sqlc.OrganizationEmailBackend, error) {
-	r, ok := t.rows[id]
-	if !ok {
-		return r, pgx.ErrNoRows
+func (t *memEmailTx) GetOrganizationIntegration(_ context.Context, a sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error) {
+	r, ok := t.rows[a.OrganizationID]
+	if !ok || a.Kind != "email" {
+		return sqlc.OrganizationIntegration{}, pgx.ErrNoRows
 	}
 	return r, nil
 }
 
-func (t *memEmailTx) UpsertOrganizationEmailBackend(_ context.Context, a sqlc.UpsertOrganizationEmailBackendParams) (sqlc.OrganizationEmailBackend, error) {
-	r := sqlc.OrganizationEmailBackend{OrganizationID: a.OrganizationID, Kind: a.Kind, Enabled: a.Enabled, SenderAddress: a.SenderAddress,
-		SenderDomain: a.SenderDomain, AddressTemplate: a.AddressTemplate, SesRegion: a.SesRegion, SesAccessKeyID: a.SesAccessKeyID,
-		SesSecretCiphertext: a.SesSecretCiphertext, SmtpHost: a.SmtpHost, SmtpPort: a.SmtpPort, SmtpTls: a.SmtpTls, SmtpUsername: a.SmtpUsername,
-		SmtpPasswordCiphertext: a.SmtpPasswordCiphertext, UpdatedBy: a.UpdatedBy, UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}}
+func (t *memEmailTx) UpsertOrganizationIntegration(_ context.Context, a sqlc.UpsertOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error) {
+	r := sqlc.OrganizationIntegration{ID: a.ID, OrganizationID: a.OrganizationID, Kind: a.Kind, Enabled: a.Enabled, Config: a.Config,
+		SecretsCiphertext: a.SecretsCiphertext, SecretsVersion: a.SecretsVersion, UpdatedBy: a.UpdatedBy,
+		UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}}
+	if prev, ok := t.rows[a.OrganizationID]; ok {
+		r.ID, r.CreatedAt = prev.ID, prev.CreatedAt
+	}
 	t.rows[a.OrganizationID] = r
 	return r, nil
 }
@@ -137,7 +139,7 @@ func newEmailRig(t *testing.T) *emailRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &emailRig{store: &memEmailStore{orgs: map[pgtype.UUID]string{id: "Acme Corp"}, rows: map[pgtype.UUID]sqlc.OrganizationEmailBackend{}},
+	rig := &emailRig{store: &memEmailStore{orgs: map[pgtype.UUID]string{id: "Acme Corp"}, rows: map[pgtype.UUID]sqlc.OrganizationIntegration{}},
 		authz: &orgGrants{}, logs: &lockedLog{}, org: uuidString(id), orgID: id, box: box, fake: &mail.Fake{},
 		lookup: map[string][]netip.Addr{"smtp.example.com": {netip.MustParseAddr("8.8.8.8")}}}
 	log := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(rig.logs), zapcore.DebugLevel))
@@ -235,3 +237,17 @@ func inner(b map[string]any, k string) map[string]any { return b[k].(map[string]
 type netipAddr = netip.Addr
 
 func mustAddr(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+// stored is the organization's backend as the store holds it, secrets opened.
+func (rig *emailRig) stored(t *testing.T) emailBackend {
+	t.Helper()
+	row, ok := rig.store.rows[rig.orgID]
+	if !ok {
+		t.Fatal("no stored email backend")
+	}
+	b, err := rig.api.decodeEmail(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

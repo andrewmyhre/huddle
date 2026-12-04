@@ -1,15 +1,15 @@
-// Package email is the email integration kind (IMM-3005, epic IMM-2991, ADR
-// 0004 sections 3 and 7.1). It exposes an organization's existing email
-// backend (table organization_email_backends, edited at
-// /api/v1/orgs/{orgID}/email) in the organization integrations list, so the
-// framework shows one place for everything an organization connects.
+// Package email is the email integration kind (IMM-3005, IMM-3006, epic
+// IMM-2991, ADR 0004 sections 3 and 7.1). An organization's email backend,
+// AWS SES or SMTP, is its organization_integrations row of kind email: the
+// public sender and server settings in config, the SES secret access key or
+// the SMTP password in the row's one sealed secrets box.
 //
-// Nothing moves. The backend keeps its own table, its own routes, its own
-// sealing and its own sender (server.OrganizationEmailAPI.SenderFor); this
-// kind only reads its state. It lists no level, so the generic PUT and DELETE
-// have nothing to write: the core refuses them and points at ManagedPath
-// (integrations.ExternalOrganizationState). IMM-3006 migrates the rows into
-// organization_integrations and reserves the built-in server names.
+// The row is edited at /api/v1/orgs/{orgID}/email, not through the generic
+// PUT and DELETE, which refuse it with 409 (integrations.RouteManaged): the
+// email route checks what a schema cannot (an SMTP host that resolves only to
+// public addresses, the sender identity, which secret may be kept when the
+// destination changes) and writes the audit row of kind email. The generic
+// routes list and read it like any other kind.
 //
 // It adds no session.md line (no SessionDescriber): the agent-facing part of
 // email is the huddle_mail built-in MCP server, which session.md already
@@ -30,22 +30,16 @@ const Kind = integrations.KindEmail
 // ManagedPath is the route that reads and replaces the backend.
 const ManagedPath = "/api/v1/orgs/{orgID}/email"
 
-// Reader reads an organization's email backend as integration state. ok is
-// false when the organization has none.
-type Reader func(ctx context.Context, organizationID string) (st integrations.OrganizationState, ok bool, err error)
-
 // Integration is the email kind. Build it with New.
-type Integration struct {
-	read Reader
-}
+type Integration struct{}
 
 var (
-	_ integrations.Integration               = (*Integration)(nil)
-	_ integrations.ExternalOrganizationState = (*Integration)(nil)
+	_ integrations.Integration  = (*Integration)(nil)
+	_ integrations.RouteManaged = (*Integration)(nil)
 )
 
-// New returns the kind. read is the server's reader of the backend table.
-func New(read Reader) *Integration { return &Integration{read: read} }
+// New returns the kind.
+func New() *Integration { return &Integration{} }
 
 // Kind is "email".
 func (*Integration) Kind() string { return Kind }
@@ -59,19 +53,46 @@ func (*Integration) Display() integrations.Display {
 	}
 }
 
-// Levels is empty: the backend is configured through its own route, not
-// through a level document of the framework.
-func (*Integration) Levels() []integrations.Level { return nil }
+// Levels is the organization: one backend per organization.
+func (*Integration) Levels() []integrations.Level {
+	return []integrations.Level{integrations.LevelOrg}
+}
 
-// Schema is never asked for: no level is listed.
-func (*Integration) Schema(integrations.Level) json.RawMessage {
+// orgSchema is the stored shape of the backend. The route holds the rules a
+// schema cannot express (a kind's own fields, the host check), so the schema
+// is the closed list of properties and their types and bounds.
+const orgSchema = `{
+ "type": "object",
+ "required": ["kind", "sender_address"],
+ "additionalProperties": false,
+ "properties": {
+  "kind": {"type": "string", "title": "Backend", "enum": ["ses", "smtp"]},
+  "sender_address": {"type": "string", "title": "From address", "minLength": 3, "maxLength": 254},
+  "sender_domain": {"type": "string", "title": "Sender domain", "maxLength": 253},
+  "address_template": {"type": "string", "title": "Project address template", "maxLength": 64},
+  "ses_region": {"type": "string", "title": "SES region", "maxLength": 32},
+  "ses_access_key_id": {"type": "string", "title": "SES access key id", "maxLength": 128},
+  "ses_secret_access_key": {"type": "string", "title": "SES secret access key", "writeOnly": true, "maxLength": 8192},
+  "smtp_host": {"type": "string", "title": "SMTP host", "maxLength": 253},
+  "smtp_port": {"type": "integer", "title": "SMTP port", "minimum": 1, "maximum": 65535},
+  "smtp_tls": {"type": "string", "title": "SMTP encryption", "enum": ["starttls", "implicit"]},
+  "smtp_username": {"type": "string", "title": "SMTP username", "maxLength": 256},
+  "smtp_password": {"type": "string", "title": "SMTP password", "writeOnly": true, "maxLength": 8192}
+ }
+}`
+
+// Schema is the organization's backend document.
+func (*Integration) Schema(level integrations.Level) json.RawMessage {
+	if level == integrations.LevelOrg {
+		return json.RawMessage(orgSchema)
+	}
 	return json.RawMessage(`{"type":"object","additionalProperties":false}`)
 }
 
 // Requires is nothing.
 func (*Integration) Requires() []integrations.Kind { return nil }
 
-// Validate accepts nothing to validate: there is no level to write.
+// Validate accepts what the schema accepts: the email route checks the rest.
 func (*Integration) Validate(context.Context, integrations.Level, integrations.Config) error {
 	return nil
 }
@@ -87,11 +108,3 @@ func (*Integration) AuthModel() integrations.AuthModel { return integrations.Aut
 
 // ManagedPath is the email backend route.
 func (*Integration) ManagedPath() string { return ManagedPath }
-
-// OrganizationState reads the backend. With no reader it reports none.
-func (i *Integration) OrganizationState(ctx context.Context, organizationID string) (integrations.OrganizationState, bool, error) {
-	if i.read == nil {
-		return integrations.OrganizationState{}, false, nil
-	}
-	return i.read(ctx, organizationID)
-}

@@ -534,8 +534,6 @@ type Querier interface {
 	GetOrgPermissionRule(ctx context.Context, arg GetOrgPermissionRuleParams) (OrgPermissionRule, error)
 	GetOrganization(ctx context.Context, id pgtype.UUID) (Organization, error)
 	GetOrganizationBySlug(ctx context.Context, slug string) (Organization, error)
-	// No rows: the organization has no email backend.
-	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (OrganizationEmailBackend, error)
 	// No rows: the organization has none.
 	GetOrganizationInstructions(ctx context.Context, organizationID pgtype.UUID) (OrganizationInstruction, error)
 	// No rows: the organization has not installed that integration.
@@ -1817,7 +1815,6 @@ type Querier interface {
 	// proxy; no route returns it.
 	UpsertMCPServerHeaderSecret(ctx context.Context, arg UpsertMCPServerHeaderSecretParams) error
 	UpsertModelCapability(ctx context.Context, arg UpsertModelCapabilityParams) error
-	UpsertOrganizationEmailBackend(ctx context.Context, arg UpsertOrganizationEmailBackendParams) (OrganizationEmailBackend, error)
 	UpsertOrganizationInstructions(ctx context.Context, arg UpsertOrganizationInstructionsParams) (OrganizationInstruction, error)
 	// The row keeps its id when it exists (the sealed secrets are bound to it), so
 	// the id argument only counts for a first insert. A unique violation here is a

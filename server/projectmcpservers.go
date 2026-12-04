@@ -36,7 +36,8 @@ import (
 // The server's fields.
 const (
 	// mcpNamePattern is the tool prefix: mcp__<name>__<tool>. The
-	// migration's CHECK is the same expression, and also refuses "huddle".
+	// migration's CHECK is the same expression, and also refuses the reserved
+	// names (huddle, huddle_goal and the built-in servers, migration 000104).
 	mcpNamePattern = `^[a-z]([a-z0-9]|_[a-z0-9])*$`
 	// maxMCPName is the longest name. The pattern allows no "__" and no
 	// trailing "_", so mcp__<name>__<tool> splits one way only.
@@ -44,8 +45,8 @@ const (
 	// mcpReservedName is the in-process dispatch server's name.
 	mcpReservedName = "huddle"
 	// mcpReservedGoalName is the in-process goal_report server (IMM-3058). The
-	// DB CHECK on project_mcp_servers names only mcpReservedName; widening it
-	// needs a migration, so this is enforced in validateMCPName only.
+	// DB CHECK on project_mcp_servers refuses it too since migration 000104
+	// (IMM-3006), which also refuses the built-in server names.
 	mcpReservedGoalName = "huddle_goal"
 	// mcpPersonalPrefix starts the name of every personal-tier server (so its
 	// tools are mcp__my_<name>__) and is reserved at every other tier.

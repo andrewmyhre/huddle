@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,9 +16,31 @@ import (
 	emailkind "github.com/andrewmyhre/huddle/integrations/email"
 )
 
-// The email backend as an organization integration (IMM-3005, ADR 0004
-// sections 3 and 7.1): listed from its own table, edited only at its own
+// The email backend as an organization integration (IMM-3005, IMM-3006, ADR
+// 0004 sections 3 and 7.1): its row of organization_integrations, edited only at its own
 // route, and checked through OrganizationIntegrations.
+
+// emailRowsStore reads the generic integration rows from the email rig's own
+// store, so the list shows what the email route wrote. Generic writes are
+// refused before they reach a transaction.
+type emailRowsStore struct{ m *memEmailStore }
+
+func (s emailRowsStore) ListOrganizationIntegrations(_ context.Context, org pgtype.UUID) ([]sqlc.OrganizationIntegration, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	if r, ok := s.m.rows[org]; ok {
+		return []sqlc.OrganizationIntegration{r}, nil
+	}
+	return nil, nil
+}
+
+func (s emailRowsStore) GetOrganizationIntegration(ctx context.Context, a sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error) {
+	return s.m.GetOrganizationIntegration(ctx, a)
+}
+
+func (s emailRowsStore) inTx(context.Context, func(organizationIntegrationTx) error) error {
+	return errors.New("the generic routes must not write email")
+}
 
 type emailIntegRig struct {
 	*emailRig
@@ -28,10 +52,10 @@ func newEmailIntegRig(t *testing.T) *emailIntegRig {
 	t.Helper()
 	rig := newEmailRig(t)
 	reg := integrations.NewRegistry()
-	if err := reg.Register(emailkind.New(rig.api.IntegrationState)); err != nil {
+	if err := reg.Register(emailkind.New()); err != nil {
 		t.Fatal(err)
 	}
-	integ := &OrganizationIntegrationsAPI{store: &memIntegrationStore{orgs: map[pgtype.UUID]string{rig.orgID: "Acme Corp"}, rows: map[string]sqlc.OrganizationIntegration{}}, reg: reg, box: rig.box, log: rig.api.log}
+	integ := &OrganizationIntegrationsAPI{store: emailRowsStore{rig.store}, reg: reg, box: rig.box, log: rig.api.log}
 	r := NewRouter("t", "0").WithAuth(newMemStore(), rig.authz).WithLog(rig.api.log)
 	for _, err := range []error{
 		Register(r, op(http.MethodGet, OrganizationIntegrationsPath, InOrganization(integRead)), integ.List),
@@ -93,12 +117,12 @@ func TestEmailIntegrationListedWithItsStatus(t *testing.T) {
 	}
 	got := rig.list(t)
 	if len(got) != 1 || got[0].Kind != "email" || !got[0].Enabled || got[0].Config["kind"] != "ses" ||
-		got[0].Config["sender_address"] != "agents@acme.example" || strings.Join(got[0].SecretsSet, ",") != "secret_access_key" ||
-		got[0].ID != rig.org {
+		got[0].Config["sender_address"] != "agents@acme.example" || strings.Join(got[0].SecretsSet, ",") != "ses_secret_access_key" ||
+		got[0].ID != uuidString(rig.store.rows[rig.orgID].ID) {
 		t.Fatalf("list = %+v", got)
 	}
 	rec := rig.call(http.MethodGet, OrganizationIntegrationPath, "")
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), sesSecret) || strings.Contains(rec.Body.String(), sesKey) {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), sesSecret) {
 		t.Errorf("get = %d %s", rec.Code, rec.Body)
 	}
 	off := false
@@ -114,8 +138,9 @@ func TestEmailIntegrationListedWithItsStatus(t *testing.T) {
 }
 
 // TestEmailIntegrationIsNotWrittenThroughTheGenericRoutes: a PUT or DELETE
-// through the integration routes would store a second copy nothing reads, so
-// both are 409 naming the email route, and nothing is stored.
+// through the integration routes would skip the email route's checks (the
+// public SMTP host rule, the sender identity, the keep-secret rule), so both
+// are 409 naming the email route, and nothing is stored.
 func TestEmailIntegrationIsNotWrittenThroughTheGenericRoutes(t *testing.T) {
 	t.Parallel()
 	rig := newEmailIntegRig(t)
