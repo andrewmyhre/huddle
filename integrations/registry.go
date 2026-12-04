@@ -10,7 +10,7 @@ import (
 // ErrUnknownKind is returned for a kind that is not registered.
 var ErrUnknownKind = errors.New("integrations: unknown kind")
 
-var validKinds = map[string]bool{KindGitHub: true, KindEmail: true, KindSlack: true, KindGoogle: true}
+var validKinds = map[string]bool{KindGitHub: true, KindEmail: true, KindSlack: true, KindGoogle: true, KindVolumes: true}
 
 // Registry is an in-process table of integrations by kind. It is filled once
 // at startup (cmd/huddle-go) and read afterwards.
