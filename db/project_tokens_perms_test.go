@@ -143,7 +143,7 @@ func TestMCPServersAreNotGrantableToAToken(t *testing.T) {
 func TestOrganizationEmailIsNotGrantableToAToken(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"Read", "Create", "Patch", "Delete"} {
-		for _, res := range []string{"OrganizationEmail", "OrganizationMCPServers", "InstallMCPServers", "OrganizationIntegrations", "ProjectIntegrations"} {
+		for _, res := range []string{"OrganizationMCPServers", "InstallMCPServers", "OrganizationIntegrations", "ProjectIntegrations"} {
 			p := res + ": " + v
 			if _, err := NormalizeTokenPermissions([]string{"ProjectFiles: Read", p}); !errors.Is(err, ErrProjectTokenPermission) {
 				t.Errorf("%s as a token permission = %v, want ErrProjectTokenPermission", p, err)

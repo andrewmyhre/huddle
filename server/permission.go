@@ -285,9 +285,9 @@ const (
 	// Patch, held by the Admin alone; no token can hold it.
 	InstallIntegrations Resource = "InstallIntegrations" // Admin (Read, Patch)
 	ProjectIntegrations Resource = "ProjectIntegrations" // Contributor (Read); Project Manager (Create, Delete)
-	// OrganizationEmail is an organization's email backend and its test send
-	// (IMM-2753, epic IMM-2752).
-	OrganizationEmail Resource = "OrganizationEmail" // Organization Admin (Read, Patch)
+	// An organization's email backend and its test send (IMM-2753) are checked
+	// as OrganizationIntegrations: Read and Patch since IMM-3005; there is no
+	// OrganizationEmail resource.
 	// InstallProviders is the providers the global Admin registers for the
 	// whole install (IMM-2727, epic IMM-2724).
 	InstallProviders Resource = "InstallProviders" // Admin

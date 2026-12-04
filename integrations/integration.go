@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Kinds are the closed set of integration kinds. The set is compiled in and
@@ -379,4 +380,35 @@ type OrganizationRemove struct {
 // project configs are kept.
 type OrganizationRemoveGuard interface {
 	GuardOrganizationRemove(ctx context.Context, in OrganizationRemove) error
+}
+
+// OrganizationState is an organization's state of a kind whose configuration
+// lives outside organization_integrations (IMM-3005: the email backend, until
+// its rows move into the table). It carries what the list shows and nothing
+// secret: SecretsSet names the secret properties that have a stored value.
+type OrganizationState struct {
+	// ID is a stable id for the stored state (the email backend's key is the
+	// organization id).
+	ID         string
+	Enabled    bool
+	Config     map[string]any
+	SecretsSet []string
+	UpdatedBy  string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// ExternalOrganizationState is an optional capability: a kind whose
+// organization-level state is read from its own store, and edited through
+// its own routes, rather than from organization_integrations. The core lists
+// it with the installed integrations (a configured one only) and refuses to
+// install, replace or remove it through the generic routes, which would
+// write a second copy that nothing reads. ManagedPath is the route that does
+// edit it.
+type ExternalOrganizationState interface {
+	// ManagedPath names the route that edits the kind, for the refusal text.
+	ManagedPath() string
+	// OrganizationState reads the organization's state. ok is false when the
+	// organization has not configured the kind.
+	OrganizationState(ctx context.Context, organizationID string) (st OrganizationState, ok bool, err error)
 }

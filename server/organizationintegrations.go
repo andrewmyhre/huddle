@@ -284,7 +284,51 @@ func (a *OrganizationIntegrationsAPI) List(ctx context.Context, in *Organization
 		}
 		out.Body.Integrations = append(out.Body.Integrations, ans)
 	}
+	// A kind whose state lives in its own store (email, IMM-3005) is listed
+	// when the organization has configured it.
+	for _, kind := range a.reg.Kinds() {
+		ans, ok, err := a.externalState(ctx, org, kind)
+		if err != nil {
+			return nil, a.internal(ctx, "read an organization integration", err)
+		}
+		if ok {
+			out.Body.Integrations = append(out.Body.Integrations, ans)
+		}
+	}
+	sort.SliceStable(out.Body.Integrations, func(i, j int) bool { return out.Body.Integrations[i].Kind < out.Body.Integrations[j].Kind })
 	return out, nil
+}
+
+// externalState is kind's state when it is an integrations.ExternalOrganizationState
+// the organization has configured. ok is false for any other kind, and for one
+// the organization has not configured.
+func (a *OrganizationIntegrationsAPI) externalState(ctx context.Context, org pgtype.UUID, kind string) (OrganizationIntegration, bool, error) {
+	ext, isExt := a.regKind(kind).(integrations.ExternalOrganizationState)
+	if !isExt {
+		return OrganizationIntegration{}, false, nil
+	}
+	st, ok, err := ext.OrganizationState(ctx, uuidString(org))
+	if err != nil || !ok {
+		return OrganizationIntegration{}, false, err
+	}
+	cfg, set := st.Config, st.SecretsSet
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	if set == nil {
+		set = []string{}
+	}
+	return OrganizationIntegration{ID: st.ID, Kind: kind, Enabled: st.Enabled, Config: cfg, SecretsSet: set,
+		UpdatedBy: st.UpdatedBy, CreatedAt: st.CreatedAt, UpdatedAt: st.UpdatedAt}, true, nil
+}
+
+// refuseExternal is the 409 for a write through the generic routes to a kind
+// whose state lives elsewhere: the write would store a copy nothing reads.
+func (a *OrganizationIntegrationsAPI) refuseExternal(kind string) error {
+	if ext, ok := a.regKind(kind).(integrations.ExternalOrganizationState); ok {
+		return huma.Error409Conflict(quoteKind(kind) + " is configured at " + ext.ManagedPath() + ", not here")
+	}
+	return nil
 }
 
 // Get is GET /api/v1/orgs/{orgID}/integrations/{kind}.
@@ -292,6 +336,11 @@ func (a *OrganizationIntegrationsAPI) Get(ctx context.Context, in *OrganizationI
 	org, err := routeOrganization(ctx, in.OrgID)
 	if err != nil {
 		return nil, err
+	}
+	if ans, ok, err := a.externalState(ctx, org, in.Kind); err != nil {
+		return nil, a.internal(ctx, "read the organization integration", err)
+	} else if ok {
+		return &OrganizationIntegrationOutput{Body: ans}, nil
 	}
 	row, err := a.store.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: in.Kind})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -320,6 +369,9 @@ func (a *OrganizationIntegrationsAPI) Set(ctx context.Context, in *SetOrganizati
 	}
 	integ, err := a.integrationFor(in.Kind)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.refuseExternal(in.Kind); err != nil {
 		return nil, err
 	}
 	// A kind that does not list the org level is still installed and enabled
@@ -411,6 +463,9 @@ func (a *OrganizationIntegrationsAPI) Delete(ctx context.Context, in *Organizati
 	}
 	org, err := routeOrganization(ctx, in.OrgID)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.refuseExternal(in.Kind); err != nil {
 		return nil, err
 	}
 	err = a.store.inTx(ctx, func(tx organizationIntegrationTx) error {
@@ -557,16 +612,17 @@ type IntegrationGlobalStatus struct {
 
 // IntegrationKind is one kind this build can install.
 type IntegrationKind struct {
-	Kind        string                   `json:"kind"`
-	Name        string                   `json:"name"`
-	Description string                   `json:"description"`
-	Icon        string                   `json:"icon,omitempty"`
-	DocsURL     string                   `json:"docs_url,omitempty"`
-	AuthModel   string                   `json:"auth_model" doc:"keys, app_install, org_oauth or user_oauth."`
-	Levels      []IntegrationLevel       `json:"levels" doc:"The levels the kind is configured at, widest first, each with its schema. A level not listed shows nothing."`
-	Requires    []string                 `json:"requires" doc:"Kinds that must be installed and enabled in the organization before this one can be installed or enabled."`
-	Global      *IntegrationGlobalStatus `json:"global,omitempty" doc:"Present only when the kind lists the global level."`
-	Linkable    bool                     `json:"linkable" doc:"Whether a project can link resources of this kind (a repository, a channel)."`
+	Kind             string                   `json:"kind"`
+	Name             string                   `json:"name"`
+	Description      string                   `json:"description"`
+	Icon             string                   `json:"icon,omitempty"`
+	DocsURL          string                   `json:"docs_url,omitempty"`
+	AuthModel        string                   `json:"auth_model" doc:"keys, app_install, org_oauth or user_oauth."`
+	Levels           []IntegrationLevel       `json:"levels" doc:"The levels the kind is configured at, widest first, each with its schema. A level not listed shows nothing."`
+	Requires         []string                 `json:"requires" doc:"Kinds that must be installed and enabled in the organization before this one can be installed or enabled."`
+	Global           *IntegrationGlobalStatus `json:"global,omitempty" doc:"Present only when the kind lists the global level."`
+	ManagedElsewhere bool                     `json:"managed_elsewhere,omitempty" doc:"True when the kind is configured through its own route (email, at /orgs/{orgID}/email) and the generic PUT and DELETE refuse it with 409. It is listed as installed once configured."`
+	Linkable         bool                     `json:"linkable" doc:"Whether a project can link resources of this kind (a repository, a channel)."`
 }
 
 // IntegrationKindsOutput is the answer of GET .../integrations/kinds.
@@ -613,6 +669,7 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 			}
 		}
 		_, k.Linkable = i.(integrations.Linker)
+		_, k.ManagedElsewhere = i.(integrations.ExternalOrganizationState)
 		out.Body.Kinds = append(out.Body.Kinds, k)
 	}
 	return out, nil
