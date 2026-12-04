@@ -123,6 +123,7 @@
 		fit();
 	});
 	onDestroy(() => {
+		document.documentElement.classList.remove(SELECTING);
 		clearTimeout(saveTimer);
 		// A move still waiting for its save (the view was switched within the delay) is sent now.
 		const body = Object.entries(moved).map(([id, p]) => ({ id, x: p.x, y: p.y }));
@@ -202,10 +203,40 @@
 		}
 	};
 
+	/**
+	 * A gesture is starting on the canvas (IMM-3050): stop the browser starting a text selection from it, and keep the
+	 * page unselectable for as long as the gesture lasts, even when the pointer leaves the canvas. Form fields keep
+	 * their own pointer behaviour. A pointerdown default is also what focuses the element, so the target is focused here.
+	 */
+	const SELECTING = 'drag-no-select';
+	function begin(e: PointerEvent) {
+		if (e.button) return;
+		const t = e.target as HTMLElement | null;
+		// Card inputs are inside data-nopan, so no gesture starts on a form field and none needs excluding here.
+		e.preventDefault();
+		// preventDefault also stops the blur a pointerdown causes, so a focused field is blurred by hand: its rename commits and the keyboard closes.
+		const active = document.activeElement;
+		if (active && active !== t && (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && viewport?.contains(active)) active.blur();
+		document.documentElement.classList.add(SELECTING);
+		if (t?.closest?.('[tabindex]')) (t.closest('[tabindex]') as HTMLElement).focus?.({ preventScroll: true });
+		else if (t instanceof HTMLButtonElement) t.focus({ preventScroll: true });
+	}
+	function release() {
+		if (!gesture && !pinch) document.documentElement.classList.remove(SELECTING);
+	}
+
+	/** A finger that lifts or is cancelled outside the canvas never reaches its handlers: forget it, so it cannot hold the page unselectable. */
+	function windowEnd(e: PointerEvent) {
+		touches.delete(pid(e));
+		if (touches.size < 2) pinch = null;
+		release();
+	}
+
 	function downBackground(e: PointerEvent) {
 		if ((e.target as Element).closest('[data-nopan]')) return;
 		// A second finger while a card, a link or a link's end is held is not a pinch: the held gesture goes on.
 		if (gesture && gesture.kind !== 'pan') return;
+		begin(e);
 		selectedLink = null;
 		touches.set(pid(e), { x: cx(e), y: cy(e) });
 		if (touches.size === 2) {
@@ -249,6 +280,7 @@
 		const g = gesture;
 		gesture = null;
 		dragTo = null;
+		release();
 		if (g?.kind === 'start') startSaved = g.prior;
 		if (g?.kind === 'card') {
 			const rest = { ...moved };
@@ -265,6 +297,7 @@
 		gesture = null;
 		const to = dragTo;
 		dragTo = null;
+		release();
 		if (!g) return;
 		if (g.kind === 'card' && g.moved) scheduleSave();
 		if (g.kind === 'start' && g.moved) saveStart();
@@ -407,6 +440,7 @@
 	function startRelink(e: PointerEvent, l: { id: string; from_step_id: string; answer_id?: string | null; to_step_id?: string | null }, end: 'source' | 'target') {
 		if (!canManage) return;
 		e.stopPropagation();
+		begin(e);
 		capture(e);
 		gesture = { kind: 'relink', linkID: l.id, end, stepID: l.from_step_id, answerID: l.answer_id ?? null, toID: l.to_step_id ?? '', start: { x: cx(e), y: cy(e) }, moved: false };
 	}
@@ -419,6 +453,7 @@
 	function startCard(e: PointerEvent, s: WorkflowStep) {
 		if (!canManage) return;
 		e.stopPropagation();
+		begin(e);
 		capture(e);
 		gesture = { kind: 'card', id: s.id, start: { x: cx(e), y: cy(e) }, from: at(s.id), prior: moved[s.id], moved: false };
 	}
@@ -426,6 +461,7 @@
 	function startLink(e: PointerEvent, s: WorkflowStep, answerID: string | null) {
 		if (!canManage) return;
 		e.stopPropagation();
+		begin(e);
 		capture(e);
 		gesture = { kind: 'link', stepID: s.id, answerID, start: { x: cx(e), y: cy(e) }, moved: false };
 	}
@@ -434,6 +470,7 @@
 	function startStartLink(e: PointerEvent) {
 		if (!canManage) return;
 		e.stopPropagation();
+		begin(e);
 		capture(e);
 		gesture = { kind: 'link', stepID: START_ID, answerID: null, start: { x: cx(e), y: cy(e) }, moved: false };
 	}
@@ -442,6 +479,7 @@
 	function startStartMove(e: PointerEvent) {
 		if (!canManage) return;
 		e.stopPropagation();
+		begin(e);
 		capture(e);
 		gesture = { kind: 'start', start: { x: cx(e), y: cy(e) }, from: startAt, prior: startSaved, moved: false };
 	}
@@ -798,6 +836,7 @@
 		return s ? pathD(route(outputNode(at(s.id), outputRow(s, g.answerID)), dragTo)) : null;
 	});
 </script>
+<svelte:window onpointerup={windowEnd} onpointercancel={windowEnd} onlostpointercapture={release} onblur={() => document.documentElement.classList.remove(SELECTING)} />
 
 <div class="graph-editor">
 	{#if actionError && !dialogOpen}<p class="error" role="alert">{actionError}</p>{/if}
@@ -994,6 +1033,9 @@
 		min-height: 360px;
 		touch-action: none;
 		cursor: grab;
+		user-select: none;
+		-webkit-user-select: none;
+		-webkit-touch-callout: none;
 		border: var(--edge-width) solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--surface);
@@ -1165,6 +1207,13 @@
 		padding: 0 var(--space-s, 0.5rem);
 		box-sizing: border-box;
 		overflow: hidden;
+	}
+	/* user-select: none above would stop iOS focusing a field, so the fields opt back in. */
+	.viewport :global(input),
+	.viewport :global(textarea),
+	.viewport :global([contenteditable]) {
+		user-select: text;
+		-webkit-user-select: text;
 	}
 	.prompt {
 		margin: 0;
