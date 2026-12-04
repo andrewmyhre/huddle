@@ -7131,10 +7131,15 @@
               "array",
               "null"
             ]
+          },
+          "truncated": {
+            "description": "True when the integration's listing stopped at its cap, so a resource the provider has may be missing here.",
+            "type": "boolean"
           }
         },
         "required": [
           "kind",
+          "truncated",
           "resources"
         ],
         "type": "object"

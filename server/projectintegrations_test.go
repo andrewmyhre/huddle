@@ -688,3 +688,28 @@ func TestLinkHostClient(t *testing.T) {
 		t.Error("the production API has no public-address client")
 	}
 }
+
+type truncLinker struct{ *linkerIntegration }
+
+func (l truncLinker) CandidatesTruncated(ctx context.Context, h integrations.Host, cfg integrations.Config, u string) ([]integrations.Resource, bool, error) {
+	rs, err := l.Candidates(ctx, h, cfg, u)
+	return rs, true, err
+}
+
+// IMM-2983: a capped listing is flagged on the candidates answer.
+func TestProjectIntegrationCandidatesSayTruncated(t *testing.T) {
+	t.Parallel()
+	rig := newLinkRig(t)
+	path := pathOf(strings.Replace(ProjectIntegrationCandidatesPath, "{kind}", "slack", 1), rig.project)
+	if rec := rig.do(http.MethodGet, path, ""); !strings.Contains(rec.Body.String(), `"truncated":false`) {
+		t.Errorf("a whole listing = %s", rec.Body)
+	}
+	reg := integrations.NewRegistry()
+	if err := reg.Register(truncLinker{rig.linker}); err != nil {
+		t.Fatal(err)
+	}
+	rig.api.reg = reg
+	if rec := rig.do(http.MethodGet, path, ""); !strings.Contains(rec.Body.String(), `"truncated":true`) {
+		t.Errorf("a cut listing = %s", rec.Body)
+	}
+}

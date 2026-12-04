@@ -330,3 +330,45 @@ func TestRepositoryRenameEventReachesTheRenamer(t *testing.T) {
 		t.Errorf("a non-rename or malformed event reached the renamer: %+v", fr)
 	}
 }
+
+func TestFullNameRefusesDotSegments(t *testing.T) {
+	for _, bad := range []string{"./x", "../x", "x/.", "x/..", "./.", "../..", "a/b/c", "a"} {
+		if validFullName(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+		if _, ok, _ := normalise("pull_request", []byte(`{"repository":{"full_name":"`+bad+`"}}`)); ok {
+			t.Errorf("a webhook for %q was normalised", bad)
+		}
+	}
+	for _, good := range []string{"a/b", "acme/.github", "a.b/c-d_e"} {
+		if !validFullName(good) {
+			t.Errorf("%q refused", good)
+		}
+	}
+	if _, _, ok := splitRepo("../x"); ok {
+		t.Error("splitRepo took ../x")
+	}
+}
+
+func TestNormaliseCarriesTheRepositoryID(t *testing.T) {
+	got, ok, _ := normalise("pull_request", []byte(`{"repository":{"id":42,"full_name":"A/B"},"pull_request":{"number":1}}`))
+	if !ok || got[0].RepositoryID != 42 {
+		t.Errorf("event = %+v", got)
+	}
+}
+
+func TestCandidatesSayWhenTheListingIsCut(t *testing.T) {
+	f := newLinkGitHub(t)
+	f.extra = 2100 // past the 2000 cap
+	g, h := linker(t, f)
+	rs, cut, err := g.CandidatesTruncated(context.Background(), h, orgCfg(777, "acme", false), "u")
+	if err != nil || !cut || len(rs) != 2000 {
+		t.Fatalf("%d candidates, truncated=%v, err=%v; want 2000 and truncated", len(rs), cut, err)
+	}
+	f2 := newLinkGitHub(t)
+	f2.extra = 130
+	g2, h2 := linker(t, f2)
+	if rs, cut, err := g2.CandidatesTruncated(context.Background(), h2, orgCfg(777, "acme", false), "u"); err != nil || cut || len(rs) != 132 {
+		t.Errorf("a short listing: %d, truncated=%v, %v", len(rs), cut, err)
+	}
+}

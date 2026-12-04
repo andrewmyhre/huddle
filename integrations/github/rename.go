@@ -37,7 +37,7 @@ func (g *GitHub) handleRepository(ctx context.Context, ev integrations.Event) er
 		return nil
 	}
 	rn, ok := links.(RepositoryRenamer)
-	if !ok || p.Repository.ID < 1 || !repoRe.MatchString(p.Repository.FullName) {
+	if !ok || p.Repository.ID < 1 || !validFullName(p.Repository.FullName) {
 		return nil
 	}
 	changed, err := rn.RenameRepository(ctx, ev.Org, p.Repository.ID, strings.ToLower(p.Repository.FullName))

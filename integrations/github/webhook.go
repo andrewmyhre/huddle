@@ -30,7 +30,9 @@ import (
 // implementation.
 
 // RepositoryLinks answers which projects of an organization follow a
-// repository. IMM-2983 (project to repository association) implements it over
+// repository. repositoryID is GitHub's numeric id (0 when the payload had
+// none): a link that stored an id routes only that repository, so a repository
+// deleted and recreated under the same name does not reach the old link. IMM-2983 (project to repository association) implements it over
 // project_integration_links (resource_kind "repository") and installs it with
 // GitHub.WithRepositoryLinks in cmd/huddle-go/wiring.go, where the GitHub kind
 // is built. repository is "owner/name" lowercased: GitHub names are case
@@ -38,7 +40,7 @@ import (
 // The stub returns no projects, so every pull request and check event is
 // dropped until 2983 lands.
 type RepositoryLinks interface {
-	ProjectsForRepository(ctx context.Context, organizationID, repository string) ([]string, error)
+	ProjectsForRepository(ctx context.Context, organizationID, repository string, repositoryID int64) ([]string, error)
 }
 
 // EventSink takes a normalised event for one linked project. The PR state
@@ -70,6 +72,7 @@ type RepoEvent struct {
 	Type           string // pull_request, check_suite or check_run
 	Action         string
 	Repository     string // owner/name, lowercased
+	RepositoryID   int64  // GitHub's numeric repository id; 0 when the payload has none
 	PRNumber       int    // 0 when a check names no pull request
 	HeadBranch     string
 	HeadSHA        string
@@ -136,7 +139,7 @@ func (g *GitHub) WithLogger(l *zap.Logger) *GitHub {
 
 type noLinks struct{}
 
-func (noLinks) ProjectsForRepository(context.Context, string, string) ([]string, error) {
+func (noLinks) ProjectsForRepository(context.Context, string, string, int64) ([]string, error) {
 	return nil, nil
 }
 
@@ -240,6 +243,7 @@ func sanitize(s string) string {
 type repoPayload struct {
 	Action     string `json:"action"`
 	Repository struct {
+		ID       int64  `json:"id"`
 		FullName string `json:"full_name"`
 	} `json:"repository"`
 	PullRequest struct {
@@ -286,10 +290,10 @@ const maxCheckPullRequests = 50
 // false when it names no usable repository.
 func normalise(typ string, payload []byte) ([]RepoEvent, bool, bool) {
 	var p repoPayload
-	if err := json.Unmarshal(payload, &p); err != nil || !repoRe.MatchString(p.Repository.FullName) {
+	if err := json.Unmarshal(payload, &p); err != nil || !validFullName(p.Repository.FullName) {
 		return nil, false, false
 	}
-	base := RepoEvent{Type: typ, Action: clip(p.Action, 40), Repository: strings.ToLower(p.Repository.FullName)}
+	base := RepoEvent{Type: typ, Action: clip(p.Action, 40), Repository: strings.ToLower(p.Repository.FullName), RepositoryID: p.Repository.ID}
 	switch typ {
 	case "pull_request":
 		base.PRNumber = p.PullRequest.Number
@@ -339,7 +343,7 @@ func (g *GitHub) handleRepoEvent(ctx context.Context, ev integrations.Event) err
 	if truncated {
 		log.Warn("github webhook: check names more pull requests than the cap, extra ones ignored", zap.String("event", ev.Type), zap.Int("cap", maxCheckPullRequests))
 	}
-	projects, err := links.ProjectsForRepository(ctx, ev.Org, events[0].Repository)
+	projects, err := links.ProjectsForRepository(ctx, ev.Org, events[0].Repository, events[0].RepositoryID)
 	if err != nil {
 		return err
 	}

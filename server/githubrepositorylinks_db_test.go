@@ -193,12 +193,31 @@ func TestGitHubRepositoryLinksOverPostgres(t *testing.T) {
 		}
 		return err.(huma.StatusError).GetStatus()
 	}
-	event := func(org, repo string) []github.RepoEvent {
-		body := fmt.Sprintf(`{"action":"opened","repository":{"full_name":%q},"pull_request":{"number":7,"state":"open","head":{"ref":"b","sha":"s"}}}`, repo)
+	eventID := func(org, repo string, id int) []github.RepoEvent {
+		body := fmt.Sprintf(`{"action":"opened","repository":{"id":%d,"full_name":%q},"pull_request":{"number":7,"state":"open","head":{"ref":"b","sha":"s"}}}`, id, repo)
 		if err := gh.Handle(ctx, noHost{}, integrations.Event{Kind: "github", Type: "pull_request", Org: org, ReplayKey: "d1", Payload: []byte(body)}); err != nil {
 			t.Fatal(err)
 		}
 		return sink.take()
+	}
+	// event uses the repository's real GitHub id: 11 acme/api, 12 acme/web.
+	event := func(org, repo string) []github.RepoEvent {
+		id := 11
+		if strings.Contains(strings.ToLower(repo), "web") {
+			id = 12
+		}
+		return eventID(org, repo, id)
+	}
+	rename := func(org, action string, id int, name, delivery string) {
+		body := fmt.Sprintf(`{"action":%q,"repository":{"id":%d,"full_name":%q}}`, action, id, name)
+		if err := gh.Handle(ctx, noHost{}, integrations.Event{Kind: "github", Type: "repository", Org: org, ReplayKey: delivery, Payload: []byte(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setEnabled := func(org pgtype.UUID, on bool) {
+		if _, err := pool.Exec(ctx, `UPDATE organization_integrations SET enabled = $2 WHERE organization_id = $1 AND kind = 'github'`, org, on); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Candidates are the installation's repositories and no others.
@@ -267,11 +286,19 @@ func TestGitHubRepositoryLinksOverPostgres(t *testing.T) {
 		t.Errorf("org B's delivery reached org A's link: %+v", got)
 	}
 
-	// A rename keeps the link by GitHub's id.
-	rename := `{"action":"renamed","repository":{"id":11,"full_name":"Acme/API-2"},"installation":{"id":777}}`
-	if err := gh.Handle(ctx, noHost{}, integrations.Event{Kind: "github", Type: "repository", Org: uuidString(orgA), ReplayKey: "d2", Payload: []byte(rename)}); err != nil {
-		t.Fatal(err)
+	// Routing is by GitHub's id: a repository deleted and recreated under the
+	// same name has another id and does not reach the old link.
+	if got := eventID(uuidString(orgA), "Acme/API", 999); len(got) != 0 {
+		t.Errorf("a recreated repository (new id) reached the old link: %+v", got)
 	}
+	// A turned-off integration routes nothing, and comes back when turned on.
+	setEnabled(orgA, false)
+	if got := event(uuidString(orgA), "Acme/API"); len(got) != 0 {
+		t.Errorf("a disabled integration still routes: %+v", got)
+	}
+	// A rename applies even while it is off, so the link is right on return.
+	rename(uuidString(orgA), "renamed", 11, "Acme/API-2", "d2")
+	setEnabled(orgA, true)
 	if got := event(uuidString(orgA), "acme/api"); len(got) != 0 {
 		t.Errorf("the old name still routes: %+v", got)
 	}
@@ -287,11 +314,34 @@ func TestGitHubRepositoryLinksOverPostgres(t *testing.T) {
 		t.Errorf("another organization's rename moved the link: %+v", got)
 	}
 
+	// A transfer to an owner that is not the installation's account renames
+	// nothing: the link keeps the old name and stops matching the repository.
+	rename(uuidString(orgA), "transferred", 11, "evil/api-2", "d4")
+	if got := event(uuidString(orgA), "evil/api-2"); len(got) != 0 {
+		t.Errorf("a transfer out of the account moved the link: %+v", got)
+	}
+	if got := event(uuidString(orgA), "acme/api-2"); len(got) != 1 {
+		t.Errorf("a transfer out of the account removed the link: %+v", got)
+	}
+	// A transfer between owners the same account matches (case) is a rename.
+	rename(uuidString(orgA), "transferred", 11, "ACME/api-3", "d5")
+	if got := event(uuidString(orgA), "acme/api-3"); len(got) != 1 {
+		t.Errorf("a transfer inside the account did not rename: %+v", got)
+	}
+	// A rename onto a name the project already links is skipped, not a conflict.
+	if _, err := link(projA, "acme/web"); err != nil {
+		t.Fatal(err)
+	}
+	rename(uuidString(orgA), "renamed", 11, "acme/web", "d6")
+	if got := event(uuidString(orgA), "acme/api-3"); len(got) != 1 {
+		t.Errorf("a colliding rename moved the link: %+v", got)
+	}
+
 	// Unlink removes routing.
 	if _, err := api.Delete(sctx, &ProjectIntegrationLinkInput{ProjectID: projA, LinkID: made.Body.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if got := event(uuidString(orgA), "acme/api-2"); len(got) != 0 {
+	if got := event(uuidString(orgA), "acme/api-3"); len(got) != 0 {
 		t.Errorf("an unlinked repository still routes: %+v", got)
 	}
 
@@ -302,7 +352,7 @@ func TestGitHubRepositoryLinksOverPostgres(t *testing.T) {
 	if _, err := cands(projA); status(err) != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "suspended") {
 		t.Errorf("suspended candidates = %v, want a 422 naming it", err)
 	}
-	if _, err := link(projA, "acme/web"); status(err) != http.StatusUnprocessableEntity {
+	if _, err := link(projA2, "acme/api"); status(err) != http.StatusUnprocessableEntity {
 		t.Errorf("suspended link = %v, want 422", err)
 	}
 }

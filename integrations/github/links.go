@@ -33,8 +33,9 @@ const (
 )
 
 var (
-	_ integrations.Linker      = (*GitHub)(nil)
-	_ integrations.LinkChecker = (*GitHub)(nil)
+	_ integrations.Linker           = (*GitHub)(nil)
+	_ integrations.LinkChecker      = (*GitHub)(nil)
+	_ integrations.TruncatingLinker = (*GitHub)(nil)
 )
 
 // installationFor reads the installation a link call acts on and refuses one
@@ -60,22 +61,30 @@ var metadataRead = map[string]string{"metadata": "read"}
 // Candidates lists the repositories the installation can see. The user is not
 // consulted: the installation, not the person, is what GitHub grants, and the
 // route already requires the project manager's permission.
-func (g *GitHub) Candidates(ctx context.Context, h integrations.Host, cfg integrations.Config, _ string) ([]integrations.Resource, error) {
+func (g *GitHub) Candidates(ctx context.Context, h integrations.Host, cfg integrations.Config, user string) ([]integrations.Resource, error) {
+	rs, _, err := g.CandidatesTruncated(ctx, h, cfg, user)
+	return rs, err
+}
+
+// CandidatesTruncated is Candidates and says whether the listing stopped at
+// the cap (maxRepositoryPages pages) with more repositories left, so the
+// route can tell the manager rather than drop them silently.
+func (g *GitHub) CandidatesTruncated(ctx context.Context, h integrations.Host, cfg integrations.Config, _ string) ([]integrations.Resource, bool, error) {
 	c, id, err := g.installationFor(h, cfg)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	tok, err := c.InstallationToken(ctx, id, TokenOptions{Permissions: metadataRead})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	repos, err := c.InstallationRepositories(ctx, tok)
+	repos, truncated, err := c.InstallationRepositories(ctx, tok)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]integrations.Resource, 0, len(repos))
 	for _, r := range repos {
-		if !repoRe.MatchString(r.FullName) || r.ID < 1 {
+		if !validFullName(r.FullName) || r.ID < 1 {
 			continue
 		}
 		visibility := "public"
@@ -88,11 +97,25 @@ func (g *GitHub) Candidates(ctx context.Context, h integrations.Host, cfg integr
 			Attrs:      map[string]string{"visibility": visibility, "default_branch": r.DefaultBranch, "archived": strconv.FormatBool(r.Archived)},
 		})
 	}
-	return out, nil
+	return out, truncated, nil
+}
+
+// validFullName is repoRe plus the two names GitHub never has and a URL path
+// would resolve away: "." and "..", as owner or as name.
+func validFullName(full string) bool {
+	if !repoRe.MatchString(full) {
+		return false
+	}
+	for _, part := range strings.Split(full, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func splitRepo(full string) (owner, name string, ok bool) {
-	if !repoRe.MatchString(full) {
+	if !validFullName(full) {
 		return "", "", false
 	}
 	owner, name, _ = strings.Cut(full, "/")

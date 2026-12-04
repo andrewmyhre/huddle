@@ -7821,6 +7821,8 @@ export interface components {
         ProjectIntegrationCandidatesOutputBody: {
             kind: string;
             resources: components["schemas"]["ProjectIntegrationResource"][] | null;
+            /** @description True when the integration's listing stopped at its cap, so a resource the provider has may be missing here. */
+            truncated: boolean;
         };
         ProjectIntegrationConfig: {
             /** @description The public properties. */

@@ -148,6 +148,7 @@ type ProjectIntegrationResource struct {
 type ProjectIntegrationCandidatesOutput struct {
 	Body struct {
 		Kind      string                       `json:"kind"`
+		Truncated bool                         `json:"truncated" doc:"True when the integration's listing stopped at its cap, so a resource the provider has may be missing here."`
 		Resources []ProjectIntegrationResource `json:"resources"`
 	}
 }
@@ -335,21 +336,28 @@ func (t *linkTarget) host(a *ProjectIntegrationsAPI) integrations.Host {
 }
 
 // candidates asks the integration what the caller may link, bounded in time.
-func (a *ProjectIntegrationsAPI) candidates(ctx context.Context, t *linkTarget, user string) ([]integrations.Resource, error) {
+func (a *ProjectIntegrationsAPI) candidates(ctx context.Context, t *linkTarget, user string) ([]integrations.Resource, bool, error) {
 	cctx, cancel := context.WithTimeout(ctx, linkerTimeout)
 	defer cancel()
-	rs, err := t.linker.Candidates(cctx, t.host(a), t.cfg, user)
+	var rs []integrations.Resource
+	var truncated bool
+	var err error
+	if tl, ok := t.linker.(integrations.TruncatingLinker); ok {
+		rs, truncated, err = tl.CandidatesTruncated(cctx, t.host(a), t.cfg, user)
+	} else {
+		rs, err = t.linker.Candidates(cctx, t.host(a), t.cfg, user)
+	}
 	var refusal integrations.Refusal
 	if errors.As(err, &refusal) {
 		// The kind's own rule (GitHub not installed, or suspended): say it.
-		return nil, errIntegration(redactSecrets(string(refusal), t.secret))
+		return nil, false, errIntegration(redactSecrets(string(refusal), t.secret))
 	}
 	if err != nil {
 		a.log.Warn("list integration candidates failed", zap.String("request_id", RequestIDFromContext(ctx)),
 			zap.String("kind", t.row.Kind), zap.String("error", redactSecrets(err.Error(), t.secret)))
-		return nil, huma.Error502BadGateway("the integration could not list its resources: " + redactSecrets(err.Error(), t.secret))
+		return nil, false, huma.Error502BadGateway("the integration could not list its resources: " + redactSecrets(err.Error(), t.secret))
 	}
-	return rs, nil
+	return rs, truncated, nil
 }
 
 func linkResourceKey(kind, id string) string { return kind + "\x00" + id }
@@ -418,7 +426,7 @@ func (a *ProjectIntegrationsAPI) Candidates(ctx context.Context, in *ProjectInte
 	if err != nil {
 		return nil, err
 	}
-	rs, err := a.candidates(ctx, t, s.UserID)
+	rs, truncated, err := a.candidates(ctx, t, s.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -434,6 +442,7 @@ func (a *ProjectIntegrationsAPI) Candidates(ctx context.Context, in *ProjectInte
 	}
 	out := &ProjectIntegrationCandidatesOutput{}
 	out.Body.Kind = in.Kind
+	out.Body.Truncated = truncated
 	out.Body.Resources = make([]ProjectIntegrationResource, 0, len(rs))
 	for _, r := range rs {
 		out.Body.Resources = append(out.Body.Resources, ProjectIntegrationResource{ResourceKind: r.Kind, ResourceID: r.ID, ResourceLabel: r.Label,
@@ -476,7 +485,7 @@ func (a *ProjectIntegrationsAPI) Create(ctx context.Context, in *CreateProjectIn
 	if err != nil {
 		return nil, err
 	}
-	rs, err := a.candidates(ctx, t, s.UserID)
+	rs, _, err := a.candidates(ctx, t, s.UserID)
 	if err != nil {
 		return nil, err
 	}

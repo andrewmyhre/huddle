@@ -210,10 +210,20 @@ type Notifier interface {
 	Notify(ctx context.Context, h Host, cfg Config, n Notification) error
 }
 
-// Linker lists and checks the resources a project may associate.
+// Linker lists and checks the resources a project may associate. A Linker
+// holds the integration's stored secrets (cfg.Secrets): it must send them
+// only to URLs it built itself from its own configuration, never to one that
+// came from a request or from a provider answer.
 type Linker interface {
 	Candidates(ctx context.Context, h Host, cfg Config, userID string) ([]Resource, error)
 	Allowed(ctx context.Context, h Host, cfg Config, r Resource) error
+}
+
+// TruncatingLinker is an optional capability of a Linker whose listing is
+// capped: it says whether the answer stopped short. The candidates route then
+// sets truncated, so a manager is told a repository may be missing.
+type TruncatingLinker interface {
+	CandidatesTruncated(ctx context.Context, h Host, cfg Config, userID string) ([]Resource, bool, error)
 }
 
 // LinkCheck is what a LinkChecker says about a resource that was just linked.

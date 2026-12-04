@@ -55,28 +55,30 @@ func (c *Client) installGet(ctx context.Context, tok Token, path string) (int, [
 
 // InstallationRepositories lists GET /installation/repositories with an
 // installation token, every page up to the cap.
-func (c *Client) InstallationRepositories(ctx context.Context, tok Token) ([]Repository, error) {
+// truncated is true when the cap was reached with a full last page, so more
+// may remain.
+func (c *Client) InstallationRepositories(ctx context.Context, tok Token) ([]Repository, bool, error) {
 	var all []Repository
 	for page := 1; page <= maxRepositoryPages; page++ {
 		status, raw, err := c.installGet(ctx, tok, "/installation/repositories?per_page=100&page="+strconv.Itoa(page))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if status/100 != 2 {
-			return nil, errors.New("github: " + strconv.Itoa(status) + " listing the installation's repositories")
+			return nil, false, errors.New("github: " + strconv.Itoa(status) + " listing the installation's repositories")
 		}
 		var r struct {
 			Repositories []Repository `json:"repositories"`
 		}
 		if err := json.Unmarshal(raw, &r); err != nil {
-			return nil, errors.New("github: unreadable answer")
+			return nil, false, errors.New("github: unreadable answer")
 		}
 		all = append(all, r.Repositories...)
 		if len(r.Repositories) < repositoryPageSize {
-			return all, nil
+			return all, false, nil
 		}
 	}
-	return all, nil
+	return all, true, nil
 }
 
 // isNotProtected reports whether a 404 answer is what GitHub says for a branch with no classic

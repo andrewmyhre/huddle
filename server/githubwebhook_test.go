@@ -27,7 +27,7 @@ const ghHookSecret = "a-webhook-secret-of-16+"
 
 type ghLinks map[string][]string
 
-func (l ghLinks) ProjectsForRepository(_ context.Context, _, repo string) ([]string, error) {
+func (l ghLinks) ProjectsForRepository(_ context.Context, _, repo string, _ int64) ([]string, error) {
 	return l[repo], nil
 }
 

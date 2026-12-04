@@ -574,7 +574,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 			// until then every pull request and check event is dropped.
 			gh.WithInstallations(server.NewGitHubInstallations(pool)).WithLogger(log)
 			// Which projects follow a repository (IMM-2983).
-			gh.WithRepositoryLinks(server.NewGitHubRepositoryLinks(pool))
+			gh.WithRepositoryLinks(server.NewGitHubRepositoryLinks(pool).WithLogger(log))
 		}
 	}
 	for _, problem := range integrationGlobal.Problems() {
