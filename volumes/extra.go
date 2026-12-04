@@ -77,7 +77,10 @@ type StorageClass struct {
 }
 
 // defaultClassAnnotation marks the cluster's default StorageClass.
-const defaultClassAnnotation = "storageclass.kubernetes.io/is-default-class"
+const (
+	defaultClassAnnotation     = "storageclass.kubernetes.io/is-default-class"
+	defaultClassBetaAnnotation = "storageclass.beta.kubernetes.io/is-default-class"
+)
 
 // ExtraProvisioner provisions a project's extra volumes and lists the
 // classes they may use.
@@ -89,7 +92,9 @@ type ExtraProvisioner interface {
 
 var _ ExtraProvisioner = (*Kube)(nil)
 
-// ProvisionExtra creates each volume's claim. It validates every volume
+// ProvisionExtra creates each volume's claim. It does not check the class
+// against the allow-list: the caller must check it against StorageClasses.
+// It validates every volume
 // before creating any. An existing claim is success only if its size, class
 // and access mode equal the request; otherwise the error wraps
 // ErrClaimMismatch naming the volume, and the claim is left as it is.
@@ -132,21 +137,38 @@ func (k *Kube) ProvisionExtra(ctx context.Context, projectID string, vols []Extr
 		if !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("create claim %s: %w", c.name, err)
 		}
-		if err := k.checkExtra(ctx, c); err != nil {
+		if err := k.checkExtra(ctx, projectID, c); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkExtra compares an existing extra claim with the request.
-func (k *Kube) checkExtra(ctx context.Context, want claim) error {
-	if err := k.checkFiles(ctx, want); err != nil {
-		return err
-	}
+// checkExtra compares an existing extra claim with the request: it must carry
+// the project and volume-kind labels (else RemoveExtras would never delete
+// it), and its access mode, size and, when one was requested, class must
+// match. An empty requested class is not compared: the claim was created with
+// no class and admission filled in the cluster default.
+func (k *Kube) checkExtra(ctx context.Context, projectID string, want claim) error {
 	existing, err := k.client.CoreV1().PersistentVolumeClaims(k.namespace).Get(ctx, want.name, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("read existing claim %s: %w", want.name, err)
+	}
+	if existing.Labels[ProjectLabel] != projectID || existing.Labels[VolumeKindLabel] != VolumeKindExtra {
+		return fmt.Errorf("%w: claim %s is not labelled as an extra volume of project %s", ErrClaimMismatch, want.name, projectID)
+	}
+	modes := existing.Spec.AccessModes
+	if len(modes) != 1 || modes[0] != want.accessMode {
+		return fmt.Errorf("%w: claim %s has access modes %v, want [%s]", ErrClaimMismatch, want.name, modes, want.accessMode)
+	}
+	if want.storageClass != "" {
+		class := ""
+		if existing.Spec.StorageClassName != nil {
+			class = *existing.Spec.StorageClassName
+		}
+		if class != want.storageClass {
+			return fmt.Errorf("%w: claim %s has storage class %q, want %q", ErrClaimMismatch, want.name, class, want.storageClass)
+		}
 	}
 	have := existing.Spec.Resources.Requests[corev1.ResourceStorage]
 	if have.Cmp(want.size) != 0 {
@@ -170,7 +192,11 @@ func (k *Kube) RemoveExtras(ctx context.Context, projectID string) error {
 		return fmt.Errorf("list extra claims: %w", err)
 	}
 	var errs []error
+	prefix := ExtraClaim(projectID, "")
 	for _, p := range list.Items {
+		if !strings.HasPrefix(p.Name, prefix) {
+			continue
+		}
 		err := pvcs.Delete(ctx, p.Name, metav1.DeleteOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, fmt.Errorf("delete claim %s: %w", p.Name, err))
@@ -186,20 +212,22 @@ func (k *Kube) StorageClasses(ctx context.Context) ([]StorageClass, error) {
 	if len(k.extraClasses) == 0 {
 		return nil, nil
 	}
-	list, err := k.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list storage classes: %w", err)
-	}
+	// Get each allow-listed name rather than List: the API's role grants get
+	// on storageclasses, not list.
 	var out []StorageClass
-	for _, sc := range list.Items {
-		if !k.extraClasses[sc.Name] {
+	for name := range k.extraClasses {
+		sc, err := k.client.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get storage class %s: %w", name, err)
 		}
 		out = append(out, StorageClass{
 			Name:                 sc.Name,
 			Provisioner:          sc.Provisioner,
 			AllowVolumeExpansion: sc.AllowVolumeExpansion != nil && *sc.AllowVolumeExpansion,
-			Default:              sc.Annotations[defaultClassAnnotation] == "true",
+			Default:              sc.Annotations[defaultClassAnnotation] == "true" || sc.Annotations[defaultClassBetaAnnotation] == "true",
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

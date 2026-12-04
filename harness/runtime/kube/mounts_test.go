@@ -78,6 +78,20 @@ func TestMountsAreValidated(t *testing.T) {
 			m.Path = "/etc"
 			s.Mounts = []integrations.Mount{m}
 		},
+		"a path with a dot-dot": func(s *runtime.Spec) {
+			m := mountFor(project, "a")
+			m.Path = "/mnt/a/../etc"
+			s.Mounts = []integrations.Mount{m}
+		},
+		"a path with a trailing slash": func(s *runtime.Spec) {
+			m := mountFor(project, "a")
+			m.Path = "/mnt/a/"
+			s.Mounts = []integrations.Mount{m}
+		},
+		"an empty project id": func(s *runtime.Spec) {
+			s.ProjectID = ""
+			s.Mounts = []integrations.Mount{mountFor("", "data")}
+		},
 		"a path of another name": func(s *runtime.Spec) {
 			m := mountFor(project, "data")
 			m.Path = "/mnt/other"
