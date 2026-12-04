@@ -138,7 +138,9 @@ func TestOrganizationRolesGrantExactly(t *testing.T) {
 		// The organization's profiles (IMM-2891).
 		"OrganizationProfiles: Read", "OrganizationProfiles: Create", "OrganizationProfiles: Patch", "OrganizationProfiles: Delete",
 		// The organization's always-allow rules (IMM-2906).
-		"OrganizationPermissionRules: Read", "OrganizationPermissionRules: Create", "OrganizationPermissionRules: Delete")
+		"OrganizationPermissionRules: Read", "OrganizationPermissionRules: Create", "OrganizationPermissionRules: Delete",
+		// The organization's integrations (IMM-2996).
+		"OrganizationIntegrations: Read", "OrganizationIntegrations: Create", "OrganizationIntegrations: Patch", "OrganizationIntegrations: Delete")
 	providerManager := []string{
 		"HarnessLab: Run",
 		"Providers: Create", "Providers: Delete", "Providers: Patch", "Providers: Read",

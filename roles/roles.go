@@ -156,6 +156,11 @@ func Resources() []server.ResourceDef {
 		// (IMM-2906, epic IMM-2903), above a project's own PermissionRules.
 		{Name: "OrganizationPermissionRules"},
 		{Name: "InstallPermissionRules"},
+		// Integrations (IMM-2996, epic IMM-2989, ADR 0004): an organization's
+		// installed integrations, and the project's links to what the
+		// organization installed.
+		{Name: "OrganizationIntegrations"},
+		{Name: "ProjectIntegrations"},
 		// The floor grants only the global Admin makes (IMM-2914, epic
 		// IMM-2913).
 		{Name: "InstallEgressGrants"},
@@ -214,6 +219,9 @@ func Roles() []coredb.RoleDef {
 				// Every member sees the sub-agent profiles the project has
 				// (IMM-2891).
 				"ProjectProfiles: Read",
+				// Every member sees which integrations the project has linked
+				// (IMM-2996), as they see its egress.
+				"ProjectIntegrations: Read",
 			},
 		},
 		{
@@ -245,6 +253,11 @@ func Roles() []coredb.RoleDef {
 				// A project's profiles choose the model and tools every
 				// member's sub-agents run with (IMM-2891): a manager's call.
 				"ProjectProfiles: Create", "ProjectProfiles: Patch", "ProjectProfiles: Delete",
+				// Linking what the organization already installed to the
+				// project (IMM-2996): a manager's call. It cannot widen
+				// reach, because only what the organization's admin installed
+				// can be linked; there is no Patch.
+				"ProjectIntegrations: Create", "ProjectIntegrations: Delete",
 			},
 		},
 		{
@@ -296,6 +309,11 @@ func Roles() []coredb.RoleDef {
 				// it (IMM-2906), so they are an Organization Admin's call.
 				"OrganizationPermissionRules: Read", "OrganizationPermissionRules: Create",
 				"OrganizationPermissionRules: Delete",
+				// The organization's integrations hold its credentials and
+				// reach every project of it (IMM-2996), so installing,
+				// configuring and removing one is an Organization Admin's call.
+				"OrganizationIntegrations: Read", "OrganizationIntegrations: Create",
+				"OrganizationIntegrations: Patch", "OrganizationIntegrations: Delete",
 			},
 		},
 		{
