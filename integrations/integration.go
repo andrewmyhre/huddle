@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 // Kinds are the closed set of integration kinds. The set is compiled in and
@@ -280,6 +281,14 @@ type SessionLaunch struct {
 // SessionRepository is one linked repository (owner/name) and its clone path.
 type SessionRepository struct {
 	Name, Path string
+}
+
+// CodeSpan is v as an inline code span for a session.md line: backticks and
+// line breaks are removed first, so a value cannot close the span or start a
+// new line of the file.
+func CodeSpan(v string) string {
+	v = strings.NewReplacer("`", "", "\n", " ", "\r", " ").Replace(v)
+	return "`" + v + "`"
 }
 
 // SessionDescriber is an optional capability: the line session.md carries for

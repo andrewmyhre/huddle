@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,18 +20,19 @@ import (
 // IMM-3054: session.md lists every integration the launch has.
 
 type fakeIntegrationQueries struct {
-	mu      sync.Mutex
-	orgs    []sqlc.OrganizationIntegration
-	configs []string // kinds with a project config
-	links   []string // kinds with a project link
-	calls   int
+	orgErr, configErr, linkErr error
+	mu                         sync.Mutex
+	orgs                       []sqlc.OrganizationIntegration
+	configs                    []string // kinds with a project config
+	links                      []string // kinds with a project link
+	calls                      int
 }
 
 func (q *fakeIntegrationQueries) ListOrganizationIntegrations(context.Context, pgtype.UUID) ([]sqlc.OrganizationIntegration, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.calls++
-	return q.orgs, nil
+	return q.orgs, q.orgErr
 }
 
 func (q *fakeIntegrationQueries) ListProjectIntegrationConfigs(context.Context, pgtype.UUID) ([]sqlc.ListProjectIntegrationConfigsRow, error) {
@@ -40,7 +42,7 @@ func (q *fakeIntegrationQueries) ListProjectIntegrationConfigs(context.Context, 
 	for _, k := range q.configs {
 		out = append(out, sqlc.ListProjectIntegrationConfigsRow{IntegrationKind: k})
 	}
-	return out, nil
+	return out, q.configErr
 }
 
 func (q *fakeIntegrationQueries) ListProjectIntegrationLinks(context.Context, pgtype.UUID) ([]sqlc.ListProjectIntegrationLinksRow, error) {
@@ -50,7 +52,7 @@ func (q *fakeIntegrationQueries) ListProjectIntegrationLinks(context.Context, pg
 	for _, k := range q.links {
 		out = append(out, sqlc.ListProjectIntegrationLinksRow{IntegrationKind: k})
 	}
-	return out, nil
+	return out, q.linkErr
 }
 
 func orgRow(kind string, enabled bool) sqlc.OrganizationIntegration {
@@ -96,7 +98,7 @@ func TestLaunchListsEnabledGitHubWithItsRepositories(t *testing.T) {
 	rig.waitTurns(t, c.ID, 2)
 	for i := 0; i < 2; i++ {
 		got := sessionIntegrationEnv(t, rig, i)
-		for _, want := range []string{"\n## Integrations\n- GitHub: linked repositories: acme/api (/repos/api), acme/web (/repos/web).", "GH_TOKEN is set", "tools are not attached"} {
+		for _, want := range []string{"\n## Integrations\n- GitHub: linked repositories: `acme/api` (`/repos/api`), `acme/web` (`/repos/web`).", "`GH_TOKEN` is set", "tools are not attached"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("launch %d session.md lacks %q:\n%s", i, want, got)
 			}
@@ -138,9 +140,13 @@ func TestProjectLevelKindsNeedTheProjectsSetup(t *testing.T) {
 	} {
 		iq := &fakeIntegrationQueries{orgs: []sqlc.OrganizationIntegration{orgRow(integrations.KindGoogle, true)}, configs: tc.configs, links: tc.link}
 		s := NewSessionIntegrations(registryOf(t, &projectKind{}), iq, nil)
-		got := integrationInputs{kinds: s.kinds(context.Background(), sqlc.Project{})}.facts(nil)
+		ks, ok := s.kinds(context.Background(), sqlc.Project{})
+		if !ok {
+			t.Fatalf("%s: read failed", tc.name)
+		}
+		got := integrationInputs{kinds: ks}.facts(nil)
 		if tc.want {
-			if len(got) != 1 || got[0] != (agentdocs.IntegrationFact{Kind: "google", Name: "Google", Line: "enabled"}) {
+			if len(got) != 1 || got[0] != (agentdocs.IntegrationFact{Kind: "google", Name: "Google", Line: "enabled for this organization"}) {
 				t.Errorf("%s: facts = %+v, want Google enabled", tc.name, got)
 			}
 		} else if len(got) != 0 {
@@ -166,7 +172,7 @@ func TestRefreshKeepsTheIntegrationsSection(t *testing.T) {
 		t.Fatalf("sent %d documents", len(s.docs))
 	}
 	got := s.docs[0]
-	if !strings.Contains(got, "## Integrations\n- GitHub: linked repositories: acme/api (/repos/api)") || !strings.Contains(got, "mcp__huddle_github__* tools (pull requests, issues, checks) are attached") {
+	if !strings.Contains(got, "## Integrations\n- GitHub: linked repositories: `acme/api` (`/repos/api`)") || !strings.Contains(got, "`mcp__huddle_github__*` tools (pull requests, issues, checks) are attached") {
 		t.Errorf("refreshed session.md:\n%s", got)
 	}
 	// An unrelated refresh keeps it too.
@@ -190,5 +196,63 @@ func TestIntegrationInputsCarryMountsAndTokenPresenceOnly(t *testing.T) {
 	}
 	if b, _ := json.Marshal(in.launch); strings.Contains(string(b), "ghs_secretvalue") {
 		t.Error("the inputs carry the token value")
+	}
+}
+
+// globalKind is a kind with only a global level.
+type globalKind struct{ mounterStub }
+
+func (*globalKind) Display() integrations.Display { return integrations.Display{Name: "Slack"} }
+func (*globalKind) Levels() []integrations.Level {
+	return []integrations.Level{integrations.LevelGlobal}
+}
+func (*globalKind) Schema(integrations.Level) json.RawMessage {
+	return json.RawMessage(`{"type":"object"}`)
+}
+
+// A kind enabled for the organization but not usable at install level (no
+// global config, or a refused one) is left out; a valid one is listed.
+// Kills: not consulting the global status (first case), consulting it for
+// every kind (a kind with no global level is covered by the other tests).
+func TestKindsNotUsableAtInstallLevelAreLeftOut(t *testing.T) {
+	t.Parallel()
+	reg := registryOf(t, &globalKind{})
+	iq := &fakeIntegrationQueries{orgs: []sqlc.OrganizationIntegration{orgRow(integrations.KindSlack, true)}}
+	g := integrations.LoadGlobal(context.Background(), reg, func(string) string { return "" }, nil)
+	s := NewSessionIntegrations(reg, iq, nil).WithGlobal(func() *integrations.GlobalConfig { return g })
+	if ks, ok := s.kinds(context.Background(), sqlc.Project{}); !ok || len(ks) != 0 {
+		t.Errorf("an unconfigured kind is listed: %v %v", ks, ok)
+	}
+	if err := g.SetStored(context.Background(), reg, integrations.KindSlack, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ks, ok := s.kinds(context.Background(), sqlc.Project{}); !ok || len(ks) != 1 {
+		t.Errorf("a configured kind is not listed: %v %v", ks, ok)
+	}
+}
+
+// A failed read says so instead of listing nothing or a partial set.
+// Kills: ignoring the org read error, ignoring either project read error
+// (a partial list instead of the line), the line missing from the file.
+func TestUnreadableIntegrationsSayso(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		q    *fakeIntegrationQueries
+	}{
+		{"org", &fakeIntegrationQueries{orgErr: errors.New("db")}},
+		{"configs", &fakeIntegrationQueries{configErr: errors.New("db"), links: []string{integrations.KindGoogle}}},
+		{"links", &fakeIntegrationQueries{linkErr: errors.New("db"), configs: []string{integrations.KindGoogle}}},
+	} {
+		tc.q.orgs = []sqlc.OrganizationIntegration{orgRow(integrations.KindGoogle, true)}
+		s := NewSessionIntegrations(registryOf(t, &projectKind{}), tc.q, nil)
+		ks, ok := s.kinds(context.Background(), sqlc.Project{})
+		if ok || len(ks) != 0 {
+			t.Errorf("%s: kinds = %v, ok = %v, want none and not ok", tc.name, ks, ok)
+		}
+	}
+	f := sessionFacts(labPlan{projectName: "P", integrationsUnreadable: true}, "s1", false, nil, nil)
+	if got := agentdocs.RenderSession(f); !strings.Contains(got, "## Integrations\n- Integrations could not be read for this launch.\n") {
+		t.Errorf("session.md:\n%s", got)
 	}
 }

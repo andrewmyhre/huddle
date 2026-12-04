@@ -62,6 +62,9 @@ type SessionFacts struct {
 	// organization and, for a project-scoped kind, set up on the project
 	// (IMM-3054). One line each, names and paths only, never a secret value.
 	Integrations []IntegrationFact
+	// IntegrationsUnreadable: the launch could not read which integrations it
+	// has, so the section says so instead of listing a partial set.
+	IntegrationsUnreadable bool
 }
 
 // IntegrationFact is one integration session.md lists. Kind orders the list;
@@ -178,14 +181,18 @@ func RenderSession(f SessionFacts) string {
 	} else {
 		line("- Approvals: tools outside your set wait for a person in the chat. Participants: see the session's Participants tab.")
 	}
-	renderIntegrations(&b, f.Integrations)
+	renderIntegrations(&b, f.Integrations, f.IntegrationsUnreadable)
 	return b.String()
 }
 
 // renderIntegrations writes the "## Integrations" section in kind order, and
 // nothing when the launch has none, so a session without integrations renders
 // exactly as it did before.
-func renderIntegrations(b *strings.Builder, ints []IntegrationFact) {
+func renderIntegrations(b *strings.Builder, ints []IntegrationFact, unreadable bool) {
+	if unreadable {
+		fmt.Fprintln(b, "\n## Integrations\n- Integrations could not be read for this launch.")
+		return
+	}
 	if len(ints) == 0 {
 		return
 	}

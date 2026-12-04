@@ -17,7 +17,7 @@ func (*Integration) SessionLine(in integrations.SessionLaunch) (string, bool) {
 	}
 	parts := make([]string, len(in.Mounts))
 	for i, m := range in.Mounts {
-		parts[i] = m.Name + " at " + m.Path
+		parts[i] = integrations.CodeSpan(m.Name) + " at " + integrations.CodeSpan(m.Path)
 		if m.ReadOnly {
 			parts[i] += " (read-only)"
 		}

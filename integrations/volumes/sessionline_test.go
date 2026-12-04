@@ -18,7 +18,7 @@ func TestSessionLine(t *testing.T) {
 		{Name: "data", ClaimName: "claim-data", Path: "/mnt/data"},
 		{Name: "cache", Path: "/mnt/cache", ReadOnly: true},
 	}})
-	want := "mounted volumes: cache at /mnt/cache (read-only), data at /mnt/data. They persist across sessions of the project."
+	want := "mounted volumes: `cache` at `/mnt/cache` (read-only), `data` at `/mnt/data`. They persist across sessions of the project."
 	if !ok || line != want {
 		t.Errorf("line = %q, want %q", line, want)
 	}

@@ -30,6 +30,16 @@ type SessionIntegrations struct {
 	reg *integrations.Registry
 	q   sessionIntegrationQueries
 	log *zap.Logger
+	// global is the loaded global config; a kind that lists the global level
+	// and is not valid there is not usable, so it is left out. nil checks none.
+	global func() *integrations.GlobalConfig
+}
+
+// WithGlobal has the list leave out a kind whose install-level config is
+// missing or refused.
+func (s *SessionIntegrations) WithGlobal(g func() *integrations.GlobalConfig) *SessionIntegrations {
+	s.global = g
+	return s
 }
 
 // NewSessionIntegrations returns the reader over reg and q.
@@ -40,14 +50,14 @@ func NewSessionIntegrations(reg *integrations.Registry, q sessionIntegrationQuer
 	return &SessionIntegrations{reg: reg, q: q, log: log}
 }
 
-// kinds are the integrations project's launch has, in kind order. A read that
-// fails is logged and lists none rather than refusing the launch: the section
-// is information, and the next launch tries again.
-func (s *SessionIntegrations) kinds(ctx context.Context, project sqlc.Project) []integrations.Integration {
+// kinds are the integrations project's launch has, in kind order. ok is false
+// when any read failed: the launch is never refused for it, and session.md says
+// the list could not be read rather than showing a partial one.
+func (s *SessionIntegrations) kinds(ctx context.Context, project sqlc.Project) (out []integrations.Integration, ok bool) {
 	rows, err := s.q.ListOrganizationIntegrations(ctx, project.OrganizationID)
 	if err != nil {
 		s.warn(ctx, project, "read the organization's integrations", err)
-		return nil
+		return nil, false
 	}
 	enabled := map[string]bool{}
 	for _, r := range rows {
@@ -55,13 +65,19 @@ func (s *SessionIntegrations) kinds(ctx context.Context, project sqlc.Project) [
 			enabled[r.Kind] = true
 		}
 	}
+	var global *integrations.GlobalConfig
+	if s.global != nil {
+		global = s.global()
+	}
 	// The project's own setup, read once and only when a kind needs it.
 	var onProject map[string]bool
+	failed := false
 	projectSet := func(kind string) bool {
 		if onProject == nil {
 			onProject = map[string]bool{}
 			if cs, err := s.q.ListProjectIntegrationConfigs(ctx, project.ID); err != nil {
 				s.warn(ctx, project, "read the project's integration configs", err)
+				failed = true
 			} else {
 				for _, c := range cs {
 					onProject[c.IntegrationKind] = true
@@ -69,6 +85,7 @@ func (s *SessionIntegrations) kinds(ctx context.Context, project sqlc.Project) [
 			}
 			if ls, err := s.q.ListProjectIntegrationLinks(ctx, project.ID); err != nil {
 				s.warn(ctx, project, "read the project's integration links", err)
+				failed = true
 			} else {
 				for _, l := range ls {
 					onProject[l.IntegrationKind] = true
@@ -77,9 +94,11 @@ func (s *SessionIntegrations) kinds(ctx context.Context, project sqlc.Project) [
 		}
 		return onProject[kind]
 	}
-	var out []integrations.Integration
 	for _, kind := range s.reg.Kinds() {
 		if !enabled[kind] {
+			continue
+		}
+		if s.global != nil && s.reg.HasLevel(kind, integrations.LevelGlobal) && !global.Status(kind).Valid {
 			continue
 		}
 		if s.reg.HasLevel(kind, integrations.LevelProject) && !projectSet(kind) {
@@ -89,7 +108,10 @@ func (s *SessionIntegrations) kinds(ctx context.Context, project sqlc.Project) [
 			out = append(out, i)
 		}
 	}
-	return out
+	if failed {
+		return nil, false
+	}
+	return out, true
 }
 
 func (s *SessionIntegrations) warn(ctx context.Context, project sqlc.Project, what string, err error) {
@@ -110,7 +132,9 @@ func (a *SessionAPI) withIntegrations(ctx context.Context, project sqlc.Project,
 	if a.sessionIntegrations == nil {
 		return p
 	}
-	p.integrations = a.sessionIntegrations.kinds(ctx, project)
+	var ok bool
+	p.integrations, ok = a.sessionIntegrations.kinds(ctx, project)
+	p.integrationsUnreadable = !ok
 	return p
 }
 
@@ -146,7 +170,7 @@ func (in integrationInputs) facts(mcp []string) []agentdocs.IntegrationFact {
 		if name == "" {
 			name = k.Kind()
 		}
-		line := "enabled"
+		line := "enabled for this organization"
 		if d, ok := k.(integrations.SessionDescriber); ok {
 			l, ok := d.SessionLine(launch)
 			if !ok {

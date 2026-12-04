@@ -23,18 +23,18 @@ func (*GitHub) SessionLine(in integrations.SessionLaunch) (string, bool) {
 	}
 	parts := make([]string, len(in.Repositories))
 	for i, r := range in.Repositories {
-		parts[i] = r.Name + " (" + r.Path + ")"
+		parts[i] = integrations.CodeSpan(r.Name) + " (" + integrations.CodeSpan(r.Path) + ")"
 	}
-	s := fmt.Sprintf("linked repositories: %s. They are cloned there before your first turn; the Repositories section the harness adds says what was cloned.", strings.Join(parts, ", "))
+	s := fmt.Sprintf("linked repositories: %s. The harness clones them before your first turn; the Repositories section below says what happened.", strings.Join(parts, ", "))
 	if in.GitHubToken {
-		s += " GH_TOKEN is set, scoped to those repositories, and works for git and gh."
+		s += " `GH_TOKEN` is set, scoped to those repositories, and works for git and gh."
 	} else {
-		s += " GH_TOKEN is not set, so you have no git or gh access to them this session."
+		s += " `GH_TOKEN` is not set, so you have no git or gh access to them this session."
 	}
 	for _, m := range in.MCPServers {
 		if m == huddleGitHubServer {
-			return s + " The mcp__" + huddleGitHubServer + "__* tools (pull requests, issues, checks) are attached.", true
+			return s + " The `mcp__" + huddleGitHubServer + "__*` tools (pull requests, issues, checks) are attached.", true
 		}
 	}
-	return s + " The mcp__" + huddleGitHubServer + "__* tools are not attached.", true
+	return s + " The `mcp__" + huddleGitHubServer + "__*` tools are not attached.", true
 }

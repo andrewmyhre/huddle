@@ -34,6 +34,7 @@ func sessionFacts(p labPlan, id string, unattended bool, launchMCP, secretNames 
 	f.Egress, f.CIDRs = egressFacts(p.serviceEgress)
 	f.Services = p.egressServices
 	f.Integrations = integrationInputsOf(p).facts(launchMCP)
+	f.IntegrationsUnreadable = p.integrationsUnreadable
 	return f
 }
 
