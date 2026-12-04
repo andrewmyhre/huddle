@@ -392,3 +392,141 @@ func TestSchemasCompile(t *testing.T) {
 		t.Error("retained must be server-set so a request cannot write it")
 	}
 }
+
+func TestFractionalAndTinySizesAreRefused(t *testing.T) {
+	r := newRig(t, nil)
+	for _, size := range []string{"1n", "1u", "1500m", "1073741825500m", "1", "512Mi", "1023Mi"} {
+		_, err := r.save(nil, volList(v("a", size, "longhorn")))
+		if err == nil {
+			t.Errorf("size %q was accepted", size)
+		}
+		var ref integrations.Refusal
+		if !errors.As(err, &ref) {
+			t.Errorf("size %q: %v, want a refusal", size, err)
+		}
+		if r.claimExists(t, "a") {
+			t.Errorf("size %q created a claim", size)
+		}
+	}
+	// A fractional size is also refused by the kind's own validation.
+	err := r.k.Validate(context.Background(), integrations.LevelProject, integrations.Config{Public: map[string]any{"volumes": volList(v("a", "1n", "longhorn"))}})
+	if err == nil || !strings.Contains(err.Error(), "whole number of bytes") {
+		t.Errorf("Validate 1n = %v", err)
+	}
+	// The smallest is allowed exactly, and is per class.
+	if _, err := r.save(nil, volList(v("a", "1Gi", "longhorn"))); err != nil {
+		t.Errorf("exactly the default smallest: %v", err)
+	}
+	g := map[string]any{"enabled": true, "org_cap": "50Gi", "classes": []any{map[string]any{"name": "longhorn", "smallest": "2Gi", "largest": "20Gi"}}}
+	r2 := newRig(t, g)
+	if _, err := r2.save(nil, volList(v("a", "1Gi", "longhorn"))); err == nil {
+		t.Error("1Gi under a 2Gi smallest was accepted")
+	}
+	if _, err := r2.save(nil, volList(v("a", "2Gi", "longhorn"))); err != nil {
+		t.Errorf("exactly 2Gi: %v", err)
+	}
+}
+
+func TestPerProjectVolumeCountLimit(t *testing.T) {
+	g := map[string]any{"enabled": true, "org_cap": "500Gi", "max_volumes": 3,
+		"classes": []any{map[string]any{"name": "longhorn", "largest": "20Gi"}}}
+	r := newRig(t, g)
+	three := volList(v("a", "1Gi", "longhorn"), v("b", "1Gi", "longhorn"), v("c", "1Gi", "longhorn"))
+	first, err := r.save(nil, three)
+	if err != nil {
+		t.Fatalf("exactly the limit: %v", err)
+	}
+	_, err = r.save(first, append(three, v("d", "1Gi", "longhorn")))
+	refusal(t, err, "may hold 3 volumes")
+	// Kept volumes count: remove c (kept), then a new d makes 3 active + 1 kept.
+	kept, err := r.save(first, volList(v("a", "1Gi", "longhorn"), v("b", "1Gi", "longhorn")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.save(kept, volList(v("a", "1Gi", "longhorn"), v("b", "1Gi", "longhorn"), v("d", "1Gi", "longhorn")))
+	refusal(t, err, "may hold 3 volumes")
+	// Reattaching the kept one is 3 in all.
+	if _, err := r.save(kept, three); err != nil {
+		t.Errorf("reattach within the limit: %v", err)
+	}
+}
+
+func TestDefaultMeansTheStoredClassOnExistingVolumes(t *testing.T) {
+	r := newRig(t, nil)
+	first, err := r.save(nil, volList(v("n", "1Gi", "nfs"))) // the cluster default is longhorn
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.save(first, volList(v("n", "1Gi", "default"))); err != nil {
+		t.Errorf("an unchanged nfs volume asking for default: %v", err)
+	}
+	removed, _ := r.save(first, volList())
+	if _, err := r.save(removed, volList(v("n", "1Gi", ""))); err != nil {
+		t.Errorf("reattaching an nfs volume with no class: %v", err)
+	}
+}
+
+func TestClaimMismatchTextHasNoInternals(t *testing.T) {
+	r := newRig(t, nil)
+	if err := r.k.prov.ProvisionExtra(context.Background(), testProject, []kv.ExtraVolume{{Name: "a", Size: "9Gi", Class: "longhorn"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.save(nil, volList(v("a", "1Gi", "longhorn")))
+	refusal(t, err, "already exists with a different size")
+	if strings.Contains(err.Error(), "project-") || strings.Contains(err.Error(), testProject) {
+		t.Errorf("refusal leaks claim internals: %v", err)
+	}
+}
+
+func TestOrganizationRemoveGuard(t *testing.T) {
+	r := newRig(t, nil)
+	rm := func(cfgs ...map[string]any) error {
+		in := integrations.OrganizationRemove{OrganizationID: testOrg}
+		for _, c := range cfgs {
+			in.Projects = append(in.Projects, integrations.StoredProjectConfig{ProjectID: otherProj, Public: c})
+		}
+		return r.k.GuardOrganizationRemove(context.Background(), in)
+	}
+	refusal(t, rm(map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}), "cannot be removed")
+	refusal(t, rm(map[string]any{"volumes": volList()}, map[string]any{"retained": volList(v("a", "1Gi", "longhorn"))}), "cannot be removed")
+	if err := rm(map[string]any{"volumes": volList()}); err != nil {
+		t.Errorf("only empty configs: %v", err)
+	}
+	if err := rm(); err != nil {
+		t.Errorf("no configs: %v", err)
+	}
+}
+
+type deadlineProv struct {
+	kv.ExtraProvisioner
+	deadlines []bool
+}
+
+func (d *deadlineProv) ProvisionExtra(ctx context.Context, p string, vs []kv.ExtraVolume) error {
+	_, ok := ctx.Deadline()
+	d.deadlines = append(d.deadlines, ok)
+	return d.ExtraProvisioner.ProvisionExtra(ctx, p, vs)
+}
+
+func (d *deadlineProv) StorageClasses(ctx context.Context) ([]kv.StorageClass, error) {
+	_, ok := ctx.Deadline()
+	d.deadlines = append(d.deadlines, ok)
+	return d.ExtraProvisioner.StorageClasses(ctx)
+}
+
+func TestClusterCallsHaveADeadline(t *testing.T) {
+	r := newRig(t, nil)
+	d := &deadlineProv{ExtraProvisioner: r.k.prov}
+	r.k.prov = d
+	if _, err := r.save(nil, volList(v("a", "1Gi", "longhorn"))); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.deadlines) < 2 {
+		t.Fatalf("cluster calls seen = %d, want the class list and the provision", len(d.deadlines))
+	}
+	for i, ok := range d.deadlines {
+		if !ok {
+			t.Errorf("cluster call %d ran with no deadline", i)
+		}
+	}
+}

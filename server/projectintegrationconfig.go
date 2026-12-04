@@ -232,6 +232,15 @@ func (a *ProjectIntegrationsAPI) SetConfig(ctx context.Context, in *SetProjectIn
 		} else if err != nil {
 			return a.internal(ctx, "lock organization", err)
 		}
+		// Hold the project row against a concurrent delete, so a guard that
+		// provisions claims cannot do it for a project that vanishes.
+		if pr, err := tx.LockProjectForShare(ctx, project); errors.Is(err, pgx.ErrNoRows) {
+			return errNoSuchProject()
+		} else if err != nil {
+			return a.internal(ctx, "lock project", err)
+		} else if pr.OrganizationID != t.org {
+			return errIntegration("the project changed organization while saving; try again")
+		}
 		// The integration may have been removed or turned off since the lookup.
 		cur, err := tx.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: t.org, Kind: in.Kind})
 		if errors.Is(err, pgx.ErrNoRows) {

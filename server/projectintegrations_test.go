@@ -202,6 +202,14 @@ func (t *memLinkTx) ListOtherProjectIntegrationConfigs(_ context.Context, a sqlc
 	return out, nil
 }
 
+func (t *memLinkTx) LockProjectForShare(_ context.Context, id pgtype.UUID) (sqlc.LockProjectForShareRow, error) {
+	p, ok := t.m.projects[id]
+	if !ok {
+		return sqlc.LockProjectForShareRow{}, pgx.ErrNoRows
+	}
+	return sqlc.LockProjectForShareRow{ID: id, OrganizationID: p.OrganizationID}, nil
+}
+
 func (t *memLinkTx) LockOrganizationForIntegrations(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) {
 	return id, nil
 }

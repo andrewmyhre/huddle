@@ -97,6 +97,40 @@ func (q *Queries) ListOtherProjectIntegrationConfigs(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listProjectConfigsOfIntegration = `-- name: ListProjectConfigsOfIntegration :many
+SELECT project_id, config
+FROM project_integration_configs
+WHERE integration_id = $1
+ORDER BY project_id
+`
+
+type ListProjectConfigsOfIntegrationRow struct {
+	ProjectID pgtype.UUID
+	Config    []byte
+}
+
+// Every project's saved config of one organization integration. The guard that
+// runs before the integration is removed reads these (removal cascades them).
+func (q *Queries) ListProjectConfigsOfIntegration(ctx context.Context, integrationID pgtype.UUID) ([]ListProjectConfigsOfIntegrationRow, error) {
+	rows, err := q.db.Query(ctx, listProjectConfigsOfIntegration, integrationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectConfigsOfIntegrationRow
+	for rows.Next() {
+		var i ListProjectConfigsOfIntegrationRow
+		if err := rows.Scan(&i.ProjectID, &i.Config); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectIntegrationConfigs = `-- name: ListProjectIntegrationConfigs :many
 SELECT c.id, c.project_id, c.integration_id, i.kind AS integration_kind, c.config, c.secrets_ciphertext,
        c.secrets_version, c.updated_by, c.created_at, c.updated_at
@@ -152,6 +186,24 @@ func (q *Queries) ListProjectIntegrationConfigs(ctx context.Context, projectID p
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockProjectForShare = `-- name: LockProjectForShare :one
+SELECT id, organization_id FROM projects WHERE id = $1 FOR SHARE
+`
+
+type LockProjectForShareRow struct {
+	ID             pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+// Holds the project row against a concurrent delete for the rest of the
+// transaction. No rows: the project is gone.
+func (q *Queries) LockProjectForShare(ctx context.Context, id pgtype.UUID) (LockProjectForShareRow, error) {
+	row := q.db.QueryRow(ctx, lockProjectForShare, id)
+	var i LockProjectForShareRow
+	err := row.Scan(&i.ID, &i.OrganizationID)
+	return i, err
 }
 
 const upsertProjectIntegrationConfig = `-- name: UpsertProjectIntegrationConfig :one

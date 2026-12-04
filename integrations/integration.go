@@ -266,3 +266,21 @@ type ProjectConfigGuard interface {
 	// removed, under the same lock. A Refusal keeps it.
 	GuardProjectConfigRemove(ctx context.Context, in ProjectConfigSave) error
 }
+
+// OrganizationRemove is what a kind sees before its organization integration
+// is removed.
+type OrganizationRemove struct {
+	OrganizationID string
+	// Projects is every project's stored config of this kind.
+	Projects []StoredProjectConfig
+}
+
+// OrganizationRemoveGuard is an optional capability: a kind whose project
+// configs record state that outlives the integration row (a claim kept for
+// its data). Removing the integration cascades its project configs, so the
+// core asks first, under the organization lock, and a Refusal keeps the
+// integration. Turning the integration off is not asked: the row and its
+// project configs are kept.
+type OrganizationRemoveGuard interface {
+	GuardOrganizationRemove(ctx context.Context, in OrganizationRemove) error
+}

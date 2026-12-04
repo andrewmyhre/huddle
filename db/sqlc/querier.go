@@ -995,6 +995,9 @@ type Querier interface {
 	// The project's restricted built-in servers (IMM-3001): a built-in with no
 	// row offers all its tools.
 	ListProjectBuiltinToolSelections(ctx context.Context, projectID pgtype.UUID) ([]ProjectBuiltinToolSelection, error)
+	// Every project's saved config of one organization integration. The guard that
+	// runs before the integration is removed reads these (removal cascades them).
+	ListProjectConfigsOfIntegration(ctx context.Context, integrationID pgtype.UUID) ([]ListProjectConfigsOfIntegrationRow, error)
 	// The project's allow-list, by namespace, then Service, then port, which is
 	// the order a launch resolves it in.
 	ListProjectEgress(ctx context.Context, projectID pgtype.UUID) ([]ProjectEgress, error)
@@ -1277,6 +1280,9 @@ type Querier interface {
 	// one project's secrets run one after the other (the per-project count
 	// holds), and answers its organization. No rows: no such project.
 	LockProjectForSecrets(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	// Holds the project row against a concurrent delete for the rest of the
+	// transaction. No rows: the project is gone.
+	LockProjectForShare(ctx context.Context, id pgtype.UUID) (LockProjectForShareRow, error)
 	// The server's row, locked for the rest of the transaction.
 	LockProjectMCPServer(ctx context.Context, arg LockProjectMCPServerParams) (ProjectMcpServer, error)
 	// The skill's row, locked for the rest of the transaction, so two uploads to

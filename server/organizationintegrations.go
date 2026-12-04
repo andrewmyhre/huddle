@@ -106,6 +106,7 @@ type organizationIntegrationTx interface {
 	UpsertOrganizationIntegration(ctx context.Context, arg sqlc.UpsertOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 	DeleteOrganizationIntegration(ctx context.Context, arg sqlc.DeleteOrganizationIntegrationParams) (int64, error)
 	InsertOrganizationAuditEvent(ctx context.Context, arg sqlc.InsertOrganizationAuditEventParams) error
+	ListProjectConfigsOfIntegration(ctx context.Context, integrationID pgtype.UUID) ([]sqlc.ListProjectConfigsOfIntegrationRow, error)
 }
 
 type pgOrganizationIntegrationStore struct {
@@ -421,6 +422,34 @@ func (a *OrganizationIntegrationsAPI) Delete(ctx context.Context, in *Organizati
 		if err := a.refuseWhileRequired(ctx, tx, org, in.Kind); err != nil {
 			return err
 		}
+		// Removal cascades the project configs. A kind that keeps state
+		// outside the row (volumes kept for their data) may refuse. Disabling
+		// is not guarded: it keeps the row and every project config.
+		if g, ok := a.regKind(in.Kind).(integrations.OrganizationRemoveGuard); ok {
+			if cur, err := tx.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: in.Kind}); err == nil {
+				rows, err := tx.ListProjectConfigsOfIntegration(ctx, cur.ID)
+				if err != nil {
+					return a.internal(ctx, "list the project configs", err)
+				}
+				rm := integrations.OrganizationRemove{OrganizationID: uuidString(org)}
+				for _, r := range rows {
+					pub, err := publicOf(r.Config)
+					if err != nil {
+						return a.internal(ctx, "read a stored config", err)
+					}
+					rm.Projects = append(rm.Projects, integrations.StoredProjectConfig{ProjectID: uuidString(r.ProjectID), Public: pub})
+				}
+				if err := g.GuardOrganizationRemove(ctx, rm); err != nil {
+					var ref integrations.Refusal
+					if errors.As(err, &ref) {
+						return errIntegration(string(ref))
+					}
+					return a.internal(ctx, "check the integration can be removed", err)
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return a.internal(ctx, "read the organization integration", err)
+			}
+		}
 		n, err := tx.DeleteOrganizationIntegration(ctx, sqlc.DeleteOrganizationIntegrationParams{OrganizationID: org, Kind: in.Kind})
 		if err != nil {
 			return a.internal(ctx, "delete the organization integration", err)
@@ -585,4 +614,13 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 		out.Body.Kinds = append(out.Body.Kinds, k)
 	}
 	return out, nil
+}
+
+// regKind is the registered integration of kind, or nil.
+func (a *OrganizationIntegrationsAPI) regKind(kind string) integrations.Integration {
+	i, err := a.reg.Get(kind)
+	if err != nil {
+		return nil
+	}
+	return i
 }

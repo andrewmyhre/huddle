@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -71,9 +72,10 @@ type Integration struct {
 }
 
 var (
-	_ integrations.Integration        = (*Integration)(nil)
-	_ integrations.ProjectConfigGuard = (*Integration)(nil)
-	_ integrations.SessionMounter     = (*Integration)(nil)
+	_ integrations.Integration             = (*Integration)(nil)
+	_ integrations.ProjectConfigGuard      = (*Integration)(nil)
+	_ integrations.OrganizationRemoveGuard = (*Integration)(nil)
+	_ integrations.SessionMounter          = (*Integration)(nil)
 )
 
 // New builds the kind. global returns the kind's valid global config (the
@@ -111,12 +113,14 @@ const globalSchema = `{
         "properties": {
           "name": {"type": "string", "minLength": 1},
           "access_mode": {"type": "string", "enum": ["ReadWriteMany", "ReadWriteOnce"], "default": "ReadWriteMany"},
-          "largest": {"type": "string", "minLength": 1, "description": "The largest volume of this class, a Kubernetes quantity such as 50Gi."}
+          "largest": {"type": "string", "minLength": 1, "description": "The largest volume of this class, a whole number of bytes such as 50Gi."},
+          "smallest": {"type": "string", "minLength": 1, "description": "The smallest volume of this class, a whole number of bytes. Defaults to 1Gi."}
         },
         "required": ["name", "largest"]
       }
     },
-    "org_cap": {"type": "string", "minLength": 1, "description": "The total size of all an organization's volumes, kept ones included, a Kubernetes quantity."}
+    "org_cap": {"type": "string", "minLength": 1, "description": "The total size of all an organization's volumes, kept ones included, a Kubernetes quantity."},
+    "max_volumes": {"type": "integer", "minimum": 1, "description": "The most volumes one project may hold, kept ones included. Defaults to 10."}
   },
   "required": ["enabled", "classes", "org_cap"]
 }`
@@ -133,7 +137,7 @@ const projectSchema = `{
         "additionalProperties": false,
         "properties": {
           "name": {"type": "string", "minLength": 1, "maxLength": 14, "description": "A lowercase DNS label of at most 14 characters; mounted at /mnt/<name>."},
-          "size": {"type": "string", "minLength": 1, "description": "A Kubernetes quantity such as 10Gi. It cannot be changed later."},
+          "size": {"type": "string", "minLength": 1, "description": "A whole number of bytes such as 10Gi, within the class's smallest and largest. It cannot be changed later."},
           "class": {"type": "string", "description": "An allowed storage class, or default for the cluster's default class."}
         },
         "required": ["name", "size"]
@@ -169,20 +173,34 @@ type classCfg struct {
 	Name       string `json:"name"`
 	AccessMode string `json:"access_mode,omitempty"`
 	Largest    string `json:"largest"`
+	Smallest   string `json:"smallest,omitempty"`
 }
 
 type globalCfg struct {
 	Enabled bool       `json:"enabled"`
 	Classes []classCfg `json:"classes"`
 	OrgCap  string     `json:"org_cap"`
+	// MaxVolumes is the most volumes one project holds, kept ones included.
+	MaxVolumes int `json:"max_volumes,omitempty"`
 }
+
+// Defaults for the settings the global config may leave out.
+const (
+	DefaultSmallest   = "1Gi"
+	DefaultMaxVolumes = 10
+	// provisionTimeout bounds the cluster calls a save makes while it holds
+	// the organization lock and a database connection.
+	provisionTimeout = 20 * time.Second
+)
 
 // limits is a parsed global config.
 type limits struct {
-	enabled bool
-	classes map[string]classCfg
-	largest map[string]resource.Quantity
-	cap     resource.Quantity
+	enabled  bool
+	classes  map[string]classCfg
+	largest  map[string]resource.Quantity
+	smallest map[string]resource.Quantity
+	cap      resource.Quantity
+	maxVols  int
 }
 
 func parseQuantity(what, s string) (resource.Quantity, error) {
@@ -192,6 +210,20 @@ func parseQuantity(what, s string) (resource.Quantity, error) {
 	}
 	if q.Sign() <= 0 {
 		return q, fmt.Errorf("%s %q must be more than zero", what, s)
+	}
+	return q, nil
+}
+
+// parseBytes is parseQuantity for a size that becomes a claim: a whole number
+// of bytes. A fractional size (1n, 1u) is a real claim that the cap would
+// barely count, so a thousand of them would slip under it.
+func parseBytes(what, s string) (resource.Quantity, error) {
+	q, err := parseQuantity(what, s)
+	if err != nil {
+		return q, err
+	}
+	if _, ok := q.AsInt64(); !ok {
+		return q, fmt.Errorf("%s %q must be a whole number of bytes", what, s)
 	}
 	return q, nil
 }
@@ -209,7 +241,10 @@ func parseGlobal(public map[string]any) (limits, error) {
 	if err := decode(public, &g); err != nil {
 		return limits{}, err
 	}
-	l := limits{enabled: g.Enabled, classes: map[string]classCfg{}, largest: map[string]resource.Quantity{}}
+	l := limits{enabled: g.Enabled, classes: map[string]classCfg{}, largest: map[string]resource.Quantity{}, smallest: map[string]resource.Quantity{}, maxVols: g.MaxVolumes}
+	if l.maxVols == 0 {
+		l.maxVols = DefaultMaxVolumes
+	}
 	var err error
 	if l.cap, err = parseQuantity("org_cap", g.OrgCap); err != nil {
 		return limits{}, err
@@ -221,11 +256,22 @@ func parseGlobal(public map[string]any) (limits, error) {
 		if c.Name == DefaultClass {
 			return limits{}, fmt.Errorf("a class cannot be named %q: that word means the cluster's default", DefaultClass)
 		}
-		q, err := parseQuantity("class "+c.Name+" largest", c.Largest)
+		q, err := parseBytes("class "+c.Name+" largest", c.Largest)
 		if err != nil {
 			return limits{}, err
 		}
-		l.classes[c.Name], l.largest[c.Name] = c, q
+		small := c.Smallest
+		if small == "" {
+			small = DefaultSmallest
+		}
+		sq, err := parseBytes("class "+c.Name+" smallest", small)
+		if err != nil {
+			return limits{}, err
+		}
+		if sq.Cmp(q) > 0 {
+			return limits{}, fmt.Errorf("class %q smallest %s is above its largest %s", c.Name, small, c.Largest)
+		}
+		l.classes[c.Name], l.largest[c.Name], l.smallest[c.Name] = c, q, sq
 	}
 	return l, nil
 }
@@ -266,7 +312,7 @@ func (i *Integration) Validate(_ context.Context, level integrations.Level, cfg 
 				return fmt.Errorf("volume %q is listed twice", v.Name)
 			}
 			seen[v.Name] = true
-			if _, err := parseQuantity("volume "+v.Name+" size", v.Size); err != nil {
+			if _, err := parseBytes("volume "+v.Name+" size", v.Size); err != nil {
 				return err
 			}
 		}
@@ -363,6 +409,10 @@ func toAny(list []vol) []any {
 // volumes that are new or reattached. It returns the config to store: the
 // volumes with concrete classes, and the retained list.
 func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.ProjectConfigSave) (map[string]any, error) {
+	// The save holds the organization lock and a database connection: a hung
+	// cluster API must not hold them for ever.
+	ctx, cancel := context.WithTimeout(ctx, provisionTimeout)
+	defer cancel()
 	l, on, err := i.limits()
 	if err != nil {
 		return nil, err
@@ -398,41 +448,53 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 
 	var final, provision []vol
 	for _, v := range want {
-		class := strings.TrimSpace(v.Class)
-		if class == "" || class == DefaultClass {
-			if defaultClass == "" {
-				return nil, integrations.Refusal(fmt.Sprintf("volume %q asks for the default class, but the cluster's default storage class is not one of the allowed ones", v.Name))
-			}
-			class = defaultClass
-		}
-		v.Class = class
+		asked := strings.TrimSpace(v.Class)
+		useDefault := asked == "" || asked == DefaultClass
 		switch {
 		case hasKey(active, v.Name):
 			// Already mounted: nothing may change. No resize (owner decision).
+			// "default" means the class it was made with, not whatever the
+			// cluster default is today.
 			o := active[v.Name]
-			if !sameSize(o.Size, v.Size) || o.Class != v.Class {
+			if useDefault {
+				asked = o.Class
+			}
+			if !sameSize(o.Size, v.Size) || o.Class != asked {
 				return nil, integrations.Refusal(fmt.Sprintf("volume %q is %s of class %s and cannot be resized or moved to another class", v.Name, o.Size, o.Class))
 			}
 			v = o
 		case hasKey(retained, v.Name):
 			// Re-adding a removed name reattaches its claim and data.
 			o := retained[v.Name]
-			if !sameSize(o.Size, v.Size) || o.Class != v.Class {
+			if useDefault {
+				asked = o.Class
+			}
+			if !sameSize(o.Size, v.Size) || o.Class != asked {
 				return nil, integrations.Refusal(fmt.Sprintf("volume %q was removed and its data is kept as %s of class %s: add it back with the same size and class", v.Name, o.Size, o.Class))
 			}
 			v = o
 			delete(retained, v.Name)
 			provision = append(provision, v)
 		default:
+			if useDefault {
+				if defaultClass == "" {
+					return nil, integrations.Refusal(fmt.Sprintf("volume %q asks for the default class, but the cluster's default storage class is not one of the allowed ones", v.Name))
+				}
+				asked = defaultClass
+			}
+			v.Class = asked
 			if !offeredSet[v.Class] {
 				return nil, integrations.Refusal(fmt.Sprintf("volume %q: storage class %q is not offered", v.Name, v.Class))
 			}
-			q, err := parseQuantity("volume "+v.Name+" size", v.Size)
+			q, err := parseBytes("volume "+v.Name+" size", v.Size)
 			if err != nil {
 				return nil, integrations.Refusal(err.Error())
 			}
 			if largest := l.largest[v.Class]; q.Cmp(largest) > 0 {
 				return nil, integrations.Refusal(fmt.Sprintf("volume %q is %s, over the largest %s allowed for class %s", v.Name, v.Size, largest.String(), v.Class))
+			}
+			if smallest := l.smallest[v.Class]; q.Cmp(smallest) < 0 {
+				return nil, integrations.Refusal(fmt.Sprintf("volume %q is %s, under the smallest %s allowed for class %s", v.Name, v.Size, smallest.String(), v.Class))
 			}
 			provision = append(provision, v)
 		}
@@ -453,6 +515,12 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 		retainedList = append(retainedList, v)
 	}
 	sort.Slice(retainedList, func(a, b int) bool { return retainedList[a].Name < retainedList[b].Name })
+
+	// Kept volumes count toward the project's limit, so adding and removing
+	// names cannot make an unbounded number of claims.
+	if n := len(final) + len(retainedList); n > l.maxVols {
+		return nil, integrations.Refusal(fmt.Sprintf("a project may hold %d volumes, kept ones included; this would be %d", l.maxVols, n))
+	}
 
 	// The organization's total: this project's volumes and kept ones, and
 	// every other project's, whatever the class.
@@ -484,7 +552,8 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 		}
 		if err := i.prov.ProvisionExtra(ctx, in.ProjectID, extra); err != nil {
 			if errors.Is(err, kv.ErrClaimMismatch) {
-				return nil, integrations.Refusal(err.Error())
+				// Fixed text: the error names claims and cluster internals.
+				return nil, integrations.Refusal("a volume's claim already exists with a different size, class or access mode; its volume cannot be resized or moved")
 			}
 			return nil, fmt.Errorf("provision volumes: %w", err)
 		}
@@ -531,4 +600,19 @@ func (i *Integration) SessionMounts(ctx context.Context, _ integrations.Host, c 
 		out = append(out, integrations.Mount{Name: v.Name, ClaimName: kv.ExtraClaim(c.ProjectID, v.Name), Path: "/mnt/" + v.Name})
 	}
 	return out, nil
+}
+
+// GuardOrganizationRemove refuses to remove the integration while any project
+// holds volumes or kept ones: removal cascades the project configs, which
+// would reset the organization's cap and orphan the kept claims. Turning the
+// integration off is allowed: the row and the configs stay.
+func (i *Integration) GuardOrganizationRemove(_ context.Context, in integrations.OrganizationRemove) error {
+	for _, p := range in.Projects {
+		a, _ := volsOf(p.Public, "volumes")
+		r, _ := volsOf(p.Public, "retained")
+		if len(a)+len(r) > 0 {
+			return integrations.Refusal("projects in this organization hold volumes, or removed ones whose data is kept until their project is deleted, so volumes cannot be removed: turn it off instead")
+		}
+	}
+	return nil
 }

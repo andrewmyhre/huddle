@@ -236,3 +236,135 @@ func TestVolumesRetainedIsServerSetAndKeptAcrossSaves(t *testing.T) {
 		t.Error("the refused delete removed the config")
 	}
 }
+
+func TestVolumesResizeRefusedOverPostgres(t *testing.T) {
+	t.Parallel()
+	r := newVolumesRig(t)
+	ctx, ps := r.org(t, "vol-resize", 1)
+	proj, _ := r.q.GetProject(r.ctx, ps[0])
+	if _, err := r.set(ctx, ps[0], gi("a", "5Gi")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.set(ctx, ps[0], gi("a", "6Gi")); levelErrStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("a resize = %v, want 422", err)
+	}
+	got := r.stored(t, ps[0], proj.OrganizationID)
+	vols, _ := got["volumes"].([]any)
+	if len(vols) != 1 || vols[0].(map[string]any)["size"] != "5Gi" {
+		t.Errorf("stored after a refused resize = %v", got)
+	}
+}
+
+func TestVolumesTinySizesAndCountOverPostgres(t *testing.T) {
+	t.Parallel()
+	r := newVolumesRig(t)
+	ctx, ps := r.org(t, "vol-tiny", 1)
+	if _, err := r.set(ctx, ps[0], gi("a", "1n")); levelErrStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("1n = %v, want 422", err)
+	}
+	// Above the smallest but not a whole number of bytes.
+	if _, err := r.set(ctx, ps[0], gi("a", "1073741825500m")); levelErrStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("a fractional byte size = %v, want 422", err)
+	}
+	var many []map[string]any
+	for i := 0; i < 11; i++ {
+		many = append(many, gi("v"+string(rune('a'+i)), "1Gi"))
+	}
+	if _, err := r.set(ctx, ps[0], many...); levelErrStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("11 volumes = %v, want 422 (default limit 10)", err)
+	}
+	if _, err := r.set(ctx, ps[0], many[:10]...); err != nil {
+		t.Errorf("10 volumes: %v", err)
+	}
+}
+
+func TestVolumesOrganizationRemoveIsGuarded(t *testing.T) {
+	t.Parallel()
+	r := newVolumesRig(t)
+	ctx, ps := r.org(t, "vol-orgdel", 1)
+	proj, _ := r.q.GetProject(r.ctx, ps[0])
+	org := proj.OrganizationID
+	del := func() error {
+		_, err := r.orgAPI.Delete(ctx, &OrganizationIntegrationInput{OrgID: uuidString(org), Kind: integrations.KindVolumes})
+		return err
+	}
+	if _, err := r.set(ctx, ps[0], gi("a", "5Gi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := del(); levelErrStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("removing with an active volume = %v, want 422", err)
+	}
+	if _, err := r.set(ctx, ps[0]); err != nil { // all taken out: kept
+		t.Fatal(err)
+	}
+	if err := del(); levelErrStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("removing with only a kept volume = %v, want 422", err)
+	}
+	if r.stored(t, ps[0], org) == nil {
+		t.Error("a refused removal dropped the project config")
+	}
+	// Turning it off is allowed and keeps the config.
+	in := &SetOrganizationIntegrationInput{OrgID: uuidString(org), Kind: integrations.KindVolumes}
+	disabled := false
+	in.Body.Enabled = &disabled
+	if _, err := r.orgAPI.Set(ctx, in); err != nil {
+		t.Errorf("disable: %v", err)
+	}
+	if r.stored(t, ps[0], org) == nil {
+		t.Error("disabling dropped the project config")
+	}
+}
+
+func TestVolumesSaveForADeletedProjectIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newVolumesRig(t)
+	ctx, ps := r.org(t, "vol-gone", 1)
+	if _, err := r.pool.Exec(r.ctx, `DELETE FROM projects WHERE id = $1`, ps[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.set(ctx, ps[0], gi("a", "5Gi")); levelErrStatus(err) != http.StatusNotFound {
+		t.Errorf("a save for a deleted project = %v, want 404", err)
+	}
+	if got := len(r.client.Actions()); got > 0 {
+		for _, a := range r.client.Actions() {
+			if a.GetVerb() == "create" && a.GetResource().Resource == "persistentvolumeclaims" {
+				t.Errorf("a claim was created for a deleted project: %v", a)
+			}
+		}
+	}
+}
+
+// A save that races a project delete: the delete is open (uncommitted) when
+// the save starts, and commits while the save waits. The save's FOR SHARE on
+// the project row makes it wait for the delete and then see the project gone,
+// before the guard creates a claim for it.
+func TestVolumesSaveRacingAProjectDeleteCreatesNoClaim(t *testing.T) {
+	t.Parallel()
+	r := newVolumesRig(t)
+	ctx, ps := r.org(t, "vol-race-del", 1)
+	tx, err := r.pool.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(r.ctx) }()
+	if _, err := tx.Exec(r.ctx, `DELETE FROM projects WHERE id = $1`, ps[0]); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.set(ctx, ps[0], gi("a", "5Gi"))
+		done <- err
+	}()
+	time.Sleep(600 * time.Millisecond)
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; levelErrStatus(err) != http.StatusNotFound {
+		t.Errorf("a save that raced a project delete = %v, want 404", err)
+	}
+	for _, a := range r.client.Actions() {
+		if a.GetVerb() == "create" && a.GetResource().Resource == "persistentvolumeclaims" {
+			t.Errorf("a claim was created for a deleted project: %v", a)
+		}
+	}
+}
