@@ -1491,6 +1491,15 @@ describe('permission requests (IMM-2063)', () => {
     expect(bk.kind.value.cwdRealPath).toBe('');
   });
 
+  it('reports a usable clone as the cwd for an edit inside it (IMM-3051)', () => {
+    const mapper = makeMapper();
+    mapper.message({ type: 'system', subtype: 'init', session_id: 's', cwd: '/tmp' });
+    mapper.setEditRoots(['/usr']);
+    const [, ev] = mapper.permissionRequested({ requestId: 'e1', toolName: 'Edit', toolInput: { file_path: '/usr/x/new.txt' }, toolUseId: 't9', suggestions: [] });
+    if (ev.kind.case !== 'permissionRequested') throw new Error(ev.kind.case);
+    expect(ev.kind.value.cwdRealPath).toMatch(/\/usr$/);
+  });
+
   const ask = (over: Partial<Parameters<Mapper['permissionRequested']>[0]> = {}) => ({
     requestId: 'r1',
     toolName: 'Bash',

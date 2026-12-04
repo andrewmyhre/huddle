@@ -2064,6 +2064,7 @@ export class Runner {
    */
   setRepos(outcomes: readonly RepoOutcome[]): void {
     this.repos = [...outcomes];
+    this.mapper.setEditRoots(this.repos.filter(repoUsable).map((o) => o.path));
   }
 
   private repos: RepoOutcome[] = [];
