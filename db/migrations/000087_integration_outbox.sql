@@ -5,13 +5,14 @@
 -- at least once.
 --
 -- payload holds identifiers and short labels only (session id, project id,
--- status, the title cut to 100 characters). Never message text, tool input,
+-- status, the title cut to 100 characters, the unattended and single_reply flags). Never message text, tool input,
 -- file content or a secret. A title is derived from user input and is
 -- untrusted: a notifier escapes it.
 --
 -- Claiming: a worker takes rows with FOR UPDATE SKIP LOCKED and stamps
 -- locked_until (a lease) and attempts, in one statement, then delivers with
--- no transaction open. A worker that dies leaves locked_until set; the sweeper
+-- no transaction open, and extends the lease row by row just before each
+-- delivery; marking a row delivered or failed requires the lease still held. A worker that dies leaves locked_until set; the sweeper
 -- finds the expired lease and either frees the row for another attempt or, once
 -- attempts reach the cap, dead-letters it (dead_at). A dead row is kept for
 -- the undelivered retention window and then deleted.
@@ -45,6 +46,7 @@ CREATE INDEX integration_outbox_leased_idx ON integration_outbox (locked_until)
     WHERE delivered_at IS NULL AND dead_at IS NULL AND locked_until IS NOT NULL;
 -- What retention scans.
 CREATE INDEX integration_outbox_created_idx ON integration_outbox (created_at);
+CREATE INDEX integration_outbox_delivered_idx ON integration_outbox (delivered_at) WHERE delivered_at IS NOT NULL;
 
 -- The row is written by the table that owns the status, so it is in the same
 -- transaction as the status change by construction: a status that is rolled
@@ -56,6 +58,14 @@ CREATE INDEX integration_outbox_created_idx ON integration_outbox (created_at);
 -- and only a change INTO idle (the agent finished its turn) or failed.
 -- stopped and interrupted are a person's or the server's doing, not news.
 -- The organization is the project's.
+--
+-- Accepted noise, which a notifier filters (the payload carries status,
+-- unattended and single_reply for that): UnclaimSession returning a session
+-- to idle after a failed resume emits a session_finished, and
+-- MarkRunningSessionsInterrupted emits a session_failed per interrupted
+-- session at startup (a running session marked failed by a restart). An
+-- INSERT with an initial idle or failed status does not enqueue: this is an
+-- UPDATE trigger.
 -- +goose StatementBegin
 CREATE FUNCTION session_status_outbox() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -64,7 +74,7 @@ BEGIN
     SELECT p.organization_id, NEW.project_id, NEW.id,
            CASE NEW.status WHEN 'failed' THEN 'session_failed' ELSE 'session_finished' END,
            NEW.created_by,
-           jsonb_build_object('session_id', NEW.id, 'project_id', NEW.project_id, 'status', NEW.status, 'title', left(NEW.title, 100))
+           jsonb_build_object('session_id', NEW.id, 'project_id', NEW.project_id, 'status', NEW.status, 'title', left(NEW.title, 100), 'unattended', NEW.unattended, 'single_reply', NEW.single_reply)
     FROM projects p
     WHERE p.id = NEW.project_id;
     RETURN NULL;

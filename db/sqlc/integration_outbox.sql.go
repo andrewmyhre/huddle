@@ -167,13 +167,37 @@ func (q *Queries) EnqueueIntegrationOutbox(ctx context.Context, arg EnqueueInteg
 	return i, err
 }
 
+const extendIntegrationOutboxLease = `-- name: ExtendIntegrationOutboxLease :execrows
+UPDATE integration_outbox
+SET locked_until = $1
+WHERE id = $2 AND locked_until = $3 AND delivered_at IS NULL AND dead_at IS NULL
+`
+
+type ExtendIntegrationOutboxLeaseParams struct {
+	Until pgtype.Timestamptz
+	ID    int64
+	Held  pgtype.Timestamptz
+}
+
+// Called just before a claimed row is delivered, so each row has its own full
+// lease however long the batch ahead of it took. It succeeds only while the
+// worker still holds the lease it was given (held); 0 rows means the lease was
+// lost (swept and claimed by another worker) and the row must be dropped.
+func (q *Queries) ExtendIntegrationOutboxLease(ctx context.Context, arg ExtendIntegrationOutboxLeaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendIntegrationOutboxLease, arg.Until, arg.ID, arg.Held)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const failIntegrationOutbox = `-- name: FailIntegrationOutbox :execrows
 UPDATE integration_outbox
 SET locked_until = NULL,
     last_error = $1,
     next_attempt_at = $2,
     dead_at = CASE WHEN $3::boolean THEN $4::timestamptz ELSE NULL END
-WHERE id = $5 AND delivered_at IS NULL
+WHERE id = $5 AND delivered_at IS NULL AND locked_until = $6
 `
 
 type FailIntegrationOutboxParams struct {
@@ -182,9 +206,10 @@ type FailIntegrationOutboxParams struct {
 	Dead          bool
 	Now           pgtype.Timestamptz
 	ID            int64
+	Lease         pgtype.Timestamptz
 }
 
-// A failed delivery: free the row for next_attempt_at, or, when dead, give it
+// A failed delivery, guarded by the lease this worker holds (0 rows: lost): free the row for next_attempt_at, or, when dead, give it
 // up (dead_at) and keep it for the retention window.
 func (q *Queries) FailIntegrationOutbox(ctx context.Context, arg FailIntegrationOutboxParams) (int64, error) {
 	result, err := q.db.Exec(ctx, failIntegrationOutbox,
@@ -193,6 +218,7 @@ func (q *Queries) FailIntegrationOutbox(ctx context.Context, arg FailIntegration
 		arg.Dead,
 		arg.Now,
 		arg.ID,
+		arg.Lease,
 	)
 	if err != nil {
 		return 0, err
@@ -229,16 +255,18 @@ func (q *Queries) GetIntegrationOutbox(ctx context.Context, id int64) (Integrati
 const markIntegrationOutboxDelivered = `-- name: MarkIntegrationOutboxDelivered :execrows
 UPDATE integration_outbox
 SET delivered_at = $1, locked_until = NULL, last_error = ''
-WHERE id = $2 AND delivered_at IS NULL
+WHERE id = $2 AND delivered_at IS NULL AND locked_until = $3
 `
 
 type MarkIntegrationOutboxDeliveredParams struct {
-	Now pgtype.Timestamptz
-	ID  int64
+	Now   pgtype.Timestamptz
+	ID    int64
+	Lease pgtype.Timestamptz
 }
 
+// Guarded by the lease this worker holds: 0 rows means it was lost.
 func (q *Queries) MarkIntegrationOutboxDelivered(ctx context.Context, arg MarkIntegrationOutboxDeliveredParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markIntegrationOutboxDelivered, arg.Now, arg.ID)
+	result, err := q.db.Exec(ctx, markIntegrationOutboxDelivered, arg.Now, arg.ID, arg.Lease)
 	if err != nil {
 		return 0, err
 	}

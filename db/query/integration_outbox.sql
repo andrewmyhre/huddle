@@ -27,20 +27,30 @@ WHERE id IN (
   AND delivered_at IS NULL AND dead_at IS NULL AND locked_until IS NULL
 RETURNING *;
 
+-- name: ExtendIntegrationOutboxLease :execrows
+-- Called just before a claimed row is delivered, so each row has its own full
+-- lease however long the batch ahead of it took. It succeeds only while the
+-- worker still holds the lease it was given (held); 0 rows means the lease was
+-- lost (swept and claimed by another worker) and the row must be dropped.
+UPDATE integration_outbox
+SET locked_until = sqlc.arg(until)
+WHERE id = sqlc.arg(id) AND locked_until = sqlc.arg(held) AND delivered_at IS NULL AND dead_at IS NULL;
+
 -- name: MarkIntegrationOutboxDelivered :execrows
+-- Guarded by the lease this worker holds: 0 rows means it was lost.
 UPDATE integration_outbox
 SET delivered_at = sqlc.arg(now), locked_until = NULL, last_error = ''
-WHERE id = sqlc.arg(id) AND delivered_at IS NULL;
+WHERE id = sqlc.arg(id) AND delivered_at IS NULL AND locked_until = sqlc.arg(lease);
 
 -- name: FailIntegrationOutbox :execrows
--- A failed delivery: free the row for next_attempt_at, or, when dead, give it
+-- A failed delivery, guarded by the lease this worker holds (0 rows: lost): free the row for next_attempt_at, or, when dead, give it
 -- up (dead_at) and keep it for the retention window.
 UPDATE integration_outbox
 SET locked_until = NULL,
     last_error = sqlc.arg(last_error),
     next_attempt_at = sqlc.arg(next_attempt_at),
     dead_at = CASE WHEN sqlc.arg(dead)::boolean THEN sqlc.arg(now)::timestamptz ELSE NULL END
-WHERE id = sqlc.arg(id) AND delivered_at IS NULL;
+WHERE id = sqlc.arg(id) AND delivered_at IS NULL AND locked_until = sqlc.arg(lease);
 
 -- name: DeadLetterExpiredIntegrationOutbox :execrows
 -- A lease that ran out on a row already at its attempt cap: the worker that

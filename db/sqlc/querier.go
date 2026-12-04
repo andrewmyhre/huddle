@@ -387,7 +387,12 @@ type Querier interface {
 	ExpireSessionKey(ctx context.Context, arg ExpireSessionKeyParams) (int64, error)
 	// The hourly sweep's half for create keys past retention.
 	ExpireSessionKeys(ctx context.Context, retentionSeconds float64) (int64, error)
-	// A failed delivery: free the row for next_attempt_at, or, when dead, give it
+	// Called just before a claimed row is delivered, so each row has its own full
+	// lease however long the batch ahead of it took. It succeeds only while the
+	// worker still holds the lease it was given (held); 0 rows means the lease was
+	// lost (swept and claimed by another worker) and the row must be dropped.
+	ExtendIntegrationOutboxLease(ctx context.Context, arg ExtendIntegrationOutboxLeaseParams) (int64, error)
+	// A failed delivery, guarded by the lease this worker holds (0 rows: lost): free the row for next_attempt_at, or, when dead, give it
 	// up (dead_at) and keep it for the retention window.
 	FailIntegrationOutbox(ctx context.Context, arg FailIntegrationOutboxParams) (int64, error)
 	// ForceProjectMCPServerStatus for any realm, the personal one (owner_user_id)
@@ -1239,6 +1244,7 @@ type Querier interface {
 	// the subscription is active and has not been signed in again since the run
 	// began (since), so a stale error cannot undo a fresh login.
 	MarkClaudeSubscriptionSignedOutSince(ctx context.Context, arg MarkClaudeSubscriptionSignedOutSinceParams) (int64, error)
+	// Guarded by the lease this worker holds: 0 rows means it was lost.
 	MarkIntegrationOutboxDelivered(ctx context.Context, arg MarkIntegrationOutboxDeliveredParams) (int64, error)
 	MarkProjectMCPOAuthConnected(ctx context.Context, arg MarkProjectMCPOAuthConnectedParams) (int64, error)
 	// A server that restarts mid-session cannot finish its sessions;

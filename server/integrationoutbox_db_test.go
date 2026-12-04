@@ -175,8 +175,8 @@ func TestOutboxIsWrittenInTheStatusTransaction(t *testing.T) {
 	if err := json.Unmarshal(rows[0].Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload) != 4 || payload["status"] != "idle" || payload["session_id"] != uuidString(s.ID) || payload["project_id"] != uuidString(f.project) || payload["title"] != long[:100] {
-		t.Errorf("payload = %v, want session_id, project_id, status and a 100 character title only", payload)
+	if len(payload) != 6 || payload["unattended"] != false || payload["single_reply"] != false || payload["status"] != "idle" || payload["session_id"] != uuidString(s.ID) || payload["project_id"] != uuidString(f.project) || payload["title"] != long[:100] {
+		t.Errorf("payload = %v, want session_id, project_id, status, a 100 character title and the two flags only", payload)
 	}
 
 	// The same status again, a running session, a stop and a sub-agent are not news.
@@ -551,4 +551,109 @@ type panicNotifier struct{}
 
 func (panicNotifier) Notify(context.Context, integrations.Host, integrations.Config, integrations.Notification) error {
 	panic("boom")
+}
+
+// funcNotifier runs fn on each delivery, with the row's payload id.
+type funcNotifier struct{ fn func(id int64) error }
+
+func (n funcNotifier) Notify(_ context.Context, _ integrations.Host, _ integrations.Config, note integrations.Notification) error {
+	var p struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(note.Body, &p)
+	return n.fn(p.ID)
+}
+
+// A worker whose lease was taken over cannot mark the row delivered or failed:
+// both writes need the lease it holds, so the new holder's state stands.
+func TestOutboxWorkerThatLostItsLeaseCannotMarkOrFail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"mark delivered", nil}, {"mark failed", errors.New("refused")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOutboxFixture(t)
+			ctx := context.Background()
+			clk := &testClock{t: time.Now()}
+			row := f.enqueue(t, clk.now())
+			takeover := clk.now().Add(time.Hour).Truncate(time.Microsecond)
+			n := funcNotifier{fn: func(int64) error {
+				// Mid-delivery another worker takes the row over.
+				if _, err := f.pool.Exec(ctx, `UPDATE integration_outbox SET locked_until = $1, attempts = attempts + 1 WHERE id = $2`, takeover, row.ID); err != nil {
+					t.Error(err)
+				}
+				return tc.err
+			}}
+			w := &outbox.Worker{Store: f.q, Targets: targetsOf(n, nil), Now: clk.now}
+			if _, err := w.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := f.rows(t)[0]
+			if got.DeliveredAt.Valid || got.LastError != "" || !got.LockedUntil.Valid || !got.LockedUntil.Time.Equal(takeover) || got.NextAttemptAt.Time.After(clk.now().Add(time.Second)) {
+				t.Errorf("a worker without the lease wrote the row: %+v", got)
+			}
+		})
+	}
+}
+
+// A slow batch cannot deliver a row twice. With a 2 minute lease, the first
+// row takes 90 seconds, so the second starts at 90s, past nothing yet but 30s
+// from the end of the batch's claim, and takes 60s: it ends after the claim's
+// lease. The sweeper runs meanwhile. The row's own lease, extended just before
+// its delivery, still holds, so the sweeper leaves it and no second worker
+// delivers it.
+func TestOutboxSlowBatchDoesNotDeliverTwice(t *testing.T) {
+	t.Parallel()
+	f := newOutboxFixture(t)
+	ctx := context.Background()
+	clk := &testClock{t: time.Now()}
+	f.enqueue(t, clk.now())
+	f.enqueue(t, clk.now())
+	if _, err := f.pool.Exec(ctx, `UPDATE integration_outbox SET payload = jsonb_build_object('id', id) WHERE organization_id = $1`, f.org); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	seen := map[int64]int{}
+	sw := &outbox.Sweeper{Store: f.q, Now: clk.now}
+	calls := 0
+	slow := funcNotifier{fn: func(id int64) error {
+		mu.Lock()
+		seen[id]++
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			clk.advance(90 * time.Second)
+		} else if n == 2 {
+			clk.advance(60 * time.Second) // now past the claim's lease
+			if err := sw.SweepOnce(ctx); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	a := &outbox.Worker{Store: f.q, Targets: targetsOf(slow, nil), Now: clk.now, Lease: 2 * time.Minute}
+	if _, err := a.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := &outbox.Worker{Store: f.q, Targets: targetsOf(slow, nil), Now: clk.now, Lease: 2 * time.Minute}
+	if _, err := b.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("delivered %d distinct rows, want 2", len(seen))
+	}
+	for id, c := range seen {
+		if c != 1 {
+			t.Errorf("row %d delivered %d times", id, c)
+		}
+	}
+	for _, r := range f.rows(t) {
+		if !r.DeliveredAt.Valid {
+			t.Errorf("row %d not delivered", r.ID)
+		}
+	}
 }

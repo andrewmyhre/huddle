@@ -8,6 +8,17 @@
 // again to the one that succeeded when the other failed, so a notifier passes
 // an idempotency key where its API offers one.
 //
+// A delivery that outlives its lease is at-least-once too: each row's lease is
+// extended just before its delivery and DeliverTimeout is far below Lease, but
+// a worker stalled past it (a paused process) can send a row another worker
+// also takes. It then cannot mark or fail the row (both need the lease it
+// holds), so the other worker's outcome stands. Notifiers see status changes
+// that are not always news: UnclaimSession returning a session to idle after a
+// failed resume emits session_finished, and the start-up interruption of
+// running sessions emits session_failed for each; the payload's status,
+// unattended and single_reply let a notifier filter. An INSERT with an initial
+// idle or failed status enqueues nothing.
+//
 // Several replicas may run this at once (a rollout runs two pods for a
 // while). Claim is one statement with FOR UPDATE SKIP LOCKED that also stamps
 // a lease, so no row is held by two workers and no pod waits for another;
@@ -60,6 +71,7 @@ const (
 // Store is the outbox's storage. *sqlc.Queries satisfies it.
 type Store interface {
 	ClaimIntegrationOutbox(ctx context.Context, arg sqlc.ClaimIntegrationOutboxParams) ([]sqlc.IntegrationOutbox, error)
+	ExtendIntegrationOutboxLease(ctx context.Context, arg sqlc.ExtendIntegrationOutboxLeaseParams) (int64, error)
 	MarkIntegrationOutboxDelivered(ctx context.Context, arg sqlc.MarkIntegrationOutboxDeliveredParams) (int64, error)
 	FailIntegrationOutbox(ctx context.Context, arg sqlc.FailIntegrationOutboxParams) (int64, error)
 	DeadLetterExpiredIntegrationOutbox(ctx context.Context, arg sqlc.DeadLetterExpiredIntegrationOutboxParams) (int64, error)
@@ -105,7 +117,11 @@ func Backoff(n int32) time.Duration {
 	return d
 }
 
-func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+// ts is t at the microsecond precision Postgres stores, so a lease read back
+// compares equal to the one sent.
+func ts(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t.Truncate(time.Microsecond), Valid: true}
+}
 
 func uuidText(u pgtype.UUID) string {
 	b := u.Bytes
@@ -160,7 +176,7 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			break // the lease runs out and the sweeper frees the rest
 		}
-		w.deliver(ctx, row)
+		w.deliver(ctx, row, lease)
 	}
 	return len(rows), nil
 }
@@ -168,7 +184,16 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 // deliver sends one claimed row to every target of its organization. All must
 // accept it for the row to be delivered; otherwise it is retried (to all
 // targets, so one that already took it sees it again).
-func (w *Worker) deliver(ctx context.Context, row sqlc.IntegrationOutbox) {
+func (w *Worker) deliver(ctx context.Context, row sqlc.IntegrationOutbox, lease time.Duration) {
+	// The batch shares one claim, so rows late in it may be near the end of
+	// that lease. Give this row a full lease of its own first; if the lease
+	// was already lost (swept and claimed elsewhere), leave the row alone.
+	held := row.LockedUntil
+	own := ts(w.now().Add(lease))
+	if n, err := w.Store.ExtendIntegrationOutboxLease(ctx, sqlc.ExtendIntegrationOutboxLeaseParams{ID: row.ID, Held: held, Until: own}); err != nil || n == 0 {
+		w.log().Warn("integration outbox: lease lost before delivery; the row is left to its new holder", zap.Int64("id", row.ID), zap.Error(err))
+		return
+	}
 	dctx, cancel := context.WithTimeout(ctx, DeliverTimeout)
 	defer cancel()
 	err := w.send(dctx, row)
@@ -177,8 +202,8 @@ func (w *Worker) deliver(ctx context.Context, row sqlc.IntegrationOutbox) {
 	defer mcancel()
 	now := w.now()
 	if err == nil {
-		if _, merr := w.Store.MarkIntegrationOutboxDelivered(mctx, sqlc.MarkIntegrationOutboxDeliveredParams{ID: row.ID, Now: ts(now)}); merr != nil {
-			w.log().Warn("integration outbox: mark delivered failed; the row is sent again", zap.Int64("id", row.ID), zap.Error(merr))
+		if n, merr := w.Store.MarkIntegrationOutboxDelivered(mctx, sqlc.MarkIntegrationOutboxDeliveredParams{ID: row.ID, Now: ts(now), Lease: own}); merr != nil || n == 0 {
+			w.log().Warn("integration outbox: mark delivered failed or lease lost; the row may be sent again", zap.Int64("id", row.ID), zap.Error(merr))
 		}
 		return
 	}
@@ -187,10 +212,10 @@ func (w *Worker) deliver(ctx context.Context, row sqlc.IntegrationOutbox) {
 	if len(text) > maxErrorText {
 		text = text[:maxErrorText]
 	}
-	if _, merr := w.Store.FailIntegrationOutbox(mctx, sqlc.FailIntegrationOutboxParams{
-		ID: row.ID, LastError: text, Dead: dead, Now: ts(now), NextAttemptAt: ts(now.Add(Backoff(row.Attempts))),
-	}); merr != nil {
-		w.log().Warn("integration outbox: mark failed failed; the lease expires and the sweeper frees it", zap.Int64("id", row.ID), zap.Error(merr))
+	if n, merr := w.Store.FailIntegrationOutbox(mctx, sqlc.FailIntegrationOutboxParams{
+		ID: row.ID, LastError: text, Dead: dead, Now: ts(now), NextAttemptAt: ts(now.Add(Backoff(row.Attempts))), Lease: own,
+	}); merr != nil || n == 0 {
+		w.log().Warn("integration outbox: mark failed failed or lease lost; the sweeper frees the row if it is still ours", zap.Int64("id", row.ID), zap.Error(merr))
 		return
 	}
 	w.log().Warn("integration outbox: delivery failed", zap.Int64("id", row.ID), zap.String("kind", row.Kind),
