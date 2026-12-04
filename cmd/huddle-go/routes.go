@@ -1404,6 +1404,12 @@ func registerProjectIntegrations(router *server.Router, a *server.ProjectIntegra
 			Permission:  projectIntegrationsCreate,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Candidates) }},
 		{server.Operation{
+			OperationID: "list-project-volume-classes", Method: http.MethodGet, Path: server.ProjectVolumeClassesPath,
+			Summary:     "List the storage classes a project may pick for a volume",
+			Description: "The classes the cluster has that the global config allows, each with its provisioner, whether it is the cluster default, and the smallest and largest volume allowed. 404 while the organization has not installed volumes, 422 while it is turned off, 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member)." + never,
+			Permission:  projectIntegrationsRead,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.VolumeClasses) }},
+		{server.Operation{
 			OperationID: "create-project-integration-link", Method: http.MethodPost, Path: server.ProjectIntegrationsPath,
 			Summary:     "Link a resource to the project",
 			Description: "Links the resource the organization's integration of that kind offers the caller, named by resource_kind and resource_id as the candidates route lists them. The server checks the pair with the integration and stores the integration's own label, never one from the request. 404 while the organization has not installed the kind, 409 for a resource already linked, 422 for a kind that is turned off or has nothing to link and for a resource that is not offered (the same words for one that does not exist). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager)." + never,

@@ -323,6 +323,7 @@ func newLinkRig(t *testing.T) *linkRig {
 		Register(r, op(http.MethodGet, ProjectIntegrationConfigPath, rd), rig.api.GetConfig),
 		Register(r, op(http.MethodPut, ProjectIntegrationConfigPath, cr), rig.api.SetConfig),
 		Register(r, op(http.MethodDelete, ProjectIntegrationConfigPath, del), rig.api.DeleteConfig),
+		Register(r, op(http.MethodGet, ProjectVolumeClassesPath, rd), rig.api.VolumeClasses),
 	} {
 		if err != nil {
 			t.Fatal(err)
