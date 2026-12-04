@@ -18,6 +18,8 @@
 	import { HISTORY_AUTO_PAGES, isOlderHistory, live, shownMessages, waitingFor, type Conv } from './sessionState';
 	import ContextDialog from './ContextDialog.svelte';
 	import FollowUpBox from './FollowUpBox.svelte';
+	import GoalPanel from './GoalPanel.svelte';
+	import { goalCanManage } from '$lib/api/goal';
 	import LiveRegion from './LiveRegion.svelte';
 	import { Announcer } from './liveAnnouncements.svelte';
 	import MessageActions from './MessageActions.svelte';
@@ -456,6 +458,15 @@
 		<ParticipantsPanel ctrl={participants} {meID} />
 	{/if}
 	<div class="chat" hidden={onParticipants} data-testid="session-chat">
+	{#if projectFiles}
+		<!-- The session's goal (IMM-3059): read again on each goal_changed notice; its controls follow can_manage once the people are read. -->
+		<GoalPanel
+			client={ctrl.apiClient}
+			projectID={projectFiles.projectID}
+			sessionID={s.id}
+			events={s.events}
+			canManage={goalCanManage(participants)} />
+	{/if}
 	<!-- The stream's own box, so its growth can be watched (IMM-2569). -->
 	{#if tabs.ids.length > 0}
 		<AgentTabBar

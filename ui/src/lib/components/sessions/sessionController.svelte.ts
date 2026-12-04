@@ -60,6 +60,7 @@ import {
 	sessionProviderLabel,
 	type Conv
 } from './sessionState';
+import { goalBody, goalProblems } from '$lib/api/goal';
 import { NO_TEMPERATURE, parseOptions, splitOptionErrors, temperatureRefusal, type OptionErrors } from './sessionOptions';
 import { dropDraft, followUpKey, loadDraft, loadDraftMentions, newSessionKey, saveDraft } from '$lib/drafts';
 import { AttachmentTray } from './attachmentTray.svelte';
@@ -163,6 +164,10 @@ export class SessionController {
 	// Per-turn options (IMM-2403), as typed: empty means not sent.
 	temperature = $state('');
 	outputSchema = $state('');
+	// An optional goal for the new session (IMM-3059), as typed: sent as `goal` only when the objective is filled.
+	goalObjective = $state('');
+	goalCriteria = $state('');
+	goalErrors: { objective?: string; criteria?: string } = $state({});
 	optionErrors: OptionErrors = $state({});
 	starting = $state(false);
 	runError: string | null = $state(null);
@@ -1030,6 +1035,9 @@ export class SessionController {
 		const parsed = parseOptions(this.temperatureRefusal ? '' : this.temperature, this.outputSchema);
 		this.optionErrors = parsed.errors;
 		if (Object.keys(parsed.errors).length > 0) return;
+		const wantsGoal = this.goalObjective.trim() !== '' || this.goalCriteria.trim() !== '';
+		this.goalErrors = wantsGoal ? goalProblems(this.goalObjective, this.goalCriteria) : {};
+		if (Object.keys(this.goalErrors).length > 0) return;
 		this.starting = true;
 		this.runError = null;
 		const ticket = ++this.opening;
@@ -1046,6 +1054,7 @@ export class SessionController {
 		// with one image, or none read, the server's default is the answer.
 		if (this.choosesImage) input.image_id = this.imageID;
 		Object.assign(input, parsed.options);
+		if (wantsGoal) input.goal = goalBody(this.goalObjective, this.goalCriteria);
 		try {
 			const conv = await createSession(this.client, this.projectID, input);
 			this.cancelDraft('new');
@@ -1055,6 +1064,8 @@ export class SessionController {
 			this.title = '';
 			this.temperature = '';
 			this.outputSchema = '';
+			this.goalObjective = '';
+			this.goalCriteria = '';
 			// A session opened while this one was starting wins; this one is in the saved list.
 			if (!this.destroyed && ticket === this.opening) {
 				this.openSession(conv);
