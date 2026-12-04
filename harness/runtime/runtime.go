@@ -89,6 +89,12 @@ type Spec struct {
 	// /mnt/<name> and refuses a claim that is not the project's own or any
 	// mount on a Scratch launch; the local driver ignores them.
 	Mounts []integrations.Mount
+	// RepoWorkspace, when set, gives the session its own repository workspace
+	// (IMM-3041): a claim named for SessionID, made at the first launch and
+	// kept across a resume and a restart, mounted at /repos. Size and Class
+	// are used only when the claim is made. It needs SessionID, and a scratch
+	// launch refuses it; the local driver ignores it.
+	RepoWorkspace *RepoWorkspace
 	// LaunchKind is what the launch runs: empty for an agent session, or
 	// LaunchKindClaudeLogin for a login relay (IMM-2961), which has its own
 	// pod shape and ignores the project fields above.
@@ -96,6 +102,19 @@ type Spec struct {
 	// Login is the claude-login launch's subscription; set exactly when
 	// LaunchKind is LaunchKindClaudeLogin.
 	Login *LoginSpec
+}
+
+// RepoWorkspace is the storage of a session's repository workspace. An empty
+// Size is the driver's default (10Gi) and an empty Class the cluster's
+// default class.
+type RepoWorkspace struct {
+	Size  string
+	Class string
+	// StillWanted, when set, is asked after the claim is made: false means the
+	// session (or its project) was deleted while the launch was under way, and
+	// the driver deletes the claim it just made and refuses the launch, so a
+	// delete that raced the launch cannot leave a claim behind.
+	StillWanted func(context.Context) bool
 }
 
 // LaunchKindClaudeLogin is a login relay (IMM-2961): the harness image in its

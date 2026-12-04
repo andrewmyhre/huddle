@@ -215,7 +215,7 @@ func TestWatchPageCounts(t *testing.T) {
 // openEnvelope, Timestamp is time.Time and Value is json.RawMessage.
 var protoStructs = map[string]reflect.Type{
 	"Hello": reflect.TypeFor[Hello](), "Capabilities": reflect.TypeFor[Capabilities](),
-	"Heartbeat": reflect.TypeFor[Heartbeat](), "Snapshot": reflect.TypeFor[Snapshot](),
+	"RepoCloneReport": reflect.TypeFor[RepoCloneReport](), "Heartbeat": reflect.TypeFor[Heartbeat](), "Snapshot": reflect.TypeFor[Snapshot](),
 	"AgentNode": reflect.TypeFor[SnapshotAgent](), "ToolCall": reflect.TypeFor[SnapshotTool](),
 	"Task": reflect.TypeFor[SnapshotTask](), "AgentStarted": reflect.TypeFor[AgentStarted](),
 	"StateChanged": reflect.TypeFor[StateChanged](), "ToolStarted": reflect.TypeFor[ToolStarted](),

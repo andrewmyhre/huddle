@@ -1202,6 +1202,9 @@ type Querier interface {
 	// The sessions id dispatched, direct children only, oldest first (IMM-2899):
 	// the parent's live view shows each as a sub-agent.
 	ListSessionChildren(ctx context.Context, id pgtype.UUID) ([]Session, error)
+	// The ids of the sessions below id, to any depth (IMM-3041): the ones a delete
+	// of id removes with it, whose repository workspace claims must go too.
+	ListSessionDescendantIDs(ctx context.Context, id pgtype.UUID) ([]pgtype.UUID, error)
 	// Cursor paging: the events of one session after seq, in seq order.
 	ListSessionEventsAfter(ctx context.Context, arg ListSessionEventsAfterParams) ([]SessionEvent, error)
 	// One stretch of a session's history, newest first (IMM-2585): the

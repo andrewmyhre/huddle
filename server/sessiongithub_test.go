@@ -68,7 +68,10 @@ func (f *mintFake) count() int {
 	return len(f.bodies)
 }
 
-func (f *mintFake) gh(t *testing.T) *github.GitHub {
+func (f *mintFake) gh(t *testing.T) *github.GitHub { return f.ghWith(t, nil) }
+
+// ghWith is gh with extra public global properties (the install settings).
+func (f *mintFake) ghWith(t *testing.T, extra map[string]any) *github.GitHub {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +79,9 @@ func (f *mintFake) gh(t *testing.T) *github.GitHub {
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
 	cfg := integrations.Config{Public: map[string]any{"app_id": "12345", "app_slug": "huddle-test", "api_base_url": f.srv.URL},
 		Secrets: map[string]string{"private_key": pemText, "webhook_secret": "whsec-0123456789abcdef"}}
+	for k, v := range extra {
+		cfg.Public[k] = v
+	}
 	g := github.New()
 	g.SetGlobal(func() (integrations.Config, bool) { return cfg, true })
 	return g

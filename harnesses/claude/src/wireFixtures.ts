@@ -28,6 +28,7 @@ import {
   DispatchCancelSchema,
   DispatchRequestedSchema,
   BranchReportSchema,
+  RepoCloneReportSchema,
   WorktreeReportSchema,
   DispatchResultSchema,
   McpCallToolResultSchema,
@@ -547,6 +548,11 @@ export const wireFixtures: Record<string, WireFixture> = {
   'worktree-report': fromHarness({
     case: 'worktreeReport',
     value: create(WorktreeReportSchema, { path: '/workspace/.huddle/worktrees/c1', branch: 'huddle/c1', head: 'abc123', hasCommits: true, dirty: true, error: 'could not remove', state: 'kept' }),
+  }),
+
+  'repo-clone-report': fromHarness({
+    case: 'repoCloneReport',
+    value: create(RepoCloneReportSchema, { repository: 'acme/api', path: '/repos/api', status: 'failed', reason: 'the folder holds something that is not a clone of this repository' }),
   }),
 
   'branch-report': fromHarness({

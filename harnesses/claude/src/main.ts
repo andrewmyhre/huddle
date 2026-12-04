@@ -21,6 +21,7 @@ import { ALLOWED_TOOLS_ENV, answerFromWire, decisionFromWire, HOOK_NAMES, Runner
 import { SESSION_CONTEXT_ENV, refreshSessionContext, writeSessionContext } from './sessionContext.js';
 import { chooseSession } from './session.js';
 import { BranchWatcher } from './branch.js';
+import { cloneRepos, parseRepoClones, REPO_CLONES_ENV, sendRepoCloneReports } from './repoClone.js';
 import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
 import { WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
@@ -279,6 +280,14 @@ async function main(): Promise<number> {
     const msg = skillsLoadedMessage(skills);
     // Best effort: the stream is normally up, as the fetches just used it.
     for (let i = 0; i < 50 && !hub.sendSkillsLoaded(msg) && !stopping; i++) await new Promise((r) => setTimeout(r, 100));
+  }
+  // The linked repositories (IMM-3041): cloned, or fetched when a resume finds
+  // them, before the first turn. A failure is reported and never stops the launch.
+  const repoClones = parseRepoClones(process.env[REPO_CLONES_ENV]);
+  if (repoClones.ignored.length > 0) report(new Error(`${REPO_CLONES_ENV}: ignoring entries that could not be used: ${repoClones.ignored.join(', ')}`));
+  if (repoClones.clones.length > 0 && !stopping) {
+    const reports = await cloneRepos(repoClones.clones, { scrub, log: (line) => process.stderr.write(`harness: ${scrub(line)}\n`) });
+    await sendRepoCloneReports(reports, (r) => hub.sendRepoCloneReport(r), () => stopping);
   }
   await reportSharedEarly(sharedReason, (m) => hub.sendWorktreeReport(m), () => stopping);
   // At start, beside the session and never awaited: a slow git must not hold up its start. The stream

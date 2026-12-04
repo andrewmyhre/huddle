@@ -20,6 +20,8 @@ export type AgentEventJSON = {
 	hello?: { harness_kind?: string; harness_version?: string };
 	/** A server notice (IMM-2464): something about the launch, such as egress it could not apply. */
 	notice?: { code?: string; text?: string };
+	/** What became of one linked repository's clone at launch (IMM-3041). */
+	repo_clone?: { repository?: string; path?: string; status?: string; reason?: string };
 	agent_event?: {
 		agent_id?: string;
 		at?: string;
@@ -458,8 +460,24 @@ function detailOf(e: LabEvent, names: Names): string {
 			return join(' ', j?.hello?.harness_kind, j?.hello?.harness_version);
 		case 'notice':
 			return j?.notice?.text ?? '';
+		case 'repo_clone':
+			return repoCloneText(j?.repo_clone);
 		default:
 			return '';
+	}
+}
+
+/** The audit line of one repository's clone (IMM-3041): the check mark says it worked, the cross says why not. */
+export function repoCloneText(c: { repository?: string; path?: string; status?: string; reason?: string } | undefined): string {
+	const repo = c?.repository ?? '';
+	const path = c?.path ?? '';
+	switch (c?.status) {
+		case 'cloned':
+			return `Cloned ${repo} to ${path} \u2713`;
+		case 'updated':
+			return `Updated ${repo} in ${path} \u2713`;
+		default:
+			return `Failed: ${c?.reason || 'the repository could not be cloned'} (${repo} at ${path}) \u2717`;
 	}
 }
 
@@ -470,6 +488,10 @@ function fromEvent(e: LabEvent, names: Names): StreamEntry {
 	const ae = (e.event as AgentEventJSON | null)?.agent_event;
 	if (e.kind === 'provider_error') entry.rawError = rawProviderError(ae?.provider_error?.message);
 	else if (e.kind === 'turn_completed' && ae?.turn_completed?.failure !== 'TURN_FAILURE_CANCELLED') entry.rawError = rawProviderError(ae?.turn_completed?.error);
+	if (e.kind === 'repo_clone') {
+		const failed = (e.event as AgentEventJSON | null)?.repo_clone?.status === 'failed';
+		entry.result = { status: failed ? 'failed' : 'ok', error: '', failed, output: '', outputTruncated: false };
+	}
 	if (e.kind === 'message') entry.text = ae?.message?.text ?? '';
 	else if (e.kind === 'thought') entry.text = ae?.thought?.text ?? '';
 	else if (e.kind === 'tool_started') {
@@ -503,7 +525,11 @@ export function sessionStream(messages: SessionMessage[], events: LabEvent[], li
 		return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
 	};
 	all.sort((a, b) => ms(a.entry.at) - ms(b.entry.at) || a.rank - b.rank || a.i - b.i);
-	return all.map((x) => x.entry);
+	// The clone audit reads at the start of the session (IMM-3041), whenever
+	// the harness got round to reporting it.
+	const clones = all.filter((x) => x.entry.type === 'repo_clone');
+	if (clones.length === 0) return all.map((x) => x.entry);
+	return [...clones, ...all.filter((x) => x.entry.type !== 'repo_clone')].map((x) => x.entry);
 }
 
 /**

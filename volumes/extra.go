@@ -225,11 +225,21 @@ func (k *Kube) checkExtra(ctx context.Context, projectID string, want claim) err
 
 // RemoveExtras deletes every extra claim of the project, selected by the
 // project and volume-kind labels, so the files, sessions and claude-auth
-// claims are never touched. None left is success.
+// claims are never touched. None left is success. It also deletes the
+// repository workspaces of the project's sessions (IMM-3041), which go with
+// the project's row like its extra volumes do.
 func (k *Kube) RemoveExtras(ctx context.Context, projectID string) error {
 	if !canonicalUUID.MatchString(projectID) {
 		return ErrProjectID
 	}
+	if err := k.removeProjectSessionRepos(ctx, projectID); err != nil {
+		// Still delete the extra volumes: report both.
+		return errors.Join(err, k.removeExtraClaims(ctx, projectID))
+	}
+	return k.removeExtraClaims(ctx, projectID)
+}
+
+func (k *Kube) removeExtraClaims(ctx context.Context, projectID string) error {
 	sel := labels.SelectorFromSet(labels.Set{ProjectLabel: projectID, VolumeKindLabel: VolumeKindExtra})
 	pvcs := k.client.CoreV1().PersistentVolumeClaims(k.namespace)
 	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: sel.String()})

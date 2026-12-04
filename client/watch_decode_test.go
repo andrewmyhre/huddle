@@ -136,6 +136,9 @@ func decodeCases(t *testing.T) []decodeCase {
 			Name:      "main", Model: "claude-opus-5-5", Provider: "anthropic", SessionID: "154c76a4-3a84-4d60-96a9-6a17f1e5debd"}},
 		{"dev heartbeat", dev["heartbeat"], "Heartbeat", Heartbeat{
 			EventMeta: EventMeta{Seq: 333, ReceivedAt: mustTime(t, "2026-11-13T12:23:39.008436Z")}, SentAt: mustTime(t, "2026-11-13T12:23:39.007Z")}},
+		{"repo_clone event", `{"seq":9,"received_at":"2026-11-13T12:23:39.008436Z","kind":"repo_clone","event":{"repo_clone":{"repository":"acme/widgets","path":"/repos/widgets","status":"failed","reason":"auth required"}}}`,
+			"RepoCloneReport", RepoCloneReport{EventMeta: EventMeta{Seq: 9, ReceivedAt: mustTime(t, "2026-11-13T12:23:39.008436Z")},
+				Repository: "acme/widgets", Path: "/repos/widgets", Status: "failed", Reason: "auth required"}},
 		{"dev hello", dev["hello"], "Hello", Hello{
 			EventMeta: EventMeta{Seq: 1, ReceivedAt: mustTime(t, "2026-11-12T23:23:22.204154Z")},
 			HarnessID: "1tDC8OBM2b4DlA85b1xzMA", HarnessKind: "claude-agent-sdk", HarnessVersion: "0.3.322",
@@ -408,8 +411,8 @@ func protoKinds() []string {
 func TestHandlersCoverEveryProtoKind(t *testing.T) {
 	ht := reflect.TypeFor[Handlers]()
 	kinds := protoKinds()
-	if len(kinds) != 27 {
-		t.Errorf("%d proto kinds, the client knows 27: %v", len(kinds), kinds)
+	if len(kinds) != 28 {
+		t.Errorf("%d proto kinds, the client knows 28: %v", len(kinds), kinds)
 	}
 	fromProto := map[string]bool{}
 	for _, kind := range kinds {
