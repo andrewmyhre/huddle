@@ -376,8 +376,10 @@ spec:
       message: a subscription auth claim must use storage class longhorn, access mode ReadWriteMany and request at most 128Mi
       reason: Forbidden
     # Create only, and only for a project volume (IMM-3027): its class must be
-    # on the allow-list. No class at all is refused too (the cluster default
-    # could be any class).
+    # on the allow-list. No class at all is refused on purpose (an empty class
+    # means the cluster default, which could be any class, so the API must
+    # always send an explicit allowed class). No size cap here: the per-class
+    # largest size is enforced by the API (IMM-3029).
     - expression: |-
         request.operation != 'CREATE' || !variables.volClaim || (
           has(object.spec.storageClassName) &&

@@ -370,11 +370,13 @@ A project may have extra named volumes, `project-<uuid>-vol-<name>` in `huddle-g
 | `api-pvc-policy.yaml` (changed) | The same name shape and class check for `huddle-go-prod-api-project-claims` |
 | `agents-rbac.yaml` (changed) | `list` added to `persistentvolumeclaims` in the agents namespace, so project delete can list a project's claims by `huddle-go/project` and delete each |
 
-The class list is a literal in the policy rather than a `ValidatingAdmissionPolicy` parameter: no policy here uses a param resource, a param would need its own object and a `paramRef` binding, and a literal is reviewed with the policy and cannot be edited by the API. **To allow another class** (for example `efs-sc`): add it to `allowedVolumeClasses` in both `agents-policy.yaml` and `api-pvc-policy.yaml`, add it to the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`, then re-apply both policies. Pick a class whose reclaim policy is Delete, or deleting a project leaves its data behind. The API reads classes with the existing get-only ClusterRole (`api-storageclass-rbac.yaml`, unchanged: `list` stays refused).
+The class list is a literal in the policy rather than a `ValidatingAdmissionPolicy` parameter: no policy here uses a param resource, a param would need its own object and a `paramRef` binding, and a literal is reviewed with the policy and cannot be edited by the API. **To allow another class** (for example `efs-sc`): add it to `allowedVolumeClasses` in both `agents-policy.yaml` and `api-pvc-policy.yaml`, add it to the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`, then re-apply both policies. Pick a class whose reclaim policy is Delete, or deleting a project leaves its data behind. The policy deliberately refuses a volume claim with no storage class: an empty class would mean the cluster default, which is not admitted, so the API must always send an explicit allowed class. There is no size cap in policy; the per-class largest size is enforced by the API (IMM-3029).
+
+The API reads classes with the existing get-only ClusterRole (`api-storageclass-rbac.yaml`, unchanged: `list` stays refused).
 
 ```sh
 sh scripts/render-deploy.sh deploy/prod/agents-policy.yaml | kubectl apply -f -   # from the repo root, with the HUDDLE_ variables set
-kubectl apply -f api-pvc-policy.yaml -f agents-rbac.yaml
+kubectl apply -f deploy/prod/api-pvc-policy.yaml -f deploy/prod/agents-rbac.yaml
 kubectl get validatingadmissionpolicy huddle-go-prod-api-agents-claims huddle-go-prod-api-harness-pods huddle-go-prod-api-project-claims -o jsonpath='{.items[*].status.typeChecking}'   # no expressionWarnings
 kubectl auth can-i list persistentvolumeclaims -n huddle-go-prod-agents --as=system:serviceaccount:huddle-go-prod:huddle-go-api   # yes
 kubectl auth can-i list storageclasses.storage.k8s.io --as=system:serviceaccount:huddle-go-prod:huddle-go-api                      # no
