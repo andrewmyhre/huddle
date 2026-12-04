@@ -145,6 +145,8 @@ type Resource struct {
 type ToolProvider interface {
 	ServerName() string
 	Tools(ctx context.Context, h Host, c Call) ([]Tool, error)
+	// CallTool runs one tool. An implementation must reject a name not in
+	// Tools(); the server also checks, but this is the provider's own guard.
 	CallTool(ctx context.Context, h Host, c Call, name string, args []byte) (ToolResult, error)
 }
 

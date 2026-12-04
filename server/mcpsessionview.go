@@ -52,13 +52,14 @@ func (a *SessionAPI) sessionMCPServers(ctx context.Context, row sqlc.Session, r 
 }
 
 func (a *SessionAPI) mcpStatusOf(ctx context.Context, row sqlc.Session, name string) string {
-	if name == HuddleMailServer {
-		// The built-in server has no registry row: it is available while the
+	if isBuiltinMCPName(name) {
+		// A built-in server has no registry row: it is available while the
 		// project's opt-in stands and the server has it wired.
-		if a.runner.huddleMail == nil {
+		srv := a.runner.builtins.get(name)
+		if srv == nil {
 			return "unavailable"
 		}
-		on, err := a.runner.huddleMail.Enabled(ctx, row.ProjectID)
+		on, err := srv.Enabled(ctx, row.ProjectID)
 		switch {
 		case err != nil:
 			return "unknown"

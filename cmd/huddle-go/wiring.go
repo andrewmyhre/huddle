@@ -545,8 +545,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// project that opted in, and answered by the proxy itself through the
 	// organization's email backend.
 	huddleMail := server.NewHuddleMail(q, d.organizationEmail.SenderFor, fileReaderOf(folders, log), log)
-	d.sessionAPI.WithMCPServers(huddleMail.Names(d.mcpStore.EnabledNames))
-	d.sessionAPI.SetHuddleMail(huddleMail)
+	if err := d.sessionAPI.SetHuddleMail(huddleMail); err != nil {
+		return fmt.Errorf("register Huddle Mail: %w", err)
+	}
+	d.sessionAPI.WithBuiltinMCPServers(d.mcpStore.EnabledNames)
 	d.sessionAPI.WithInstructions(d.projectInstructions.LaunchInstructions)
 	d.projectEgress = server.NewProjectEgressAPI(pool, targets, log)
 	// Custom CIDR rules (IMM-2762) are off until the install names the
