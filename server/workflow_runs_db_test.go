@@ -751,3 +751,62 @@ func TestWorkflowRunListPagingAndOutputCap(t *testing.T) {
 		t.Error("a 128 KB output was accepted")
 	}
 }
+
+// TestListProjectWorkflowsOverPostgres (IMM-3036): the project's Run form list
+// holds the project's own organization's workflows only, with their declared
+// inputs and no steps, and a project that is not there is 404.
+func TestListProjectWorkflowsOverPostgres(t *testing.T) {
+	t.Parallel()
+	pool := testDBPool(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	newID := func() pgtype.UUID {
+		u, err := newUUID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	mkOrg := func(slug string) pgtype.UUID {
+		o := newID()
+		if _, err := q.CreateOrganization(ctx, sqlc.CreateOrganizationParams{ID: o, Slug: slug, Name: slug, CreatedBy: testSub}); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	orgA, orgB := mkOrg("lpw-a"), mkOrg("lpw-b")
+	projA := newID()
+	if _, err := q.CreateProject(ctx, sqlc.CreateProjectParams{ID: projA, Slug: "lpw-pa", Name: "lpw-pa", CreatedBy: testSub, OrganizationID: orgA}); err != nil {
+		t.Fatal(err)
+	}
+	sctx := noteRequestSession(ctx, &Session{UserID: testSub})
+	wfAPI := NewWorkflowAPI(pool, nil)
+	mk := func(org pgtype.UUID, name string, inputs ...WorkflowDeclaredInputIn) {
+		in := &CreateWorkflowInput{OrgID: uuidString(org)}
+		in.Body.Name, in.Body.Inputs = name, inputs
+		if _, err := wfAPI.Create(sctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(orgA, "B flow", WorkflowDeclaredInputIn{Name: "issue", Label: "Issue", Required: true})
+	mk(orgA, "A flow")
+	mk(orgB, "Other org flow")
+	api := NewWorkflowRunAPI(pool, nil)
+	out, err := api.ListWorkflows(sctx, &ListProjectWorkflowsInput{ProjectID: uuidString(projA)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.Body.Workflows
+	if len(got) != 2 || got[0].Name != "A flow" || got[1].Name != "B flow" {
+		t.Fatalf("workflows = %+v, want A flow then B flow of the project's organization only", got)
+	}
+	if len(got[0].Inputs) != 0 || len(got[1].Inputs) != 1 || got[1].Inputs[0].Name != "issue" || !got[1].Inputs[0].Required {
+		t.Errorf("inputs = %+v / %+v", got[0].Inputs, got[1].Inputs)
+	}
+	// An unknown project is 404.
+	_, err = api.ListWorkflows(sctx, &ListProjectWorkflowsInput{ProjectID: uuidString(newID())})
+	var se interface{ GetStatus() int }
+	if !errors.As(err, &se) || se.GetStatus() != http.StatusNotFound {
+		t.Errorf("unknown project: %v, want 404", err)
+	}
+}

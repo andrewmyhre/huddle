@@ -14,8 +14,9 @@ import (
 // Manager holds neither (docs/roles.md).
 // No token holds either, and every handler refuses one.
 var (
-	workflowsRunInProject = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Run})
-	workflowRunsRead      = server.InProject(server.Permission{Resource: server.WorkflowRuns, Verb: server.Read})
+	workflowsRunInProject  = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Run})
+	workflowsReadInProject = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Read})
+	workflowRunsRead       = server.InProject(server.Permission{Resource: server.WorkflowRuns, Verb: server.Read})
 )
 
 const (
@@ -27,6 +28,12 @@ const (
 func registerWorkflowRuns(router *server.Router, a *server.WorkflowRunAPI) error {
 	tags := []string{"workflows"}
 	for _, err := range []error{
+		server.Register(router, server.Operation{
+			OperationID: "list-project-workflows", Method: http.MethodGet, Path: server.ProjectWorkflowsPath,
+			Summary:     "List the workflows a project can run",
+			Description: "The project's organization's workflows by name, each with its declared inputs and without its steps, for the project's Run form. This is the project-scoped counterpart of the organization's list: a person bound in the project only (a Contributor) reaches this and not that. Needs Workflows: Read" + workflowRunReadNeeds,
+			Tags:        tags, Permission: workflowsReadInProject,
+		}, a.ListWorkflows),
 		server.Register(router, server.Operation{
 			OperationID: "list-workflow-runs", Method: http.MethodGet, Path: server.ProjectWorkflowRunsPath,
 			Summary:     "List a project's workflow runs",

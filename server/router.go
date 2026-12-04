@@ -347,6 +347,7 @@ const (
 	OrganizationWorkflowsPath = OrganizationPath + "/workflows"
 	OrganizationWorkflowPath  = OrganizationWorkflowsPath + "/{workflowID}"
 	// A project's runs of its organization's workflows (IMM-3034).
+	ProjectWorkflowsPath         = ProjectPath + "/workflows"
 	ProjectWorkflowRunsPath      = ProjectPath + "/workflow-runs"
 	ProjectWorkflowRunPath       = ProjectWorkflowRunsPath + "/{runID}"
 	ProjectWorkflowRunCancelPath = ProjectWorkflowRunPath + "/cancel"

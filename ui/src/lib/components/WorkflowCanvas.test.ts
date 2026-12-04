@@ -286,8 +286,9 @@ describe('steps', () => {
 		const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement;
 		expect(box.maxLength).toBe(20000);
 		await fireEvent.input(box, { target: { value: 'new prompt' } });
+		await fireEvent.input(screen.getByLabelText(/^Profile/), { target: { value: ' reviewer ' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
-		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { prompt: 'new prompt', skill: '' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { prompt: 'new prompt', skill: '', profile: 'reviewer' }));
 	});
 
 	it('adds a step from an empty workflow', async () => {

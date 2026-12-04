@@ -286,6 +286,7 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/projects/{projectID}/integrations/config/{kind}":     true,
 		"/api/v1/projects/{projectID}/integrations/volumes/classes":   true,
 		// A project's workflow runs (IMM-3034).
+		"/api/v1/projects/{projectID}/workflows":                    true,
 		"/api/v1/projects/{projectID}/workflow-runs":                true,
 		"/api/v1/projects/{projectID}/workflow-runs/{runID}":        true,
 		"/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel": true,

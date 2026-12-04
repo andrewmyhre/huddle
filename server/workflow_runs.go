@@ -325,6 +325,8 @@ type workflowRunStore interface {
 	// such workflow.
 	Snapshot(ctx context.Context, project, workflow pgtype.UUID) (WorkflowRunSnapshot, error)
 	Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error)
+	// ListWorkflows is the organization's workflows by name.
+	ListWorkflows(ctx context.Context, org pgtype.UUID) ([]sqlc.Workflow, error)
 	List(ctx context.Context, p sqlc.ListWorkflowRunsParams) ([]sqlc.ListWorkflowRunsRow, error)
 	Get(ctx context.Context, project, id pgtype.UUID) (runRow, error)
 	Cancel(ctx context.Context, project, id pgtype.UUID, actor string) (sqlc.WorkflowRun, error)
@@ -699,5 +701,56 @@ func (a *WorkflowRunAPI) Cancel(ctx context.Context, in *WorkflowRunInput) (*Wor
 	}
 	out := &WorkflowRunOutput{}
 	out.Body.Run = runDetailOut(r)
+	return out, nil
+}
+
+// ProjectWorkflow is a workflow as the project's Run form needs it: what to
+// call it and what to ask for, without its steps or prompts.
+type ProjectWorkflow struct {
+	ID          string                  `json:"id" format:"uuid"`
+	Name        string                  `json:"name"`
+	Description string                  `json:"description" doc:"What the workflow is for; empty when none."`
+	Inputs      []WorkflowDeclaredInput `json:"inputs" doc:"The inputs a run takes, in order."`
+}
+
+// ListProjectWorkflowsInput names a project.
+type ListProjectWorkflowsInput struct {
+	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
+}
+
+// ListProjectWorkflowsOutput is the project's organization's workflows by name.
+type ListProjectWorkflowsOutput struct {
+	Body struct {
+		Workflows []ProjectWorkflow `json:"workflows"`
+	}
+}
+
+// ListWorkflows is GET /api/v1/projects/{projectID}/workflows: the workflows a
+// member of the project may run, so the Run form works for a person bound in
+// the project only (the organization route is reached only by an organization
+// binding).
+func (a *WorkflowRunAPI) ListWorkflows(ctx context.Context, in *ListProjectWorkflowsInput) (*ListProjectWorkflowsOutput, error) {
+	if err := refuseToken(ctx, "read workflows"); err != nil {
+		return nil, err
+	}
+	id, err := parseProjectID(in.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := a.store.GetProject(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNoSuchProject()
+	} else if err != nil {
+		return nil, a.internal(ctx, "read project", err)
+	}
+	rows, err := a.store.ListWorkflows(ctx, p.OrganizationID)
+	if err != nil {
+		return nil, a.internal(ctx, "list workflows", err)
+	}
+	out := &ListProjectWorkflowsOutput{}
+	out.Body.Workflows = make([]ProjectWorkflow, 0, len(rows))
+	for _, w := range rows {
+		out.Body.Workflows = append(out.Body.Workflows, ProjectWorkflow{ID: uuidString(w.ID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs)})
+	}
 	return out, nil
 }

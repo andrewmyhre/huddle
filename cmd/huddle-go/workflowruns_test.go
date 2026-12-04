@@ -63,12 +63,12 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 	}
 	routes := map[string]server.RouteInfo{}
 	for _, r := range router.Routes() {
-		if strings.Contains(r.Path, "/workflow-runs") {
+		if strings.Contains(r.Path, "/workflow-runs") || r.Path == "/api/v1/projects/{projectID}/workflows" {
 			routes[r.OperationID] = r
 		}
 	}
-	if len(routes) != 4 {
-		t.Fatalf("%d run routes, want 4: the control is broken", len(routes))
+	if len(routes) != 5 {
+		t.Fatalf("%d run routes, want 5: the control is broken", len(routes))
 	}
 	// Each route is at its path with exactly the permission its verb names, in the project.
 	wantPerm := map[string]struct {
@@ -76,10 +76,11 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 		resource     server.Resource
 		verb         server.Verb
 	}{
-		"list-workflow-runs":  {"GET", "/api/v1/projects/{projectID}/workflow-runs", server.WorkflowRuns, server.Read},
-		"get-workflow-run":    {"GET", "/api/v1/projects/{projectID}/workflow-runs/{runID}", server.WorkflowRuns, server.Read},
-		"start-workflow-run":  {"POST", "/api/v1/projects/{projectID}/workflow-runs", server.Workflows, server.Run},
-		"cancel-workflow-run": {"POST", "/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel", server.Workflows, server.Run},
+		"list-project-workflows": {"GET", "/api/v1/projects/{projectID}/workflows", server.Workflows, server.Read},
+		"list-workflow-runs":     {"GET", "/api/v1/projects/{projectID}/workflow-runs", server.WorkflowRuns, server.Read},
+		"get-workflow-run":       {"GET", "/api/v1/projects/{projectID}/workflow-runs/{runID}", server.WorkflowRuns, server.Read},
+		"start-workflow-run":     {"POST", "/api/v1/projects/{projectID}/workflow-runs", server.Workflows, server.Run},
+		"cancel-workflow-run":    {"POST", "/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel", server.Workflows, server.Run},
 	}
 	for id, w := range wantPerm {
 		r, ok := routes[id]
@@ -98,7 +99,7 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 		}
 	}
 	reads := []string{"list-workflow-runs", "get-workflow-run"}
-	all := append(append([]string{}, reads...), "start-workflow-run", "cancel-workflow-run")
+	all := append(append([]string{}, reads...), "start-workflow-run", "cancel-workflow-run", "list-project-workflows")
 	// Everyone who is a member of the project, or an organization role that
 	// inherits Contributor, reads and runs. The Workflow Manager holds
 	// Workflows: Read at the organization, which reaches every project of it,
@@ -107,9 +108,11 @@ func TestWorkflowRunRoutesPermissionMatrix(t *testing.T) {
 	// none of these routes, and it cannot start or cancel either. A Provider
 	// Manager and the install Admin reach none.
 	want := map[string][]string{
-		"contributor":      all,
-		"pm":               all,
-		"workflow-manager": nil,
+		"contributor": all,
+		"pm":          all,
+		// The Workflow Manager holds Workflows: Read, which reaches the project's
+		// workflow list (names and inputs, its own content) and nothing else here.
+		"workflow-manager": {"list-project-workflows"},
 		"org-manager":      all,
 		"org-admin":        all,
 		"provider-manager": nil,

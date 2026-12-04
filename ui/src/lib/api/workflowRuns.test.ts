@@ -33,6 +33,12 @@ describe('the workflow runs registry client (IMM-3034)', () => {
 		expect(await a.seen[1].json()).toEqual({ workflow_id: W, inputs: { issue: 'IMM-1' } });
 	});
 
+	it('lists the project’s workflows over the project route (IMM-3036)', async () => {
+		const a = answering(json(200, { workflows: [{ id: W, name: 'Issue flow', inputs: [] }] }));
+		expect(await workflowRunsRegistry('p', a.client).workflows()).toEqual([{ id: W, name: 'Issue flow', inputs: [] }]);
+		expect(`${a.seen[0].method} ${new URL(a.seen[0].url).pathname}`).toBe('GET /api/v1/projects/p/workflows');
+	});
+
 	it('reads a null list as empty and starts without inputs', async () => {
 		const a = answering(json(200, { runs: null, run: { id: R } }));
 		const reg = workflowRunsRegistry('p', a.client);

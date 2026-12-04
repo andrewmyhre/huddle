@@ -21,6 +21,11 @@ vi.mock('$lib/api', async (importOriginal) => ({
 	createSession: vi.fn()
 }));
 
+vi.mock('$lib/api/workflowRuns', async (importOriginal) => ({
+	...((await importOriginal()) as Record<string, unknown>),
+	workflowRunsRegistry: vi.fn(() => ({ workflows: vi.fn(async () => [{ id: 'w-1', name: 'Issue flow', inputs: [] }]), page: vi.fn(async () => ({ runs: [], nextBefore: undefined })), get: vi.fn() }))
+}));
+
 const org = (slug: string, id: string): Organization => ({ id, slug, name: slug, created_at: '', updated_at: '' }) as Organization;
 const defaultOrg = org('default', 'o-default');
 const acme = org('acme', 'o-acme');
@@ -384,5 +389,28 @@ describe('the Organizations section menu (IMM-2941)', () => {
 		expect(leftPane.current?.level).toBe('section');
 		cleanup();
 		expect(leftPane.current).toBeNull();
+	});
+});
+
+describe('the Workflows tab (IMM-3036)', () => {
+	const tabLink = () => screen.queryByRole('link', { name: 'Workflows' });
+
+	it('is shown to a Contributor and opens the Run list and the runs', async () => {
+		at('research', '?tab=workflows');
+		render(Page);
+		await screen.findByRole('heading', { name: 'Research' });
+		expect(tabLink()?.getAttribute('href')).toBe('/projects/research?tab=workflows&org=default');
+		expect(tabLink()?.getAttribute('aria-current')).toBe('page');
+		expect(await screen.findByRole('button', { name: /^Run Issue flow/ })).toBeTruthy();
+		expect(await screen.findByText('No runs yet.')).toBeTruthy();
+	});
+
+	it('is not shown to a Workflow Manager, who holds neither right in the project, and the link opens Sessions', async () => {
+		vi.mocked(getMe).mockResolvedValue(as('Workflow Manager', `org:${defaultOrg.id}`));
+		at('research', '?tab=workflows');
+		render(Page);
+		await screen.findByRole('heading', { name: 'Research' });
+		expect(tabLink()).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Run / })).toBeNull();
 	});
 });
