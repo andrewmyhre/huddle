@@ -490,19 +490,21 @@ type Heartbeat struct {
 	SentAt    time.Time `json:"sent_at"`
 }
 
-// RepoCloneReport is the harness's report of one linked repository: cloned
-// into the session, updated, or failed. The server stores it as a
-// "repo_clone" event, which Watch delivers to Handlers.RepoCloneReport.
+// RepoCloneReport is the harness's report of one linked repository: cloning
+// (it started), then cloned into the session, updated, or failed. The
+// server stores it as a "repo_clone" event, which Watch delivers to Handlers.RepoCloneReport.
 type RepoCloneReport struct {
 	EventMeta `json:"-"`
 	// Repository is the linked repository's "owner/name".
 	Repository string `json:"repository"`
 	// Path is where it lives in the session, /repos/<folder>.
 	Path string `json:"path"`
-	// Status is "cloned", "updated" or "failed".
+	// Status is "cloning" (progress, replaced by the final report of the
+	// same Repository and Path), "cloned", "updated" or "failed".
 	Status string `json:"status"`
-	// Reason says why a clone failed; empty otherwise. It never carries a
-	// token or a URL with credentials.
+	// Reason says why a clone failed, or that a "cloned" one retried an
+	// interrupted clone; empty otherwise. It never carries a token or a URL
+	// with credentials.
 	Reason string `json:"reason"`
 }
 

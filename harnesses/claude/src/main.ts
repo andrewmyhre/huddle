@@ -21,7 +21,7 @@ import { ALLOWED_TOOLS_ENV, answerFromWire, decisionFromWire, HOOK_NAMES, Runner
 import { SESSION_CONTEXT_ENV, refreshSessionContext, writeSessionContext } from './sessionContext.js';
 import { chooseSession } from './session.js';
 import { BranchWatcher } from './branch.js';
-import { cloneRepos, parseRepoClones, REPO_CLONES_ENV, sendRepoCloneReports } from './repoClone.js';
+import { cloneRepos, parseRepoClones, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
 import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
 import { WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
@@ -286,8 +286,12 @@ async function main(): Promise<number> {
   const repoClones = parseRepoClones(process.env[REPO_CLONES_ENV]);
   if (repoClones.ignored.length > 0) report(new Error(`${REPO_CLONES_ENV}: ignoring entries that could not be used: ${repoClones.ignored.join(', ')}`));
   if (repoClones.clones.length > 0 && !stopping) {
-    const reports = await cloneRepos(repoClones.clones, { scrub, log: (line) => process.stderr.write(`harness: ${scrub(line)}\n`) });
-    await sendRepoCloneReports(reports, (r) => hub.sendRepoCloneReport(r), () => stopping);
+    // Each report goes out as it is ready, so the session shows "Cloning x" while it runs (IMM-3043).
+    await cloneRepos(repoClones.clones, {
+      scrub,
+      log: (line) => process.stderr.write(`harness: ${scrub(line)}\n`),
+      onReport: (r) => sendRepoCloneReport(r, (x) => hub.sendRepoCloneReport(x), () => stopping),
+    });
   }
   await reportSharedEarly(sharedReason, (m) => hub.sendWorktreeReport(m), () => stopping);
   // At start, beside the session and never awaited: a slow git must not hold up its start. The stream

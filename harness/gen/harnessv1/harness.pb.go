@@ -3041,9 +3041,11 @@ type RepoCloneReport struct {
 	Repository string `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
 	// path is where it lives in the session, /repos/<folder>.
 	Path string `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	// status is "cloned", "updated" or "failed".
+	// status is "cloning" (progress, sent as the clone starts and replaced by
+	// the outcome), "cloned", "updated" or "failed".
 	Status string `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
-	// reason says why a clone failed. It never carries a token or a URL with
+	// reason says why a clone failed, or that a cloned one retried an
+	// interrupted clone. It never carries a token or a URL with
 	// credentials: the harness scrubs it, and the server scrubs it again.
 	Reason        string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
