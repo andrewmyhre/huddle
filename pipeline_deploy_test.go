@@ -593,15 +593,19 @@ func checkAPIClaimPolicy(t *testing.T, e deployEnv) {
 	if len(pol.MatchConditions) != 1 || pol.MatchConditions[0].Expression != "request.userInfo.username == '"+e.apiUser()+"'" {
 		t.Errorf("matchConditions = %+v, want the huddle-go-api ServiceAccount only", pol.MatchConditions)
 	}
-	if len(pol.Variables) != 1 || pol.Variables[0].Expression != "request.operation == 'DELETE' ? oldObject : object" {
-		t.Errorf("variables = %+v, want the stored claim on DELETE", pol.Variables)
+	if len(pol.Variables) != 2 || pol.Variables[0].Expression != "request.operation == 'DELETE' ? oldObject : object" ||
+		pol.Variables[1].Expression != "['longhorn']" {
+		t.Errorf("variables = %+v, want the stored claim on DELETE, then the allowed volume classes", pol.Variables)
 	}
-	if len(pol.Validations) != 1 {
-		t.Fatalf("validations = %d, want 1", len(pol.Validations))
+	if len(pol.Validations) != 2 {
+		t.Fatalf("validations = %d, want 2", len(pol.Validations))
+	}
+	if cv := pol.Validations[1].Expression; !strings.Contains(cv, "object.spec.storageClassName in variables.allowedVolumeClasses") {
+		t.Errorf("second validation does not check the volume class allow-list: %s", cv)
 	}
 	v := pol.Validations[0].Expression
 	for _, w := range []string{
-		"'^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions)$'",
+		"'^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions|vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?)$'",
 		"variables.claim.metadata.labels['huddle-go/project'] == variables.claim.metadata.name.substring(8, 44)",
 	} {
 		if !strings.Contains(v, w) {
