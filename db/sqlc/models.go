@@ -334,6 +334,18 @@ type ProjectInstructionRevision struct {
 	PreviousBody string
 }
 
+type ProjectIntegrationConfig struct {
+	ID                pgtype.UUID
+	ProjectID         pgtype.UUID
+	IntegrationID     pgtype.UUID
+	Config            []byte
+	SecretsCiphertext []byte
+	SecretsVersion    int32
+	UpdatedBy         string
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+}
+
 type ProjectIntegrationLink struct {
 	ID            pgtype.UUID
 	ProjectID     pgtype.UUID
@@ -681,16 +693,18 @@ type UserClaudeSubscription struct {
 }
 
 type UserIntegrationConnection struct {
-	ID               pgtype.UUID
-	UserID           string
-	IntegrationID    pgtype.UUID
-	ExternalID       string
-	ExternalLabel    string
-	Scopes           []string
-	TokensCiphertext []byte
-	Status           string
-	CreatedAt        pgtype.Timestamptz
-	UpdatedAt        pgtype.Timestamptz
+	ID                      pgtype.UUID
+	UserID                  string
+	IntegrationID           pgtype.UUID
+	ExternalID              string
+	ExternalLabel           string
+	Scopes                  []string
+	TokensCiphertext        []byte
+	Status                  string
+	CreatedAt               pgtype.Timestamptz
+	UpdatedAt               pgtype.Timestamptz
+	Config                  []byte
+	ConfigSecretsCiphertext []byte
 }
 
 type UserSetting struct {

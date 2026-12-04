@@ -25,18 +25,28 @@ import (
 // 3.3 and 3.4): the routes under /api/v1/orgs/{orgID}/integrations that
 // install, change and remove one organization_integrations row per kind. The
 // core owns the row, the sealing and the audit; an integrations.Integration
-// (looked up by kind in the registry) says which fields it has, which are
-// secret, and its own validation.
+// (looked up by kind in the registry) gives the JSON Schema of its org level,
+// which properties are secret (writeOnly) or server-set (readOnly), and its
+// own validation. A kind lists the levels it needs (global, org, project,
+// user, IMM-3025); this file is the org level, integrationlevel.go holds what
+// the levels share, and the project and user levels are in
+// projectintegrationconfig.go and userintegrations.go.
+//
+// Kinds can depend on each other (integrations.Integration.Requires): a kind
+// is not installed or enabled while one it requires is not installed and
+// enabled in the same organization, and a kind is not disabled or removed
+// while an enabled kind requires it. Both checks run inside the organization
+// lock below, so two saves cannot cross.
 //
 // Reading needs OrganizationIntegrations: Read, replacing one Patch (an
 // Organization Admin or Owner holds Create and Delete too; the one PUT route
 // installs and changes, so it is guarded by Patch) and removing one Delete.
 // No token holds any of them.
 //
-// Secrets are write-only. All of an integration's secret fields are one JSON
+// Secrets are write-only. All of an integration's secret properties are one JSON
 // object sealed as one secretbox into secrets_ciphertext, bound to the row id
 // and the column by integrationAAD, and opened only for the integration's own
-// use. An answer says only which secret fields are stored (secrets_set). A PUT
+// use. An answer says only which secret properties are stored (secrets_set). A PUT
 // that leaves a secret out keeps the stored one.
 //
 // A field marked ServerSet (and the GitHub installation id and Slack team id,
@@ -108,13 +118,13 @@ func (s pgOrganizationIntegrationStore) inTx(ctx context.Context, fn func(organi
 }
 
 // OrganizationIntegration is one installed integration as read. No secret is
-// in it: secrets_set names the secret fields that have a stored value.
+// in it: secrets_set names the secret properties that have a stored value.
 type OrganizationIntegration struct {
 	ID         string         `json:"id"`
 	Kind       string         `json:"kind"`
 	Enabled    bool           `json:"enabled"`
-	Config     map[string]any `json:"config" doc:"The public fields."`
-	SecretsSet []string       `json:"secrets_set" doc:"The names of the secret fields that have a stored value. A secret is never returned."`
+	Config     map[string]any `json:"config" doc:"The public properties of the org-level schema."`
+	SecretsSet []string       `json:"secrets_set" doc:"The names of the secret properties that have a stored value. A secret is never returned."`
 	UpdatedBy  string         `json:"updated_by"`
 	CreatedAt  time.Time      `json:"created_at"`
 	UpdatedAt  time.Time      `json:"updated_at"`
@@ -148,9 +158,9 @@ type SetOrganizationIntegrationInput struct {
 	OrgID string `path:"orgID" doc:"The organization's id or its slug."`
 	Kind  string `path:"kind" doc:"The integration kind: github, email, slack or google."`
 	Body  struct {
-		Enabled *bool             `json:"enabled,omitempty" doc:"Default true. A disabled integration is kept and acts for no one."`
-		Config  map[string]any    `json:"config,omitempty" doc:"The integration's public fields, by name. Replaces the stored config, except the fields the server sets."`
-		Secrets map[string]string `json:"secrets,omitempty" doc:"The integration's secret fields, by name. Write-only. A field left out keeps its stored value."`
+		Enabled *bool             `json:"enabled,omitempty" doc:"Default true. A disabled integration is kept and acts for no one. Enabling or installing is refused while a kind it requires is not installed and enabled; disabling is refused while an enabled kind requires it."`
+		Config  map[string]any    `json:"config,omitempty" doc:"The public properties of the kind's org-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly)."`
+		Secrets map[string]string `json:"secrets,omitempty" doc:"The secret (writeOnly) properties of the org-level schema, by name. Write-only. A property left out or empty keeps its stored value."`
 	}
 }
 
@@ -160,6 +170,16 @@ type OrganizationIntegrationsAPI struct {
 	box   *secretbox.Box
 	reg   *integrations.Registry
 	log   *zap.Logger
+	// global is the deploy config loaded at startup; only its status is ever
+	// shown. Nil means none.
+	global *integrations.GlobalConfig
+}
+
+// WithGlobal sets the loaded global config, whose presence and validity the
+// kinds route reports (never its values).
+func (a *OrganizationIntegrationsAPI) WithGlobal(g *integrations.GlobalConfig) *OrganizationIntegrationsAPI {
+	a.global = g
+	return a
 }
 
 // NewOrganizationIntegrationsAPI returns the handlers. pool is used only when
@@ -209,23 +229,11 @@ func (a *OrganizationIntegrationsAPI) sealSecrets(id pgtype.UUID, m map[string]s
 	if a.box == nil {
 		return nil, errors.New("no credentials key")
 	}
-	plain, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	return a.box.Seal(plain, integrationAAD(id, integrationColSecrets))
+	return sealMap(a.box, integrationAAD(id, integrationColSecrets), m)
 }
 
 func (a *OrganizationIntegrationsAPI) openSecrets(r sqlc.OrganizationIntegration) (map[string]string, error) {
-	if a.box == nil {
-		return nil, errors.New("no credentials key")
-	}
-	plain, err := a.box.Open(r.SecretsCiphertext, integrationAAD(r.ID, integrationColSecrets))
-	if err != nil {
-		return nil, err
-	}
-	m := map[string]string{}
-	return m, json.Unmarshal(plain, &m)
+	return openMap(a.box, integrationAAD(r.ID, integrationColSecrets), r.SecretsCiphertext)
 }
 
 // integrationFor is the registered integration for kind, or a 404.
@@ -242,10 +250,6 @@ func quoteKind(k string) string {
 		return "that name"
 	}
 	return `"` + k + `"`
-}
-
-func serverSetField(kind string, f integrations.Field) bool {
-	return f.ServerSet || reservedServerSet[kind][f.Name]
 }
 
 func validIntegrationSecret(s string) bool {
@@ -317,30 +321,14 @@ func (a *OrganizationIntegrationsAPI) Set(ctx context.Context, in *SetOrganizati
 	if err != nil {
 		return nil, err
 	}
-	fields := map[string]integrations.Field{}
-	for _, f := range integ.Config().Fields {
-		fields[f.Name] = f
+	// A kind that does not list the org level is still installed and enabled
+	// per organization (a project-only kind), with no config: its schema is the
+	// empty object, so any property is refused.
+	sc, ok := a.reg.Schema(in.Kind, integrations.LevelOrg)
+	if !ok {
+		sc = noConfigSchema
 	}
 	b := &in.Body
-	for name := range b.Config {
-		f, known := fields[name]
-		switch {
-		case !known && reservedServerSet[in.Kind][name]:
-			return nil, errIntegration("config." + name + " is set by the server, not by a request")
-		case !known || f.Secret:
-			return nil, errIntegration("config has no field " + quoteKind(name) + ": secret fields go in secrets")
-		case serverSetField(in.Kind, f):
-			return nil, errIntegration("config." + name + " is set by the server, not by a request")
-		}
-	}
-	for name, v := range b.Secrets {
-		if f, known := fields[name]; !known || !f.Secret {
-			return nil, errIntegration("secrets has no field " + quoteKind(name))
-		}
-		if !validIntegrationSecret(v) && v != "" {
-			return nil, errIntegration("secrets." + name + " is too long or has a control character")
-		}
-	}
 	enabled := b.Enabled == nil || *b.Enabled
 
 	var out *OrganizationIntegrationOutput
@@ -361,60 +349,28 @@ func (a *OrganizationIntegrationsAPI) Set(ctx context.Context, in *SetOrganizati
 				return a.internal(ctx, "mint integration id", err)
 			}
 		}
-		// The public config: the request's, with what the server set kept.
-		cfg := map[string]any{}
-		for k, v := range b.Config {
-			cfg[k] = v
-		}
+		var old map[string]any
+		var stored map[string]string
 		if had {
-			var old map[string]any
-			if err := json.Unmarshal(prev.Config, &old); err != nil {
+			if old, err = publicOf(prev.Config); err != nil {
 				return a.internal(ctx, "read the stored config", err)
 			}
-			for name, f := range fields {
-				if v, ok := old[name]; ok && serverSetField(in.Kind, f) {
-					cfg[name] = v
-				}
-			}
-			for name := range reservedServerSet[in.Kind] {
-				if v, ok := old[name]; ok {
-					cfg[name] = v
-				}
-			}
-		}
-		// The secrets: the request's, else the stored ones.
-		var stored map[string]string
-		if had && len(prev.SecretsCiphertext) > 0 {
 			if stored, err = a.openSecrets(prev); err != nil {
 				return a.internal(ctx, "open the stored integration secrets", err)
 			}
 		}
-		secrets := map[string]string{}
-		for name, f := range fields {
-			if !f.Secret {
-				if f.Required && !serverSetField(in.Kind, f) {
-					if _, ok := cfg[name]; !ok {
-						return errIntegration("config." + name + " is required")
-					}
-				}
-				continue
-			}
-			switch {
-			case b.Secrets[name] != "":
-				secrets[name] = b.Secrets[name]
-			case stored[name] != "":
-				secrets[name] = stored[name]
-			case f.Required:
-				return errIntegration("secrets." + name + " is required: none is stored")
-			}
+		if err := a.checkRequires(ctx, tx, org, in.Kind, integ, had && prev.Enabled, enabled); err != nil {
+			return err
 		}
-		raw, err := json.Marshal(cfg)
-		if err != nil || len(raw) > maxIntegrationConfig {
-			return errIntegration("config is not valid JSON or is too large")
+		doc, err := resolveLevel(ctx, integ, integrations.LevelOrg, sc, levelRequest{Config: b.Config, Secrets: b.Secrets}, old, stored)
+		if err != nil {
+			return err
 		}
-		if err := integ.Validate(ctx, integrations.Config{Public: cfg, Secrets: secrets}); err != nil {
-			return errIntegration(redactSecrets(err.Error(), secrets))
+		raw, err := json.Marshal(doc.Public)
+		if err != nil {
+			return a.internal(ctx, "encode the config", err)
 		}
+		secrets := doc.Secrets
 		arg := sqlc.UpsertOrganizationIntegrationParams{ID: id, OrganizationID: org, Kind: in.Kind, Enabled: enabled, Config: raw,
 			SecretsVersion: integrationSecretsVersion, UpdatedBy: s.UserID}
 		if len(secrets) > 0 {
@@ -457,6 +413,14 @@ func (a *OrganizationIntegrationsAPI) Delete(ctx context.Context, in *Organizati
 		return nil, err
 	}
 	err = a.store.inTx(ctx, func(tx organizationIntegrationTx) error {
+		if _, err := tx.LockOrganizationForIntegrations(ctx, org); errors.Is(err, pgx.ErrNoRows) {
+			return errNoSuchOrganization()
+		} else if err != nil {
+			return a.internal(ctx, "lock organization", err)
+		}
+		if err := a.refuseWhileRequired(ctx, tx, org, in.Kind); err != nil {
+			return err
+		}
 		n, err := tx.DeleteOrganizationIntegration(ctx, sqlc.DeleteOrganizationIntegrationParams{OrganizationID: org, Kind: in.Kind})
 		if err != nil {
 			return a.internal(ctx, "delete the organization integration", err)
@@ -499,26 +463,79 @@ func redactSecrets(text string, secrets map[string]string) string {
 	return text
 }
 
-// IntegrationField is one field of an integration kind's schema, as the
-// settings screen draws it.
-type IntegrationField struct {
-	Name      string `json:"name"`
-	Label     string `json:"label"`
-	Secret    bool   `json:"secret" doc:"Write-only: the server stores it sealed and never returns it."`
-	Required  bool   `json:"required"`
-	ServerSet bool   `json:"server_set" doc:"Set by the server (a provider account bound through the provider's own callback), never by a request. Shown read-only."`
+// noConfigSchema is the schema of a level a kind does not list: an object with
+// no properties.
+var noConfigSchema = func() *integrations.Schema {
+	sc, err := integrations.CompileSchema(json.RawMessage(`{"type":"object","properties":{}}`))
+	if err != nil {
+		panic(err)
+	}
+	return sc
+}()
+
+// checkRequires refuses installing or enabling a kind whose required kinds are
+// not all installed and enabled in the organization. It runs inside the
+// organization lock, and only on the transition into enabled (a new row, or a
+// disabled one turned on) and the transition out of it.
+func (a *OrganizationIntegrationsAPI) checkRequires(ctx context.Context, tx organizationIntegrationTx, org pgtype.UUID, kind string,
+	integ integrations.Integration, wasEnabled, enabled bool) error {
+	switch {
+	case enabled && !wasEnabled:
+		for _, req := range integ.Requires() {
+			row, err := tx.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: req})
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !row.Enabled) {
+				return errIntegration(quoteKind(kind) + " requires " + quoteKind(req) + ", which is not installed and enabled in this organization")
+			} else if err != nil {
+				return a.internal(ctx, "read the organization integration", err)
+			}
+		}
+	case !enabled && wasEnabled:
+		return a.refuseWhileRequired(ctx, tx, org, kind)
+	}
+	return nil
+}
+
+// refuseWhileRequired is a 422 while an enabled integration of the
+// organization requires kind: kind cannot be disabled or removed from under it.
+func (a *OrganizationIntegrationsAPI) refuseWhileRequired(ctx context.Context, tx organizationIntegrationTx, org pgtype.UUID, kind string) error {
+	for _, dep := range a.reg.Dependants(kind) {
+		row, err := tx.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: dep})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return a.internal(ctx, "read the organization integration", err)
+		}
+		if row.Enabled {
+			return errIntegration(quoteKind(kind) + " is required by " + quoteKind(dep) + ", which is enabled: disable " + quoteKind(dep) + " first")
+		}
+	}
+	return nil
+}
+
+// IntegrationLevel is one level a kind is configured at.
+type IntegrationLevel struct {
+	Level  string         `json:"level" enum:"global,org,project,user" doc:"global is deploy config (never stored or returned); org, project and user are stored per organization, project and person."`
+	Schema map[string]any `json:"schema" doc:"A JSON Schema (draft 2020-12) object for the level's config. A property with writeOnly true is a secret: send it in secrets, it is stored sealed and never returned. A property with readOnly true is set by the server only."`
+}
+
+// IntegrationGlobalStatus is all the API says about a kind's global config.
+type IntegrationGlobalStatus struct {
+	Present bool `json:"present" doc:"Whether the deployment supplied any global config or secrets for the kind."`
+	Valid   bool `json:"valid" doc:"Whether what was supplied passed the kind's global schema and rules. The values are never returned."`
 }
 
 // IntegrationKind is one kind this build can install.
 type IntegrationKind struct {
-	Kind        string             `json:"kind"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	Icon        string             `json:"icon,omitempty"`
-	DocsURL     string             `json:"docs_url,omitempty"`
-	AuthModel   string             `json:"auth_model" doc:"keys, app_install, org_oauth or user_oauth."`
-	Fields      []IntegrationField `json:"fields"`
-	Linkable    bool               `json:"linkable" doc:"Whether a project can link resources of this kind (a repository, a channel)."`
+	Kind        string                   `json:"kind"`
+	Name        string                   `json:"name"`
+	Description string                   `json:"description"`
+	Icon        string                   `json:"icon,omitempty"`
+	DocsURL     string                   `json:"docs_url,omitempty"`
+	AuthModel   string                   `json:"auth_model" doc:"keys, app_install, org_oauth or user_oauth."`
+	Levels      []IntegrationLevel       `json:"levels" doc:"The levels the kind is configured at, widest first, each with its schema. A level not listed shows nothing."`
+	Requires    []string                 `json:"requires" doc:"Kinds that must be installed and enabled in the organization before this one can be installed or enabled."`
+	Global      *IntegrationGlobalStatus `json:"global,omitempty" doc:"Present only when the kind lists the global level."`
+	Linkable    bool                     `json:"linkable" doc:"Whether a project can link resources of this kind (a repository, a channel)."`
 }
 
 // IntegrationKindsOutput is the answer of GET .../integrations/kinds.
@@ -529,8 +546,9 @@ type IntegrationKindsOutput struct {
 }
 
 // Kinds is GET /api/v1/orgs/{orgID}/integrations/kinds: the kinds this build
-// can install and each one's field schema, so a settings screen knows which
-// inputs to draw and which are secret or server-set.
+// can install, the levels each is configured at with that level's JSON Schema,
+// and what each requires, so a settings screen knows which inputs to draw and
+// which are secret or server-set.
 func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *OrganizationIntegrationsInput) (*IntegrationKindsOutput, error) {
 	if _, err := routeOrganization(ctx, in.OrgID); err != nil {
 		return nil, err
@@ -544,13 +562,24 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 		}
 		d := i.Display()
 		k := IntegrationKind{Kind: kind, Name: d.Name, Description: d.Description, Icon: d.Icon, DocsURL: d.DocsURL,
-			AuthModel: string(i.AuthModel()), Fields: []IntegrationField{}}
+			AuthModel: string(i.AuthModel()), Levels: []IntegrationLevel{}, Requires: append([]string{}, i.Requires()...)}
 		if k.Name == "" {
 			k.Name = kind
 		}
-		for _, f := range i.Config().Fields {
-			k.Fields = append(k.Fields, IntegrationField{Name: f.Name, Label: f.Label, Secret: f.Secret, Required: f.Required,
-				ServerSet: serverSetField(kind, f)})
+		for _, l := range integrations.AllLevels {
+			sc, ok := a.reg.Schema(kind, l)
+			if !ok {
+				continue
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(sc.Raw(), &doc); err != nil {
+				return nil, a.internal(ctx, "read an integration schema", err)
+			}
+			k.Levels = append(k.Levels, IntegrationLevel{Level: string(l), Schema: doc})
+			if l == integrations.LevelGlobal {
+				st := a.global.Status(kind)
+				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid}
+			}
 		}
 		_, k.Linkable = i.(integrations.Linker)
 		out.Body.Kinds = append(out.Body.Kinds, k)

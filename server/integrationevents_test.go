@@ -40,10 +40,14 @@ type evReceiver struct {
 	failure error
 }
 
-func (e *evReceiver) Kind() string                                        { return integrations.KindGitHub }
-func (e *evReceiver) Display() integrations.Display                       { return integrations.Display{} }
-func (e *evReceiver) Config() integrations.ConfigSchema                   { return integrations.ConfigSchema{} }
-func (e *evReceiver) Validate(context.Context, integrations.Config) error { return nil }
+func (e *evReceiver) Kind() string                              { return integrations.KindGitHub }
+func (e *evReceiver) Display() integrations.Display             { return integrations.Display{} }
+func (e *evReceiver) Levels() []integrations.Level              { return nil }
+func (e *evReceiver) Schema(integrations.Level) json.RawMessage { return nil }
+func (e *evReceiver) Requires() []integrations.Kind             { return nil }
+func (e *evReceiver) Validate(context.Context, integrations.Level, integrations.Config) error {
+	return nil
+}
 func (e *evReceiver) Test(context.Context, integrations.Host, integrations.Config) (integrations.TestResult, error) {
 	return integrations.TestResult{}, nil
 }

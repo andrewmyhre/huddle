@@ -1329,7 +1329,7 @@ var (
 
 // registerOrganizationIntegrations registers an organization's integration routes.
 func registerOrganizationIntegrations(router *server.Router, a *server.OrganizationIntegrationsAPI) error {
-	const never = " The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused."
+	const never = " The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused."
 	for _, x := range []struct {
 		op server.Operation
 		h  func(*server.Router, server.Operation) error
@@ -1349,7 +1349,7 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 		{server.Operation{
 			OperationID: "list-organization-integration-kinds", Method: http.MethodGet, Path: server.OrganizationIntegrationKindsPath,
 			Summary:     "List the integration kinds an organization can install",
-			Description: "The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
+			Description: "The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
 			Permission:  organizationIntegrationsRead,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Kinds) }},
 		{server.Operation{
@@ -1410,6 +1410,24 @@ func registerProjectIntegrations(router *server.Router, a *server.ProjectIntegra
 			Permission:  projectIntegrationsCreate, DefaultStatus: http.StatusCreated,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Create) }},
 		{server.Operation{
+			OperationID: "get-project-integration-config", Method: http.MethodGet, Path: server.ProjectIntegrationConfigPath,
+			Summary:     "Read the project's config for an integration",
+			Description: "The project's own saved values for the kind's project-level JSON Schema, and which secret properties are set (never a secret). Empty and configured false when nothing is saved. 404 while the organization has not installed the kind, 422 while it is turned off or does not list the project level. Needs ProjectIntegrations: Read in the project (every member)." + never,
+			Permission:  projectIntegrationsRead,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.GetConfig) }},
+		{server.Operation{
+			OperationID: "set-project-integration-config", Method: http.MethodPut, Path: server.ProjectIntegrationConfigPath,
+			Summary:     "Save the project's config for an integration",
+			Description: "Replaces the project's public config and sets the secrets given; a secret left out or empty keeps its stored value. Validated against the kind's project-level JSON Schema (422 with the failing properties; secrets are sealed and never echoed). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager)." + never,
+			Permission:  projectIntegrationsCreate,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.SetConfig) }},
+		{server.Operation{
+			OperationID: "delete-project-integration-config", Method: http.MethodDelete, Path: server.ProjectIntegrationConfigPath,
+			Summary:     "Remove the project's config for an integration",
+			Description: "Deletes the saved config and its sealed secrets; 404 when none is saved. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager)." + never,
+			Permission:  projectIntegrationsDelete,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.DeleteConfig) }},
+		{server.Operation{
 			OperationID: "delete-project-integration-link", Method: http.MethodDelete, Path: server.ProjectIntegrationLinkPath,
 			Summary:     "Unlink a resource from the project",
 			Description: "Removes one link of the project; 404 for a link the project does not have. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager)." + never,
@@ -1440,6 +1458,12 @@ func registerUserIntegrations(router *server.Router, a *server.UserIntegrationsA
 			Description: "The accounts you have connected to an organization's integration (your Google account, your Slack user): the kind, the account label, the scopes and the status." + own,
 			Permission:  server.Authenticated,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.List) }},
+		{server.Operation{
+			OperationID: "set-my-integration-config", Method: http.MethodPut, Path: server.MeIntegrationPath,
+			Summary:     "Save your own config for an integration",
+			Description: "Replaces your public values and sets the secrets given for the kind's user-level JSON Schema; a secret left out or empty keeps its stored value. 422 for a kind that does not list the user level or is turned off, and for values the schema refuses. No answer carries a secret." + own,
+			Permission:  server.Authenticated,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.SetConfig) }},
 		{server.Operation{
 			OperationID: "revoke-my-integration-connection", Method: http.MethodDelete, Path: server.MeIntegrationPath,
 			Summary:     "Revoke one of your integration connections",

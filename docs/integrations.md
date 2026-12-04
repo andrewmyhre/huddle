@@ -1,32 +1,59 @@
 # Organization integrations
 
-The routes that install and configure an organization's integrations (IMM-2995, epic IMM-2989, ADR 0004 sections 3.3 and 3.4). The table is `organization_integrations` (migration 000086, one row per organization and kind). An `integrations.Integration` (the registry, by kind) says which fields it has, which are secret and its own validation; the core in `server/organizationintegrations.go` owns the row, the sealing and the audit.
+The routes that install and configure an organization's integrations (IMM-2995, epic IMM-2989, ADR 0004 sections 3.3 and 3.4). The table is `organization_integrations` (migration 000086, one row per organization and kind). An `integrations.Integration` (the registry, by kind) says which levels it needs, a JSON Schema for each (secrets marked `writeOnly`, server-set properties `readOnly`) and its own validation; see *Levels* below; the core in `server/organizationintegrations.go` owns the row, the sealing and the audit.
 
 | Route | Permission | Notes |
 |---|---|---|
 | `GET /api/v1/orgs/{orgID}/integrations` | `OrganizationIntegrations: Read` | `{integrations: [...]}`, installed kinds only |
-| `GET /api/v1/orgs/{orgID}/integrations/kinds` | `OrganizationIntegrations: Read` | `{kinds: [...]}`, the registered kinds with their field schemas (IMM-2999); empty while none is compiled in |
+| `GET /api/v1/orgs/{orgID}/integrations/kinds` | `OrganizationIntegrations: Read` | `{kinds: [...]}`, the registered kinds with their levels and schemas, requirements and global status (IMM-2999, IMM-3025); empty while none is compiled in |
 | `GET /api/v1/orgs/{orgID}/integrations/{kind}` | `OrganizationIntegrations: Read` | 404 while not installed |
 | `PUT /api/v1/orgs/{orgID}/integrations/{kind}` | `OrganizationIntegrations: Patch` | install or replace; 404 for an unregistered kind, 409 for a GitHub installation or Slack team another organization holds, 422 names the rule broken |
 | `DELETE /api/v1/orgs/{orgID}/integrations/{kind}` | `OrganizationIntegrations: Delete` | removes the row and its project links; 404 while not installed |
 
-An answer is `{id, kind, enabled, config, secrets_set, updated_by, created_at, updated_at}`. `config` is the public fields; `secrets_set` names the secret fields that have a value. A secret is never returned.
+An answer is `{id, kind, enabled, config, secrets_set, updated_by, created_at, updated_at}`. `config` is the public properties of the org-level schema; `secrets_set` names the secret (`writeOnly`) properties that have a value. A secret is never returned.
 
 ## Secrets
 
-A PUT carries `config` (public fields, by name) and `secrets` (secret fields, by name). All of an integration's secret fields are one JSON object sealed as one secretbox into `secrets_ciphertext`, with the additional data `integrationAAD(row id, "secrets")`, so a box moved to another integration's row does not open. A secret left out keeps its stored value (an empty string counts as left out); a required secret with none stored is 422. To clear one, remove the integration. Unlike the email backend, no destination check ties a kept secret to unchanged fields: the framework cannot know which public fields a secret is sent to, so an integration whose secret must not follow a changed destination checks that in its `Validate` (which sees the kept secrets).
+A PUT carries `config` (public properties, by name) and `secrets` (secret properties, by name). All of an integration's secret properties are one JSON object sealed as one secretbox into `secrets_ciphertext`, with the additional data `integrationAAD(row id, "secrets")`, so a box moved to another integration's row does not open. A secret left out keeps its stored value (an empty string counts as left out); a required secret with none stored is 422. To clear one, remove the integration: clearing a single secret by sending an empty value is not supported (an empty value keeps it), a known limitation at every level. Unlike the email backend, no destination check ties a kept secret to unchanged fields: the framework cannot know which public fields a secret is sent to, so an integration whose secret must not follow a changed destination checks that in its `Validate` (which sees the kept secrets).
 
 ## Server-set fields
 
-`integrations.Field.ServerSet` marks a public field only the server writes. A request that names one is 422, and a save keeps the stored value. Whatever an integration declares, `installation_id` for GitHub and `team_id` for Slack are server-set: the binding to a GitHub installation happens only through GitHub's setup callback (ADR 0004 G1), so no route takes a typed installation id as proof of ownership.
+A property whose schema says `"readOnly": true` is public and written only by the server (it is never required of a request). A request that names one is 422, and a save keeps the stored value. Whatever an integration declares, `installation_id` for GitHub and `team_id` for Slack are server-set: the binding to a GitHub installation happens only through GitHub's setup callback (ADR 0004 G1), so no route takes a typed installation id as proof of ownership.
+
+## Schema rules the core enforces
+
+`writeOnly` and `readOnly` are honoured only on a direct top-level property. A schema that puts either anywhere else (inside an object or array item, `$defs`, `allOf`/`anyOf`/`oneOf`, `if`/`then`, `additionalProperties`) or uses any `$ref`, `$dynamicRef` or `$recursiveRef` is refused when the kind is registered, because a nested flag would be stored and returned as ordinary public JSON. The compiler loads nothing from `file://` or the network. A 422 from schema validation reports `/path: keyword` for each failure (and the property names a `required` is missing), never a value: kept secrets are part of the validated document, so the validator's own message text is not used. A save keeps only the stored secrets the schema declares now.
 
 ## Audit
 
 Each save and removal writes an `organization_audit_events` row in the same transaction (kind `integration`, action `set` or `delete`, the integration kind as subject), never carrying a secret.
 
+## Levels (IMM-3025)
+
+A kind lists the levels it needs, any subset of four, and a JSON Schema (draft 2020-12, an object schema) for each. The schema is compiled when the kind is registered, so a schema that does not compile, a secret that is not a string, a `required` name that is not a property, an unknown or repeated level or a kind that requires itself is refused at startup. The validator is `github.com/santhosh-tekuri/jsonschema/v6`, already a dependency (structured output), so no new module.
+
+| Level | Stored in | Written by | Read by |
+|---|---|---|---|
+| `global` | nowhere: deploy config at startup | the deployment | server code only (`GlobalConfig.Config`); the kinds route says present and valid, never a value |
+| `org` | `organization_integrations` (`config`, sealed `secrets_ciphertext`) | `PUT /api/v1/orgs/{orgID}/integrations/{kind}`, `OrganizationIntegrations: Patch` | `GET`, `OrganizationIntegrations: Read` |
+| `project` | `project_integration_configs` (migration 000091, one row per project and integration; cascades with either) | `PUT /api/v1/projects/{projectID}/integrations/config/{kind}`, `ProjectIntegrations: Create` (nobody holds Patch); `DELETE` needs Delete | `GET` the same path, and `configurable` on the project list, `ProjectIntegrations: Read` |
+| `user` | columns `config` and `config_secrets_ciphertext` of `user_integration_connections` | `PUT /api/v1/me/integrations/{connectionID}` (Authenticated, own connection only) | `GET /api/v1/me/integrations` |
+
+Every write at every level goes the same way: the request is `{config, secrets}`; a name the schema does not declare, a secret in `config`, a public value in `secrets` or a `readOnly` property is 422; the stored secrets a request leaves out (or sends empty) are kept; server-set values are kept; the whole document (public and secrets together) is validated against the level's schema (422 naming the failing properties and keywords, never a value of a secret); then the kind's own `Validate(ctx, level, cfg)` runs, with secrets redacted from its message. Secrets are returned only as `secrets_set`, a list of names.
+
+Each level's secrets are one JSON object sealed as one secretbox bound to the row id and a column under that level's own domain string: `huddle-go/org-integration/v1:` (column `secrets`), `huddle-go/project-integration/v1:` (`secrets`) and `huddle-go/user-integration/v1:` (`config_secrets`, beside the tokens' `tokens`). A box moved to another row, column or level does not open.
+
+A kind that does not list the org level can still be installed (and so enabled and required) with an empty config; any property is 422.
+
+**Global config** comes from the environment only, read once at startup for each registered kind that lists `global`: `HUDDLE_INTEGRATION_<KIND>_CONFIG` (JSON object), `HUDDLE_INTEGRATION_<KIND>_SECRETS` (JSON object of strings) or, when that is empty, `HUDDLE_INTEGRATION_<KIND>_SECRETS_FILE` (a mounted file with the same object). It is checked like any level. A kind whose supplied config fails is held as invalid (logged with the reason, no secret value) and does not stop the server. A user connection for the user level needs the connection row, so a kind whose user level has settings but no provider sign-in would need a connection-less row, which is not built.
+
+## Requires
+
+`Requires() []Kind` names kinds that must be installed and enabled in the same organization. Installing a kind, or turning on a disabled one, is 422 while a required kind is not installed and enabled there. Turning off or removing a kind is 422 while an enabled kind requires it. Both checks run inside the organization lock the saves already take, so two requests cannot cross. A kind installed but disabled does not block its requirement from being disabled. `Registry.CheckRequires` runs once at startup: a required kind that is not registered, or a cycle, stops the server.
+
 ## Kinds
 
-`GET .../integrations/kinds` is what the settings screen draws from: for each registered kind, `{kind, name, description, icon, docs_url, auth_model, linkable, fields}`, and each field `{name, label, secret, required, server_set}`. `server_set` is true for a field the integration declares `ServerSet` and for the ones the core reserves (`installation_id` of GitHub, `team_id` of Slack), which the screen shows read-only. `linkable` says the kind implements `integrations.Linker`. The list is empty until a story registers an integration, and the screens say so.
+`GET .../integrations/kinds` is what the settings screens draw from: for each registered kind, `{kind, name, description, icon, docs_url, auth_model, linkable, levels, requires, global}`. `levels` is the levels the kind lists, widest first, each `{level, schema}` with the JSON Schema as written; `requires` the kinds it needs first; `global` (only for a kind that lists the level) is `{present, valid}`. `linkable` says the kind implements `integrations.Linker`. The list is empty until a story registers an integration, and the screens say so.
 
 ## Project links (IMM-2999)
 
@@ -34,7 +61,7 @@ A project links the resources (a repository, a channel) an installed integration
 
 | Route | Permission | Notes |
 |---|---|---|
-| `GET /api/v1/projects/{projectID}/integrations` | `ProjectIntegrations: Read` | every member: `{links, linkable}`; `linkable` is the enabled integrations of the project's organization that implement `Linker` |
+| `GET /api/v1/projects/{projectID}/integrations` | `ProjectIntegrations: Read` | every member: `{links, linkable, configurable}`; `linkable` is the enabled integrations of the project's organization that implement `Linker`, `configurable` those whose kind lists the project level, with the schema and the project's config (no secret) |
 | `GET /api/v1/projects/{projectID}/integrations/candidates/{kind}` | `ProjectIntegrations: Create` | what `Linker.Candidates` offers the caller, each marked `linked`; 404 while the organization has not installed the kind, 422 while it is turned off or has nothing to link, 502 when the provider fails |
 | `POST /api/v1/projects/{projectID}/integrations` | `ProjectIntegrations: Create` | body `{kind, resource_kind, resource_id}`; 201 with the link; 409 for a resource already linked |
 | `DELETE /api/v1/projects/{projectID}/integrations/links/{linkID}` | `ProjectIntegrations: Delete` | 404 for a link the project does not have, including another project's |
@@ -47,7 +74,7 @@ Each link and unlink writes an `organization_audit_events` row on the project's 
 
 ## UI
 
-The organization's Integrations tab (Organization Admin or Owner) lists the kinds, installs, edits, turns on and off and removes (an in-page confirmation) each. A secret input is always empty, with a "Stored. Leave empty to keep it." placeholder while one is stored; the screen never receives a secret. The project's Integrations tab (project settings, every member) lists the links, and a Project Manager links from the candidates and unlinks. With no integration compiled in, both say so.
+The organization's Integrations tab (Organization Admin or Owner) lists the kinds, installs, edits, turns on and off and removes (an in-page confirmation) each. A secret input is always empty, with a "Stored. Leave empty to keep it." placeholder while one is stored; the screen never receives a secret. The form is drawn from the org-level JSON Schema by one shared component (`SchemaForm.svelte`: text, enum, integer, number, boolean, and a JSON box for anything else). The project's Integrations tab (project settings, every member) lists the links and the project-level settings (a Project Manager configures and removes them with the same form), and a Project Manager links from the candidates and unlinks. There is no user-level screen yet. With no integration compiled in, both say so.
 
 ## Your own connections
 
@@ -63,3 +90,7 @@ IMM-3002, ADR 0004 section 5.2. A person's own tokens for an organization's inte
 - Connections are not written to the organization audit log: they are a person's own, not an organization setting.
 
 Not here: the connection test (`/{kind}/test`).
+
+## Your own config (IMM-3025)
+
+`PUT /api/v1/me/integrations/{connectionID}` saves the caller's user-level config for a connection's integration, with the body and rules of every level above. `GET /api/v1/me/integrations` now carries, for each connection, `config_schema` (the kind's user-level schema, absent when the kind does not list it), `config` and `secrets_set`. A reconnect (`ConnectUser`) leaves both the config and its sealed box alone. 422 for a kind that does not list the user level or is turned off; another person's connection id is 404; a person no longer bound in the organization is 403 (as `OpenTokens` refuses their tokens). Like the connections, a person's own config is not written to the organization audit log, by design. In the list, a row whose secrets box does not open (a rotated key) is returned with `secrets_error: true` and an empty `secrets_set`; the project `configurable` entries do the same.

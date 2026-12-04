@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -82,10 +83,14 @@ func TestMailToolsListIsPinned(t *testing.T) {
 // stubIntegration is an integration that provides tools as huddle_slack.
 type stubIntegration struct{ seen []integrations.Call }
 
-func (*stubIntegration) Kind() string                                        { return integrations.KindSlack }
-func (*stubIntegration) Display() integrations.Display                       { return integrations.Display{} }
-func (*stubIntegration) Config() integrations.ConfigSchema                   { return integrations.ConfigSchema{} }
-func (*stubIntegration) Validate(context.Context, integrations.Config) error { return nil }
+func (*stubIntegration) Kind() string                              { return integrations.KindSlack }
+func (*stubIntegration) Display() integrations.Display             { return integrations.Display{} }
+func (*stubIntegration) Levels() []integrations.Level              { return nil }
+func (*stubIntegration) Schema(integrations.Level) json.RawMessage { return nil }
+func (*stubIntegration) Requires() []integrations.Kind             { return nil }
+func (*stubIntegration) Validate(context.Context, integrations.Level, integrations.Config) error {
+	return nil
+}
 func (*stubIntegration) Test(context.Context, integrations.Host, integrations.Config) (integrations.TestResult, error) {
 	return integrations.TestResult{}, nil
 }

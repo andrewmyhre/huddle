@@ -1,11 +1,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import SchemaForm from '$lib/components/SchemaForm.svelte';
+	import { fieldsOf } from '$lib/integrationSchema';
 	import {
 		integrationErrorText,
 		linkIntegrationResource,
 		listIntegrationCandidates,
 		listProjectIntegrations,
+		removeProjectIntegrationConfig,
+		setProjectIntegrationConfig,
 		unlinkIntegrationResource,
+		type ProjectConfigurableIntegration,
 		type ProjectIntegrationLink,
 		type ProjectIntegrationResource,
 		type ProjectLinkableIntegration
@@ -20,6 +25,12 @@
 	 * to a reader, and the server accepts only a pair the integration offers and
 	 * stores its own label.
 	 *
+	 * A kind that lists the project level also has settings here (IMM-3025),
+	 * drawn from its project-level JSON Schema: every member sees the public
+	 * values and which secrets are set, a Project Manager saves or removes them.
+	 * A secret is never returned or shown; an empty secret input keeps the stored
+	 * value.
+	 *
 	 * Until the organization installs an integration there is nothing to link;
 	 * the tab says so and who can change that.
 	 */
@@ -29,6 +40,9 @@
 	let loadError: string | null = $state(null);
 	let links = $state<ProjectIntegrationLink[]>([]);
 	let linkable = $state<ProjectLinkableIntegration[]>([]);
+	let configurable = $state<ProjectConfigurableIntegration[]>([]);
+	/** The kind whose settings form is open; one at a time. */
+	let editingConfig = $state<string | null>(null);
 
 	let kind = $state('');
 	let candidates = $state<ProjectIntegrationResource[] | null>(null);
@@ -51,6 +65,7 @@
 			const r = await listProjectIntegrations(undefined, projectID);
 			links = r.links;
 			linkable = r.linkable;
+			configurable = r.configurable;
 		} catch (e) {
 			loadError = integrationErrorText(e, 'see');
 		} finally {
@@ -100,6 +115,35 @@
 		}
 	}
 
+	async function saveConfig(c: ProjectConfigurableIntegration, body: { config: Record<string, unknown>; secrets?: Record<string, string> }) {
+		busy = true;
+		actionError = notice = null;
+		try {
+			const saved = await setProjectIntegrationConfig(undefined, projectID, c.kind, body);
+			configurable = configurable.map((x) => (x.kind === c.kind ? { ...x, ...saved } : x));
+			notice = `${c.name} settings saved.`;
+			editingConfig = null;
+		} catch (err) {
+			actionError = integrationErrorText(err);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function removeConfig(c: ProjectConfigurableIntegration) {
+		busy = true;
+		actionError = notice = null;
+		try {
+			await removeProjectIntegrationConfig(undefined, projectID, c.kind);
+			configurable = configurable.map((x) => (x.kind === c.kind ? { ...x, configured: false, config: {}, secrets_set: [] } : x));
+			notice = `${c.name} settings removed.`;
+		} catch (err) {
+			actionError = integrationErrorText(err, 'remove');
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function unlink(l: ProjectIntegrationLink) {
 		busy = true;
 		actionError = notice = null;
@@ -131,7 +175,58 @@
 	{:else if loadError}
 		<p class="error" role="alert">{loadError}</p>
 	{:else}
-		{#if linkable.length === 0 && links.length === 0}
+		{#if configurable.length > 0}
+			<ul class="list" aria-label="Integration settings">
+				{#each configurable as c (c.kind)}
+					<li class="row settings" data-kind={c.kind}>
+						<div class="row-line">
+							<strong class="label">{c.name}</strong>
+							<span class="chip" class:chip-off={!c.configured}>{c.configured ? 'Configured' : 'Not configured'}</span>
+						</div>
+						<ul class="meta fields" aria-label="{c.name} settings">
+							{#each fieldsOf(c.schema) as f (f.name)}
+								<li>
+									{f.label}:
+									{#if f.secret}
+										{#if (c.secrets_set ?? []).includes(f.name)}<span>Set</span>{:else}<span class="unset">Not set</span>{/if}
+									{:else if c.config[f.name] !== undefined && c.config[f.name] !== null && c.config[f.name] !== ''}
+										<code>{typeof c.config[f.name] === 'object' ? JSON.stringify(c.config[f.name]) : String(c.config[f.name])}</code>
+									{:else}
+										<span class="unset">Not set</span>
+									{/if}
+								</li>
+							{/each}
+						</ul>
+						{#if canManage}
+							<div class="line-actions">
+								<button type="button" class="button" disabled={busy} onclick={() => (editingConfig = editingConfig === c.kind ? null : c.kind)}>
+									{c.configured ? 'Edit' : 'Configure'}<span class="sr-only"> {c.name}</span>
+								</button>
+								{#if c.configured}
+									<button type="button" class="button danger" disabled={busy} onclick={() => removeConfig(c)}>
+										Remove settings<span class="sr-only"> {c.name}</span>
+									</button>
+								{/if}
+							</div>
+							{#if editingConfig === c.kind}
+								<SchemaForm
+									schema={c.schema}
+									config={c.config}
+									secretsSet={c.secrets_set ?? []}
+									idPrefix="pint-{c.kind}"
+									label="{c.configured ? 'Edit' : 'Configure'} {c.name}"
+									{busy}
+									onsave={(body) => saveConfig(c, body)}
+									oncancel={() => (editingConfig = null)}
+								/>
+							{/if}
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
+
+		{#if linkable.length === 0 && links.length === 0 && configurable.length === 0}
 			<p class="empty">
 				Nothing to link yet. This project's organization has not installed an integration that offers resources. An
 				Organization Admin or Owner installs them under the organization's Integrations tab.
@@ -268,6 +363,35 @@
 
 	.row .button {
 		margin-left: auto;
+	}
+
+	.row.settings {
+		display: grid;
+		align-items: start;
+	}
+
+	.row-line,
+	.line-actions {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-s, 0.5rem);
+	}
+
+	.settings .button {
+		margin-left: 0;
+		min-height: 44px;
+	}
+
+	.fields {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+
+	.chip-off,
+	.unset {
+		color: var(--ink-dim);
 	}
 
 	.set {

@@ -37,30 +37,55 @@ const (
 	fakeSecret = "fake-signing-secret-do-not-leak-0002"
 )
 
-// fakeIntegration stands in for a concrete integration: a public workspace
-// name, a server-set team id, two secrets (one required) and a Validate that
-// can be told to fail with a message carrying a secret.
+// orgFakeSchema is the org level of the fake: a public workspace name, a
+// server-set team id, two secrets (one required).
+const orgFakeSchema = `{"type":"object","required":["workspace","bot_token"],"properties":{
+ "workspace":{"type":"string","maxLength":40},
+ "region":{"type":"string"},
+ "team_id":{"type":"string","readOnly":true},
+ "app_ref":{"type":"string","readOnly":true},
+ "bot_token":{"type":"string","writeOnly":true},
+ "signing_secret":{"type":"string","writeOnly":true}}}`
+
+// fakeIntegration stands in for a concrete integration. By default it lists
+// the org level only; set schemas for another set of levels and requires for
+// a dependency. A Validate can be told to fail with a message carrying a
+// secret.
 type fakeIntegration struct {
-	kind      string
-	validated []integrations.Config
-	failWith  string
+	kind            string
+	validated       []integrations.Config
+	validatedLevels []integrations.Level
+	failWith        string
+	schemas         map[integrations.Level]string
+	requires        []integrations.Kind
+}
+
+func (f *fakeIntegration) levelSchemas() map[integrations.Level]string {
+	if f.schemas != nil {
+		return f.schemas
+	}
+	return map[integrations.Level]string{integrations.LevelOrg: orgFakeSchema}
 }
 
 func (f *fakeIntegration) Kind() string                      { return f.kind }
 func (f *fakeIntegration) Display() integrations.Display     { return integrations.Display{Name: "Fake"} }
 func (f *fakeIntegration) AuthModel() integrations.AuthModel { return integrations.AuthKeys }
-func (f *fakeIntegration) Config() integrations.ConfigSchema {
-	return integrations.ConfigSchema{Fields: []integrations.Field{
-		{Name: "workspace", Label: "Workspace", Required: true},
-		{Name: "region", Label: "Region"},
-		{Name: "team_id", Label: "Team", ServerSet: true},
-		{Name: "app_ref", Label: "App ref", ServerSet: true},
-		{Name: "bot_token", Label: "Bot token", Secret: true, Required: true},
-		{Name: "signing_secret", Label: "Signing secret", Secret: true},
-	}}
+func (f *fakeIntegration) Requires() []integrations.Kind     { return f.requires }
+func (f *fakeIntegration) Levels() []integrations.Level {
+	var out []integrations.Level
+	for _, l := range integrations.AllLevels {
+		if _, ok := f.levelSchemas()[l]; ok {
+			out = append(out, l)
+		}
+	}
+	return out
 }
-func (f *fakeIntegration) Validate(_ context.Context, c integrations.Config) error {
+func (f *fakeIntegration) Schema(l integrations.Level) json.RawMessage {
+	return json.RawMessage(f.levelSchemas()[l])
+}
+func (f *fakeIntegration) Validate(_ context.Context, l integrations.Level, c integrations.Config) error {
 	f.validated = append(f.validated, c)
+	f.validatedLevels = append(f.validatedLevels, l)
 	if f.failWith != "" {
 		return errors.New(f.failWith)
 	}

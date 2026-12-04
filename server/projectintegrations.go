@@ -65,6 +65,8 @@ type projectIntegrationStore interface {
 	ListOrganizationIntegrations(ctx context.Context, organizationID pgtype.UUID) ([]sqlc.OrganizationIntegration, error)
 	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 	ListProjectIntegrationLinks(ctx context.Context, projectID pgtype.UUID) ([]sqlc.ListProjectIntegrationLinksRow, error)
+	GetProjectIntegrationConfig(ctx context.Context, arg sqlc.GetProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error)
+	ListProjectIntegrationConfigs(ctx context.Context, projectID pgtype.UUID) ([]sqlc.ListProjectIntegrationConfigsRow, error)
 	// inTx runs fn in one transaction, committed only when fn returns nil.
 	inTx(ctx context.Context, fn func(projectIntegrationTx) error) error
 }
@@ -75,6 +77,9 @@ type projectIntegrationTx interface {
 	InsertProjectIntegrationLink(ctx context.Context, arg sqlc.InsertProjectIntegrationLinkParams) (sqlc.ProjectIntegrationLink, error)
 	GetProjectIntegrationLink(ctx context.Context, arg sqlc.GetProjectIntegrationLinkParams) (sqlc.GetProjectIntegrationLinkRow, error)
 	DeleteProjectIntegrationLink(ctx context.Context, arg sqlc.DeleteProjectIntegrationLinkParams) (int64, error)
+	GetProjectIntegrationConfig(ctx context.Context, arg sqlc.GetProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error)
+	UpsertProjectIntegrationConfig(ctx context.Context, arg sqlc.UpsertProjectIntegrationConfigParams) (sqlc.ProjectIntegrationConfig, error)
+	DeleteProjectIntegrationConfig(ctx context.Context, arg sqlc.DeleteProjectIntegrationConfigParams) (int64, error)
 	InsertOrganizationAuditEvent(ctx context.Context, arg sqlc.InsertOrganizationAuditEventParams) error
 }
 
@@ -111,6 +116,8 @@ type ProjectIntegrationsOutput struct {
 	Body struct {
 		Links    []ProjectIntegrationLink     `json:"links"`
 		Linkable []ProjectLinkableIntegration `json:"linkable" doc:"The enabled organization integrations a link can be made to. Empty while the organization has installed none."`
+		// Configurable is the project level (IMM-3025).
+		Configurable []ProjectConfigurableIntegration `json:"configurable" doc:"The enabled organization integrations whose kind lists the project level, each with its project-level schema and the project's config (no secret). Empty when none does."`
 	}
 }
 
@@ -353,6 +360,9 @@ func (a *ProjectIntegrationsAPI) List(ctx context.Context, in *ProjectIntegratio
 			name = r.Kind
 		}
 		out.Body.Linkable = append(out.Body.Linkable, ProjectLinkableIntegration{Kind: r.Kind, Name: name, Description: d.Description})
+	}
+	if out.Body.Configurable, err = a.configurable(ctx, project, rows); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

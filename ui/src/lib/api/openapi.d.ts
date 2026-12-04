@@ -982,7 +982,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /**
+         * Save your own config for an integration
+         * @description Replaces your public values and sets the secrets given for the kind's user-level JSON Schema; a secret left out or empty keeps its stored value. 422 for a kind that does not list the user level or is turned off, and for values the schema refuses. No answer carries a secret. Any signed-in user, for their own connections only (another user's id is 404); every token is refused. No answer carries a token.
+         */
+        put: operations["set-my-integration-config"];
         post?: never;
         /**
          * Revoke one of your integration connections
@@ -1523,7 +1527,7 @@ export interface paths {
         };
         /**
          * List an organization's integrations
-         * @description The integrations the organization has installed, one per kind, with their public config. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         * @description The integrations the organization has installed, one per kind, with their public config. The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
          */
         get: operations["list-organization-integrations"];
         put?: never;
@@ -1543,7 +1547,7 @@ export interface paths {
         };
         /**
          * List the integration kinds an organization can install
-         * @description The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
+         * @description The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
          */
         get: operations["list-organization-integration-kinds"];
         put?: never;
@@ -1563,12 +1567,12 @@ export interface paths {
         };
         /**
          * Read an organization's integration of one kind
-         * @description 404 while the organization has not installed that kind. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         * @description 404 while the organization has not installed that kind. The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
          */
         get: operations["get-organization-integration"];
         /**
          * Install or replace an organization's integration of one kind
-         * @description Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused.
+         * @description Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret. The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused.
          */
         put: operations["set-organization-integration"];
         post?: never;
@@ -3662,6 +3666,34 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/integrations/config/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the project's config for an integration
+         * @description The project's own saved values for the kind's project-level JSON Schema, and which secret properties are set (never a secret). Empty and configured false when nothing is saved. 404 while the organization has not installed the kind, 422 while it is turned off or does not list the project level. Needs ProjectIntegrations: Read in the project (every member). Every token (project, organization and install) is refused.
+         */
+        get: operations["get-project-integration-config"];
+        /**
+         * Save the project's config for an integration
+         * @description Replaces the project's public config and sets the secrets given; a secret left out or empty keeps its stored value. Validated against the kind's project-level JSON Schema (422 with the failing properties; secrets are sealed and never echoed). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager). Every token (project, organization and install) is refused.
+         */
+        put: operations["set-project-integration-config"];
+        post?: never;
+        /**
+         * Remove the project's config for an integration
+         * @description Deletes the saved config and its sealed secrets; 404 when none is saved. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager). Every token (project, organization and install) is refused.
+         */
+        delete: operations["delete-project-integration-config"];
         options?: never;
         head?: never;
         patch?: never;
@@ -6594,30 +6626,43 @@ export interface components {
             /** @description The image's name and id. */
             subject: string;
         };
-        IntegrationField: {
-            label: string;
-            name: string;
-            required: boolean;
-            /** @description Write-only: the server stores it sealed and never returns it. */
-            secret: boolean;
-            /** @description Set by the server (a provider account bound through the provider's own callback), never by a request. Shown read-only. */
-            server_set: boolean;
+        IntegrationGlobalStatus: {
+            /** @description Whether the deployment supplied any global config or secrets for the kind. */
+            present: boolean;
+            /** @description Whether what was supplied passed the kind's global schema and rules. The values are never returned. */
+            valid: boolean;
         };
         IntegrationKind: {
             /** @description keys, app_install, org_oauth or user_oauth. */
             auth_model: string;
             description: string;
             docs_url?: string;
-            fields: components["schemas"]["IntegrationField"][] | null;
+            /** @description Present only when the kind lists the global level. */
+            global?: components["schemas"]["IntegrationGlobalStatus"];
             icon?: string;
             kind: string;
+            /** @description The levels the kind is configured at, widest first, each with its schema. A level not listed shows nothing. */
+            levels: components["schemas"]["IntegrationLevel"][] | null;
             /** @description Whether a project can link resources of this kind (a repository, a channel). */
             linkable: boolean;
             name: string;
+            /** @description Kinds that must be installed and enabled in the organization before this one can be installed or enabled. */
+            requires: string[] | null;
         };
         IntegrationKindsOutputBody: {
             /** @description The registered kinds, sorted by kind. Empty while no integration is compiled in. */
             kinds: components["schemas"]["IntegrationKind"][] | null;
+        };
+        IntegrationLevel: {
+            /**
+             * @description global is deploy config (never stored or returned); org, project and user are stored per organization, project and person.
+             * @enum {string}
+             */
+            level: "global" | "org" | "project" | "user";
+            /** @description A JSON Schema (draft 2020-12) object for the level's config. A property with writeOnly true is a secret: send it in secrets, it is stored sealed and never returned. A property with readOnly true is set by the server only. */
+            schema: {
+                [key: string]: unknown;
+            };
         };
         Invitation: {
             /** Format: date-time */
@@ -7192,7 +7237,7 @@ export interface components {
             sent_to: string;
         };
         OrganizationIntegration: {
-            /** @description The public fields. */
+            /** @description The public properties of the org-level schema. */
             config: {
                 [key: string]: unknown;
             };
@@ -7201,7 +7246,7 @@ export interface components {
             enabled: boolean;
             id: string;
             kind: string;
-            /** @description The names of the secret fields that have a stored value. A secret is never returned. */
+            /** @description The names of the secret properties that have a stored value. A secret is never returned. */
             secrets_set: string[] | null;
             /** Format: date-time */
             updated_at: string;
@@ -7623,6 +7668,28 @@ export interface components {
             name: string;
             reference: string;
         };
+        ProjectConfigurableIntegration: {
+            /** @description The public properties. */
+            config: {
+                [key: string]: unknown;
+            };
+            /** @description Whether the project has saved config for the kind. False: config is empty and no secret is set. */
+            configured: boolean;
+            description: string;
+            kind: string;
+            name: string;
+            /** @description The kind's project-level JSON Schema. writeOnly properties are secrets; readOnly ones are set by the server. */
+            schema: {
+                [key: string]: unknown;
+            };
+            /** @description True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again. */
+            secrets_error?: boolean;
+            /** @description The names of the secret properties that have a stored value. A secret is never returned. */
+            secrets_set: string[] | null;
+            /** Format: date-time */
+            updated_at?: string;
+            updated_by?: string;
+        };
         ProjectEffectiveProfilesOutputBody: {
             /** @description The project's effective profiles by name: its own, its organization's and the install's, one per name, switched-off ones included and flagged. */
             profiles: components["schemas"]["EffectiveProfile"][];
@@ -7735,6 +7802,22 @@ export interface components {
             kind: string;
             resources: components["schemas"]["ProjectIntegrationResource"][] | null;
         };
+        ProjectIntegrationConfig: {
+            /** @description The public properties. */
+            config: {
+                [key: string]: unknown;
+            };
+            /** @description Whether the project has saved config for the kind. False: config is empty and no secret is set. */
+            configured: boolean;
+            kind: string;
+            /** @description True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again. */
+            secrets_error?: boolean;
+            /** @description The names of the secret properties that have a stored value. A secret is never returned. */
+            secrets_set: string[] | null;
+            /** Format: date-time */
+            updated_at?: string;
+            updated_by?: string;
+        };
         ProjectIntegrationLink: {
             /** Format: date-time */
             created_at: string;
@@ -7755,6 +7838,8 @@ export interface components {
             resource_label: string;
         };
         ProjectIntegrationsOutputBody: {
+            /** @description The enabled organization integrations whose kind lists the project level, each with its project-level schema and the project's config (no secret). Empty when none does. */
+            configurable: components["schemas"]["ProjectConfigurableIntegration"][] | null;
             /** @description The enabled organization integrations a link can be made to. Empty while the organization has installed none. */
             linkable: components["schemas"]["ProjectLinkableIntegration"][] | null;
             links: components["schemas"]["ProjectIntegrationLink"][] | null;
@@ -8432,13 +8517,13 @@ export interface components {
             body: string;
         };
         SetOrganizationIntegrationInputBody: {
-            /** @description The integration's public fields, by name. Replaces the stored config, except the fields the server sets. */
+            /** @description The public properties of the kind's org-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly). */
             config?: {
                 [key: string]: unknown;
             };
-            /** @description Default true. A disabled integration is kept and acts for no one. */
+            /** @description Default true. A disabled integration is kept and acts for no one. Enabling or installing is refused while a kind it requires is not installed and enabled; disabling is refused while an enabled kind requires it. */
             enabled?: boolean;
-            /** @description The integration's secret fields, by name. Write-only. A field left out keeps its stored value. */
+            /** @description The secret (writeOnly) properties of the org-level schema, by name. Write-only. A property left out or empty keeps its stored value. */
             secrets?: {
                 [key: string]: string;
             };
@@ -8474,6 +8559,16 @@ export interface components {
             /** @description The instructions: at most 32768 bytes of UTF-8 with no NUL. Empty clears them. */
             body: string;
         };
+        SetProjectIntegrationConfigInputBody: {
+            /** @description The public properties of the kind's project-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly). */
+            config?: {
+                [key: string]: unknown;
+            };
+            /** @description The secret (writeOnly) properties of the project-level schema, by name. Write-only. A property left out or empty keeps its stored value. */
+            secrets?: {
+                [key: string]: string;
+            };
+        };
         SetProjectLimitInputBody: {
             /**
              * Format: int32
@@ -8494,6 +8589,16 @@ export interface components {
             created: boolean;
             /** @description The secret as stored. Never its value. */
             secret: components["schemas"]["ProjectSecret"];
+        };
+        SetUserIntegrationConfigInputBody: {
+            /** @description The public properties of the kind's user-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly). */
+            config?: {
+                [key: string]: unknown;
+            };
+            /** @description The secret (writeOnly) properties of the user-level schema, by name. Write-only. A property left out or empty keeps its stored value. */
+            secrets?: {
+                [key: string]: string;
+            };
         };
         Skill: {
             /** Format: date-time */
@@ -8663,7 +8768,26 @@ export interface components {
             /** @description The OIDC subject asked for. */
             subject: string;
         };
+        UserIntegrationConfigOutputBody: {
+            /** @description The person's public values. */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** @description The names of the secret properties that have a stored value. A secret is never returned. */
+            secrets_set: string[] | null;
+        };
         UserIntegrationConnection: {
+            /** @description The person's public values for that schema. */
+            config: {
+                [key: string]: unknown;
+            };
+            /** @description The kind's user-level JSON Schema; absent when the kind does not list the user level. writeOnly properties are secrets, readOnly ones are set by the server. */
+            config_schema?: {
+                [key: string]: unknown;
+            };
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
@@ -8680,6 +8804,10 @@ export interface components {
             /** Format: uuid */
             organization_id: string;
             scopes: string[] | null;
+            /** @description True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again. */
+            secrets_error?: boolean;
+            /** @description The names of the person's secret properties that have a stored value. A secret is never returned. */
+            secrets_set: string[] | null;
             /**
              * @description needs_reauth: the provider refused the stored token, so connect again.
              * @enum {string}
@@ -10937,6 +11065,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserIntegrationConnectionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "set-my-integration-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The connection's id. */
+                connectionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetUserIntegrationConfigInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserIntegrationConfigOutputBody"];
                 };
             };
             /** @description Error */
@@ -17507,6 +17671,119 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProjectIntegrationCandidatesOutputBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-project-integration-config": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The integration kind. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectIntegrationConfig"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "set-project-integration-config": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The integration kind. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetProjectIntegrationConfigInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectIntegrationConfig"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-project-integration-config": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The integration kind. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

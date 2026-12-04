@@ -1254,7 +1254,7 @@ describe('project Integrations tab', () => {
 	};
 
 	beforeEach(() => {
-		vi.mocked(listProjectIntegrations).mockResolvedValue({ links: [link], linkable: [{ kind: 'slack', name: 'Slack', description: '' }] });
+		vi.mocked(listProjectIntegrations).mockResolvedValue({ links: [link], linkable: [{ kind: 'slack', name: 'Slack', description: '' }], configurable: [] });
 		vi.mocked(listIntegrationCandidates).mockResolvedValue([]);
 	});
 

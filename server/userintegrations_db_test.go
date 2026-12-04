@@ -70,7 +70,7 @@ func TestUserIntegrationConnectionsOverPostgres(t *testing.T) {
 	}
 	bind(testSub)
 	bind(other)
-	a := NewUserIntegrationsAPI(pool, box, nil)
+	a := NewUserIntegrationsAPI(pool, box, nil, nil)
 	as := func(user string) context.Context {
 		return noteRequestSession(ctx, &Session{UserID: user, Email: user + "@example.com"})
 	}
