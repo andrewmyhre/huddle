@@ -778,19 +778,54 @@ type Workflow struct {
 	UpdatedBy      string
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
+	Inputs         []byte
+}
+
+type WorkflowRun struct {
+	ID           pgtype.UUID
+	ProjectID    pgtype.UUID
+	WorkflowID   pgtype.UUID
+	WorkflowName string
+	Status       string
+	Inputs       []byte
+	Snapshot     []byte
+	Error        string
+	StartedBy    string
+	CancelledBy  string
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+	FinishedAt   pgtype.Timestamptz
+}
+
+type WorkflowRunStep struct {
+	ID         pgtype.UUID
+	RunID      pgtype.UUID
+	Seq        int32
+	StepID     pgtype.UUID
+	StepName   string
+	Status     string
+	AnswerID   pgtype.UUID
+	Answer     string
+	Output     []byte
+	SessionID  pgtype.UUID
+	Error      string
+	CreatedAt  pgtype.Timestamptz
+	StartedAt  pgtype.Timestamptz
+	FinishedAt pgtype.Timestamptz
 }
 
 type WorkflowStep struct {
-	ID         pgtype.UUID
-	WorkflowID pgtype.UUID
-	Name       string
-	Prompt     string
-	SkillName  string
-	Position   int32
-	CreatedBy  string
-	UpdatedBy  string
-	CreatedAt  pgtype.Timestamptz
-	UpdatedAt  pgtype.Timestamptz
+	ID          pgtype.UUID
+	WorkflowID  pgtype.UUID
+	Name        string
+	Prompt      string
+	SkillName   string
+	Position    int32
+	CreatedBy   string
+	UpdatedBy   string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	ProfileName string
 }
 
 type WorkflowStepAnswer struct {

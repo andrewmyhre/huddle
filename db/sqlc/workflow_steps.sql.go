@@ -80,7 +80,7 @@ func (q *Queries) DeleteWorkflowStepAnswersExcept(ctx context.Context, arg Delet
 }
 
 const getWorkflowStep = `-- name: GetWorkflowStep :one
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.profile_name FROM workflow_steps s
 WHERE s.id = $1 AND s.workflow_id = $2
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $2 AND w.organization_id = $3)
 `
@@ -105,18 +105,19 @@ func (q *Queries) GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProfileName,
 	)
 	return i, err
 }
 
 const insertWorkflowStep = `-- name: InsertWorkflowStep :one
-INSERT INTO workflow_steps (id, workflow_id, name, prompt, skill_name, position, created_by, updated_by)
-SELECT $1, w.id, $2, $3, $4,
+INSERT INTO workflow_steps (id, workflow_id, name, prompt, skill_name, profile_name, position, created_by, updated_by)
+SELECT $1, w.id, $2, $3, $4, $5,
     coalesce((SELECT max(s.position) + 1 FROM workflow_steps s WHERE s.workflow_id = w.id), 0),
-    $5, $5
+    $6, $6
 FROM workflows w
-WHERE w.id = $6 AND w.organization_id = $7
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at
+WHERE w.id = $7 AND w.organization_id = $8
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, profile_name
 `
 
 type InsertWorkflowStepParams struct {
@@ -124,6 +125,7 @@ type InsertWorkflowStepParams struct {
 	Name           string
 	Prompt         string
 	SkillName      string
+	ProfileName    string
 	CreatedBy      string
 	WorkflowID     pgtype.UUID
 	OrganizationID pgtype.UUID
@@ -138,6 +140,7 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		arg.Name,
 		arg.Prompt,
 		arg.SkillName,
+		arg.ProfileName,
 		arg.CreatedBy,
 		arg.WorkflowID,
 		arg.OrganizationID,
@@ -154,6 +157,7 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProfileName,
 	)
 	return i, err
 }
@@ -237,7 +241,7 @@ func (q *Queries) ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowS
 
 const listWorkflowSteps = `-- name: ListWorkflowSteps :many
 
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.profile_name FROM workflow_steps s
 WHERE s.workflow_id = $1
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
 ORDER BY s.position, s.id
@@ -274,6 +278,7 @@ func (q *Queries) ListWorkflowSteps(ctx context.Context, arg ListWorkflowStepsPa
 			&i.UpdatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProfileName,
 		); err != nil {
 			return nil, err
 		}
@@ -406,16 +411,17 @@ func (q *Queries) TouchWorkflow(ctx context.Context, arg TouchWorkflowParams) er
 
 const updateWorkflowStep = `-- name: UpdateWorkflowStep :one
 UPDATE workflow_steps s SET name = $1, prompt = $2,
-    skill_name = $3, updated_by = $4, updated_at = now()
-WHERE s.id = $5 AND s.workflow_id = $6
-  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $6 AND w.organization_id = $7)
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at
+    skill_name = $3, profile_name = $4, updated_by = $5, updated_at = now()
+WHERE s.id = $6 AND s.workflow_id = $7
+  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $7 AND w.organization_id = $8)
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, profile_name
 `
 
 type UpdateWorkflowStepParams struct {
 	Name           string
 	Prompt         string
 	SkillName      string
+	ProfileName    string
 	UpdatedBy      string
 	ID             pgtype.UUID
 	WorkflowID     pgtype.UUID
@@ -429,6 +435,7 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		arg.Name,
 		arg.Prompt,
 		arg.SkillName,
+		arg.ProfileName,
 		arg.UpdatedBy,
 		arg.ID,
 		arg.WorkflowID,
@@ -446,6 +453,7 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProfileName,
 	)
 	return i, err
 }

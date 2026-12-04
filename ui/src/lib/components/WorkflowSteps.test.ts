@@ -35,6 +35,7 @@ const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
 			{ id: 'a-stuck', label: 'stuck' }
 		],
 		skill: 'issue-flow',
+		profile: 'coder',
 		position: 0,
 		created_by: 'u1',
 		updated_by: 'u1',
@@ -58,7 +59,7 @@ function stubLinks(graph: Partial<WorkflowGraphLinks> = {}, over: Partial<Workfl
 function stub(over: Partial<WorkflowStepsRegistry> = {}): WorkflowStepsRegistry {
 	stubLinks();
 	const reg: WorkflowStepsRegistry = {
-		list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', position: 1 })]),
+		list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', profile: '', position: 1 })]),
 		create: vi.fn(async (b) => step({ id: 's3', name: b.name })),
 		patch: vi.fn(async (id, b) => step({ id, name: b.name ?? 'x' })),
 		remove: vi.fn(async () => undefined),
@@ -89,12 +90,14 @@ describe('the step list', () => {
 		expect(reg.list).toHaveBeenCalledTimes(1);
 		expect(within(code).getByText('write the change')).toBeTruthy();
 		expect(within(code).getByText('Skill: issue-flow')).toBeTruthy();
+		expect(within(code).getByText('Profile: coder')).toBeTruthy();
 		const answers = [...within(code).getByRole('list', { name: 'Answers of Code' }).querySelectorAll('.answer')].map((li) => li.textContent);
 		expect(answers).toEqual(['done', 'stuck', 'Any']);
 		// A step with no declared answers still shows its Any, and no empty prompt or skill line.
 		const check = await row('Check');
 		expect([...within(check).getByRole('list', { name: 'Answers of Check' }).querySelectorAll('.answer')].map((li) => li.textContent)).toEqual(['Any']);
 		expect(within(check).queryByText(/^Skill:/)).toBeNull();
+		expect(within(check).queryByText(/^Profile:/)).toBeNull();
 		expect(check.querySelector('.prompt')).toBeNull();
 		const names = [...document.querySelectorAll('ol li .name')].map((e) => e.textContent);
 		expect(names).toEqual(['Code', 'Check']);
@@ -145,10 +148,11 @@ describe('adding a step', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
 		await fireEvent.input(field('Answer 3'), { target: { value: 'clean' } });
 		await fireEvent.input(field('Skill (optional)'), { target: { value: ' code-review ' } });
+		await fireEvent.input(field('Profile (optional)'), { target: { value: ' reviewer ' } });
 		await submit();
 		await waitFor(() => expect(reg.create).toHaveBeenCalledTimes(1));
 		// The blank second row is left out, and everything is trimmed.
-		expect(reg.create).toHaveBeenCalledWith({ name: 'Review', prompt: 'review it', answers: [{ label: 'blocking' }, { label: 'clean' }], skill: 'code-review' });
+		expect(reg.create).toHaveBeenCalledWith({ name: 'Review', prompt: 'review it', answers: [{ label: 'blocking' }, { label: 'clean' }], skill: 'code-review', profile: 'reviewer' });
 		expect((await screen.findByRole('status')).textContent).toBe('Review added.');
 		expect(reg.list).toHaveBeenCalledTimes(2);
 		expect(screen.queryByRole('form')).toBeNull();
@@ -242,13 +246,14 @@ describe('editing a step', () => {
 		expect(field('Answer 1').value).toBe('done');
 		expect(field('Answer 2').value).toBe('stuck');
 		expect(field('Skill (optional)').value).toBe('issue-flow');
+		expect(field('Profile (optional)').value).toBe('coder');
 		await fireEvent.input(field('Name'), { target: { value: 'Build' } });
 		await submit();
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
 		expect(reg.patch).toHaveBeenCalledWith('s1', { name: 'Build', prompt: 'write the change', answers: [
 				{ id: 'a-done', label: 'done' },
 				{ id: 'a-stuck', label: 'stuck' }
-			], skill: 'issue-flow' });
+			], skill: 'issue-flow', profile: 'coder' });
 		expect((await screen.findByRole('status')).textContent).toBe('Build saved.');
 	});
 
@@ -263,6 +268,15 @@ describe('editing a step', () => {
 		await submit();
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
 		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ answers: [{ id: 'a-done', label: 'finished' }, { label: 'new one' }] }));
+	});
+
+	it('clears the profile by sending an empty one, and sends a changed one trimmed', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('Profile (optional)'), { target: { value: '' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ profile: '' })));
 	});
 
 	it('clears the skill by sending an empty one', async () => {

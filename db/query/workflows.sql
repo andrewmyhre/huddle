@@ -15,8 +15,8 @@ WHERE id = sqlc.arg(id) AND organization_id = sqlc.arg(organization_id);
 -- name: InsertWorkflow :one
 -- A second workflow of the same name (ignoring case) in the organization is a
 -- unique violation.
-INSERT INTO workflows (id, organization_id, name, description, created_by, updated_by)
-VALUES (sqlc.arg(id), sqlc.arg(organization_id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(created_by), sqlc.arg(created_by))
+INSERT INTO workflows (id, organization_id, name, description, inputs, created_by, updated_by)
+VALUES (sqlc.arg(id), sqlc.arg(organization_id), sqlc.arg(name), sqlc.arg(description), coalesce(sqlc.narg(inputs)::jsonb, '[]'::jsonb), sqlc.arg(created_by), sqlc.arg(created_by))
 RETURNING *;
 
 -- name: UpdateWorkflow :one
@@ -24,7 +24,7 @@ RETURNING *;
 -- rename may clash with another workflow in the organization. No rows: no such
 -- workflow in the organization.
 UPDATE workflows SET name = sqlc.arg(name), description = sqlc.arg(description),
-    updated_by = sqlc.arg(updated_by), updated_at = now()
+    inputs = coalesce(sqlc.narg(inputs)::jsonb, inputs), updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE id = sqlc.arg(id) AND organization_id = sqlc.arg(organization_id)
 RETURNING *;
 

@@ -1,0 +1,84 @@
+import { ApiError, createApiClient, problemText, type ApiClient } from './index';
+import type { components, paths } from './openapi';
+
+/**
+ * A project's runs of its organization's workflows (IMM-3034, epic IMM-3032):
+ * the client the run view (IMM-3036) will call. These are PROJECT routes:
+ * starting and cancelling need `Workflows: Run` in the project, listing and
+ * reading `Workflows: Read`, and everyone who may read sees every run. A
+ * started run is `pending` until the engine (IMM-3035) picks it up. The routes:
+ *
+ *   GET, POST   /api/v1/projects/{projectID}/workflow-runs
+ *   GET         /api/v1/projects/{projectID}/workflow-runs/{runID}
+ *   POST        /api/v1/projects/{projectID}/workflow-runs/{runID}/cancel
+ */
+export type WorkflowRun = components['schemas']['WorkflowRun'];
+export type WorkflowRunDetail = components['schemas']['WorkflowRunDetail'];
+export type WorkflowRunStep = components['schemas']['WorkflowRunStep'];
+
+export const WORKFLOW_RUNS_PATH = '/api/v1/projects/{projectID}/workflow-runs' satisfies keyof paths;
+export const WORKFLOW_RUN_PATH = '/api/v1/projects/{projectID}/workflow-runs/{runID}' satisfies keyof paths;
+export const WORKFLOW_RUN_CANCEL_PATH = '/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel' satisfies keyof paths;
+
+type Problem = ConstructorParameters<typeof ApiError>[2];
+const problemOf = (error: unknown): Problem => (error && typeof error === 'object' ? (error as Problem) : undefined);
+
+export interface WorkflowRunsRegistry {
+	/** Newest first; `workflowID` narrows it to one workflow. */
+	list(opts?: { workflowID?: string; limit?: number }): Promise<WorkflowRun[]>;
+	get(runID: string): Promise<WorkflowRunDetail>;
+	/** `inputs` is a value for each declared input, by name. */
+	start(workflowID: string, inputs?: Record<string, string>): Promise<WorkflowRunDetail>;
+	cancel(runID: string): Promise<WorkflowRunDetail>;
+}
+
+/** The operations over one project's workflow runs. */
+export function workflowRunsRegistry(projectID: string, client?: ApiClient): WorkflowRunsRegistry {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const c = (client ?? createApiClient()) as any;
+	const where = `/api/v1/projects/${projectID}/workflow-runs`;
+	const fail = (what: string, response: Response, error: unknown) => new ApiError(response.status, `${what} ${where}`, problemOf(error));
+	const ids = (runID?: string) => ({ path: { projectID, ...(runID ? { runID } : {}) } });
+	return {
+		async list(opts = {}) {
+			const query = { ...(opts.workflowID ? { workflow_id: opts.workflowID } : {}), ...(opts.limit ? { limit: opts.limit } : {}) };
+			const { data, error, response } = await c.GET(WORKFLOW_RUNS_PATH, { params: { ...ids(), query } });
+			if (!response.ok || !data) throw fail('GET', response, error);
+			return (data.runs ?? []) as WorkflowRun[];
+		},
+		async get(runID) {
+			const { data, error, response } = await c.GET(WORKFLOW_RUN_PATH, { params: ids(runID) });
+			if (!response.ok || !data) throw fail('GET', response, error);
+			return data.run as WorkflowRunDetail;
+		},
+		async start(workflowID, inputs) {
+			const body = { workflow_id: workflowID, ...(inputs ? { inputs } : {}) };
+			const { data, error, response } = await c.POST(WORKFLOW_RUNS_PATH, { params: ids(), body });
+			if (!response.ok || !data) throw fail('POST', response, error);
+			return data.run as WorkflowRunDetail;
+		},
+		async cancel(runID) {
+			const { data, error, response } = await c.POST(WORKFLOW_RUN_CANCEL_PATH, { params: ids(runID) });
+			if (!response.ok || !data) throw fail('POST', response, error);
+			return data.run as WorkflowRunDetail;
+		}
+	};
+}
+
+/**
+ * Plain words for a failed run call, by status. A 422 carries the server's own
+ * text (a missing input, or the warning that stops the workflow), shown as
+ * text only. `what` is the verb for a 403.
+ */
+export function workflowRunErrorText(e: unknown, what = 'start'): string {
+	if (e instanceof ApiError) {
+		const detail = problemText(e.problem);
+		if (e.status === 422) return detail !== '' ? `That run was not started: ${detail}` : 'That run was not started: the server refused it.';
+		if (e.status === 409) return 'That run has already ended.';
+		if (e.status === 403) return `You do not have permission to ${what} workflow runs in this project.`;
+		if (e.status === 404) return 'That workflow or run is gone.';
+		if (detail !== '') return detail;
+		return `The server refused that (${e.status}). Please try again.`;
+	}
+	return 'Something went wrong. Please try again.';
+}

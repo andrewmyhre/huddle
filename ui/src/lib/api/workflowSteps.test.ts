@@ -22,7 +22,7 @@ describe('the workflow steps registry client (IMM-2029)', () => {
 		const a = answering(json(200, { steps: [{ id: S }], step: { id: S, name: 'Code' } }));
 		const reg = workflowStepsRegistry('acme', W, a.client);
 		expect(await reg.list()).toEqual([{ id: S }]);
-		await reg.create({ name: 'Code', answers: [{ label: 'done' }], skill: 'issue-flow' });
+		await reg.create({ name: 'Code', answers: [{ label: 'done' }], skill: 'issue-flow', profile: 'coder' });
 		await reg.patch(S, { position: 2 });
 		await reg.remove(S);
 		expect(a.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
@@ -31,7 +31,7 @@ describe('the workflow steps registry client (IMM-2029)', () => {
 			`PATCH /api/v1/orgs/acme/workflows/${W}/steps/${S}`,
 			`DELETE /api/v1/orgs/acme/workflows/${W}/steps/${S}`
 		]);
-		expect(await a.seen[1].json()).toEqual({ name: 'Code', answers: [{ label: 'done' }], skill: 'issue-flow' });
+		expect(await a.seen[1].json()).toEqual({ name: 'Code', answers: [{ label: 'done' }], skill: 'issue-flow', profile: 'coder' });
 		// A move sends only the position.
 		expect(await a.seen[2].json()).toEqual({ position: 2 });
 	});

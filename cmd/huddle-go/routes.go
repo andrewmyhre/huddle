@@ -123,6 +123,8 @@ type deps struct {
 	workflows *server.WorkflowAPI
 	// workflowSteps is a workflow's steps API (IMM-2029).
 	workflowSteps *server.WorkflowStepAPI
+	// workflowRuns is a project's runs of its organization's workflows (IMM-3034).
+	workflowRuns *server.WorkflowRunAPI
 	// tierRules serves the organization and install always-allow rule routes and a project's switch-offs (IMM-2906).
 	tierRules *server.TierPermissionRuleAPI
 	// tierPermissionMode serves the organization and install default permission mode (IMM-2928).
@@ -272,6 +274,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.profiles != nil, func() error { return registerProjectEffectiveProfiles(router, d.profiles) }},
 		{d.workflows != nil, func() error { return registerWorkflows(router, d.workflows) }},
 		{d.workflowSteps != nil, func() error { return registerWorkflowSteps(router, d.workflowSteps) }},
+		{d.workflowRuns != nil, func() error { return registerWorkflowRuns(router, d.workflowRuns) }},
 		{d.tierRules != nil, func() error { return registerTierPermissionRules(router, d.tierRules) }},
 		{d.tierPermissionMode != nil, func() error { return registerTierPermissionMode(router, d.tierPermissionMode) }},
 		{d.projectHuddleMail != nil, func() error { return registerProjectHuddleMail(router, d.projectHuddleMail) }},

@@ -1,6 +1,6 @@
 # Workflows
 
-IMM-1997 epic; this page covers the first vertical, IMM-2028 (migration 000079): create, list, read, edit and delete workflows, and the second, IMM-2029 (migration 000081): the steps of a workflow (see *Steps* below). IMM-2030 (migration 000082) links the steps (see *Links* below). Nothing runs yet, and there are no triggers.
+IMM-1997 epic; this page covers the first vertical, IMM-2028 (migration 000079): create, list, read, edit and delete workflows, and the second, IMM-2029 (migration 000081): the steps of a workflow (see *Steps* below). IMM-2030 (migration 000082) links the steps (see *Links* below). IMM-3034 (migration 000098) adds declared inputs, the step profile and the run API (see *Inputs*, *Step profile* and *Runs* below). Nothing executes a step yet, and there are no triggers.
 
 A workflow is a graph of steps that each send one prompt to an agent harness and branch on the structured answers (see *Workflow* and *Workflow Step* in `docs/plan-high-level.md`). A workflow is a name and a description, plus its steps.
 
@@ -156,3 +156,48 @@ An output "ends the run" when it has an explicit End link, or has no link of its
 ### UI
 
 Each output of each step in `WorkflowSteps.svelte` (every declared answer and `Any`) has a target picker: a native `select` listing the no-link choice (`Follows Any` for an answer, `Ends the run (no link)` for Any), each step of the workflow and `End`. It is a list, not a canvas graph. Changing it sets or clears the link (one request) and reloads the advice. A reader sees the same targets as text: an unlinked output reads `Ends the run`, and an unlinked answer whose Any is linked reads `<target> (follows Any)`. A line `Check this workflow: N warnings` (or `No warnings.`) summarises the advice, and each warning is shown as an amber warning, not an error, on its step. The pickers are 44px high and wrap at 390px.
+
+## Inputs (IMM-3034)
+
+A workflow declares **named inputs** that the person starting a run fills in (owner decision, 2026-12-04). A step's prompt uses a `{{name}}` placeholder for each, substituted when the run executes the step (the engine, IMM-3035: this story stores and validates, it does not substitute). They are a jsonb array `inputs` on `workflows` (migration 000098), edited with the workflow: `POST` and `PATCH .../workflows` take `inputs`, and every workflow read returns it (an empty list, never null). On `PATCH`, `inputs` is the whole new list, omitted keeps it, null is 422, and an empty list removes them all.
+
+Each input is `{name, label, required, description}`:
+
+- `name`: `[a-z][a-z0-9_]*`, at most 40 characters, unique in the workflow. It is the placeholder name.
+- `label`: 1 to 100 characters once trimmed. `description`: at most 500, empty allowed. `required` defaults to false.
+- At most 20 inputs. A NUL character anywhere is 422, as elsewhere. The table repeats the shape and the cap as a CHECK; the handler decides the rest.
+
+## Step profile (IMM-3034)
+
+A step may choose the **profile** it runs on (owner decision, 2026-12-04), such as `coder` or `reviewer`; empty is the project default. It is stored **by name** in `workflow_steps.profile_name`, exactly like `skill`: the name rule is the same (`skills.ValidateName`: lowercase letters, digits and single hyphens, at most 64), there is no foreign key, and the name is resolved when the run executes the step, through the running project's profile tiers (project, then organization, then install, as dispatch does). The server does not check that it exists. The step routes take and return `profile` as they do `skill` (omit to keep on `PATCH`, null or empty clears), and the step editor has a *Profile (optional)* field.
+
+## Runs (IMM-3034)
+
+A run is one execution of an organization's workflow **in a project**. The routes are **project routes**, because a project runs its organization's workflows:
+
+| route | operation | permission |
+|---|---|---|
+| `GET /api/v1/projects/{projectID}/workflow-runs` | `list-workflow-runs`, newest first, optional `workflow_id` and `limit` (1 to 200, default 50), no snapshots | `Workflows: Read` in the project |
+| `POST` the same path (201) | `start-workflow-run` | `Workflows: Run` in the project |
+| `GET .../workflow-runs/{runID}` | `get-workflow-run`, with the snapshot and the step executions | `Workflows: Read` in the project |
+| `POST .../workflow-runs/{runID}/cancel` | `cancel-workflow-run` | `Workflows: Run` in the project |
+
+**Who sees a run** (owner decision, 2026-12-04): everyone with `Workflows: Read` in the project sees every run of the project and its step sessions, not only the starter. In the roles table that is the Contributor and every role that inherits it, and also the organization's Workflow Manager, whose `Workflows: Read` is bound at the organization and so reaches every project of it. The Workflow Manager holds no `Run`, so it reads runs and cannot start or cancel one. A Provider Manager and the install Admin reach none. No token holds any of it and every handler refuses one. `cmd/huddle-go/workflowruns_test.go` (`TestWorkflowRunRoutesPermissionMatrix`) pins the table against the real route table and role definitions. (`docs/roles.md` also says a run needs `AgentMessages: Create`; that belongs to executing steps as sessions, which the engine will enforce, and is not checked at start.)
+
+**Start** takes `workflow_id` and `inputs` (name to string). It is 404 for a workflow of another organization than the project's (the query joins the two). It is **422**, storing nothing, for:
+
+- a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
+- an input the workflow does not declare;
+- a required input that is missing or blank;
+- a value over 10000 characters, or a NUL character.
+
+A run is stored **`pending`** and stays so until the engine (IMM-3035) picks it up. The seam is the `server.WorkflowRunner` interface (`Start(ctx, runID)`, `Cancel(ctx, runID)`), which `WorkflowRunAPI.WithRunner` takes; it is wired to a no-op, so nothing executes. Both calls come after the database write and their errors are only logged, so the engine must also pick up runs that are `pending` when it starts (`workflow_runs_open` indexes them).
+
+**The snapshot.** A run stores the workflow as it was when it started (`workflow_runs.snapshot`): its name and description, inputs, steps (name, prompt, skill, profile, position, answers with their ids) and links. It is read in one repeatable-read transaction and is what the engine walks, so editing or deleting the workflow, or a step, never changes a run that has started. That is why the table copies `workflow_name`, why `workflow_id` is `SET NULL` when the workflow is deleted (a run is history and stays), and why `workflow_run_steps.step_id` has no foreign key. The cost is a few KB of jsonb per run, and the list leaves it out. The alternative, resolving steps live, would let an edit change a step mid-run and a deleted step break one.
+
+**Tables** (migration 000098):
+
+- `workflow_runs`: `project_id` (cascade), `workflow_id`, `workflow_name`, `status` (`pending`, `running`, `finished`, `failed`, `cancelled`; the last three are final and carry `finished_at`, a CHECK), `inputs` (the values given), `snapshot`, `error`, `started_by`, `cancelled_by`.
+- `workflow_run_steps`: one row per execution of a step, `seq` unique in the run (a step in a review loop runs more than once), the snapshot's `step_id` and `step_name`, `status`, `answer_id` and `answer` (the label chosen, `Any` when none matched, empty until it has answered), `output` (the structured JSON, which later steps receive), `session_id` (the step's own session: one session per step, owner decision) and `error`. `session_id` has **no foreign key**: every foreign key onto `sessions` must cascade (`TestDeleteConversation` pins that), and deleting a session must not delete the record of the run, so a deleted session leaves the id dangling and the run view must tolerate it.
+
+**Cancel** marks a `pending` or `running` run, and its `pending` or `running` executions, `cancelled`, records who did it and tells the runner to stop the current step. A run that has already ended is 409. Every run query names the project, so a run of another project (including another project of the same organization) is 404 and is not changed; `server/workflow_runs_db_test.go` calls each query directly with the wrong project. The Run button and the run view are IMM-3036.

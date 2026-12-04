@@ -14,6 +14,10 @@ import type { components, paths } from './openapi';
  * empty description clears it.
  */
 export type Workflow = components['schemas']['Workflow'];
+/** A declared input (IMM-3034): a run takes a value for it, and a step's prompt uses {{name}}. */
+export type WorkflowDeclaredInput = components['schemas']['WorkflowDeclaredInput'];
+/** An input as sent; `inputs` on a PATCH is the whole new list. */
+export type WorkflowDeclaredInputIn = components['schemas']['WorkflowDeclaredInputIn'];
 
 export const WORKFLOWS_PATH = '/api/v1/orgs/{orgID}/workflows' satisfies keyof paths;
 export const WORKFLOW_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}' satisfies keyof paths;
@@ -24,8 +28,8 @@ const problemOf = (error: unknown): Problem => (error && typeof error === 'objec
 export interface WorkflowsRegistry {
 	list(): Promise<Workflow[]>;
 	get(workflowID: string): Promise<Workflow>;
-	create(body: { name: string; description?: string }): Promise<Workflow>;
-	patch(workflowID: string, body: { name?: string; description?: string }): Promise<Workflow>;
+	create(body: { name: string; description?: string; inputs?: WorkflowDeclaredInputIn[] }): Promise<Workflow>;
+	patch(workflowID: string, body: { name?: string; description?: string; inputs?: WorkflowDeclaredInputIn[] }): Promise<Workflow>;
 	remove(workflowID: string): Promise<void>;
 }
 
