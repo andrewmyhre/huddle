@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -366,5 +367,60 @@ func TestVolumesSaveRacingAProjectDeleteCreatesNoClaim(t *testing.T) {
 		if a.GetVerb() == "create" && a.GetResource().Resource == "persistentvolumeclaims" {
 			t.Errorf("a claim was created for a deleted project: %v", a)
 		}
+	}
+}
+
+// TestProjectConfigSaveIsOptimisticOverPostgres: a save that names the
+// updated_at it read is written only while that is still the stored one
+// (IMM-3031). A stale tab gets a 409 and nothing is written; a save naming
+// no version keeps the old replace behaviour; the zero time says "none saved".
+func TestProjectConfigSaveIsOptimisticOverPostgres(t *testing.T) {
+	t.Parallel()
+	r := newVolumesRig(t)
+	ctx, ps := r.org(t, "vol-occ", 1)
+	proj, _ := r.q.GetProject(r.ctx, ps[0])
+	save := func(expect *time.Time, vols ...map[string]any) (*ProjectIntegrationConfigOutput, error) {
+		list := make([]any, 0, len(vols))
+		for _, v := range vols {
+			list = append(list, v)
+		}
+		in := &SetProjectIntegrationConfigInput{ProjectID: uuidString(ps[0]), Kind: integrations.KindVolumes}
+		in.Body.Config = map[string]any{"volumes": list}
+		in.Body.ExpectedUpdatedAt = expect
+		return r.projAPI.SetConfig(ctx, in)
+	}
+	zero := time.Time{}
+	// Nothing saved yet: the zero time matches.
+	first, err := save(&zero, gi("a", "5Gi"), gi("b", "5Gi"))
+	if err != nil {
+		t.Fatalf("first save with the zero time: %v", err)
+	}
+	// Matching version: written, and the answer carries a newer one.
+	second, err := save(first.Body.UpdatedAt, gi("a", "5Gi"))
+	if err != nil {
+		t.Fatalf("matching save: %v", err)
+	}
+	if !second.Body.UpdatedAt.After(*first.Body.UpdatedAt) {
+		t.Errorf("updated_at did not move: %v then %v", first.Body.UpdatedAt, second.Body.UpdatedAt)
+	}
+	// A stale tab still holds the first version and would undo the remove.
+	_, err = save(first.Body.UpdatedAt, gi("a", "5Gi"), gi("b", "5Gi"))
+	if levelErrStatus(err) != http.StatusConflict || !strings.Contains(err.Error(), errConfigChanged) {
+		t.Fatalf("stale save = %v, want 409 %q", err, errConfigChanged)
+	}
+	got := r.stored(t, ps[0], proj.OrganizationID)
+	if vols, _ := got["volumes"].([]any); len(vols) != 1 {
+		t.Errorf("the refused save wrote: %v", got)
+	}
+	if kept, _ := got["retained"].([]any); len(kept) != 1 {
+		t.Errorf("the refused save changed retained: %v", got)
+	}
+	// The zero time against an existing row is a conflict too.
+	if _, err := save(&zero, gi("a", "5Gi")); levelErrStatus(err) != http.StatusConflict {
+		t.Errorf("zero time against a stored row = %v, want 409", err)
+	}
+	// No version: replaces as before.
+	if _, err := save(nil, gi("a", "5Gi"), gi("b", "5Gi")); err != nil {
+		t.Errorf("a save naming no version = %v", err)
 	}
 }

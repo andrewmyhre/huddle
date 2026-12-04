@@ -637,3 +637,34 @@ func TestMountsOfADeletedProjectLeaveNoClaim(t *testing.T) {
 		t.Errorf("claims left = %d (%v), want none", len(l.Items), lerr)
 	}
 }
+
+// TestOfferedClassesAreDetectedAndAllowed: the picker's list is the classes
+// the cluster has AND the global config names, with the provisioner, the
+// default flag and the limits from the config. ebs is detected but not
+// allowed, so it is absent.
+func TestOfferedClassesAreDetectedAndAllowed(t *testing.T) {
+	r := newRig(t, nil)
+	got, err := r.k.OfferedClasses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []integrations.ClassOffer{
+		{Name: "longhorn", Provisioner: "x", Default: true, Smallest: "1Gi", Largest: "20Gi"},
+		{Name: "nfs", Provisioner: "x", Default: false, Smallest: "1Gi", Largest: "100Gi"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("classes = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("class %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestOfferedClassesEmptyWhileOff(t *testing.T) {
+	r := newRig(t, map[string]any{"enabled": false, "org_cap": "50Gi", "classes": []any{map[string]any{"name": "longhorn", "largest": "20Gi"}}})
+	if got, err := r.k.OfferedClasses(context.Background()); err != nil || len(got) != 0 {
+		t.Errorf("classes while off = %v %v", got, err)
+	}
+}

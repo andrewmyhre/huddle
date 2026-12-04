@@ -41,7 +41,8 @@ const orgSchema = `{
  "additionalProperties": false,
  "properties": {
   "installation_id": {"type": "integer", "title": "Installation ID", "minimum": 1, "readOnly": true},
-  "account_login": {"type": "string", "title": "GitHub account", "maxLength": 100, "readOnly": true}
+  "account_login": {"type": "string", "title": "GitHub account", "maxLength": 100, "readOnly": true},
+  "suspended": {"type": "boolean", "title": "Installation suspended on GitHub", "readOnly": true}
  }
 }`
 
@@ -55,6 +56,7 @@ var (
 type GitHub struct {
 	mu     sync.RWMutex
 	global func() (integrations.Config, bool)
+	hooks  webhookSeams
 }
 
 // New returns the integration, with no global config yet (inert).

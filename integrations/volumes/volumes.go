@@ -83,6 +83,7 @@ var (
 	_ integrations.ProjectConfigGuard      = (*Integration)(nil)
 	_ integrations.OrganizationRemoveGuard = (*Integration)(nil)
 	_ integrations.SessionMounter          = (*Integration)(nil)
+	_ integrations.ClassLister             = (*Integration)(nil)
 )
 
 // New builds the kind. global returns the kind's valid global config (the
@@ -410,6 +411,28 @@ func toAny(list []vol) []any {
 		out = append(out, map[string]any{"name": v.Name, "size": v.Size, "class": v.Class})
 	}
 	return out
+}
+
+// OfferedClasses is the classes a volume may use: detected in the cluster and
+// allowed by the global config, with the size limits the config sets, sorted
+// by name. Empty while the kind is off.
+func (i *Integration) OfferedClasses(ctx context.Context) ([]integrations.ClassOffer, error) {
+	l, on, err := i.limits()
+	if err != nil || !on {
+		return nil, err
+	}
+	got, err := i.offered(ctx, l)
+	if err != nil {
+		return nil, fmt.Errorf("list storage classes: %w", err)
+	}
+	out := make([]integrations.ClassOffer, 0, len(got))
+	for _, c := range got {
+		small, large := l.smallest[c.Name], l.largest[c.Name]
+		out = append(out, integrations.ClassOffer{Name: c.Name, Provisioner: c.Provisioner, Default: c.Default,
+			Smallest: small.String(), Largest: large.String()})
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
+	return out, nil
 }
 
 // GuardProjectConfig applies the save rules and provisions the claims of

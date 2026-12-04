@@ -155,6 +155,13 @@ type Event struct {
 	Payload    []byte
 	Org        string
 	ExternalID string
+	// Type is the provider's own name for the event (GitHub's
+	// X-GitHub-Event). Empty when the provider has no such notion.
+	Type string
+	// NoRoute marks a verified event that names no organization and needs
+	// none (GitHub's ping). The route answers 200 without routing, claiming
+	// or handling it.
+	NoRoute bool
 }
 
 // Notification is an outbound message fed by the outbox.
@@ -221,6 +228,26 @@ type Mount struct {
 // runs and this one does.
 type SessionMounter interface {
 	SessionMounts(ctx context.Context, h Host, c Call) ([]Mount, error)
+}
+
+// ClassOffer is one storage class a project may pick for a volume: detected
+// in the cluster and allowed by the global config.
+type ClassOffer struct {
+	Name        string
+	Provisioner string
+	// Default marks the cluster's default class.
+	Default bool
+	// Smallest and Largest are the volume sizes the global config allows for
+	// the class, as quantities such as 1Gi and 50Gi.
+	Smallest string
+	Largest  string
+}
+
+// ClassLister lists the storage classes a project picks from. It is
+// optional, discovered by interface assertion, and answers only what is both
+// detected and allowed; it is empty while the kind is off.
+type ClassLister interface {
+	OfferedClasses(ctx context.Context) ([]ClassOffer, error)
 }
 
 // Refusal is an error a kind returns when the user's request breaks one of

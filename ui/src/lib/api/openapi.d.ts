@@ -3719,6 +3719,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectID}/integrations/volumes/classes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the storage classes a project may pick for a volume
+         * @description The classes the cluster has that the global config allows, each with its provisioner, whether it is the cluster default, and the smallest and largest volume allowed. 404 while the organization has not installed volumes, 422 while it is turned off, 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member). Every token (project, organization and install) is refused.
+         */
+        get: operations["list-project-volume-classes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{projectID}/kube-access": {
         parameters: {
             query?: never;
@@ -8167,6 +8187,21 @@ export interface components {
             /** @description The replacement: the old token's role and permissions, named <name>-2 (or the first free <name>-N). */
             token: components["schemas"]["ProjectToken"];
         };
+        ProjectVolumeClass: {
+            /** @description Whether it is the cluster's default class. */
+            default: boolean;
+            /** @description The largest volume of this class, a quantity such as 50Gi. */
+            largest: string;
+            name: string;
+            /** @description The storage driver behind the class, such as driver.longhorn.io. */
+            provisioner: string;
+            /** @description The smallest volume of this class, a quantity such as 1Gi. */
+            smallest: string;
+        };
+        ProjectVolumeClassesOutputBody: {
+            /** @description The classes the cluster has and the global config allows, by name. */
+            classes: components["schemas"]["ProjectVolumeClass"][] | null;
+        };
         Provider: {
             /** @description The model ids this provider may serve. When the list is not empty only these can be used anywhere in Huddle; empty means every model the provider offers can be used. */
             allowed_models: string[];
@@ -8564,6 +8599,11 @@ export interface components {
             config?: {
                 [key: string]: unknown;
             };
+            /**
+             * Format: date-time
+             * @description Optional. The updated_at the caller last read, or the zero time (0001-01-01T00:00:00Z) to say none was saved. When it is given and the stored config has changed since (or exists, for the zero time), nothing is written and the answer is 409. Left out, the save replaces whatever is stored.
+             */
+            expected_updated_at?: string;
             /** @description The secret (writeOnly) properties of the project-level schema, by name. Write-only. A property left out or empty keeps its stored value. */
             secrets?: {
                 [key: string]: string;
@@ -17819,6 +17859,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-project-volume-classes": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectVolumeClassesOutputBody"];
+                };
             };
             /** @description Error */
             default: {
