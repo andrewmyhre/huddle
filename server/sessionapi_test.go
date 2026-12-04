@@ -47,6 +47,8 @@ type memConvDB struct {
 	shares map[pgtype.UUID]sqlc.SessionSubscriptionShare
 	// goals are the sessions' goals (IMM-3057).
 	goals map[pgtype.UUID]sqlc.SessionGoal
+	// proposals are the sessions' pending goal proposals (IMM-3060).
+	proposals map[pgtype.UUID]sqlc.SessionGoalProposal
 	// subRows are the registered subscriptions of every user and userSettings
 	// the launch_on_subscription of each (IMM-2959); failSubs and failSettings
 	// fail their reads.
@@ -1381,6 +1383,8 @@ func newConvAPIRigWith(t *testing.T, plan *sessionPlan, launcher LabLauncher) *c
 		Register(r, op(http.MethodGet, ConversationGoalPath, InProject(msgRead)), rig.api.GetGoal),
 		Register(r, op(http.MethodPut, ConversationGoalPath, InProject(msgCreate)), rig.api.SetGoal),
 		Register(r, op(http.MethodDelete, ConversationGoalPath, InProject(msgCreate)), rig.api.ClearGoal),
+		Register(r, op(http.MethodPost, ConversationGoalProposalApprovePath, InProject(msgCreate)), rig.api.ApproveGoalProposal),
+		Register(r, op(http.MethodPost, ConversationGoalProposalRejectPath, InProject(msgCreate)), rig.api.RejectGoalProposal),
 		Register(r, op(http.MethodPost, ConversationDismissPath, InProject(msgCreate)), rig.api.Dismiss),
 		Register(r, op(http.MethodPut, ConversationSubscriptionSharePath, InProject(msgCreate)), rig.api.ShareSubscription),
 		Register(r, op(http.MethodDelete, ConversationSubscriptionSharePath, InProject(msgCreate)), rig.api.UnshareSubscription),

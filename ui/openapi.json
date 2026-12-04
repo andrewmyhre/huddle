@@ -3472,6 +3472,54 @@
         ],
         "type": "object"
       },
+      "GoalProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "criteria": {
+            "description": "Free text that says when the objective is done. May be empty.",
+            "type": "string"
+          },
+          "note": {
+            "description": "Why the agent proposes it. May be empty.",
+            "type": "string"
+          },
+          "objective": {
+            "description": "What the agent proposes the session achieve.",
+            "type": "string"
+          },
+          "proposed_at": {
+            "description": "When it was proposed. It is the proposal's version: approve and reject send it back, and a proposal replaced since is refused (409).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "proposed_by": {
+            "description": "Who proposed it: the agent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "objective",
+          "criteria",
+          "note",
+          "proposed_by",
+          "proposed_at"
+        ],
+        "type": "object"
+      },
+      "GoalProposalDecisionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "proposed_at": {
+            "description": "The proposed_at of the proposal the person was shown (GET .../goal). A proposal replaced since is not decided by mistake: 409.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposed_at"
+        ],
+        "type": "object"
+      },
       "GraphWarning": {
         "additionalProperties": false,
         "properties": {
@@ -9147,10 +9195,15 @@
           "goal": {
             "$ref": "#/components/schemas/SessionGoal",
             "description": "The goal, or null when the session never had one."
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/GoalProposal",
+            "description": "The goal an agent proposed that no person has decided yet, or null (IMM-3060). It changes nothing until approved."
           }
         },
         "required": [
-          "goal"
+          "goal",
+          "proposal"
         ],
         "type": "object"
       },
@@ -9429,6 +9482,20 @@
           "session",
           "messages",
           "view"
+        ],
+        "type": "object"
+      },
+      "SessionsRouteGoalProposalDecisionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "proposed_at": {
+            "description": "The proposed_at of the proposal the person was shown (GET .../goal). A proposal replaced since is not decided by mistake: 409.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposed_at"
         ],
         "type": "object"
       },
@@ -21523,7 +21590,7 @@
       },
       "get": {
         "deprecated": true,
-        "description": "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
+        "description": "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. `proposal` (IMM-3060) is the goal an agent proposed that no person has decided yet (objective, criteria, the agent's note, who and when), or null; it changes nothing until approved. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
         "operationId": "get-conversation-goal",
         "parameters": [
           {
@@ -21651,6 +21718,154 @@
           }
         },
         "summary": "Set or edit a conversation's goal",
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/approve": {
+      "post": {
+        "deprecated": true,
+        "description": "IMM-3060. Body `{\"proposed_at\": \"...\"}`, the `proposal.proposed_at` the person was shown (GET the goal). The pending proposal becomes the goal exactly as that person's PUT would set it: status active, no evidence or reason, a new version, pushed to the running harness, and a `goal_changed` notice stored. Answers the goal. 409 when the proposal was replaced since, was already decided, or none is pending (nothing changes). An agent can only propose: it has no way to approve. Needs AgentMessages: Create in the project, and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
+        "operationId": "approve-conversation-goal-proposal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conversation id.",
+            "in": "path",
+            "name": "conversationID",
+            "required": true,
+            "schema": {
+              "description": "Conversation id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalProposalDecisionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve the goal an agent proposed",
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/reject": {
+      "post": {
+        "deprecated": true,
+        "description": "IMM-3060. Body `{\"proposed_at\": \"...\"}` as for approve. The pending proposal is discarded and the goal is not touched; a `goal_proposed` notice is stored so other viewers update. Answers the goal (null when there is none). 409 when the proposal was replaced since, was already decided, or none is pending. Needs the same right as approve: AgentMessages: Create, and then only the person who started the conversation or a Project Manager.",
+        "operationId": "reject-conversation-goal-proposal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conversation id.",
+            "in": "path",
+            "name": "conversationID",
+            "required": true,
+            "schema": {
+              "description": "Conversation id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalProposalDecisionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Reject the goal an agent proposed",
         "tags": [
           "conversations"
         ]
@@ -29368,7 +29583,7 @@
         ]
       },
       "get": {
-        "description": "The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
+        "description": "The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. `proposal` (IMM-3060) is the goal an agent proposed that no person has decided yet (objective, criteria, the agent's note, who and when), or null; it changes nothing until approved. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
         "operationId": "get-session-goal",
         "parameters": [
           {
@@ -29495,6 +29710,152 @@
           }
         },
         "summary": "Set or edit a session's goal",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve": {
+      "post": {
+        "description": "The /sessions form of approve-conversation-goal-proposal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3060. Body `{\"proposed_at\": \"...\"}`, the `proposal.proposed_at` the person was shown (GET the goal). The pending proposal becomes the goal exactly as that person's PUT would set it: status active, no evidence or reason, a new version, pushed to the running harness, and a `goal_changed` notice stored. Answers the goal. 409 when the proposal was replaced since, was already decided, or none is pending (nothing changes). An agent can only propose: it has no way to approve. Needs AgentMessages: Create in the project, and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
+        "operationId": "approve-session-goal-proposal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id.",
+            "in": "path",
+            "name": "sessionID",
+            "required": true,
+            "schema": {
+              "description": "Session id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionsRouteGoalProposalDecisionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve the goal an agent proposed",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject": {
+      "post": {
+        "description": "The /sessions form of reject-conversation-goal-proposal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3060. Body `{\"proposed_at\": \"...\"}` as for approve. The pending proposal is discarded and the goal is not touched; a `goal_proposed` notice is stored so other viewers update. Answers the goal (null when there is none). 409 when the proposal was replaced since, was already decided, or none is pending. Needs the same right as approve: AgentMessages: Create, and then only the person who started the conversation or a Project Manager.",
+        "operationId": "reject-session-goal-proposal",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id.",
+            "in": "path",
+            "name": "sessionID",
+            "required": true,
+            "schema": {
+              "description": "Session id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionsRouteGoalProposalDecisionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionGoalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Reject the goal an agent proposed",
         "tags": [
           "sessions"
         ]

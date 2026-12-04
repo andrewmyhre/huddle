@@ -11,6 +11,51 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const approveSessionGoalProposal = `-- name: ApproveSessionGoalProposal :one
+WITH p AS (
+    DELETE FROM session_goal_proposals AS d
+    WHERE d.session_id = $2 AND d.proposed_at = $3
+    RETURNING d.session_id, d.objective, d.criteria
+)
+INSERT INTO session_goals (session_id, objective, criteria, status, evidence, reason, updated_by)
+SELECT p.session_id, p.objective, p.criteria, 'active', '', '', $1 FROM p
+ON CONFLICT (session_id) DO UPDATE
+    SET objective = EXCLUDED.objective,
+        criteria = EXCLUDED.criteria,
+        status = 'active',
+        evidence = '',
+        reason = '',
+        updated_by = EXCLUDED.updated_by,
+        updated_at = now()
+RETURNING session_id, objective, criteria, status, evidence, reason, updated_by, updated_at
+`
+
+type ApproveSessionGoalProposalParams struct {
+	UpdatedBy  string
+	SessionID  pgtype.UUID
+	ProposedAt pgtype.Timestamptz
+}
+
+// A person approves the proposal the version of which they saw: the proposal
+// is deleted and becomes the goal, exactly as SetSessionGoal writes one (active,
+// no evidence or reason, a new updated_at), in one statement. No row: none is
+// pending, or it was replaced since, and nothing changed.
+func (q *Queries) ApproveSessionGoalProposal(ctx context.Context, arg ApproveSessionGoalProposalParams) (SessionGoal, error) {
+	row := q.db.QueryRow(ctx, approveSessionGoalProposal, arg.UpdatedBy, arg.SessionID, arg.ProposedAt)
+	var i SessionGoal
+	err := row.Scan(
+		&i.SessionID,
+		&i.Objective,
+		&i.Criteria,
+		&i.Status,
+		&i.Evidence,
+		&i.Reason,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const clearSessionGoal = `-- name: ClearSessionGoal :one
 UPDATE session_goals
 SET status = 'cleared', evidence = '', reason = '', updated_by = $1, updated_at = now()
@@ -41,6 +86,33 @@ func (q *Queries) ClearSessionGoal(ctx context.Context, arg ClearSessionGoalPara
 	return i, err
 }
 
+const deleteSessionGoalProposal = `-- name: DeleteSessionGoalProposal :one
+DELETE FROM session_goal_proposals
+WHERE session_id = $1 AND proposed_at = $2
+RETURNING session_id, objective, criteria, note, proposed_by, proposed_at
+`
+
+type DeleteSessionGoalProposalParams struct {
+	SessionID  pgtype.UUID
+	ProposedAt pgtype.Timestamptz
+}
+
+// A person rejects the proposal the version of which they saw: it is deleted
+// and returned. No row: none is pending, or it was replaced since.
+func (q *Queries) DeleteSessionGoalProposal(ctx context.Context, arg DeleteSessionGoalProposalParams) (SessionGoalProposal, error) {
+	row := q.db.QueryRow(ctx, deleteSessionGoalProposal, arg.SessionID, arg.ProposedAt)
+	var i SessionGoalProposal
+	err := row.Scan(
+		&i.SessionID,
+		&i.Objective,
+		&i.Criteria,
+		&i.Note,
+		&i.ProposedBy,
+		&i.ProposedAt,
+	)
+	return i, err
+}
+
 const getSessionGoal = `-- name: GetSessionGoal :one
 SELECT session_id, objective, criteria, status, evidence, reason, updated_by, updated_at
 FROM session_goals WHERE session_id = $1
@@ -59,6 +131,26 @@ func (q *Queries) GetSessionGoal(ctx context.Context, sessionID pgtype.UUID) (Se
 		&i.Reason,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSessionGoalProposal = `-- name: GetSessionGoalProposal :one
+SELECT session_id, objective, criteria, note, proposed_by, proposed_at
+FROM session_goal_proposals WHERE session_id = $1
+`
+
+// IMM-3060: the session's pending proposal. No row: none is pending.
+func (q *Queries) GetSessionGoalProposal(ctx context.Context, sessionID pgtype.UUID) (SessionGoalProposal, error) {
+	row := q.db.QueryRow(ctx, getSessionGoalProposal, sessionID)
+	var i SessionGoalProposal
+	err := row.Scan(
+		&i.SessionID,
+		&i.Objective,
+		&i.Criteria,
+		&i.Note,
+		&i.ProposedBy,
+		&i.ProposedAt,
 	)
 	return i, err
 }
@@ -152,6 +244,48 @@ func (q *Queries) SetSessionGoal(ctx context.Context, arg SetSessionGoalParams) 
 		&i.Reason,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const setSessionGoalProposal = `-- name: SetSessionGoalProposal :one
+INSERT INTO session_goal_proposals (session_id, objective, criteria, note, proposed_by)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (session_id) DO UPDATE
+    SET objective = EXCLUDED.objective,
+        criteria = EXCLUDED.criteria,
+        note = EXCLUDED.note,
+        proposed_by = EXCLUDED.proposed_by,
+        proposed_at = now()
+RETURNING session_id, objective, criteria, note, proposed_by, proposed_at
+`
+
+type SetSessionGoalProposalParams struct {
+	SessionID  pgtype.UUID
+	Objective  string
+	Criteria   string
+	Note       string
+	ProposedBy string
+}
+
+// The agent proposes a goal: the one pending proposal is replaced. The goal
+// itself is not touched.
+func (q *Queries) SetSessionGoalProposal(ctx context.Context, arg SetSessionGoalProposalParams) (SessionGoalProposal, error) {
+	row := q.db.QueryRow(ctx, setSessionGoalProposal,
+		arg.SessionID,
+		arg.Objective,
+		arg.Criteria,
+		arg.Note,
+		arg.ProposedBy,
+	)
+	var i SessionGoalProposal
+	err := row.Scan(
+		&i.SessionID,
+		&i.Objective,
+		&i.Criteria,
+		&i.Note,
+		&i.ProposedBy,
+		&i.ProposedAt,
 	)
 	return i, err
 }

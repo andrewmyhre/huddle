@@ -1,6 +1,9 @@
 package server
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // The inputs of the /sessions routes (IMM-2661). Each is the input of the
 // /conversations route it aliases, field for field and tag for tag, except the
@@ -258,6 +261,15 @@ type SessionsRouteAlwaysAllowOutput struct {
 type SessionsRouteSessionGoalInput struct {
 	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
 	SessionID string `path:"sessionID" format:"uuid" doc:"Session id."`
+}
+
+// SessionsRouteGoalProposalDecisionInput is GoalProposalDecisionInput for the /sessions family.
+type SessionsRouteGoalProposalDecisionInput struct {
+	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
+	SessionID string `path:"sessionID" format:"uuid" doc:"Session id."`
+	Body      struct {
+		ProposedAt time.Time `json:"proposed_at" doc:"The proposed_at of the proposal the person was shown (GET .../goal). A proposal replaced since is not decided by mistake: 409."`
+	}
 }
 
 // SessionsRouteSetSessionGoalInput is SetSessionGoalInput for the /sessions family.

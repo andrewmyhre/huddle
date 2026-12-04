@@ -458,7 +458,26 @@ message FromHarness {
     // GoalOutcome is how the agent ended its work on the session's goal, or
     // that the harness gave up enforcing it (IMM-3058).
     GoalOutcome goal_outcome = 17;
+    // GoalProposal is a goal the agent suggests (IMM-3060). Huddle keeps it
+    // as the session's one pending proposal and changes nothing until a person
+    // approves it.
+    GoalProposal goal_proposal = 18;
   }
+}
+
+// GoalProposal is a goal the agent proposes through its goal_propose tool
+// (IMM-3060, epic IMM-2949). It never changes the session's goal: Huddle
+// stores it as the pending proposal, replacing an earlier one, and shows it to
+// the session's owner, who approves or rejects it. A proposal that breaks the
+// goal's limits (objective 1 to 300 characters on one line, criteria at most
+// 4000, note at most 1000) is dropped with a log.
+message GoalProposal {
+  // objective is what the agent proposes the session achieve: one line.
+  string objective = 1;
+  // criteria is free text that says when the objective is done; may be empty.
+  string criteria = 2;
+  // note says why the agent proposes it; may be empty.
+  string note = 3;
 }
 
 // GoalOutcome is what the agent reported about the goal it was given

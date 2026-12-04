@@ -466,6 +466,9 @@ func wireFixtures() map[string]proto.Message {
 		"goal-outcome": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_GoalOutcome{
 			GoalOutcome: &harnessv1.GoalOutcome{Status: "blocked", Text: "needs the production key", GoalVersion: "2026-12-04T10:00:00.123456Z"},
 		}},
+		"goal-proposal": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_GoalProposal{
+			GoalProposal: &harnessv1.GoalProposal{Objective: "ship the report", Criteria: "tests pass\nPR open", Note: "the owner asked for it in chat"},
+		}},
 		"session-goal": &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_SessionGoal{
 			SessionGoal: &harnessv1.SessionGoal{Cleared: true, Objective: "ship the report", Criteria: "tests pass\nPR open", Version: "2026-12-04T10:00:00.123456Z"},
 		}},

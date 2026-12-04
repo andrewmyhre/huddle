@@ -139,6 +139,9 @@ const expected: Record<string, object> = {
   'goal-outcome': {
     msg: { case: 'goalOutcome', value: { status: 'blocked', text: 'needs the production key', goalVersion: '2026-12-04T10:00:00.123456Z' } },
   },
+  'goal-proposal': {
+    msg: { case: 'goalProposal', value: { objective: 'ship the report', criteria: 'tests pass\nPR open', note: 'the owner asked for it in chat' } },
+  },
   'session-goal': {
     msg: { case: 'sessionGoal', value: { cleared: true, objective: 'ship the report', criteria: 'tests pass\nPR open', version: '2026-12-04T10:00:00.123456Z' } },
   },

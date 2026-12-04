@@ -27,6 +27,7 @@ import {
   type PermissionDecision,
   type BranchReport,
   type GoalOutcome,
+  type GoalProposal,
   type SessionGoal,
   type WorktreeReport,
   type RepoCloneReport,
@@ -380,6 +381,13 @@ export class HubClient {
     const channel = this.activeChannel;
     if (!channel || this.isClosed) return false;
     return channel.push(create(FromHarnessSchema, { msg: { case: 'repoCloneReport', value: report } }));
+  }
+
+  /** Send the owner a goal the agent proposes (IMM-3060). Best effort: false when there is no live stream. */
+  sendGoalProposal(proposal: GoalProposal): boolean {
+    const channel = this.activeChannel;
+    if (!channel || this.isClosed) return false;
+    return channel.push(create(FromHarnessSchema, { msg: { case: 'goalProposal', value: proposal } }));
   }
 
   /** Tell the server how the agent ended its work on the goal (IMM-3058). Best effort: false when there is no live stream. */

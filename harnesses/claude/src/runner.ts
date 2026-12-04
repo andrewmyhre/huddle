@@ -53,7 +53,7 @@ import type { SessionChoice, TranscriptLookup } from './session.js';
 import { patternCheck, relaxPatterns } from './patterns.js';
 import { createMcpServer, createMcpServers, mcpServerOf, mcpToolOf, type McpBroker, type McpServerEntry } from './mcp.js';
 import { profileOf, type Profile } from './profile.js';
-import { createGoalServer, SESSION_GOAL_ENV, goalStopHook, GOAL_SERVER, GOAL_TOOL, type GoalEnforcer, type GoalSpec } from './goal.js';
+import { createGoalServer, SESSION_GOAL_ENV, goalStopHook, GOAL_SERVER, GOAL_TOOL, GOAL_PROPOSE_TOOL, type GoalEnforcer, type GoalSpec } from './goal.js';
 import { createDispatchServer, DISPATCH_SERVER, DISPATCH_TOOL, type DispatchBroker } from './dispatch.js';
 import { cdInside, cdTarget, splitCompound, startsWithAssignment } from './bashParts.js';
 
@@ -1416,7 +1416,7 @@ export class Runner {
     const goalOn = opts.goal !== undefined && !opts.unattended && this.profile === undefined;
     this.goal = goalOn ? opts.goal : undefined;
     this.allowed = new Set(
-      [...ALLOWED_TOOLS.filter((t) => requested.has(t) && (profileTools === undefined || profileTools.has(t)) && (!this.profile || t !== DISPATCH_TOOL) && (t !== 'ToolSearch' || usesToolSearch(opts.provider, opts.toolSearchOff))), ...(goalOn ? [GOAL_TOOL] : [])],
+      [...ALLOWED_TOOLS.filter((t) => requested.has(t) && (profileTools === undefined || profileTools.has(t)) && (!this.profile || t !== DISPATCH_TOOL) && (t !== 'ToolSearch' || usesToolSearch(opts.provider, opts.toolSearchOff))), ...(goalOn ? [GOAL_TOOL, GOAL_PROPOSE_TOOL] : [])],
     );
   }
 
@@ -2392,8 +2392,8 @@ export class Runner {
       // finishes it from its tool_result as usual.
       const toolName = (input as { tool_name?: unknown }).tool_name;
       // The goal is the session's: only the root agent reports on it (IMM-3058).
-      if (toolName === GOAL_TOOL && typeof (input as { agent_id?: unknown }).agent_id === 'string' && (input as { agent_id: string }).agent_id !== '') {
-        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only the main agent may report on the session goal.' } };
+      if ((toolName === GOAL_TOOL || toolName === GOAL_PROPOSE_TOOL) && typeof (input as { agent_id?: unknown }).agent_id === 'string' && (input as { agent_id: string }).agent_id !== '') {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: toolName === GOAL_PROPOSE_TOOL ? 'Only the main agent may propose a session goal.' : 'Only the main agent may report on the session goal.' } };
       }
       if (isToolAllowed(toolName, allowedSet)) {
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };

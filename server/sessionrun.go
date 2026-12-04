@@ -212,8 +212,10 @@ type sessionRunner struct {
 	// none. goalOutcome records the agent's outcome (RecordGoalOutcome).
 	loadGoal    func(ctx context.Context, id pgtype.UUID) (*SessionGoal, error)
 	goalOutcome func(ctx context.Context, id pgtype.UUID, expected time.Time, status, text, by string) error
-	store       sessionStore
-	log         *zap.Logger
+	// goalProposal stores a goal the agent proposes (IMM-3060).
+	goalProposal func(ctx context.Context, id pgtype.UUID, objective, criteria, note, by string) error
+	store        sessionStore
+	log          *zap.Logger
 	// names reads the user directory for a message's sender (IMM-2023); nil
 	// sends the text as it is.
 	names userNameLookup
@@ -1967,6 +1969,13 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 				// How the agent ended its work on the goal (IMM-3058). Not
 				// stored as an event: RecordGoalOutcome stores a notice.
 				r.recordGoalOutcome(o)
+				continue
+			}
+			if gp := m.GetGoalProposal(); gp != nil {
+				// A goal the agent proposes (IMM-3060). Not stored as an
+				// event: RecordGoalProposal keeps it as the pending proposal
+				// and stores a notice.
+				r.recordGoalProposal(gp)
 				continue
 			}
 			if c := m.GetRepoCloneReport(); c != nil {

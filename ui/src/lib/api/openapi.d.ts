@@ -2798,7 +2798,7 @@ export interface paths {
         /**
          * Read a conversation's goal
          * @deprecated
-         * @description IMM-3057. Answers `{"goal": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.
+         * @description IMM-3057. Answers `{"goal": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. `proposal` (IMM-3060) is the goal an agent proposed that no person has decided yet (objective, criteria, the agent's note, who and when), or null; it changes nothing until approved. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.
          */
         get: operations["get-conversation-goal"];
         /**
@@ -2814,6 +2814,48 @@ export interface paths {
          * @description IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project (the right sending a prompt takes), and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.
          */
         delete: operations["clear-conversation-goal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve the goal an agent proposed
+         * @deprecated
+         * @description IMM-3060. Body `{"proposed_at": "..."}`, the `proposal.proposed_at` the person was shown (GET the goal). The pending proposal becomes the goal exactly as that person's PUT would set it: status active, no evidence or reason, a new version, pushed to the running harness, and a `goal_changed` notice stored. Answers the goal. 409 when the proposal was replaced since, was already decided, or none is pending (nothing changes). An agent can only propose: it has no way to approve. Needs AgentMessages: Create in the project, and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.
+         */
+        post: operations["approve-conversation-goal-proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject the goal an agent proposed
+         * @deprecated
+         * @description IMM-3060. Body `{"proposed_at": "..."}` as for approve. The pending proposal is discarded and the goal is not touched; a `goal_proposed` notice is stored so other viewers update. Answers the goal (null when there is none). 409 when the proposal was replaced since, was already decided, or none is pending. Needs the same right as approve: AgentMessages: Create, and then only the person who started the conversation or a Project Manager.
+         */
+        post: operations["reject-conversation-goal-proposal"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4603,7 +4645,7 @@ export interface paths {
         };
         /**
          * Read a session's goal
-         * @description The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{"goal": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.
+         * @description The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{"goal": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. `proposal` (IMM-3060) is the goal an agent proposed that no person has decided yet (objective, criteria, the agent's note, who and when), or null; it changes nothing until approved. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.
          */
         get: operations["get-session-goal"];
         /**
@@ -4617,6 +4659,46 @@ export interface paths {
          * @description The /sessions form of clear-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project (the right sending a prompt takes), and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.
          */
         delete: operations["clear-session-goal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve the goal an agent proposed
+         * @description The /sessions form of approve-conversation-goal-proposal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3060. Body `{"proposed_at": "..."}`, the `proposal.proposed_at` the person was shown (GET the goal). The pending proposal becomes the goal exactly as that person's PUT would set it: status active, no evidence or reason, a new version, pushed to the running harness, and a `goal_changed` notice stored. Answers the goal. 409 when the proposal was replaced since, was already decided, or none is pending (nothing changes). An agent can only propose: it has no way to approve. Needs AgentMessages: Create in the project, and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.
+         */
+        post: operations["approve-session-goal-proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject the goal an agent proposed
+         * @description The /sessions form of reject-conversation-goal-proposal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3060. Body `{"proposed_at": "..."}` as for approve. The pending proposal is discarded and the goal is not touched; a `goal_proposed` notice is stored so other viewers update. Answers the goal (null when there is none). 409 when the proposal was replaced since, was already decided, or none is pending. Needs the same right as approve: AgentMessages: Create, and then only the person who started the conversation or a Project Manager.
+         */
+        post: operations["reject-session-goal-proposal"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6840,6 +6922,28 @@ export interface components {
             /** @description What the session is to achieve: trimmed, then 1 to 300 characters with no newline or other control character (422 otherwise). */
             objective: string;
         };
+        GoalProposal: {
+            /** @description Free text that says when the objective is done. May be empty. */
+            criteria: string;
+            /** @description Why the agent proposes it. May be empty. */
+            note: string;
+            /** @description What the agent proposes the session achieve. */
+            objective: string;
+            /**
+             * Format: date-time
+             * @description When it was proposed. It is the proposal's version: approve and reject send it back, and a proposal replaced since is refused (409).
+             */
+            proposed_at: string;
+            /** @description Who proposed it: the agent. */
+            proposed_by: string;
+        };
+        GoalProposalDecisionInputBody: {
+            /**
+             * Format: date-time
+             * @description The proposed_at of the proposal the person was shown (GET .../goal). A proposal replaced since is not decided by mistake: 409.
+             */
+            proposed_at: string;
+        };
         GraphWarning: {
             /**
              * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning.
@@ -8851,6 +8955,8 @@ export interface components {
         SessionGoalOutputBody: {
             /** @description The goal, or null when the session never had one. */
             goal: components["schemas"]["SessionGoal"];
+            /** @description The goal an agent proposed that no person has decided yet, or null (IMM-3060). It changes nothing until approved. */
+            proposal: components["schemas"]["GoalProposal"];
         };
         SessionInvitation: {
             /** Format: uuid */
@@ -8956,6 +9062,13 @@ export interface components {
             session: components["schemas"]["Conversation"];
             /** @description The live agent tree while the session is in flight on this server; null otherwise. */
             view: components["schemas"]["LabView"];
+        };
+        SessionsRouteGoalProposalDecisionInputBody: {
+            /**
+             * Format: date-time
+             * @description The proposed_at of the proposal the person was shown (GET .../goal). A proposal replaced since is not decided by mistake: 409.
+             */
+            proposed_at: string;
         };
         SessionsRouteInviteParticipantInputBody: {
             /** @description The person to invite: a member of the session's project (they can read its conversations). */
@@ -16492,6 +16605,88 @@ export interface operations {
             };
         };
     };
+    "approve-conversation-goal-proposal": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description Conversation id. */
+                conversationID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalProposalDecisionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionGoalOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "reject-conversation-goal-proposal": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description Conversation id. */
+                conversationID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalProposalDecisionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionGoalOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "change-conversation-image": {
         parameters: {
             query?: never;
@@ -21000,6 +21195,88 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionGoalOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "approve-session-goal-proposal": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description Session id. */
+                sessionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionsRouteGoalProposalDecisionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionGoalOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "reject-session-goal-proposal": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description Session id. */
+                sessionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionsRouteGoalProposalDecisionInputBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

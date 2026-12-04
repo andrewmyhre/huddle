@@ -206,6 +206,7 @@ func (a *SessionAPI) wireGoal() {
 		_, err := a.RecordGoalOutcome(ctx, id, expected, status, text, by)
 		return err
 	}
+	a.runner.goalProposal = a.RecordGoalProposal
 }
 
 // loadSessionGoal reads a session's goal for the runner: nil, nil for none.

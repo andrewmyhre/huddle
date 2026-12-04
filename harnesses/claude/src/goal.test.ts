@@ -7,9 +7,12 @@ import {
   GoalEnforcer,
   GOAL_SERVER,
   GOAL_TOOL,
+  GOAL_PROPOSE_TOOL,
+  MAX_PROPOSALS,
   parseGoalEnv,
   stopReason,
   type GoalOutcomeOut,
+  type GoalProposalOut,
   type GoalSpec,
 } from './goal.js';
 
@@ -238,5 +241,75 @@ describe('goal_report (IMM-3058)', () => {
   it('stopReason says which stop of the limit it is', () => {
     expect(stopReason(spec(), 2, 3)).toContain('stop 2 of 3');
     expect(stopReason({ objective: 'o', criteria: '', version: V1 }, 1, 3)).toContain('no criteria were written');
+  });
+});
+
+describe('goal_propose (IMM-3060)', () => {
+  function makeP(up = true) {
+    const proposals: GoalProposalOut[] = [];
+    const outcomes: GoalOutcomeOut[] = [];
+    const goal = new GoalEnforcer({
+      limit: 3,
+      send: (o) => (outcomes.push(o), true),
+      sendProposal: (p) => {
+        if (up) proposals.push(p);
+        return up;
+      },
+    });
+    return { goal, proposals, outcomes };
+  }
+
+  it('sends the proposal and never touches the active goal', () => {
+    const { goal, proposals, outcomes } = makeP();
+    goal.set(spec());
+    const before = goal.current();
+    const r = goal.propose('  a new goal ', ' done when X ', ' because Y ');
+    expect(r).toMatchObject({ ok: true });
+    expect(r.text).toContain('the owner will decide');
+    expect(proposals).toEqual([{ objective: 'a new goal', criteria: 'done when X', note: 'because Y' }]);
+    expect(goal.current()).toEqual(before);
+    expect(goal.enforcing()).toBe(true);
+    expect(outcomes).toEqual([]);
+  });
+
+  it('proposes with no goal set, and leaves it unset', () => {
+    const { goal, proposals } = makeP();
+    expect(goal.propose('o', '', '')).toMatchObject({ ok: true });
+    expect(proposals).toHaveLength(1);
+    expect(goal.current()).toBeUndefined();
+    expect(goal.enforcing()).toBe(false);
+  });
+
+  it('refuses a bad objective, criteria or note, and sends nothing', () => {
+    const { goal, proposals } = makeP();
+    expect(goal.propose('  ', '', '')).toMatchObject({ ok: false });
+    expect(goal.propose('x'.repeat(301), '', '')).toMatchObject({ ok: false });
+    expect(goal.propose('two\nlines', '', '')).toMatchObject({ ok: false });
+    expect(goal.propose('o', 'x'.repeat(4001), '')).toMatchObject({ ok: false });
+    expect(goal.propose('o', '', 'x'.repeat(1001))).toMatchObject({ ok: false });
+    expect(proposals).toEqual([]);
+    expect(goal.propose('x'.repeat(300), 'x'.repeat(4000), 'x'.repeat(1000))).toMatchObject({ ok: true });
+  });
+
+  it('tells the agent when the stream is down, and counts only what was sent', () => {
+    const down = makeP(false);
+    expect(down.goal.propose('o', '', '')).toMatchObject({ ok: false });
+    for (let i = 0; i < MAX_PROPOSALS + 3; i++) down.goal.propose('o', '', '');
+    const up = makeP();
+    for (let i = 0; i < MAX_PROPOSALS; i++) expect(up.goal.propose(`o${i}`, '', '')).toMatchObject({ ok: true });
+    expect(up.goal.propose('one more', '', '')).toMatchObject({ ok: false });
+    expect(up.proposals).toHaveLength(MAX_PROPOSALS);
+  });
+
+  it('is refused when the enforcer has no way to send', () => {
+    const goal = new GoalEnforcer({ limit: 3, send: () => true });
+    expect(goal.propose('o', '', '')).toMatchObject({ ok: false });
+  });
+
+  it('is offered as mcp__huddle_goal__goal_propose next to goal_report', () => {
+    expect(GOAL_PROPOSE_TOOL).toBe(`mcp__${GOAL_SERVER}__goal_propose`);
+    const s = createGoalServer(makeP().goal);
+    const tools = Object.keys((s.instance as unknown as { _registeredTools: Record<string, unknown> })._registeredTools);
+    expect(tools.sort()).toEqual(['goal_propose', 'goal_report']);
   });
 });

@@ -41,6 +41,11 @@ type Querier interface {
 	// generation and stores nothing. So a superseded run can never take a seq
 	// the new run numbers from.
 	AppendSessionEvents(ctx context.Context, arg AppendSessionEventsParams) (int64, error)
+	// A person approves the proposal the version of which they saw: the proposal
+	// is deleted and becomes the goal, exactly as SetSessionGoal writes one (active,
+	// no evidence or reason, a new updated_at), in one statement. No row: none is
+	// pending, or it was replaced since, and nothing changed.
+	ApproveSessionGoalProposal(ctx context.Context, arg ApproveSessionGoalProposalParams) (SessionGoal, error)
 	// Blocks a subject that has a row. A second block keeps the first one's time
 	// and blocker, so blocking twice is the same as once. No row, no result.
 	BlockUser(ctx context.Context, arg BlockUserParams) (User, error)
@@ -380,6 +385,9 @@ type Querier interface {
 	// that gave up waiting may have handed its message to a run that stored it
 	// after all, and then those bytes are the message's.
 	DeleteSessionAttachments(ctx context.Context, arg DeleteSessionAttachmentsParams) (int64, error)
+	// A person rejects the proposal the version of which they saw: it is deleted
+	// and returned. No row: none is pending, or it was replaced since.
+	DeleteSessionGoalProposal(ctx context.Context, arg DeleteSessionGoalProposalParams) (SessionGoalProposal, error)
 	DeleteSessionSubscriptionShare(ctx context.Context, sessionID pgtype.UUID) error
 	// The bundle goes with it. No rows: no such skill in the realm.
 	DeleteSkillInRealm(ctx context.Context, arg DeleteSkillInRealmParams) (pgtype.UUID, error)
@@ -635,6 +643,8 @@ type Querier interface {
 	GetSessionByIdempotencyKey(ctx context.Context, arg GetSessionByIdempotencyKeyParams) (Session, error)
 	// IMM-3057: a session's goal. No row: it never had one.
 	GetSessionGoal(ctx context.Context, sessionID pgtype.UUID) (SessionGoal, error)
+	// IMM-3060: the session's pending proposal. No row: none is pending.
+	GetSessionGoalProposal(ctx context.Context, sessionID pgtype.UUID) (SessionGoalProposal, error)
 	// The stored message a follow-up with this key sent, while the key is kept.
 	GetSessionMessageByIdempotencyKey(ctx context.Context, arg GetSessionMessageByIdempotencyKeyParams) (SessionMessage, error)
 	// Session participants (IMM-2606, migration 000028). user_id is a
@@ -1676,6 +1686,9 @@ type Querier interface {
 	// and the status goes back to active with no evidence or reason, whatever it
 	// was (a cleared, met or blocked goal is set afresh).
 	SetSessionGoal(ctx context.Context, arg SetSessionGoalParams) (SessionGoal, error)
+	// The agent proposes a goal: the one pending proposal is replaced. The goal
+	// itself is not touched.
+	SetSessionGoalProposal(ctx context.Context, arg SetSessionGoalProposalParams) (SessionGoalProposal, error)
 	// Moves a still-queued message up the queue (IMM-2025, "process next"): the
 	// run sends the unsent message with the highest priority first, then by n,
 	// and a resume keeps that order because the priority is stored. Fenced

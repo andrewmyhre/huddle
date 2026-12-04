@@ -2,7 +2,7 @@
 # Some handlers then refuse a token themselves (project secret names, audit list, instructions, personal MCP, members, participants).
 # Regenerate with: go test ./cmd/huddle-go -run TestTokenReach -update-token-reach
 
-## project agent-client (68)
+## project agent-client (72)
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
@@ -30,6 +30,8 @@ POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/cancel-turn
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/compact
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/dismiss
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages/{n}/cancel
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages/{n}/process-next
@@ -48,6 +50,8 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/agents/{agentID}/dismiss
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/cancel-turn
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/compact
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/dismiss
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages/{n}/cancel
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages/{n}/process-next
@@ -72,7 +76,7 @@ PUT /api/v1/projects/{projectID}/sessions/{sessionID}/model
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/read
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 
-## project project-agent-client (60)
+## project project-agent-client (64)
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
@@ -100,6 +104,8 @@ POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/cancel-turn
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/compact
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/dismiss
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/participants
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/participants/dismiss
@@ -114,6 +120,8 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/agents/{agentID}/dismiss
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/cancel-turn
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/compact
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/dismiss
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/participants
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/participants/dismiss
@@ -149,7 +157,7 @@ POST /api/v1/projects/{projectID}/files/mkdir
 POST /api/v1/projects/{projectID}/files/move
 PUT /api/v1/projects/{projectID}/files/content
 
-## organization agent-client (69)
+## organization agent-client (73)
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
@@ -178,6 +186,8 @@ POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/cancel-turn
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/compact
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/dismiss
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages/{n}/cancel
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages/{n}/process-next
@@ -196,6 +206,8 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/agents/{agentID}/dismiss
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/cancel-turn
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/compact
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/dismiss
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages/{n}/cancel
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages/{n}/process-next
@@ -220,7 +232,7 @@ PUT /api/v1/projects/{projectID}/sessions/{sessionID}/model
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/read
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 
-## organization project-agent-client (62)
+## organization project-agent-client (66)
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
@@ -250,6 +262,8 @@ POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/cancel-turn
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/compact
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/dismiss
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/conversations/{conversationID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/participants
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/participants/dismiss
@@ -264,6 +278,8 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/agents/{agentID}/dismiss
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/cancel-turn
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/compact
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/dismiss
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve
+POST /api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/participants
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/participants/dismiss

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './index';
-import { goalCanManage, clearSessionGoal, getSessionGoal, goalBody, goalProblems, setSessionGoal } from './goal';
+import { approveGoalProposal, rejectGoalProposal, getSessionGoalState, goalCanManage, clearSessionGoal, getSessionGoal, goalBody, goalProblems, setSessionGoal } from './goal';
 
 const res = (ok: boolean, status = 200) => ({ ok, status }) as Response;
 
@@ -19,6 +19,36 @@ describe('the session goal client (IMM-3059)', () => {
 		expect(client.PUT.mock.calls[0][1].body).toEqual({ objective: 'o', criteria: 'c' });
 		await expect(clearSessionGoal(c, 'p', 's')).rejects.toMatchObject({ status: 403 });
 		await expect(clearSessionGoal(c, 'p', 's')).rejects.toBeInstanceOf(ApiError);
+	});
+
+	it('reads the pending proposal with the goal, and decides it by version on its own routes (IMM-3060)', async () => {
+		const p = { objective: 'o', proposed_at: '2026-12-04T01:00:00Z' };
+		const g = { objective: 'g' };
+		const client = {
+			GET: vi.fn().mockResolvedValue({ data: { goal: g, proposal: p }, response: res(true) }),
+			POST: vi.fn().mockResolvedValue({ data: { goal: g }, response: res(true) })
+		};
+		const c = client as never;
+		expect(await getSessionGoalState(c, 'p', 's')).toEqual({ goal: g, proposal: p });
+		expect(await getSessionGoal(c, 'p', 's')).toBe(g);
+		expect(await approveGoalProposal(c, 'p', 's', p.proposed_at)).toBe(g);
+		expect(client.POST).toHaveBeenLastCalledWith('/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve', {
+			params: { path: { projectID: 'p', sessionID: 's' } },
+			body: { proposed_at: p.proposed_at }
+		});
+		await rejectGoalProposal(c, 'p', 's', p.proposed_at);
+		expect(client.POST).toHaveBeenLastCalledWith('/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject', {
+			params: { path: { projectID: 'p', sessionID: 's' } },
+			body: { proposed_at: p.proposed_at }
+		});
+		client.POST.mockResolvedValue({ error: undefined, response: res(false, 409) });
+		await expect(approveGoalProposal(c, 'p', 's', 'x')).rejects.toMatchObject({ status: 409 });
+		await expect(rejectGoalProposal(c, 'p', 's', 'x')).rejects.toBeInstanceOf(ApiError);
+	});
+
+	it('answers a null proposal when none is pending', async () => {
+		const client = { GET: vi.fn().mockResolvedValue({ data: { goal: null, proposal: null }, response: res(true) }) };
+		expect(await getSessionGoalState(client as never, 'p', 's')).toEqual({ goal: null, proposal: null });
 	});
 
 	it('answers null for a session that never had a goal', async () => {

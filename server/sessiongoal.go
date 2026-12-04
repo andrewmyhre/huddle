@@ -31,6 +31,18 @@ import (
 // ConversationGoalPath reads, sets or clears a session's goal.
 const ConversationGoalPath = ConversationPath + "/goal"
 
+// ConversationGoalProposalApprovePath and ConversationGoalProposalRejectPath
+// decide the session's pending goal proposal (IMM-3060).
+const (
+	ConversationGoalProposalApprovePath = ConversationGoalPath + "/proposal/approve"
+	ConversationGoalProposalRejectPath  = ConversationGoalPath + "/proposal/reject"
+)
+
+// NoticeGoalProposed is the notice stored in a session's stream when an agent
+// proposes a goal, and when a person rejects the proposal. An approval stores
+// goal_changed, as any other setting of the goal does.
+const NoticeGoalProposed = "goal_proposed"
+
 // NoticeGoalChanged is the notice stored in a session's stream when its goal
 // is set, edited, cleared, met or blocked.
 const NoticeGoalChanged = "goal_changed"
@@ -48,6 +60,8 @@ const (
 	maxGoalObjective = 300
 	// maxGoalText is the longest criteria, evidence or reason, in characters.
 	maxGoalText = 4000
+	// maxGoalNote is the longest note on a proposal, in characters.
+	maxGoalNote = 1000
 )
 
 // ErrNoActiveGoal is RecordGoalOutcome's answer for a session with no active
@@ -78,6 +92,20 @@ func goalFromRow(g sqlc.SessionGoal) *SessionGoal {
 	}
 }
 
+// GoalProposal is a goal an agent proposes (IMM-3060): pending until a person
+// approves or rejects it, and nothing about the goal changes before.
+type GoalProposal struct {
+	Objective  string    `json:"objective" doc:"What the agent proposes the session achieve."`
+	Criteria   string    `json:"criteria" doc:"Free text that says when the objective is done. May be empty."`
+	Note       string    `json:"note" doc:"Why the agent proposes it. May be empty."`
+	ProposedBy string    `json:"proposed_by" doc:"Who proposed it: the agent."`
+	ProposedAt time.Time `json:"proposed_at" doc:"When it was proposed. It is the proposal's version: approve and reject send it back, and a proposal replaced since is refused (409)."`
+}
+
+func proposalFromRow(p sqlc.SessionGoalProposal) *GoalProposal {
+	return &GoalProposal{Objective: p.Objective, Criteria: p.Criteria, Note: p.Note, ProposedBy: p.ProposedBy, ProposedAt: p.ProposedAt.Time}
+}
+
 // SessionGoalInput names a session.
 type SessionGoalInput struct {
 	ProjectID string `path:"projectID" doc:"The project's id or its slug."`
@@ -94,7 +122,8 @@ type SetSessionGoalInput struct {
 // SessionGoalOutput is the response of the goal routes.
 type SessionGoalOutput struct {
 	Body struct {
-		Goal *SessionGoal `json:"goal" doc:"The goal, or null when the session never had one."`
+		Goal     *SessionGoal  `json:"goal" doc:"The goal, or null when the session never had one."`
+		Proposal *GoalProposal `json:"proposal" doc:"The goal an agent proposed that no person has decided yet, or null (IMM-3060). It changes nothing until approved."`
 	}
 }
 
@@ -166,7 +195,24 @@ func (a *SessionAPI) GetGoal(ctx context.Context, in *SessionGoalInput) (*Sessio
 	default:
 		out.Body.Goal = goalFromRow(g)
 	}
+	if err := a.fillProposal(ctx, row.ID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// fillProposal sets out's pending proposal.
+func (a *SessionAPI) fillProposal(ctx context.Context, id pgtype.UUID, out *SessionGoalOutput) error {
+	p, err := a.q.GetSessionGoalProposal(ctx, id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		out.Body.Proposal = nil
+	case err != nil:
+		return a.internal(ctx, "read session goal proposal", err)
+	default:
+		out.Body.Proposal = proposalFromRow(p)
+	}
+	return nil
 }
 
 // SetGoal is PUT .../conversations/{conversationID}/goal: it sets the goal or
@@ -198,6 +244,9 @@ func (a *SessionAPI) SetGoal(ctx context.Context, in *SetSessionGoalInput) (*Ses
 		zap.String("by", by))
 	out := &SessionGoalOutput{}
 	out.Body.Goal = goalFromRow(g)
+	if err := a.fillProposal(ctx, row.ID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -215,6 +264,9 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 		return nil, err
 	}
 	out := &SessionGoalOutput{}
+	if err := a.fillProposal(ctx, row.ID, out); err != nil {
+		return nil, err
+	}
 	cur, err := a.q.GetSessionGoal(ctx, row.ID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
