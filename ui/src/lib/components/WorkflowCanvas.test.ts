@@ -826,7 +826,7 @@ describe('rerouting a link by its ends', () => {
 		expect(reg.create).not.toHaveBeenCalled();
 	});
 
-	it('dragging the source end to another output moves the link: the old output is cleared first, then the new one gets the target', async () => {
+	it('dragging the source end to another output moves the link: the new output gets the target first, then the old one is cleared', async () => {
 		linkList = [linkRow({})];
 		const { links } = stub();
 		mount(true);
@@ -835,7 +835,7 @@ describe('rerouting a link by its ends', () => {
 		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
 		expect(links.remove).toHaveBeenCalledWith('l1');
-		expect(vi.mocked(links.remove).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(links.set).mock.invocationCallOrder[0]);
+		expect(vi.mocked(links.set).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(links.remove).mock.invocationCallOrder[0]);
 	});
 
 	it('the source end can move to an output on another card, Any included', async () => {
@@ -857,7 +857,8 @@ describe('rerouting a link by its ends', () => {
 		await select();
 		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
 		const dialog = await screen.findByRole('alertdialog');
-		expect(dialog.textContent).toMatch(/stuck of Code already goes to Ship/);
+		expect(dialog.textContent).toMatch(/stuck of Code already goes to Ship; that link is replaced/);
+		expect(dialog.textContent).toMatch(/done of Code will end the run/);
 		expect(links.remove).not.toHaveBeenCalled();
 		expect(links.set).not.toHaveBeenCalled();
 		await fireEvent.click(screen.getByRole('button', { name: 'Move link' }));
@@ -915,27 +916,126 @@ describe('rerouting a link by its ends', () => {
 		expect(reg.create).not.toHaveBeenCalled();
 	});
 
-	it('when the new link cannot be made after the old was cleared, it says so and reloads', async () => {
+	it('when the new link cannot be made, nothing is cleared: the old link stays', async () => {
 		linkList = [linkRow({})];
-		const { reg, links } = stub({}, { set: vi.fn(async () => Promise.reject(problem(500))) });
+		const { links } = stub({}, { set: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
 		await select();
 		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
-		expect((await screen.findByRole('alert')).textContent).toMatch(/old output was cleared/);
-		expect(links.remove).toHaveBeenCalledWith('l1');
+		expect((await screen.findByRole('alert')).textContent).not.toMatch(/new link was made/);
+		expect(links.remove).not.toHaveBeenCalled();
+	});
+
+	it('when the old output cannot be cleared after the new link was made, it says so and reloads', async () => {
+		linkList = [linkRow({})];
+		const { reg, links } = stub({}, { remove: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		expect((await screen.findByRole('alert')).textContent).toMatch(/new link was made, but the old output could not be cleared/);
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2');
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
 	});
 
-	it('when the old output cannot be cleared, the new one is not linked', async () => {
+	it('a failed re-read after a good move is not reported as a half-made move', async () => {
 		linkList = [linkRow({})];
-		const { links } = stub({}, { remove: vi.fn(async () => Promise.reject(problem(500))) });
+		const list = vi.fn().mockResolvedValueOnce({ links: linkList, validation: { ok: true, warnings: [] } }).mockRejectedValue(problem(500));
+		stub({}, { list });
 		mount(true);
 		await ready();
 		await select();
 		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
-		expect((await screen.findByRole('alert')).textContent).not.toMatch(/old output was cleared/);
+		await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+		expect((await screen.findByRole('alert')).textContent).not.toMatch(/new link was made/);
+	});
+
+	it('the confirmation says an answer left unlinked will follow Any when Any is linked', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', answer_id: 'a-stuck', to_step_id: 's3' }), linkRow({ id: 'l3', answer_id: null, to_step_id: 's3' })];
+		stub({ list: vi.fn(async () => three()) });
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		expect((await screen.findByRole('alertdialog')).textContent).toMatch(/done of Code will follow Any \(Ship\)/);
+	});
+
+	it('moving Any’s link confirms even onto an unlinked output, and says the unlinked answers will end the run', async () => {
+		linkList = [linkRow({ id: 'l3', answer_id: null, to_step_id: 's2' })];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Link from Any of Code to Check' }));
+		await dragTo(handle('source'), outOf('s2', 'any'));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog.textContent).toMatch(/unlinked answers of Code \(done, stuck\) will end the run/);
 		expect(links.set).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Move link' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s2', null, 's2'));
+		expect(links.remove).toHaveBeenCalledWith('l3');
+	});
+
+	it('dropping the source end on its own output sends nothing', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		await select();
+		await dragTo(handle('source'), outOf('s1', 'a-done'));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(links.set).not.toHaveBeenCalled();
+		expect(links.remove).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('keeps a 44 screen pixel hit area at zoom 0.5, and the source never overlaps the target on a short link', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		for (let i = 0; i < 3; i++) await fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+		await select();
+		const z = 1 / 1.25 ** 3;
+		const rs = [...document.querySelectorAll('.handle-hit')].map((c) => Number(c.getAttribute('r')));
+		expect(rs.length).toBe(2);
+		for (const r of rs) expect(r * z).toBeGreaterThanOrEqual(22 - 0.01);
+		const [s, t] = [...document.querySelectorAll('[data-relink]')].map((g) => g as HTMLElement);
+		const gap = Math.hypot(Number(t.dataset.cx) - Number(s.dataset.cx), Number(t.dataset.cy) - Number(s.dataset.cy));
+		expect(gap).toBeGreaterThan(rs[0] + rs[1] - 0.01);
+	});
+
+	it('on a short link the source handle shrinks so it cannot steal the target', async () => {
+		linkList = [linkRow({})];
+		stub({ list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 400, canvas_y: 232 })]) });
+		mount(true);
+		await ready();
+		await select();
+		const hs = [...document.querySelectorAll('[data-relink]')].map((g) => g as HTMLElement);
+		const t = hs.find((h) => h.dataset.relink === 'target')!;
+		const tr = Number(t.querySelector('.handle-hit')!.getAttribute('r'));
+		expect(tr).toBe(22);
+		const s = hs.find((h) => h.dataset.relink === 'source');
+		if (s) {
+			const sr = Number(s.querySelector('.handle-hit')!.getAttribute('r'));
+			const gap = Math.hypot(Number(t.dataset.cx) - Number(s.dataset.cx), Number(t.dataset.cy) - Number(s.dataset.cy));
+			expect(sr + tr).toBeLessThanOrEqual(gap + 0.01);
+			expect(sr).toBeLessThan(22);
+		}
+	});
+
+	it('a second finger on empty canvas while an end is held does not clear the selection', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		await select();
+		const h = handle('target');
+		await fireEvent.pointerDown(h, at(h));
+		await fireEvent.pointerMove(canvas(), { clientX: 900, clientY: 700, pointerId: 1 });
+		await fireEvent.pointerDown(canvas(), { clientX: 5, clientY: 5, pointerId: 2 });
+		await fireEvent.pointerCancel(canvas(), { clientX: 900, clientY: 700, pointerId: 1 });
+		expect(document.querySelectorAll('[data-relink]').length).toBe(2);
 	});
 
 	it('Start’s link can be re-targeted: the new card becomes first, and only the target end is offered', async () => {

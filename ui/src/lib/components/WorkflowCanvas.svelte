@@ -204,9 +204,9 @@
 
 	function downBackground(e: PointerEvent) {
 		if ((e.target as Element).closest('[data-nopan]')) return;
-		selectedLink = null;
-		// A second finger while a card or a link is held is not a pinch: the held gesture goes on.
+		// A second finger while a card, a link or a link's end is held is not a pinch: the held gesture goes on.
 		if (gesture && gesture.kind !== 'pan') return;
+		selectedLink = null;
 		touches.set(pid(e), { x: cx(e), y: cy(e) });
 		if (touches.size === 2) {
 			const [a, b] = [...touches.values()];
@@ -329,39 +329,70 @@
 
 	/** An end of a link was dragged and dropped at a world point (IMM-3045). Dropping back where it was, or on nothing, changes nothing. */
 	async function dropRelink(g: Extract<Gesture, { kind: 'relink' }>, p: Point) {
+		hoverLink = null;
+		// A write was made: the link is drawn anew, so its handles go away until it is picked again.
+		const drop = (f: () => Promise<void>) => {
+			selectedLink = null;
+			return f();
+		};
 		if (g.end === 'target') {
-			if (g.stepID === START_ID) return dropStart(p);
+			if (g.stepID === START_ID) {
+				const hit = dropTarget(p);
+				if (hit ? steps[0]?.id === hit.stepID : overCard(p)) return;
+				return drop(() => dropStart(p));
+			}
 			const from = stepByID(g.stepID);
 			if (!from) return;
 			const hit = dropTarget(p);
 			if (hit) {
-				if (hit.stepID !== g.toID) await connect(from, g.answerID, hit.stepID);
-			} else if (!overCard(p)) await createFromOutput(from, g.answerID, p);
+				if (hit.stepID !== g.toID) await drop(() => connect(from, g.answerID, hit.stepID));
+			} else if (!overCard(p)) await drop(() => createFromOutput(from, g.answerID, p));
 			return;
 		}
 		const l = links.find((x) => x.id === g.linkID);
 		const hit = outputTarget(p);
 		if (!l || !hit || (hit.stepID === l.from_step_id && hit.answerID === (l.answer_id ?? null))) return;
 		const have = linkOf(hit.stepID, hit.answerID);
-		// The new output already goes somewhere else: say so before replacing it.
-		if (have && (have.to_step_id ?? null) !== (l.to_step_id ?? null)) {
+		// Say so before replacing a link that goes somewhere else, or before moving Any's link (which changes what the answers follow).
+		if ((have && (have.to_step_id ?? null) !== (l.to_step_id ?? null)) || l.answer_id == null) {
 			confirmMove = { link: l, stepID: hit.stepID, answerID: hit.answerID };
 			return;
 		}
 		await moveSource(l, hit.stepID, hit.answerID);
 	}
 
-	/** Moves a link's source: the old output is cleared first, then the new one is linked, so a failure never leaves both pointing at the target. */
+	/** Moves a link's source: the new output is linked first, then the old one is cleared, so a failure never loses the link (at worst both outputs point at the target, which the canvas shows). */
 	async function moveSource(l: WorkflowStepLink, stepID: string, answerID: string | null) {
+		selectedLink = null;
+		hoverLink = null;
 		await run(async () => {
-			await linkReg.remove(l.id);
-			partialMove = true;
 			await linkReg.set(stepID, answerID, l.to_step_id ?? null);
+			partialMove = true;
+			await linkReg.remove(l.id);
 			partialMove = false;
 			await loadLinks();
 		}, 'link');
 	}
 	let confirmMove: { link: WorkflowStepLink; stepID: string; answerID: string | null } | null = $state(null);
+	/** What a move changes besides the new link, in words: the replaced link, and what the old output does from now on. */
+	function moveNotes(m: { link: WorkflowStepLink; stepID: string; answerID: string | null }): string[] {
+		const l = m.link;
+		const notes: string[] = [];
+		const have = linkOf(m.stepID, m.answerID);
+		if (have && (have.to_step_id ?? null) !== (l.to_step_id ?? null)) notes.push(`${outputName(m.stepID, m.answerID)} already goes to ${targetName(have.to_step_id)}; that link is replaced.`);
+		const from = stepByID(l.from_step_id);
+		if (l.answer_id != null) {
+			const sameAny = m.stepID === l.from_step_id && m.answerID === null;
+			const any = sameAny ? l : linkOf(l.from_step_id, null);
+			notes.push(`${outputName(l.from_step_id, l.answer_id)} will ${any ? `follow Any (${targetName(any.to_step_id)})` : 'end the run'}.`);
+		} else {
+			const open = (from?.answers ?? []).filter((a) => !linkOf(l.from_step_id, a.id) && !(m.stepID === l.from_step_id && m.answerID === a.id));
+			if (open.length > 0) notes.push(`The unlinked answers of ${from?.name ?? 'a step'} (${open.map((a) => a.label).join(', ')}) will end the run.`);
+			else notes.push(`${outputName(l.from_step_id, null)} will have no link.`);
+		}
+		return notes;
+	}
+
 	async function acceptMove() {
 		const m = confirmMove;
 		confirmMove = null;
@@ -469,7 +500,7 @@
 
 	/** A step was created and the write that finishes the gesture (its place, its link, its position) has not succeeded yet. */
 	let partialCreate = false;
-	/** A link's old output was cleared and its new one has not been linked yet (IMM-3045). */
+	/** A link's new output was linked and its old one has not been cleared yet (IMM-3045). */
 	let partialMove = false;
 	async function run(what: () => Promise<void>, kind: 'step' | 'link' = 'step') {
 		busy = true;
@@ -482,7 +513,7 @@
 			actionError = kind === 'link' ? workflowLinkErrorText(e, 'change') : workflowStepErrorText(e, 'change');
 			// A step that exists on the server but not on the canvas: say so, and read the workflow again so it shows.
 			if (partialCreate) actionError = `A step was created, but the rest of the change failed. ${actionError}`;
-			if (partialMove) actionError = `The old output was cleared, but the new link was not made. ${actionError}`;
+			if (partialMove) actionError = `The new link was made, but the old output could not be cleared. ${actionError}`;
 			if (partialCreate || partialMove || (e instanceof ApiError && (e.status === 404 || e.status === 422))) await load(true);
 		} finally {
 			busy = false;
@@ -705,6 +736,9 @@
 	/** The link whose pointer is over it (mouse): its end handles show on hover, on selection and while one is dragged. */
 	let hoverLink: string | null = $state(null);
 	const HANDLE_OFFSET = 28;
+	/** The handles' reach in world pixels: 44 screen pixels across at any zoom. */
+	const handleR = $derived(Math.max(22, 22 / zoom));
+	const handleOff = $derived(Math.max(HANDLE_OFFSET, HANDLE_OFFSET / zoom));
 	const relinking = (g: Gesture | null) => (g?.kind === 'relink' ? g.linkID : null);
 	const handleLink = $derived(relinking(gesture) ?? selectedLink ?? hoverLink);
 	/** The end handles of the shown link: one at each end, on the line a little way out of the output and in front of the input. */
@@ -714,7 +748,7 @@
 			const first = steps[0];
 			if (!first) return [];
 			const b = inputNode(at(first.id));
-			return [{ end: 'target' as const, link: { id: START_ID, from_step_id: START_ID, answer_id: null, to_step_id: first.id }, x: b.x - HANDLE_OFFSET, y: b.y, label: 'Start' }];
+			return [{ end: 'target' as const, link: { id: START_ID, from_step_id: START_ID, answer_id: null, to_step_id: first.id }, x: b.x - handleOff, y: b.y, r: handleR, label: 'Start' }];
 		}
 		const d = drawn.find((x) => x.link.id === handleLink);
 		if (!d) return [];
@@ -722,9 +756,15 @@
 		const to = stepByID(d.link.to_step_id ?? '');
 		if (!to) return [];
 		const b = inputNode(at(to.id));
+		const sx = a.x + handleOff;
+		const tx = b.x - handleOff;
+		// Ends closer than two reaches: the target keeps its whole reach and the source gets what is left, so it cannot steal the target.
+		const gap = Math.hypot(tx - sx, b.y - a.y);
+		const sr = gap >= 2 * handleR ? handleR : Math.max(0, gap - handleR);
+		const label = `${d.out} of ${d.from.name}`;
 		return [
-			{ end: 'source' as const, link: d.link, x: a.x + HANDLE_OFFSET, y: a.y, label: `${d.out} of ${d.from.name}` },
-			{ end: 'target' as const, link: d.link, x: b.x - HANDLE_OFFSET, y: b.y, label: `${d.out} of ${d.from.name}` }
+			...(sr > 0 ? [{ end: 'source' as const, link: d.link, x: sx, y: a.y, r: sr, label }] : []),
+			{ end: 'target' as const, link: d.link, x: tx, y: b.y, r: handleR, label }
 		];
 	});
 	async function removeLink(id: string) {
@@ -771,7 +811,7 @@
 			<div class="world" style="transform: translate({pan.x}px, {pan.y}px) scale({zoom})">
 				<svg class="links" width="1" height="1" overflow="visible" aria-hidden={false}>
 					{#if startLine}
-						{#if canManage}<path class="hit" data-nopan role="button" tabindex="-1" aria-label="Link from Start" d={startLine} data-link-hit="start" onclick={() => (selectedLink = START_ID)} onpointerenter={() => (hoverLink = START_ID)} onpointerleave={() => (hoverLink = null)} />{/if}
+						{#if canManage}<path class="hit" data-nopan role="button" tabindex="-1" aria-label="Link from Start" d={startLine} data-link-hit="start" onclick={() => (selectedLink = START_ID)} onkeydown={(e) => linkKey(e, START_ID)} onpointerenter={() => (hoverLink = START_ID)} onpointerleave={() => (hoverLink = null)} />{/if}
 						<path class="line" class:on={selectedLink === START_ID} d={startLine} data-link="start" />
 					{/if}
 					{#each drawn as d (d.link.id)}
@@ -849,7 +889,7 @@
 				<svg class="handles" width="1" height="1" overflow="visible">
 					{#each handles as h (h.end)}
 						<g data-nopan role="button" tabindex="-1" aria-label="Reroute the {h.end} end of the link from {h.label}" data-relink={h.end} data-link-id={h.link.id} data-cx={h.x} data-cy={h.y} onpointerenter={() => (hoverLink = h.link.id)} onpointerleave={() => (hoverLink = null)} onpointerdown={(e) => startRelink(e, h.link, h.end)}>
-							<circle class="handle-hit" cx={h.x} cy={h.y} r="22" />
+							<circle class="handle-hit" cx={h.x} cy={h.y} r={h.r} />
 							<circle class="handle-dot" cx={h.x} cy={h.y} r="6" />
 						</g>
 					{/each}
@@ -913,8 +953,9 @@
 
 	{#if confirmMove}
 		{@const m = confirmMove}
-		<ConfirmDialog title="Replace the link of {outputName(m.stepID, m.answerID)}?" confirmLabel="Move link" busyLabel="Moving…" danger={false} {busy} oncancel={() => (confirmMove = null)} onconfirm={acceptMove}>
-			<p>{outputName(m.stepID, m.answerID)} already goes to {targetName(linkOf(m.stepID, m.answerID)?.to_step_id)}. Moving the link here sends it to {targetName(m.link.to_step_id)} instead, and {outputName(m.link.from_step_id, m.link.answer_id ?? null)} then has no link.</p>
+		<ConfirmDialog title="Move the link to {outputName(m.stepID, m.answerID)}?" confirmLabel="Move link" busyLabel="Moving…" danger={false} {busy} oncancel={() => (confirmMove = null)} onconfirm={acceptMove}>
+			<p>Move the link of {outputName(m.link.from_step_id, m.link.answer_id ?? null)} to {outputName(m.stepID, m.answerID)}, so it goes to {targetName(m.link.to_step_id)}.</p>
+			{#each moveNotes(m) as n (n)}<p>{n}</p>{/each}
 		</ConfirmDialog>
 	{/if}
 
