@@ -155,6 +155,13 @@ type Event struct {
 	Payload    []byte
 	Org        string
 	ExternalID string
+	// Type is the provider's own name for the event (GitHub's
+	// X-GitHub-Event). Empty when the provider has no such notion.
+	Type string
+	// NoRoute marks a verified event that names no organization and needs
+	// none (GitHub's ping). The route answers 200 without routing, claiming
+	// or handling it.
+	NoRoute bool
 }
 
 // Notification is an outbound message fed by the outbox.
