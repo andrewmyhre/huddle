@@ -206,6 +206,7 @@ export const wireFixtures: Record<string, WireFixture> = {
         projectPermissionRules: true,
         liveMcpServers: true,
         liveSessionContext: true,
+        repoClones: true,
         compactContext: true,
         contextUsageEvents: true,
         inlineMediaTypes: ['image/png', 'application/pdf'],
