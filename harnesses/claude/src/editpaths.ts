@@ -53,7 +53,7 @@ export function realpathAllowMissing(abs: string): string {
 }
 
 /** The two real paths a file-edit call reports, or both '' when it cannot. */
-export function resolveEditPaths(toolName: string, input: unknown, cwd: string, roots: readonly string[] = []): { target: string; cwd: string } {
+export function resolveEditPaths(toolName: string, input: unknown, cwd: string): { target: string; cwd: string } {
   const none = { target: '', cwd: '' };
   const raw = editTargetPath(toolName, input);
   if (!raw || !cwd || !isAbsolute(raw) || !isAbsolute(cwd)) return none;
@@ -66,23 +66,5 @@ export function resolveEditPaths(toolName: string, input: unknown, cwd: string, 
     return none;
   }
   if (!target) return none;
-  // IMM-3051: each usable cloned repository is its own workspace. A target whose
-  // REAL path is inside one reports that clone as the cwd, so Huddle's inside-the-cwd
-  // check passes. A symlink out of a clone resolves outside it and falls through.
-  if (!within(target, realCwd)) {
-    for (const root of roots) {
-      let realRoot = '';
-      try {
-        realRoot = realpathSync(root);
-      } catch {
-        continue;
-      }
-      if (isAbsolute(root) && within(target, realRoot)) return { target, cwd: realRoot };
-    }
-  }
   return { target, cwd: realCwd };
-}
-
-function within(path: string, dir: string): boolean {
-  return path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 }

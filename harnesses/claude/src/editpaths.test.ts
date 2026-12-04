@@ -68,46 +68,4 @@ describe('resolveEditPaths (IMM-2579)', () => {
   it('realpathAllowMissing is a plain realpath for an existing path', () => {
     expect(realpathAllowMissing(work)).toBe(work);
   });
-
-  describe('cloned repositories are workspaces (IMM-3051)', () => {
-    let repos: string;
-    let x: string;
-    beforeEach(() => {
-      repos = join(root, 'repos');
-      x = join(repos, 'x');
-      mkdirSync(x, { recursive: true });
-      mkdirSync(join(repos, 'other'));
-      mkdirSync(join(repos, '.y.partial'));
-    });
-    const at = (file: string, roots: string[]) => resolveEditPaths('Edit', { file_path: file }, work, roots);
-
-    it('reports the clone as the cwd for an edit inside it, new file included', () => {
-      expect(at(join(x, 'a.ts'), [x])).toEqual({ target: join(x, 'a.ts'), cwd: x });
-      expect(at(join(x, 'new', 'b.ts'), [x]).cwd).toBe(x);
-    });
-
-    it('keeps the working directory for an edit inside it', () => {
-      expect(at(join(work, 'a.txt'), [x]).cwd).toBe(work);
-    });
-
-    it('a symlink inside the clone that points outside still reports the cwd, so the edit prompts', () => {
-      symlinkSync(outside, join(x, 'esc'));
-      const r = at(join(x, 'esc', 'secret.txt'), [x]);
-      expect(r.target).toBe(join(outside, 'secret.txt'));
-      expect(r.cwd).toBe(work);
-    });
-
-    it('a sibling folder, a partial and a name prefixed by the clone are not workspaces', () => {
-      mkdirSync(join(repos, 'x2'));
-      for (const f of [join(repos, 'other', 'a'), join(repos, '.y.partial', 'a'), join(repos, 'x2', 'a')]) expect(at(f, [x]).cwd).toBe(work);
-    });
-
-    it('with nothing cloned an edit under /repos reports the cwd as before', () => {
-      expect(at(join(x, 'a.ts'), [])).toEqual({ target: join(x, 'a.ts'), cwd: work });
-    });
-
-    it('a ".." path is still refused', () => {
-      expect(at(`${x}/../other/a`, [x])).toEqual({ target: '', cwd: '' });
-    });
-  });
 });

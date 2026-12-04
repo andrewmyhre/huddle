@@ -3371,14 +3371,6 @@ describe('the session skills plugin (IMM-2879)', () => {
       expect(o.systemPrompt).toEqual(expect.stringMatching(/^PROFILE\n\nReply in French\.\n\nLinked GitHub repositories are cloned under \/repos: \/repos\/a, \/repos\/b\./));
     });
 
-    it('hands the usable clone paths to the mapper as edit roots', () => {
-      const mapper = makeMapper();
-      const spy = vi.spyOn(mapper, 'setEditRoots');
-      const runner = new Runner(mapper, { cwd: '/work', model: 'test-model' }, () => undefined, fakeQuery().queryFn);
-      runner.setRepos(outs);
-      expect(spy).toHaveBeenCalledWith(['/repos/a', '/repos/b']);
-    });
-
     it('adds only usable clones to additionalDirectories', () => {
       expect(make({}, outs).additionalDirectories).toEqual(['/usr/share/huddle/agent-docs', '/tmp/huddle-agent', '/repos/a', '/repos/b']);
     });

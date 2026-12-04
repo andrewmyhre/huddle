@@ -333,12 +333,6 @@ export class Mapper {
    * denial waits here and is applied when the tool starts.
    */
   private readonly pendingDenials = new Map<string, string>();
-  /** The usable cloned repositories (IMM-3051): each is a workspace for Auto-accept edits (resolveEditPaths). */
-  private editRoots: string[] = [];
-
-  setEditRoots(roots: readonly string[]): void {
-    this.editRoots = [...roots];
-  }
   /**
    * Calls held for a decision (IMM-2063), by request id, in request order:
    * the owner and the PermissionRequested the hub was sent, which Snapshot
@@ -883,7 +877,7 @@ export class Mapper {
     // The real paths Auto-accept edits compares (IMM-2579), resolved against
     // the cwd this mapper last reported for the owner, which is the cwd the
     // server holds for it.
-    const real = resolveEditPaths(ask.toolName, ask.toolInput, this.agents.get(owner)?.cwd ?? '', this.editRoots);
+    const real = resolveEditPaths(ask.toolName, ask.toolInput, this.agents.get(owner)?.cwd ?? '');
     const request = create(PermissionRequestedSchema, {
       requestId: ask.requestId,
       toolCallId: ask.toolUseId,
