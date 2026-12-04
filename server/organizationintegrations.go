@@ -43,10 +43,10 @@ import (
 // installs and changes, so it is guarded by Patch) and removing one Delete.
 // No token holds any of them.
 //
-// Secrets are write-only. All of an integration's secret fields are one JSON
+// Secrets are write-only. All of an integration's secret properties are one JSON
 // object sealed as one secretbox into secrets_ciphertext, bound to the row id
 // and the column by integrationAAD, and opened only for the integration's own
-// use. An answer says only which secret fields are stored (secrets_set). A PUT
+// use. An answer says only which secret properties are stored (secrets_set). A PUT
 // that leaves a secret out keeps the stored one.
 //
 // A field marked ServerSet (and the GitHub installation id and Slack team id,
@@ -118,13 +118,13 @@ func (s pgOrganizationIntegrationStore) inTx(ctx context.Context, fn func(organi
 }
 
 // OrganizationIntegration is one installed integration as read. No secret is
-// in it: secrets_set names the secret fields that have a stored value.
+// in it: secrets_set names the secret properties that have a stored value.
 type OrganizationIntegration struct {
 	ID         string         `json:"id"`
 	Kind       string         `json:"kind"`
 	Enabled    bool           `json:"enabled"`
-	Config     map[string]any `json:"config" doc:"The public fields."`
-	SecretsSet []string       `json:"secrets_set" doc:"The names of the secret fields that have a stored value. A secret is never returned."`
+	Config     map[string]any `json:"config" doc:"The public properties of the org-level schema."`
+	SecretsSet []string       `json:"secrets_set" doc:"The names of the secret properties that have a stored value. A secret is never returned."`
 	UpdatedBy  string         `json:"updated_by"`
 	CreatedAt  time.Time      `json:"created_at"`
 	UpdatedAt  time.Time      `json:"updated_at"`

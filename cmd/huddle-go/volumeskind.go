@@ -47,16 +47,16 @@ func (r volumesConfigReader) ProjectConfig(ctx context.Context, organizationID, 
 	return out, nil
 }
 
-// registerVolumesKind registers the volumes kind when the cluster
-// provisioner can make extra claims. It is registered whether or not the
-// operator turned it on, so the kinds list reports its global status ("not
-// present") and an operator can see why it is off; the kind itself refuses
-// every save and mounts nothing until its global config says enabled. The
-// global config is loaded after registration, hence the function.
-func registerVolumesKind(reg *integrations.Registry, prov any, global func() *integrations.GlobalConfig, q *sqlc.Queries) error {
+// volumesKinds is the volumes kind when the cluster provisioner can make
+// extra claims, else none. It is registered whether or not the operator
+// turned it on, so the kinds list reports its global status ("not present")
+// and an operator can see why it is off; the kind itself refuses every save
+// and mounts nothing until its global config says enabled. The global config
+// is loaded after registration, hence the function.
+func volumesKinds(prov any, global func() *integrations.GlobalConfig, q *sqlc.Queries) []integrations.Integration {
 	p, ok := prov.(intvolumes.Provisioner)
 	if !ok {
 		return nil
 	}
-	return reg.Register(intvolumes.New(p, func() (integrations.Config, bool) { return global().Config(intvolumes.Kind) }, volumesConfigReader{q: q}))
+	return []integrations.Integration{intvolumes.New(p, func() (integrations.Config, bool) { return global().Config(intvolumes.Kind) }, volumesConfigReader{q: q})}
 }

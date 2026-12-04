@@ -314,3 +314,72 @@ func TestNilGlobalConfigIsEmpty(t *testing.T) {
 		t.Error("nil GlobalConfig offered config")
 	}
 }
+
+// TestCompileSchemaRefusesMisplacedFlags: only a direct top-level property may
+// carry writeOnly or readOnly. Anywhere else the value would be stored and
+// returned as public JSON while the schema claimed it secret.
+func TestCompileSchemaRefusesMisplacedFlags(t *testing.T) {
+	for name, raw := range map[string]string{
+		"root writeOnly":       `{"type":"object","writeOnly":true,"properties":{}}`,
+		"nested object":        `{"type":"object","properties":{"o":{"type":"object","properties":{"k":{"type":"string","writeOnly":true}}}}}`,
+		"nested readOnly":      `{"type":"object","properties":{"o":{"type":"object","properties":{"k":{"type":"string","readOnly":true}}}}}`,
+		"array items":          `{"type":"object","properties":{"a":{"type":"array","items":{"type":"string","writeOnly":true}}}}`,
+		"array of objects":     `{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"k":{"type":"string","writeOnly":true}}}}}}`,
+		"$defs":                `{"type":"object","$defs":{"s":{"type":"string","writeOnly":true}},"properties":{}}`,
+		"definitions":          `{"type":"object","definitions":{"s":{"type":"string","writeOnly":true}},"properties":{}}`,
+		"root allOf":           `{"type":"object","allOf":[{"properties":{"k":{"type":"string","writeOnly":true}}}],"properties":{}}`,
+		"property anyOf":       `{"type":"object","properties":{"p":{"anyOf":[{"type":"string","writeOnly":true}]}}}`,
+		"property oneOf":       `{"type":"object","properties":{"p":{"oneOf":[{"type":"string","readOnly":true}]}}}`,
+		"additionalProperties": `{"type":"object","properties":{},"additionalProperties":{"type":"string","writeOnly":true}}`,
+		"patternProperties":    `{"type":"object","properties":{},"patternProperties":{"^x":{"type":"string","writeOnly":true}}}`,
+		"if then":              `{"type":"object","properties":{},"if":{"properties":{}},"then":{"properties":{"k":{"writeOnly":true}}}}`,
+		"$ref on a property":   `{"type":"object","$defs":{"s":{"type":"string"}},"properties":{"p":{"$ref":"#/$defs/s"}}}`,
+		"$ref to a flag":       `{"type":"object","properties":{"a":{"type":"string","writeOnly":true},"b":{"$ref":"#/properties/a"}}}`,
+		"$ref to a file":       `{"type":"object","properties":{"p":{"$ref":"file:///etc/hostname"}}}`,
+		"$ref to a remote":     `{"type":"object","properties":{"p":{"$ref":"https://example.com/s.json"}}}`,
+		"$dynamicRef":          `{"type":"object","properties":{"p":{"$dynamicRef":"#x"}}}`,
+		"$schema file":         `{"$schema":"file:///etc/hostname","type":"object","properties":{}}`,
+	} {
+		if _, err := CompileSchema(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s: compiled", name)
+		}
+	}
+	// A property NAMED like a keyword is a name, not a flag; flags on a direct property stay allowed.
+	ok := `{"type":"object","properties":{"writeOnly":{"type":"string"},"readOnly":{"type":"string"},"k":{"type":"string","writeOnly":true},"a":{"type":"array","items":{"type":"string"}}}}`
+	s, err := CompileSchema(json.RawMessage(ok))
+	if err != nil {
+		t.Fatalf("a schema with properties named like keywords: %v", err)
+	}
+	if s.IsSecret("writeOnly") || !s.IsSecret("k") {
+		t.Error("classification wrong for keyword-named properties")
+	}
+}
+
+// TestValidationMessageCarriesNoValue: a refusal names the path and keyword,
+// never any part of the document, even a value the validator itself would
+// quote (a pattern failure) and one Go would escape.
+func TestValidationMessageCarriesNoValue(t *testing.T) {
+	s, err := CompileSchema(json.RawMessage(`{"type":"object","required":["a"],"properties":{
+ "tok":{"type":"string","writeOnly":true,"pattern":"^[a-z]+$"},
+ "n":{"type":"integer","maximum":3},
+ "a":{"type":"string"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "zq'x\"y\\w kv"
+	err = s.Validate(map[string]any{"tok": secret, "n": 99999, "a": "x"})
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, leak := range []string{"zq", "kv", "99999", " ", "x\"y", "'", "\\w"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("message %q carries %q", err.Error(), leak)
+		}
+	}
+	if want := "/n: maximum; /tok: pattern"; err.Error() != want {
+		t.Errorf("message = %q, want %q", err.Error(), want)
+	}
+	if err := s.Validate(map[string]any{}); err == nil || err.Error() != "/: required a" {
+		t.Errorf("required message = %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
 // A level's schema (IMM-3025). Integration.Schema hands over JSON Schema
@@ -46,6 +47,9 @@ func CompileSchema(raw json.RawMessage) (*Schema, error) {
 	var top map[string]any
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return nil, fmt.Errorf("the schema is not a JSON object: %w", err)
+	}
+	if err := checkFlagPlacement(top, "", true); err != nil {
+		return nil, err
 	}
 	if t, _ := top["type"].(string); t != "object" {
 		return nil, errors.New(`the schema must have "type": "object"`)
@@ -101,6 +105,7 @@ func CompileSchema(raw json.RawMessage) (*Schema, error) {
 	}
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
+	c.UseLoader(noLoader{}) // no file:// or remote loading: the schema is one in-memory document
 	const url = "huddle://integration-level-schema"
 	if err := c.AddResource(url, doc); err != nil {
 		return nil, err
@@ -171,13 +176,136 @@ func (s *Schema) Validate(doc map[string]any) error {
 	return nil
 }
 
-// describeValidation is the validator's own message on one line. It names the
-// failing locations and keywords and carries no instance value except the
-// short got/want type words.
+// describeValidation reports where a document failed and which keyword
+// failed, never the validator's message text: that text can quote the instance
+// (a pattern failure prints the value), and a kept secret is part of the
+// document, so a refusal could echo a stored secret to someone who never sent
+// it. Each failure is "/path: keyword", with the missing property names for
+// "required" (schema names, not values). Property names are the only part of
+// the document that appears.
 func describeValidation(ve *jsonschema.ValidationError) string {
-	m := strings.Join(strings.Fields(ve.Error()), " ")
-	if i := strings.Index(m, " - at "); i >= 0 {
-		m = m[i+3:] // drop the "failed with '<schema url>'" lead
+	var out []string
+	var walk func(e *jsonschema.ValidationError)
+	walk = func(e *jsonschema.ValidationError) {
+		if len(e.Causes) > 0 {
+			for _, c := range e.Causes {
+				walk(c)
+			}
+			return
+		}
+		loc := "/" + strings.Join(e.InstanceLocation, "/")
+		kw := "invalid"
+		if kp := e.ErrorKind.KeywordPath(); len(kp) > 0 {
+			kw = kp[len(kp)-1]
+		}
+		if r, ok := e.ErrorKind.(*kind.Required); ok {
+			kw = "required " + strings.Join(r.Missing, ", ")
+		}
+		out = append(out, loc+": "+kw)
 	}
-	return m
+	walk(ve)
+	sort.Strings(out)
+	if len(out) == 0 {
+		return "the document does not match the schema"
+	}
+	return strings.Join(out, "; ")
+}
+
+// noLoader refuses to load any resource: a level schema is a single document
+// held in memory, so nothing it names is ever fetched from disk or the network.
+type noLoader struct{}
+
+func (noLoader) Load(url string) (any, error) {
+	return nil, fmt.Errorf("loading %q is not allowed: a level schema is self-contained", url)
+}
+
+// Keywords whose value is a map of name to schema, a single schema, or a list
+// of schemas. Everything else is data (enum, const, default, examples) or a
+// plain assertion and carries no sub-schema.
+var (
+	schemaMapKeywords  = []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+	schemaKeywords     = []string{"items", "additionalProperties", "additionalItems", "not", "if", "then", "else", "contains", "propertyNames", "unevaluatedItems", "unevaluatedProperties", "contentSchema"}
+	schemaListKeywords = []string{"allOf", "anyOf", "oneOf", "prefixItems"}
+	refKeywords        = []string{"$ref", "$dynamicRef", "$recursiveRef"}
+)
+
+// checkFlagPlacement refuses a "writeOnly" or "readOnly" anywhere but on a
+// direct top-level property, and any reference keyword at all. The core
+// treats only a top-level property as secret or server-set; a flag nested in an
+// object, an array item, $defs, allOf/anyOf/oneOf or a $ref target would be
+// stored and returned as ordinary public JSON while the schema claims it is
+// secret. isRoot is true for the schema's own root, whose direct "properties"
+// are the only place the flags may sit.
+func checkFlagPlacement(m map[string]any, path string, isRoot bool) error {
+	for _, k := range refKeywords {
+		if _, ok := m[k]; ok {
+			return fmt.Errorf("%s: %q is not allowed: a level schema must be self-contained", pathOr(path), k)
+		}
+	}
+	// A direct property's own flags are stripped by checkProperty before it
+	// gets here, so a flag seen here is a misplacement.
+	for _, k := range []string{"writeOnly", "readOnly"} {
+		if _, ok := m[k]; ok {
+			return fmt.Errorf("%s: %q is only allowed on a direct top-level property", pathOr(path), k)
+		}
+	}
+	for _, k := range schemaMapKeywords {
+		sub, ok := m[k].(map[string]any)
+		if !ok {
+			continue
+		}
+		for name, v := range sub {
+			child, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			childPath := path + "/" + k + "/" + name
+			if isRoot && k == "properties" {
+				if err := checkProperty(child, childPath); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := checkFlagPlacement(child, childPath, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, k := range schemaKeywords {
+		if child, ok := m[k].(map[string]any); ok {
+			if err := checkFlagPlacement(child, path+"/"+k, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, k := range schemaListKeywords {
+		list, _ := m[k].([]any)
+		for i, v := range list {
+			if child, ok := v.(map[string]any); ok {
+				if err := checkFlagPlacement(child, fmt.Sprintf("%s/%s/%d", path, k, i), false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkProperty checks a direct top-level property: its own flags are the
+// allowed ones, its sub-schemas are walked with the flags forbidden.
+func checkProperty(p map[string]any, path string) error {
+	own := map[string]any{}
+	for k, v := range p {
+		if k != "writeOnly" && k != "readOnly" {
+			own[k] = v
+		}
+	}
+	return checkFlagPlacement(own, path, false)
+}
+
+func pathOr(p string) string {
+	if p == "" {
+		return "the schema root"
+	}
+	return p
 }

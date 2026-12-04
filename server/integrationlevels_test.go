@@ -574,3 +574,81 @@ func rowOf(org pgtype.UUID, kind string, enabled bool) sqlc.OrganizationIntegrat
 	id, _ := newUUID()
 	return sqlc.OrganizationIntegration{ID: id, OrganizationID: org, Kind: kind, Enabled: enabled, Config: []byte(`{}`), SecretsVersion: 1, UpdatedBy: "u"}
 }
+
+// withOrgSchema registers the rig's fake afresh with an org-level schema.
+func (rig *integRig) withOrgSchema(t *testing.T, schema string) {
+	t.Helper()
+	rig.fake.schemas = map[integrations.Level]string{integrations.LevelOrg: schema}
+	reg := integrations.NewRegistry()
+	if err := reg.Register(rig.fake); err != nil {
+		t.Fatal(err)
+	}
+	rig.api.reg = reg
+}
+
+// TestRefusalNeverEchoesAStoredSecret: a kept secret is part of the document
+// that is validated, so a schema that has since tightened must not echo it in
+// its 422 or the log, whatever characters it holds (quote, backslash, a
+// Go-escaped separator) and whatever the validator would quote.
+func TestRefusalNeverEchoesAStoredSecret(t *testing.T) {
+	t.Parallel()
+	rig := newIntegRig(t)
+	secret := "zq'x\"y\\w kv"
+	if rec := rig.put(t, integBody(func(b map[string]any) { b["secrets"] = map[string]any{"bot_token": secret} })); rec.Code != http.StatusOK {
+		t.Fatalf("store the secret = %d %s", rec.Code, rec.Body)
+	}
+	// The schema now demands lower-case letters only, which the stored value breaks.
+	rig.withOrgSchema(t, strings.Replace(orgFakeSchema, `"bot_token":{"type":"string","writeOnly":true}`, `"bot_token":{"type":"string","writeOnly":true,"pattern":"^[a-z]+$"}`, 1))
+	// A save that never sends it: the stored one is kept and fails.
+	rec := rig.put(t, map[string]any{"config": map[string]any{"workspace": "acme"}})
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "/bot_token: pattern") {
+		t.Fatalf("put = %d %s", rec.Code, rec.Body)
+	}
+	for _, s := range []string{rec.Body.String(), rig.logs.String()} {
+		for _, leak := range []string{"zq", "kv", "\\u2028", " ", "x\\\"y", "x\"y", "y\\\\w", "'x"} {
+			if strings.Contains(s, leak) {
+				t.Errorf("a stored secret leaked as %q: %s", leak, s)
+			}
+		}
+	}
+}
+
+// TestStoredSecretNoLongerDeclaredIsDropped: a save keeps only the secrets the
+// schema declares now; one it stopped declaring is not carried forward.
+func TestStoredSecretNoLongerDeclaredIsDropped(t *testing.T) {
+	t.Parallel()
+	rig := newIntegRig(t)
+	rig.put(t, integBody(nil))
+	if m, _ := rig.api.openSecrets(rig.row()); m["signing_secret"] != fakeSecret {
+		t.Fatalf("setup: %v", m)
+	}
+	rig.withOrgSchema(t, `{"type":"object","required":["workspace","bot_token"],"properties":{"workspace":{"type":"string"},"bot_token":{"type":"string","writeOnly":true}}}`)
+	if rec := rig.put(t, map[string]any{"config": map[string]any{"workspace": "acme"}}); rec.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", rec.Code, rec.Body)
+	}
+	m, err := rig.api.openSecrets(rig.row())
+	if err != nil || len(m) != 1 || m["bot_token"] != fakeToken {
+		t.Errorf("stored secrets after the schema dropped one = %v, %v", m, err)
+	}
+}
+
+// TestProjectListSurvivesAnUnreadableBox: one project config whose secrets box
+// does not open (a rotated key) is reported on its row and does not fail the
+// list; reading that config on its own still fails loudly.
+func TestProjectListSurvivesAnUnreadableBox(t *testing.T) {
+	t.Parallel()
+	rig := newLinkRig(t)
+	rig.putConfig(rig.project, "slack", projectBody(nil))
+	rig.store.configs[0].SecretsCiphertext = []byte("not a box")
+	got := rig.list(t, rig.project)
+	if len(got.Body.Configurable) != 1 {
+		t.Fatalf("configurable = %+v", got.Body.Configurable)
+	}
+	c := got.Body.Configurable[0]
+	if !c.SecretsError || len(c.SecretsSet) != 0 || !c.Configured || c.Config["channel_prefix"] != "eng-" {
+		t.Errorf("row = %+v", c)
+	}
+	if rec := rig.do(http.MethodGet, rig.configPath(rig.project, "slack"), ""); rec.Code != http.StatusInternalServerError {
+		t.Errorf("reading the broken config = %d", rec.Code)
+	}
+}

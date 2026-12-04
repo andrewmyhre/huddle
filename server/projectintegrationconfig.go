@@ -35,8 +35,10 @@ type ProjectIntegrationConfig struct {
 	Configured bool           `json:"configured" doc:"Whether the project has saved config for the kind. False: config is empty and no secret is set."`
 	Config     map[string]any `json:"config" doc:"The public properties."`
 	SecretsSet []string       `json:"secrets_set" doc:"The names of the secret properties that have a stored value. A secret is never returned."`
-	UpdatedBy  string         `json:"updated_by,omitempty"`
-	UpdatedAt  *time.Time     `json:"updated_at,omitempty"`
+	// SecretsError is set only in the project list.
+	SecretsError bool       `json:"secrets_error,omitempty" doc:"True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again."`
+	UpdatedBy    string     `json:"updated_by,omitempty"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
 }
 
 // ProjectIntegrationConfigOutput is the answer of GET and PUT.
@@ -105,7 +107,7 @@ func (a *ProjectIntegrationsAPI) configTarget(ctx context.Context, project pgtyp
 	return &configTarget{org: p.OrganizationID, row: row, integ: integ, sc: sc}, nil
 }
 
-func (a *ProjectIntegrationsAPI) configAnswer(kind string, r *sqlc.ProjectIntegrationConfig) (ProjectIntegrationConfig, error) {
+func (a *ProjectIntegrationsAPI) configAnswer(kind string, r *sqlc.ProjectIntegrationConfig, lenient bool) (ProjectIntegrationConfig, error) {
 	out := ProjectIntegrationConfig{Kind: kind, Config: map[string]any{}, SecretsSet: []string{}}
 	if r == nil {
 		return out, nil
@@ -114,12 +116,19 @@ func (a *ProjectIntegrationsAPI) configAnswer(kind string, r *sqlc.ProjectIntegr
 	if err != nil {
 		return out, err
 	}
-	secrets, err := a.openConfigSecrets(r)
-	if err != nil {
-		return out, err
-	}
 	at := r.UpdatedAt.Time
-	out.Configured, out.Config, out.SecretsSet, out.UpdatedBy, out.UpdatedAt = true, cfg, setNames(secrets), r.UpdatedBy, &at
+	out.Configured, out.Config, out.UpdatedBy, out.UpdatedAt = true, cfg, r.UpdatedBy, &at
+	secrets, err := a.openConfigSecrets(r)
+	switch {
+	case err != nil && lenient:
+		// The list must not fail for one row whose box does not open.
+		a.log.Warn("open the stored project secrets failed", zap.String("kind", kind), zap.String("config", uuidString(r.ID)), zap.Error(err))
+		out.SecretsError = true
+	case err != nil:
+		return out, err
+	default:
+		out.SecretsSet = setNames(secrets)
+	}
 	return out, nil
 }
 
@@ -159,7 +168,7 @@ func (a *ProjectIntegrationsAPI) configurable(ctx context.Context, project pgtyp
 		if c, ok := saved[r.Kind]; ok {
 			cur = &c
 		}
-		ans, err := a.configAnswer(r.Kind, cur)
+		ans, err := a.configAnswer(r.Kind, cur, true)
 		if err != nil {
 			return nil, a.internal(ctx, "read a project integration config", err)
 		}
@@ -195,7 +204,7 @@ func (a *ProjectIntegrationsAPI) GetConfig(ctx context.Context, in *ProjectInteg
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, a.internal(ctx, "read the project integration config", err)
 	}
-	ans, err := a.configAnswer(in.Kind, cur)
+	ans, err := a.configAnswer(in.Kind, cur, false)
 	if err != nil {
 		return nil, a.internal(ctx, "read the project integration config", err)
 	}
@@ -282,7 +291,7 @@ func (a *ProjectIntegrationsAPI) SetConfig(ctx context.Context, in *SetProjectIn
 		if err := a.auditConfig(ctx, tx, t.org, s.UserID, "set", in.Kind, project); err != nil {
 			return err
 		}
-		ans, err := a.configAnswer(in.Kind, &row)
+		ans, err := a.configAnswer(in.Kind, &row, false)
 		if err != nil {
 			return a.internal(ctx, "read the project integration config", err)
 		}

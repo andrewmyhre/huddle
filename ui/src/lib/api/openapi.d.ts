@@ -1527,7 +1527,7 @@ export interface paths {
         };
         /**
          * List an organization's integrations
-         * @description The integrations the organization has installed, one per kind, with their public config. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         * @description The integrations the organization has installed, one per kind, with their public config. The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
          */
         get: operations["list-organization-integrations"];
         put?: never;
@@ -1547,7 +1547,7 @@ export interface paths {
         };
         /**
          * List the integration kinds an organization can install
-         * @description The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
+         * @description The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
          */
         get: operations["list-organization-integration-kinds"];
         put?: never;
@@ -1567,12 +1567,12 @@ export interface paths {
         };
         /**
          * Read an organization's integration of one kind
-         * @description 404 while the organization has not installed that kind. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         * @description 404 while the organization has not installed that kind. The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
          */
         get: operations["get-organization-integration"];
         /**
          * Install or replace an organization's integration of one kind
-         * @description Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused.
+         * @description Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret. The answer never carries a secret: secrets_set names the secret properties that have a stored value. Every token (project, organization and install) is refused.
          */
         put: operations["set-organization-integration"];
         post?: never;
@@ -7237,7 +7237,7 @@ export interface components {
             sent_to: string;
         };
         OrganizationIntegration: {
-            /** @description The public fields. */
+            /** @description The public properties of the org-level schema. */
             config: {
                 [key: string]: unknown;
             };
@@ -7246,7 +7246,7 @@ export interface components {
             enabled: boolean;
             id: string;
             kind: string;
-            /** @description The names of the secret fields that have a stored value. A secret is never returned. */
+            /** @description The names of the secret properties that have a stored value. A secret is never returned. */
             secrets_set: string[] | null;
             /** Format: date-time */
             updated_at: string;
@@ -7682,6 +7682,8 @@ export interface components {
             schema: {
                 [key: string]: unknown;
             };
+            /** @description True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again. */
+            secrets_error?: boolean;
             /** @description The names of the secret properties that have a stored value. A secret is never returned. */
             secrets_set: string[] | null;
             /** Format: date-time */
@@ -7808,6 +7810,8 @@ export interface components {
             /** @description Whether the project has saved config for the kind. False: config is empty and no secret is set. */
             configured: boolean;
             kind: string;
+            /** @description True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again. */
+            secrets_error?: boolean;
             /** @description The names of the secret properties that have a stored value. A secret is never returned. */
             secrets_set: string[] | null;
             /** Format: date-time */
@@ -8800,6 +8804,8 @@ export interface components {
             /** Format: uuid */
             organization_id: string;
             scopes: string[] | null;
+            /** @description True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again. */
+            secrets_error?: boolean;
             /** @description The names of the person's secret properties that have a stored value. A secret is never returned. */
             secrets_set: string[] | null;
             /**
