@@ -1029,6 +1029,13 @@ type Querier interface {
 	// The project's allow-list, by namespace, then Service, then port, which is
 	// the order a launch resolves it in.
 	ListProjectEgress(ctx context.Context, projectID pgtype.UUID) ([]ProjectEgress, error)
+	// The repositories a project has linked through its organization's GitHub
+	// integration (IMM-3003), for the huddle_github tools. The name is the
+	// lowercased "owner/name" and external_id GitHub's numeric repository id as
+	// text. Resolved server-side from the session's project on every call, never
+	// from tool input. Only links of the organization's own GitHub row count: the
+	// join to projects drops a link whose integration is in another organization.
+	ListProjectGitHubRepositoryLinks(ctx context.Context, projectID pgtype.UUID) ([]ListProjectGitHubRepositoryLinksRow, error)
 	// The images a project allows, with the catalog's fields, the default
 	// first, then by name.
 	ListProjectImages(ctx context.Context, projectID pgtype.UUID) ([]ListProjectImagesRow, error)
