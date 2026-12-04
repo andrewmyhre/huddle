@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,8 +16,10 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/integrations/github"
+	"github.com/andrewmyhre/huddle/volumes"
 )
 
 // A scoped GitHub installation token at session launch and resume (IMM-3004,
@@ -48,7 +51,45 @@ const (
 	GitHubTokenExpiresEnv = "HUDDLE_GITHUB_TOKEN_EXPIRES_AT"
 	// GitHubRepositoriesEnv lists the repositories the token reaches.
 	GitHubRepositoriesEnv = "HUDDLE_GITHUB_REPOSITORIES"
+	// RepoClonesEnv is what the harness clones before the agent's first turn
+	// (IMM-3041): a JSON list of {repository, path}, path being where the
+	// repository lives in the session's repository workspace (/repos/<folder>).
+	// It names no credential; the token is GH_TOKEN and the git config above.
+	RepoClonesEnv = "HUDDLE_REPO_CLONES"
 )
+
+// RepoClone is one linked repository and where it is cloned.
+type RepoClone struct {
+	Repository string `json:"repository"`
+	Path       string `json:"path"`
+}
+
+// repoClones gives each repository its folder in the workspace: its name,
+// lowercased, and "<owner>-<name>" when that is taken by another repository
+// (or the name is not a plain folder name), with a numeric suffix as the last
+// resort. The input is in link order, so the choice is the same at every
+// launch of a session and a resume finds each clone where it left it.
+func repoClones(repos []string) []RepoClone {
+	taken := map[string]bool{}
+	out := make([]RepoClone, 0, len(repos))
+	for _, full := range repos {
+		owner, name, ok := strings.Cut(strings.ToLower(full), "/")
+		if !ok {
+			continue
+		}
+		folder := name
+		if folder == "" || strings.HasPrefix(folder, ".") || strings.ContainsAny(folder, "/\\ ") || taken[folder] {
+			folder = owner + "-" + name
+		}
+		base := folder
+		for i := 2; taken[folder] || strings.HasPrefix(folder, "."); i++ {
+			folder = base + "-" + strconv.Itoa(i)
+		}
+		taken[folder] = true
+		out = append(out, RepoClone{Repository: full, Path: volumes.SessionReposPath + "/" + folder})
+	}
+	return out
+}
 
 // The notice codes of a launch's GitHub access.
 const (
@@ -65,6 +106,12 @@ type gitHubLaunch struct {
 	token   string
 	expires time.Time
 	repos   []string
+	// clones and workspace are the launch's repository workspace (IMM-3041):
+	// set whenever the project has linked repositories, token or not, so a
+	// session whose mint failed still has its workspace (and the harness
+	// reports each clone it could not make).
+	clones    []RepoClone
+	workspace *runtime.RepoWorkspace
 }
 
 func (gitHubLaunch) String() string               { return "[redacted github launch token]" }
@@ -79,6 +126,11 @@ func (g gitHubLaunch) set() bool                  { return g.token != "" }
 // is skipped when env already carries a GIT_CONFIG_COUNT, which it would
 // clobber. The server's values win over a project secret of the same name.
 func (g gitHubLaunch) apply(env map[string]string) (names []string, values [][]byte) {
+	if len(g.clones) > 0 {
+		if b, err := json.Marshal(g.clones); err == nil {
+			env[RepoClonesEnv] = string(b)
+		}
+	}
 	if !g.set() {
 		return nil, nil
 	}
@@ -153,28 +205,33 @@ func (a *GitHubSessionAccess) access(ctx context.Context, project sqlc.Project) 
 	if len(links) == 0 {
 		return gitHubLaunch{}, nil
 	}
-	cfg := map[string]any{}
-	if len(row.Config) > 0 {
-		if err := json.Unmarshal(row.Config, &cfg); err != nil {
-			return gitHubLaunch{}, a.failed(ctx, project, "read the stored GitHub config", err)
-		}
-	}
 	repos := make([]github.SessionRepo, 0, len(links))
 	names := make([]string, 0, len(links))
 	for _, l := range links {
 		repos = append(repos, github.SessionRepo{FullName: l.ResourceID, ExternalID: l.ResourceExternalID})
 		names = append(names, l.ResourceID)
 	}
+	// The repository workspace (IMM-3041): the install setting, and where each
+	// linked repository goes.
+	size, class := a.gh.RepoWorkspace()
+	launch := gitHubLaunch{clones: repoClones(names), workspace: &runtime.RepoWorkspace{Size: size, Class: class}}
+	cfg := map[string]any{}
+	if len(row.Config) > 0 {
+		if err := json.Unmarshal(row.Config, &cfg); err != nil {
+			return launch, a.failed(ctx, project, "read the stored GitHub config", err)
+		}
+	}
 	mctx, cancel := context.WithTimeout(ctx, linkerTimeout)
 	defer cancel()
 	tok, err := a.gh.SessionToken(mctx, a.host, integrations.Config{Public: cfg}, repos)
 	switch {
 	case errors.Is(err, github.ErrSuspended):
-		return gitHubLaunch{}, []SessionNotice{{Code: NoticeGitHubSuspended, Text: "The organization's GitHub installation is suspended, so this session has no git access to the project's linked repositories. Resume the installation on GitHub and start a new turn."}}
+		return launch, []SessionNotice{{Code: NoticeGitHubSuspended, Text: "The organization's GitHub installation is suspended, so this session has no git access to the project's linked repositories. Resume the installation on GitHub and start a new turn."}}
 	case err != nil:
-		return gitHubLaunch{}, a.failed(ctx, project, "mint the GitHub session token", err)
+		return launch, a.failed(ctx, project, "mint the GitHub session token", err)
 	}
-	return gitHubLaunch{token: tok.Reveal(), expires: tok.ExpiresAt, repos: names}, nil
+	launch.token, launch.expires, launch.repos = tok.Reveal(), tok.ExpiresAt, names
+	return launch, nil
 }
 
 // failed logs err (its text carries no token: APIError messages are cut and

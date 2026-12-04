@@ -508,6 +508,9 @@ func (d *Driver) validate(launchID string, spec runtime.Spec) error {
 	if err := validateMounts(spec); err != nil {
 		return err
 	}
+	if err := validateRepoWorkspace(spec); err != nil {
+		return err
+	}
 	if err := spec.Resources.Check(d.resources.Limits.Memory().String()); err != nil {
 		return fmt.Errorf("kube: image resources: %w", err)
 	}
@@ -519,6 +522,9 @@ func (d *Driver) validate(launchID string, spec runtime.Spec) error {
 
 // MountPathPrefix is where a session's extra volumes appear: /mnt/<name>.
 const MountPathPrefix = "/mnt/"
+
+// RepoWorkspaceVolume is the pod volume of a session's repository workspace.
+const RepoWorkspaceVolume = "repos"
 
 // MountVolumePrefix prefixes a mounted volume's name in the pod so it cannot
 // collide with the pod's own volumes (files, sessions, tmp, auth, ...).
@@ -550,6 +556,22 @@ func validateMounts(spec runtime.Spec) error {
 		if m.Path != MountPathPrefix+m.Name {
 			return fmt.Errorf("kube: mount %q path %q is not %s%s", m.Name, m.Path, MountPathPrefix, m.Name)
 		}
+	}
+	return nil
+}
+
+// validateRepoWorkspace holds a session's repository workspace (IMM-3041) to
+// its own session: it needs a canonical session id, which names the claim, and
+// a scratch launch has none.
+func validateRepoWorkspace(spec runtime.Spec) error {
+	if spec.RepoWorkspace == nil {
+		return nil
+	}
+	if spec.Scratch {
+		return errors.New("kube: a scratch launch has no repository workspace")
+	}
+	if !volumes.ValidProjectID(spec.SessionID) {
+		return errors.New("kube: a repository workspace needs the session's canonical uuid")
 	}
 	return nil
 }
@@ -707,6 +729,22 @@ func containsEndpoint(list []Endpoint, cidr string, port int32) bool {
 	return false
 }
 
+// provisionRepoWorkspace makes the session's repository workspace claim when
+// it is absent (IMM-3041). A resume finds it and mounts it as it is.
+func (d *Driver) provisionRepoWorkspace(ctx context.Context, spec runtime.Spec) error {
+	if spec.RepoWorkspace == nil {
+		return nil
+	}
+	p, ok := d.vols.(volumes.SessionRepoProvisioner)
+	if !ok {
+		return errors.New("kube: the volume provisioner cannot make repository workspaces")
+	}
+	if _, err := p.ProvisionSessionRepos(ctx, spec.ProjectID, spec.SessionID, volumes.SessionRepos{Size: spec.RepoWorkspace.Size, Class: spec.RepoWorkspace.Class}); err != nil {
+		return fmt.Errorf("kube: provision the session's repository workspace: %w", err)
+	}
+	return nil
+}
+
 // Start implements runtime.RuntimeDriver: it re-provisions the project's
 // claims, then creates the pod, its NetworkPolicy and its Secret, in that
 // order. The pod cannot start its container until the Secret exists, so the
@@ -723,6 +761,9 @@ func (d *Driver) Start(ctx context.Context, launchID string, spec runtime.Spec, 
 	if d.vols != nil && !spec.Scratch {
 		if err := d.vols.Provision(ctx, spec.ProjectID); err != nil {
 			return nil, fmt.Errorf("kube: provision project volumes: %w", err)
+		}
+		if err := d.provisionRepoWorkspace(ctx, spec); err != nil {
+			return nil, err
 		}
 	}
 	// Every pod runs as its project's ServiceAccount (IMM-2763), which must
@@ -991,6 +1032,13 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: MountVolumePrefix + m.Name, MountPath: m.Path, ReadOnly: m.ReadOnly})
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: MountVolumePrefix + m.Name, VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: m.ClaimName, ReadOnly: m.ReadOnly}}})
+	}
+	if spec.RepoWorkspace != nil {
+		// Validated by validateRepoWorkspace: the claim is the session's own.
+		c := &pod.Spec.Containers[0]
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: RepoWorkspaceVolume, MountPath: volumes.SessionReposPath})
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: RepoWorkspaceVolume, VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volumes.SessionReposClaim(spec.SessionID)}}})
 	}
 	// Every pod runs as its project's ServiceAccount with the driver's own
 	// token volume (IMM-2763). The account holds no permission until the owner

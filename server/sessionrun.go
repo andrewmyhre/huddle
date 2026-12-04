@@ -1269,6 +1269,8 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 			Resources: p.resources,
 			// The project's volumes (IMM-3030).
 			Mounts: p.mounts,
+			// The session's repository workspace (IMM-3041).
+			RepoWorkspace: p.github.workspace,
 		},
 		// The provider's credential and every project secret the harness
 		// holds, whatever its name (IMM-2461).

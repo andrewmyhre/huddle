@@ -1061,6 +1061,16 @@ WITH RECURSIVE below AS (
 )
 SELECT count(*) FROM below;
 
+-- name: ListSessionDescendantIDs :many
+-- The ids of the sessions below id, to any depth (IMM-3041): the ones a delete
+-- of id removes with it, whose repository workspace claims must go too.
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = sqlc.arg(id)
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT id FROM below;
+
 -- name: DeleteSession :execrows
 -- Deletes a session of the project that no run owns (IMM-2449): its
 -- messages, events and attachment records go with it in the same statement,
