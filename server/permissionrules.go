@@ -169,7 +169,7 @@ func validateMCPToolRule(tool, content string) error {
 	if isBuiltinMCPName(server) {
 		// Deliberate (IMM-2754): every send waits for a person, and no rule
 		// is ever stored that lets an agent email without being asked.
-		return errAlwaysAllow("Huddle Mail always asks: an always-allow rule cannot be stored for mcp__" + server + "__ tools")
+		return errAlwaysAllow(server + " always asks: an always-allow rule cannot be stored for mcp__" + server + "__ tools")
 	}
 	if err := validateMCPName(server); err != nil {
 		return errAlwaysAllow("the MCP rule's server name is not valid: " + err.Error())

@@ -185,8 +185,10 @@ func newHGRig(t *testing.T) *hgRig {
 
 func (r *hgRig) call(tool string, args any) BuiltinMCPResult {
 	b, _ := json.Marshal(args)
-	return r.srv.Call(context.Background(), BuiltinMCPCall{Tool: tool, Args: string(b)})
+	return r.srv.Call(context.Background(), BuiltinMCPCall{Session: hgSession, Tool: tool, Args: string(b)})
 }
+
+var hgSession = pgtype.UUID{Bytes: [16]byte{0xab, 0xcd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, Valid: true}
 
 const notLinkedText = "the repository is not linked to this project"
 
@@ -368,7 +370,7 @@ func TestHuddleGitHubWritesAreAttributedAndBounded(t *testing.T) {
 	if res := r.call(github.ToolCommentIssue, map[string]any{"repo": "acme/web", "number": 7, "body": "looks good"}); res.IsError || !strings.Contains(res.Text, `"comment_id":555`) {
 		t.Fatalf("comment = %+v", res)
 	}
-	if len(r.api.bodies) != 1 || !strings.Contains(r.api.bodies[0], "looks good") || !strings.Contains(r.api.bodies[0], "Posted by an agent through Huddle") {
+	if len(r.api.bodies) != 1 || !strings.Contains(r.api.bodies[0], "looks good") || !strings.Contains(r.api.bodies[0], "Posted by an agent through Huddle, session "+uuidString(hgSession)+".") {
 		t.Errorf("posted %v", r.api.bodies)
 	}
 	big := strings.Repeat("x", 9000)
@@ -386,8 +388,12 @@ func TestHuddleGitHubWritesAreAttributedAndBounded(t *testing.T) {
 	if res := r.call(github.ToolCommentIssue, map[string]any{"repo": "acme/web", "number": 7, "body": strings.Repeat("y", 17<<10)}); !res.IsError || len(r.api.reqs) != 0 {
 		t.Errorf("17 KiB call = %+v, %v", res, r.api.reqs)
 	}
+	r.api.reset()
 	if res := r.call(github.ToolCreateIssue, map[string]any{"repo": "acme/web", "title": "New", "body": "b"}); res.IsError || !strings.Contains(res.Text, `"number":9`) {
 		t.Errorf("create issue = %+v", res)
+	}
+	if len(r.api.bodies) != 1 || !strings.Contains(r.api.bodies[0], "session "+uuidString(hgSession)) {
+		t.Errorf("a new issue is not signed with the session: %v", r.api.bodies)
 	}
 }
 

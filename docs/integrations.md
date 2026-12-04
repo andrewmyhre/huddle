@@ -171,7 +171,7 @@ A built-in MCP server (reserved name `huddle_github`, tools `mcp__huddle_github_
 | `github_list_issues` | read | number, title, state, author, labels of issues (pull requests are left out); 20 per page | issues: read |
 | `github_get_issue` | read | state, author, labels, comment count, the first 4 KiB of the description | issues: read |
 | `github_get_checks` | read | check runs (at most 50: name, status, conclusion) and the combined commit status (at most 30) of a branch, tag or sha | checks: read, statuses: read |
-| `github_comment` | write | comment on an issue or pull request (at most 8 KiB, signed "Posted by an agent through Huddle.") | issues: write |
+| `github_comment` | write | comment on an issue or pull request (at most 8 KiB, signed "Posted by an agent through Huddle, session <id>.") | issues: write |
 | `github_create_issue` | write | open an issue (title at most 256 bytes, body at most 8 KiB) | issues: write |
 
 Merge, close, delete, push and review are not provided. The set is the smallest that lets an agent answer "what is the state of this branch" and "tell the humans": listing and reading PRs and issues, the checks on a ref, one comment and one new issue. Operators must give the App Issues: read and write and Checks: read and Commit statuses: read as well as the permissions above; a tool whose permission the App lacks answers that an administrator must grant it, and no other tool is affected.

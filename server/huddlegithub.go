@@ -209,7 +209,7 @@ func (h *HuddleGitHub) Call(ctx context.Context, c BuiltinMCPCall) BuiltinMCPRes
 	if err != nil {
 		return huddleGitHubRefusal(github.ToolText(err))
 	}
-	text, err := client.Call(ctx, ref, c.Tool, []byte(c.Args))
+	text, err := client.Call(ctx, ref, uuidString(c.Session), c.Tool, []byte(c.Args))
 	if err != nil {
 		h.log.Info("huddle github: a tool call failed", zap.String("project_id", uuidString(c.Project)), zap.String("tool", c.Tool), zap.Error(err))
 		return huddleGitHubRefusal(github.ToolText(err))
