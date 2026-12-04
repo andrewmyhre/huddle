@@ -21,9 +21,9 @@ function freshDoc(): Document {
 const bars = (doc: Document) => Array.from(doc.querySelectorAll('meta[name="theme-color"]')).map((m) => m.getAttribute('content'));
 
 describe('the palette list', () => {
-	it('has the 20 of the gallery, Baseline first and Soft the default', () => {
-		expect(PALETTES).toHaveLength(20);
-		expect(new Set(IDS).size).toBe(20);
+	it('has the 21 of the gallery, Baseline first and Soft the default', () => {
+		expect(PALETTES).toHaveLength(21);
+		expect(new Set(IDS).size).toBe(21);
 		expect(IDS[0]).toBe('baseline');
 		expect(DEFAULT_PALETTE).toBe('soft');
 		expect(IDS).toContain(DEFAULT_PALETTE);
@@ -35,7 +35,7 @@ describe('the palette list', () => {
 			const has = palettesCss.includes(`:root[data-palette='${id}']`);
 			expect(has, id).toBe(id !== 'baseline');
 		}
-		expect(palettesCss.match(/^:root\[data-palette=/gm)).toHaveLength(19);
+		expect(palettesCss.match(/^:root\[data-palette=/gm)).toHaveLength(20);
 	});
 
 	it('answers a page with no data-palette with Soft', () => {
@@ -67,7 +67,7 @@ describe('the palette list', () => {
 });
 
 describe('isPalette', () => {
-	it('accepts the 20 ids and nothing else', () => {
+	it('accepts the 21 ids and nothing else', () => {
 		for (const id of IDS) expect(isPalette(id)).toBe(true);
 		for (const v of ['Soft', '', 'neon', null, undefined, 3]) expect(isPalette(v)).toBe(false);
 	});
@@ -158,6 +158,7 @@ describe('applyPalette and the font link', () => {
 		}
 		expect(fontsHref('baseline')).toBeUndefined();
 		expect(fontsHref('amber')).toContain('family=IBM+Plex+Mono');
+		expect(fontsHref('zinc')).toContain('family=Geist+Mono:wght@400;500;600;700');
 	});
 });
 
@@ -195,7 +196,7 @@ describe('the inline script in app.html', () => {
 		}
 	});
 
-	it('ignores a cached id that is not one of the 20, shaped like an id or not', () => {
+	it('ignores a cached id that is not one of the 21, shaped like an id or not', () => {
 		for (const bad of ['neon', 'Soft', '', 'constructor', 'hasOwnProperty', '__proto__', '"><script>']) {
 			const doc = runInline({ getItem: (k) => (k === PALETTE_KEY ? bad : null) });
 			expect(doc.documentElement.hasAttribute('data-palette'), bad).toBe(false);

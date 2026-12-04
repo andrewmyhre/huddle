@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>huddle-go theme mockups</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=system-ui:wght@400;500;600;700&family=ui-monospace:wght@400;500;600;700&family=Source+Serif+4:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Source+Code+Pro:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Atkinson+Hyperlegible:wght@400;500;600;700&family=Nunito:wght@400;500;600;700&family=Fira+Mono:wght@400;500;600;700&family=Merriweather:wght@400;500;600;700&family=Lato:wght@400;500;600;700&family=Courier+Prime:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500;600;700&family=Poppins:wght@400;500;600;700&family=Space+Mono:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600;700&family=Libre+Franklin:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&family=Fira+Code:wght@400;500;600;700&family=Work+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Figtree:wght@400;500;600;700&family=Lora:wght@400;500;600;700&family=Karla:wght@400;500;600;700&family=Inconsolata:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=system-ui:wght@400;500;600;700&family=ui-monospace:wght@400;500;600;700&family=Source+Serif+4:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&family=Source+Code+Pro:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Atkinson+Hyperlegible:wght@400;500;600;700&family=Nunito:wght@400;500;600;700&family=Fira+Mono:wght@400;500;600;700&family=Merriweather:wght@400;500;600;700&family=Lato:wght@400;500;600;700&family=Courier+Prime:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500;600;700&family=Poppins:wght@400;500;600;700&family=Space+Mono:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600;700&family=Libre+Franklin:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&family=Fira+Code:wght@400;500;600;700&family=Work+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Figtree:wght@400;500;600;700&family=Lora:wght@400;500;600;700&family=Karla:wght@400;500;600;700&family=Inconsolata:wght@400;500;600;700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#eceef2,#0c0d10);--fg:light-dark(#15171c,#eceef2);--fgd:light-dark(#4a505c,#a9afbb)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -733,6 +733,42 @@ body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-
   --shadow-card: none;
   --edge-width: 1px;
 }
+.t21 {
+  --font-head: 'Geist', system-ui, sans-serif;
+  --font-body: 'Geist', system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #09090b);
+  --surface: light-dark(#fafafa, #18181b);
+  --surface-raised: light-dark(#ffffff, #27272a);
+  --ink: light-dark(#09090b, #fafafa);
+  --ink-dim: light-dark(#71717a, #a1a1aa);
+  --border: light-dark(#8e8e96, #71717a);
+  --divider: light-dark(#e4e4e7, #27272a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#18181b, #fafafa);
+  --accent-hover: light-dark(#27272a, #e4e4e7);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#18181b, #fafafa);
+  --focus-ring: light-dark(#18181b, #fafafa);
+  --red: light-dark(#dc2626, #f87171);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#15803d, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --shadow-card: 0 1px 2px rgba(0,0,0,.05);
+  --edge-width: 1px;
+}
 .meta h2{font:600 17px var(--font-head);margin:0 0 2px}.num{color:var(--accent-text)}
 .meta p{margin:0;font-size:13px;color:var(--ink-dim)}.meta .fonts{font:11px var(--font-mono);margin:2px 0 8px}
 .screen{display:grid;grid-template-columns:92px minmax(0,1fr);background:var(--surface);border:var(--edge-width) solid var(--border);border-radius:var(--radius-m);box-shadow:var(--shadow-card);overflow:hidden;font-size:12px;min-height:340px}
@@ -765,7 +801,7 @@ table{border-collapse:collapse;width:100%;font-size:10.5px;margin:6px 0}th,td{bo
 .code{max-height:220px;overflow:auto;background:var(--surface);color:var(--ink);padding:8px;border-radius:var(--radius-s);font:10.5px/1.4 ui-monospace,monospace;user-select:all}
 @media(max-width:420px){.grid{padding:12px}}
 </style></head><body>
-<div class="top"><div><h1>huddle-go theme mockups</h1><p>20 themes, each with light and dark. Token names match ui/src/app.css.</p></div><button id="tg" type="button">Mode: system (tap to change)</button></div>
+<div class="top"><div><h1>huddle-go theme mockups</h1><p>21 themes, each with light and dark. Token names match ui/src/app.css.</p></div><button id="tg" type="button">Mode: system (tap to change)</button></div>
 <main class="grid">
 <article class="card t1">
 <header class="meta"><h2><span class="num">1</span> Baseline</h2><p>Current app palette, system sans, flat</p><p class="fonts">Fonts: system-ui, ui-monospace | radius 12px | 1px edges</p></header>
@@ -1884,6 +1920,62 @@ ok  auth  0.4s</pre></section>
   --radius-m: 3px;
   --radius-l: 4px;
   --shadow-card: none;
+  --edge-width: 1px;
+}</pre></details>
+</article>
+<article class="card t21">
+<header class="meta"><h2><span class="num">21</span> Zinc</h2><p>Neutral zinc greys, near-black primary, compact</p><p class="fonts">Fonts: Geist, Geist Mono | radius 8px | 1px edges</p></header>
+<div class="screen" style="--pad:6px">
+<nav class="side"><b>Acme</b><span class="grp">Projects</span><a>huddle-go</a><a>docs-site</a><span class="grp">Sessions</span><a class="sel">Fix login</a><a>Add tests</a><a>Refactor db</a></nav>
+<div class="main">
+<section class="act"><h3>Activity</h3>
+<div class="row"><span>Fix login bug</span><span class="chip" style="--tone:var(--tone-blue)"><i></i>running</span></div>
+<div class="row"><span>Add tests</span><span class="chip" style="--tone:var(--tone-gray)"><i></i>queued</span></div>
+<div class="row"><span>Update docs</span><span class="chip" style="--tone:var(--tone-green)"><i></i>done</span></div>
+<div class="row"><span>Migrate db</span><span class="chip" style="--tone:var(--tone-red)"><i></i>failed</span></div></section>
+<section class="thread"><h3>Fix login bug</h3>
+<p class="msg user">Why does login return 500?</p>
+<p class="msg agent">Checking the handler. The session cookie is nil.</p>
+<pre class="tool">$ go test ./auth/...
+ok  auth  0.4s</pre></section>
+<div class="bar"><input placeholder="Message the agent" aria-label="Message"><button class="primary">Send</button><button class="danger">Stop</button></div>
+</div></div>
+<details><summary>Tokens and contrast</summary>
+<table><thead><tr><th>mode</th><th>ink/page</th><th>dim/surf</th><th>acc-text/page</th><th>on-acc/acc</th><th>on-acc/hover</th><th>ink/raised</th><th>dim/raised</th><th>border/page</th><th>tones min</th></tr></thead><tbody><tr><td>light</td><td>19.90</td><td>4.63</td><td>17.72</td><td>17.72</td><td>14.89</td><td>19.90</td><td>4.83</td><td>3.25</td><td>4.81</td></tr><tr><td>dark</td><td>19.06</td><td>6.91</td><td>19.06</td><td>18.09</td><td>14.88</td><td>14.27</td><td>5.81</td><td>4.12</td><td>9.33</td></tr></tbody></table>
+<pre class="code">:root {
+  --font-head: 'Geist', system-ui, sans-serif;
+  --font-body: 'Geist', system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+  --page: light-dark(#ffffff, #09090b);
+  --surface: light-dark(#fafafa, #18181b);
+  --surface-raised: light-dark(#ffffff, #27272a);
+  --ink: light-dark(#09090b, #fafafa);
+  --ink-dim: light-dark(#71717a, #a1a1aa);
+  --border: light-dark(#8e8e96, #71717a);
+  --divider: light-dark(#e4e4e7, #27272a);
+  --hover: rgba(127, 127, 127, 0.15);
+  --selected: rgba(127, 127, 127, 0.2);
+  --accent: light-dark(#18181b, #fafafa);
+  --accent-hover: light-dark(#27272a, #e4e4e7);
+  --text-on-accent: light-dark(#ffffff, #111111);
+  --accent-text: light-dark(#18181b, #fafafa);
+  --focus-ring: light-dark(#18181b, #fafafa);
+  --red: light-dark(#dc2626, #f87171);
+  --red-solid: #b3261e;
+  --text-on-red: #ffffff;
+  --tone-blue: light-dark(#1d4ed8, #93c5fd);
+  --tone-green: light-dark(#15803d, #86efac);
+  --tone-amber: light-dark(#946205, #fcd34d);
+  --tone-purple: light-dark(#7e22ce, #d8b4fe);
+  --tone-teal: light-dark(#0f766e, #5eead4);
+  --tone-pink: light-dark(#be185d, #f9a8d4);
+  --tone-gray: light-dark(#4b5563, #cbd5e1);
+  --tone-red: light-dark(#b3261e, #fca5a5);
+  --tone-orange: light-dark(#c2410c, #fdba74);
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
+  --shadow-card: 0 1px 2px rgba(0,0,0,.05);
   --edge-width: 1px;
 }</pre></details>
 </article>

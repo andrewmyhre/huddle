@@ -27,7 +27,7 @@ each with a `prefers-color-scheme` media query, so the browser bar follows the d
 
 ## The palette picker (IMM-2802)
 
-A second, independent choice: the **palette** (colours, type, radius, edge and shadow), one of the 20 in the theme gallery
+A second, independent choice: the **palette** (colours, type, radius, edge and shadow), one of the 21 in the theme gallery
 (`docs/design/theme-mockups/index.html`, contrast checked by its `gen.js`). A person picks a palette AND a mode, and
 every palette defines both halves of its colours with `light-dark()`, so System, Light and Dark work under each.
 
@@ -50,7 +50,7 @@ every palette defines both halves of its colours with `light-dark()`, so System,
   stylesheet arrives (`display=swap`); the colours never flash.
 - **The control** is the **Theme** entry in the avatar menu (`ui/src/lib/components/AccountMenu.svelte`, a local copy of
   web-base-ui's menu plus that one item, because the library menu has no slot), opening `PalettePicker.svelte`: a modal
-  radio group, name, description and a four-colour swatch for each of the 20, 44px rows.
+  radio group, name, description and a four-colour swatch for each of the 21, 44px rows.
 - **What the app uses:** `--font-body` on `body`, `--font-head` on `h1`-`h6`, `--font-mono` on `code`, `pre`, `kbd`
   and `samp` and everywhere a rule already read it, and the colour tokens above. The shape tokens are in every rule
   that draws a box, so a palette's corners, edges and lift show on the main screens as in the gallery:

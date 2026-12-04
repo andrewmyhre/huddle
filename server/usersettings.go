@@ -56,7 +56,7 @@ const (
 // pins them). The column (migration 000055) has no CHECK: this list and the
 // request enum are the one place the ids are validated.
 // DefaultPalette is what a user who never chose sees.
-var Palettes = []string{"baseline", "paper", "slate-pro", "terminal", "high-contrast", "pastel-mint", "earth", "ink-mono", "nordic", "solar", "sunset", "ocean", "lavender", "newsprint", "vampire", "forest", "brutalist", "soft", "rose", "amber"}
+var Palettes = []string{"baseline", "paper", "slate-pro", "terminal", "high-contrast", "pastel-mint", "earth", "ink-mono", "nordic", "solar", "sunset", "ocean", "lavender", "newsprint", "vampire", "forest", "brutalist", "soft", "rose", "amber", "zinc"}
 
 const DefaultPalette = "soft"
 
@@ -64,7 +64,7 @@ const DefaultPalette = "soft"
 type UserSettings struct {
 	Display              DisplaySettings `json:"display"`
 	Theme                string          `json:"theme" enum:"system,light,dark" doc:"The colour theme: system follows the device's light or dark setting, light and dark force one. The UI applies it (ui/src/lib/theme.svelte.ts)."`
-	Palette              string          `json:"palette" enum:"baseline,paper,slate-pro,terminal,high-contrast,pastel-mint,earth,ink-mono,nordic,solar,sunset,ocean,lavender,newsprint,vampire,forest,brutalist,soft,rose,amber" doc:"The palette: colours, type, radius and shadow, one of the 20 in the theme gallery. Independent of theme, which picks the light or dark half. baseline is the app's palette from before the picker. The UI applies it (ui/src/lib/palette.svelte.ts)."`
+	Palette              string          `json:"palette" enum:"baseline,paper,slate-pro,terminal,high-contrast,pastel-mint,earth,ink-mono,nordic,solar,sunset,ocean,lavender,newsprint,vampire,forest,brutalist,soft,rose,amber,zinc" doc:"The palette: colours, type, radius and shadow, one of the 21 in the theme gallery. Independent of theme, which picks the light or dark half. baseline is the app's palette from before the picker. The UI applies it (ui/src/lib/palette.svelte.ts)."`
 	LaunchOnSubscription bool            `json:"launch_on_subscription" doc:"Launch my sessions on my Claude subscription by default (IMM-2959). Off by default. When on, and you have a default subscription (Account, Subscriptions) that is signed in and allowed in the project, a new session defaults to it ahead of the project, organization and install defaults, and GET .../providers reports default_source subscription. Otherwise the ordinary defaults decide."`
 	UpdatedAt            *time.Time      `json:"updated_at" doc:"When the settings were last patched. Null if never: every setting is then its default."`
 }
@@ -98,7 +98,7 @@ type PatchUserSettingsInput struct {
 		Display              Omittable[DisplaySettingsPatch] `json:"display,omitempty" required:"false" doc:"Omit to keep every display setting. Not null."`
 		Theme                Omittable[string]               `json:"theme,omitempty" required:"false" enum:"system,light,dark" doc:"Omit to keep. Not null."`
 		LaunchOnSubscription Omittable[bool]                 `json:"launch_on_subscription,omitempty" required:"false" doc:"Omit to keep. Not null."`
-		Palette              Omittable[string]               `json:"palette,omitempty" required:"false" enum:"baseline,paper,slate-pro,terminal,high-contrast,pastel-mint,earth,ink-mono,nordic,solar,sunset,ocean,lavender,newsprint,vampire,forest,brutalist,soft,rose,amber" doc:"Omit to keep. Not null."`
+		Palette              Omittable[string]               `json:"palette,omitempty" required:"false" enum:"baseline,paper,slate-pro,terminal,high-contrast,pastel-mint,earth,ink-mono,nordic,solar,sunset,ocean,lavender,newsprint,vampire,forest,brutalist,soft,rose,amber,zinc" doc:"Omit to keep. Not null."`
 	}
 }
 
