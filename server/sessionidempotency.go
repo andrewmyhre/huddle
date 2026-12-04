@@ -289,6 +289,11 @@ func createDigest(by, harness string, in *CreateConversationInput, atts ...hashA
 	if b.PermissionMode != "" {
 		d.field("permission_mode", b.PermissionMode)
 	}
+	// Likewise (IMM-3057).
+	if b.Goal != nil {
+		d.field("goal_objective", b.Goal.Objective)
+		d.field("goal_criteria", b.Goal.Criteria)
+	}
 	return d.sum()
 }
 

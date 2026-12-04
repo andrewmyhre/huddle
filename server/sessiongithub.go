@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/integrations/github"
@@ -98,6 +99,12 @@ const (
 	NoticeGitHubUnavailable = "github_unavailable"
 	// NoticeGitHubSuspended: the installation is suspended on GitHub.
 	NoticeGitHubSuspended = "github_suspended"
+	// NoticeGitHubOff: the project has linked repositories but the
+	// organization's GitHub integration is missing or disabled (IMM-3052).
+	NoticeGitHubOff = "github_off"
+	// NoticeRepoClonesUnsupported: the session's image does not clone
+	// repositories (IMM-3052).
+	NoticeRepoClonesUnsupported = "repo_clones_unsupported"
 )
 
 // gitHubLaunch is a launch's token. It redacts itself everywhere it could be
@@ -193,6 +200,12 @@ func newGitHubSessionAccess(q githubSessionQueries, gh *github.GitHub, client *h
 func (a *GitHubSessionAccess) access(ctx context.Context, project sqlc.Project) (gitHubLaunch, []SessionNotice) {
 	row, err := a.q.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: project.OrganizationID, Kind: integrations.KindGitHub})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !row.Enabled) {
+		// Linked repositories nobody can clone: say so (IMM-3052). The read is
+		// only to decide the notice, and its failure stays silent: the launch
+		// never fails on it.
+		if links, lerr := a.q.ListGitHubSessionRepositories(ctx, project.ID); lerr == nil && len(links) > 0 {
+			return gitHubLaunch{}, []SessionNotice{{Code: NoticeGitHubOff, Text: "This project has linked repositories, but the GitHub integration is off for the organization, so they were not cloned."}}
+		}
 		return gitHubLaunch{}, nil
 	}
 	if err != nil {
@@ -245,6 +258,25 @@ func (a *GitHubSessionAccess) failed(ctx context.Context, project sqlc.Project, 
 	a.log.Warn("session: GitHub access could not be prepared", zap.String("request_id", RequestIDFromContext(ctx)),
 		zap.String("project_id", uuidString(project.ID)), zap.String("step", what), zap.Error(err))
 	return []SessionNotice{{Code: NoticeGitHubUnavailable, Text: "GitHub access for the project's linked repositories could not be prepared (" + what + " failed), so this session has no git access to them. A new turn tries again."}}
+}
+
+// repoClonesUnsupportedNotice is the notice for a harness whose Hello does not
+// say repo_clones while the launch has clones to make (IMM-3052); nil when
+// there is nothing to clone or the harness says it clones.
+func repoClonesUnsupportedNotice(clones []RepoClone, h *harnessv1.Hello) *SessionNotice {
+	if len(clones) == 0 || h.GetCapabilities().GetRepoClones() {
+		return nil
+	}
+	const shown = 5
+	names := make([]string, 0, shown+1)
+	for i, c := range clones {
+		if i == shown {
+			names = append(names, "and "+strconv.Itoa(len(clones)-shown)+" more")
+			break
+		}
+		names = append(names, c.Repository)
+	}
+	return &SessionNotice{Code: NoticeRepoClonesUnsupported, Text: "This session's image does not clone repositories: " + strings.Join(names, ", ") + " was not cloned. Rebuild the image on the current harness (docker/build.sh)."}
 }
 
 // WithGitHubAccess has every session launch and resume ask m for the

@@ -159,8 +159,11 @@ type Capabilities struct {
 	// LiveSessionContext is true when the harness takes SessionContext
 	// (IMM-2776) and rewrites its session.md to match.
 	LiveSessionContext bool
-	AgentModel         bool
-	AgentProvider      bool
+	// RepoClones is true when the harness clones the repositories in
+	// HUDDLE_REPO_CLONES (IMM-3052).
+	RepoClones    bool
+	AgentModel    bool
+	AgentProvider bool
 	// ModelCallActivity is true when the harness reports ACTIVITY_MODEL_CALL
 	// in StateChanged.activity from a real SDK signal, not by inference; see
 	// docs/harness-contract.md.
@@ -513,6 +516,7 @@ func (t *Tree) Hello(h *harnessv1.Hello, now time.Time) {
 		ProjectPermissionRules: c.GetProjectPermissionRules(),
 		LiveMcpServers:         c.GetLiveMcpServers(),
 		LiveSessionContext:     c.GetLiveSessionContext(),
+		RepoClones:             c.GetRepoClones(),
 		AgentModel:             c.GetAgentModel(),
 		AgentProvider:          c.GetAgentProvider(),
 		ModelCallActivity:      c.GetModelCallActivity(),

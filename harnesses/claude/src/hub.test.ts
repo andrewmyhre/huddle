@@ -229,6 +229,7 @@ describe('HubClient', () => {
         projectPermissionRules: false,
         liveMcpServers: false,
         liveSessionContext: false,
+        repoClones: true,
         inlineMediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf'],
         attachmentFiles: true,
         hookNames: HOOKS,

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/integrations/github"
 )
@@ -232,14 +234,15 @@ func TestSubAgentGetsAScopedGitHubToken(t *testing.T) {
 	}
 }
 
-// No links, no integration, a disabled one: no mint, no env, no notice. A
+// No links, no integration, a disabled one: no mint, no env, and no notice
+// unless links exist (TestGitHubOffWithLinkedRepositoriesIsANotice). A
 // suspended installation mints nothing and says so.
 func TestNoGitHubTokenWithoutLinksOrAnEnabledIntegration(t *testing.T) {
 	t.Parallel()
 	for name, set := range map[string]func(q *fakeSessionQueries){
 		"no links":   func(q *fakeSessionQueries) { q.links = nil },
-		"no row":     func(q *fakeSessionQueries) { q.row = nil },
-		"turned off": func(q *fakeSessionQueries) { q.row.Enabled = false },
+		"no row":     func(q *fakeSessionQueries) { q.row, q.links = nil, nil },
+		"turned off": func(q *fakeSessionQueries) { q.row.Enabled, q.links = false, nil },
 	} {
 		a := newAccessRig(t)
 		set(a.q)
@@ -432,4 +435,118 @@ func TestGitHubLaunchScrubsEveryForm(t *testing.T) {
 	if got := scrub.text("Authorization: basic " + b64); strings.Contains(got, "Authorization: basic "+b64) {
 		t.Errorf("the whole header survived: %q", got)
 	}
+}
+
+// A harness whose Hello does not say repo_clones ignores HUDDLE_REPO_CLONES
+// (IMM-3052), so the session says its repositories were not cloned: once per
+// run (a resume is a run), never when the harness says it clones, never when
+// there is nothing to clone.
+// Kills: dropping the capability test (the capable harness gets the notice);
+// dropping the empty-clones test (a project with no links gets it); posting
+// at every Hello rather than the first (a reconnect repeats it, covered by
+// the unit test below); naming no repository (text assertion).
+func TestSessionSaysWhenItsImageDoesNotCloneRepositories(t *testing.T) {
+	t.Parallel()
+	a := newAccessRig(t)
+	rig := newConvAPIRig(t, nil)
+	rig.api.WithGitHubAccess(a.acc)
+	c := rig.create(t, "hi")
+	rig.waitTurns(t, c.ID, 1)
+	waitUntil(t, "the notice to be stored", func() bool { return strings.Contains(rig.db.everything(), NoticeRepoClonesUnsupported) })
+	all := rig.db.everything()
+	if n := strings.Count(all, NoticeRepoClonesUnsupported); n != 1 {
+		t.Errorf("%d notices after the first run, want 1", n)
+	}
+	for _, want := range []string{"acme/api, acme/web was not cloned", "docker/build.sh"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("notice text lacks %q", want)
+		}
+	}
+	// A resume is a new run with its own Hello.
+	rig.endIdle(t, c.ID, 0)
+	if rec := rig.send(t, c.ID, "again"); rec.Code != http.StatusAccepted {
+		t.Fatalf("resume = %d: %s", rec.Code, rec.Body)
+	}
+	rig.waitTurns(t, c.ID, 2)
+	waitUntil(t, "the resume's notice", func() bool { return strings.Count(rig.db.everything(), NoticeRepoClonesUnsupported) == 2 })
+
+	// A harness that clones says nothing.
+	capable := newAccessRig(t)
+	rig2 := newConvAPIRig(t, nil)
+	rig2.launcher.caps = &harnessv1.Capabilities{RepoClones: true}
+	rig2.api.WithGitHubAccess(capable.acc)
+	c2 := rig2.create(t, "hi")
+	rig2.waitTurns(t, c2.ID, 1)
+	// A project without links has nothing to say, whatever the image.
+	none := newAccessRig(t)
+	none.q.links = nil
+	rig3 := newConvAPIRig(t, nil)
+	rig3.api.WithGitHubAccess(none.acc)
+	c3 := rig3.create(t, "hi")
+	rig3.waitTurns(t, c3.ID, 1)
+	for name, db := range map[string]string{"capable harness": rig2.db.everything(), "no links": rig3.db.everything()} {
+		if strings.Contains(db, NoticeRepoClonesUnsupported) {
+			t.Errorf("%s: got the notice", name)
+		}
+	}
+}
+
+// Kills: notifying at a later Hello of the same run is prevented by the run's
+// helloed flag; this pins the predicate itself.
+func TestRepoClonesUnsupportedNoticePredicate(t *testing.T) {
+	t.Parallel()
+	one := []RepoClone{{Repository: "acme/api"}}
+	if n := repoClonesUnsupportedNotice(nil, &harnessv1.Hello{}); n != nil {
+		t.Errorf("no clones: %v", n)
+	}
+	if n := repoClonesUnsupportedNotice(one, &harnessv1.Hello{Capabilities: &harnessv1.Capabilities{RepoClones: true}}); n != nil {
+		t.Errorf("capable: %v", n)
+	}
+	var many []RepoClone
+	for i := 1; i <= 7; i++ {
+		many = append(many, RepoClone{Repository: "acme/r" + strconv.Itoa(i)})
+	}
+	if m := repoClonesUnsupportedNotice(many, &harnessv1.Hello{}); m == nil || !strings.Contains(m.Text, "acme/r5, and 2 more was not cloned") || strings.Contains(m.Text, "acme/r6") {
+		t.Fatalf("seven clones: want five names and 2 more, got %+v", m)
+	}
+	n := repoClonesUnsupportedNotice(one, &harnessv1.Hello{})
+	if n == nil || n.Code != NoticeRepoClonesUnsupported || !strings.Contains(n.Text, "acme/api was not cloned") {
+		t.Errorf("old harness: %+v", n)
+	}
+}
+
+// Linked repositories under an organization whose GitHub integration is
+// missing or off get a notice and still launch; none linked, none said.
+// Kills: returning no notice on the early path (assertion); reading links
+// after the integration check only (the no-integration case would be silent);
+// notifying with no links (the empty case).
+func TestGitHubOffWithLinkedRepositoriesIsANotice(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(q *fakeSessionQueries){
+		"no row":     func(q *fakeSessionQueries) { q.row = nil },
+		"turned off": func(q *fakeSessionQueries) { q.row.Enabled = false },
+	} {
+		a := newAccessRig(t)
+		set(a.q)
+		p, notes := a.acc.access(context.Background(), sqlc.Project{})
+		if p.set() || len(p.clones) != 0 || len(notes) != 1 || notes[0].Code != NoticeGitHubOff || !strings.Contains(notes[0].Text, "GitHub integration is off") || a.fake.count() != 0 {
+			t.Errorf("%s: token %v, clones %v, notices %v", name, p.set(), p.clones, notes)
+		}
+		a.q.links = nil
+		if _, notes := a.acc.access(context.Background(), sqlc.Project{}); len(notes) != 0 {
+			t.Errorf("%s without links: notices %v", name, notes)
+		}
+		a.q.links, a.q.linksErr = twoLinks(), errors.New("db down")
+		if _, notes := a.acc.access(context.Background(), sqlc.Project{}); len(notes) != 0 {
+			t.Errorf("%s with a failing links read: notices %v", name, notes)
+		}
+	}
+	// End to end: the session launches and its first events carry the notice.
+	a := newAccessRig(t)
+	a.q.row = nil
+	rig := newConvAPIRig(t, nil)
+	rig.api.WithGitHubAccess(a.acc)
+	c := rig.create(t, "hi")
+	rig.waitTurns(t, c.ID, 1)
+	waitUntil(t, "the notice to be stored", func() bool { return strings.Contains(rig.db.everything(), NoticeGitHubOff) })
 }

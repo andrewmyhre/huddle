@@ -619,6 +619,17 @@ type SessionEvent struct {
 	Event      []byte
 }
 
+type SessionGoal struct {
+	SessionID pgtype.UUID
+	Objective string
+	Criteria  string
+	Status    string
+	Evidence  string
+	Reason    string
+	UpdatedBy string
+	UpdatedAt pgtype.Timestamptz
+}
+
 type SessionMessage struct {
 	SessionID        pgtype.UUID
 	N                int32

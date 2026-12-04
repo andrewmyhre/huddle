@@ -418,6 +418,10 @@ export class HubClient {
             projectPermissionRules: this.opts.projectPermissionRules,
             liveMcpServers: this.opts.liveMcpServers,
             liveSessionContext: this.opts.liveSessionContext,
+            // IMM-3052: main.ts clones HUDDLE_REPO_CLONES before the first
+            // turn, so Huddle does not tell the session its repositories
+            // were left out.
+            repoClones: true,
             // IMM-2636: stream_event message_start (the runner sets
             // includePartialMessages), see Mapper.streamEvent.
             modelCallActivity: true,

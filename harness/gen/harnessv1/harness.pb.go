@@ -4223,8 +4223,13 @@ type Capabilities struct {
 	// rewrites its session.md to match. Huddle never sends one to a harness
 	// that does not say true here.
 	LiveSessionContext bool `protobuf:"varint,32,opt,name=live_session_context,json=liveSessionContext,proto3" json:"live_session_context,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// repo_clones: the harness clones the repositories listed in
+	// HUDDLE_REPO_CLONES before the agent's first turn (IMM-3041). A harness
+	// that does not say true here ignores the variable, so Huddle tells the
+	// session its repositories were not cloned (IMM-3052).
+	RepoClones    bool `protobuf:"varint,33,opt,name=repo_clones,json=repoClones,proto3" json:"repo_clones,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Capabilities) Reset() {
@@ -4470,6 +4475,13 @@ func (x *Capabilities) GetLiveMcpServers() bool {
 func (x *Capabilities) GetLiveSessionContext() bool {
 	if x != nil {
 		return x.LiveSessionContext
+	}
+	return false
+}
+
+func (x *Capabilities) GetRepoClones() bool {
+	if x != nil {
+		return x.RepoClones
 	}
 	return false
 }
@@ -7957,7 +7969,8 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"harness_id\x18\x01 \x01(\tR\tharnessId\x12!\n" +
 	"\fharness_kind\x18\x02 \x01(\tR\vharnessKind\x12'\n" +
 	"\x0fharness_version\x18\x03 \x01(\tR\x0eharnessVersion\x12C\n" +
-	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\xff\t\n" +
+	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\xa0\n" +
+	"\n" +
 	"\fCapabilities\x12%\n" +
 	"\x0esubagent_tools\x18\x01 \x01(\bR\rsubagentTools\x12%\n" +
 	"\x0esubagent_state\x18\x02 \x01(\bR\rsubagentState\x12,\n" +
@@ -7997,7 +8010,9 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x0fcompact_context\x18\x1d \x01(\bR\x0ecompactContext\x120\n" +
 	"\x14context_usage_events\x18\x1e \x01(\bR\x12contextUsageEvents\x12(\n" +
 	"\x10live_mcp_servers\x18\x1f \x01(\bR\x0eliveMcpServers\x120\n" +
-	"\x14live_session_context\x18  \x01(\bR\x12liveSessionContext\"@\n" +
+	"\x14live_session_context\x18  \x01(\bR\x12liveSessionContext\x12\x1f\n" +
+	"\vrepo_clones\x18! \x01(\bR\n" +
+	"repoClones\"@\n" +
 	"\tHeartbeat\x123\n" +
 	"\asent_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\"\xc1\x0e\n" +
 	"\n" +

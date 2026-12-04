@@ -117,6 +117,9 @@ type Querier interface {
 	// Disconnect: the tokens go, the registered client stays so Connect works
 	// again without registering or typing a client again.
 	ClearProjectMCPOAuthTokens(ctx context.Context, serverID pgtype.UUID) (int64, error)
+	// The owner clears the goal: the status becomes cleared and the objective is
+	// kept. No row: the session has no goal.
+	ClearSessionGoal(ctx context.Context, arg ClearSessionGoalParams) (SessionGoal, error)
 	// Clears the key of a create that was refused after its row was written
 	// (its harness could not launch), so a retry with the key is a new create.
 	ClearSessionKey(ctx context.Context, id pgtype.UUID) (int64, error)
@@ -630,6 +633,8 @@ type Querier interface {
 	GetSession(ctx context.Context, id pgtype.UUID) (Session, error)
 	// The session a create with this key made, while the key is kept.
 	GetSessionByIdempotencyKey(ctx context.Context, arg GetSessionByIdempotencyKeyParams) (Session, error)
+	// IMM-3057: a session's goal. No row: it never had one.
+	GetSessionGoal(ctx context.Context, sessionID pgtype.UUID) (SessionGoal, error)
 	// The stored message a follow-up with this key sent, while the key is kept.
 	GetSessionMessageByIdempotencyKey(ctx context.Context, arg GetSessionMessageByIdempotencyKeyParams) (SessionMessage, error)
 	// Session participants (IMM-2606, migration 000028). user_id is a
@@ -1521,6 +1526,12 @@ type Querier interface {
 	// Takes over a claim whose handler never finished: not done, and claimed
 	// longer ago than stale_seconds. One row means this caller owns it now.
 	ReclaimIntegrationEvent(ctx context.Context, arg ReclaimIntegrationEventParams) (int64, error)
+	// The harness records that an active goal is met (with evidence) or blocked
+	// (with a reason). expected_updated_at is the updated_at of the goal the report
+	// is about: a goal the owner has edited since carries a newer one, so a report
+	// for the old goal never lands on the new. No row: the session has no active
+	// goal of that version, so a cleared goal is never revived by a late report.
+	RecordSessionGoalOutcome(ctx context.Context, arg RecordSessionGoalOutcomeParams) (SessionGoal, error)
 	// Moves a session to another provider and/or model (IMM-2027): its next
 	// launch (a resume) runs on them. Fenced on the generation the caller read,
 	// so a resume that claimed the row since (or a newer launch) gets no rows,
@@ -1661,6 +1672,10 @@ type Querier interface {
 	// AppendSessionEvents: 0 rows when the run has been superseded or the session
 	// deleted. An empty branch is stored as it is: the harness has none now.
 	SetSessionBranch(ctx context.Context, arg SetSessionBranchParams) (int64, error)
+	// The owner sets or edits the goal: the objective and criteria are replaced
+	// and the status goes back to active with no evidence or reason, whatever it
+	// was (a cleared, met or blocked goal is set afresh).
+	SetSessionGoal(ctx context.Context, arg SetSessionGoalParams) (SessionGoal, error)
 	// Moves a still-queued message up the queue (IMM-2025, "process next"): the
 	// run sends the unsent message with the highest priority first, then by n,
 	// and a resume keeps that order because the priority is stored. Fenced

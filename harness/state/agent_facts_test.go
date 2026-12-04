@@ -217,6 +217,7 @@ func TestCapabilitiesAgentFacts(t *testing.T) {
 	}{
 		{"compaction", &harnessv1.Capabilities{CompactionEvents: true}, Capabilities{CompactionEvents: true}},
 		{"live session context", &harnessv1.Capabilities{LiveSessionContext: true}, Capabilities{LiveSessionContext: true}},
+		{"repo clones", &harnessv1.Capabilities{RepoClones: true}, Capabilities{RepoClones: true}},
 		{"live mcp servers", &harnessv1.Capabilities{LiveMcpServers: true}, Capabilities{LiveMcpServers: true}},
 		{"cwd", &harnessv1.Capabilities{CwdEvents: true}, Capabilities{CwdEvents: true}},
 		{"worktree", &harnessv1.Capabilities{WorktreeEvents: true}, Capabilities{WorktreeEvents: true}},

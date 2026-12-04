@@ -2,9 +2,11 @@
 # Some handlers then refuse a token themselves (project secret names, audit list, instructions, personal MCP, members, participants).
 # Regenerate with: go test ./cmd/huddle-go -run TestTokenReach -update-token-reach
 
-## project agent-client (62)
+## project agent-client (68)
+DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 GET /api/v1/projects
@@ -12,6 +14,7 @@ GET /api/v1/projects/{projectID}/conversations
 GET /api/v1/projects/{projectID}/conversations/{conversationID}
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events/stream
+GET /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/participants
 GET /api/v1/projects/{projectID}/image-proxy
 GET /api/v1/projects/{projectID}/members
@@ -20,6 +23,7 @@ GET /api/v1/projects/{projectID}/sessions
 GET /api/v1/projects/{projectID}/sessions/{sessionID}
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events/stream
+GET /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/participants
 POST /api/v1/projects/{projectID}/conversations
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID}/dismiss
@@ -57,18 +61,22 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/questions/{requestID}
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/restart
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/resume
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/stop
+PUT /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/image
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/model
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/read
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+PUT /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/image
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/model
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/read
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 
-## project project-agent-client (54)
+## project project-agent-client (60)
+DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 GET /api/v1/projects
@@ -76,6 +84,7 @@ GET /api/v1/projects/{projectID}/conversations
 GET /api/v1/projects/{projectID}/conversations/{conversationID}
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events/stream
+GET /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/participants
 GET /api/v1/projects/{projectID}/image-proxy
 GET /api/v1/projects/{projectID}/members
@@ -84,6 +93,7 @@ GET /api/v1/projects/{projectID}/sessions
 GET /api/v1/projects/{projectID}/sessions/{sessionID}
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events/stream
+GET /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/participants
 POST /api/v1/projects/{projectID}/conversations
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID}/dismiss
@@ -113,10 +123,12 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/questions/{requestID}
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/restart
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/resume
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/stop
+PUT /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/image
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/model
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/read
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+PUT /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/image
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/model
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/read
@@ -137,9 +149,11 @@ POST /api/v1/projects/{projectID}/files/mkdir
 POST /api/v1/projects/{projectID}/files/move
 PUT /api/v1/projects/{projectID}/files/content
 
-## organization agent-client (63)
+## organization agent-client (69)
+DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 GET /api/v1/orgs
@@ -148,6 +162,7 @@ GET /api/v1/projects/{projectID}/conversations
 GET /api/v1/projects/{projectID}/conversations/{conversationID}
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events/stream
+GET /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/participants
 GET /api/v1/projects/{projectID}/image-proxy
 GET /api/v1/projects/{projectID}/members
@@ -156,6 +171,7 @@ GET /api/v1/projects/{projectID}/sessions
 GET /api/v1/projects/{projectID}/sessions/{sessionID}
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events/stream
+GET /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/participants
 POST /api/v1/projects/{projectID}/conversations
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID}/dismiss
@@ -193,18 +209,22 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/questions/{requestID}
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/restart
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/resume
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/stop
+PUT /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/image
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/model
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/read
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+PUT /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/image
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/model
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/read
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 
-## organization project-agent-client (56)
+## organization project-agent-client (62)
+DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/participants/{userID}
 DELETE /api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share
 GET /api/v1/activity
@@ -214,6 +234,7 @@ GET /api/v1/projects/{projectID}/conversations
 GET /api/v1/projects/{projectID}/conversations/{conversationID}
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/events/stream
+GET /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 GET /api/v1/projects/{projectID}/conversations/{conversationID}/participants
 GET /api/v1/projects/{projectID}/image-proxy
 GET /api/v1/projects/{projectID}/members
@@ -222,6 +243,7 @@ GET /api/v1/projects/{projectID}/sessions
 GET /api/v1/projects/{projectID}/sessions/{sessionID}
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/events/stream
+GET /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 GET /api/v1/projects/{projectID}/sessions/{sessionID}/participants
 POST /api/v1/projects/{projectID}/conversations
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/agents/{agentID}/dismiss
@@ -251,10 +273,12 @@ POST /api/v1/projects/{projectID}/sessions/{sessionID}/questions/{requestID}
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/restart
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/resume
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/stop
+PUT /api/v1/projects/{projectID}/conversations/{conversationID}/goal
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/image
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/model
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/read
 PUT /api/v1/projects/{projectID}/conversations/{conversationID}/subscription-share
+PUT /api/v1/projects/{projectID}/sessions/{sessionID}/goal
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/image
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/model
 PUT /api/v1/projects/{projectID}/sessions/{sessionID}/read

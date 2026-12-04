@@ -136,6 +136,7 @@ func wireFixtures() map[string]proto.Message {
 				ProjectPermissionRules: true,
 				LiveMcpServers:         true,
 				LiveSessionContext:     true,
+				RepoClones:             true,
 				CompactContext:         true,
 				ContextUsageEvents:     true,
 				InlineMediaTypes:       []string{"image/png", "application/pdf"},
