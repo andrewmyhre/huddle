@@ -5,8 +5,11 @@
 -- random token; only its SHA-256 is stored here, bound to the organization and
 -- the user. The provider's setup callback hands the token back, and the server
 -- consumes the row in one UPDATE (used_at is null, not expired, same user), so
--- a state works once, for the person it was issued to, for a few minutes. A
--- forged or guessed token has no row. The table holds no secret: a leaked row
+-- a state works once, for the person it was issued to, for a few minutes. It is
+-- a nonce, not a signed value: a forged or guessed token has no row. It ties
+-- the callback to the admin and the organization; what binds the installation
+-- id to that admin is checked separately, against the installations the
+-- admin's own GitHub token lists. The table holds no secret: a leaked row
 -- cannot be turned back into a token.
 CREATE TABLE integration_install_states (
     state_hash bytea NOT NULL,

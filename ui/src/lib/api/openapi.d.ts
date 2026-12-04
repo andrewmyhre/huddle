@@ -906,7 +906,7 @@ export interface paths {
         };
         /**
          * Finish installing the Huddle GitHub App (the App's Setup URL)
-         * @description GitHub sends the admin's browser here after the install, with installation_id, setup_action and the state Start issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400), and the caller must still hold OrganizationIntegrations: Patch in that organization (otherwise 403). The installation id is never trusted: it is looked up with the App's own credentials, and an installation another organization holds is refused. Answers 303 to the organization's Integrations page with ?github=<code> (installed, pending_approval, installation_not_found, installation_suspended, installation_claimed, installation_invalid, github_unavailable).
+         * @description GitHub sends the admin's browser here after the install, with installation_id, setup_action and the state Start issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400), and the caller must still hold OrganizationIntegrations: Patch in that organization (otherwise 403). The installation id is never trusted: the caller's own GitHub token (from the OAuth code) must list it among their installations for this App, then it is looked up with the App's own credentials, and an installation another organization holds is refused. Answers 303 to the organization's Integrations page with ?github=<code> (installed, pending_approval, installation_not_found, installation_suspended, installation_claimed, installation_invalid, installation_not_yours, github_unavailable).
          */
         get: operations["github-install-setup"];
         put?: never;
@@ -11016,6 +11016,8 @@ export interface operations {
                 setup_action?: string;
                 /** @description The one-time state issued by Start. */
                 state?: string;
+                /** @description GitHub's OAuth code (the App must request user authorization during installation). Exchanged for the user's token to check they can access the installation. */
+                code?: string;
             };
             header?: never;
             path?: never;

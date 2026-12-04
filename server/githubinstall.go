@@ -26,35 +26,36 @@ import (
 )
 
 // The GitHub App install flow (IMM-2981, ADR 0004 section 8.1). An
-// installation id is not proof of ownership: the App's key can read any
-// installation, so an id typed by an admin, or read from a query string, would
-// grant a stranger's installation. The id is therefore bound only through
-// this two-step flow.
+// installation id is not proof of ownership: ids are small, enumerable integers
+// and the App's own key can read every installation, so an id that arrives in a
+// query string (or is typed) must never be bound on the strength of GitHub
+// saying "that installation exists". What binds the id to the person is GitHub's
+// own answer to that person: their user token lists it among the installations
+// they can access.
 //
 //  1. Start (POST .../integrations/github/install): an organization admin
 //     (OrganizationIntegrations: Patch) is given the App's install URL with a
 //     one-time state. The state is 32 random bytes; only its SHA-256 is stored
 //     (integration_install_states), bound to the organization, the user and a
-//     10 minute expiry. A database nonce rather than an HMAC under a server
-//     key: single use needs a row anyway, there is no key to rotate or leak,
-//     and a stolen table cannot be turned back into a token.
-//  2. Setup (GET /integrations/github/setup, the App's Setup URL): GitHub
-//     sends the browser back with installation_id, setup_action and state.
-//     The state is consumed in one UPDATE that requires the same signed-in
-//     user, unused and unexpired (a forged, expired, replayed or someone
-//     else's state all look the same: 400). The user must still hold
-//     OrganizationIntegrations: Patch in that organization. Only then is the
-//     installation looked up with the App's own JWT (GET /app/installations/
-//     {id}); the id from the query is never written without that lookup. The
-//     lookup confirms it exists, is not suspended and names the account.
-//     installation_id and account_login are written under the organization
-//     lock with an audit row, and an id another organization already holds is
-//     refused by the unique index of migration 000086.
-//
-// The App is created with "Request user authorization (OAuth) during
-// installation" off (ADR 0004 originally asked for a user-to-server check;
-// the signed state bound to a signed-in admin, plus the App-JWT lookup, is
-// what this build relies on, and docs/integrations.md says so).
+//     10 minute expiry. It is a database nonce, not a signed value: single use
+//     needs a row anyway, so there is no key to rotate or leak. It ties the
+//     callback to the admin who started it and to this organization; it does
+//     not by itself prove that admin may use the installation id.
+//  2. Setup (GET /api/v1/integrations/github/setup, the App's Setup URL, with
+//     "Request user authorization (OAuth) during installation" on, so GitHub
+//     adds ?code=): the state is consumed in one UPDATE that requires the same
+//     signed-in user, unused and unexpired (a forged, expired, replayed or
+//     someone else's state all look the same: 400). The user must still hold
+//     OrganizationIntegrations: Patch in that organization. The code is
+//     exchanged for the user's token, GET /user/installations is read with it
+//     (paginated, capped), and the installation_id from the query must be in
+//     that list and belong to this App (app_id). Only then is the installation
+//     looked up with the App's own JWT (it must exist, carry that id and not be
+//     suspended) and installation_id, account_login and account_type written
+//     under the organization lock with an audit row. An id another
+//     organization already holds is refused by the unique index of migration
+//  000086. The user token is used for those two calls only: never stored,
+//     logged or returned, and every call goes through the public-address client.
 //
 // After the state is consumed, every outcome is a redirect to the
 // organization's Integrations page with ?github=<code>, since the person is in
@@ -83,6 +84,7 @@ const (
 	GitHubClaimed         = "installation_claimed"
 	GitHubUnavailable     = "github_unavailable"
 	GitHubBadInstallation = "installation_invalid"
+	GitHubNotYours        = "installation_not_yours"
 )
 
 const errInstallState = "this install link is invalid, expired or was already used; start again from the organization's Integrations page"
@@ -158,6 +160,9 @@ func (a *GitHubInstallAPI) Start(ctx context.Context, in *GitHubInstallInput) (*
 	if !ok {
 		return nil, huma.Error409Conflict("the GitHub App is not configured on this server; the operator must set it up first (docs/integrations.md)")
 	}
+	if !app.OAuthConfigured() {
+		return nil, huma.Error409Conflict("the GitHub App's OAuth client_id and client_secret are not configured on this server; the install check needs them (docs/integrations.md)")
+	}
 	raw := make([]byte, githubStateBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, a.internal(ctx, "mint install state", err)
@@ -189,6 +194,7 @@ type GitHubSetupInput struct {
 	InstallationID string `query:"installation_id" maxLength:"20" doc:"GitHub's installation id. Never trusted until GitHub confirms it for the App."`
 	SetupAction    string `query:"setup_action" maxLength:"20" doc:"install, update or request (the account's owner must approve)."`
 	State          string `query:"state" maxLength:"128" doc:"The one-time state issued by Start."`
+	Code           string `query:"code" maxLength:"256" doc:"GitHub's OAuth code (the App must request user authorization during installation). Exchanged for the user's token to check they can access the installation."`
 }
 
 // GitHubSetupOutput redirects the browser to the Integrations page.
@@ -250,6 +256,40 @@ func (a *GitHubInstallAPI) redirect(ctx context.Context, org pgtype.UUID, code s
 		CacheControl: "no-store"}
 }
 
+// ownsInstallation checks, with the user's own GitHub token, that installation
+// id is one of the installations they can access and belongs to this App. The
+// token lives only in this function. When it returns false the string is the
+// code to show.
+func (a *GitHubInstallAPI) ownsInstallation(ctx context.Context, client *github.Client, app github.AppConfig, id int64, code string, org pgtype.UUID) (string, bool) {
+	if code == "" {
+		return GitHubNotYours, false
+	}
+	tok, err := client.ExchangeCode(ctx, code)
+	switch {
+	case errors.Is(err, github.ErrOAuthRefused):
+		return GitHubNotYours, false
+	case err != nil:
+		a.log.Warn("github install: code exchange failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+		return GitHubUnavailable, false
+	}
+	list, err := client.UserInstallations(ctx, tok)
+	switch {
+	case errors.Is(err, github.ErrOAuthRefused):
+		return GitHubNotYours, false
+	case err != nil:
+		a.log.Warn("github install: listing the user's installations failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+		return GitHubUnavailable, false
+	}
+	appID, _ := app.AppIDNumber()
+	for _, inst := range list {
+		if inst.ID == id && inst.AppID == appID {
+			return "", true
+		}
+	}
+	a.log.Info("github install: installation is not the user's", zap.String("organization", uuidString(org)), zap.Int64("installation", id))
+	return GitHubNotYours, false
+}
+
 // finish does everything after the state and the admin are known good and
 // returns the code to show. An error is a failure of Huddle's own store.
 func (a *GitHubInstallAPI) finish(ctx context.Context, app github.AppConfig, user string, org pgtype.UUID, in *GitHubSetupInput) (string, error) {
@@ -263,7 +303,12 @@ func (a *GitHubInstallAPI) finish(ctx context.Context, app github.AppConfig, use
 	}
 	cctx, cancel := context.WithTimeout(ctx, githubInstallTimeout)
 	defer cancel()
-	inst, err := github.NewClient(app, a.hc).Installation(cctx, id)
+	client := github.NewClient(app, a.hc)
+	// The person must be able to see this installation themselves.
+	if code, ok := a.ownsInstallation(cctx, client, app, id, in.Code, org); !ok {
+		return code, nil
+	}
+	inst, err := client.Installation(cctx, id)
 	var apiErr *github.APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500:

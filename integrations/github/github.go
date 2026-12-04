@@ -32,6 +32,9 @@ const globalSchema = `{
   "app_id": {"type": "string", "title": "App ID", "pattern": "^[0-9]{1,18}$"},
   "app_slug": {"type": "string", "title": "App slug", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,99}$"},
   "api_base_url": {"type": "string", "title": "API base URL", "maxLength": 200},
+  "web_base_url": {"type": "string", "title": "Web base URL (OAuth; default derived from the API base)", "maxLength": 200},
+  "client_id": {"type": "string", "title": "OAuth client ID", "pattern": "^[A-Za-z0-9._-]{1,100}$"},
+  "client_secret": {"type": "string", "title": "OAuth client secret", "writeOnly": true, "minLength": 8, "maxLength": 512},
   "private_key": {"type": "string", "title": "Private key (PEM)", "writeOnly": true, "maxLength": 8192},
   "webhook_secret": {"type": "string", "title": "Webhook secret", "writeOnly": true, "minLength": 16, "maxLength": 512}
  }
@@ -49,7 +52,8 @@ const orgSchema = `{
 }`
 
 var (
-	appIDRe = regexp.MustCompile(`^[0-9]{1,18}$`)
+	appIDRe    = regexp.MustCompile(`^[0-9]{1,18}$`)
+	clientIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
 // GitHub is the integration. Build it with New and give it the deployment's
@@ -148,6 +152,18 @@ func ParseGlobal(cfg integrations.Config) (AppConfig, error) {
 		return AppConfig{}, errors.New("api_base_url must be an http or https URL without credentials, query or fragment")
 	}
 	app.APIBase = strings.TrimRight(app.APIBase, "/")
+	web, err := webBase(str("web_base_url"), app.APIBase)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	app.WebBase = web
+	app.ClientID, app.ClientSecret = str("client_id"), cfg.Secrets["client_secret"]
+	if (app.ClientID == "") != (app.ClientSecret == "") {
+		return AppConfig{}, errors.New("client_id and client_secret are set together (the install flow's ownership check needs both)")
+	}
+	if app.ClientID != "" && !clientIDRe.MatchString(app.ClientID) {
+		return AppConfig{}, errors.New("client_id is not a valid OAuth client id")
+	}
 	key, err := parsePrivateKey(cfg.Secrets["private_key"])
 	if err != nil {
 		return AppConfig{}, err
@@ -208,4 +224,23 @@ func InstallationID(public map[string]any) (int64, bool) {
 		return n, err == nil && n >= 1
 	}
 	return 0, false
+}
+
+// webBase is where GitHub's OAuth endpoints live: web_base_url when given,
+// otherwise github.com for the public API, and for GitHub Enterprise Server the
+// API base without its /api/v3 suffix. It is validated like the API base.
+func webBase(explicit, apiBase string) (string, error) {
+	base := explicit
+	if base == "" {
+		if apiBase == DefaultAPIBase {
+			base = "https://github.com"
+		} else {
+			base = strings.TrimSuffix(apiBase, "/api/v3")
+		}
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("web_base_url must be an http or https URL without credentials, query or fragment")
+	}
+	return strings.TrimRight(base, "/"), nil
 }

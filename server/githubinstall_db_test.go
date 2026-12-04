@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/db/sqlc"
@@ -43,15 +46,63 @@ type fakeGitHub struct {
 	known map[int64]fakeInstallation
 	calls []string
 	auth  []string
+	// The user's own view (their token): every known installation is listed
+	// unless hidden, plus extra ones the App itself cannot read, and appOf
+	// overrides the App an installation belongs to (default 77).
+	hidden map[int64]bool
+	extra  map[int64]bool
+	appOf  map[int64]int64
+	forms  []string
 }
 
+const (
+	fakeUserToken = "ghu_usertoken0001_do_not_leak"
+	fakeGoodCode  = "good-code"
+)
+
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	f := &fakeGitHub{known: map[int64]fakeInstallation{}}
+	f := &fakeGitHub{known: map[int64]fakeInstallation{}, hidden: map[int64]bool{}, extra: map[int64]bool{}, appOf: map[int64]int64{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 		f.auth = append(f.auth, r.Header.Get("Authorization"))
 		f.mu.Unlock()
+		switch r.URL.Path {
+		case "/login/oauth/access_token":
+			_ = r.ParseForm()
+			f.mu.Lock()
+			f.forms = append(f.forms, r.PostForm.Encode())
+			f.mu.Unlock()
+			if r.PostForm.Get("code") == fakeGoodCode && r.PostForm.Get("client_id") == "Iv1.client" && r.PostForm.Get("client_secret") == "client-secret-do-not-leak" {
+				_, _ = w.Write([]byte(`{"access_token":"` + fakeUserToken + `","token_type":"bearer"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"error":"bad_verification_code"}`))
+			return
+		case "/user/installations":
+			if r.Header.Get("Authorization") != "Bearer "+fakeUserToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var list []map[string]any
+			add := func(id int64) {
+				app := int64(77)
+				if o, ok := f.appOf[id]; ok {
+					app = o
+				}
+				list = append(list, map[string]any{"id": id, "app_id": app})
+			}
+			for id := range f.known {
+				if !f.hidden[id] {
+					add(id)
+				}
+			}
+			for id := range f.extra {
+				add(id)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "installations": list})
+			return
+		}
 		idText := strings.TrimPrefix(r.URL.Path, "/app/installations/")
 		id, _ := strconv.ParseInt(idText, 10, 64)
 		inst, ok := f.known[id]
@@ -126,8 +177,8 @@ func newGHInstallRig(t *testing.T) *ghInstallRig {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	app, err := github.ParseGlobal(integrations.Config{
-		Public:  map[string]any{"app_id": "77", "app_slug": "huddle-test", "api_base_url": gh.srv.URL},
-		Secrets: map[string]string{"private_key": pemText, "webhook_secret": "0123456789abcdef0123"}})
+		Public:  map[string]any{"app_id": "77", "app_slug": "huddle-test", "api_base_url": gh.srv.URL, "client_id": "Iv1.client"},
+		Secrets: map[string]string{"private_key": pemText, "webhook_secret": "0123456789abcdef0123", "client_secret": "client-secret-do-not-leak"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +227,12 @@ func (r *ghInstallRig) start(org, user string) string {
 // redirect, or the error.
 func (r *ghInstallRig) setup(user, state, installation, action string) (string, error) {
 	r.t.Helper()
-	out, err := r.api.Setup(r.ctx("inst-a", user), &GitHubSetupInput{InstallationID: installation, SetupAction: action, State: state})
+	return r.setupWithCode(user, state, installation, action, fakeGoodCode)
+}
+
+func (r *ghInstallRig) setupWithCode(user, state, installation, action, code string) (string, error) {
+	r.t.Helper()
+	out, err := r.api.Setup(r.ctx("inst-a", user), &GitHubSetupInput{InstallationID: installation, SetupAction: action, State: state, Code: code})
 	if err != nil {
 		return "", err
 	}
@@ -236,8 +292,12 @@ func TestGitHubInstallSuccessBindsAndAudits(t *testing.T) {
 		t.Errorf("%d audit rows, want 1", n)
 	}
 	// The lookup used the App's own JWT, never a token from the query.
-	if len(r.gh.calls) != 1 || r.gh.calls[0] != "GET /app/installations/4242" || !strings.HasPrefix(r.gh.auth[0], "Bearer ") || strings.Count(r.gh.auth[0], ".") != 2 {
-		t.Errorf("github saw %v / %v", r.gh.calls, r.gh.auth)
+	wantCalls := []string{"POST /login/oauth/access_token", "GET /user/installations", "GET /app/installations/4242"}
+	if strings.Join(r.gh.calls, ",") != strings.Join(wantCalls, ",") {
+		t.Errorf("github saw %v, want %v", r.gh.calls, wantCalls)
+	} else if r.gh.auth[1] != "Bearer "+fakeUserToken || !strings.HasPrefix(r.gh.auth[2], "Bearer ") || strings.Count(r.gh.auth[2], ".") != 2 {
+		// The listing used the user's own token; the lookup used the App's JWT.
+		t.Errorf("auth headers = %q", r.gh.auth)
 	}
 }
 
@@ -333,6 +393,7 @@ func TestGitHubInstallLookupDenied(t *testing.T) {
 	r := newGHInstallRig(t)
 	// GitHub does not know 999 for this App, and answers 7 with a different id.
 	r.gh.known[7] = fakeInstallation{login: "x", typ: "User", reportedID: 8}
+	r.gh.extra[999] = true // the user lists it, but the App's own lookup is denied
 	for name, id := range map[string]string{"unknown id": "999", "id mismatch": "7", "not a number": "abc", "zero": "0", "negative": "-5", "empty": ""} {
 		state := r.start("inst-a", adminA)
 		code, err := r.setup(adminA, state, id, "install")
@@ -379,7 +440,7 @@ func TestGitHubInstallClaimedByAnotherOrganization(t *testing.T) {
 	r.gh.known[11] = fakeInstallation{login: "acme-co", typ: "Organization"}
 	// Organization B holds installation 11.
 	state := r.start("inst-b", adminB)
-	if out, err := r.api.Setup(r.ctx("inst-b", adminB), &GitHubSetupInput{InstallationID: "11", SetupAction: "install", State: state}); err != nil || !strings.Contains(out.Location, "github=installed") {
+	if out, err := r.api.Setup(r.ctx("inst-b", adminB), &GitHubSetupInput{InstallationID: "11", SetupAction: "install", State: state, Code: fakeGoodCode}); err != nil || !strings.Contains(out.Location, "github=installed") {
 		t.Fatalf("org b install = %+v, %v", out, err)
 	}
 	state = r.start("inst-a", adminA)
@@ -453,3 +514,124 @@ func TestGitHubInstallStartNeedsTheApp(t *testing.T) {
 type noApp struct{}
 
 func (noApp) App() (github.AppConfig, bool) { return github.AppConfig{}, false }
+
+// The ownership check (ADR 0004 section 5.1): the installation id in the
+// callback must be one the signed-in person can access, as GitHub says when
+// asked with their own token, and must belong to this App.
+func TestGitHubInstallRefusesAnInstallationTheUserCannotSee(t *testing.T) {
+	t.Parallel()
+	r := newGHInstallRig(t)
+	// The App can read installation 31 (anyone's id is readable by the App) but
+	// the person's token does not list it.
+	r.gh.known[31] = fakeInstallation{login: "victim-co", typ: "Organization"}
+	r.gh.hidden[31] = true
+	r.gh.known[30] = fakeInstallation{login: "mine-co", typ: "User"} // the user's own, so their list is not empty
+	state := r.start("inst-a", adminA)
+	code, err := r.setup(adminA, state, "31", "install")
+	if err != nil || code != GitHubNotYours {
+		t.Fatalf("setup = %q, %v, want %q", code, err, GitHubNotYours)
+	}
+	if _, _, ok := r.bound("inst-a"); ok {
+		t.Error("an installation outside the user's list was bound")
+	}
+	for _, c := range r.gh.calls {
+		if strings.HasPrefix(c, "GET /app/installations/") {
+			t.Errorf("the App-JWT lookup ran before the ownership check: %v", r.gh.calls)
+		}
+	}
+	if n := r.count(`SELECT count(*) FROM organization_audit_events WHERE kind = 'integration'`); n != 0 {
+		t.Errorf("%d audit rows, want 0", n)
+	}
+	// The state was consumed even so.
+	if _, err := r.setup(adminA, state, "31", "install"); err == nil {
+		t.Error("the state of a refused attempt can be used again")
+	}
+}
+
+func TestGitHubInstallRefusesAnotherAppsInstallation(t *testing.T) {
+	t.Parallel()
+	r := newGHInstallRig(t)
+	r.gh.known[32] = fakeInstallation{login: "x", typ: "User"}
+	r.gh.appOf[32] = 999 // in the user's list, but an installation of a different App
+	state := r.start("inst-a", adminA)
+	if code, err := r.setup(adminA, state, "32", "install"); err != nil || code != GitHubNotYours {
+		t.Fatalf("setup = %q, %v, want %q", code, err, GitHubNotYours)
+	}
+	if _, _, ok := r.bound("inst-a"); ok {
+		t.Error("another App's installation was bound")
+	}
+}
+
+func TestGitHubInstallRefusesAMissingOrBadCode(t *testing.T) {
+	t.Parallel()
+	r := newGHInstallRig(t)
+	r.gh.known[33] = fakeInstallation{login: "x", typ: "User"}
+	for name, c := range map[string]string{"missing": "", "bad": "not-the-code"} {
+		state := r.start("inst-a", adminA)
+		code, err := r.setupWithCode(adminA, state, "33", "install", c)
+		if err != nil || code != GitHubNotYours {
+			t.Errorf("%s code = %q, %v, want %q", name, code, err, GitHubNotYours)
+		}
+	}
+	if _, _, ok := r.bound("inst-a"); ok {
+		t.Error("an installation was bound without a valid code")
+	}
+	// setup_action=update (re-entry) takes the same path.
+	state := r.start("inst-a", adminA)
+	if code, err := r.setupWithCode(adminA, state, "33", "update", ""); err != nil || code != GitHubNotYours {
+		t.Errorf("update without a code = %q, %v", code, err)
+	}
+	state = r.start("inst-a", adminA)
+	if code, err := r.setup(adminA, state, "33", "update"); err != nil || code != GitHubInstalled {
+		t.Errorf("update with a code = %q, %v", code, err)
+	}
+}
+
+// The user's token is used for two calls and goes nowhere else: not into the
+// redirect, an error, a log line or the database.
+func TestGitHubInstallNeverLeaksTheUserToken(t *testing.T) {
+	t.Parallel()
+	r := newGHInstallRig(t)
+	core, logs := observer.New(zapcore.DebugLevel)
+	r.api.log = zap.New(core)
+	r.gh.known[34] = fakeInstallation{login: "ok-co", typ: "User"}
+	r.gh.known[35] = fakeInstallation{login: "hidden-co", typ: "User"}
+	r.gh.hidden[35] = true
+	seen := []string{}
+	for _, id := range []string{"34", "35", "36"} {
+		state := r.start("inst-a", adminA)
+		out, err := r.api.Setup(r.ctx("inst-a", adminA), &GitHubSetupInput{InstallationID: id, SetupAction: "install", State: state, Code: fakeGoodCode})
+		if err != nil {
+			seen = append(seen, err.Error())
+		} else {
+			seen = append(seen, out.Location)
+		}
+	}
+	for _, e := range logs.All() {
+		b, _ := json.Marshal(append([]any{e.Message}, e.Context))
+		seen = append(seen, string(b))
+	}
+	row, _ := r.row("inst-a")
+	seen = append(seen, string(row.Config))
+	for _, text := range seen {
+		for _, secret := range []string{fakeUserToken, fakeGoodCode, "client-secret-do-not-leak"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%q leaked into %q", secret, text)
+			}
+		}
+	}
+	if len(logs.All()) == 0 {
+		t.Error("expected the refused attempts to be logged (the leak check needs something to read)")
+	}
+}
+
+func TestGitHubInstallStartNeedsTheOAuthClient(t *testing.T) {
+	t.Parallel()
+	pool := testDBPool(t)
+	app := fakeApp{github.AppConfig{AppID: "77", Slug: "x"}}
+	a := NewGitHubInstallAPI(pool, app, &admins{}, nil)
+	id, _ := newUUID()
+	ctx := noteAuthScope(noteRequestSession(context.Background(), &Session{UserID: adminA}), db.Scope{Organization: db.OrganizationDomain(id)})
+	_, err := a.Start(ctx, &GitHubInstallInput{OrgID: uuidString(id)})
+	wantError(t, err, http.StatusConflict, "no oauth client")
+}

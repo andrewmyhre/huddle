@@ -29,7 +29,17 @@ type AppConfig struct {
 	APIBase       string
 	Key           *rsa.PrivateKey
 	WebhookSecret string
+	// WebBase, ClientID and ClientSecret are the App's OAuth side, used only to
+	// check that the person finishing an install can see the installation
+	// (IMM-2981). ClientID and ClientSecret are empty together when the
+	// operator has not set them.
+	WebBase      string
+	ClientID     string
+	ClientSecret string
 }
+
+// OAuthConfigured reports whether the ownership check can run.
+func (a AppConfig) OAuthConfigured() bool { return a.ClientID != "" && a.ClientSecret != "" }
 
 // String and GoString keep the key and secret out of any formatted value.
 func (a AppConfig) String() string   { return "github.AppConfig{app " + a.AppID + ", [redacted]}" }

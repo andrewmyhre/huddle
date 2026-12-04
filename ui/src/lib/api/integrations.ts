@@ -103,6 +103,7 @@ export const GITHUB_INSTALL_MESSAGES: Record<string, { ok: boolean; text: string
 	installation_not_found: { ok: false, text: 'GitHub did not confirm that installation for the Huddle App. Start again from here.' },
 	installation_suspended: { ok: false, text: 'That installation is suspended on GitHub. Unsuspend it there, then start again.' },
 	installation_claimed: { ok: false, text: 'That GitHub installation is already connected to another organization.' },
+	installation_not_yours: { ok: false, text: "GitHub does not list that installation among the ones your own GitHub account can access, so it was not connected. Install the App from your own account, or ask the account's owner." },
 	installation_invalid: { ok: false, text: 'GitHub did not send a usable installation. Start again from here.' },
 	github_unavailable: { ok: false, text: 'GitHub could not be reached to confirm the installation. Try again in a moment.' }
 };
