@@ -131,6 +131,11 @@
 
 	const orgSchema = (k: IntegrationKind) => levelSchema(k.levels, 'org') ?? {};
 	const orgFields = (k: IntegrationKind) => fieldsOf(orgSchema(k));
+	/** An App-install kind (GitHub) is bound only by the provider's own callback, so it is "installed on the provider" once a server-set field has a value. */
+	const needsOperator = (k: IntegrationKind) => !!k.global && !k.global.valid;
+	const notBound = (k: IntegrationKind, cur: OrgIntegration | undefined) =>
+		k.auth_model === 'app_install' &&
+		!orgFields(k).some((f) => f.serverSet && cur?.config?.[f.name] !== undefined && cur?.config?.[f.name] !== null && cur?.config?.[f.name] !== '');
 	const labelOf = (kind: string) => kinds.find((k) => k.kind === kind)?.name ?? kind;
 </script>
 
@@ -170,6 +175,16 @@
 						{/if}
 					</div>
 					{#if kind.description}<p class="description">{kind.description}</p>{/if}
+					{#if needsOperator(kind)}
+						<p class="meta" data-testid="needs-operator">
+							Needs operator configuration: the server administrator must set up {kind.name} before it can be installed. See the documentation.
+						</p>
+					{:else if notBound(kind, cur)}
+						<p class="meta" data-testid="not-installed-yet">
+							Not installed yet. Installing {kind.name} on your account happens on {kind.name}'s own site; that step is not available here yet.
+						</p>
+						<button type="button" class="button" disabled title="Not available yet">Install on {kind.name}</button>
+					{/if}
 					{#if kind.docs_url}<p class="meta"><a href={kind.docs_url} rel="noreferrer noopener" target="_blank">Documentation</a></p>{/if}
 					{#if cur}
 						<ul class="meta fields" aria-label="{kind.name} settings">

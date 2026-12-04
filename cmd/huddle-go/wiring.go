@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmyhre/huddle/files/brokerclient"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
+	"github.com/andrewmyhre/huddle/integrations/github"
 	huddlemail "github.com/andrewmyhre/huddle/mail"
 	"github.com/andrewmyhre/huddle/mcpclient"
 	"github.com/andrewmyhre/huddle/roles"
@@ -558,6 +559,13 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// read once here. A refused global config is logged without its values and
 	// leaves that kind without global config; it does not stop the server.
 	integrationGlobal := integrations.LoadGlobal(context.Background(), integrationKinds, os.Getenv, os.ReadFile)
+	// GitHub (IMM-2980) is inert until the deployment supplies the App's global
+	// config; a missing or refused config never stops startup.
+	if i, err := integrationKinds.Get(integrations.KindGitHub); err == nil {
+		if gh, ok := i.(*github.GitHub); ok {
+			gh.SetGlobal(func() (integrations.Config, bool) { return integrationGlobal.Config(integrations.KindGitHub) })
+		}
+	}
 	for _, problem := range integrationGlobal.Problems() {
 		log.Warn("integration global config refused", zap.String("problem", problem))
 	}
@@ -722,6 +730,9 @@ func invitationMailer(cfg settings.Config, log *zap.Logger) server.InvitationMai
 // crash-looping the api. A story that adds an integration registers it here.
 func newIntegrationKinds() (*integrations.Registry, error) {
 	reg := integrations.NewRegistry()
+	if err := reg.Register(github.New()); err != nil {
+		return nil, fmt.Errorf("register the GitHub integration: %w", err)
+	}
 	if err := reg.CheckRequires(); err != nil {
 		return nil, err
 	}

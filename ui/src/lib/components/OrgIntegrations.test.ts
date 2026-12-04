@@ -271,3 +271,51 @@ describe('organization integrations (IMM-2999)', () => {
 		expect((await screen.findByRole('alert')).textContent).toContain('requires "github"');
 	});
 });
+
+describe('app-install kinds (IMM-2980)', () => {
+	const github: IntegrationKind = {
+		kind: 'github',
+		name: 'GitHub',
+		description: 'Repos.',
+		auth_model: 'app_install',
+		linkable: false,
+		requires: [],
+		global: { present: false, valid: false },
+		levels: [
+			{ level: 'global', schema: { type: 'object', properties: { private_key: { type: 'string', writeOnly: true } } } },
+			{
+				level: 'org',
+				schema: {
+					type: 'object',
+					properties: {
+						installation_id: { type: 'integer', title: 'Installation ID', readOnly: true },
+						account_login: { type: 'string', title: 'GitHub account', readOnly: true }
+					}
+				}
+			}
+		]
+	};
+
+	it('says a kind with no valid global config needs operator configuration and hides the install hint', async () => {
+		kindsMock.mockResolvedValue([github]);
+		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+		expect(await screen.findByTestId('needs-operator')).toBeTruthy();
+		expect(screen.queryByTestId('not-installed-yet')).toBeNull();
+		expect(screen.queryByRole('button', { name: /Install on GitHub/ })).toBeNull();
+	});
+
+	it('shows "Not installed yet" with a disabled install button when configured but unbound', async () => {
+		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+		expect(await screen.findByTestId('not-installed-yet')).toBeTruthy();
+		expect((screen.getByRole('button', { name: /Install on GitHub/ }) as HTMLButtonElement).disabled).toBe(true);
+	});
+
+	it('shows the account once bound and no install hint', async () => {
+		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		listMock.mockResolvedValue([row({ kind: 'github', config: { installation_id: 7, account_login: 'acme-inc' }, secrets_set: [] })]);
+		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+		expect(await screen.findByText('acme-inc')).toBeTruthy();
+		expect(screen.queryByTestId('not-installed-yet')).toBeNull();
+	});
+});

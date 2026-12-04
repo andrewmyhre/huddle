@@ -94,3 +94,20 @@ Not here: the connection test (`/{kind}/test`).
 ## Your own config (IMM-3025)
 
 `PUT /api/v1/me/integrations/{connectionID}` saves the caller's user-level config for a connection's integration, with the body and rules of every level above. `GET /api/v1/me/integrations` now carries, for each connection, `config_schema` (the kind's user-level schema, absent when the kind does not list it), `config` and `secrets_set`. A reconnect (`ConnectUser`) leaves both the config and its sealed box alone. 422 for a kind that does not list the user level or is turned off; another person's connection id is 404; a person no longer bound in the organization is 403 (as `OpenTokens` refuses their tokens). Like the connections, a person's own config is not written to the organization audit log, by design. In the list, a row whose secrets box does not open (a rotated key) is returned with `secrets_error: true` and an empty `secrets_set`; the project `configurable` entries do the same.
+
+## GitHub (IMM-2980)
+
+Kind `github`, auth model `app_install` (`integrations/github`). The deployment owns one GitHub App; an organization only binds an installation of it.
+
+**Operator setup.** Create a GitHub App with these repository permissions: pull requests read, checks read, metadata read, contents read and write (write is for the push token in a later story). Pull requests may be raised to write for that token too (ADR 0004 section 8.2: contents read/write and pull requests only), and the App must never hold the `workflows` permission. Subscribe it to the webhook events `pull_request`, `check_suite` and `check_run`. Then set, on the api:
+
+| Variable | Holds |
+|---|---|
+| `HUDDLE_INTEGRATION_GITHUB_CONFIG` | JSON: `app_id` (numeric id), `app_slug`, optional `api_base_url` (GitHub Enterprise Server or a test server; default `https://api.github.com`) |
+| `HUDDLE_INTEGRATION_GITHUB_SECRETS` or `..._SECRETS_FILE` | JSON: `private_key` (the App's RSA private key, PEM) and `webhook_secret` (at least 16 characters) |
+
+Without this config the kind is listed as "needs operator configuration" and cannot be used; a refused config is logged without any value and never stops the server. The key is checked at startup (it must be a PEM RSA key).
+
+**Org level.** `installation_id` and `account_login` are server-set (`readOnly`): only the install callback (IMM-2981) writes them, never a request. Until then the organization shows "Not installed yet". The org PUT accepts an empty config.
+
+**Client.** `github.Client` signs the App JWT (RS256, `iss` the App id, `iat` 60 seconds back, `exp` nine minutes ahead), reads `GET /app/installations/{id}` and mints installation tokens (`POST .../access_tokens`, optionally narrowed by `repositories` and `permissions`). A token is never stored or logged; `Token` prints and marshals as redacted and only `Reveal` returns it. `Test` reports whether the global config is present and, once installed, whether GitHub still answers for the installation.
