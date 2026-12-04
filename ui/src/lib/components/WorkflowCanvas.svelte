@@ -212,14 +212,24 @@
 	function begin(e: PointerEvent) {
 		if (e.button) return;
 		const t = e.target as HTMLElement | null;
-		if (t?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+		// Card inputs are inside data-nopan, so no gesture starts on a form field and none needs excluding here.
 		e.preventDefault();
+		// preventDefault also stops the blur a pointerdown causes, so a focused field is blurred by hand: its rename commits and the keyboard closes.
+		const active = document.activeElement;
+		if (active && active !== t && (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && viewport?.contains(active)) active.blur();
 		document.documentElement.classList.add(SELECTING);
 		if (t?.closest?.('[tabindex]')) (t.closest('[tabindex]') as HTMLElement).focus?.({ preventScroll: true });
 		else if (t instanceof HTMLButtonElement) t.focus({ preventScroll: true });
 	}
 	function release() {
-		if (!gesture && touches.size === 0) document.documentElement.classList.remove(SELECTING);
+		if (!gesture && !pinch) document.documentElement.classList.remove(SELECTING);
+	}
+
+	/** A finger that lifts or is cancelled outside the canvas never reaches its handlers: forget it, so it cannot hold the page unselectable. */
+	function windowEnd(e: PointerEvent) {
+		touches.delete(pid(e));
+		if (touches.size < 2) pinch = null;
+		release();
 	}
 
 	function downBackground(e: PointerEvent) {
@@ -826,6 +836,7 @@
 		return s ? pathD(route(outputNode(at(s.id), outputRow(s, g.answerID)), dragTo)) : null;
 	});
 </script>
+<svelte:window onpointerup={windowEnd} onpointercancel={windowEnd} onlostpointercapture={release} onblur={() => document.documentElement.classList.remove(SELECTING)} />
 
 <div class="graph-editor">
 	{#if actionError && !dialogOpen}<p class="error" role="alert">{actionError}</p>{/if}
@@ -1196,6 +1207,13 @@
 		padding: 0 var(--space-s, 0.5rem);
 		box-sizing: border-box;
 		overflow: hidden;
+	}
+	/* user-select: none above would stop iOS focusing a field, so the fields opt back in. */
+	.viewport :global(input),
+	.viewport :global(textarea),
+	.viewport :global([contenteditable]) {
+		user-select: text;
+		-webkit-user-select: text;
 	}
 	.prompt {
 		margin: 0;

@@ -1120,3 +1120,72 @@ describe('canvas drags do not select text (IMM-3050)', () => {
 		expect(root()).toBe(false);
 	});
 });
+
+describe('canvas drags: review fixes (IMM-3050)', () => {
+	const root = () => document.documentElement.classList.contains('drag-no-select');
+	afterEach(() => document.documentElement.classList.remove('drag-no-select'));
+
+	it('lets fields inside the canvas stay selectable (iOS cannot focus a user-select:none field)', async () => {
+		const { readFileSync } = await import('node:fs');
+		const src = readFileSync('src/lib/components/WorkflowCanvas.svelte', 'utf8');
+		const m = /(\.viewport :global\(input\),[^{]*)\{([^}]*)\}/.exec(src);
+		const rule = m?.[2] ?? '';
+		expect(m?.[1]).toContain('textarea');
+		expect(rule).toContain('-webkit-user-select: text');
+		expect(rule).toMatch(/(^|[\s;])user-select: text/);
+	});
+
+	it('a pinch whose second finger lifts outside the canvas leaves the page selectable', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
+		await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0, clientX: 50, clientY: 50 });
+		expect(root()).toBe(true);
+		await fireEvent.pointerUp(window, { pointerId: 2 });
+		expect(root()).toBe(false);
+	});
+
+	it('a window pointercancel for a lost finger clears it too', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0 });
+		await fireEvent.pointerCancel(window, { pointerId: 2 });
+		expect(root()).toBe(false);
+	});
+
+	it('a window blur clears it mid-drag', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		expect(root()).toBe(true);
+		await fireEvent.blur(window);
+		expect(root()).toBe(false);
+	});
+
+	it('lostpointercapture clears it once the gesture is gone', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0 });
+		await fireEvent.pointerUp(canvas, { pointerId: 2 });
+		document.documentElement.classList.add('drag-no-select');
+		await fireEvent(window, new Event('lostpointercapture'));
+		expect(root()).toBe(false);
+	});
+
+	it('a background pan blurs a focused title so the rename commits', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		const title = node('input.title') as HTMLInputElement;
+		title.focus();
+		expect(document.activeElement).toBe(title);
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		expect(document.activeElement).not.toBe(title);
+	});
+});
