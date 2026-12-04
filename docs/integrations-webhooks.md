@@ -127,7 +127,7 @@ kind on the shared route above.
   implementing it over `project_integration_links` (store repository ids
   lowercased) and calling `GitHub.WithRepositoryLinks` next to
   `WithInstallations` in `cmd/huddle-go/wiring.go`. The `EventSink` stub
-  discards; **IMM-2954** (PR state) implements `RecordRepoEvent`, idempotent on
+  discards; **IMM-2954** (PR state, see below) implements `RecordRepoEvent`, idempotent on
   `(Delivery, ProjectID)`, and installs it with `WithEventSink`.
 - **`installation` events.** `deleted` removes `installation_id`,
   `account_login` and `suspended` from the org config (the integration stays
@@ -146,6 +146,44 @@ kind on the shared route above.
   for now; a later story can compare a `suspended_at` timestamp.
 - **`installation` `created`.** It arrives before the install callback has bound
   the installation id, so it routes nowhere and gets 401 by design.
+
+## Pull request state (IMM-2954)
+
+`server.GitHubPullRequests` is the `EventSink`, installed with `WithEventSink` in
+`cmd/huddle-go/wiring.go`. Storage is migration 000097.
+
+- `github_pull_requests`: per project, repository (numeric id) and pull request
+  number: head branch and sha, state (`open`, `closed`, `merged`), draft, checks
+  summary (`none`, `pending`, `success`, `failure`) and GitHub's own `updated_at`.
+  A `pull_request` event older than the stored `updated_at` is ignored; an equal
+  one applies (the later delivery wins).
+- `github_check_outcomes`: one row per check of a commit (a `check_run` by name,
+  or the `check_suite`), keyed by head sha. The pull request's summary is
+  recomputed from the rows of its current head sha: any failure is `failure`,
+  else any unfinished check is `pending`, else `success`. A check for an old
+  head, or one that arrives before its pull request, is kept and counts only
+  while its sha is the head.
+- `github_event_deliveries`: `(delivery, project, pr number)`, claimed in the
+  same transaction as the write, so a redelivery changes nothing. Rows older than
+  a week are deleted as new ones arrive.
+- `session_pull_requests`: the pull request an agent reported. A finished tool
+  call whose output holds `https://github.com/<owner>/<name>/pull/<n>` stores the
+  last such URL for the session, only if the project links that repository
+  (checked in the write), and fenced on the run's generation like the branch. It
+  is display only.
+- The session read, the project listing and the Activity listing return
+  `pull_request` (number, url, repository, state, draft, checks, reported). The
+  reported pull request wins; otherwise the open (then latest) pull request whose
+  head branch is the session's branch in one of the project's linked
+  repositories. Everything is scoped to the session's project and to repositories
+  it still links.
+- The UI shows a chip under the session row, outside the row's link.
+
+Not built: **no backfill.** A pull request opened before its repository was
+linked, or before the App was installed, has no row until GitHub sends it an
+event; there is no polling and no call to GitHub. A repository with several
+linked projects gives each its own row. If an agent works in a repository that
+is not linked, nothing is shown.
 
 ### Owner step still outstanding
 

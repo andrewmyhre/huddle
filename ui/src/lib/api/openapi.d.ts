@@ -5181,6 +5181,8 @@ export interface components {
             project: components["schemas"]["ActivityRef"];
             /** @description The provider's name when the conversation started. */
             provider_name: string;
+            /** @description IMM-2954. The same value as the session's own read. */
+            pull_request?: components["schemas"]["SessionPullRequest"];
             /** @description Absent unless true. A single-reply session (IMM-2222): it stops itself once its first message's turn completes, so it is listed under the default running,idle filter only while that turn runs. */
             single_reply?: boolean;
             /**
@@ -5673,6 +5675,8 @@ export interface components {
             provider_id: string | null;
             /** @description The provider's name when the session started. */
             provider_name: string;
+            /** @description IMM-2954. The GitHub pull request for the session: the one its agent reported (the URL of a tool's output, for a repository the project links) or else the open one whose head branch is the session's branch in a linked repository. Its state arrives by webhook from the Huddle GitHub App, so it is only as fresh as the last delivery and is absent for a repository that is not linked or a pull request opened before it was. The same value on the project listing, the session read and the Activity listing. */
+            pull_request?: components["schemas"]["SessionPullRequest"];
             /** @description Absent unless true (IMM-2641). A project secret, the project's or its organization's agent instructions, the project's network rules (allow-list, custom CIDRs, internet access) or the session's image resources changed after the running harness launched, so it still runs on the old ones: Restart (POST .../restart) applies them. Only on the session read of a session whose harness runs on this server; the next launch of any other reads everything as it is. Compared by recorded change time, never by value. */
             settings_changed?: boolean;
             /** @description Absent unless true. Started with single_reply (IMM-2222): it stops itself once its first message's turn completes, and refuses every follow-up with 409. */
@@ -8457,6 +8461,31 @@ export interface components {
             /** @description The session's stored status. */
             status: string;
             title: string;
+        };
+        SessionPullRequest: {
+            /**
+             * @description The checks of the pull request's head commit: failure when any failed, else pending when any is not finished, else success; none when none was seen. Absent when state is.
+             * @enum {string}
+             */
+            checks?: "none" | "pending" | "success" | "failure";
+            /** @description Absent unless true. */
+            draft?: boolean;
+            /**
+             * Format: int64
+             * @description The pull request number.
+             */
+            number: number;
+            /** @description Absent unless true: the pull request is the one the agent reported rather than the one found by branch. */
+            reported?: boolean;
+            /** @description owner/name, lowercased. */
+            repository: string;
+            /**
+             * @description Absent when Huddle has had no webhook for the pull request (an agent reported its URL, but nothing has arrived).
+             * @enum {string}
+             */
+            state?: "open" | "closed" | "merged";
+            /** @description https://github.com/<owner>/<name>/pull/<number>. */
+            url: string;
         };
         SessionsRouteAlwaysAllowInputBody: {
             /** @description The request's suggestion to store, by id, from its always_allow options. Empty stores the rule built from the call (the option whose suggestion_id is empty). No other rule can be sent: the rule is the server's, not the client's. */

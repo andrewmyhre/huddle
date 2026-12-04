@@ -59,6 +59,9 @@ type memConvDB struct {
 	// branches are the stored branches (IMM-2952); failBranches fails the read.
 	branches     map[pgtype.UUID]string
 	failBranches bool
+	// pullRequests are what ListSessionPullRequests answers by session (IMM-2954).
+	pullRequests map[pgtype.UUID]sqlc.ListSessionPullRequestsRow
+	reportedPRs  map[pgtype.UUID]sqlc.SetSessionPullRequestParams
 	// failBranchWrite fails SetSessionBranch.
 	failBranchWrite bool
 	messages        map[pgtype.UUID][]sqlc.SessionMessage
@@ -591,6 +594,34 @@ func (m *memConvDB) SetSessionBranch(_ context.Context, a sqlc.SetSessionBranchP
 	}
 	m.branches[a.SessionID] = a.Branch
 	return 1, nil
+}
+
+// SetSessionPullRequest is the query's without the link check (the Postgres
+// test covers that): fenced on the generation, the latest one kept.
+func (m *memConvDB) SetSessionPullRequest(_ context.Context, a sqlc.SetSessionPullRequestParams) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fencedLocked(a.SessionID, a.Generation) {
+		return 0, nil
+	}
+	if m.reportedPRs == nil {
+		m.reportedPRs = map[pgtype.UUID]sqlc.SetSessionPullRequestParams{}
+	}
+	m.reportedPRs[a.SessionID] = a
+	return 1, nil
+}
+
+// ListSessionPullRequests answers the rows a test set for ids.
+func (m *memConvDB) ListSessionPullRequests(_ context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionPullRequestsRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []sqlc.ListSessionPullRequestsRow
+	for _, id := range ids {
+		if r, ok := m.pullRequests[id]; ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // ListSessionBranches is the query's: the non-empty branches of ids.

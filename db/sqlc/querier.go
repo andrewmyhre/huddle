@@ -77,6 +77,11 @@ type Querier interface {
 	// NULL for a change between providers. Only a session with no subscription
 	// is touched, so a session on one never changes here.
 	ChangeSessionModel(ctx context.Context, arg ChangeSessionModelParams) (ChangeSessionModelRow, error)
+	// Records that a webhook delivery was applied for one project and pull request
+	// (IMM-2954). 0 rows: it was applied before, so the caller changes nothing.
+	// Rows older than a week are deleted here, so the table does not grow without
+	// bound; GitHub does not redeliver after that.
+	ClaimGitHubEventDelivery(ctx context.Context, arg ClaimGitHubEventDeliveryParams) (int64, error)
 	// Claims a delivery for an organization. One row inserted means it is new;
 	// zero means it was claimed before (see ReclaimIntegrationEvent).
 	ClaimIntegrationEvent(ctx context.Context, arg ClaimIntegrationEventParams) (int64, error)
@@ -1192,6 +1197,19 @@ type Querier interface {
 	// the owner first, then the joined by when they joined, then the invited by
 	// when they were invited. A person who left or declined is not listed.
 	ListSessionParticipants(ctx context.Context, sessionID pgtype.UUID) ([]SessionParticipant, error)
+	// The pull request to show for each of ids (IMM-2954), one row at most per
+	// session. Scoping is the caller's, as for ListSessionBranches; this adds the
+	// project's own: a pull request is only ever read for the session's project,
+	// and only while that project still links the repository through an enabled
+	// GitHub integration.
+	// First choice is a pull request whose head branch is the session's branch in
+	// one of the project's linked repositories, and whose head is in that same
+	// repository (a fork's branch name proves nothing): an open one before a
+	// closed, then the latest. The pull request the agent reported (any tool
+	// output can hold a URL) comes next, and wins only when no branch matches, or
+	// when it is the very pull request the branch names. Its state is '' when no
+	// webhook has delivered it.
+	ListSessionPullRequests(ctx context.Context, ids []pgtype.UUID) ([]ListSessionPullRequestsRow, error)
 	// Newest first by updated_at; ties on updated_at order by id so pages are
 	// stable. A non-null created_by lists only that creator's sessions
 	// (a caller with ReadOwn only, IMM-2149), filtered before the page is cut.
@@ -1440,6 +1458,12 @@ type Querier interface {
 	// and only a session that can still send something is touched. The
 	// provider's name is stored beside its id, as at create.
 	RedirectSession(ctx context.Context, arg RedirectSessionParams) (Session, error)
+	// Sets the checks summary of every pull request of the project and repository
+	// whose head is this sha, from the outcomes of that commit: any failure is
+	// failure, else any pending is pending, else success, and none when the
+	// commit has no check. A check for a commit that is not the head matches no
+	// pull request.
+	RefreshGitHubPullRequestChecks(ctx context.Context, arg RefreshGitHubPullRequestChecksParams) (int64, error)
 	// A lease that ran out under the cap: the worker is presumed dead, so the
 	// row is due again.
 	ReleaseExpiredIntegrationOutbox(ctx context.Context, arg ReleaseExpiredIntegrationOutboxParams) (int64, error)
@@ -1580,6 +1604,11 @@ type Querier interface {
 	// lock). subject is 'conversation <id>'; the statement appends the change.
 	// Returns the mode and the one it replaced, which are equal for a repeat.
 	SetSessionPermissionMode(ctx context.Context, arg SetSessionPermissionModeParams) (SetSessionPermissionModeRow, error)
+	// The pull request an agent reported for a session (IMM-2954), fenced like
+	// SetSessionBranch on the run's generation, and stored only when the session's
+	// project links this repository ("owner/name", lowercased): a URL for any
+	// other repository is not kept. 0 rows: superseded, deleted or not linked.
+	SetSessionPullRequest(ctx context.Context, arg SetSessionPullRequestParams) (int64, error)
 	// status is the new state and summary its summary; updated_at is bumped so
 	// the session's place in the project listing moves to now. It is
 	// fenced (IMM-2129): it applies only while the row still has generation,
@@ -1668,6 +1697,15 @@ type Querier interface {
 	// Sets the name, the prompt and the skill; the caller sends the
 	// values to keep. The position is not here: ReorderWorkflowSteps moves a step.
 	UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStepParams) (WorkflowStep, error)
+	// One check of one commit (IMM-2954). The last delivery wins for a key.
+	// Rows untouched for 30 days are deleted here.
+	UpsertGitHubCheckOutcome(ctx context.Context, arg UpsertGitHubCheckOutcomeParams) error
+	// A pull_request event for a linked repository. An event whose updated_at is
+	// older than the stored one changes nothing (0 rows); an equal one applies, so
+	// of two events in the same second the later delivery wins. The checks are
+	// not touched here: RefreshGitHubPullRequestChecks recomputes them for the
+	// head the row now has, which is how a new head sha drops the old commit's.
+	UpsertGitHubPullRequest(ctx context.Context, arg UpsertGitHubPullRequestParams) (int64, error)
 	// IMM-2744 (plan item 4d, epic IMM-2724): the sealed header credential of an
 	// organization or install MCP server. The ciphertext is read only by the MCP
 	// proxy; no route returns it.

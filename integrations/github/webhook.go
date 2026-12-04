@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -79,6 +80,14 @@ type RepoEvent struct {
 	State          string // pull request: open, closed or merged; check: status (queued, in_progress, completed)
 	Conclusion     string // check only: success, failure, ... empty until completed
 	CheckName      string // check_run only
+	Draft          bool   // pull request only
+	// HeadRepositoryID is the repository the head branch lives in (pull
+	// request only; 0 when unknown, a deleted fork). It differs from
+	// RepositoryID for a pull request from a fork.
+	HeadRepositoryID int64
+	// UpdatedAt is the pull request's own updated_at (pull_request only; zero
+	// when the payload had none). A sink compares it to ignore an older event.
+	UpdatedAt time.Time
 }
 
 type webhookSeams struct {
@@ -250,9 +259,15 @@ type repoPayload struct {
 		Number int    `json:"number"`
 		State  string `json:"state"`
 		Merged bool   `json:"merged"`
-		Head   struct {
-			Ref string `json:"ref"`
-			SHA string `json:"sha"`
+		Draft  bool   `json:"draft"`
+		// UpdatedAt is RFC 3339; a value that does not parse is ignored.
+		UpdatedAt string `json:"updated_at"`
+		Head      struct {
+			Ref  string `json:"ref"`
+			SHA  string `json:"sha"`
+			Repo struct {
+				ID int64 `json:"id"`
+			} `json:"repo"`
 		} `json:"head"`
 	} `json:"pull_request"`
 	CheckSuite checkBody `json:"check_suite"`
@@ -299,6 +314,11 @@ func normalise(typ string, payload []byte) ([]RepoEvent, bool, bool) {
 		base.PRNumber = p.PullRequest.Number
 		base.HeadBranch, base.HeadSHA = clip(p.PullRequest.Head.Ref, 255), clip(p.PullRequest.Head.SHA, 64)
 		base.State = clip(p.PullRequest.State, 20)
+		base.Draft = p.PullRequest.Draft
+		base.HeadRepositoryID = p.PullRequest.Head.Repo.ID
+		if t, err := time.Parse(time.RFC3339, p.PullRequest.UpdatedAt); err == nil {
+			base.UpdatedAt = t.UTC()
+		}
 		if p.PullRequest.Merged {
 			base.State = "merged"
 		}

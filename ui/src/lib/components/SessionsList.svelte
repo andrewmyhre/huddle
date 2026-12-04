@@ -11,6 +11,7 @@
 	import type { SessionInvitation } from '$lib/api';
 	import DeleteQueued from '$lib/components/DeleteQueued.svelte';
 	import SharedGlyph from '$lib/components/SharedGlyph.svelte';
+	import PullRequestChip from '$lib/components/PullRequestChip.svelte';
 	import StateIcon from '$lib/components/StateIcon.svelte';
 	import { DEFAULT_ROW_FIELDS, type RowField } from '$lib/sessionViewOptions.svelte';
 	import type { SessionSelection } from '$lib/sessionSelection.svelte';
@@ -196,6 +197,8 @@
 						<span class="when" data-testid="row-time">{formatSince(r.updated_at, now)}</span>
 						<SharedGlyph count={r.participant_count} />
 					</a>
+					<!-- Outside the row's link: a link may not nest in a link (IMM-2954). -->
+					{#if r.pull_request}<span class="prline"><PullRequestChip pr={r.pull_request} /></span>{/if}
 				</li>
 			{/each}
 		</ul>
@@ -263,6 +266,17 @@
 		display: grid;
 		gap: 0.1rem;
 		min-width: 0;
+	}
+
+	/* The pull request chip (IMM-2954), under the row, in line with its text. */
+	.prline {
+		display: block;
+		min-width: 0;
+		padding: 0 0.75rem 0.3rem 1.85rem;
+	}
+
+	li.picking .prline {
+		grid-column: 2;
 	}
 
 	/* Select items: a 44px checkbox target beside the row. */

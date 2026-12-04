@@ -2465,6 +2465,7 @@ export async function patchMySettings(
 
 /** One session in GET /api/v1/activity. */
 export type ActivitySession = components['schemas']['ActivitySession'];
+export type SessionPullRequest = components['schemas']['SessionPullRequest'];
 
 /** One agent below a session's root in its live view. */
 export type ActivitySubAgent = components['schemas']['ActivitySubAgent'];
