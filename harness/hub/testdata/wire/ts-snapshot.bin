@@ -1,22 +1,22 @@
-"
-req-1€âÏªÿ
+"±
+req-1€âÏª‰
 agent-1agent-0call_0"main*opus-4-82	anthropic8B
 call_1Bash"€âÏªHR€âÏªZsess-1`hr/workz/work/.worktrees/fix‚
-task-1write the testsŠm
-perm-1call_1Bash"{"command":"ls"}*1allow Bash(ls) for this sessions0"Bash*ls0:/work/xB/work’>
+task-1write the testsŠw
+perm-1call_1Bash"{"command":"ls"}*1allow Bash(ls) for this sessions0"Bash*ls0:/work/xB/workJ/repos/x’>
 q-1call_1/
 Which sizes?Sizes"
 
 Ssmall"
 
 Llargeš%
-bf6xtail -f build.log"€âÏª‡
+bf6xtail -f build.log"€âÏª‘
 agent-2agent-1call_1"
 researcher*
 sonnet-4-62bedrock8B
 call_2Read"€âÏªHR€âÏªZsess-2`hr	/work/subz/work/.worktrees/sub‚
-task-2read the docsŠo
-perm-2call_2Write"{"file_path":"x"}*1allow Write(x) for this sessions1"Write*x0:/work/xB/work’>
+task-2read the docsŠy
+perm-2call_2Write"{"file_path":"x"}*1allow Write(x) for this sessions1"Write*x0:/work/xB/workJ/repos/x’>
 q-2call_2/
 Which sizes?Sizes"
 

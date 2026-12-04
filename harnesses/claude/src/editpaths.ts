@@ -52,9 +52,31 @@ export function realpathAllowMissing(abs: string): string {
   return join(real, ...parts.slice(i));
 }
 
-/** The two real paths a file-edit call reports, or both '' when it cannot. */
-export function resolveEditPaths(toolName: string, input: unknown, cwd: string): { target: string; cwd: string } {
-  const none = { target: '', cwd: '' };
+/**
+ * The real path of the /repos/<name> folder a raw target is under (IMM-3055),
+ * or '' when the target is not under /repos or the folder cannot be resolved.
+ * A report only: Huddle decides which folders are the session's clones and
+ * accepts one only when this equals the folder, so a symlinked folder is
+ * asked. No trust decision is made here.
+ */
+export function reposRootRealPath(raw: string, reposDir = '/repos'): string {
+  if (!raw.startsWith(`${reposDir}/`)) return '';
+  const name = raw.slice(reposDir.length + 1).split(/\/+/)[0];
+  if (name === '' || name === '.' || raw.slice(reposDir.length + 1 + name.length) === '') return '';
+  try {
+    return realpathSync(`${reposDir}/${name}`);
+  } catch {
+    return '';
+  }
+}
+
+/** The real paths a file-edit call reports, or all '' when it cannot. */
+export function resolveEditPaths(
+  toolName: string,
+  input: unknown,
+  cwd: string,
+): { target: string; cwd: string; root: string } {
+  const none = { target: '', cwd: '', root: '' };
   const raw = editTargetPath(toolName, input);
   if (!raw || !cwd || !isAbsolute(raw) || !isAbsolute(cwd)) return none;
   if (raw.split(/[\\/]+/).includes('..')) return none;
@@ -66,5 +88,5 @@ export function resolveEditPaths(toolName: string, input: unknown, cwd: string):
     return none;
   }
   if (!target) return none;
-  return { target, cwd: realCwd };
+  return { target, cwd: realCwd, root: reposRootRealPath(raw) };
 }

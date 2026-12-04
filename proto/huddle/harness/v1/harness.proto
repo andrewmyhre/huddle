@@ -1524,6 +1524,14 @@ message PermissionRequested {
   // Huddle then asks a person.
   string target_real_path = 7;
   string cwd_real_path = 8;
+  // target_root_real_path is set only for a file-edit tool whose raw target is
+  // under /repos (IMM-3055): the real path of the target's first folder under
+  // /repos (/repos/<name>), symlinks followed. Huddle decides which folders
+  // are the session's own clones and accepts an edit there only when this
+  // equals that folder exactly (so the folder is not a symlink) and
+  // target_real_path is inside it. The harness makes no trust decision.
+  // Empty means "not reported", and Huddle then asks a person.
+  string target_root_real_path = 9;
 }
 
 // PermissionResolved closes a PermissionRequested (IMM-2063): the harness

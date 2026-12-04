@@ -285,6 +285,7 @@ const expected: Record<string, object> = {
                 inputTruncated: true,
                 targetRealPath: '/work/x',
                 cwdRealPath: '/work',
+                targetRootRealPath: '/repos/x',
               },
             ],
           },
@@ -316,6 +317,7 @@ const expected: Record<string, object> = {
                 inputTruncated: true,
                 targetRealPath: '/work/x',
                 cwdRealPath: '/work',
+                targetRootRealPath: '/repos/x',
               },
             ],
           },
@@ -334,6 +336,7 @@ const expected: Record<string, object> = {
       inputTruncated: true,
       targetRealPath: '/work/x',
       cwdRealPath: '/work',
+      targetRootRealPath: '/repos/x',
     },
   }),
   'event-permission-resolved': event(17n, {

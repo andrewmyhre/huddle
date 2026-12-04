@@ -461,6 +461,7 @@ func (h *harness) gated(promptID, tool, command string, real ...string) {
 			pr.TargetRealPath = real[0]
 		}
 		pr.CwdRealPath = cwd
+		pr.TargetRootRealPath = os.Getenv("FAKE_ROOT_REAL")
 		if r := os.Getenv("FAKE_CWD_REAL"); r != "" {
 			pr.CwdRealPath = r
 		}

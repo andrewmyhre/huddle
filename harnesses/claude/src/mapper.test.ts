@@ -1484,6 +1484,7 @@ describe('permission requests (IMM-2063)', () => {
     if (ev.kind.case !== 'permissionRequested') throw new Error(ev.kind.case);
     expect(ev.kind.value.targetRealPath).toMatch(/a-new-file\.txt$/);
     expect(ev.kind.value.cwdRealPath).not.toBe('');
+    expect(ev.kind.value.targetRootRealPath).toBe('');
     const bash = mapper.permissionRequested({ requestId: 'e2', toolName: 'Bash', toolInput: { command: 'ls' }, toolUseId: 't8', suggestions: [] });
     const bk = bash[bash.length - 1];
     if (bk.kind.case !== 'permissionRequested') throw new Error(bk.kind.case);
