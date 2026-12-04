@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmyhre/huddle/files/brokerclient"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
+	"github.com/andrewmyhre/huddle/integrations/github"
 	huddlemail "github.com/andrewmyhre/huddle/mail"
 	"github.com/andrewmyhre/huddle/mcpclient"
 	"github.com/andrewmyhre/huddle/roles"
@@ -547,6 +548,12 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// The shared inbound webhook route (IMM-2997). No integration registers an
 	// EventReceiver yet, so every kind answers 404 until one does.
 	integrationKinds := integrations.NewRegistry()
+	// GitHub (IMM-2980): inert until the deployment supplies the App's global
+	// config below; a missing or refused config never stops startup.
+	githubKind := github.New()
+	if err := integrationKinds.Register(githubKind); err != nil {
+		return fmt.Errorf("register the GitHub integration: %w", err)
+	}
 	d.integrationEvents = server.NewIntegrationEventsAPI(integrationKinds, q, nil, log)
 	// An organization's integrations (IMM-2995): the table of compiled-in
 	// integrations is empty until a story registers one, and their secrets are
@@ -559,6 +566,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		return fmt.Errorf("integration kinds: %w", err)
 	}
 	integrationGlobal := integrations.LoadGlobal(context.Background(), integrationKinds, os.Getenv, os.ReadFile)
+	githubKind.SetGlobal(func() (integrations.Config, bool) { return integrationGlobal.Config(integrations.KindGitHub) })
 	for _, problem := range integrationGlobal.Problems() {
 		log.Warn("integration global config refused", zap.String("problem", problem))
 	}
