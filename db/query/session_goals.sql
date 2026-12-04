@@ -29,13 +29,15 @@ RETURNING session_id, objective, criteria, status, evidence, reason, updated_by,
 
 -- name: RecordSessionGoalOutcome :one
 -- The harness records that an active goal is met (with evidence) or blocked
--- (with a reason). No row: the session has no active goal, so a cleared goal
--- is never revived by a late report.
+-- (with a reason). expected_updated_at is the updated_at of the goal the report
+-- is about: a goal the owner has edited since carries a newer one, so a report
+-- for the old goal never lands on the new. No row: the session has no active
+-- goal of that version, so a cleared goal is never revived by a late report.
 UPDATE session_goals
 SET status = sqlc.arg(status),
     evidence = sqlc.arg(evidence),
     reason = sqlc.arg(reason),
     updated_by = sqlc.arg(updated_by),
     updated_at = now()
-WHERE session_id = sqlc.arg(session_id) AND status = 'active'
+WHERE session_id = sqlc.arg(session_id) AND status = 'active' AND updated_at = sqlc.arg(expected_updated_at)
 RETURNING session_id, objective, criteria, status, evidence, reason, updated_by, updated_at;

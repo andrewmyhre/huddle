@@ -70,21 +70,24 @@ SET status = $1,
     reason = $3,
     updated_by = $4,
     updated_at = now()
-WHERE session_id = $5 AND status = 'active'
+WHERE session_id = $5 AND status = 'active' AND updated_at = $6
 RETURNING session_id, objective, criteria, status, evidence, reason, updated_by, updated_at
 `
 
 type RecordSessionGoalOutcomeParams struct {
-	Status    string
-	Evidence  string
-	Reason    string
-	UpdatedBy string
-	SessionID pgtype.UUID
+	Status            string
+	Evidence          string
+	Reason            string
+	UpdatedBy         string
+	SessionID         pgtype.UUID
+	ExpectedUpdatedAt pgtype.Timestamptz
 }
 
 // The harness records that an active goal is met (with evidence) or blocked
-// (with a reason). No row: the session has no active goal, so a cleared goal
-// is never revived by a late report.
+// (with a reason). expected_updated_at is the updated_at of the goal the report
+// is about: a goal the owner has edited since carries a newer one, so a report
+// for the old goal never lands on the new. No row: the session has no active
+// goal of that version, so a cleared goal is never revived by a late report.
 func (q *Queries) RecordSessionGoalOutcome(ctx context.Context, arg RecordSessionGoalOutcomeParams) (SessionGoal, error) {
 	row := q.db.QueryRow(ctx, recordSessionGoalOutcome,
 		arg.Status,
@@ -92,6 +95,7 @@ func (q *Queries) RecordSessionGoalOutcome(ctx context.Context, arg RecordSessio
 		arg.Reason,
 		arg.UpdatedBy,
 		arg.SessionID,
+		arg.ExpectedUpdatedAt,
 	)
 	var i SessionGoal
 	err := row.Scan(

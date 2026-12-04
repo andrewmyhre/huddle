@@ -59,7 +59,7 @@ func (m *memConvDB) RecordSessionGoalOutcome(_ context.Context, a sqlc.RecordSes
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	g, ok := m.goals[a.SessionID]
-	if !ok || g.Status != GoalActive {
+	if !ok || g.Status != GoalActive || !g.UpdatedAt.Time.Equal(a.ExpectedUpdatedAt.Time) {
 		return sqlc.SessionGoal{}, pgx.ErrNoRows
 	}
 	g.Status, g.Evidence, g.Reason, g.UpdatedBy = a.Status, a.Evidence, a.Reason, a.UpdatedBy
@@ -95,6 +95,16 @@ func (rig *convAPIRig) goalNotices(t *testing.T, id string) []string {
 	return out
 }
 
+// goalVersion is the updated_at of the session's goal as GET reports it, zero
+// for none: the version an outcome names.
+func (rig *convAPIRig) goalVersion(t *testing.T, id string) time.Time {
+	t.Helper()
+	if _, g := rig.goalReq(t, http.MethodGet, id, ""); g != nil {
+		return g.UpdatedAt
+	}
+	return time.Time{}
+}
+
 func goalRig(t *testing.T) (*convAPIRig, Conversation) {
 	t.Helper()
 	rig := newConvAPIRig(t, nil)
@@ -103,8 +113,8 @@ func goalRig(t *testing.T) (*convAPIRig, Conversation) {
 	return rig, c
 }
 
-// TestGoalNeedsTheRightToSendAPrompt: all three routes take AgentMessages:
-// Create, and a refusal changes nothing.
+// TestGoalNeedsTheRightToSendAPrompt: PUT and DELETE take AgentMessages: Create,
+// GET takes AgentMessages: Read, and a refusal changes nothing.
 func TestGoalNeedsTheRightToSendAPrompt(t *testing.T) {
 	t.Parallel()
 	rig, c := goalRig(t)
@@ -112,10 +122,14 @@ func TestGoalNeedsTheRightToSendAPrompt(t *testing.T) {
 		t.Fatalf("set = %d", code)
 	}
 	rig.authz.set(grantsIn(rig.project, convCreate, convRead, msgRead))
-	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+	for _, m := range []string{http.MethodPut, http.MethodDelete} {
 		if code, _ := rig.goalReq(t, m, c.ID, goalBody("other", "")); code != http.StatusForbidden {
 			t.Errorf("%s without AgentMessages: Create = %d, want 403", m, code)
 		}
+	}
+	rig.authz.set(grantsIn(rig.project, convCreate, convRead, msgCreate))
+	if code, _ := rig.goalReq(t, http.MethodGet, c.ID, ""); code != http.StatusForbidden {
+		t.Errorf("GET without AgentMessages: Read = %d, want 403", code)
 	}
 	rig.authz.set(grantsIn(rig.project, convCreate, convRead, msgCreate, msgRead))
 	if _, g := rig.goalReq(t, http.MethodGet, c.ID, ""); g == nil || g.Objective != "ship" || g.Status != GoalActive {
@@ -168,7 +182,7 @@ func TestGoalSetEditResetsStatusAndClear(t *testing.T) {
 		t.Fatalf("set = %d %+v", code, g)
 	}
 	cid := rig.storedRow(c.ID).ID
-	if _, err := rig.api.RecordGoalOutcome(context.Background(), cid, GoalMet, "all green", "agent-1"); err != nil {
+	if _, err := rig.api.RecordGoalOutcome(context.Background(), cid, rig.goalVersion(t, c.ID), GoalMet, "all green", "agent-1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, g := rig.goalReq(t, http.MethodGet, c.ID, ""); g.Status != GoalMet || g.Evidence != "all green" {
@@ -277,7 +291,7 @@ func TestRecordGoalOutcome(t *testing.T) {
 	rig, c := goalRig(t)
 	ctx := context.Background()
 	id := rig.storedRow(c.ID).ID
-	if _, err := rig.api.RecordGoalOutcome(ctx, id, GoalMet, "x", "agent"); !errors.Is(err, ErrNoActiveGoal) {
+	if _, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), GoalMet, "x", "agent"); !errors.Is(err, ErrNoActiveGoal) {
 		t.Fatalf("outcome with no goal = %v, want ErrNoActiveGoal", err)
 	}
 	rig.goalReq(t, http.MethodPut, c.ID, goalBody("ship", ""))
@@ -288,7 +302,7 @@ func TestRecordGoalOutcome(t *testing.T) {
 		"NUL":                      {GoalBlocked, "a\x00", "a"},
 		"no author":                {GoalBlocked, "stuck", ""},
 	} {
-		if _, err := rig.api.RecordGoalOutcome(ctx, id, tc.status, tc.text, tc.by); err == nil || errors.Is(err, ErrNoActiveGoal) {
+		if _, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), tc.status, tc.text, tc.by); err == nil || errors.Is(err, ErrNoActiveGoal) {
 			t.Errorf("%s: err = %v, want a validation error", name, err)
 		}
 	}
@@ -300,7 +314,7 @@ func TestRecordGoalOutcome(t *testing.T) {
 	for len(sub.C) > 0 {
 		<-sub.C
 	}
-	g, err := rig.api.RecordGoalOutcome(ctx, id, GoalBlocked, "  need creds ", "agent-7")
+	g, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), GoalBlocked, "  need creds ", "agent-7")
 	if err != nil || g.Status != GoalBlocked || g.Reason != "need creds" || g.Evidence != "" || g.UpdatedBy != "agent-7" {
 		t.Fatalf("blocked = %+v, %v", g, err)
 	}
@@ -313,19 +327,102 @@ func TestRecordGoalOutcome(t *testing.T) {
 		t.Fatalf("notices = %q", got)
 	}
 	// A recorded outcome is not overwritten, and a cleared goal is not revived.
-	if _, err := rig.api.RecordGoalOutcome(ctx, id, GoalMet, "later", "agent"); !errors.Is(err, ErrNoActiveGoal) {
+	if _, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), GoalMet, "later", "agent"); !errors.Is(err, ErrNoActiveGoal) {
 		t.Fatalf("outcome on a blocked goal = %v", err)
 	}
 	rig.goalReq(t, http.MethodPut, c.ID, goalBody("ship", ""))
 	rig.goalReq(t, http.MethodDelete, c.ID, "")
-	if _, err := rig.api.RecordGoalOutcome(ctx, id, GoalMet, "late", "agent"); !errors.Is(err, ErrNoActiveGoal) {
+	if _, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), GoalMet, "late", "agent"); !errors.Is(err, ErrNoActiveGoal) {
 		t.Fatalf("outcome on a cleared goal = %v", err)
 	}
 	rig.goalReq(t, http.MethodPut, c.ID, goalBody("ship", ""))
-	if g, err := rig.api.RecordGoalOutcome(ctx, id, GoalMet, strings.Repeat("e", 4000), "agent"); err != nil || g.Status != GoalMet {
+	if g, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), GoalMet, strings.Repeat("e", 4000), "agent"); err != nil || g.Status != GoalMet {
 		t.Fatalf("4000 characters of evidence = %+v, %v", g, err)
 	}
 	if got := rig.goalNotices(t, c.ID); len(got[len(got)-1]) > 220 {
 		t.Fatalf("the notice carries the whole evidence: %d characters", len(got[len(got)-1]))
+	}
+}
+
+// TestGoalIsTheOwnersToChange: a participant who did not start the session
+// reads the goal but neither sets nor clears it, a non-participant reads
+// nothing and changes nothing, and a Project Manager may change it.
+func TestGoalIsTheOwnersToChange(t *testing.T) {
+	t.Parallel()
+	rig := newPartRig(t)
+	id := rig.started(t)
+	rig.invite(t, alice, id, bob)
+	rig.post(t, bob, ConversationParticipantJoinPath, id)
+	path := rig.partPath(ConversationGoalPath, id)
+	if rec := rig.as(t, alice, http.MethodPut, path, goalBody("ship", "")); rec.Code != http.StatusOK {
+		t.Fatalf("starter set = %d: %s", rec.Code, rec.Body)
+	}
+	for _, m := range []string{http.MethodPut, http.MethodDelete} {
+		if rec := rig.as(t, bob, m, path, goalBody("bob's", "")); rec.Code != http.StatusForbidden {
+			t.Errorf("participant %s = %d, want 403", m, rec.Code)
+		}
+		if rec := rig.as(t, carol, m, path, goalBody("carol's", "")); rec.Code != http.StatusForbidden {
+			t.Errorf("non-participant %s = %d, want 403", m, rec.Code)
+		}
+	}
+	if rec := rig.as(t, bob, http.MethodGet, path, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"objective":"ship"`) {
+		t.Errorf("participant GET = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := rig.as(t, carol, http.MethodGet, path, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("non-participant GET = %d, want 403", rec.Code)
+	}
+	if _, g := rig.goalReq(t, http.MethodGet, id, ""); g.Objective != "ship" || g.Status != GoalActive {
+		t.Fatalf("a refused change altered the goal: %+v", g)
+	}
+	if rec := rig.as(t, pam, http.MethodPut, path, goalBody("manager's", "")); rec.Code != http.StatusOK {
+		t.Errorf("manager PUT = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := rig.as(t, pam, http.MethodDelete, path, ""); rec.Code != http.StatusOK {
+		t.Errorf("manager DELETE = %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// TestGoalTokensChangeOnlyTheirOwnSessions: a project token sets a goal on a
+// session it started and is refused on a person's, and a person's session
+// stays closed to it whatever its scope.
+func TestGoalTokensChangeOnlyTheirOwnSessions(t *testing.T) {
+	t.Parallel()
+	rig := newPartRig(t)
+	secret := rig.mint(t, rig.project, "bot")
+	own := rig.tokenCreate(t, "Bearer "+secret, "x")
+	mine := rig.started(t)
+	put := func(id string) int {
+		return rig.doBearer(t, "Bearer "+secret, false, http.MethodPut, rig.partPath(ConversationGoalPath, id), goalBody("bot goal", "")).Code
+	}
+	if code := put(own.ID); code != http.StatusOK {
+		t.Errorf("token PUT on its own session = %d, want 200", code)
+	}
+	if code := put(mine); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("token PUT on a person's session = %d, want 403 or 404", code)
+	}
+	if _, g := rig.goalReq(t, http.MethodGet, mine, ""); g != nil {
+		t.Fatalf("a token set a goal on a person's session: %+v", g)
+	}
+}
+
+// TestRecordGoalOutcomeRefusesAStaleGoal: an outcome for the goal as it was
+// before the owner edited it does not land on the edited one.
+func TestRecordGoalOutcomeRefusesAStaleGoal(t *testing.T) {
+	t.Parallel()
+	rig, c := goalRig(t)
+	ctx := context.Background()
+	id := rig.storedRow(c.ID).ID
+	rig.goalReq(t, http.MethodPut, c.ID, goalBody("first", ""))
+	old := rig.goalVersion(t, c.ID)
+	time.Sleep(2 * time.Millisecond)
+	rig.goalReq(t, http.MethodPut, c.ID, goalBody("second", ""))
+	if _, err := rig.api.RecordGoalOutcome(ctx, id, old, GoalMet, "done the first", "agent"); !errors.Is(err, ErrNoActiveGoal) {
+		t.Fatalf("outcome for the old goal = %v, want ErrNoActiveGoal", err)
+	}
+	if _, g := rig.goalReq(t, http.MethodGet, c.ID, ""); g.Status != GoalActive || g.Objective != "second" || g.Evidence != "" {
+		t.Fatalf("a stale outcome landed: %+v", g)
+	}
+	if g, err := rig.api.RecordGoalOutcome(ctx, id, rig.goalVersion(t, c.ID), GoalMet, "done the second", "agent"); err != nil || g.Status != GoalMet {
+		t.Fatalf("outcome for the current goal = %+v, %v", g, err)
 	}
 }

@@ -126,6 +126,22 @@ func (a *SessionAPI) goalNotice(ctx context.Context, row sqlc.Session, text stri
 	a.storedNotice(ctx, row, SessionNotice{Code: NoticeGoalChanged, Text: text})
 }
 
+// goalOwnerSession is the session for a change of its goal: only the person
+// who started it or a Project Manager may change it (requireStarter), not any
+// participant. A project token may change the goal only of a session it
+// started, as an own-only caller reaches only its own sessions; another's is
+// 403 whatever the token's scope.
+func (a *SessionAPI) goalOwnerSession(ctx context.Context, projectRaw, idRaw, by string) (sqlc.Session, error) {
+	row, err := a.projectSession(ctx, projectRaw, idRaw)
+	if err != nil {
+		return row, err
+	}
+	if _, viaToken := TokenFromContext(ctx); viaToken && row.CreatedBy != by {
+		return row, huma.Error403Forbidden("a token can change the goal only of a session it started")
+	}
+	return row, a.requireStarter(ctx, row)
+}
+
 // GetGoal is GET .../conversations/{conversationID}/goal.
 func (a *SessionAPI) GetGoal(ctx context.Context, in *SessionGoalInput) (*SessionGoalOutput, error) {
 	row, err := a.participantSession(ctx, in.ProjectID, in.SessionID)
@@ -152,7 +168,7 @@ func (a *SessionAPI) SetGoal(ctx context.Context, in *SetSessionGoalInput) (*Ses
 	if !ok {
 		return nil, huma.Error401Unauthorized("not signed in")
 	}
-	row, err := a.participantSession(ctx, in.ProjectID, in.SessionID)
+	row, err := a.goalOwnerSession(ctx, in.ProjectID, in.SessionID, by)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +200,7 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 	if !ok {
 		return nil, huma.Error401Unauthorized("not signed in")
 	}
-	row, err := a.participantSession(ctx, in.ProjectID, in.SessionID)
+	row, err := a.goalOwnerSession(ctx, in.ProjectID, in.SessionID, by)
 	if err != nil {
 		return nil, err
 	}
@@ -208,14 +224,16 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 	return out, nil
 }
 
-// RecordGoalOutcome records that the session's active goal is met (status
+// RecordGoalOutcome records that the session's active goal, the one whose
+// UpdatedAt is expected, is met (status
 // GoalMet, text the evidence) or blocked (GoalBlocked, text the reason), by
 // the agent named by (IMM-3057). It is the harness's entry, so it has no route:
 // an agent proposes and reports, a person decides what the goal is. It stores
 // the goal_changed notice and wakes the session's streams. ErrNoActiveGoal
-// when the session has no active goal, so a late report never revives a goal
-// a person cleared or replaces one already recorded.
-func (a *SessionAPI) RecordGoalOutcome(ctx context.Context, sessionID pgtype.UUID, status, text, by string) (SessionGoal, error) {
+// when the session has no active goal of that version: none, cleared, already
+// recorded, or edited since the report's goal was read, so a late report never
+// revives a cleared goal or lands on a newer one.
+func (a *SessionAPI) RecordGoalOutcome(ctx context.Context, sessionID pgtype.UUID, expected time.Time, status, text, by string) (SessionGoal, error) {
 	if status != GoalMet && status != GoalBlocked {
 		return SessionGoal{}, errors.New("a goal outcome is met or blocked")
 	}
@@ -230,7 +248,7 @@ func (a *SessionAPI) RecordGoalOutcome(ctx context.Context, sessionID pgtype.UUI
 	case by == "":
 		return SessionGoal{}, errors.New("a goal outcome needs who recorded it")
 	}
-	p := sqlc.RecordSessionGoalOutcomeParams{SessionID: sessionID, Status: status, UpdatedBy: by}
+	p := sqlc.RecordSessionGoalOutcomeParams{SessionID: sessionID, Status: status, UpdatedBy: by, ExpectedUpdatedAt: pgtype.Timestamptz{Time: expected, Valid: true}}
 	if status == GoalMet {
 		p.Evidence = text
 	} else {

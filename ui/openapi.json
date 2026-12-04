@@ -21429,7 +21429,7 @@
     "/api/v1/projects/{projectID}/conversations/{conversationID}/goal": {
       "delete": {
         "deprecated": true,
-        "description": "IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "description": "IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project (the right sending a prompt takes), and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
         "operationId": "clear-conversation-goal",
         "parameters": [
           {
@@ -21491,7 +21491,7 @@
       },
       "get": {
         "deprecated": true,
-        "description": "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "description": "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
         "operationId": "get-conversation-goal",
         "parameters": [
           {
@@ -21553,7 +21553,7 @@
       },
       "put": {
         "deprecated": true,
-        "description": "Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "description": "Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project (the right sending a prompt takes), and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
         "operationId": "set-conversation-goal",
         "parameters": [
           {
@@ -29275,7 +29275,7 @@
     },
     "/api/v1/projects/{projectID}/sessions/{sessionID}/goal": {
       "delete": {
-        "description": "The /sessions form of clear-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "description": "The /sessions form of clear-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. The goal's status becomes cleared and its objective is kept for the record. Answers the goal, and stores a `goal_changed` notice in the stream. Idempotent: a goal already cleared, or none, changes nothing (the answer is that goal, or null). Needs AgentMessages: Create in the project (the right sending a prompt takes), and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
         "operationId": "clear-session-goal",
         "parameters": [
           {
@@ -29336,7 +29336,7 @@
         ]
       },
       "get": {
-        "description": "The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "description": "The /sessions form of get-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
         "operationId": "get-session-goal",
         "parameters": [
           {
@@ -29397,7 +29397,7 @@
         ]
       },
       "put": {
-        "description": "The /sessions form of set-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project and a participant of the conversation, as sending a message does; 404 for an unknown id or one of another project.",
+        "description": "The /sessions form of set-conversation-goal, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). Body `{\"objective\": \"...\", \"criteria\": \"...\"}` (IMM-3057). The objective is trimmed, then 1 to 300 characters with no newline or other control character; the criteria are optional free text, at most 4000 characters (422 naming body.objective or body.criteria otherwise). Setting replaces any goal the conversation had: the status is active again and the evidence and reason are cleared, so an edit starts the goal over. Answers the goal and stores a `goal_changed` notice in the stream, so other viewers update at once. Only a person sets a goal; an agent can only propose one and report an outcome. Needs AgentMessages: Create in the project (the right sending a prompt takes), and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
         "operationId": "set-session-goal",
         "parameters": [
           {

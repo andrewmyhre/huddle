@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,12 +36,18 @@ func TestSessionGoal(t *testing.T) {
 	if err != nil || g.Status != "active" || g.Objective != "ship it" {
 		t.Fatalf("set = %+v, %v", g, err)
 	}
-	met, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "met", Evidence: "PR merged", UpdatedBy: "agent"})
+	// An outcome for another version of the goal finds no row.
+	stale := g.UpdatedAt
+	stale.Time = stale.Time.Add(-time.Second)
+	if _, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "met", Evidence: "x", UpdatedBy: "agent", ExpectedUpdatedAt: stale}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("outcome with a stale version: %v, want no rows", err)
+	}
+	met, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "met", Evidence: "PR merged", UpdatedBy: "agent", ExpectedUpdatedAt: g.UpdatedAt})
 	if err != nil || met.Status != "met" || met.Evidence != "PR merged" {
 		t.Fatalf("outcome = %+v, %v", met, err)
 	}
 	// A second outcome finds no active goal.
-	if _, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "blocked", Reason: "x", UpdatedBy: "agent"}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "blocked", Reason: "x", UpdatedBy: "agent", ExpectedUpdatedAt: met.UpdatedAt}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("outcome on a met goal: %v, want no rows", err)
 	}
 	// An edit resets status, evidence and reason.
@@ -52,7 +59,7 @@ func TestSessionGoal(t *testing.T) {
 	if err != nil || cl.Status != "cleared" || cl.Objective != "ship it v2" {
 		t.Fatalf("clear = %+v, %v", cl, err)
 	}
-	if _, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "met", Evidence: "late", UpdatedBy: "agent"}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.RecordSessionGoalOutcome(ctx, sqlc.RecordSessionGoalOutcomeParams{SessionID: id, Status: "met", Evidence: "late", UpdatedBy: "agent", ExpectedUpdatedAt: cl.UpdatedAt}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("outcome on a cleared goal: %v, want no rows", err)
 	}
 

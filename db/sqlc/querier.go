@@ -1527,8 +1527,10 @@ type Querier interface {
 	// longer ago than stale_seconds. One row means this caller owns it now.
 	ReclaimIntegrationEvent(ctx context.Context, arg ReclaimIntegrationEventParams) (int64, error)
 	// The harness records that an active goal is met (with evidence) or blocked
-	// (with a reason). No row: the session has no active goal, so a cleared goal
-	// is never revived by a late report.
+	// (with a reason). expected_updated_at is the updated_at of the goal the report
+	// is about: a goal the owner has edited since carries a newer one, so a report
+	// for the old goal never lands on the new. No row: the session has no active
+	// goal of that version, so a cleared goal is never revived by a late report.
 	RecordSessionGoalOutcome(ctx context.Context, arg RecordSessionGoalOutcomeParams) (SessionGoal, error)
 	// Moves a session to another provider and/or model (IMM-2027): its next
 	// launch (a resume) runs on them. Fenced on the generation the caller read,
