@@ -57,8 +57,9 @@ const (
 
 // Driver runs harnesses as local processes.
 type Driver struct {
-	log   *zap.Logger
-	grace time.Duration
+	log        *zap.Logger
+	mountsOnce sync.Once
+	grace      time.Duration
 }
 
 // Option configures a Driver.
@@ -94,6 +95,11 @@ func (d *Driver) Start(ctx context.Context, launchID string, spec runtime.Spec, 
 		// into its auth volume, which only the Kubernetes driver mounts; on a
 		// workstation it would land in a host directory instead.
 		return nil, fmt.Errorf("local: the %s launch kind needs the kubernetes driver", spec.LaunchKind)
+	}
+	if len(spec.Mounts) > 0 {
+		d.mountsOnce.Do(func() {
+			d.log.Warn("local: ignoring session mounts, only the kubernetes driver honours them", zap.Int("mounts", len(spec.Mounts)))
+		})
 	}
 	if len(spec.Command) == 0 {
 		return nil, errors.New("local: empty command")

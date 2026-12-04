@@ -170,3 +170,24 @@ type Linker interface {
 	Candidates(ctx context.Context, h Host, cfg Config, userID string) ([]Resource, error)
 	Allowed(ctx context.Context, h Host, cfg Config, r Resource) error
 }
+
+// Mount is one volume an integration adds to a session pod (IMM-3028). It is
+// generic: nothing here names a storage class. Name is the volume's name, a
+// DNS label; ClaimName is the claim that backs it; Path is where the session
+// sees it. A driver that honours mounts holds each to its own rules (the
+// Kubernetes driver requires ClaimName to be the project's own claim for Name
+// and Path to be /mnt/<Name>), so an integration cannot mount another
+// project's storage.
+type Mount struct {
+	Name      string
+	ClaimName string
+	Path      string
+	ReadOnly  bool
+}
+
+// SessionMounter adds mounts to a session's pod. It is optional, discovered
+// by interface assertion; the other capabilities do not change how a session
+// runs and this one does.
+type SessionMounter interface {
+	SessionMounts(ctx context.Context, h Host, c Call) ([]Mount, error)
+}

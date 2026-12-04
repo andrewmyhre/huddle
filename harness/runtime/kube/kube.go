@@ -505,6 +505,9 @@ func (d *Driver) validate(launchID string, spec runtime.Spec) error {
 			}
 		}
 	}
+	if err := validateMounts(spec); err != nil {
+		return err
+	}
 	if err := spec.Resources.Check(d.resources.Limits.Memory().String()); err != nil {
 		return fmt.Errorf("kube: image resources: %w", err)
 	}
@@ -512,6 +515,43 @@ func (d *Driver) validate(launchID string, spec runtime.Spec) error {
 		return err
 	}
 	return d.validateServiceEgress(spec.ServiceEgress)
+}
+
+// MountPathPrefix is where a session's extra volumes appear: /mnt/<name>.
+const MountPathPrefix = "/mnt/"
+
+// MountVolumePrefix prefixes a mounted volume's name in the pod so it cannot
+// collide with the pod's own volumes (files, sessions, tmp, auth, ...).
+const MountVolumePrefix = "vol-"
+
+// validateMounts holds every session mount to the project's own claims
+// (IMM-3028): a mount whose claim is not volumes.ExtraClaim(project, name),
+// whose path is not /mnt/<name>, whose name is not a volume name or repeats,
+// or any mount on a scratch launch, is refused before a pod is built.
+func validateMounts(spec runtime.Spec) error {
+	if len(spec.Mounts) == 0 {
+		return nil
+	}
+	if spec.Scratch {
+		return errors.New("kube: a scratch launch has no project volumes to mount")
+	}
+	seen := make(map[string]bool, len(spec.Mounts))
+	for _, m := range spec.Mounts {
+		if !volumes.ValidVolumeName(m.Name) {
+			return fmt.Errorf("kube: mount name %q is not a volume name", m.Name)
+		}
+		if seen[m.Name] {
+			return fmt.Errorf("kube: mount %q is listed twice", m.Name)
+		}
+		seen[m.Name] = true
+		if m.ClaimName != volumes.ExtraClaim(spec.ProjectID, m.Name) {
+			return fmt.Errorf("kube: mount %q claim %q is not this project's claim for it", m.Name, m.ClaimName)
+		}
+		if m.Path != MountPathPrefix+m.Name {
+			return fmt.Errorf("kube: mount %q path %q is not %s%s", m.Name, m.Path, MountPathPrefix, m.Name)
+		}
+	}
+	return nil
 }
 
 // MaxServiceEgress is how many in-cluster Service rules one launch may carry
@@ -943,6 +983,14 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "auth", MountPath: runtime.AuthMountPath})
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "auth", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volumes.ClaudeAuthVolumeName(spec.SubscriptionID)}}})
+	}
+	for _, m := range spec.Mounts {
+		// Validated by validateMounts. The pod volume is prefixed so a name
+		// such as "files" cannot collide with the pod's own volumes.
+		c := &pod.Spec.Containers[0]
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: MountVolumePrefix + m.Name, MountPath: m.Path, ReadOnly: m.ReadOnly})
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: MountVolumePrefix + m.Name, VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: m.ClaimName, ReadOnly: m.ReadOnly}}})
 	}
 	// Every pod runs as its project's ServiceAccount with the driver's own
 	// token volume (IMM-2763). The account holds no permission until the owner
