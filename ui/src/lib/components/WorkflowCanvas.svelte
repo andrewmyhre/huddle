@@ -676,6 +676,15 @@
 		target = l === undefined ? '' : (l.to_step_id ?? 'end');
 		outputError = null;
 	}
+	/** The answer just added, so its output node shows where to drag from. Cleared after a moment. */
+	let freshAnswer: string | null = $state(null);
+	let freshTimer: ReturnType<typeof setTimeout> | undefined;
+	function markFresh(id: string) {
+		freshAnswer = id;
+		clearTimeout(freshTimer);
+		freshTimer = setTimeout(() => (freshAnswer = null), 4000);
+	}
+	onDestroy(() => clearTimeout(freshTimer));
 	function openNewAnswer(s: WorkflowStep) {
 		actionError = null;
 		output = { step: s, answer: null, isNew: true };
@@ -701,7 +710,8 @@
 				const saved = await reg.patch(s.id, { answers: [...keepAll(s), { label: label.trim(), condition: condition.trim() }] });
 				const before = new Set((s.answers ?? []).map((x) => x.id));
 				const id = (saved.answers ?? []).find((x) => !before.has(x.id))?.id;
-				if (id && target !== '') await linkReg.set(s.id, id, target === 'end' ? null : target);
+				// Created unlinked (it follows Any): on the graph the link is made by dragging from the new output.
+				if (id) markFresh(id);
 			} else if (o.answer) {
 				const a = o.answer;
 				const changed = label.trim() !== a.label || condition.trim() !== (a.condition ?? '');
@@ -902,7 +912,7 @@
 								<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 								<span class="label" title={a.condition || undefined} onclick={() => (revealed = revealed === `${s.id}:${a.id}` ? null : `${s.id}:${a.id}`)}>{a.label}</span>
 								{#if canManage}
-									<button type="button" class="node out" data-node="out" data-step={s.id} data-answer={a.id} data-row={k} data-cx={outputNode(p, k).x} data-cy={outputNode(p, k).y} aria-label="Output {a.label} of {s.name}" onpointerdown={(e) => startLink(e, s, a.id)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), openOutput(s, a.id))}></button>
+									<button type="button" class="node out" class:fresh={freshAnswer === a.id} data-node="out" data-step={s.id} data-answer={a.id} data-row={k} data-cx={outputNode(p, k).x} data-cy={outputNode(p, k).y} aria-label="Output {a.label} of {s.name}" onpointerdown={(e) => startLink(e, s, a.id)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), openOutput(s, a.id))}></button>
 								{:else}
 									<span class="node out" data-node="out" data-step={s.id} data-answer={a.id} data-cx={outputNode(p, k).x} data-cy={outputNode(p, k).y}></span>
 								{/if}
@@ -976,14 +986,19 @@
 				<label class="field">Label<input type="text" maxlength="200" bind:value={label} /></label>
 				<label class="field">Condition: when to choose it<textarea rows="3" maxlength="1000" bind:value={condition}></textarea></label>
 			{/if}
-			<label class="field">
-				Next step
-				<select value={target} onchange={(e) => (target = e.currentTarget.value)}>
-					<option value="">{o.isNew || o.answer ? 'Follows Any' : 'No link (the run ends)'}</option>
-					{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-					<option value="end">Ends the run</option>
-				</select>
-			</label>
+			{#if !o.isNew}
+				<label class="field">
+					Next step
+					<select value={target} onchange={(e) => (target = e.currentTarget.value)}>
+						<option value="">{o.answer ? 'Follows Any' : 'No link (the run ends)'}</option>
+						{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+						<option value="end">Ends the run</option>
+					</select>
+				</label>
+			{:else}
+				{@const any = linkOf(o.step.id, null)}
+				<p class="field-note">Drag from the new output to a step to link it. Until then {any ? `it follows Any (${targetName(any.to_step_id)}).` : 'the run ends here.'}</p>
+			{/if}
 			{#if outputError}<p class="error" role="alert">{outputError}</p>{/if}
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 			{#if o.answer}<button type="button" class="button danger" disabled={busy} onclick={removeAnswer}>Remove answer</button>{/if}
@@ -1284,6 +1299,10 @@
 		border-radius: 50%;
 		background: var(--surface);
 		transform: translate(-50%, -50%);
+	}
+	.node.out.fresh {
+		border-color: var(--accent);
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
 	}
 	.node.out {
 		right: -9px;
