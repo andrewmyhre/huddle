@@ -630,6 +630,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		d.projects.WithVolumes(vols)
 		d.organizations.WithVolumes(vols)
 	}
+	d.integrationOutbox = q
 	d.backfill = &personalBackfill{enabled: cfg.PersonalOrgBackfill, runner: d.organizations, jobs: db.Backfills{Pool: pool}, log: log}
 	if folders != nil {
 		d.projects.WithFiles(folders)
