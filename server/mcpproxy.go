@@ -156,6 +156,35 @@ func (a *SessionAPI) builtinRegistry() *builtinMCPRegistry {
 	return a.runner.builtins
 }
 
+// WithBuiltinToolSelection has the built-in dispatch apply a project's choice
+// of each built-in server's tools (IMM-3001): the list omits unselected tools
+// and a call to one is refused. Without it every tool is offered.
+func (a *SessionAPI) WithBuiltinToolSelection(f BuiltinToolSelectionFunc) *SessionAPI {
+	a.builtinRegistry().setSelection(f)
+	return a
+}
+
+// BuiltinMCPTools lists a built-in server's tools as the selection screen
+// shows them, unfiltered, or the reason it cannot (fixed words).
+func (a *SessionAPI) BuiltinMCPTools(ctx context.Context, project pgtype.UUID, name string) ([]MCPToolInfo, string) {
+	srv := a.builtinRegistry().get(name)
+	if srv == nil {
+		return nil, mcpToolsErrNotAvailable
+	}
+	on, err := srv.Enabled(ctx, project)
+	if err != nil {
+		return nil, mcpToolsErrNotAvailable
+	}
+	if !on {
+		return nil, mcpToolsErrDisabled
+	}
+	raw, err := srv.List(ctx, project)
+	if err != nil {
+		return nil, mcpToolsErrNotAvailable
+	}
+	return parseMCPToolInfos(json.RawMessage(raw))
+}
+
 // SetIntegrationTools registers a built-in MCP server for every integration in
 // reg that implements integrations.ToolProvider (IMM-3000). enabled says
 // whether a project has that integration's tools on; nil means none does.
@@ -592,6 +621,21 @@ func (r *sessionRun) builtinList(ctx context.Context, name string) (string, harn
 	if err != nil {
 		return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED, cleanText(err.Error(), mcpErrTextMax)
 	}
+	// IMM-3001: read at every list, so a selection saved mid-session takes
+	// effect at the next one. A selection that cannot be read lists nothing.
+	limited, keep, err := r.c.builtins.toolSelection(ctx, pid, name)
+	if err != nil {
+		r.log.Warn("session: reading a built-in server's tool selection failed", zap.String("server", name), zap.Error(err))
+		return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, "the MCP server " + quoteName(name) + " could not be looked up"
+	}
+	if limited {
+		kept, err := filterMCPTools(json.RawMessage(tools), keep)
+		if err != nil {
+			r.log.Warn("session: a built-in server's tool list could not be filtered", zap.String("server", name), zap.Error(err))
+			return "", harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, "the MCP server " + quoteName(name) + " answered with a tool list that could not be read"
+		}
+		tools = string(kept)
+	}
 	return tools, 0, ""
 }
 
@@ -614,6 +658,18 @@ func (r *sessionRun) builtinCall(ctx context.Context, q *harnessv1.McpCallTool, 
 	}
 	if !json.Valid([]byte(args)) {
 		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, "the tool arguments are not valid JSON"
+		return out
+	}
+	// IMM-3001: a tool the project did not select is refused before the server
+	// sees it, whatever name the model saw in an earlier list.
+	limited, keep, err := r.c.builtins.toolSelection(ctx, pid, q.GetServer())
+	if err != nil {
+		r.log.Warn("session: reading a built-in server's tool selection failed", zap.String("server", q.GetServer()), zap.Error(err))
+		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, "the MCP server "+quoteName(q.GetServer())+" could not be looked up"
+		return out
+	}
+	if limited && !(MCPServerConfig{ToolsLimited: true, Tools: keep}).toolAllowed(q.GetTool()) {
+		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, mcpToolNotSelectedText(q.GetServer(), q.GetTool())
 		return out
 	}
 	res := srv.Call(ctx, BuiltinMCPCall{Project: pid, Session: r.id, StartedBy: r.firstBy, Tool: q.GetTool(), Args: args})

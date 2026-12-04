@@ -7816,6 +7816,29 @@
         ],
         "type": "object"
       },
+      "PutProjectBuiltinMCPToolsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "true: every tool of the server (removes the stored selection). false: only the tools in tools.",
+            "type": "boolean"
+          },
+          "tools": {
+            "description": "With all false: 1 to 500 tool names, each 1 to 128 bytes with no control character. Repeats are dropped. A name the server does not list is kept and offers nothing until the server lists it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "all"
+        ],
+        "type": "object"
+      },
       "PutProjectMCPToolsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -18101,6 +18124,140 @@
         "summary": "Leave a project",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/builtin-mcp-servers/{name}/tools": {
+      "get": {
+        "description": "For a built-in server such as huddle_mail, the same answer as the tools route of a registered server: the tools it lists now (empty with tools_error in fixed words while the project has it off) and which of them the project's sessions load: all true is every tool, the default, including ones added later; otherwise selected names the chosen tools. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Read in the project; every token (project, organization and install) is refused.",
+        "operationId": "get-project-builtin-mcp-server-tools",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The built-in server's name, such as huddle_mail.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The built-in server's name, such as huddle_mail.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMCPToolsBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a built-in MCP server's tools and the project's selection",
+        "tags": [
+          "project-mcp-servers"
+        ]
+      },
+      "put": {
+        "description": "all true stores no selection (every tool, the default). all false with tools stores exactly those names (1 to 500; 422 otherwise). Sessions launched from now on register only the selected tools, and the API refuses a call to any other tool of the server at once, in a running session too. Writes an audit event (kind mcp_server, action set or delete, subject the server's name and \"tools\"); clearing a selection that was not stored changes and audits nothing. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Patch in the project (a Project Manager); every token (project, organization and install) is refused.",
+        "operationId": "put-project-builtin-mcp-server-tools",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The built-in server's name, such as huddle_mail.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The built-in server's name, such as huddle_mail.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutProjectBuiltinMCPToolsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMCPToolsBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Choose which of a built-in MCP server's tools the project's sessions load",
+        "tags": [
+          "project-mcp-servers"
         ]
       }
     },
