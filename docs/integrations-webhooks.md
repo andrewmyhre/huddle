@@ -97,3 +97,50 @@ What this does and does not show:
   scoped to the provider's address ranges or to the signature header's
   presence, or Slack Socket Mode (ADR 4.3), which needs no public route; GitHub
   has no equivalent.
+
+## GitHub (IMM-2982)
+
+`integrations/github/webhook.go` implements `EventReceiver` for the `github`
+kind on the shared route above.
+
+- **Signature.** `Verify` checks `X-Hub-Signature-256` (`sha256=<64 hex>`)
+  as HMAC-SHA256 of the raw body under the global `webhook_secret`, compared in
+  constant time, before anything is parsed. A missing, malformed or wrong
+  signature, or an App with no global config, is 401. Only after it passes is the
+  body read, and only for `installation.id`. GitHub sends no timestamp, so there
+  is no staleness check: replay protection is the delivery id.
+- **Idempotence.** `X-GitHub-Delivery` is the replay key the route claims
+  (see "The route"). `Handle` is also idempotent in itself.
+- **Ping.** A verified `ping` names no installation. `Event.NoRoute` makes the
+  route answer 200 without routing or claiming it.
+- **Routing.** By `installation.id` against the org's server-set
+  `installation_id`. An unbound installation gets the same 401 as a forged
+  signature (ADR 0004 section 4.1, so the route is no probe), not a 200; it is
+  logged without the payload.
+- **`pull_request`, `check_suite`, `check_run`.** Reduced to a `RepoEvent`
+  (repository lowercased, PR number, head branch and sha, state, conclusion,
+  check name; no title, body or author) and handed, per linked project, to an
+  `EventSink`. A check naming several pull requests gives one event each.
+  Unlinked repositories are dropped.
+- **Seams not built yet.** `RepositoryLinks.ProjectsForRepository` is stubbed to
+  return none, so every such event is dropped today. **IMM-2983 plugs in** by
+  implementing it over `project_integration_links` (store repository ids
+  lowercased) and calling `GitHub.WithRepositoryLinks` next to
+  `WithInstallations` in `cmd/huddle-go/wiring.go`. The `EventSink` stub
+  discards; **IMM-2954** (PR state) implements `RecordRepoEvent`, idempotent on
+  `(Delivery, ProjectID)`, and installs it with `WithEventSink`.
+- **`installation` events.** `deleted` removes `installation_id`,
+  `account_login` and `suspended` from the org config (the integration stays
+  installed but routes nothing); `suspend` and `unsuspend` set and clear the
+  server-set `suspended` flag. Each is one transaction with an
+  `organization_audit_events` row (actor `github-webhook`, kind `integration`),
+  and matches the installation id as well as the org, so a late event about an
+  installation the org no longer holds does nothing. `server.GitHubInstallations`.
+
+### Owner step still outstanding
+
+The measurement above found Cloudflare challenging every POST to the dev host.
+A Cloudflare WAF skip rule for `POST /api/v1/integrations/*/events` (bot and
+managed challenge, that path only) is an owner action and **has not been done**,
+so no real GitHub delivery can arrive until it is. A GitHub redelivery after
+that is the decisive test.

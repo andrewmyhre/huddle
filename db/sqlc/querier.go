@@ -92,6 +92,13 @@ type Querier interface {
 	ClaimInvitationResend(ctx context.Context, arg ClaimInvitationResendParams) (pgtype.UUID, error)
 	// Run before SetClaudeSubscriptionDefault, so the partial unique index never sees two.
 	ClearClaudeSubscriptionDefault(ctx context.Context, ownerUserID string) (int64, error)
+	// The GitHub App installation an organization holds, changed by GitHub's own
+	// `installation` webhook (IMM-2982). Both statements match the installation id
+	// as well as the organization, so a late event about an installation the
+	// organization no longer holds changes nothing.
+	// Unbinds the installation: the id, account and suspended flag leave the
+	// config, so inbound routing for that installation stops.
+	ClearGitHubInstallation(ctx context.Context, arg ClearGitHubInstallationParams) (int64, error)
 	ClearProjectDefaultImage(ctx context.Context, projectID pgtype.UUID) error
 	// Disconnect: the tokens go, the registered client stays so Connect works
 	// again without registering or typing a client again.
@@ -1460,6 +1467,9 @@ type Querier interface {
 	// history that is only heartbeats is none.
 	SessionHasEventsBefore(ctx context.Context, arg SessionHasEventsBeforeParams) (bool, error)
 	SetClaudeSubscriptionDefault(ctx context.Context, arg SetClaudeSubscriptionDefaultParams) (int64, error)
+	// Flags (or unflags) the installation as suspended on GitHub. A row already in
+	// the requested state is not matched, so a repeat changes and audits nothing.
+	SetGitHubInstallationSuspended(ctx context.Context, arg SetGitHubInstallationSuspendedParams) (int64, error)
 	// Both null clears it. The caller checks the pair and the provider's tier;
 	// the table's CHECK and key hold the rest.
 	SetInstallDefault(ctx context.Context, arg SetInstallDefaultParams) (SetInstallDefaultRow, error)
