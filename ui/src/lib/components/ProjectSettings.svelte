@@ -12,6 +12,7 @@
 	import ProjectMcpServers from './ProjectMcpServers.svelte';
 	import ProjectSkills from './ProjectSkills.svelte';
 	import ProjectProfiles from './ProjectProfiles.svelte';
+	import ProjectIntegrations from './ProjectIntegrations.svelte';
 	import type { McpCallback } from '$lib/mcpCallback';
 	import ProjectSecrets from './ProjectSecrets.svelte';
 	import ProjectTokens from './ProjectTokens.svelte';
@@ -52,6 +53,7 @@
 		canManageMcp = false,
 		canManageSkills = false,
 		canManageProfiles = false,
+		canManageIntegrations = false,
 		orgEmailHref = null,
 		mcpCallback = null,
 		onMcpCallbackHandled
@@ -80,6 +82,8 @@
 		canManageSkills?: boolean;
 		// Whether the caller may add, edit and delete profiles and switch inherited ones off (ProjectProfiles: Create, Patch, Delete).
 		canManageProfiles?: boolean;
+		// Whether the caller may link and unlink integration resources (ProjectIntegrations: Create, Delete).
+		canManageIntegrations?: boolean;
 		// The organization's Email tab, when the caller may manage the organization (the MCP tab's Huddle Mail row links to it).
 		orgEmailHref?: string | null;
 		// What the MCP OAuth callback sent the browser back with, if anything.
@@ -159,6 +163,12 @@
 	<div role="tabpanel" id={panelId(idBase, 'profiles')} aria-labelledby={tabId(idBase, 'profiles')} hidden={shown !== 'profiles'}>
 		{#key project.id}
 			<ProjectProfiles projectID={project.id} canManage={canManageProfiles} />
+		{/key}
+	</div>
+
+	<div role="tabpanel" id={panelId(idBase, 'integrations')} aria-labelledby={tabId(idBase, 'integrations')} hidden={shown !== 'integrations'}>
+		{#key project.id}
+			<ProjectIntegrations projectID={project.id} canManage={canManageIntegrations} />
 		{/key}
 	</div>
 

@@ -66,11 +66,11 @@ describe('organization layout (IMM-2365)', () => {
 		expect(screen.getByText('tab page')).toBeTruthy();
 	});
 
-	it('shows all thirteen tabs, in order, to an Organization Admin', async () => {
+	it('shows all fourteen tabs, in order, to an Organization Admin', async () => {
 		getMeMock.mockResolvedValue(acmeOwner);
 		render(Host, { layout: Layout, children: child });
 		await screen.findByRole('heading', { name: 'Acme' });
-		expect(tabNames()).toEqual(['Details', 'Projects', 'Providers', 'Instructions', 'Email', 'MCP servers', 'Skills', 'Profiles', 'Workflows', 'Permissions', 'Tokens', 'Roles and Access', 'Invitations']);
+		expect(tabNames()).toEqual(['Details', 'Projects', 'Providers', 'Instructions', 'Email', 'MCP servers', 'Skills', 'Profiles', 'Integrations', 'Workflows', 'Permissions', 'Tokens', 'Roles and Access', 'Invitations']);
 	});
 
 	it('hides Roles and Access and Invitations from a Provider Manager', async () => {
@@ -129,6 +129,7 @@ describe('organization layout (IMM-2365)', () => {
 			'/orgs/acme/mcp-servers',
 			'/orgs/acme/skills',
 			'/orgs/acme/profiles',
+			'/orgs/acme/integrations',
 			'/orgs/acme/workflows',
 			'/orgs/acme/permissions',
 			'/orgs/acme/tokens',
@@ -143,6 +144,7 @@ describe('organization layout (IMM-2365)', () => {
 		['/orgs/acme/projects', 'Projects'],
 		['/orgs/acme/providers', 'Providers'],
 		['/orgs/acme/instructions', 'Instructions'],
+		['/orgs/acme/integrations', 'Integrations'],
 		['/orgs/acme/email', 'Email'],
 		['/orgs/acme/mcp-servers', 'MCP servers'],
 		['/orgs/acme/workflows', 'Workflows'],

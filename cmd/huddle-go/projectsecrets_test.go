@@ -228,6 +228,7 @@ func TestOrganizationIntegrationRoutesPermissions(t *testing.T) {
 		perm             server.Permission
 	}{
 		{http.MethodGet, "list-organization-integrations", "/api/v1/orgs/{orgID}/integrations", p(server.Read)},
+		{http.MethodGet, "list-organization-integration-kinds", "/api/v1/orgs/{orgID}/integrations/kinds", p(server.Read)},
 		{http.MethodGet, "get-organization-integration", "/api/v1/orgs/{orgID}/integrations/{kind}", p(server.Read)},
 		{http.MethodPut, "set-organization-integration", "/api/v1/orgs/{orgID}/integrations/{kind}", p(server.Patch)},
 		{http.MethodDelete, "delete-organization-integration", "/api/v1/orgs/{orgID}/integrations/{kind}", p(server.Delete)},
@@ -238,6 +239,43 @@ func TestOrganizationIntegrationRoutesPermissions(t *testing.T) {
 			continue
 		}
 		if r.Method != w.method || r.Path != w.path || r.Permission != server.InOrganization(w.perm) {
+			t.Errorf("route %s = %+v, want %s %s %v", w.id, r, w.method, w.path, w.perm)
+		}
+	}
+}
+
+// TestProjectIntegrationRoutesPermissions: a project's integration link routes
+// (IMM-2999) are registered at their paths with ProjectIntegrations: Read to
+// list (every member), and Create to list what a kind offers and to link, and
+// Delete to unlink (a Project Manager), in the project. There is no Patch. The
+// behaviour is tested in server/projectintegrations_test.go.
+func TestProjectIntegrationRoutesPermissions(t *testing.T) {
+	router, err := newRouter(deps{sessions: sessionsOf{}, authorizer: grantsOnly{}, projectIntegrations: server.NewProjectIntegrationsAPI(nil, nil, nil, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]server.RouteInfo{}
+	for _, r := range router.Routes() {
+		got[r.OperationID] = r
+	}
+	p := func(v server.Verb) server.Permission {
+		return server.Permission{Resource: server.ProjectIntegrations, Verb: v}
+	}
+	for _, w := range []struct {
+		method, id, path string
+		perm             server.Permission
+	}{
+		{http.MethodGet, "list-project-integrations", "/api/v1/projects/{projectID}/integrations", p(server.Read)},
+		{http.MethodGet, "list-project-integration-candidates", "/api/v1/projects/{projectID}/integrations/candidates/{kind}", p(server.Create)},
+		{http.MethodPost, "create-project-integration-link", "/api/v1/projects/{projectID}/integrations", p(server.Create)},
+		{http.MethodDelete, "delete-project-integration-link", "/api/v1/projects/{projectID}/integrations/links/{linkID}", p(server.Delete)},
+	} {
+		r, ok := got[w.id]
+		if !ok {
+			t.Errorf("route %s is not registered", w.id)
+			continue
+		}
+		if r.Method != w.method || r.Path != w.path || r.Permission != server.InProject(w.perm) {
 			t.Errorf("route %s = %+v, want %s %s %v", w.id, r, w.method, w.path, w.perm)
 		}
 	}

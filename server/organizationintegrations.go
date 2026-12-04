@@ -498,3 +498,62 @@ func redactSecrets(text string, secrets map[string]string) string {
 	}
 	return text
 }
+
+// IntegrationField is one field of an integration kind's schema, as the
+// settings screen draws it.
+type IntegrationField struct {
+	Name      string `json:"name"`
+	Label     string `json:"label"`
+	Secret    bool   `json:"secret" doc:"Write-only: the server stores it sealed and never returns it."`
+	Required  bool   `json:"required"`
+	ServerSet bool   `json:"server_set" doc:"Set by the server (a provider account bound through the provider's own callback), never by a request. Shown read-only."`
+}
+
+// IntegrationKind is one kind this build can install.
+type IntegrationKind struct {
+	Kind        string             `json:"kind"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Icon        string             `json:"icon,omitempty"`
+	DocsURL     string             `json:"docs_url,omitempty"`
+	AuthModel   string             `json:"auth_model" doc:"keys, app_install, org_oauth or user_oauth."`
+	Fields      []IntegrationField `json:"fields"`
+	Linkable    bool               `json:"linkable" doc:"Whether a project can link resources of this kind (a repository, a channel)."`
+}
+
+// IntegrationKindsOutput is the answer of GET .../integrations/kinds.
+type IntegrationKindsOutput struct {
+	Body struct {
+		Kinds []IntegrationKind `json:"kinds" doc:"The registered kinds, sorted by kind. Empty while no integration is compiled in."`
+	}
+}
+
+// Kinds is GET /api/v1/orgs/{orgID}/integrations/kinds: the kinds this build
+// can install and each one's field schema, so a settings screen knows which
+// inputs to draw and which are secret or server-set.
+func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *OrganizationIntegrationsInput) (*IntegrationKindsOutput, error) {
+	if _, err := routeOrganization(ctx, in.OrgID); err != nil {
+		return nil, err
+	}
+	out := &IntegrationKindsOutput{}
+	out.Body.Kinds = []IntegrationKind{}
+	for _, kind := range a.reg.Kinds() {
+		i, err := a.reg.Get(kind)
+		if err != nil {
+			return nil, a.internal(ctx, "read an integration kind", err)
+		}
+		d := i.Display()
+		k := IntegrationKind{Kind: kind, Name: d.Name, Description: d.Description, Icon: d.Icon, DocsURL: d.DocsURL,
+			AuthModel: string(i.AuthModel()), Fields: []IntegrationField{}}
+		if k.Name == "" {
+			k.Name = kind
+		}
+		for _, f := range i.Config().Fields {
+			k.Fields = append(k.Fields, IntegrationField{Name: f.Name, Label: f.Label, Secret: f.Secret, Required: f.Required,
+				ServerSet: serverSetField(kind, f)})
+		}
+		_, k.Linkable = i.(integrations.Linker)
+		out.Body.Kinds = append(out.Body.Kinds, k)
+	}
+	return out, nil
+}

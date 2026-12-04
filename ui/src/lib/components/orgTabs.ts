@@ -2,7 +2,7 @@ import type { Me, Organization } from '$lib/api';
 import { canManageOrganizationTokens, organizationAccess, providerAccess } from '$lib/api';
 import { organizationHref } from '$lib/routing';
 
-export type OrgTabKey = 'details' | 'projects' | 'providers' | 'instructions' | 'email' | 'mcp' | 'skills' | 'profiles' | 'workflows' | 'permissions' | 'tokens' | 'access' | 'invitations';
+export type OrgTabKey = 'details' | 'projects' | 'providers' | 'instructions' | 'email' | 'mcp' | 'skills' | 'profiles' | 'integrations' | 'workflows' | 'permissions' | 'tokens' | 'access' | 'invitations';
 
 export type OrgTab = { key: OrgTabKey; label: string; href: string };
 
@@ -16,6 +16,7 @@ const SEGMENT: Record<OrgTabKey, string> = {
 	mcp: 'mcp-servers',
 	skills: 'skills',
 	profiles: 'profiles',
+	integrations: 'integrations',
 	workflows: 'workflows',
 	permissions: 'permissions',
 	tokens: 'tokens',
@@ -49,6 +50,8 @@ export function orgTabs(org: Pick<Organization, 'id' | 'slug'>, me: Me | null): 
 	if (organizationAccess(me).canManageSkills(org.id)) tabs.push({ key: 'skills', label: 'Skills', href: href('skills') });
 	// The Profiles tab needs OrganizationProfiles: Read (IMM-2894), held by the same roles as OrganizationSkills.
 	if (organizationAccess(me).canManageProfiles(org.id)) tabs.push({ key: 'profiles', label: 'Profiles', href: href('profiles') });
+	// The Integrations tab needs OrganizationIntegrations: Read (IMM-2999), held by the same roles as Organizations: Patch.
+	if (organizationAccess(me).canManageIntegrations(org.id)) tabs.push({ key: 'integrations', label: 'Integrations', href: href('integrations') });
 	// The Workflows tab needs Workflows: Read in the organization (IMM-2028): the Workflow Manager, the Owner and the Organization Manager and Admin, which read but do not write.
 	if (organizationAccess(me).canReadWorkflows(org.id)) tabs.push({ key: 'workflows', label: 'Workflows', href: href('workflows') });
 	// The Permissions tab needs OrganizationPermissionRules: Read (IMM-2908), held by an Organization Admin and so an Owner.

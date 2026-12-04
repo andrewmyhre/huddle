@@ -273,6 +273,7 @@ type Querier interface {
 	// from the row it read under the lock).
 	DeleteProjectImage(ctx context.Context, arg DeleteProjectImageParams) (ProjectImage, error)
 	DeleteProjectInstructions(ctx context.Context, projectID pgtype.UUID) (int64, error)
+	DeleteProjectIntegrationLink(ctx context.Context, arg DeleteProjectIntegrationLinkParams) (int64, error)
 	// Drops a server's connection: the tokens, the registered client and what
 	// discovery found.
 	DeleteProjectMCPOAuth(ctx context.Context, serverID pgtype.UUID) (int64, error)
@@ -460,6 +461,8 @@ type Querier interface {
 	GetProjectIDBySlug(ctx context.Context, arg GetProjectIDBySlugParams) (pgtype.UUID, error)
 	// No rows: the project has none.
 	GetProjectInstructions(ctx context.Context, projectID pgtype.UUID) (ProjectInstruction, error)
+	// No rows: the project has no such link (a link of another project is none).
+	GetProjectIntegrationLink(ctx context.Context, arg GetProjectIntegrationLinkParams) (GetProjectIntegrationLinkRow, error)
 	// IMM-2486. No rows: the project's internet egress is off.
 	GetProjectInternetEgress(ctx context.Context, projectID pgtype.UUID) (ProjectInternetEgress, error)
 	// A server's OAuth row, ciphertexts included: only mcpauth's store reads it,
@@ -608,6 +611,8 @@ type Querier interface {
 	InsertProjectImage(ctx context.Context, arg InsertProjectImageParams) (ProjectImage, error)
 	// The text an audit event's change replaced.
 	InsertProjectInstructionRevision(ctx context.Context, arg InsertProjectInstructionRevisionParams) error
+	// A unique violation is a resource the project already has linked.
+	InsertProjectIntegrationLink(ctx context.Context, arg InsertProjectIntegrationLinkParams) (ProjectIntegrationLink, error)
 	InsertProjectMCPServer(ctx context.Context, arg InsertProjectMCPServerParams) (ProjectMcpServer, error)
 	InsertProjectSecret(ctx context.Context, arg InsertProjectSecretParams) error
 	// Keeps an attachment's bytes, fetched when the server accepted its
@@ -927,6 +932,10 @@ type Querier interface {
 	// The images a project allows, with the catalog's fields, the default
 	// first, then by name.
 	ListProjectImages(ctx context.Context, projectID pgtype.UUID) ([]ListProjectImagesRow, error)
+	// A project's links with the kind of the integration each names, ordered so
+	// the answer is stable. The join also drops a link whose integration is in
+	// another organization than the project's (which no route can create).
+	ListProjectIntegrationLinks(ctx context.Context, projectID pgtype.UUID) ([]ListProjectIntegrationLinksRow, error)
 	ListProjectMCPOverrides(ctx context.Context, projectID pgtype.UUID) ([]ProjectMcpOverride, error)
 	// What the API shows: the server's own columns and two flags about its OAuth
 	// row, never any ciphertext. By name.

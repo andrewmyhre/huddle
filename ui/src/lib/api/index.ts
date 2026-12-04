@@ -90,6 +90,8 @@ export type ProjectAccess = {
 	canManageProfiles: (projectID: string, organizationID?: string) => boolean;
 	/** Read the project's files (ProjectFiles: Read), which the project page's Files tab needs (IMM-2760). */
 	canReadFiles: (projectID: string, organizationID?: string) => boolean;
+	/** Link and unlink the project's integration resources (ProjectIntegrations: Create, Delete): a Project Manager and above (IMM-2999). */
+	canManageIntegrations: (projectID: string, organizationID?: string) => boolean;
 };
 
 /**
@@ -134,6 +136,10 @@ export function projectAccess(me: Me | null): ProjectAccess {
 		canReadFiles: (projectID, organizationID) => {
 			const readers = domainsWith(me, PROJECT_FILES_READ_ROLES);
 			return readers.has(projectID) || (organizationID !== undefined && readers.has(organizationDomain(organizationID)));
+		},
+		canManageIntegrations: (projectID, organizationID) => {
+			const managers = domainsWith(me, PROJECT_INTEGRATIONS_WRITE_ROLES);
+			return managers.has(projectID) || (organizationID !== undefined && managers.has(organizationDomain(organizationID)));
 		}
 	};
 }
@@ -195,6 +201,9 @@ export const ORGANIZATION_WORKFLOWS_WRITE_ROLES = ['Organization Owner', 'Workfl
 /** Every user role with OrganizationPermissionRules (IMM-2906, IMM-2908). A test pins it to the role table. */
 export const ORGANIZATION_PERMISSION_RULES_ROLES = ['Organization Admin', 'Organization Owner'] as const;
 
+/** Every user role with OrganizationIntegrations: Read and Patch (IMM-2999). A test pins it to the role table. */
+export const ORGANIZATION_INTEGRATIONS_ROLES = ['Organization Admin', 'Organization Owner'] as const;
+
 /** What /me says the caller may do with organizations, for hiding UI. The API still decides. */
 export type OrganizationAccess = {
 	/**
@@ -220,6 +229,8 @@ export type OrganizationAccess = {
 	canManageProfiles: (organizationID: string) => boolean;
 	/** OrganizationPermissionRules: Read, Create and Delete in the organization (its Permissions tab, IMM-2908). */
 	canManagePermissionRules: (organizationID: string) => boolean;
+	/** OrganizationIntegrations: Read and Patch in the organization (its Integrations tab, IMM-2999). */
+	canManageIntegrations: (organizationID: string) => boolean;
 	/** Workflows: Read in the organization (its Workflows tab, IMM-2028). */
 	canReadWorkflows: (organizationID: string) => boolean;
 	/** Workflows: Create, Patch and Delete in the organization (the Workflows tab's controls, IMM-2028). */
@@ -242,6 +253,8 @@ export function organizationAccess(me: Me | null): OrganizationAccess {
 	const canManageProfiles = (organizationID: string) => profilesAdmin.has(organizationDomain(organizationID));
 	const permissionRulesAdmin = domainsWith(me, ORGANIZATION_PERMISSION_RULES_ROLES);
 	const canManagePermissionRules = (organizationID: string) => permissionRulesAdmin.has(organizationDomain(organizationID));
+	const integrationsAdmin = domainsWith(me, ORGANIZATION_INTEGRATIONS_ROLES);
+	const canManageIntegrations = (organizationID: string) => integrationsAdmin.has(organizationDomain(organizationID));
 	const workflowsReaders = domainsWith(me, ORGANIZATION_WORKFLOWS_READ_ROLES);
 	const canReadWorkflows = (organizationID: string) => workflowsReaders.has(organizationDomain(organizationID));
 	const workflowsWriters = domainsWith(me, ORGANIZATION_WORKFLOWS_WRITE_ROLES);
@@ -256,6 +269,7 @@ export function organizationAccess(me: Me | null): OrganizationAccess {
 		canManageSkills,
 		canManageProfiles,
 		canManagePermissionRules,
+		canManageIntegrations,
 		canReadWorkflows,
 		canManageWorkflows
 	};
@@ -3146,6 +3160,18 @@ export const PROJECT_SKILLS_WRITE_ROLES = [
  * against role-permissions.json.
  */
 export const PROJECT_PROFILES_WRITE_ROLES = [
+	'Project Manager',
+	'Organization Manager',
+	'Organization Admin',
+	'Organization Owner'
+] as const;
+
+/**
+ * The roles that carry ProjectIntegrations: Create and Delete (together): Project
+ * Manager and every role inheriting it, which projectAccess' canManageIntegrations
+ * reads. Read is every member's (IMM-2999). Checked against role-permissions.json.
+ */
+export const PROJECT_INTEGRATIONS_WRITE_ROLES = [
 	'Project Manager',
 	'Organization Manager',
 	'Organization Admin',

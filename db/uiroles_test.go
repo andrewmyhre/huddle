@@ -40,7 +40,11 @@ var updateUIRoles = flag.Bool("update-ui-roles", false, "rewrite ui/src/lib/api/
 // IMM-2028 added Workflows: Read and Patch (the organization Workflows tab,
 // ORGANIZATION_WORKFLOWS_READ_ROLES and ORGANIZATION_WORKFLOWS_WRITE_ROLES; the
 // roles with the project-scoped reads are listed too, and the UI only counts
-// the ones bound in the organization's own domain).
+// the ones bound in the organization's own domain). IMM-2999 added
+// OrganizationIntegrations: Read and Patch (the organization Integrations tab,
+// ORGANIZATION_INTEGRATIONS_ROLES) and ProjectIntegrations: Read and Create (the
+// project Integrations tab and its controls, PROJECT_INTEGRATIONS_READ_ROLES and
+// PROJECT_INTEGRATIONS_WRITE_ROLES).
 var uiRolePermissions = []string{
 	"ActivityCounts: Read", "AgentConversations: Read", "AgentMessages: Create", "Requests: Read",
 	"Projects: Create", "Providers: Read", "Providers: Create", "Organizations: Patch",
@@ -51,6 +55,8 @@ var uiRolePermissions = []string{
 	"OrganizationPermissionRules: Read", "OrganizationPermissionRules: Create", "OrganizationPermissionRules: Delete",
 	"ProjectFiles: Read",
 	"Workflows: Read", "Workflows: Patch",
+	"OrganizationIntegrations: Read", "OrganizationIntegrations: Patch",
+	"ProjectIntegrations: Read", "ProjectIntegrations: Create",
 }
 
 // uiScopeKey is the fixture key listing the user roles of organization

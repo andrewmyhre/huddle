@@ -158,6 +158,8 @@ type deps struct {
 	// organizationIntegrations is an organization's installed integrations
 	// (IMM-2995).
 	organizationIntegrations *server.OrganizationIntegrationsAPI
+	// projectIntegrations is a project's links to them (IMM-2999).
+	projectIntegrations *server.ProjectIntegrationsAPI
 	// projectEgress is the project egress allow-list (IMM-2464).
 	// Registered like projects.
 	projectEgress *server.ProjectEgressAPI
@@ -276,6 +278,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.personalMCPSwitches != nil, func() error { return registerPersonalMCPSwitches(router, d.personalMCPSwitches) }},
 		{d.organizationEmail != nil, func() error { return registerOrganizationEmail(router, d.organizationEmail) }},
 		{d.organizationIntegrations != nil, func() error { return registerOrganizationIntegrations(router, d.organizationIntegrations) }},
+		{d.projectIntegrations != nil, func() error { return registerProjectIntegrations(router, d.projectIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.projectFiles != nil, func() error { return registerProjectFilesRead(router, d.projectFiles, d.sessions) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},
@@ -1305,6 +1308,12 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 			Permission:  organizationIntegrationsRead,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Get) }},
 		{server.Operation{
+			OperationID: "list-organization-integration-kinds", Method: http.MethodGet, Path: server.OrganizationIntegrationKindsPath,
+			Summary:     "List the integration kinds an organization can install",
+			Description: "The kinds this build has compiled in, each with its display name and field schema: which fields are public, which are secret (write-only) and which the server sets (shown read-only). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
+			Permission:  organizationIntegrationsRead,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Kinds) }},
+		{server.Operation{
 			OperationID: "set-organization-integration", Method: http.MethodPut, Path: server.OrganizationIntegrationPath,
 			Summary:     "Install or replace an organization's integration of one kind",
 			Description: "Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret." + never,
@@ -1318,6 +1327,57 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Delete) }},
 	} {
 		x.op.Tags = []string{"organization-integrations"}
+		if err := x.h(router, x.op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The permissions of a project's integration links (IMM-2999, ADR 0004
+// section 7.1): every member reads the links (ProjectIntegrations: Read), a
+// Project Manager links (Create) and unlinks (Delete). There is no Patch: a
+// link is made or removed. Listing what a kind offers asks the provider as the
+// caller, so it needs Create too.
+var (
+	projectIntegrationsRead   = server.InProject(server.Permission{Resource: server.ProjectIntegrations, Verb: server.Read})
+	projectIntegrationsCreate = server.InProject(server.Permission{Resource: server.ProjectIntegrations, Verb: server.Create})
+	projectIntegrationsDelete = server.InProject(server.Permission{Resource: server.ProjectIntegrations, Verb: server.Delete})
+)
+
+// registerProjectIntegrations registers a project's integration link routes.
+func registerProjectIntegrations(router *server.Router, a *server.ProjectIntegrationsAPI) error {
+	const never = " Every token (project, organization and install) is refused."
+	for _, x := range []struct {
+		op server.Operation
+		h  func(*server.Router, server.Operation) error
+	}{
+		{server.Operation{
+			OperationID: "list-project-integrations", Method: http.MethodGet, Path: server.ProjectIntegrationsPath,
+			Summary:     "List a project's integration links",
+			Description: "The resources the project has linked, and the enabled organization integrations a link can be made to (empty while the organization has installed none). Needs ProjectIntegrations: Read in the project (every member)." + never,
+			Permission:  projectIntegrationsRead,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.List) }},
+		{server.Operation{
+			OperationID: "list-project-integration-candidates", Method: http.MethodGet, Path: server.ProjectIntegrationCandidatesPath,
+			Summary:     "List the resources an integration offers the project to link",
+			Description: "Asks the organization's integration of that kind what the caller may link (a repository, a channel), each marked linked or not. 404 while the organization has not installed the kind, 422 while it is turned off or has nothing to link, 502 when the provider cannot be reached. Needs ProjectIntegrations: Create in the project (a Project Manager), not Read: it shows the provider's resources as the caller." + never,
+			Permission:  projectIntegrationsCreate,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Candidates) }},
+		{server.Operation{
+			OperationID: "create-project-integration-link", Method: http.MethodPost, Path: server.ProjectIntegrationsPath,
+			Summary:     "Link a resource to the project",
+			Description: "Links the resource the organization's integration of that kind offers the caller, named by resource_kind and resource_id as the candidates route lists them. The server checks the pair with the integration and stores the integration's own label, never one from the request. 404 while the organization has not installed the kind, 409 for a resource already linked, 422 for a kind that is turned off or has nothing to link and for a resource that is not offered (the same words for one that does not exist). Writes an audit event (kind integration, action set) on the organization. Needs ProjectIntegrations: Create in the project (a Project Manager)." + never,
+			Permission:  projectIntegrationsCreate, DefaultStatus: http.StatusCreated,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Create) }},
+		{server.Operation{
+			OperationID: "delete-project-integration-link", Method: http.MethodDelete, Path: server.ProjectIntegrationLinkPath,
+			Summary:     "Unlink a resource from the project",
+			Description: "Removes one link of the project; 404 for a link the project does not have. Writes an audit event (kind integration, action delete) on the organization. Needs ProjectIntegrations: Delete in the project (a Project Manager)." + never,
+			Permission:  projectIntegrationsDelete,
+		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Delete) }},
+	} {
+		x.op.Tags = []string{"project-integrations"}
 		if err := x.h(router, x.op); err != nil {
 			return err
 		}
