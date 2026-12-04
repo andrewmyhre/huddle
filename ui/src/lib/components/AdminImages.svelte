@@ -492,10 +492,6 @@
 	input[type='text'],
 	textarea {
 		font: inherit;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--page);
 		color: inherit;
 		box-sizing: border-box;
 		width: 100%;

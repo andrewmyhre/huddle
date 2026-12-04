@@ -624,10 +624,6 @@
 	.field select {
 		font: inherit;
 		min-height: 44px;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: var(--ink);
 		max-width: 30rem;
 		width: 100%;

@@ -749,11 +749,7 @@
 
 	form input {
 		min-height: 44px;
-		padding: 0 var(--space-s, 0.5rem);
 		font: inherit;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-m, 8px);
-		background: transparent;
 		color: inherit;
 	}
 
