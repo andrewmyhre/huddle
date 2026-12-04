@@ -1061,3 +1061,62 @@ describe('rerouting a link by its ends', () => {
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { position: 0 }));
 	});
 });
+
+describe('canvas drags do not select text (IMM-3050)', () => {
+	const root = () => document.documentElement.classList.contains('drag-no-select');
+	const down = async (el: Element, init: PointerEventInit = {}) => !(await fireEvent.pointerDown(el, { pointerId: 1, button: 0, ...init }));
+
+	afterEach(() => document.documentElement.classList.remove('drag-no-select'));
+
+	it('prevents the default of a pointerdown on the background, a card handle and an output', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		expect(await down(canvas)).toBe(true);
+		await fireEvent.pointerUp(canvas, { pointerId: 1 });
+		expect(await down(node('[data-handle="s1"]'))).toBe(true);
+		await fireEvent.pointerUp(canvas, { pointerId: 1 });
+		expect(await down(node('[data-node="out"][data-step="s1"]'))).toBe(true);
+	});
+
+	it('leaves a form field inside the canvas alone, and a non-primary button', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		expect(await down(node('input.title'))).toBe(false);
+		expect(root()).toBe(false);
+		expect(await down(canvas, { button: 2 })).toBe(false);
+		expect(root()).toBe(false);
+	});
+
+	it('marks the page unselectable during a drag and clears it on pointerup', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		expect(root()).toBe(false);
+		await fireEvent.pointerDown(node('[data-handle="s1"]'), { pointerId: 1, button: 0 });
+		expect(root()).toBe(true);
+		await fireEvent.pointerUp(canvas, { pointerId: 1 });
+		expect(root()).toBe(false);
+	});
+
+	it('clears it on pointercancel', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		expect(root()).toBe(true);
+		await fireEvent.pointerCancel(canvas, { pointerId: 1 });
+		expect(root()).toBe(false);
+	});
+
+	it('clears it when the canvas is torn down mid-drag', async () => {
+		stub();
+		const { unmount } = mount(true);
+		const canvas = await ready();
+		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		expect(root()).toBe(true);
+		unmount();
+		expect(root()).toBe(false);
+	});
+});

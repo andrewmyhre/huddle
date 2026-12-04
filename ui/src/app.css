@@ -544,3 +544,10 @@ main {
 		bottom: calc(8px + 4.5rem + env(safe-area-inset-bottom, 0px));
 	}
 }
+
+/* IMM-3050: while a canvas drag is held the whole page is unselectable, so a drag that leaves the canvas selects nothing. */
+:root.drag-no-select,
+:root.drag-no-select * {
+	user-select: none;
+	-webkit-user-select: none;
+}
