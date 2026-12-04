@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { RepoOutcome } from './repoClone.js';
 import type { SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { create } from '@bufbuild/protobuf';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -3334,5 +3335,53 @@ describe('the session skills plugin (IMM-2879)', () => {
     runner.start();
     expect(fake.calls[0].options.plugins).toBeUndefined();
     await runner.stop();
+  });
+
+  describe('linked repositories (IMM-3051)', () => {
+    type Sys = { append?: string } | string | undefined;
+    const outs: RepoOutcome[] = [
+      { repository: 'o/a', path: '/repos/a', status: 'cloned', reason: '' },
+      { repository: 'o/b', path: '/repos/b', status: 'updated', reason: '' },
+      { repository: 'o/c', path: '/repos/c', status: 'failed', reason: 'auth failed' },
+    ];
+    const make = (opts: Omit<RunnerOptions, 'cwd'>, repos: RepoOutcome[]) => {
+      const fake = fakeQuery();
+      const runner = new Runner(makeMapper(), { cwd: '/work', model: 'test-model', ...opts }, () => undefined, fake.queryFn);
+      runner.setRepos(repos);
+      runner.start();
+      const o = fake.calls[0].options as { systemPrompt?: Sys; additionalDirectories?: string[] };
+      return o;
+    };
+
+    it('tells the agent where repositories are, and lists failures, in the appended prompt', () => {
+      const o = make({ instructions: 'Reply in French.' }, outs);
+      const append = (o.systemPrompt as { append: string }).append;
+      expect(append).toContain('Reply in French.');
+      expect(append).toContain('cloned under /repos: /repos/a, /repos/b. See session.md.');
+      expect(append).toContain('Not cloned (do not retry blindly): o/c; see session.md');
+      expect(append).not.toContain('auth failed');
+    });
+
+    it('sets the prompt from the line alone when there are no instructions', () => {
+      const o = make({}, outs);
+      expect((o.systemPrompt as { append: string }).append).toContain('/repos/a');
+    });
+
+    it('adds the line after a profile prompt too', () => {
+      const o = make({ profile: 'coder', profilePrompt: 'PROFILE', instructions: 'Reply in French.' }, outs);
+      expect(o.systemPrompt).toEqual(expect.stringMatching(/^PROFILE\n\nReply in French\.\n\nLinked GitHub repositories are cloned under \/repos: \/repos\/a, \/repos\/b\./));
+    });
+
+    it('adds only usable clones to additionalDirectories', () => {
+      expect(make({}, outs).additionalDirectories).toEqual(['/usr/share/huddle/agent-docs', '/tmp/huddle-agent', '/repos/a', '/repos/b']);
+    });
+
+    it('adds no line and no directory when nothing cloned', () => {
+      const o = make({}, [outs[2]]);
+      expect(o.systemPrompt).toBeUndefined();
+      expect(o.additionalDirectories).toEqual(['/usr/share/huddle/agent-docs', '/tmp/huddle-agent']);
+      const p = make({ profile: 'coder', profilePrompt: 'PROFILE' }, [outs[2]]);
+      expect(p.systemPrompt).toBe('PROFILE');
+    });
   });
 });
