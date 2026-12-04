@@ -987,16 +987,17 @@
 				<label class="field">Condition: when to choose it<textarea rows="3" maxlength="1000" bind:value={condition}></textarea></label>
 			{/if}
 			{#if !o.isNew}
-			<label class="field">
-				Next step
-				<select value={target} onchange={(e) => (target = e.currentTarget.value)}>
-					<option value="">{o.isNew || o.answer ? 'Follows Any' : 'No link (the run ends)'}</option>
-					{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-					<option value="end">Ends the run</option>
-				</select>
-			</label>
+				<label class="field">
+					Next step
+					<select value={target} onchange={(e) => (target = e.currentTarget.value)}>
+						<option value="">{o.answer ? 'Follows Any' : 'No link (the run ends)'}</option>
+						{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+						<option value="end">Ends the run</option>
+					</select>
+				</label>
 			{:else}
-				<p class="field-note">Drag from the new output to a step to link it. Until then it follows Any.</p>
+				{@const any = linkOf(o.step.id, null)}
+				<p class="field-note">Drag from the new output to a step to link it. Until then {any ? `it follows Any (${targetName(any.to_step_id)}).` : 'the run ends here.'}</p>
 			{/if}
 			{#if outputError}<p class="error" role="alert">{outputError}</p>{/if}
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}

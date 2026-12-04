@@ -161,6 +161,23 @@ describe('answers', () => {
 		expect(node('[data-answer="a-done"]').classList.contains('fresh')).toBe(false);
 	});
 
+	it('the new-answer note says where an unlinked answer goes: Any\u2019s target, or the end when Any is unlinked', async () => {
+		linkList = [];
+		stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer to Code' }));
+		expect(screen.getByText(/Until then the run ends here\./)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		cleanup();
+		linkList = [linkRow({ id: 'any1', answer_id: null, to_step_id: 's2' })];
+		stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer to Code' }));
+		expect(screen.getByText(/Until then it follows Any \(Check\)\./)).toBeTruthy();
+	});
+
 	it('an existing output keeps its Next step select in its own dialog', async () => {
 		stub();
 		mount(true);
