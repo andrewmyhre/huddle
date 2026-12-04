@@ -401,3 +401,29 @@ func TestGitHubSessionAccessOverPostgres(t *testing.T) {
 		}
 	}
 }
+
+// Every form of the credential that can reach the harness is scrubbed, and the
+// harness is told to redact the two env values that carry it.
+// Kills: dropping the base64 form, the extraheader or the raw token from
+// apply's scrub values (assertion on the scrubbed text).
+func TestGitHubLaunchScrubsEveryForm(t *testing.T) {
+	g := gitHubLaunch{token: "ghs_secretTOKEN123"}
+	env := map[string]string{}
+	names, values := g.apply(env)
+	b64 := base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_secretTOKEN123"))
+	for _, n := range []string{GitHubTokenEnv, "GIT_CONFIG_VALUE_0"} {
+		if !contains(names, n) {
+			t.Errorf("redaction names %v lack %s", names, n)
+		}
+	}
+	scrub := newLabScrubber(values...)
+	for what, form := range map[string]string{"header": "Authorization: basic " + b64, "base64": b64, "raw token": "ghs_secretTOKEN123"} {
+		got := scrub.text("before " + form + " after")
+		if strings.Contains(got, b64) || strings.Contains(got, "ghs_secretTOKEN123") || !strings.HasPrefix(got, "before ") {
+			t.Errorf("%s survived the scrubber: %q", what, got)
+		}
+	}
+	if got := scrub.text("Authorization: basic " + b64); strings.Contains(got, "Authorization: basic "+b64) {
+		t.Errorf("the whole header survived: %q", got)
+	}
+}

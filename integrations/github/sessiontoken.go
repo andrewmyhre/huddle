@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.uber.org/zap"
+
 	"github.com/andrewmyhre/huddle/integrations"
 )
 
@@ -55,13 +57,10 @@ func (g *GitHub) SessionToken(ctx context.Context, h integrations.Host, cfg inte
 	}
 	opts := TokenOptions{Permissions: SessionPermissions}
 	var ids []int64
-	var names []string
 	for _, r := range repos {
-		_, name, ok := splitRepo(r.FullName)
-		if !ok {
+		if _, _, ok := splitRepo(r.FullName); !ok {
 			return Token{}, errors.New("github: a linked repository has an invalid name")
 		}
-		names = append(names, name)
 		if n, err := strconv.ParseInt(strings.TrimSpace(r.ExternalID), 10, 64); err == nil && n > 0 {
 			ids = append(ids, n)
 		}
@@ -69,7 +68,23 @@ func (g *GitHub) SessionToken(ctx context.Context, h integrations.Host, cfg inte
 	if len(ids) == len(repos) {
 		opts.RepositoryIDs = ids
 	} else {
-		opts.Repositories = names
+		// By name only the name half is sent, so a link whose owner is not the
+		// installation's account could name another repository of the same
+		// name that the installation also holds. Skip it, with a warning.
+		login, _ := cfg.Public["account_login"].(string)
+		_, _, _, log := g.seams()
+		for _, r := range repos {
+			owner, name, _ := splitRepo(r.FullName)
+			if login != "" && !strings.EqualFold(owner, login) {
+				log.Warn("github: a linked repository was left out of the session token: its owner is not the installation's account",
+					zap.String("repository", r.FullName))
+				continue
+			}
+			opts.Repositories = append(opts.Repositories, name)
+		}
+		if len(opts.Repositories) == 0 {
+			return Token{}, errors.New("github: no linked repository belongs to the installation's account")
+		}
 	}
 	return NewClient(app, h.HTTP()).InstallationToken(ctx, id, opts)
 }

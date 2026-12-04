@@ -14,6 +14,10 @@ import (
 	"sync"
 	"testing"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
 	"github.com/andrewmyhre/huddle/integrations"
 )
 
@@ -151,5 +155,30 @@ func TestSessionTokenRefusesWithoutAScope(t *testing.T) {
 	m.status = http.StatusUnprocessableEntity
 	if _, err := g.SessionToken(context.Background(), h, orgCfg(777, "acme", false), repo); err == nil || strings.Contains(err.Error(), "ghs_") {
 		t.Errorf("a refused mint = %v", err)
+	}
+}
+
+// By name only the name half reaches GitHub, so a link whose owner is not the
+// installation's account is left out with a warning, and a set with none left
+// mints nothing.
+// Kills: dropping the owner check (the body would name "evil-lib" too).
+func TestSessionTokenByNameSkipsForeignOwners(t *testing.T) {
+	m := newMintRecorder(t)
+	g, h := m.github(t)
+	core, logs := observer.New(zapcore.WarnLevel)
+	g.WithLogger(zap.New(core))
+	tok, err := g.SessionToken(context.Background(), h, orgCfg(777, "Acme", false),
+		[]SessionRepo{{FullName: "acme/api"}, {FullName: "evil/lib"}})
+	if err != nil || tok.Reveal() == "" {
+		t.Fatalf("mint = %v, %v", tok, err)
+	}
+	if !reflect.DeepEqual(m.bodies[0]["repositories"], []any{"api"}) {
+		t.Errorf("repositories = %v, want only [api]", m.bodies[0]["repositories"])
+	}
+	if logs.FilterMessageSnippet("left out of the session token").Len() != 1 {
+		t.Errorf("warnings = %v", logs.All())
+	}
+	if _, err := g.SessionToken(context.Background(), h, orgCfg(777, "acme", false), []SessionRepo{{FullName: "evil/lib"}}); err == nil || m.count() != 1 {
+		t.Errorf("a set with no repository of the account minted (%v, %d mints)", err, m.count())
 	}
 }
