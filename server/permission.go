@@ -279,7 +279,12 @@ const (
 	// configures, and ProjectIntegrations a project's links to it (IMM-2996,
 	// epic IMM-2989, ADR 0004). No token can hold either.
 	OrganizationIntegrations Resource = "OrganizationIntegrations" // Organization Admin (Read, Create, Patch, Delete)
-	ProjectIntegrations      Resource = "ProjectIntegrations"      // Contributor (Read); Project Manager (Create, Delete)
+	// InstallIntegrations is the install tier of an integration's config: the
+	// global Admin sets each kind's deployment-wide values (the GitHub App's
+	// id and keys) from the UI instead of the environment (IMM-3040). Read and
+	// Patch, held by the Admin alone; no token can hold it.
+	InstallIntegrations Resource = "InstallIntegrations" // Admin (Read, Patch)
+	ProjectIntegrations Resource = "ProjectIntegrations" // Contributor (Read); Project Manager (Create, Delete)
 	// OrganizationEmail is an organization's email backend and its test send
 	// (IMM-2753, epic IMM-2752).
 	OrganizationEmail Resource = "OrganizationEmail" // Organization Admin (Read, Patch)

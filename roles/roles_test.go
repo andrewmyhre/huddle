@@ -226,8 +226,8 @@ func TestResourceExtraVerbs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("extra verbs = %v, want %v", got, want)
 	}
-	if n := len(Resources()); n != 42 {
-		t.Errorf("%d resources, want 42", n)
+	if n := len(Resources()); n != 43 {
+		t.Errorf("%d resources, want 43", n)
 	}
 }
 
@@ -389,5 +389,34 @@ func TestIntegrationRoleMatrix(t *testing.T) {
 	}
 	if checked != 5 {
 		t.Errorf("checked %d roles with integration permissions, want 5; the control is broken", checked)
+	}
+}
+
+// TestInstallIntegrationsAdminOnly pins the permission matrix of the install
+// tier of integration config (IMM-3040): the global Admin holds Read and Patch
+// and no other role does, an Organization Owner included, and neither holds
+// Create or Delete.
+func TestInstallIntegrationsAdminOnly(t *testing.T) {
+	all := Roles()
+	checked := 0
+	for _, r := range all {
+		have := effective(all, r.Name, map[string]bool{})
+		var got []string
+		for p := range have {
+			if strings.HasPrefix(p, "InstallIntegrations: ") {
+				got = append(got, p)
+			}
+		}
+		want := []string(nil)
+		if r.Name == "Admin" {
+			want = []string{"InstallIntegrations: Patch", "InstallIntegrations: Read"}
+		}
+		if g := sorted(got); len(g)+len(want) > 0 && !reflect.DeepEqual(g, want) {
+			t.Errorf("%s holds %v, want %v", r.Name, g, want)
+		}
+		checked++
+	}
+	if checked < 6 {
+		t.Fatalf("only %d roles checked: the control is broken", checked)
 	}
 }

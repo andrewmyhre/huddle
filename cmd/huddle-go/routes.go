@@ -172,6 +172,9 @@ type deps struct {
 	organizationIntegrations *server.OrganizationIntegrationsAPI
 	// githubInstall is the GitHub App install flow (IMM-2981).
 	githubInstall *server.GitHubInstallAPI
+	// installIntegrations is the install tier of an integration's config and
+	// the GitHub App manifest flow (IMM-3040).
+	installIntegrations *server.InstallIntegrationsAPI
 	// projectIntegrations is a project's links to them (IMM-2999).
 	projectIntegrations *server.ProjectIntegrationsAPI
 	// userIntegrations is the signed-in user's own integration connections
@@ -299,6 +302,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.integrationEvents != nil, func() error { return registerIntegrationEvents(router, d.integrationEvents) }},
 		{d.organizationIntegrations != nil, func() error { return registerOrganizationIntegrations(router, d.organizationIntegrations) }},
 		{d.githubInstall != nil, func() error { return registerGitHubInstall(router, d.githubInstall) }},
+		{d.installIntegrations != nil, func() error { return registerInstallIntegrations(router, d.installIntegrations) }},
 		{d.projectIntegrations != nil, func() error { return registerProjectIntegrations(router, d.projectIntegrations) }},
 		{d.userIntegrations != nil, func() error { return registerUserIntegrations(router, d.userIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},

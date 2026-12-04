@@ -34,7 +34,7 @@ A kind lists the levels it needs, any subset of four, and a JSON Schema (draft 2
 
 | Level | Stored in | Written by | Read by |
 |---|---|---|---|
-| `global` | nowhere: deploy config at startup | the deployment | server code only (`GlobalConfig.Config`); the kinds route says present and valid, never a value |
+| `global` | the Admin's UI: `install_integrations` (public `config`, sealed `secrets_ciphertext`; migration 000100), or the deployment's environment, which wins | `PUT /api/v1/admin/integrations/{kind}`, `InstallIntegrations: Patch` (the global Admin), or the environment at startup | server code only (`GlobalConfig.Config`); the install routes and the kinds route say status and, for the stored layer, the public values, never a secret |
 | `org` | `organization_integrations` (`config`, sealed `secrets_ciphertext`) | `PUT /api/v1/orgs/{orgID}/integrations/{kind}`, `OrganizationIntegrations: Patch` | `GET`, `OrganizationIntegrations: Read` |
 | `project` | `project_integration_configs` (migration 000091, one row per project and integration; cascades with either) | `PUT /api/v1/projects/{projectID}/integrations/config/{kind}`, `ProjectIntegrations: Create` (nobody holds Patch); `DELETE` needs Delete | `GET` the same path, and `configurable` on the project list, `ProjectIntegrations: Read` |
 | `user` | columns `config` and `config_secrets_ciphertext` of `user_integration_connections` | `PUT /api/v1/me/integrations/{connectionID}` (Authenticated, own connection only) | `GET /api/v1/me/integrations` |
@@ -45,7 +45,26 @@ Each level's secrets are one JSON object sealed as one secretbox bound to the ro
 
 A kind that does not list the org level can still be installed (and so enabled and required) with an empty config; any property is 422.
 
-**Global config** comes from the environment only, read once at startup for each registered kind that lists `global`: `HUDDLE_INTEGRATION_<KIND>_CONFIG` (JSON object), `HUDDLE_INTEGRATION_<KIND>_SECRETS` (JSON object of strings) or, when that is empty, `HUDDLE_INTEGRATION_<KIND>_SECRETS_FILE` (a mounted file with the same object). It is checked like any level. A kind whose supplied config fails is held as invalid (logged with the reason, no secret value) and does not stop the server. A user connection for the user level needs the connection row, so a kind whose user level has settings but no provider sign-in would need a connection-less row, which is not built.
+**Global config** (the deployment's own settings, such as the GitHub App's keys) has two layers, for each registered kind that lists `global`. The Admin sets the stored layer from the UI (see *Install-level config* below). The environment layer is read once at startup: `HUDDLE_INTEGRATION_<KIND>_CONFIG` (JSON object), `HUDDLE_INTEGRATION_<KIND>_SECRETS` (JSON object of strings) or, when that is empty, `HUDDLE_INTEGRATION_<KIND>_SECRETS_FILE` (a mounted file with the same object). **The environment wins**: while it supplies anything for a kind (even something invalid), the stored layer is ignored for that kind, the UI says "set by the deployment" and a save is 409. Either layer is checked like any level. A kind whose supplied config fails is held as invalid (logged with the reason, no secret value) and does not stop the server. The kinds route and the install routes say why: each property and the keyword it failed on (for example `/app_id: pattern`), or the kind's own message, never a value. A user connection for the user level needs the connection row, so a kind whose user level has settings but no provider sign-in would need a connection-less row, which is not built.
+
+## Install-level config (IMM-3040)
+
+The Admin sets a kind's global config from *Settings, Integrations* (`ui/src/lib/components/AdminIntegrations.svelte`) instead of the environment, the cluster's sealed secrets and a restart. Every route is global and needs `InstallIntegrations` (Read or Patch), held by the global Admin alone (no organization role, no token; `roles.TestInstallIntegrationsAdminOnly` and `cmd/huddle-go` `TestInstallIntegrationRoutesRefuseTheWrongVerb` pin the matrix).
+
+| Route | Permission | Notes |
+|---|---|---|
+| `GET /api/v1/admin/integrations` | `InstallIntegrations: Read` | every registered kind that lists `global`: schema, status, stored public values, `secrets_set` |
+| `GET /api/v1/admin/integrations/{kind}` | `InstallIntegrations: Read` | one kind; 404 for an unknown kind or one without the level |
+| `PUT /api/v1/admin/integrations/{kind}` | `InstallIntegrations: Patch` | `{config, secrets}`; replaces the public values, keeps a secret the request leaves out; 422 names each property and keyword; 409 while the environment supplies the kind |
+| `DELETE /api/v1/admin/integrations/{kind}` | `InstallIntegrations: Patch` | removes the stored layer; 404 when nothing is stored; 409 while the environment supplies the kind |
+| `POST /api/v1/admin/integrations/github/manifest` | `InstallIntegrations: Patch` | starts the App manifest flow (above) |
+| `GET /api/v1/admin/integrations/github/manifest/callback` | `InstallIntegrations: Patch` | the manifest's redirect URL |
+
+`status` is `{state, source, reason, locked}`: `state` is `not_configured`, `set_by_deployment` (the environment supplies a valid config; `locked` is true and every edit is refused), `configured` (the stored layer is in use) or `invalid` (what was supplied was refused; `reason` says on which property and keyword). A kind the environment supplies shows no stored values.
+
+**Storage.** One row per kind in `install_integrations`: the public JSON `config` and the secret values as one secretbox in `secrets_ciphertext`, sealed with the credentials key under the domain `huddle-go/install-integration/v1:` plus the kind and the column, so a box moved to another kind, column or level (`huddle-go/org-integration/v1:`, `huddle-go/project-integration/v1:`, `huddle-go/user-integration/v1:`) does not open. Each save and removal writes `instance_audit_events` (kind `integration`, action `patch` or `delete`, the kind as subject, and in the detail the names, never the values, of the secrets set). A save goes through the same machinery as every level (`resolveLevel`: undeclared names, secrets in `config`, the whole document against the schema, then the kind's own `Validate`, with secrets redacted from every message).
+
+**Live reload.** After the transaction commits, the save hands the document to `integrations.GlobalConfig.SetStored`, which replaces that kind's whole `Config` under a lock, so the next `GlobalConfig.Config` call (the GitHub integration reads it on every use) returns the new value with no restart. A reader that already holds a `Config` keeps the old one. At startup `InstallIntegrationsAPI.Load` reads every row back (a box that does not open is logged and leaves the kind not configured). The api runs as one replica (`deploy/dev/api.yaml`); a second replica would read a save only at its next start.
 
 ## Requires
 
@@ -53,7 +72,7 @@ A kind that does not list the org level can still be installed (and so enabled a
 
 ## Kinds
 
-`GET .../integrations/kinds` is what the settings screens draw from: for each registered kind, `{kind, name, description, icon, docs_url, auth_model, linkable, levels, requires, global}`. `levels` is the levels the kind lists, widest first, each `{level, schema}` with the JSON Schema as written; `requires` the kinds it needs first; `global` (only for a kind that lists the level) is `{present, valid}`. `linkable` says the kind implements `integrations.Linker`. The list is empty until a story registers an integration, and the screens say so.
+`GET .../integrations/kinds` is what the settings screens draw from: for each registered kind, `{kind, name, description, icon, docs_url, auth_model, linkable, levels, requires, global}`. `levels` is the levels the kind lists, widest first, each `{level, schema}` with the JSON Schema as written; `requires` the kinds it needs first; `global` (only for a kind that lists the level) is `{present, valid, source, reason}`: `source` is `env` or `stored`, and `reason` says what a refused config failed on. `linkable` says the kind implements `integrations.Linker`. The list is empty until a story registers an integration, and the screens say so.
 
 ## Project links (IMM-2999)
 
@@ -100,7 +119,7 @@ Not here: the connection test (`/{kind}/test`).
 
 Kind `github`, auth model `app_install` (`integrations/github`). The deployment owns one GitHub App; an organization only binds an installation of it.
 
-**Operator setup.** Create a GitHub App with these repository permissions: pull requests read, checks read, metadata read, contents read and write (write is for the push token in a later story). Pull requests may be raised to write for that token too (ADR 0004 section 8.2: contents read/write and pull requests only), and the App must never hold the `workflows` permission. Subscribe it to the webhook events `pull_request`, `check_suite`, `check_run` and `repository` (renames). For the branch protection check, add the repository permission Administration: read (optional: without it the check reads `unknown` unless a ruleset applies). Then set, on the api:
+**Operator setup.** The quickest path is the install admin UI (*Settings, Integrations, Create GitHub App*, below): one click creates the App with exactly the right permissions and events and stores its keys, with no environment variables, sealed secrets or restart. The rest of this paragraph is the manual and GitOps alternative. Create a GitHub App with these repository permissions: pull requests read, checks read, metadata read, contents read and write (write is for the push token in a later story). Pull requests may be raised to write for that token too (ADR 0004 section 8.2: contents read/write and pull requests only), and the App must never hold the `workflows` permission. Subscribe it to the webhook events `pull_request`, `check_suite`, `check_run` and `repository` (renames). For the branch protection check, add the repository permission Administration: read (optional: without it the check reads `unknown` unless a ruleset applies). Then set, on the api:
 
 | Variable | Holds |
 |---|---|
@@ -136,9 +155,20 @@ A session of a project with linked repositories under an enabled, installed, not
 - *No refresh.* A running pod's token expires after one hour and is not refreshed: pushes then fail with 401 until a resume or restart mints a new one. When narrowing by name, a link whose owner is not the installation's `account_login` (case-insensitive) is left out with a warn log, since only the name half is sent.
 - *Weaker than the tools.* A leaked token is valid for an hour and only for the linked repositories; require branch protection on their default branches (the link check warns when it is absent).
 
-### Registering the App on GitHub (operator, IMM-2981)
+### Creating the App from the UI (IMM-3040)
 
-Create the App once per deployment at GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; for an organization-owned App use the organization's settings). With `https://<huddle host>` the public address of the deployment:
+This is the default way to set the GitHub App up. It needs the deployment's public address (`HUDDLE_PUBLIC_URL`, an https URL GitHub can reach), and the signed-in user must be the global Admin.
+
+1. Open *Settings, Integrations* and press **Create GitHub App**. Optionally name the GitHub organization that should own the App; leave it empty for your own account.
+2. `POST /api/v1/admin/integrations/github/manifest` (`InstallIntegrations: Patch`) answers with GitHub's new-App URL, a one-time `state` and a `manifest` form field. The manifest is built from the public address: name `Huddle <host>` (or the name given), homepage the address, webhook `<address>/api/v1/integrations/github/events`, redirect URL `<address>/api/v1/admin/integrations/github/manifest/callback`, callback and setup URLs `<address>/api/v1/integrations/github/setup`, `request_oauth_on_install` and `setup_on_update` on, public, the permissions `metadata: read`, `contents: write`, `pull_requests: write`, `checks: read`, `statuses: read`, `issues: write`, `administration: read` (never `workflows`) and the events `pull_request`, `check_suite`, `check_run`, `repository`. The page posts that form to GitHub as a normal navigation.
+3. GitHub asks the Admin to confirm the App's name, creates it, and sends the browser to the redirect URL with a one-time `code` and the `state`. `GET .../github/manifest/callback` consumes the state (a database nonce like the install flow's: only its SHA-256 is stored in `integration_manifest_states`, bound to the Admin and valid for 30 minutes, single use; a forged, expired, replayed or another Admin's state is the same 400, and another Admin's attempt does not burn it), then exchanges the code at `POST /app-manifests/{code}/conversions` through the public-address client and stores the answer as the install-level config: `app_id` (GitHub's number as a string of digits), `app_slug`, `client_id` and the sealed `private_key`, `webhook_secret` and `client_secret`. It redirects to `/settings/integrations?github=<code>` (`created`, `set_by_deployment`, `github_unavailable`, `app_invalid`). If GitHub made the App but its answer fails the schema, nothing is stored and the page says to delete the App on GitHub and start again.
+4. The App is live at once. Organizations then press **Install on GitHub** as before.
+
+The flow refuses (409) while the environment supplies the GitHub config, and while the deployment has no public address. While a valid App is stored, starting is 409 naming it unless the body says `replace: true` (the UI asks the Admin to confirm: the old App's installations stop working); the state records the confirmation and the callback honours only that, answering `?github=replace_not_confirmed` otherwise. The public address must be https (http only for localhost), and GitHub's code must be URL-safe (`^[A-Za-z0-9_-]+$`) before it is put in a path. Saves and removals are serialised with applying them to the live config, so it always matches the last committed row; a row that commits but cannot be applied (the environment took the kind over) is logged and the call still succeeds.
+
+### Registering the App on GitHub by hand (operator, IMM-2981)
+
+The manual alternative to the UI flow above, and the GitOps one: create the App once per deployment at GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; for an organization-owned App use the organization's settings). With `https://<huddle host>` the public address of the deployment:
 
 | GitHub field | Value |
 |---|---|
@@ -155,7 +185,7 @@ Create the App once per deployment at GitHub (Settings, Developer settings, GitH
 | Subscribe to events | Pull request, Check suite, Check run |
 | Where can this App be installed | Any account (each organization installs it on its own account) |
 
-Then generate a private key (a PEM file) and a client secret, note the App ID and the Client ID, and set `HUDDLE_INTEGRATION_GITHUB_CONFIG` (`app_id`, `app_slug`, `client_id`; optional `web_base_url` for the OAuth endpoints, default `https://github.com`, or for GitHub Enterprise Server the `api_base_url` without `/api/v3`) and `HUDDLE_INTEGRATION_GITHUB_SECRETS` (`private_key`, `webhook_secret`, `client_secret`) on the api as above. `client_id` and `client_secret` are set together; without them an admin cannot start an install (409). The Setup URL and the webhook URL are the two addresses GitHub calls; both must be reachable from GitHub.
+Then generate a private key (a PEM file) and a client secret, note the App ID and the Client ID (`app_id` is the digits as a string), and either enter them on *Settings, Integrations* or set `HUDDLE_INTEGRATION_GITHUB_CONFIG` (`app_id`, `app_slug`, `client_id`; optional `web_base_url` for the OAuth endpoints, default `https://github.com`, or for GitHub Enterprise Server the `api_base_url` without `/api/v3`) and `HUDDLE_INTEGRATION_GITHUB_SECRETS` (`private_key`, `webhook_secret`, `client_secret`) on the api as above. `client_id` and `client_secret` are set together; without them an admin cannot start an install (409). The Setup URL and the webhook URL are the two addresses GitHub calls; both must be reachable from GitHub.
 
 ### The install flow (IMM-2981)
 

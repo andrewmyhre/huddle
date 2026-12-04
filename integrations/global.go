@@ -3,9 +3,11 @@ package integrations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Global config (IMM-3025): the deployment's own settings for a kind that
@@ -24,6 +26,14 @@ import (
 // A value is checked against the kind's global schema and its own Validate.
 // A kind whose value does not pass is held as invalid and its config is not
 // offered; it does not stop the server.
+//
+// IMM-3040: the Admin can also set a kind's global config from the UI. That
+// config is stored (sealed) by the server package and handed here with
+// SetStored, at startup and on every save, so a save takes effect without a
+// restart. The environment wins: while it supplies anything for a kind, the
+// stored config is not used and SetStored refuses (ErrSetByDeployment). A
+// GlobalConfig is safe for concurrent use; a reload replaces a kind's whole
+// Config (the maps a reader holds are never changed).
 
 // GlobalStatus is all an API may say about a kind's global config.
 type GlobalStatus struct {
@@ -33,13 +43,34 @@ type GlobalStatus struct {
 	Present bool
 	// Valid: what was supplied passed the schema and the kind's own checks.
 	Valid bool
+	// Source is where the config in use came from: GlobalSourceEnv (the
+	// deployment, which always wins), GlobalSourceStored (the Admin's UI) or
+	// empty when nothing was supplied.
+	Source string
+	// Reason says why a supplied config was refused: the properties and
+	// keywords it failed on ("/app_id: pattern") or the kind's own message.
+	// It never carries a value. Empty while the config is valid or absent.
+	Reason string
 }
+
+// The sources of a global config.
+const (
+	GlobalSourceEnv    = "env"
+	GlobalSourceStored = "stored"
+)
+
+// ErrSetByDeployment is returned when a stored config is offered for a kind
+// whose config the deployment supplies: the environment wins.
+var ErrSetByDeployment = errors.New("integrations: the deployment supplies this kind's global config")
 
 // GlobalConfig is the loaded global config of every kind that lists the level.
 type GlobalConfig struct {
+	mu       sync.RWMutex
 	status   map[string]GlobalStatus
 	cfg      map[string]Config
 	problems []string
+	// env marks the kinds the deployment supplied anything for.
+	env map[string]bool
 }
 
 // EnvName is the environment variable prefix of a kind's global config.
@@ -51,7 +82,7 @@ func EnvName(kind, suffix string) string {
 // LevelGlobal. getenv and readFile are os.Getenv and os.ReadFile in
 // production.
 func LoadGlobal(ctx context.Context, reg *Registry, getenv func(string) string, readFile func(string) ([]byte, error)) *GlobalConfig {
-	g := &GlobalConfig{status: map[string]GlobalStatus{}, cfg: map[string]Config{}}
+	g := &GlobalConfig{status: map[string]GlobalStatus{}, cfg: map[string]Config{}, env: map[string]bool{}}
 	for _, kind := range reg.Kinds() {
 		sc, ok := reg.Schema(kind, LevelGlobal)
 		if !ok {
@@ -60,12 +91,17 @@ func LoadGlobal(ctx context.Context, reg *Registry, getenv func(string) string, 
 		st := GlobalStatus{Required: true}
 		public, secrets, present, err := readGlobalEnv(kind, getenv, readFile)
 		st.Present = present
+		if present {
+			st.Source = GlobalSourceEnv
+			g.env[kind] = true
+		}
 		if err == nil && present {
 			err = checkGlobal(ctx, reg, kind, sc, public, secrets)
 		}
 		switch {
 		case err != nil:
-			g.problems = append(g.problems, fmt.Sprintf("%s: %v", kind, redactAll(err.Error(), secrets)))
+			st.Reason = redactAll(err.Error(), secrets)
+			g.problems = append(g.problems, fmt.Sprintf("%s: %v", kind, st.Reason))
 		case present:
 			st.Valid = true
 			g.cfg[kind] = Config{Public: public, Secrets: secrets}
@@ -145,6 +181,8 @@ func (g *GlobalConfig) Status(kind string) GlobalStatus {
 	if g == nil {
 		return GlobalStatus{}
 	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	return g.status[kind]
 }
 
@@ -154,6 +192,8 @@ func (g *GlobalConfig) Config(kind string) (Config, bool) {
 	if g == nil {
 		return Config{}, false
 	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	c, ok := g.cfg[kind]
 	return c, ok
 }
@@ -164,5 +204,107 @@ func (g *GlobalConfig) Problems() []string {
 	if g == nil {
 		return nil
 	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	return append([]string(nil), g.problems...)
+}
+
+// SetByDeployment reports whether the environment supplies anything for kind,
+// in which case a stored config is ignored and an edit is refused.
+func (g *GlobalConfig) SetByDeployment(kind string) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.env[kind]
+}
+
+// Check validates a global document for kind without storing it: the schema
+// (public values and secrets together) and the kind's own Validate. The error
+// names properties and keywords or the kind's own message, never a value. A
+// kind that does not list the global level is ErrUnknownKind.
+func Check(ctx context.Context, reg *Registry, kind string, public map[string]any, secrets map[string]string) error {
+	sc, ok := reg.Schema(kind, LevelGlobal)
+	if !ok {
+		return fmt.Errorf("%w: %q has no global level", ErrUnknownKind, kind)
+	}
+	if err := checkGlobal(ctx, reg, kind, sc, public, secrets); err != nil {
+		return errors.New(redactAll(err.Error(), secrets))
+	}
+	return nil
+}
+
+// SetStored makes the Admin's stored config the one in use for kind, live: the
+// next Config call returns it. It is checked like the environment's; a
+// refused config leaves the kind held as invalid, with the reason, and offers
+// nothing. It returns ErrSetByDeployment, changing nothing, while the
+// environment supplies the kind. public and secrets must not be changed
+// afterwards.
+func (g *GlobalConfig) SetStored(ctx context.Context, reg *Registry, kind string, public map[string]any, secrets map[string]string) error {
+	if g == nil {
+		return errors.New("integrations: no global config")
+	}
+	sc, ok := reg.Schema(kind, LevelGlobal)
+	if !ok {
+		return fmt.Errorf("%w: %q has no global level", ErrUnknownKind, kind)
+	}
+	if g.SetByDeployment(kind) {
+		return ErrSetByDeployment
+	}
+	if public == nil {
+		public = map[string]any{}
+	}
+	if secrets == nil {
+		secrets = map[string]string{}
+	}
+	err := checkGlobal(ctx, reg, kind, sc, public, secrets)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := GlobalStatus{Required: true, Present: true, Source: GlobalSourceStored}
+	if err != nil {
+		st.Reason = redactAll(err.Error(), secrets)
+		delete(g.cfg, kind)
+	} else {
+		st.Valid = true
+		g.cfg[kind] = Config{Public: public, Secrets: secrets}
+	}
+	g.status[kind] = st
+	g.problems = withoutKind(g.problems, kind)
+	if err != nil {
+		g.problems = append(g.problems, fmt.Sprintf("%s: %v", kind, st.Reason))
+		sort.Strings(g.problems)
+	}
+	return nil
+}
+
+// ClearStored drops the stored config of kind, so the kind reads as not
+// configured. It returns ErrSetByDeployment, changing nothing, while the
+// environment supplies the kind.
+func (g *GlobalConfig) ClearStored(reg *Registry, kind string) error {
+	if g == nil {
+		return errors.New("integrations: no global config")
+	}
+	if _, ok := reg.Schema(kind, LevelGlobal); !ok {
+		return fmt.Errorf("%w: %q has no global level", ErrUnknownKind, kind)
+	}
+	if g.SetByDeployment(kind) {
+		return ErrSetByDeployment
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.cfg, kind)
+	g.status[kind] = GlobalStatus{Required: true}
+	g.problems = withoutKind(g.problems, kind)
+	return nil
+}
+
+func withoutKind(problems []string, kind string) []string {
+	var out []string
+	for _, p := range problems {
+		if !strings.HasPrefix(p, kind+": ") {
+			out = append(out, p)
+		}
+	}
+	return out
 }

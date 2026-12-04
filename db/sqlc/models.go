@@ -84,6 +84,16 @@ type HuddleMailSend struct {
 	CreatedAt      pgtype.Timestamptz
 }
 
+type InstallIntegration struct {
+	Kind              string
+	Config            []byte
+	SecretsCiphertext []byte
+	SecretsVersion    int32
+	UpdatedBy         string
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+}
+
 type InstallPermissionRule struct {
 	ID          pgtype.UUID
 	ToolName    string
@@ -140,6 +150,16 @@ type IntegrationInstallState struct {
 	CreatedAt      pgtype.Timestamptz
 	ExpiresAt      pgtype.Timestamptz
 	UsedAt         pgtype.Timestamptz
+}
+
+type IntegrationManifestState struct {
+	StateHash        []byte
+	UserID           string
+	Kind             string
+	CreatedAt        pgtype.Timestamptz
+	ExpiresAt        pgtype.Timestamptz
+	UsedAt           pgtype.Timestamptz
+	ReplaceConfirmed bool
 }
 
 type IntegrationOutbox struct {

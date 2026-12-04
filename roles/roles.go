@@ -165,6 +165,8 @@ func Resources() []server.ResourceDef {
 		// organization installed.
 		{Name: "OrganizationIntegrations"},
 		{Name: "ProjectIntegrations"},
+		// The Admin's install-wide integration config (IMM-3040).
+		{Name: "InstallIntegrations"},
 		// The floor grants only the global Admin makes (IMM-2914, epic
 		// IMM-2913).
 		{Name: "InstallEgressGrants"},
@@ -368,6 +370,10 @@ func Roles() []coredb.RoleDef {
 				// and who is in each (IMM-2931): metadata only, read-only,
 				// the Admin's alone. It reads no session content.
 				"InstallDirectory: Read",
+				// The install tier of an integration's config (IMM-3040):
+				// the deployment's GitHub App keys, set from the UI. The
+				// Admin's alone; the secrets are write-only.
+				"InstallIntegrations: Read", "InstallIntegrations: Patch",
 				// The install-wide providers (IMM-2727): instance
 				// configuration with a write-only credential, so the Admin
 				// still reads no organization's provider.

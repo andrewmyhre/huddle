@@ -5,7 +5,7 @@ import type { SectionMenuItem } from '$lib/sectionMenu';
  * The Settings section's pages (IMM-2941): today's Admin tabs as menu entries, each at `/settings/<segment>`.
  * The seven the design names come first, in its order; the rest are today's other Admin tabs, kept so nothing is lost.
  */
-export type SettingsTabKey = 'organizations' | 'users' | 'images' | 'mcp' | 'skills' | 'providers' | 'tokens' | 'profiles' | 'permissions' | 'directory' | 'floor' | 'activity';
+export type SettingsTabKey = 'organizations' | 'users' | 'images' | 'mcp' | 'skills' | 'providers' | 'integrations' | 'tokens' | 'profiles' | 'permissions' | 'directory' | 'floor' | 'activity';
 
 export const SETTINGS_TABS: { key: SettingsTabKey; segment: string; label: string }[] = [
 	{ key: 'organizations', segment: 'organizations', label: 'Organizations' },
@@ -14,6 +14,7 @@ export const SETTINGS_TABS: { key: SettingsTabKey; segment: string; label: strin
 	{ key: 'mcp', segment: 'mcp-servers', label: 'MCP Servers' },
 	{ key: 'skills', segment: 'skills', label: 'Skills' },
 	{ key: 'providers', segment: 'providers', label: 'Providers' },
+	{ key: 'integrations', segment: 'integrations', label: 'Integrations' },
 	{ key: 'tokens', segment: 'tokens', label: 'Tokens' },
 	{ key: 'profiles', segment: 'profiles', label: 'Profiles' },
 	{ key: 'permissions', segment: 'permissions', label: 'Permissions' },

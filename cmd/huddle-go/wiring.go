@@ -233,6 +233,7 @@ func specDeps(cd app.Deps) deps {
 		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
 		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
 		githubInstall:            server.NewGitHubInstallAPI(nil, nil, nil, nil),
+		installIntegrations:      server.NewInstallIntegrationsAPI(nil, nil, nil, nil, "", nil),
 		projectIntegrations:      server.NewProjectIntegrationsAPI(nil, nil, nil, nil),
 		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
@@ -602,6 +603,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 			d.githubInstall = server.NewGitHubInstallAPI(pool, gh, d.authorizer, log)
 		}
 	}
+	// The Admin sets a kind's global config from the UI (IMM-3040): stored,
+	// sealed, loaded here and live on every save. The environment still wins.
+	d.installIntegrations = server.NewInstallIntegrationsAPI(pool, box, integrationKinds, integrationGlobal, cfg.PublicURL, log)
+	d.installIntegrations.Load(context.Background())
 	// The project links (IMM-2999) read the same registry.
 	d.projectIntegrations = server.NewProjectIntegrationsAPI(pool, box, integrationKinds, log)
 	// A person's own connections to them (IMM-3002), sealed with the same key.

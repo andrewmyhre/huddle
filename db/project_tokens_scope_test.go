@@ -119,7 +119,7 @@ func TestGrantableTokenPermissionsPerScope(t *testing.T) {
 // token holds no session or file content (decision 1 of IMM-2836).
 func TestNoScopeGrantsTheNeverList(t *testing.T) {
 	t.Parallel()
-	never := []string{"Secrets", "RoleBindings", "ProjectEgress", "ProjectMCPServers", "Skills", "PermissionRules", "OrganizationPermissionRules", "InstallPermissionRules", "InstallEgressGrants", "InstallDirectory", "OrganizationEmail", "OrganizationMCPServers", "AccessReviews", "Providers", "UserInvitation"}
+	never := []string{"Secrets", "RoleBindings", "ProjectEgress", "ProjectMCPServers", "Skills", "PermissionRules", "OrganizationPermissionRules", "InstallPermissionRules", "InstallEgressGrants", "InstallDirectory", "InstallIntegrations", "OrganizationEmail", "OrganizationMCPServers", "AccessReviews", "Providers", "UserInvitation"}
 	for _, scope := range []TokenScope{TokenScopeProject, TokenScopeOrganization, TokenScopeInstall} {
 		for _, p := range GrantableTokenPermissionsFor(scope) {
 			res, verb, _ := SplitTokenPermission(p)

@@ -34,7 +34,7 @@ describe('the Settings layout (IMM-2941)', () => {
 		expect(screen.getByText('the page')).toBeTruthy();
 		expect(await within(menu()).findByRole('link', { name: 'Tokens' })).toBeTruthy();
 		expect(within(menu()).getByRole('button', { name: /Back/ })).toBeTruthy();
-		expect(names()).toEqual(['Organizations', 'Users', 'Images', 'MCP Servers', 'Skills', 'Providers', 'Tokens', 'Profiles', 'Permissions', 'Directory', 'Protected namespaces', 'Activity']);
+		expect(names()).toEqual(['Organizations', 'Users', 'Images', 'MCP Servers', 'Skills', 'Providers', 'Integrations', 'Tokens', 'Profiles', 'Permissions', 'Directory', 'Protected namespaces', 'Activity']);
 	});
 
 	it('marks Organizations for the bare address and the section the path names otherwise', async () => {

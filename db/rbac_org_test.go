@@ -162,6 +162,7 @@ func TestOrganizationRolesGrantExactly(t *testing.T) {
 		"AccessReviews: Create", "ActivityCounts: Read",
 		"HarnessImages: Create", "HarnessImages: Delete", "HarnessImages: Patch", "HarnessImages: Read",
 		"InstallDirectory: Read", "InstallEgressGrants: Create", "InstallEgressGrants: Delete", "InstallEgressGrants: Read",
+		"InstallIntegrations: Patch", "InstallIntegrations: Read",
 		"InstallMCPServers: Create", "InstallMCPServers: Delete", "InstallMCPServers: Patch", "InstallMCPServers: Read",
 		"InstallPermissionRules: Create", "InstallPermissionRules: Delete", "InstallPermissionRules: Read",
 		"InstallProfiles: Create", "InstallProfiles: Delete", "InstallProfiles: Patch", "InstallProfiles: Read",
