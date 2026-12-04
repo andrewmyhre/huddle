@@ -39,23 +39,26 @@ func TestOrganizationEmailOverPostgres(t *testing.T) {
 	if _, err := a.Set(sctx, in); err != nil {
 		t.Fatalf("set: %v", err)
 	}
-	row, err := q.GetOrganizationEmailBackend(ctx, org)
-	if err != nil || len(row.SesSecretCiphertext) == 0 || strings.Contains(string(row.SesSecretCiphertext), sesSecret) {
+	row, err := q.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: "email"})
+	if err != nil || len(row.SecretsCiphertext) == 0 || strings.Contains(string(row.SecretsCiphertext), sesSecret) || strings.Contains(string(row.Config), sesSecret) {
 		t.Fatalf("stored row = %+v, %v", row, err)
 	}
-	first := string(row.SesSecretCiphertext)
+	firstID := row.ID
 	// A save that leaves the secret out keeps the stored one.
 	in.Body.SES = &OrganizationEmailSESInput{Region: "eu-west-1", AccessKeyID: sesKey}
 	in.Body.SenderAddress = "other@acme.example"
 	if _, err := a.Set(sctx, in); err != nil {
 		t.Fatalf("set without the secret: %v", err)
 	}
-	row, _ = q.GetOrganizationEmailBackend(ctx, org)
-	if string(row.SesSecretCiphertext) != first || row.SesRegion.String != "eu-west-1" || row.SenderAddress != "other@acme.example" {
-		t.Errorf("row after a keep = %+v", row)
+	row, _ = q.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: "email"})
+	b, err := a.decodeEmail(row)
+	if err != nil || row.ID != firstID || b.SESSecret != sesSecret || b.SESRegion != "eu-west-1" || b.SenderAddress != "other@acme.example" {
+		t.Errorf("row after a keep = %+v, %v", b, err)
 	}
-	if got, err := a.open(org, emailColSESSecret, row.SesSecretCiphertext); err != nil || got != sesSecret {
-		t.Errorf("open = %q, %v", got, err)
+	// The generic integration list shows the same row.
+	rows, err := q.ListOrganizationIntegrations(ctx, org)
+	if err != nil || len(rows) != 1 || rows[0].Kind != "email" {
+		t.Errorf("integrations = %+v, %v", rows, err)
 	}
 	out, err := a.Get(sctx, &OrganizationEmailInput{OrgID: uuidString(org)})
 	if err != nil || !out.Body.Configured || out.Body.SES == nil || !out.Body.SES.HasSecret {
@@ -68,7 +71,7 @@ func TestOrganizationEmailOverPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM organizations WHERE id = $1`, org); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM organization_email_backends WHERE organization_id = $1`, org).Scan(&n); err != nil || n != 0 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM organization_integrations WHERE organization_id = $1`, org).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%d backend rows survive their organization (%v)", n, err)
 	}
 }

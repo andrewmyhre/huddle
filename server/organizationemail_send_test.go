@@ -24,7 +24,7 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 		t.Parallel()
 		rig := newEmailRig(t)
 		rig.put(t, sesBody(nil))
-		first := rig.store.rows[rig.orgID].SesSecretCiphertext
+		first := rig.stored(t).SESSecret
 		noSecret := func(mod func(map[string]any)) map[string]any {
 			return sesBody(func(b map[string]any) {
 				delete(inner(b, "ses"), "secret_access_key")
@@ -40,15 +40,15 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 		})); rec.Code != http.StatusOK {
 			t.Fatalf("keep = %d: %s", rec.Code, rec.Body)
 		}
-		row := rig.store.rows[rig.orgID]
-		if string(row.SesSecretCiphertext) != string(first) || row.SenderAddress != "new@acme.example" || row.SesRegion.String != "eu-west-1" {
+		row := rig.stored(t)
+		if row.SESSecret != first || row.SenderAddress != "new@acme.example" || row.SESRegion != "eu-west-1" {
 			t.Errorf("the kept secret changed or the other fields did not: %+v", row)
 		}
 		// A new access key id with no secret is refused, and nothing changes.
 		if rec := rig.put(t, noSecret(func(b map[string]any) { inner(b, "ses")["access_key_id"] = "AKIAOTHERKEY0000002" })); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("new key id without a secret = %d", rec.Code)
 		}
-		if rig.store.rows[rig.orgID].SesAccessKeyID.String != sesKey {
+		if rig.stored(t).SESAccessKeyID != sesKey {
 			t.Error("a refused put changed the key id")
 		}
 		// Switching from smtp to ses with no secret is refused too.
@@ -61,7 +61,7 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatal(rec.Body)
 		}
-		if got, _ := rig.api.open(rig.orgID, emailColSESSecret, rig.store.rows[rig.orgID].SesSecretCiphertext); got != "a-new-secret-value-0002" {
+		if got := rig.stored(t).SESSecret; got != "a-new-secret-value-0002" {
 			t.Errorf("replaced secret = %q", got)
 		}
 	})
@@ -70,7 +70,7 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 		rig := newEmailRig(t)
 		rig.lookup["other.example.com"] = []netipAddr{mustAddr("8.8.4.4")}
 		rig.put(t, smtpBody(nil))
-		first := rig.store.rows[rig.orgID].SmtpPasswordCiphertext
+		first := rig.stored(t).SMTPPassword
 		noPass := func(mod func(map[string]any)) map[string]any {
 			return smtpBody(func(b map[string]any) {
 				delete(inner(b, "smtp"), "password")
@@ -82,7 +82,7 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 		if rec := rig.put(t, noPass(func(b map[string]any) { inner(b, "smtp")["tls"] = "implicit"; b["sender_address"] = "n@acme.example" })); rec.Code != http.StatusOK {
 			t.Fatalf("keep = %d: %s", rec.Code, rec.Body)
 		}
-		if string(rig.store.rows[rig.orgID].SmtpPasswordCiphertext) != string(first) {
+		if rig.stored(t).SMTPPassword != first || first != smtpPass {
 			t.Error("the kept password changed")
 		}
 		// Each of host, port and username re-asks for the password: a stored
@@ -96,7 +96,7 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 				t.Errorf("changed %s without a password = %d", name, rec.Code)
 			}
 		}
-		if got := rig.store.rows[rig.orgID]; got.SmtpHost.String != "smtp.example.com" || got.SmtpPort.Int32 != 587 || got.SmtpUsername.String != "mailer" {
+		if got := rig.stored(t); got.SMTPHost != "smtp.example.com" || got.SMTPPort != 587 || got.SMTPUsername != "mailer" {
 			t.Errorf("a refused put changed the destination: %+v", got)
 		}
 		// Changing the host with the password typed again is fine.
@@ -108,7 +108,7 @@ func TestOrganizationEmailKeepsASecretOnlyForTheSameDestination(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatal(rec.Body)
 		}
-		if row := rig.store.rows[rig.orgID]; row.SmtpUsername.Valid || len(row.SmtpPasswordCiphertext) != 0 {
+		if row := rig.stored(t); row.SMTPUsername != "" || row.SMTPPassword != "" {
 			t.Errorf("a relay with no login kept credentials: %+v", row)
 		}
 		// From ses to smtp with no password is refused.
@@ -253,7 +253,7 @@ func TestOrganizationEmailSMTPUsesTheGuardedDialer(t *testing.T) {
 	t.Parallel()
 	rig := newEmailRig(t)
 	rig.put(t, smtpBody(nil))
-	cfg, secrets, err := rig.api.config(rig.orgID, rig.store.rows[rig.orgID])
+	cfg, secrets, err := rig.api.config(rig.stored(t))
 	if err != nil || cfg.SMTP.Dial == nil || cfg.SMTP.Password != smtpPass || len(secrets) != 1 {
 		t.Fatalf("config = %+v %v %v", cfg, secrets, err)
 	}

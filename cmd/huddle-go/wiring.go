@@ -561,7 +561,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q, func(m string) { log.Warn(m) })
 	// The email backend, listed as an integration (IMM-3005): read from its own
 	// table, still edited at /orgs/{orgID}/email.
-	extraKinds = append(extraKinds, emailkind.New(d.organizationEmail.IntegrationState))
+	extraKinds = append(extraKinds, emailkind.New())
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {
 		return fmt.Errorf("integration kinds: %w", err)

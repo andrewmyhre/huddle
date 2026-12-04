@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -252,6 +254,32 @@ func TestAlwaysAllowRefusedForEveryBuiltin(t *testing.T) {
 	for _, n := range builtinMCPNames {
 		if err := validateAlwaysAllow("mcp__"+n+"__tool", ""); err == nil || !strings.Contains(err.Error(), "always asks") {
 			t.Errorf("%s: err = %v", n, err)
+		}
+	}
+}
+
+// TestReservedNamesAreRefusedAtEveryTier (IMM-3006): the create routes of the
+// project, organization and install tiers refuse every reserved name, built-in
+// or not, with a rule error (422), and migration 000104 names the same set in
+// its check, so the database and the API cannot drift apart.
+func TestReservedNamesAreRefusedAtEveryTier(t *testing.T) {
+	reserved := append([]string{mcpReservedName, mcpReservedGoalName}, builtinMCPNames...)
+	if len(reserved) != 6 {
+		t.Fatalf("reserved names = %v, want 6", reserved)
+	}
+	body, err := os.ReadFile("../db/migrations/000104_email_integration_rows.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range reserved {
+		if strings.Count(string(body), "'"+n+"'") < 2 { // the clash check and the name check
+			t.Errorf("migration 000104 does not name %q in both its clash check and its name check", n)
+		}
+		for _, tier := range []string{MCPTierProject, MCPTierOrganization, MCPTierInstall} {
+			var rule errMCPRule
+			if err := validateMCPServerName(n, tier); !errors.As(err, &rule) || !strings.Contains(err.Error(), "reserved") {
+				t.Errorf("validateMCPServerName(%q, %s) = %v, want a reserved rule error", n, tier, err)
+			}
 		}
 	}
 }

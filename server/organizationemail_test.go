@@ -42,8 +42,8 @@ func TestOrganizationEmailSecretsAreWriteOnly(t *testing.T) {
 			t.Errorf("smtp answer = %+v", got.SMTP)
 		}
 		row := rig.store.rows[rig.orgID]
-		for _, ct := range [][]byte{row.SesSecretCiphertext, row.SmtpPasswordCiphertext} {
-			if strings.Contains(string(ct), sesSecret) || strings.Contains(string(ct), smtpPass) {
+		for _, stored := range [][]byte{row.SecretsCiphertext, row.Config} {
+			if strings.Contains(string(stored), sesSecret) || strings.Contains(string(stored), smtpPass) {
 				t.Errorf("%s: a secret is stored in the clear", name)
 			}
 		}
@@ -55,24 +55,26 @@ func TestOrganizationEmailSecretsAreWriteOnly(t *testing.T) {
 	}
 }
 
-// TestOrganizationEmailSealingIsBound: the stored ciphertext opens only with
-// its own organization and column.
+// TestOrganizationEmailSealingIsBound: the stored secrets box opens only under
+// its own row id and column (the framework's integrationAAD), and holds the
+// secret under the property name the schema declares.
 func TestOrganizationEmailSealingIsBound(t *testing.T) {
 	t.Parallel()
 	rig := newEmailRig(t)
 	if rec := rig.put(t, sesBody(nil)); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body)
 	}
-	ct := rig.store.rows[rig.orgID].SesSecretCiphertext
-	if got, err := rig.api.open(rig.orgID, emailColSESSecret, ct); err != nil || got != sesSecret {
-		t.Fatalf("open = %q, %v", got, err)
+	row := rig.store.rows[rig.orgID]
+	m, err := openMap(rig.box, integrationAAD(row.ID, integrationColSecrets), row.SecretsCiphertext)
+	if err != nil || m[emailConfigSecretSES] != sesSecret || len(m) != 1 {
+		t.Fatalf("open = %v, %v", m, err)
 	}
-	if _, err := rig.api.open(rig.orgID, emailColSMTPPassword, ct); err == nil {
+	if _, err := openMap(rig.box, integrationAAD(row.ID, "other"), row.SecretsCiphertext); err == nil {
 		t.Error("a ciphertext opened under another column")
 	}
 	other, _ := newUUID()
-	if _, err := rig.api.open(other, emailColSESSecret, ct); err == nil {
-		t.Error("a ciphertext opened under another organization")
+	if _, err := openMap(rig.box, integrationAAD(other, integrationColSecrets), row.SecretsCiphertext); err == nil {
+		t.Error("a ciphertext opened under another row")
 	}
 }
 

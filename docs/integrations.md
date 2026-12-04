@@ -12,16 +12,15 @@ The routes that install and configure an organization's integrations (IMM-2995, 
 
 An answer is `{id, kind, enabled, config, secrets_set, updated_by, created_at, updated_at}`. `config` is the public properties of the org-level schema; `secrets_set` names the secret (`writeOnly`) properties that have a value. A secret is never returned.
 
-## Email (IMM-3005)
+## Email (IMM-3005, IMM-3006)
 
-The `email` kind (`integrations/email`) exposes an organization's existing email backend (`organization_email_backends`, `docs/email.md`) in this list. Nothing moves: the table, the routes at `/api/v1/orgs/{orgID}/email`, the sealing and `OrganizationEmailAPI.SenderFor` are unchanged, and the kind only reads. It implements `integrations.ExternalOrganizationState`, so:
+The `email` kind (`integrations/email`) is an ordinary `organization_integrations` row since IMM-3006 (migration 000104; before it the backend lived in `organization_email_backends`, and organizations enter their settings once again after the upgrade, `docs/email.md`). Its org-level schema is the stored shape: `kind` (`ses` or `smtp`), `sender_address`, `sender_domain`, `address_template`, `ses_region`, `ses_access_key_id`, `smtp_host`, `smtp_port`, `smtp_tls`, `smtp_username`, and the two `writeOnly` secrets `ses_secret_access_key` and `smtp_password`, sealed as the row's one box (ADR 0004 section 3.3). The send path (`OrganizationEmailAPI.SenderFor`) reads the row.
 
-- `GET .../integrations` lists `email` once the organization has configured a backend, with `enabled` as the backend's, `config` `{kind, sender_address, sender_domain}`, `secrets_set` naming the stored secret (`secret_access_key` or `password`), and `id` the organization id. An organization with no backend lists nothing and `GET .../integrations/email` is 404.
-- `PUT` and `DELETE .../integrations/email` are 409 naming the email route: they would store a second copy nothing reads. `GET .../integrations/kinds` marks the kind `managed_elsewhere`, and the Integrations tab shows its status and says it is set up on the Email tab.
-- The email routes are checked as `OrganizationIntegrations: Read` (read) and `Patch` (replace, test send), the same Organization Admin and Owner as before; the `OrganizationEmail` resource is gone (ADR 0004 section 7.1).
-- It adds no `session.md` line: the agent-facing part of email is the `huddle_mail` MCP server, already listed with the launch's MCP servers, and the kind has no `SessionDescriber`. It lists no level and so has no schema.
-
-IMM-3006 migrates the rows into `organization_integrations` and reserves the built-in server names; this kind then reads the table instead.
+- `GET .../integrations` and `GET .../integrations/email` list and read it like any kind; an organization with no backend lists nothing and the GET is 404.
+- It is written only at `/api/v1/orgs/{orgID}/email`. `PUT` and `DELETE .../integrations/email` stay 409 naming that route (`integrations.RouteManaged`): they would skip what the email route checks and a schema cannot (an SMTP host that resolves only to public addresses, the sender identity, keeping a secret only while its destination is unchanged) and the audit row of kind `email`. `GET .../integrations/kinds` marks the kind `managed_elsewhere`, and the Integrations tab says it is set up on the Email tab.
+- The email routes are checked as `OrganizationIntegrations: Read` (read) and `Patch` (replace, test send) (ADR 0004 section 7.1).
+- It adds no `session.md` line: the agent-facing part of email is the `huddle_mail` MCP server, already listed with the launch's MCP servers.
+- The built-in server names are reserved for the built-in servers (`docs/email.md`, "Moving to organization integrations").
 
 ## Secrets
 

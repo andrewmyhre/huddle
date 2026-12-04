@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -56,13 +57,6 @@ import (
 // to the caller's own address only.
 
 const (
-	// organizationEmailAADVersion versions the additional data of the sealed
-	// columns.
-	organizationEmailAADVersion = "huddle-go/org-email/v1:"
-
-	emailColSESSecret    = "ses_secret"
-	emailColSMTPPassword = "smtp_password"
-
 	// maxEmailSecret bounds a sealed credential.
 	maxEmailSecret = 512
 	// emailSendTimeout bounds the test send.
@@ -79,27 +73,81 @@ var (
 	smtpHostName   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 )
 
-// organizationEmailAAD binds a sealed value to its organization and column,
-// so a ciphertext copied to another row or column does not open.
-func organizationEmailAAD(org pgtype.UUID, column string) []byte {
-	b := make([]byte, 0, len(organizationEmailAADVersion)+16+1+len(column))
-	b = append(b, organizationEmailAADVersion...)
-	b = append(b, org.Bytes[:]...)
-	b = append(b, ':')
-	return append(b, column...)
+// The stored backend (IMM-3006). It is the organization's organization_integrations
+// row of kind email: the public settings are the row's config document, and the
+// SES secret access key or the SMTP password is the row's one sealed secrets
+// box, bound to the row id by integrationAAD like any other integration's.
+const (
+	emailConfigSecretSES  = "ses_secret_access_key"
+	emailConfigSecretSMTP = "smtp_password"
+)
+
+// emailConfigDoc is the config document of the row. Its JSON names are the
+// properties of integrations/email's org schema.
+type emailConfigDoc struct {
+	Kind            string `json:"kind"`
+	SenderAddress   string `json:"sender_address"`
+	SenderDomain    string `json:"sender_domain,omitempty"`
+	AddressTemplate string `json:"address_template,omitempty"`
+	SESRegion       string `json:"ses_region,omitempty"`
+	SESAccessKeyID  string `json:"ses_access_key_id,omitempty"`
+	SMTPHost        string `json:"smtp_host,omitempty"`
+	SMTPPort        int    `json:"smtp_port,omitempty"`
+	SMTPTLS         string `json:"smtp_tls,omitempty"`
+	SMTPUsername    string `json:"smtp_username,omitempty"`
+}
+
+// emailBackend is a stored backend with its secrets opened. It never leaves
+// the package: an answer takes has_secret and has_password from it.
+type emailBackend struct {
+	emailConfigDoc
+	ID           pgtype.UUID
+	Enabled      bool
+	SESSecret    string
+	SMTPPassword string
+	UpdatedBy    string
+	UpdatedAt    time.Time
+}
+
+// decodeEmail reads an organization_integrations row of kind email.
+func (a *OrganizationEmailAPI) decodeEmail(r sqlc.OrganizationIntegration) (emailBackend, error) {
+	b := emailBackend{ID: r.ID, Enabled: r.Enabled, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt.Time}
+	if err := json.Unmarshal(r.Config, &b.emailConfigDoc); err != nil {
+		return b, fmt.Errorf("read the email config: %w", err)
+	}
+	if len(r.SecretsCiphertext) > 0 {
+		m, err := openMap(a.box, integrationAAD(r.ID, integrationColSecrets), r.SecretsCiphertext)
+		if err != nil {
+			return b, err
+		}
+		b.SESSecret, b.SMTPPassword = m[emailConfigSecretSES], m[emailConfigSecretSMTP]
+	}
+	return b, nil
+}
+
+// secretsMap is the secrets the row stores, with no empty value.
+func (b emailBackend) secretsMap() map[string]string {
+	m := map[string]string{}
+	if b.SESSecret != "" {
+		m[emailConfigSecretSES] = b.SESSecret
+	}
+	if b.SMTPPassword != "" {
+		m[emailConfigSecretSMTP] = b.SMTPPassword
+	}
+	return m
 }
 
 type organizationEmailStore interface {
 	GetOrganization(ctx context.Context, id pgtype.UUID) (sqlc.Organization, error)
-	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (sqlc.OrganizationEmailBackend, error)
+	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 	// inTx runs fn in one transaction, committed only when fn returns nil.
 	inTx(ctx context.Context, fn func(organizationEmailTx) error) error
 }
 
 type organizationEmailTx interface {
 	LockOrganizationForEmail(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
-	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (sqlc.OrganizationEmailBackend, error)
-	UpsertOrganizationEmailBackend(ctx context.Context, arg sqlc.UpsertOrganizationEmailBackendParams) (sqlc.OrganizationEmailBackend, error)
+	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
+	UpsertOrganizationIntegration(ctx context.Context, arg sqlc.UpsertOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
 	InsertOrganizationAuditEvent(ctx context.Context, arg sqlc.InsertOrganizationAuditEventParams) error
 }
 
@@ -254,18 +302,32 @@ func (a *OrganizationEmailAPI) internal(ctx context.Context, what string, err er
 
 func errEmail(msg string) error { return huma.Error422UnprocessableEntity(msg) }
 
-func organizationEmailAnswer(r sqlc.OrganizationEmailBackend) OrganizationEmailSettings {
-	at := r.UpdatedAt.Time
-	out := OrganizationEmailSettings{Configured: true, Kind: r.Kind, Enabled: r.Enabled, SenderAddress: r.SenderAddress,
-		SenderDomain: r.SenderDomain, AddressTemplate: r.AddressTemplate, UpdatedBy: r.UpdatedBy, UpdatedAt: &at}
-	switch r.Kind {
+func organizationEmailAnswer(b emailBackend) OrganizationEmailSettings {
+	at := b.UpdatedAt
+	out := OrganizationEmailSettings{Configured: true, Kind: b.Kind, Enabled: b.Enabled, SenderAddress: b.SenderAddress,
+		SenderDomain: b.SenderDomain, AddressTemplate: b.AddressTemplate, UpdatedBy: b.UpdatedBy, UpdatedAt: &at}
+	switch b.Kind {
 	case mail.KindSES:
-		out.SES = &OrganizationEmailSES{Region: r.SesRegion.String, AccessKeyID: r.SesAccessKeyID.String, HasSecret: len(r.SesSecretCiphertext) > 0}
+		out.SES = &OrganizationEmailSES{Region: b.SESRegion, AccessKeyID: b.SESAccessKeyID, HasSecret: b.SESSecret != ""}
 	case mail.KindSMTP:
-		out.SMTP = &OrganizationEmailSMTP{Host: r.SmtpHost.String, Port: int(r.SmtpPort.Int32), TLS: r.SmtpTls.String,
-			Username: r.SmtpUsername.String, HasPassword: len(r.SmtpPasswordCiphertext) > 0}
+		out.SMTP = &OrganizationEmailSMTP{Host: b.SMTPHost, Port: b.SMTPPort, TLS: b.SMTPTLS,
+			Username: b.SMTPUsername, HasPassword: b.SMTPPassword != ""}
 	}
 	return out
+}
+
+// getBackend reads the organization's backend. found is false when it has none.
+func (a *OrganizationEmailAPI) getBackend(ctx context.Context, q interface {
+	GetOrganizationIntegration(ctx context.Context, arg sqlc.GetOrganizationIntegrationParams) (sqlc.OrganizationIntegration, error)
+}, org pgtype.UUID) (b emailBackend, found bool, err error) {
+	row, err := q.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: integrations.KindEmail})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, false, nil
+	} else if err != nil {
+		return b, false, err
+	}
+	b, err = a.decodeEmail(row)
+	return b, err == nil, err
 }
 
 // Get is GET /api/v1/orgs/{orgID}/email.
@@ -274,11 +336,11 @@ func (a *OrganizationEmailAPI) Get(ctx context.Context, in *OrganizationEmailInp
 	if err != nil {
 		return nil, err
 	}
-	row, err := a.store.GetOrganizationEmailBackend(ctx, org)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return &OrganizationEmailOutput{}, nil
-	} else if err != nil {
+	row, found, err := a.getBackend(ctx, a.store, org)
+	if err != nil {
 		return nil, a.internal(ctx, "read the organization email backend", err)
+	} else if !found {
+		return &OrganizationEmailOutput{}, nil
 	}
 	return &OrganizationEmailOutput{Body: organizationEmailAnswer(row)}, nil
 }
@@ -394,8 +456,7 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 		return nil, errEmail(strings.TrimPrefix(err.Error(), mail.ErrInvalid.Error()+": "))
 	}
 	enabled := b.Enabled == nil || *b.Enabled
-	arg := sqlc.UpsertOrganizationEmailBackendParams{OrganizationID: org, Kind: b.Kind, Enabled: enabled,
-		SenderAddress: id.Address, SenderDomain: id.Domain, AddressTemplate: id.Template, UpdatedBy: s.UserID}
+	next := emailBackend{emailConfigDoc: emailConfigDoc{Kind: b.Kind, SenderAddress: id.Address, SenderDomain: id.Domain, AddressTemplate: id.Template}}
 	switch b.Kind {
 	case mail.KindSES:
 		if b.SES == nil || b.SMTP != nil {
@@ -407,8 +468,7 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 		if !sesAccessKeyID.MatchString(b.SES.AccessKeyID) {
 			return nil, errEmail("the SES access key id is not 16 to 128 letters and digits")
 		}
-		arg.SesRegion = pgtype.Text{String: b.SES.Region, Valid: true}
-		arg.SesAccessKeyID = pgtype.Text{String: b.SES.AccessKeyID, Valid: true}
+		next.SESRegion, next.SESAccessKeyID = b.SES.Region, b.SES.AccessKeyID
 	case mail.KindSMTP:
 		if b.SMTP == nil || b.SES != nil {
 			return nil, errEmail("kind smtp takes the smtp settings and no ses settings")
@@ -426,12 +486,7 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 		if err := a.checkSMTPHost(ctx, h.Host); err != nil {
 			return nil, err
 		}
-		arg.SmtpHost = pgtype.Text{String: h.Host, Valid: true}
-		arg.SmtpPort = pgtype.Int4{Int32: int32(h.Port), Valid: true}
-		arg.SmtpTls = pgtype.Text{String: h.TLS, Valid: true}
-		if h.Username != "" {
-			arg.SmtpUsername = pgtype.Text{String: h.Username, Valid: true}
-		}
+		next.SMTPHost, next.SMTPPort, next.SMTPTLS, next.SMTPUsername = h.Host, h.Port, h.TLS, h.Username
 	default:
 		return nil, errEmail("kind must be ses or smtp")
 	}
@@ -443,10 +498,19 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 		} else if err != nil {
 			return a.internal(ctx, "lock organization", err)
 		}
-		prev, err := tx.GetOrganizationEmailBackend(ctx, org)
+		prevRow, err := tx.GetOrganizationIntegration(ctx, sqlc.GetOrganizationIntegrationParams{OrganizationID: org, Kind: integrations.KindEmail})
 		had := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return a.internal(ctx, "read the organization email backend", err)
+		}
+		var prev emailBackend
+		rowID := prevRow.ID
+		if had {
+			if prev, err = a.decodeEmail(prevRow); err != nil {
+				return a.internal(ctx, "open the stored email backend", err)
+			}
+		} else if rowID, err = newUUID(); err != nil {
+			return a.internal(ctx, "mint integration id", err)
 		}
 		switch b.Kind {
 		case mail.KindSES:
@@ -455,11 +519,9 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 				if !validSecret(b.SES.SecretAccessKey) {
 					return errEmail("the SES secret access key is too long or has a control character")
 				}
-				if arg.SesSecretCiphertext, err = a.seal(org, emailColSESSecret, b.SES.SecretAccessKey); err != nil {
-					return a.internal(ctx, "seal the SES secret", err)
-				}
-			case had && prev.SesAccessKeyID.String == b.SES.AccessKeyID && len(prev.SesSecretCiphertext) > 0:
-				arg.SesSecretCiphertext = prev.SesSecretCiphertext
+				next.SESSecret = b.SES.SecretAccessKey
+			case had && prev.SESAccessKeyID == b.SES.AccessKeyID && prev.SESSecret != "":
+				next.SESSecret = prev.SESSecret
 			default:
 				return errEmail("secret_access_key is needed: there is none stored for this access key id")
 			}
@@ -472,17 +534,29 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 				if !validSecret(h.Password) {
 					return errEmail("the SMTP password is too long or has a control character")
 				}
-				if arg.SmtpPasswordCiphertext, err = a.seal(org, emailColSMTPPassword, h.Password); err != nil {
-					return a.internal(ctx, "seal the SMTP password", err)
-				}
-			case had && prev.SmtpHost.String == h.Host && int(prev.SmtpPort.Int32) == h.Port &&
-				prev.SmtpUsername.String == h.Username && len(prev.SmtpPasswordCiphertext) > 0:
-				arg.SmtpPasswordCiphertext = prev.SmtpPasswordCiphertext
+				next.SMTPPassword = h.Password
+			case had && prev.SMTPHost == h.Host && prev.SMTPPort == h.Port &&
+				prev.SMTPUsername == h.Username && prev.SMTPPassword != "":
+				next.SMTPPassword = prev.SMTPPassword
 			default:
 				return errEmail("password is needed: it is only kept while the host, port and username are unchanged")
 			}
 		}
-		row, err := tx.UpsertOrganizationEmailBackend(ctx, arg)
+		raw, err := json.Marshal(next.emailConfigDoc)
+		if err != nil {
+			return a.internal(ctx, "encode the email config", err)
+		}
+		arg := sqlc.UpsertOrganizationIntegrationParams{ID: rowID, OrganizationID: org, Kind: integrations.KindEmail, Enabled: enabled,
+			Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: s.UserID}
+		if secrets := next.secretsMap(); len(secrets) > 0 {
+			if a.box == nil {
+				return a.internal(ctx, "seal the email secrets", errors.New("no credentials key"))
+			}
+			if arg.SecretsCiphertext, err = sealMap(a.box, integrationAAD(rowID, integrationColSecrets), secrets); err != nil {
+				return a.internal(ctx, "seal the email secrets", err)
+			}
+		}
+		row, err := tx.UpsertOrganizationIntegration(ctx, arg)
 		if err != nil {
 			return a.internal(ctx, "store the organization email backend", err)
 		}
@@ -494,7 +568,11 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 			Kind: "email", Action: "set", Subject: b.Kind}); err != nil {
 			return a.internal(ctx, "write organization audit event", err)
 		}
-		out = &OrganizationEmailOutput{Body: organizationEmailAnswer(row)}
+		stored, err := a.decodeEmail(row)
+		if err != nil {
+			return a.internal(ctx, "read the stored email backend", err)
+		}
+		out = &OrganizationEmailOutput{Body: organizationEmailAnswer(stored)}
 		return nil
 	})
 	if err != nil {
@@ -505,43 +583,20 @@ func (a *OrganizationEmailAPI) Set(ctx context.Context, in *SetOrganizationEmail
 	return out, nil
 }
 
-func (a *OrganizationEmailAPI) seal(org pgtype.UUID, column, plain string) ([]byte, error) {
-	if a.box == nil {
-		return nil, errors.New("no credentials key")
-	}
-	return a.box.Seal([]byte(plain), organizationEmailAAD(org, column))
-}
-
-func (a *OrganizationEmailAPI) open(org pgtype.UUID, column string, sealed []byte) (string, error) {
-	if a.box == nil {
-		return "", errors.New("no credentials key")
-	}
-	p, err := a.box.Open(sealed, organizationEmailAAD(org, column))
-	return string(p), err
-}
-
-// config opens row's secrets into a mail.Config for a send.
-func (a *OrganizationEmailAPI) config(org pgtype.UUID, r sqlc.OrganizationEmailBackend) (mail.Config, []string, error) {
-	switch r.Kind {
+// config builds a mail.Config from a stored backend for a send.
+func (a *OrganizationEmailAPI) config(b emailBackend) (mail.Config, []string, error) {
+	switch b.Kind {
 	case mail.KindSES:
-		secret, err := a.open(org, emailColSESSecret, r.SesSecretCiphertext)
-		if err != nil {
-			return mail.Config{}, nil, err
+		if b.SESSecret == "" {
+			return mail.Config{}, nil, errors.New("the SES backend has no secret access key")
 		}
-		return mail.Config{Kind: mail.KindSES, SES: mail.SESConfig{Region: r.SesRegion.String, AccessKeyID: r.SesAccessKeyID.String, SecretAccessKey: secret}},
-			[]string{secret}, nil
+		return mail.Config{Kind: mail.KindSES, SES: mail.SESConfig{Region: b.SESRegion, AccessKeyID: b.SESAccessKeyID, SecretAccessKey: b.SESSecret}},
+			[]string{b.SESSecret}, nil
 	case mail.KindSMTP:
-		var pw string
-		if len(r.SmtpPasswordCiphertext) > 0 {
-			var err error
-			if pw, err = a.open(org, emailColSMTPPassword, r.SmtpPasswordCiphertext); err != nil {
-				return mail.Config{}, nil, err
-			}
-		}
-		return mail.Config{Kind: mail.KindSMTP, SMTP: mail.SMTPConfig{Host: r.SmtpHost.String, Port: int(r.SmtpPort.Int32), TLS: r.SmtpTls.String,
-			Username: r.SmtpUsername.String, Password: pw, Dial: a.guardedDial}}, []string{pw}, nil
+		return mail.Config{Kind: mail.KindSMTP, SMTP: mail.SMTPConfig{Host: b.SMTPHost, Port: b.SMTPPort, TLS: b.SMTPTLS,
+			Username: b.SMTPUsername, Password: b.SMTPPassword, Dial: a.guardedDial}}, []string{b.SMTPPassword}, nil
 	}
-	return mail.Config{}, nil, fmt.Errorf("unknown email backend kind %q", r.Kind)
+	return mail.Config{}, nil, fmt.Errorf("unknown email backend kind %q", b.Kind)
 }
 
 // SenderFor is the sender an organization's agents use: the open backend, and
@@ -549,17 +604,17 @@ func (a *OrganizationEmailAPI) config(org pgtype.UUID, r sqlc.OrganizationEmailB
 // Mail tool calls. enabled is false for a backend that is switched off, which
 // sends nothing; found is false when there is none.
 func (a *OrganizationEmailAPI) SenderFor(ctx context.Context, org pgtype.UUID) (sender mail.Sender, id mail.Identity, secrets []string, found, enabled bool, err error) {
-	row, err := a.store.GetOrganizationEmailBackend(ctx, org)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, id, nil, false, false, nil
-	} else if err != nil {
+	row, found, err := a.getBackend(ctx, a.store, org)
+	if err != nil {
 		return nil, id, nil, false, false, err
+	} else if !found {
+		return nil, id, nil, false, false, nil
 	}
 	id = mail.Identity{Address: row.SenderAddress, Domain: row.SenderDomain, Template: row.AddressTemplate}
 	if !row.Enabled {
 		return nil, id, nil, true, false, nil
 	}
-	cfg, secrets, err := a.config(org, row)
+	cfg, secrets, err := a.config(row)
 	if err != nil {
 		return nil, id, nil, true, true, err
 	}
@@ -589,13 +644,13 @@ func (a *OrganizationEmailAPI) Test(ctx context.Context, in *OrganizationEmailIn
 	} else if err != nil {
 		return nil, a.internal(ctx, "read organization", err)
 	}
-	row, err := a.store.GetOrganizationEmailBackend(ctx, org)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, huma.Error409Conflict("this organization has no email backend yet: save one first")
-	} else if err != nil {
+	row, found, err := a.getBackend(ctx, a.store, org)
+	if err != nil {
 		return nil, a.internal(ctx, "read the organization email backend", err)
+	} else if !found {
+		return nil, huma.Error409Conflict("this organization has no email backend yet: save one first")
 	}
-	cfg, secrets, err := a.config(org, row)
+	cfg, secrets, err := a.config(row)
 	if err != nil {
 		return nil, a.internal(ctx, "open the organization email credentials", err)
 	}
@@ -644,42 +699,4 @@ func rootCause(err error) error {
 		}
 		err = next
 	}
-}
-
-// IntegrationState reads the organization's backend as the state of the email
-// integration kind (IMM-3005): enabled as stored, the public sender settings
-// and the names of the secrets that are stored, never a value. ok is false
-// while the organization has no backend. It is the reader the email kind is
-// built with.
-func (a *OrganizationEmailAPI) IntegrationState(ctx context.Context, organizationID string) (integrations.OrganizationState, bool, error) {
-	if a.store == nil {
-		return integrations.OrganizationState{}, false, nil
-	}
-	org, err := parseUUID(organizationID)
-	if err != nil {
-		return integrations.OrganizationState{}, false, err
-	}
-	r, err := a.store.GetOrganizationEmailBackend(ctx, org)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return integrations.OrganizationState{}, false, nil
-	} else if err != nil {
-		return integrations.OrganizationState{}, false, err
-	}
-	cfg := map[string]any{"kind": r.Kind, "sender_address": r.SenderAddress}
-	if r.SenderDomain != "" {
-		cfg["sender_domain"] = r.SenderDomain
-	}
-	set := []string{}
-	switch r.Kind {
-	case mail.KindSES:
-		if len(r.SesSecretCiphertext) > 0 {
-			set = append(set, "secret_access_key")
-		}
-	case mail.KindSMTP:
-		if len(r.SmtpPasswordCiphertext) > 0 {
-			set = append(set, "password")
-		}
-	}
-	return integrations.OrganizationState{ID: organizationID, Enabled: r.Enabled, Config: cfg, SecretsSet: set,
-		UpdatedBy: r.UpdatedBy, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time}, true, nil
 }
