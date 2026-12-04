@@ -65,7 +65,7 @@ func TestEveryPlanResourceIsKnown(t *testing.T) {
 		ProjectSkills, OrganizationSkills, InstallSkills,
 		ProjectProfiles, OrganizationProfiles, InstallProfiles,
 		OrganizationPermissionRules, InstallPermissionRules, InstallEgressGrants, InstallDirectory,
-		OrganizationIntegrations, ProjectIntegrations, WorkflowRuns,
+		OrganizationIntegrations, ProjectIntegrations, InstallIntegrations, WorkflowRuns,
 	}
 	rs := resourceRegistry()
 	if len(resources) != len(rs.Names()) {
@@ -190,7 +190,7 @@ func TestResourceConstantsAreRegistered(t *testing.T) {
 		ProjectSkills, OrganizationSkills, InstallSkills,
 		ProjectProfiles, OrganizationProfiles, InstallProfiles,
 		OrganizationPermissionRules, InstallPermissionRules, InstallEgressGrants, InstallDirectory,
-		OrganizationIntegrations, ProjectIntegrations, WorkflowRuns,
+		OrganizationIntegrations, ProjectIntegrations, InstallIntegrations, WorkflowRuns,
 	}
 	registered := map[Resource]bool{}
 	for _, r := range resourceRegistry().Names() {

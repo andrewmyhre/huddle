@@ -61,6 +61,8 @@ var (
 		{"InstallPermissionRules", "Read"}, {"InstallPermissionRules", "Create"}, {"InstallPermissionRules", "Delete"},
 		// The directory (IMM-2931).
 		{"InstallDirectory", "Read"},
+		// The install tier of integration config (IMM-3040).
+		{"InstallIntegrations", "Read"}, {"InstallIntegrations", "Patch"},
 		// The floor grants (IMM-2914).
 		{"InstallEgressGrants", "Read"}, {"InstallEgressGrants", "Create"}, {"InstallEgressGrants", "Delete"},
 		{"InstallProfiles", "Read"}, {"InstallProfiles", "Create"}, {"InstallProfiles", "Patch"}, {"InstallProfiles", "Delete"},

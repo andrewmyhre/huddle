@@ -3389,6 +3389,57 @@
         ],
         "type": "object"
       },
+      "GitHubManifestInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The App's name on GitHub (at most 34 characters, unique across GitHub). Default: Huddle and this deployment's host name.",
+            "maxLength": 34,
+            "type": "string"
+          },
+          "organization": {
+            "description": "A GitHub organization login that should own the App. Omit to create it under the signed-in GitHub user's own account.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GitHubManifestOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The form's fields: manifest is the App manifest as JSON.",
+            "type": "object"
+          },
+          "method": {
+            "description": "Always POST.",
+            "type": "string"
+          },
+          "state": {
+            "description": "The one-time state, also in url. GitHub hands it back to the callback, which consumes it once, for this Admin only.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Where to POST the form: GitHub's new-App page, carrying the one-time state.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "method",
+          "fields",
+          "state",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "GraphWarning": {
         "additionalProperties": false,
         "properties": {
@@ -3580,6 +3631,124 @@
         ],
         "type": "object"
       },
+      "InstallIntegration": {
+        "additionalProperties": false,
+        "properties": {
+          "can_create_app": {
+            "description": "True for github: POST .../github/manifest starts creating the App on GitHub.",
+            "type": "boolean"
+          },
+          "config": {
+            "additionalProperties": {},
+            "description": "The stored public values. Empty while the deployment supplies the kind.",
+            "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "docs_url": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "additionalProperties": {},
+            "description": "The JSON Schema of the kind's global level. A property with writeOnly true is a secret: send it in secrets; it is stored sealed and never returned.",
+            "type": "object"
+          },
+          "secrets_set": {
+            "description": "The names of the secret properties that have a stored value. A secret is never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/InstallIntegrationStatus"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "description",
+          "schema",
+          "status",
+          "config",
+          "secrets_set",
+          "can_create_app"
+        ],
+        "type": "object"
+      },
+      "InstallIntegrationStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "locked": {
+            "description": "True while the environment supplies the kind: a save is 409 until it is removed from the deployment.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Why a supplied config was refused: the properties and keywords it failed on, such as /app_id: pattern. Never a value.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (this page).",
+            "enum": [
+              "env",
+              "stored",
+              ""
+            ],
+            "type": "string"
+          },
+          "state": {
+            "description": "not_configured: nothing supplied. set_by_deployment: the environment supplies a valid config and edits are refused. configured: the Admin's stored config is in use. invalid: what was supplied was refused; see reason.",
+            "enum": [
+              "not_configured",
+              "set_by_deployment",
+              "configured",
+              "invalid"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "locked"
+        ],
+        "type": "object"
+      },
+      "InstallIntegrationsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "integrations": {
+            "description": "The registered kinds that list the global level, sorted by kind.",
+            "items": {
+              "$ref": "#/components/schemas/InstallIntegration"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "integrations"
+        ],
+        "type": "object"
+      },
       "InstallToken": {
         "additionalProperties": false,
         "properties": {
@@ -3760,8 +3929,21 @@
         "additionalProperties": false,
         "properties": {
           "present": {
-            "description": "Whether the deployment supplied any global config or secrets for the kind.",
+            "description": "Whether any global config or secrets were supplied for the kind (by the deployment or on the install Integrations page).",
             "type": "boolean"
+          },
+          "reason": {
+            "description": "Why a supplied global config was refused: each property and the keyword it failed on, such as /app_id: pattern, or the kind's own message. Never a value.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (the Admin's Integrations page).",
+            "enum": [
+              "env",
+              "stored",
+              ""
+            ],
+            "type": "string"
           },
           "valid": {
             "description": "Whether what was supplied passed the kind's global schema and rules. The values are never returned.",
@@ -9238,6 +9420,24 @@
         },
         "type": "object"
       },
+      "SetInstallIntegrationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The public properties of the kind's global schema, by name. Replaces the stored config.",
+            "type": "object"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The secret (writeOnly) properties of the global schema, by name. Write-only. A property left out or empty keeps its stored value.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "SetInstallMCPOAuthClientInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -11823,6 +12023,285 @@
         "tags": [
           "admin",
           "harness-images"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations": {
+      "get": {
+        "description": "For each registered kind that lists the global level: its schema, its status (not_configured, set_by_deployment, configured or invalid, with the properties and keywords an invalid config failed on) and the stored public values and the names of the stored secrets. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "operationId": "list-install-integrations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallIntegrationsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the install-level config of every integration kind that has one",
+        "tags": [
+          "admin",
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/github/manifest": {
+      "post": {
+        "description": "Returns GitHub's new-App URL (carrying a one-time state bound to the caller, 30 minutes, single use) and the form field manifest, built from this deployment's public address (HUDDLE_PUBLIC_URL): webhook, callback and setup URLs, the permissions metadata read, contents write, pull_requests write, checks read, statuses read, issues write and administration read (never workflows), and the events pull_request, check_suite, check_run and repository. The browser POSTs the form to GitHub; GitHub redirects back to the callback. Optional organization names the GitHub organization that should own the App. 409 while the deployment supplies the GitHub config or has no public address. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "operationId": "start-github-app-manifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHubManifestInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubManifestOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start creating the Huddle GitHub App from its manifest",
+        "tags": [
+          "admin",
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/github/manifest/callback": {
+      "get": {
+        "description": "GitHub sends the Admin's browser here with a one-time code and the state ManifestStart issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400). The code is exchanged at GitHub for the App's id, slug, client id and secret, private key and webhook secret, which are stored as the install-level GitHub config (the id as a string of digits). Answers 303 to the Integrations page with ?github=\u003ccode\u003e (created, set_by_deployment, github_unavailable, app_invalid). Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "operationId": "github-app-manifest-callback",
+        "parameters": [
+          {
+            "description": "GitHub's one-time code, exchanged for the App's credentials.",
+            "explode": false,
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "description": "GitHub's one-time code, exchanged for the App's credentials.",
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The one-time state ManifestStart issued.",
+            "explode": false,
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "description": "The one-time state ManifestStart issued.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Finish creating the Huddle GitHub App (the manifest's redirect URL)",
+        "tags": [
+          "admin",
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/{kind}": {
+      "delete": {
+        "description": "The kind then reads as not configured (or as set by the deployment, if the environment supplies it, which this never touches). Audited. 404 when nothing is stored; 409 while the deployment supplies the kind. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "operationId": "delete-install-integration",
+        "parameters": [
+          {
+            "description": "The integration kind: github, email, slack, google or volumes (those that list the global level).",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind: github, email, slack, google or volumes (those that list the global level).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallIntegration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove one kind's stored install-level config",
+        "tags": [
+          "admin",
+          "integrations"
+        ]
+      },
+      "get": {
+        "description": "404 for a kind that is not registered or has no global level. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "operationId": "get-install-integration",
+        "parameters": [
+          {
+            "description": "The integration kind: github, email, slack, google or volumes (those that list the global level).",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind: github, email, slack, google or volumes (those that list the global level).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallIntegration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read one kind's install-level config",
+        "tags": [
+          "admin",
+          "integrations"
+        ]
+      },
+      "put": {
+        "description": "The request is {config, secrets}: replaces the stored public values and keeps any stored secret the request leaves out. The whole document is validated against the kind's global schema and the kind's own rules (422 names each property and keyword, never a value), sealed, stored and audited in the instance's audit (kind integration), then takes effect at once with no restart. 409 while the deployment supplies the kind. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "operationId": "set-install-integration",
+        "parameters": [
+          {
+            "description": "The integration kind (one that lists the global level).",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind (one that lists the global level).",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetInstallIntegrationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallIntegration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set one kind's install-level config",
+        "tags": [
+          "admin",
+          "integrations"
         ]
       }
     },

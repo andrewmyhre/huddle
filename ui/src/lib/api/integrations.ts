@@ -32,6 +32,10 @@ export type SetIntegrationInput = Omit<components['schemas']['SetOrganizationInt
 export type ProjectIntegrationLink = components['schemas']['ProjectIntegrationLink'];
 export type ProjectLinkableIntegration = components['schemas']['ProjectLinkableIntegration'];
 export type ProjectIntegrationResource = components['schemas']['ProjectIntegrationResource'];
+export type InstallIntegration = components['schemas']['InstallIntegration'];
+export type InstallIntegrationStatus = components['schemas']['InstallIntegrationStatus'];
+export type SetInstallIntegrationInput = Omit<components['schemas']['SetInstallIntegrationInputBody'], '$schema'>;
+export type GitHubManifestForm = Omit<components['schemas']['GitHubManifestOutputBody'], '$schema'>;
 export type ProjectVolumeClass = components['schemas']['ProjectVolumeClass'];
 export type ProjectIntegrations = {
 	links: ProjectIntegrationLink[];
@@ -43,6 +47,9 @@ export const ORG_INTEGRATION_KINDS_PATH = '/api/v1/orgs/{orgID}/integrations/kin
 export const ORG_INTEGRATIONS_PATH = '/api/v1/orgs/{orgID}/integrations' satisfies keyof paths;
 export const ORG_INTEGRATION_PATH = '/api/v1/orgs/{orgID}/integrations/{kind}' satisfies keyof paths;
 export const GITHUB_INSTALL_PATH = '/api/v1/orgs/{orgID}/integrations/github/install' satisfies keyof paths;
+export const INSTALL_INTEGRATIONS_PATH = '/api/v1/admin/integrations' satisfies keyof paths;
+export const INSTALL_INTEGRATION_PATH = '/api/v1/admin/integrations/{kind}' satisfies keyof paths;
+export const GITHUB_MANIFEST_PATH = '/api/v1/admin/integrations/github/manifest' satisfies keyof paths;
 export const PROJECT_INTEGRATIONS_PATH = '/api/v1/projects/{projectID}/integrations' satisfies keyof paths;
 export const PROJECT_INTEGRATION_CANDIDATES_PATH = '/api/v1/projects/{projectID}/integrations/candidates/{kind}' satisfies keyof paths;
 export const PROJECT_INTEGRATION_CONFIG_PATH = '/api/v1/projects/{projectID}/integrations/config/{kind}' satisfies keyof paths;
@@ -187,4 +194,73 @@ export function integrationErrorText(e: unknown, what = 'change'): string {
 		return `The server refused that (${e.status}). Please try again.`;
 	}
 	return 'Something went wrong. Please try again.';
+}
+
+
+/**
+ * The install tier of an integration's config (IMM-3040): the global Admin sets a kind's deployment-wide values here instead of in the
+ * environment. Secrets are write-only (an answer says only which are set). The environment wins: a kind it supplies has
+ * status.locked and a save is 409.
+ *
+ *   GET    /api/v1/admin/integrations                       every kind that has an install-level config
+ *   PUT    /api/v1/admin/integrations/{kind}                save it; takes effect at once, no restart
+ *   DELETE /api/v1/admin/integrations/{kind}                remove the stored config
+ *   POST   /api/v1/admin/integrations/github/manifest       start creating the GitHub App from its manifest
+ */
+const installUrl = (kind?: string) => `/api/v1/admin/integrations${kind ? `/${encodeURIComponent(kind)}` : ''}`;
+
+/** GET /api/v1/admin/integrations (InstallIntegrations: Read, the global Admin). */
+export async function listInstallIntegrations(client: ApiClient = createApiClient()): Promise<InstallIntegration[]> {
+	const { data, error, response } = await client.GET(INSTALL_INTEGRATIONS_PATH);
+	if (!response.ok || !data) throw fail(`GET ${installUrl()}`, response, error);
+	return data.integrations ?? [];
+}
+
+/** PUT /api/v1/admin/integrations/{kind} (InstallIntegrations: Patch). A secret left out keeps its stored value; 422 names the property and keyword that failed. */
+export async function setInstallIntegration(client: ApiClient = createApiClient(), kind: string, body: SetInstallIntegrationInput): Promise<InstallIntegration> {
+	const { data, error, response } = await client.PUT(INSTALL_INTEGRATION_PATH, { params: { path: { kind } }, body });
+	if (!response.ok || !data) throw fail(`PUT ${installUrl(kind)}`, response, error);
+	return data;
+}
+
+/** DELETE /api/v1/admin/integrations/{kind} (InstallIntegrations: Patch): removes what this page stored; the kind reads as not configured. */
+export async function removeInstallIntegration(client: ApiClient = createApiClient(), kind: string): Promise<InstallIntegration> {
+	const { data, error, response } = await client.DELETE(INSTALL_INTEGRATION_PATH, { params: { path: { kind } } });
+	if (!response.ok || !data) throw fail(`DELETE ${installUrl(kind)}`, response, error);
+	return data;
+}
+
+/**
+ * POST /api/v1/admin/integrations/github/manifest (InstallIntegrations: Patch): the form that creates the Huddle GitHub App on github.com
+ * from this deployment's own address. The browser POSTs `fields` to `url`; GitHub brings it back to the server's callback, which stores
+ * the App and redirects to the Integrations page with ?github=<code>. 409 while the deployment supplies the config or has no public address.
+ */
+export async function startGitHubManifest(client: ApiClient = createApiClient(), body: { organization?: string; name?: string } = {}): Promise<GitHubManifestForm> {
+	const { data, error, response } = await client.POST(GITHUB_MANIFEST_PATH, { body });
+	if (!response.ok || !data) throw fail(`POST ${installUrl('github')}/manifest`, response, error);
+	return data;
+}
+
+/** What the Integrations page says for the ?github=<code> the manifest callback redirects with. */
+export const GITHUB_MANIFEST_MESSAGES: Record<string, { ok: boolean; text: string }> = {
+	created: { ok: true, text: 'The GitHub App was created and is ready to use. Organizations can now install it.' },
+	set_by_deployment: { ok: false, text: 'The deployment supplies the GitHub config, so the new App was not stored. Remove it from the deployment first, or delete the App on GitHub.' },
+	github_unavailable: { ok: false, text: 'GitHub could not be reached to finish creating the App, or refused the code. If the App now exists on GitHub, delete it there and start again.' },
+	app_invalid: { ok: false, text: 'GitHub made the App but its answer was not usable, so nothing was stored. Delete the App on GitHub and start again.' }
+};
+
+/** Posts a form to GitHub as a top-level navigation, the way the manifest flow needs (a fetch cannot follow it). */
+export function postForm(doc: Document, url: string, fields: Record<string, string>): void {
+	const form = doc.createElement('form');
+	form.method = 'post';
+	form.action = url;
+	for (const [name, value] of Object.entries(fields)) {
+		const input = doc.createElement('input');
+		input.type = 'hidden';
+		input.name = name;
+		input.value = value;
+		form.appendChild(input);
+	}
+	doc.body.appendChild(form);
+	form.submit();
 }

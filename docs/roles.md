@@ -49,6 +49,8 @@ An organization's agent instructions (IMM-2567) are read with `Organizations: Re
 
 `OrganizationIntegrations` and `ProjectIntegrations` (IMM-2996, epic IMM-2989, ADR 0004) are the integrations framework's two resources. `OrganizationIntegrations` is what an organization installs and configures (GitHub, Slack, Google and the others): Read, Create, Patch and Delete, held by an Organization Admin and so an Organization Owner, because an integration holds the organization's credentials and reaches every project of it. `ProjectIntegrations` is a project's links to what the organization installed: every member reads it (`Read`, a Contributor's, as with `ProjectEgress`), and a Project Manager, with the Organization Manager, Admin and Owner who inherit one, links and unlinks (`Create`, `Delete`; there is no `Patch`). A Project Manager links only what the organization's admin installed, so cannot widen the project's reach, as `ProjectMCPServers` differs from `OrganizationMCPServers`. Neither is grantable to a token, and a user's own connections under `/api/v1/me/integrations` need no permission beyond being signed in. The routes that use these come with the stories that build them.
 
+`InstallIntegrations` (IMM-3040, epic IMM-2989) is the install tier of an integration's config: the deployment-wide values of each kind that lists the `global` level (the GitHub App's id, keys and webhook secret), set from the Integrations page of the install admin instead of the environment, under `/api/v1/admin/integrations/`. Read and Patch, held by the global Admin alone and by no organization role, project role or token. Secrets are write-only: a read says only which are set.
+
 `OrganizationEmail` (IMM-2753, epic IMM-2752) is an organization's email backend: AWS SES or SMTP, the sender address, and the test send. `Read` shows the settings, never a secret (the answer says only whether a secret access key or a password is stored); `Patch` replaces them and sends the test message, which goes to the caller's own address only. An Organization Admin holds both, and an Organization Owner inherits them. A Project Manager, a Contributor, both project token roles, a custom token (an organization permission is never grantable to one) and the global Admin do not: the backend's credentials are the organization's, and the Admin reads no organization's content. The verbs are `Read` and `Patch` only; there is no `Update` verb in the vocabulary. The routes are `GET` and `PUT /api/v1/orgs/{orgID}/email` and `POST .../email/test`. See `docs/email.md`.
 
 `InstallTokens` (IMM-2840, epic IMM-2836) is the install tokens the global Admin mints, lists and revokes under `/api/v1/admin/tokens`: API tokens that reach the install-wide operator reads and nothing else (never session or file content). Only the Admin holds it (Read, Create, Patch, Delete; the routes use Read, Create and Delete); an Organization Owner does not, and no token can, because it is not in the install allow-list.
@@ -229,6 +231,8 @@ The operator. It lists and deletes organizations and users and sees who is in an
 - InstallPermissionRules: Create
 - InstallPermissionRules: Delete
 - InstallDirectory: Read
+- InstallIntegrations: Read
+- InstallIntegrations: Patch
 - InstallEgressGrants: Read
 - InstallEgressGrants: Create
 - InstallEgressGrants: Delete

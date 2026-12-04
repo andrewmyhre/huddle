@@ -549,8 +549,10 @@ type IntegrationLevel struct {
 
 // IntegrationGlobalStatus is all the API says about a kind's global config.
 type IntegrationGlobalStatus struct {
-	Present bool `json:"present" doc:"Whether the deployment supplied any global config or secrets for the kind."`
-	Valid   bool `json:"valid" doc:"Whether what was supplied passed the kind's global schema and rules. The values are never returned."`
+	Present bool   `json:"present" doc:"Whether any global config or secrets were supplied for the kind (by the deployment or on the install Integrations page)."`
+	Valid   bool   `json:"valid" doc:"Whether what was supplied passed the kind's global schema and rules. The values are never returned."`
+	Source  string `json:"source,omitempty" enum:"env,stored," doc:"Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (the Admin's Integrations page)."`
+	Reason  string `json:"reason,omitempty" doc:"Why a supplied global config was refused: each property and the keyword it failed on, such as /app_id: pattern, or the kind's own message. Never a value."`
 }
 
 // IntegrationKind is one kind this build can install.
@@ -607,7 +609,7 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 			k.Levels = append(k.Levels, IntegrationLevel{Level: string(l), Schema: doc})
 			if l == integrations.LevelGlobal {
 				st := a.global.Status(kind)
-				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid}
+				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid, Source: st.Source, Reason: st.Reason}
 			}
 		}
 		_, k.Linkable = i.(integrations.Linker)

@@ -252,6 +252,94 @@ export interface paths {
         patch: operations["patch-harness-image"];
         trace?: never;
     };
+    "/api/v1/admin/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the install-level config of every integration kind that has one
+         * @description For each registered kind that lists the global level: its schema, its status (not_configured, set_by_deployment, configured or invalid, with the properties and keywords an invalid config failed on) and the stored public values and the names of the stored secrets. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.
+         */
+        get: operations["list-install-integrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/github/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start creating the Huddle GitHub App from its manifest
+         * @description Returns GitHub's new-App URL (carrying a one-time state bound to the caller, 30 minutes, single use) and the form field manifest, built from this deployment's public address (HUDDLE_PUBLIC_URL): webhook, callback and setup URLs, the permissions metadata read, contents write, pull_requests write, checks read, statuses read, issues write and administration read (never workflows), and the events pull_request, check_suite, check_run and repository. The browser POSTs the form to GitHub; GitHub redirects back to the callback. Optional organization names the GitHub organization that should own the App. 409 while the deployment supplies the GitHub config or has no public address. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.
+         */
+        post: operations["start-github-app-manifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/github/manifest/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finish creating the Huddle GitHub App (the manifest's redirect URL)
+         * @description GitHub sends the Admin's browser here with a one-time code and the state ManifestStart issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400). The code is exchanged at GitHub for the App's id, slug, client id and secret, private key and webhook secret, which are stored as the install-level GitHub config (the id as a string of digits). Answers 303 to the Integrations page with ?github=<code> (created, set_by_deployment, github_unavailable, app_invalid). Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.
+         */
+        get: operations["github-app-manifest-callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one kind's install-level config
+         * @description 404 for a kind that is not registered or has no global level. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.
+         */
+        get: operations["get-install-integration"];
+        /**
+         * Set one kind's install-level config
+         * @description The request is {config, secrets}: replaces the stored public values and keeps any stored secret the request leaves out. The whole document is validated against the kind's global schema and the kind's own rules (422 names each property and keyword, never a value), sealed, stored and audited in the instance's audit (kind integration), then takes effect at once with no restart. 409 while the deployment supplies the kind. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.
+         */
+        put: operations["set-install-integration"];
+        post?: never;
+        /**
+         * Remove one kind's stored install-level config
+         * @description The kind then reads as not configured (or as set by the deployment, if the environment supplies it, which this never touches). Audited. 404 when nothing is stored; 409 while the deployment supplies the kind. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.
+         */
+        delete: operations["delete-install-integration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/mcp-servers": {
         parameters: {
             query?: never;
@@ -6641,6 +6729,26 @@ export interface components {
             /** @description Where to send the browser: the Huddle GitHub App's install page on github.com, carrying a one-time state. */
             url: string;
         };
+        GitHubManifestInputBody: {
+            /** @description The App's name on GitHub (at most 34 characters, unique across GitHub). Default: Huddle and this deployment's host name. */
+            name?: string;
+            /** @description A GitHub organization login that should own the App. Omit to create it under the signed-in GitHub user's own account. */
+            organization?: string;
+        };
+        GitHubManifestOutputBody: {
+            /** Format: date-time */
+            expires_at: string;
+            /** @description The form's fields: manifest is the App manifest as JSON. */
+            fields: {
+                [key: string]: string;
+            };
+            /** @description Always POST. */
+            method: string;
+            /** @description The one-time state, also in url. GitHub hands it back to the callback, which consumes it once, for this Admin only. */
+            state: string;
+            /** @description Where to POST the form: GitHub's new-App page, carrying the one-time state. */
+            url: string;
+        };
         GraphWarning: {
             /**
              * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning.
@@ -6718,6 +6826,48 @@ export interface components {
              */
             provider_id: string | null;
         };
+        InstallIntegration: {
+            /** @description True for github: POST .../github/manifest starts creating the App on GitHub. */
+            can_create_app: boolean;
+            /** @description The stored public values. Empty while the deployment supplies the kind. */
+            config: {
+                [key: string]: unknown;
+            };
+            description: string;
+            docs_url?: string;
+            kind: string;
+            name: string;
+            /** @description The JSON Schema of the kind's global level. A property with writeOnly true is a secret: send it in secrets; it is stored sealed and never returned. */
+            schema: {
+                [key: string]: unknown;
+            };
+            /** @description The names of the secret properties that have a stored value. A secret is never returned. */
+            secrets_set: string[] | null;
+            status: components["schemas"]["InstallIntegrationStatus"];
+            /** Format: date-time */
+            updated_at?: string;
+            updated_by?: string;
+        };
+        InstallIntegrationStatus: {
+            /** @description True while the environment supplies the kind: a save is 409 until it is removed from the deployment. */
+            locked: boolean;
+            /** @description Why a supplied config was refused: the properties and keywords it failed on, such as /app_id: pattern. Never a value. */
+            reason?: string;
+            /**
+             * @description Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (this page).
+             * @enum {string}
+             */
+            source?: "env" | "stored" | "";
+            /**
+             * @description not_configured: nothing supplied. set_by_deployment: the environment supplies a valid config and edits are refused. configured: the Admin's stored config is in use. invalid: what was supplied was refused; see reason.
+             * @enum {string}
+             */
+            state: "not_configured" | "set_by_deployment" | "configured" | "invalid";
+        };
+        InstallIntegrationsOutputBody: {
+            /** @description The registered kinds that list the global level, sorted by kind. */
+            integrations: components["schemas"]["InstallIntegration"][] | null;
+        };
         InstallToken: {
             /** Format: date-time */
             created_at: string;
@@ -6790,8 +6940,15 @@ export interface components {
             subject: string;
         };
         IntegrationGlobalStatus: {
-            /** @description Whether the deployment supplied any global config or secrets for the kind. */
+            /** @description Whether any global config or secrets were supplied for the kind (by the deployment or on the install Integrations page). */
             present: boolean;
+            /** @description Why a supplied global config was refused: each property and the keyword it failed on, such as /app_id: pattern, or the kind's own message. Never a value. */
+            reason?: string;
+            /**
+             * @description Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (the Admin's Integrations page).
+             * @enum {string}
+             */
+            source?: "env" | "stored" | "";
             /** @description Whether what was supplied passed the kind's global schema and rules. The values are never returned. */
             valid: boolean;
         };
@@ -8719,6 +8876,16 @@ export interface components {
              */
             provider_id?: string | null;
         };
+        SetInstallIntegrationInputBody: {
+            /** @description The public properties of the kind's global schema, by name. Replaces the stored config. */
+            config?: {
+                [key: string]: unknown;
+            };
+            /** @description The secret (writeOnly) properties of the global schema, by name. Write-only. A property left out or empty keeps its stored value. */
+            secrets?: {
+                [key: string]: string;
+            };
+        };
         SetInstallMCPOAuthClientInputBody: {
             /** @description The OAuth client id registered with the authorization server by hand. */
             client_id: string;
@@ -9896,6 +10063,202 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HarnessImageOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-install-integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallIntegrationsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "start-github-app-manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubManifestInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubManifestOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "github-app-manifest-callback": {
+        parameters: {
+            query?: {
+                /** @description GitHub's one-time code, exchanged for the App's credentials. */
+                code?: string;
+                /** @description The one-time state ManifestStart issued. */
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-install-integration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The integration kind: github, email, slack, google or volumes (those that list the global level). */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallIntegration"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "set-install-integration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The integration kind (one that lists the global level). */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetInstallIntegrationInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallIntegration"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-install-integration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The integration kind: github, email, slack, google or volumes (those that list the global level). */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallIntegration"];
                 };
             };
             /** @description Error */

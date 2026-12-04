@@ -134,6 +134,10 @@ type Querier interface {
 	// this kind. No rows means forged, expired, replayed or someone else's, and
 	// the caller cannot tell which. A row of another user is left alone.
 	ConsumeIntegrationInstallState(ctx context.Context, arg ConsumeIntegrationInstallStateParams) (pgtype.UUID, error)
+	// Takes a state exactly once: not used, not expired, issued to this user for
+	// this kind. No rows means forged, expired, replayed or someone else's, and a
+	// row of another user is left alone.
+	ConsumeIntegrationManifestState(ctx context.Context, arg ConsumeIntegrationManifestStateParams) ([]byte, error)
 	// Records when the agent took a message in (IMM-2209), once: the
 	// harness's PromptConsumed, or its turn starting from a harness that does
 	// not send one. It is no longer queued. Fenced like
@@ -204,6 +208,8 @@ type Querier interface {
 	CreateChildSession(ctx context.Context, arg CreateChildSessionParams) (CreateChildSessionRow, error)
 	// Stores the hash of a freshly issued install state (IMM-2981).
 	CreateIntegrationInstallState(ctx context.Context, arg CreateIntegrationInstallStateParams) error
+	// Stores the hash of a freshly issued manifest state.
+	CreateIntegrationManifestState(ctx context.Context, arg CreateIntegrationManifestStateParams) error
 	CreateInvitation(ctx context.Context, arg CreateInvitationParams) (OrganizationInvitation, error)
 	CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (Organization, error)
 	// The new project allows the stock harness image, as its default (IMM-2482),
@@ -248,6 +254,7 @@ type Querier interface {
 	DeleteClaudeSubscription(ctx context.Context, arg DeleteClaudeSubscriptionParams) (int64, error)
 	// Drops states that expired before the cutoff, used or not.
 	DeleteExpiredIntegrationInstallStates(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
+	DeleteExpiredIntegrationManifestStates(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Retention: delivered rows after delivered_before, everything else
 	// (undelivered and dead-lettered) after undelivered_before, by creation.
 	DeleteExpiredIntegrationOutbox(ctx context.Context, arg DeleteExpiredIntegrationOutboxParams) (int64, error)
@@ -264,6 +271,7 @@ type Querier interface {
 	// touched. organization_id NULL is the install tier: every project. Returns
 	// the project of each rule dropped.
 	DeleteInheritedPermissionRulesByToolPrefix(ctx context.Context, arg DeleteInheritedPermissionRulesByToolPrefixParams) ([]pgtype.UUID, error)
+	DeleteInstallIntegration(ctx context.Context, kind string) (int64, error)
 	// Its project switch-offs go with it (ON DELETE CASCADE).
 	DeleteInstallPermissionRule(ctx context.Context, id pgtype.UUID) (int64, error)
 	DeleteInstallPermissionRuleOverride(ctx context.Context, arg DeleteInstallPermissionRuleOverrideParams) (int64, error)
@@ -469,6 +477,8 @@ type Querier interface {
 	// two subjects share an address the first by subject answers. No rows: not a
 	// Huddle user the tool may mail.
 	GetHuddleMailRecipient(ctx context.Context, email string) (GetHuddleMailRecipientRow, error)
+	// No rows: the Admin has set nothing for that kind in the UI.
+	GetInstallIntegration(ctx context.Context, kind string) (InstallIntegration, error)
 	// The one reader of the reserved install organization (IMM-2726). Every
 	// other organization query leaves it out (NOT is_install), so it is never
 	// listed, resolved by slug or id, renamed or deleted through the
@@ -945,6 +955,8 @@ type Querier interface {
 	ListGitHubSessionRepositories(ctx context.Context, projectID pgtype.UUID) ([]ListGitHubSessionRepositoriesRow, error)
 	// The catalog, the builtin stock image first, then by name.
 	ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
+	// The install tier's stored config of every kind (IMM-3040).
+	ListInstallIntegrations(ctx context.Context) ([]InstallIntegration, error)
 	ListInstallPermissionRules(ctx context.Context) ([]InstallPermissionRule, error)
 	// The install tokens for the Admin's management API (IMM-2840), newest
 	// first, revoked and expired ones included. secret_sha256 is not selected:
@@ -1304,6 +1316,9 @@ type Querier interface {
 	ListWorkflows(ctx context.Context, organizationID pgtype.UUID) ([]Workflow, error)
 	LoadCasbinRules(ctx context.Context) ([]LoadCasbinRulesRow, error)
 	LoadCasbinRulesByPtype(ctx context.Context, ptype string) ([]LoadCasbinRulesByPtypeRow, error)
+	// Serialises two saves of one kind: a secret left out of the second is read
+	// from what the first stored. Always returns, a row or not.
+	LockInstallIntegration(ctx context.Context, kind string) (interface{}, error)
 	// Serialises writes to the install tier's registry, which has no row to lock.
 	LockInstallMCPServers(ctx context.Context) error
 	// Serialises two changes of the install default, which has no row to lock
@@ -1738,6 +1753,7 @@ type Querier interface {
 	// not touched here: RefreshGitHubPullRequestChecks recomputes them for the
 	// head the row now has, which is how a new head sha drops the old commit's.
 	UpsertGitHubPullRequest(ctx context.Context, arg UpsertGitHubPullRequestParams) (int64, error)
+	UpsertInstallIntegration(ctx context.Context, arg UpsertInstallIntegrationParams) (InstallIntegration, error)
 	// IMM-2744 (plan item 4d, epic IMM-2724): the sealed header credential of an
 	// organization or install MCP server. The ciphertext is read only by the MCP
 	// proxy; no route returns it.

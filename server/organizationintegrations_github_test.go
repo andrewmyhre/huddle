@@ -47,7 +47,7 @@ func TestGitHubKindServerSetFieldsAndNoGlobalLeak(t *testing.T) {
 	// Kinds: present and valid, no value.
 	rec := rig.do(t, http.MethodGet, OrganizationIntegrationKindsPath, "")
 	body := rec.Body.String()
-	if rec.Code != http.StatusOK || !strings.Contains(body, `"global":{"present":true,"valid":true}`) {
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"global":{"present":true,"valid":true,"source":"env"}`) {
 		t.Fatalf("kinds = %d %s", rec.Code, body)
 	}
 	for _, leak := range []string{"PRIVATE KEY", whSecret, "huddle-x", `"99"`} {
