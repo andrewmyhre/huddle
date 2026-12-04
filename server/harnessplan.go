@@ -106,6 +106,11 @@ type labPlan struct {
 	// mounts are the volumes the session's pod mounts (IMM-3030), from
 	// SessionAPI.withMounts; runtime.Spec.Mounts.
 	mounts []integrations.Mount
+	// github is the launch's scoped GitHub token and githubNotices what the
+	// session is told when it could not have one (IMM-3004,
+	// SessionAPI.withGitHubAccess); never stored, and it redacts itself.
+	github        gitHubLaunch
+	githubNotices []SessionNotice
 	// kubeAccess is the Kubernetes access this launch has, as the
 	// ServiceAccount subject; session.md renders it (IMM-2766), set at launch
 	// by SessionAPI.withProjectEgress under the Kubernetes runtime (IMM-2763). Custom network rules are not a

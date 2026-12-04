@@ -580,6 +580,9 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 			gh.WithInstallations(server.NewGitHubInstallations(pool)).WithLogger(log)
 			// Which projects follow a repository (IMM-2983).
 			gh.WithRepositoryLinks(server.NewGitHubRepositoryLinks(pool).WithLogger(log))
+			// Every launch and resume mints a token narrowed to the project's
+			// linked repositories (IMM-3004).
+			d.sessionAPI.WithGitHubAccess(server.NewGitHubSessionAccess(pool, gh, log))
 		}
 	}
 	for _, problem := range integrationGlobal.Problems() {

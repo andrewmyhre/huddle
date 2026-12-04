@@ -1176,7 +1176,11 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		// subscription's login is removed, after every source has been merged.
 		stripSubscriptionEnv(env)
 	}
+	// The scoped GitHub token (IMM-3004), after the project's secrets so its
+	// names win, and redacted and scrubbed like one.
+	ghNames, ghValues := p.github.apply(env)
 	names, values := projectSecretsDelivered(p.projectEnv, env)
+	names, values = append(names, ghNames...), append(values, ghValues...)
 	if len(names) > 0 {
 		// Names only, so the harness redacts these values whatever their
 		// names look like (harnesses/claude, secretValues).
@@ -1377,6 +1381,10 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 	// What the launch could not apply of the project's egress (IMM-2464),
 	// first, so it reads before the message it affects.
 	for _, n := range p.egressNotices {
+		r.notice(n)
+	}
+	// And a GitHub token that could not be had (IMM-3004).
+	for _, n := range p.githubNotices {
 		r.notice(n)
 	}
 	// And the personal MCP servers it attached or withheld (IMM-2747), which
