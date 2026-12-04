@@ -483,15 +483,19 @@ export function repoCloneText(c: { repository?: string; path?: string; status?: 
 	}
 }
 
-function fromEvent(e: LabEvent, names: Names): StreamEntry {
+function fromEvent(e: LabEvent, names: Names, live = true): StreamEntry {
 	const type = e.kind === 'message' ? 'assistant' : e.kind;
-	const detail = oneLine(detailOf(e, names));
+	// A `cloning` line still standing when the run is not live never got its outcome (the pod died):
+	// it reads as interrupted, in the error tone, rather than as work in progress forever.
+	const rc = (e.event as AgentEventJSON | null)?.repo_clone;
+	const interruptedClone = e.kind === 'repo_clone' && rc?.status === 'cloning' && !live;
+	const detail = interruptedClone ? oneLine(`Interrupted: cloning ${rc?.repository ?? ''} to ${rc?.path ?? ''} did not finish \u2717`) : oneLine(detailOf(e, names));
 	const entry: StreamEntry = { key: `e${e.seq}`, source: 'event', at: e.received_at, type, kind: e.kind, detail, turn: null, fresh: false, attachments: 0, json: e };
 	const ae = (e.event as AgentEventJSON | null)?.agent_event;
 	if (e.kind === 'provider_error') entry.rawError = rawProviderError(ae?.provider_error?.message);
 	else if (e.kind === 'turn_completed' && ae?.turn_completed?.failure !== 'TURN_FAILURE_CANCELLED') entry.rawError = rawProviderError(ae?.turn_completed?.error);
 	if (e.kind === 'repo_clone') {
-		const failed = (e.event as AgentEventJSON | null)?.repo_clone?.status === 'failed';
+		const failed = interruptedClone || rc?.status === 'failed';
 		entry.result = { status: failed ? 'failed' : 'ok', error: '', failed, output: '', outputTruncated: false };
 	}
 	if (e.kind === 'message') entry.text = ae?.message?.text ?? '';
@@ -530,7 +534,7 @@ export function sessionStream(messages: SessionMessage[], events: LabEvent[], li
 		...messages.map((m, i) => ({ entry: fromMessage(m, live), rank: 0, i })),
 		...events
 			.filter((e) => e.kind !== 'heartbeat' && (e.kind !== 'repo_clone' || lastClone.get(cloneKey(e)) === e.seq))
-			.map((e, i) => ({ entry: fromEvent(e, names), rank: 1, i }))
+			.map((e, i) => ({ entry: fromEvent(e, names, live), rank: 1, i }))
 	];
 	const ms = (iso: string) => {
 		const t = Date.parse(iso);

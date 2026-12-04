@@ -207,6 +207,19 @@ describe('sessionStream shows the repository clone audit (IMM-3041)', () => {
 		expect(two.map((e) => e.detail)).toEqual(['Cloning acme/api\u2026', 'Cloned acme/api to /repos/api-2 \u2713']);
 	});
 
+	it('reads a trailing cloning line as interrupted when the run is not live, and as progress when it is', () => {
+		const ev = [clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloning' })];
+		const [dead] = sessionStream([], ev, false);
+		expect(dead.detail).toBe('Interrupted: cloning acme/api to /repos/api did not finish \u2717');
+		expect(dead.result?.failed).toBe(true);
+		const [alive] = sessionStream([], ev, true);
+		expect(alive.detail).toBe('Cloning acme/api\u2026');
+		expect(alive.result?.failed).toBe(false);
+		// An outcome that arrived is shown as itself, live or not.
+		const done = [...ev, clone(2, '2026-12-04T00:00:02Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' })];
+		expect(sessionStream([], done, false).map((e) => e.detail)).toEqual(['Cloned acme/api to /repos/api \u2713']);
+	});
+
 	it('says a clone was retried (IMM-3044)', () => {
 		const [e] = sessionStream([], [clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned', reason: 'retried after an interrupted clone' })]);
 		expect(e.detail).toBe('Cloned acme/api to /repos/api (retried after an interrupted clone) \u2713');
