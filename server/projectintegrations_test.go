@@ -619,3 +619,71 @@ func TestProjectIntegrationUnknownProjectAndLink(t *testing.T) {
 		t.Errorf("a malformed link id = %d", rec.Code)
 	}
 }
+
+// checkedLinker adds a LinkChecker to the rig's linker (IMM-2983).
+type checkedLinker struct {
+	*linkerIntegration
+	res integrations.LinkCheck
+	err error
+}
+
+func (c *checkedLinker) CheckLink(context.Context, integrations.Host, integrations.Config, integrations.Resource) (integrations.LinkCheck, error) {
+	return c.res, c.err
+}
+
+// IMM-2983: a LinkChecker's answer is reported with the link and never blocks
+// it, a failing check is "unknown", a Refusal from the Linker is a 422 that
+// says why, and the Host's client is the one the API was given.
+func TestProjectIntegrationLinkCheckAndRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newLinkRig(t)
+	cl := &checkedLinker{linkerIntegration: rig.linker, res: integrations.LinkCheck{Status: "not_protected", Message: "main is open " + fakeToken}}
+	reg := integrations.NewRegistry()
+	if err := reg.Register(cl); err != nil {
+		t.Fatal(err)
+	}
+	rig.api.reg = reg
+	rec := rig.link(rig.project, "slack", "channel", "C1")
+	var made ProjectIntegrationLink
+	_ = json.Unmarshal(rec.Body.Bytes(), &made)
+	if rec.Code != http.StatusCreated || made.Check == nil || made.Check.Status != "not_protected" || strings.Contains(rec.Body.String(), fakeToken) {
+		t.Fatalf("link = %d %s", rec.Code, rec.Body)
+	}
+	// A failing check does not block the link and reads unknown.
+	cl.err = errors.New("boom " + fakeToken)
+	rec = rig.link(rig.project, "slack", "channel", "C2x")
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("an unoffered resource = %d", rec.Code)
+	}
+	rig.linker.offered = append(rig.linker.offered, integrations.Resource{Kind: "channel", ID: "C3", Label: "#three"})
+	rec = rig.link(rig.project, "slack", "channel", "C3")
+	_ = json.Unmarshal(rec.Body.Bytes(), &made)
+	if rec.Code != http.StatusCreated || made.Check == nil || made.Check.Status != "unknown" || strings.Contains(rec.Body.String(), "boom") {
+		t.Fatalf("link with a failing check = %d %s", rec.Code, rec.Body)
+	}
+	// A Refusal from the Linker is a 422 that carries its words.
+	rig.linker.candErr = integrations.Refusal("the installation is suspended")
+	rec = rig.do(http.MethodGet, pathOf(strings.Replace(ProjectIntegrationCandidatesPath, "{kind}", "slack", 1), rig.project), "")
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "suspended") {
+		t.Errorf("a refusal = %d %s", rec.Code, rec.Body)
+	}
+	rec = rig.link(rig.project, "slack", "channel", "C1")
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("link while the Linker refuses = %d, want 422", rec.Code)
+	}
+}
+
+// The Host a Linker gets uses the API's client, and fails closed without one.
+func TestLinkHostClient(t *testing.T) {
+	t.Parallel()
+	own := &http.Client{}
+	if (linkHost{client: own}).HTTP() != own {
+		t.Error("the host did not hand out the API's client")
+	}
+	if _, err := (linkHost{}).HTTP().Get("http://127.0.0.1:1/"); err == nil {
+		t.Error("a host with no client reached the network")
+	}
+	if NewProjectIntegrationsAPI(nil, nil, nil, nil).client == nil {
+		t.Error("the production API has no public-address client")
+	}
+}

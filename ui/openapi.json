@@ -7187,6 +7187,10 @@
       "ProjectIntegrationLink": {
         "additionalProperties": false,
         "properties": {
+          "check": {
+            "$ref": "#/components/schemas/ProjectIntegrationLinkCheck",
+            "description": "What the integration found when the link was made, for the manager to read. Never blocks the link."
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -7223,9 +7227,32 @@
         ],
         "type": "object"
       },
+      "ProjectIntegrationLinkCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "description": "A short word: for a GitHub repository protected, not_protected or unknown.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "message"
+        ],
+        "type": "object"
+      },
       "ProjectIntegrationResource": {
         "additionalProperties": false,
         "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "linked": {
             "description": "Whether the project has linked it already.",
             "type": "boolean"

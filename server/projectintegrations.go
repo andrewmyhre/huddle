@@ -103,6 +103,16 @@ type ProjectIntegrationLink struct {
 	ResourceLabel string    `json:"resource_label" doc:"The label the integration gave when the link was made."`
 	CreatedBy     string    `json:"created_by"`
 	CreatedAt     time.Time `json:"created_at"`
+	// Check is the integration's read-only look at the resource when it was
+	// linked (IMM-2983: a repository's branch protection). Only a link
+	// answer carries it; it never blocks the link.
+	Check *ProjectIntegrationLinkCheck `json:"check,omitempty" doc:"What the integration found when the link was made, for the manager to read. Never blocks the link."`
+}
+
+// ProjectIntegrationLinkCheck is a LinkChecker's answer.
+type ProjectIntegrationLinkCheck struct {
+	Status  string `json:"status" doc:"A short word: for a GitHub repository protected, not_protected or unknown."`
+	Message string `json:"message"`
 }
 
 // ProjectLinkableIntegration is an integration the project's organization has
@@ -129,6 +139,9 @@ type ProjectIntegrationResource struct {
 	ResourceID    string `json:"resource_id"`
 	ResourceLabel string `json:"resource_label"`
 	Linked        bool   `json:"linked" doc:"Whether the project has linked it already."`
+	// Attributes are display facts the integration gave (a repository's
+	// visibility and default branch). They are not stored with the link.
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // ProjectIntegrationCandidatesOutput is the answer of the candidates route.
@@ -178,6 +191,16 @@ type ProjectIntegrationsAPI struct {
 	box   *secretbox.Box
 	reg   *integrations.Registry
 	log   *zap.Logger
+	// client is the public-address client a Linker's Host hands out. Nil
+	// fails closed: every request is refused.
+	client *http.Client
+}
+
+// WithHTTPClient replaces the client a Linker's Host hands out. Tests point
+// it at a local server; production keeps the public-address client.
+func (a *ProjectIntegrationsAPI) WithHTTPClient(c *http.Client) *ProjectIntegrationsAPI {
+	a.client = c
+	return a
 }
 
 // NewProjectIntegrationsAPI returns the handlers. pool is used only when a
@@ -189,7 +212,10 @@ func NewProjectIntegrationsAPI(pool *pgxpool.Pool, box *secretbox.Box, reg *inte
 	if reg == nil {
 		reg = integrations.NewRegistry()
 	}
-	a := &ProjectIntegrationsAPI{box: box, reg: reg, log: log.With(zap.String("scope", logging.ScopeAPI))}
+	// The same client the provider fetches use: a public address only, checked
+	// after DNS on every connection, no proxy and no redirect followed, so an
+	// integration's Linker cannot be steered at a private address.
+	a := &ProjectIntegrationsAPI{box: box, reg: reg, log: log.With(zap.String("scope", logging.ScopeAPI)), client: newProviderClient(nil)}
 	if pool != nil {
 		a.store = pgProjectIntegrationStore{Queries: sqlc.New(pool), pool: pool}
 	}
@@ -211,8 +237,9 @@ func linkAnswer(id pgtype.UUID, kind, resKind, resID, label, by string, at pgtyp
 // every request until a story wires the public-address client, so a Linker
 // that needs the network fails closed rather than reaching a private address.
 type linkHost struct {
-	box *secretbox.Box
-	id  pgtype.UUID
+	box    *secretbox.Box
+	id     pgtype.UUID
+	client *http.Client
 }
 
 func (h linkHost) Open(sealed []byte) (map[string]string, error) {
@@ -234,10 +261,13 @@ func (linkHost) Audit(string, string) error {
 	return errors.New("a link lookup has no audit sink")
 }
 
-// HTTP fails closed too: the client refuses every request until the
-// public-address client is wired, so a Linker that needs the network errors
-// rather than reaching a private address.
-func (linkHost) HTTP() *http.Client {
+// HTTP is the public-address client (IMM-2983). A host built without one
+// fails closed: every request is refused, so a Linker that needs the network
+// errors rather than reaching a private address.
+func (h linkHost) HTTP() *http.Client {
+	if h.client != nil {
+		return h.client
+	}
 	return &http.Client{Transport: denyTransport{}, Timeout: linkerTimeout}
 }
 
@@ -293,7 +323,7 @@ func (a *ProjectIntegrationsAPI) target(ctx context.Context, project pgtype.UUID
 	}
 	secrets := map[string]string{}
 	if len(row.SecretsCiphertext) > 0 {
-		if secrets, err = (linkHost{box: a.box, id: row.ID}).Open(row.SecretsCiphertext); err != nil {
+		if secrets, err = (linkHost{box: a.box, id: row.ID, client: a.client}).Open(row.SecretsCiphertext); err != nil {
 			return nil, a.internal(ctx, "open the stored integration secrets", err)
 		}
 	}
@@ -301,7 +331,7 @@ func (a *ProjectIntegrationsAPI) target(ctx context.Context, project pgtype.UUID
 }
 
 func (t *linkTarget) host(a *ProjectIntegrationsAPI) integrations.Host {
-	return linkHost{box: a.box, id: t.row.ID}
+	return linkHost{box: a.box, id: t.row.ID, client: a.client}
 }
 
 // candidates asks the integration what the caller may link, bounded in time.
@@ -309,6 +339,11 @@ func (a *ProjectIntegrationsAPI) candidates(ctx context.Context, t *linkTarget, 
 	cctx, cancel := context.WithTimeout(ctx, linkerTimeout)
 	defer cancel()
 	rs, err := t.linker.Candidates(cctx, t.host(a), t.cfg, user)
+	var refusal integrations.Refusal
+	if errors.As(err, &refusal) {
+		// The kind's own rule (GitHub not installed, or suspended): say it.
+		return nil, errIntegration(redactSecrets(string(refusal), t.secret))
+	}
 	if err != nil {
 		a.log.Warn("list integration candidates failed", zap.String("request_id", RequestIDFromContext(ctx)),
 			zap.String("kind", t.row.Kind), zap.String("error", redactSecrets(err.Error(), t.secret)))
@@ -402,7 +437,7 @@ func (a *ProjectIntegrationsAPI) Candidates(ctx context.Context, in *ProjectInte
 	out.Body.Resources = make([]ProjectIntegrationResource, 0, len(rs))
 	for _, r := range rs {
 		out.Body.Resources = append(out.Body.Resources, ProjectIntegrationResource{ResourceKind: r.Kind, ResourceID: r.ID, ResourceLabel: r.Label,
-			Linked: linked[linkResourceKey(r.Kind, r.ID)]})
+			Linked: linked[linkResourceKey(r.Kind, r.ID)], Attributes: r.Attrs})
 	}
 	return out, nil
 }
@@ -471,6 +506,7 @@ func (a *ProjectIntegrationsAPI) Create(ctx context.Context, in *CreateProjectIn
 	if err != nil {
 		return nil, a.internal(ctx, "mint link id", err)
 	}
+	check := a.checkLink(ctx, t, *res)
 	var out *ProjectIntegrationLinkOutput
 	err = a.store.inTx(ctx, func(tx projectIntegrationTx) error {
 		if _, err := tx.LockOrganizationForIntegrations(ctx, t.org); errors.Is(err, pgx.ErrNoRows) {
@@ -489,7 +525,7 @@ func (a *ProjectIntegrationsAPI) Create(ctx context.Context, in *CreateProjectIn
 			return errIntegration(quoteKind(b.Kind) + " changed while linking; try again")
 		}
 		row, err := tx.InsertProjectIntegrationLink(ctx, sqlc.InsertProjectIntegrationLinkParams{ID: id, ProjectID: project, IntegrationID: cur.ID,
-			ResourceKind: res.Kind, ResourceID: res.ID, ResourceLabel: label, CreatedBy: s.UserID})
+			ResourceKind: res.Kind, ResourceID: res.ID, ResourceLabel: label, CreatedBy: s.UserID, ResourceExternalID: res.ExternalID})
 		if isUniqueViolation(err) {
 			return huma.Error409Conflict("that resource is already linked to this project")
 		} else if err != nil {
@@ -499,6 +535,7 @@ func (a *ProjectIntegrationsAPI) Create(ctx context.Context, in *CreateProjectIn
 			return err
 		}
 		out = &ProjectIntegrationLinkOutput{Status: http.StatusCreated, Body: linkAnswer(row.ID, b.Kind, row.ResourceKind, row.ResourceID, row.ResourceLabel, row.CreatedBy, row.CreatedAt)}
+		out.Body.Check = check
 		return nil
 	})
 	if err != nil {
@@ -507,6 +544,25 @@ func (a *ProjectIntegrationsAPI) Create(ctx context.Context, in *CreateProjectIn
 	a.log.Info("project integration linked", zap.String("request_id", RequestIDFromContext(ctx)),
 		zap.String("project", uuidString(project)), zap.String("kind", b.Kind), zap.String("resource_kind", res.Kind), zap.String("by", s.UserID))
 	return out, nil
+}
+
+// checkLink runs the integration's read-only LinkChecker when it has one. An
+// error or a timeout is an unknown answer, never a failure of the link: the
+// check only tells the manager something.
+func (a *ProjectIntegrationsAPI) checkLink(ctx context.Context, t *linkTarget, r integrations.Resource) *ProjectIntegrationLinkCheck {
+	c, ok := t.linker.(integrations.LinkChecker)
+	if !ok {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, linkerTimeout)
+	defer cancel()
+	res, err := c.CheckLink(cctx, t.host(a), t.cfg, r)
+	if err != nil {
+		a.log.Info("integration link check failed", zap.String("request_id", RequestIDFromContext(ctx)),
+			zap.String("kind", t.row.Kind), zap.String("reason", redactSecrets(err.Error(), t.secret)))
+		return &ProjectIntegrationLinkCheck{Status: "unknown", Message: "The check could not be made."}
+	}
+	return &ProjectIntegrationLinkCheck{Status: res.Status, Message: redactSecrets(res.Message, t.secret)}
 }
 
 // Delete is DELETE /api/v1/projects/{projectID}/integrations/links/{linkID}.

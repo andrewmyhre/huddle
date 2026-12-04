@@ -72,19 +72,20 @@ func (q *Queries) GetProjectIntegrationLink(ctx context.Context, arg GetProjectI
 }
 
 const insertProjectIntegrationLink = `-- name: InsertProjectIntegrationLink :one
-INSERT INTO project_integration_links (id, project_id, integration_id, resource_kind, resource_id, resource_label, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, project_id, integration_id, resource_kind, resource_id, resource_label, created_by, created_at
+INSERT INTO project_integration_links (id, project_id, integration_id, resource_kind, resource_id, resource_label, created_by, resource_external_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, project_id, integration_id, resource_kind, resource_id, resource_label, created_by, created_at, resource_external_id
 `
 
 type InsertProjectIntegrationLinkParams struct {
-	ID            pgtype.UUID
-	ProjectID     pgtype.UUID
-	IntegrationID pgtype.UUID
-	ResourceKind  string
-	ResourceID    string
-	ResourceLabel string
-	CreatedBy     string
+	ID                 pgtype.UUID
+	ProjectID          pgtype.UUID
+	IntegrationID      pgtype.UUID
+	ResourceKind       string
+	ResourceID         string
+	ResourceLabel      string
+	CreatedBy          string
+	ResourceExternalID string
 }
 
 // A unique violation is a resource the project already has linked.
@@ -97,6 +98,7 @@ func (q *Queries) InsertProjectIntegrationLink(ctx context.Context, arg InsertPr
 		arg.ResourceID,
 		arg.ResourceLabel,
 		arg.CreatedBy,
+		arg.ResourceExternalID,
 	)
 	var i ProjectIntegrationLink
 	err := row.Scan(
@@ -108,6 +110,7 @@ func (q *Queries) InsertProjectIntegrationLink(ctx context.Context, arg InsertPr
 		&i.ResourceLabel,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.ResourceExternalID,
 	)
 	return i, err
 }

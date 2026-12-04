@@ -217,6 +217,8 @@ func (g *GitHub) Handle(ctx context.Context, _ integrations.Host, ev integration
 		return g.handleRepoEvent(ctx, ev)
 	case "installation":
 		return g.handleInstallation(ctx, ev)
+	case "repository":
+		return g.handleRepository(ctx, ev)
 	}
 	_, _, _, log := g.seams()
 	log.Debug("github webhook: event type ignored", zap.String("event", sanitize(ev.Type)))

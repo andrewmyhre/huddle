@@ -894,6 +894,11 @@ type Querier interface {
 	// The owner's enabled servers, for a launch (IMM-2747). The owner is the
 	// session's starter, never the caller, and a row is the owner's alone.
 	ListEnabledPersonalMCPServers(ctx context.Context, ownerUserID pgtype.Text) ([]ProjectMcpServer, error)
+	// The projects of an organization that follow one repository (IMM-2983). The
+	// name is lowercased "owner/name". Only a link whose integration is the
+	// organization's own, enabled GitHub row routes; the join to projects drops a
+	// link whose project is in another organization than the integration.
+	ListGitHubRepositoryLinkProjects(ctx context.Context, arg ListGitHubRepositoryLinkProjectsParams) ([]pgtype.UUID, error)
 	// The catalog, the builtin stock image first, then by name.
 	ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
 	ListInstallPermissionRules(ctx context.Context) ([]InstallPermissionRule, error)
@@ -1416,6 +1421,11 @@ type Querier interface {
 	// cancellation.
 	RemoveSessionParticipant(ctx context.Context, arg RemoveSessionParticipantParams) (RemoveSessionParticipantRow, error)
 	RenameClaudeSubscription(ctx context.Context, arg RenameClaudeSubscriptionParams) (int64, error)
+	// A repository was renamed or transferred: rewrite the name of every link of
+	// the organization's GitHub integration that holds this numeric repository
+	// id. A project that already has a link under the new name is left alone, so
+	// the unique key is never broken.
+	RenameGitHubRepositoryLinks(ctx context.Context, arg RenameGitHubRepositoryLinksParams) (int64, error)
 	// Sets a session's title (IMM-2610) and, when it changed, writes the
 	// project's audit row in the same statement, so the two cannot part. The
 	// row is locked first so the audited change is the one this write made.
