@@ -39,12 +39,16 @@ type Display struct {
 }
 
 // Field is one setting an admin provides. Secret fields are write-only: the
-// core seals them and never returns one.
+// core seals them and never returns one. A ServerSet field is public but is
+// written only by the server (a GitHub installation id bound through GitHub's
+// own setup callback, ADR 0004 G1): an admin's request never sets it, and a
+// save keeps the value already stored.
 type Field struct {
-	Name     string
-	Label    string
-	Secret   bool
-	Required bool
+	Name      string
+	Label     string
+	Secret    bool
+	Required  bool
+	ServerSet bool
 }
 
 // ConfigSchema describes what an admin sets: public fields and write-only
@@ -150,6 +154,9 @@ type ToolProvider interface {
 type EventReceiver interface {
 	// Verify checks signature, timestamp and replay key.
 	Verify(r *http.Request, body []byte, cfg Config) (Event, error)
+	// Handle does the work of a verified event. Delivery is at-least-once: a
+	// pod that dies mid-Handle leaves a claim the provider's redelivery takes
+	// over after a stale window, so Handle must be idempotent.
 	Handle(ctx context.Context, h Host, ev Event) error
 }
 

@@ -308,6 +308,11 @@ const (
 	// caller a test message through it.
 	OrganizationEmailPath     = OrganizationPath + "/email"
 	OrganizationEmailTestPath = OrganizationEmailPath + "/test"
+	// OrganizationIntegrationsPath lists an organization's integrations
+	// (IMM-2995, ADR 0004); OrganizationIntegrationPath reads (GET), installs
+	// or replaces (PUT) and removes (DELETE) the one of a kind.
+	OrganizationIntegrationsPath = OrganizationPath + "/integrations"
+	OrganizationIntegrationPath  = OrganizationIntegrationsPath + "/{kind}"
 	// OrganizationProvidersPath lists and creates the organization's model
 	// providers (IMM-2242).
 	// The organization's MCP servers (IMM-2742) and their sign-in routes.

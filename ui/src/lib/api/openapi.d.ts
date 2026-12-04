@@ -1474,6 +1474,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List an organization's integrations
+         * @description The integrations the organization has installed, one per kind, with their public config. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         */
+        get: operations["list-organization-integrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{orgID}/integrations/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an organization's integration of one kind
+         * @description 404 while the organization has not installed that kind. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         */
+        get: operations["get-organization-integration"];
+        /**
+         * Install or replace an organization's integration of one kind
+         * @description Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused.
+         */
+        put: operations["set-organization-integration"];
+        post?: never;
+        /**
+         * Remove an organization's integration of one kind
+         * @description Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete). Every token (project, organization and install) is refused.
+         */
+        delete: operations["delete-organization-integration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/invitations": {
         parameters: {
             query?: never;
@@ -6986,6 +7034,25 @@ export interface components {
             /** @description The caller's own address, the only one a test goes to. */
             sent_to: string;
         };
+        OrganizationIntegration: {
+            /** @description The public fields. */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            created_at: string;
+            enabled: boolean;
+            id: string;
+            kind: string;
+            /** @description The names of the secret fields that have a stored value. A secret is never returned. */
+            secrets_set: string[] | null;
+            /** Format: date-time */
+            updated_at: string;
+            updated_by: string;
+        };
+        OrganizationIntegrationsOutputBody: {
+            integrations: components["schemas"]["OrganizationIntegration"][] | null;
+        };
         OrganizationPersonalMCPOutputBody: {
             /** @description The organization's switch as it stands: the stored choice, else the default. */
             allow_personal_mcp: boolean;
@@ -8173,6 +8240,18 @@ export interface components {
         SetOrganizationInstructionsInputBody: {
             /** @description The instructions: at most 32768 bytes of UTF-8 with no NUL, and with the longest of the organization's projects' own at most 40960 bytes. Empty clears them. */
             body: string;
+        };
+        SetOrganizationIntegrationInputBody: {
+            /** @description The integration's public fields, by name. Replaces the stored config, except the fields the server sets. */
+            config?: {
+                [key: string]: unknown;
+            };
+            /** @description Default true. A disabled integration is kept and acts for no one. */
+            enabled?: boolean;
+            /** @description The integration's secret fields, by name. Write-only. A field left out keeps its stored value. */
+            secrets?: {
+                [key: string]: string;
+            };
         };
         SetOrganizationMCPOAuthClientInputBody: {
             /** @description The OAuth client id registered with the authorization server by hand. */
@@ -11853,6 +11932,142 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProjectInstructions"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-organization-integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationIntegrationsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-organization-integration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The integration kind: github, email, slack or google. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationIntegration"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "set-organization-integration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The integration kind: github, email, slack or google. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetOrganizationIntegrationInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationIntegration"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-organization-integration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The integration kind: github, email, slack or google. */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

@@ -5500,6 +5500,75 @@
         ],
         "type": "object"
       },
+      "OrganizationIntegration": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The public fields.",
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "secrets_set": {
+            "description": "The names of the secret fields that have a stored value. A secret is never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "enabled",
+          "config",
+          "secrets_set",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "OrganizationIntegrationsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "integrations": {
+            "items": {
+              "$ref": "#/components/schemas/OrganizationIntegration"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "integrations"
+        ],
+        "type": "object"
+      },
       "OrganizationPersonalMCPOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8592,6 +8661,28 @@
         "required": [
           "body"
         ],
+        "type": "object"
+      },
+      "SetOrganizationIntegrationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "description": "The integration's public fields, by name. Replaces the stored config, except the fields the server sets.",
+            "type": "object"
+          },
+          "enabled": {
+            "description": "Default true. A disabled integration is kept and acts for no one.",
+            "type": "boolean"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The integration's secret fields, by name. Write-only. A field left out keeps its stored value.",
+            "type": "object"
+          }
+        },
         "type": "object"
       },
       "SetOrganizationMCPOAuthClientInputBody": {
@@ -14251,6 +14342,211 @@
         "summary": "Replace an organization's agent instructions",
         "tags": [
           "organization-instructions"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/integrations": {
+      "get": {
+        "description": "The integrations the organization has installed, one per kind, with their public config. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).",
+        "operationId": "list-organization-integrations",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationIntegrationsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List an organization's integrations",
+        "tags": [
+          "organization-integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/integrations/{kind}": {
+      "delete": {
+        "description": "Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete). Every token (project, organization and install) is refused.",
+        "operationId": "delete-organization-integration",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind: github, email, slack or google.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind: github, email, slack or google.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an organization's integration of one kind",
+        "tags": [
+          "organization-integrations"
+        ]
+      },
+      "get": {
+        "description": "404 while the organization has not installed that kind. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).",
+        "operationId": "get-organization-integration",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind: github, email, slack or google.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind: github, email, slack or google.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationIntegration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read an organization's integration of one kind",
+        "tags": [
+          "organization-integrations"
+        ]
+      },
+      "put": {
+        "description": "Replaces the integration's public config and enabled flag and seals the secrets it is given; a secret left out keeps its stored value. Fields the server sets (a GitHub installation id, a Slack team id) are refused in config and kept as stored: an installation is bound only through the provider's own setup callback. 404 for a kind that is not registered, 409 when the GitHub installation or Slack team is already connected to another organization, 422 for anything invalid. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action set) that never carries a secret. The answer never carries a secret: secrets_set names the secret fields that have a stored value. Every token (project, organization and install) is refused.",
+        "operationId": "set-organization-integration",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The integration kind: github, email, slack or google.",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "The integration kind: github, email, slack or google.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrganizationIntegrationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationIntegration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Install or replace an organization's integration of one kind",
+        "tags": [
+          "organization-integrations"
         ]
       }
     },
