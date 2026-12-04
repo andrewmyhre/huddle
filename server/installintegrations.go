@@ -775,7 +775,7 @@ func (a *InstallIntegrationsAPI) ManifestCallback(ctx context.Context, in *GitHu
 	}
 	// The App's id is a string of digits in the global schema.
 	req := levelRequest{
-		Config:  map[string]any{"app_id": app.ID.String(), "app_slug": app.Slug, "client_id": app.ClientID},
+		Config:  a.keepInstallSettings(ctx, map[string]any{"app_id": app.ID.String(), "app_slug": app.Slug, "client_id": app.ClientID}),
 		Secrets: map[string]string{"private_key": app.PEM, "webhook_secret": app.WebhookSecret, "client_secret": app.ClientSecret},
 	}
 	if err := a.save(ctx, s.UserID, integrations.KindGitHub, req, false, githubManifestAuditDetail); err != nil {
@@ -788,6 +788,31 @@ func (a *InstallIntegrationsAPI) ManifestCallback(ctx context.Context, in *GitHu
 		return nil, err
 	}
 	return manifestRedirect(GitHubManifestCreated), nil
+}
+
+// installSettingNames are the GitHub global properties that belong to the
+// installation, not to one App (IMM-3041: how a session's repository workspace
+// is sized): a new App replaces the App's own values and keeps these.
+var installSettingNames = []string{"repo_workspace_size", "repo_workspace_class"}
+
+// keepInstallSettings adds to cfg the installation's own settings from the
+// stored config, so replacing the App does not reset them. A stored config
+// that cannot be read keeps nothing (the save then stands as it was).
+func (a *InstallIntegrationsAPI) keepInstallSettings(ctx context.Context, cfg map[string]any) map[string]any {
+	row, err := a.q.GetInstallIntegration(ctx, integrations.KindGitHub)
+	if err != nil {
+		return cfg
+	}
+	var old map[string]any
+	if json.Unmarshal(row.Config, &old) != nil {
+		return cfg
+	}
+	for _, k := range installSettingNames {
+		if v, ok := old[k]; ok {
+			cfg[k] = v
+		}
+	}
+	return cfg
 }
 
 const errManifestState = "this link is invalid, expired or was already used; start again from the Integrations page"
