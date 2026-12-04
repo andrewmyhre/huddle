@@ -886,6 +886,7 @@ export class Mapper {
       inputTruncated: input.truncated,
       targetRealPath: real.target,
       cwdRealPath: real.cwd,
+      targetRootRealPath: real.root,
       suggestions: ask.suggestions.map((sg) => create(PermissionSuggestionSchema, sg)),
     });
     this.heldPermissions.set(ask.requestId, { owner, request });

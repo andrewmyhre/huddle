@@ -6638,8 +6638,16 @@ type PermissionRequested struct {
 	// Huddle then asks a person.
 	TargetRealPath string `protobuf:"bytes,7,opt,name=target_real_path,json=targetRealPath,proto3" json:"target_real_path,omitempty"`
 	CwdRealPath    string `protobuf:"bytes,8,opt,name=cwd_real_path,json=cwdRealPath,proto3" json:"cwd_real_path,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// target_root_real_path is set only for a file-edit tool whose raw target is
+	// under /repos (IMM-3055): the real path of the target's first folder under
+	// /repos (/repos/<name>), symlinks followed. Huddle decides which folders
+	// are the session's own clones and accepts an edit there only when this
+	// equals that folder exactly (so the folder is not a symlink) and
+	// target_real_path is inside it. The harness makes no trust decision.
+	// Empty means "not reported", and Huddle then asks a person.
+	TargetRootRealPath string `protobuf:"bytes,9,opt,name=target_root_real_path,json=targetRootRealPath,proto3" json:"target_root_real_path,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *PermissionRequested) Reset() {
@@ -6724,6 +6732,13 @@ func (x *PermissionRequested) GetTargetRealPath() string {
 func (x *PermissionRequested) GetCwdRealPath() string {
 	if x != nil {
 		return x.CwdRealPath
+	}
+	return ""
+}
+
+func (x *PermissionRequested) GetTargetRootRealPath() string {
+	if x != nil {
+		return x.TargetRootRealPath
 	}
 	return ""
 }
@@ -8128,7 +8143,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x04rule\x18\x02 \x01(\tR\x04rule\x12#\n" +
 	"\rsuggestion_id\x18\x03 \x01(\tR\fsuggestionId\x12\x1b\n" +
 	"\ttool_name\x18\x04 \x01(\tR\btoolName\x12!\n" +
-	"\frule_content\x18\x05 \x01(\tR\vruleContent\"\xd4\x02\n" +
+	"\frule_content\x18\x05 \x01(\tR\vruleContent\"\x87\x03\n" +
 	"\x13PermissionRequested\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12 \n" +
@@ -8140,7 +8155,8 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\vsuggestions\x18\x05 \x03(\v2'.huddle.harness.v1.PermissionSuggestionR\vsuggestions\x12'\n" +
 	"\x0finput_truncated\x18\x06 \x01(\bR\x0einputTruncated\x12(\n" +
 	"\x10target_real_path\x18\a \x01(\tR\x0etargetRealPath\x12\"\n" +
-	"\rcwd_real_path\x18\b \x01(\tR\vcwdRealPath\"\x88\x02\n" +
+	"\rcwd_real_path\x18\b \x01(\tR\vcwdRealPath\x121\n" +
+	"\x15target_root_real_path\x18\t \x01(\tR\x12targetRootRealPath\"\x88\x02\n" +
 	"\x12PermissionResolved\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12>\n" +

@@ -218,7 +218,10 @@ type PermissionRequest struct {
 	// followed; empty when not resolved (IMM-2579).
 	TargetRealPath string
 	CwdRealPath    string
-	Suggestions    []PermissionSuggestion
+	// TargetRootRealPath is the real path of the target's /repos/<name>
+	// folder when the target is under /repos (IMM-3055); empty otherwise.
+	TargetRootRealPath string
+	Suggestions        []PermissionSuggestion
 	// RequestedAt is the harness's time for the request: its event's at,
 	// or the hub's time when the hub first saw it in a snapshot.
 	RequestedAt time.Time
@@ -1051,14 +1054,15 @@ func resolvedAnswer(pr *harnessv1.PermissionResolved, held *PermissionAnswer, at
 // permissionRequest is the tree's copy of a wire PermissionRequested.
 func permissionRequest(pr *harnessv1.PermissionRequested, at time.Time) *PermissionRequest {
 	out := &PermissionRequest{
-		RequestID:      pr.GetRequestId(),
-		ToolCallID:     pr.GetToolCallId(),
-		ToolName:       pr.GetToolName(),
-		InputJSON:      pr.GetInputJson(),
-		InputTruncated: pr.GetInputTruncated(),
-		TargetRealPath: pr.GetTargetRealPath(),
-		CwdRealPath:    pr.GetCwdRealPath(),
-		RequestedAt:    at,
+		RequestID:          pr.GetRequestId(),
+		ToolCallID:         pr.GetToolCallId(),
+		ToolName:           pr.GetToolName(),
+		InputJSON:          pr.GetInputJson(),
+		InputTruncated:     pr.GetInputTruncated(),
+		TargetRealPath:     pr.GetTargetRealPath(),
+		CwdRealPath:        pr.GetCwdRealPath(),
+		TargetRootRealPath: pr.GetTargetRootRealPath(),
+		RequestedAt:        at,
 	}
 	for _, sg := range pr.GetSuggestions() {
 		out.Suggestions = append(out.Suggestions, PermissionSuggestion{ID: sg.GetSuggestionId(), Allow: sg.GetAllow(), Rule: sg.GetRule(), ToolName: sg.GetToolName(), RuleContent: sg.GetRuleContent()})

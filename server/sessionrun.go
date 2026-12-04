@@ -744,6 +744,10 @@ type sessionRun struct {
 	// integ is the launch's integration inputs (IMM-3054), kept so a live MCP
 	// change re-renders the integration lines.
 	integ integrationInputs
+	// cloneRoots are the folders of the session's linked repositories
+	// (/repos/<folder>), decided by the server at launch and never taken from
+	// the harness (IMM-3055). Fixed for the run; a resume recomputes them.
+	cloneRoots []string
 	// heldRules are the project rules the harness last took (IMM-2580), under rulesMu.
 	heldRules []storedRule
 	rulesMu   sync.Mutex
@@ -1307,6 +1311,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		skillSet:       skillIDs(launchSkills),
 		facts:          launchFacts,
 		integ:          integrationInputsOf(p),
+		cloneRoots:     cloneRootsOf(p.github.clones),
 		factsDoc:       launchDoc,
 		mcpOwner:       p.mcpOwner,
 		subscription:   p.subscription, subscriptionOwner: p.subscriptionOwner,

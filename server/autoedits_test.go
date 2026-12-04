@@ -47,7 +47,7 @@ func TestAcceptEditsAllows(t *testing.T) {
 		{"a relative path", editCall("a.go", "/work/a.go"), false},
 		{"an empty path", editCall("", "/work/a.go"), false},
 	} {
-		if got := acceptEditsAllows(tc.c); got != tc.want {
+		if got := acceptEditsAllows(tc.c, nil); got != tc.want {
 			t.Errorf("%s: allowed = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -72,7 +72,7 @@ func TestAcceptEditsAllows(t *testing.T) {
 	wrongField.toolName = "NotebookEdit"
 	for name, c := range map[string]heldCall{"no cwd reported": noCwd, "no real cwd": noRealCwd, "the real cwd is elsewhere": realCwdElsewhere,
 		"a cwd with a dot-dot": cwdDots, "a truncated input": trunc, "unreadable input": bad, "Bash": bash, "Read": read, "the wrong path field": wrongField} {
-		if acceptEditsAllows(c) {
+		if acceptEditsAllows(c, nil) {
 			t.Errorf("%s: allowed, want asked", name)
 		}
 	}
@@ -311,5 +311,67 @@ func TestAcceptEditsIsNotInheritedByATokenAndResetsOnRelaunch(t *testing.T) {
 	want := "relaunch|permission_mode|set|conversation " + person.ID + ": accept_edits -> ask"
 	if len(audits) == 0 || audits[len(audits)-1] != want {
 		t.Fatalf("audits = %v, want the last to be %q", audits, want)
+	}
+}
+
+// cloneCall is a held Write at target, outside the working directory, with the
+// harness's resolution of it and of its /repos/<name> folder (IMM-3055).
+func cloneCall(target, targetReal, rootReal string) heldCall {
+	c := editCall(target, targetReal)
+	c.rootReal = rootReal
+	return c
+}
+
+func TestAcceptEditsAllowsClones(t *testing.T) {
+	t.Parallel()
+	roots := cloneRootsOf(repoClones([]string{"acme/x", "acme/web"}))
+	if len(roots) != 2 || roots[0] != "/repos/x" || roots[1] != "/repos/web" {
+		t.Fatalf("roots = %v", roots)
+	}
+	for _, tc := range []struct {
+		name  string
+		c     heldCall
+		roots []string
+		want  bool
+	}{
+		{"a file in a clone", cloneCall("/repos/x/a.go", "/repos/x/a.go", "/repos/x"), roots, true},
+		{"a new nested file in the second clone", cloneCall("/repos/web/s/n/a.go", "/repos/web/s/n/a.go", "/repos/web"), roots, true},
+		{"uncleaned slashes clean to inside", cloneCall("/repos/x//s/./a.go", "/repos/x/s/a.go", "/repos/x"), roots, true},
+		{"a symlink inside the clone leading out", cloneCall("/repos/x/link/a.go", "/etc/a.go", "/repos/x"), roots, false},
+		{"a symlink inside the clone leading to a sibling clone", cloneCall("/repos/x/link/a.go", "/repos/web/a.go", "/repos/x"), roots, false},
+		{"a symlinked clone root (real root elsewhere)", cloneCall("/repos/x/a.go", "/etc/a.go", "/etc"), roots, false},
+		{"a symlinked clone root, harness lies about the target", cloneCall("/repos/x/a.go", "/repos/x/a.go", "/etc"), roots, false},
+		{"an old harness: no root real path", cloneCall("/repos/x/a.go", "/repos/x/a.go", ""), roots, false},
+		{"no real target", cloneCall("/repos/x/a.go", "", "/repos/x"), roots, false},
+		{"a dot-dot that stays inside", cloneCall("/repos/x/s/../a.go", "/repos/x/a.go", "/repos/x"), roots, false},
+		{"a dot-dot that leaves", cloneCall("/repos/x/../../etc/a", "/etc/a", "/repos/x"), roots, false},
+		{"a real path with a dot-dot", cloneCall("/repos/x/a.go", "/repos/x/s/../a.go", "/repos/x"), roots, false},
+		{"a prefix sibling", cloneCall("/repos/x2/a.go", "/repos/x2/a.go", "/repos/x2"), roots, false},
+		{"a partial clone folder", cloneCall("/repos/.x.partial/a.go", "/repos/.x.partial/a.go", "/repos/.x.partial"), roots, false},
+		{"a repo not in the list", cloneCall("/repos/other/a.go", "/repos/other/a.go", "/repos/other"), roots, false},
+		{"the clone folder itself", cloneCall("/repos/x", "/repos/x", "/repos/x"), roots, false},
+		{"real target outside the root though raw is inside", cloneCall("/repos/x/a.go", "/repos/web/a.go", "/repos/x"), roots, false},
+		{"real target is the root", cloneCall("/repos/x/a.go", "/repos/x", "/repos/x"), roots, false},
+		{"the session has no clones", cloneCall("/repos/x/a.go", "/repos/x/a.go", "/repos/x"), nil, false},
+		{"a root that is not clean is not a root", cloneCall("/repos/x/a.go", "/repos/x/a.go", "/repos/x"), []string{"/repos//x"}, false},
+		{"a root of /", cloneCall("/etc/a.go", "/etc/a.go", "/"), []string{"/"}, false},
+	} {
+		if got := acceptEditsAllows(tc.c, tc.roots); got != tc.want {
+			t.Errorf("%s: allowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A tool that is not an edit, or a truncated input, never reaches the clone rule.
+	bash := cloneCall("/repos/x/a.go", "/repos/x/a.go", "/repos/x")
+	bash.toolName = "Bash"
+	trunc := cloneCall("/repos/x/a.go", "/repos/x/a.go", "/repos/x")
+	trunc.truncated = true
+	for name, c := range map[string]heldCall{"Bash": bash, "truncated": trunc} {
+		if acceptEditsAllows(c, roots) {
+			t.Errorf("%s: allowed, want asked", name)
+		}
+	}
+	// The working directory still allows by itself when the roots do not apply.
+	if !acceptEditsAllows(editCall("/work/a.go", "/work/a.go"), roots) {
+		t.Error("an edit in the working directory is asked once clones exist")
 	}
 }

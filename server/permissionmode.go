@@ -157,7 +157,7 @@ func (r *sessionRun) autoAllowPending(ctx context.Context) int {
 			continue
 		}
 		if mode == PermissionModeAcceptEdits {
-			if !acceptEditsAllows(c) {
+			if !acceptEditsAllows(c, r.cloneRoots) {
 				continue
 			}
 		}

@@ -351,6 +351,9 @@ type PermissionRequested struct {
 	// the real path of the agent's working directory, symlinks followed.
 	TargetRealPath string `json:"target_real_path"`
 	CwdRealPath    string `json:"cwd_real_path"`
+	// TargetRootRealPath is the real path of the target's /repos/<name>
+	// folder, set when the target is under /repos (IMM-3055).
+	TargetRootRealPath string `json:"target_root_real_path"`
 }
 
 // PermissionResolved closes a PermissionRequested: Outcome is

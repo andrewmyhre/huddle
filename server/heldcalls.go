@@ -88,6 +88,9 @@ type heldCall struct {
 	cwd        string
 	targetReal string
 	cwdReal    string
+	// rootReal is the harness's resolution of the target's /repos/<name>
+	// folder (IMM-3055); empty from a harness that does not report it.
+	rootReal string
 	// questions is how many questions a heldQuestion asks, so its timeout
 	// answer has one reply for each.
 	questions int
@@ -111,7 +114,7 @@ func heldCalls(v state.View) []heldCall {
 			for _, p := range n.PermissionRequests {
 				out = append(out, heldCall{kind: heldPermission, id: p.RequestID, listedAt: p.ListedAt, answered: p.Answer != nil,
 					toolName: p.ToolName, input: p.InputJSON, truncated: p.InputTruncated,
-					cwd: n.Cwd, targetReal: p.TargetRealPath, cwdReal: p.CwdRealPath})
+					cwd: n.Cwd, targetReal: p.TargetRealPath, cwdReal: p.CwdRealPath, rootReal: p.TargetRootRealPath})
 			}
 			for _, q := range n.QuestionRequests {
 				out = append(out, heldCall{kind: heldQuestion, id: q.RequestID, listedAt: q.ListedAt, answered: q.Answer != nil,

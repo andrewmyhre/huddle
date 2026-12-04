@@ -274,6 +274,8 @@ func wireFixtures() map[string]proto.Message {
 			InputTruncated: true,
 			TargetRealPath: "/work/x",
 			CwdRealPath:    "/work",
+			// IMM-3055
+			TargetRootRealPath: "/repos/x",
 		}),
 		"event-permission-resolved": newAgentEvent(17, &harnessv1.PermissionResolved{
 			RequestId:  "perm-1",
@@ -348,9 +350,10 @@ func wireFixtures() map[string]proto.Message {
 					Suggestions: []*harnessv1.PermissionSuggestion{{
 						Allow: true, Rule: "allow Bash(ls) for this session", SuggestionId: "s0", ToolName: "Bash", RuleContent: "ls",
 					}},
-					InputTruncated: true,
-					TargetRealPath: "/work/x",
-					CwdRealPath:    "/work",
+					InputTruncated:     true,
+					TargetRealPath:     "/work/x",
+					CwdRealPath:        "/work",
+					TargetRootRealPath: "/repos/x",
 				}},
 			}, {
 				AgentId:          "agent-2",
@@ -393,9 +396,10 @@ func wireFixtures() map[string]proto.Message {
 					Suggestions: []*harnessv1.PermissionSuggestion{{
 						Allow: true, Rule: "allow Write(x) for this session", SuggestionId: "s1", ToolName: "Write", RuleContent: "x",
 					}},
-					InputTruncated: true,
-					TargetRealPath: "/work/x",
-					CwdRealPath:    "/work",
+					InputTruncated:     true,
+					TargetRealPath:     "/work/x",
+					CwdRealPath:        "/work",
+					TargetRootRealPath: "/repos/x",
 				}},
 			}},
 		}}},
