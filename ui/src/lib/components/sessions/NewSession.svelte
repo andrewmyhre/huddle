@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { CRITERIA_MAX, OBJECTIVE_MAX } from '$lib/api/goal';
 	import { SUBSCRIPTION_PREFIX, type SessionController } from './sessionController.svelte';
 	import Composer from './Composer.svelte';
 	import { enterToSend } from './enterToSend';
@@ -10,7 +11,7 @@
 	// section under the message, so the form is the message and Send. A bad option opens it, so its error is not hidden.
 	const advancedID = $props.id();
 	let advancedOpen = $state(false);
-	const optionsBad = $derived(!!(ctrl.optionErrors.temperature || ctrl.optionErrors.output_schema));
+	const optionsBad = $derived(!!(ctrl.optionErrors.temperature || ctrl.optionErrors.output_schema || ctrl.goalErrors.objective || ctrl.goalErrors.criteria));
 	$effect(() => {
 		if (optionsBad) advancedOpen = true;
 	});
@@ -107,6 +108,18 @@
 {/snippet}
 
 {#snippet optionFields()}
+			<div class="optbody">
+				<label class="field">
+					<span>Goal objective (optional)</span>
+					<input type="text" bind:value={ctrl.goalObjective} placeholder="What this session is to achieve" aria-label="Goal objective" aria-invalid={ctrl.goalErrors.objective ? 'true' : undefined} />
+					{#if ctrl.goalErrors.objective}<small class="error" role="alert">{ctrl.goalErrors.objective}</small>{:else}<small class="dim">At most {OBJECTIVE_MAX} characters, on one line.</small>{/if}
+				</label>
+				<label class="field">
+					<span>Goal criteria (optional)</span>
+					<textarea bind:value={ctrl.goalCriteria} rows="3" placeholder="How the session knows it is done" aria-label="Goal criteria" aria-invalid={ctrl.goalErrors.criteria ? 'true' : undefined}></textarea>
+					{#if ctrl.goalErrors.criteria}<small class="error" role="alert">{ctrl.goalErrors.criteria}</small>{:else}<small class="dim">At most {CRITERIA_MAX} characters.</small>{/if}
+				</label>
+			</div>
 			<div class="optbody">
 				<label class="field">
 					<span>Temperature (optional)</span>
