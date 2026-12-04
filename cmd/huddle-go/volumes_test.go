@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,7 +100,7 @@ func TestBuildWiresVolumesIntoProjects(t *testing.T) {
 		t.Error("build did not wire the project Huddle Mail opt-in routes (IMM-2755)")
 	}
 	want := volumes.Config{Files: volumes.Volume{StorageClass: "fast", Size: "7Gi", AccessMode: "ReadWriteOnce"}, Sessions: volumes.Volume{StorageClass: "slow", Size: "3Gi"}, ClaudeAuth: volumes.Volume{StorageClass: "longhorn"}}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("provisioner config = %+v, want %+v", got, want)
 	}
 	d.sessions = sessionsOf{sessionID(1): admin}
@@ -334,5 +336,24 @@ func TestBuildWarnsButStartsWhenTheClaudeAuthClassCannotBeRead(t *testing.T) {
 	}
 	if w.d.subscriptions == nil {
 		t.Fatal("the subscriptions API was not wired")
+	}
+}
+
+// TestBuildPassesTheExtraStorageClassAllowList: HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES
+// reaches the provisioner's config as a trimmed list (IMM-3026).
+func TestBuildPassesTheExtraStorageClassAllowList(t *testing.T) {
+	old := newProvisioner
+	var got volumes.Config
+	newProvisioner = func(c volumes.Config) (server.ProjectVolumes, error) {
+		got = c
+		return nil, errors.New("stop here")
+	}
+	t.Cleanup(func() { newProvisioner = old })
+	buildWith(t, map[string]string{
+		"HUDDLE_VOLUMES_ENABLED": "true", "HUDDLE_CREDENTIALS_KEY": validKey,
+		"HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES": " longhorn, nfs ,",
+	}, app.Deps{Pool: new(pgxpool.Pool)})
+	if want := []string{"longhorn", "nfs"}; !slices.Equal(got.ExtraStorageClasses, want) {
+		t.Errorf("allow-list = %q, want %q", got.ExtraStorageClasses, want)
 	}
 }

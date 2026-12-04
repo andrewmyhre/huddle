@@ -1,0 +1,207 @@
+package volumes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+)
+
+// Extra project volumes (IMM-3026, epic IMM-3023). A project manager adds
+// named volumes beyond the files and sessions claims; each is a claim named
+// project-<id>-vol-<name> in the API's namespace, labelled
+// huddle-go/project: <id> and huddle-go/volume-kind: extra. Nothing here is
+// specific to one storage class: the class and access mode come from the
+// caller, who takes the class from StorageClasses.
+//
+// Unlinking a volume keeps its claim and data (no RemoveExtra); only
+// RemoveExtras, on project delete, deletes them. Re-adding a name reattaches
+// the existing claim. There is no resize in v1: a claim whose size, class or
+// access mode differs from the request is ErrClaimMismatch.
+
+// VolumeKindLabel and its value mark a claim as an extra volume.
+const (
+	VolumeKindLabel = "huddle-go/volume-kind"
+	VolumeKindExtra = "extra"
+)
+
+// MaxVolumeNameLen keeps project-<36>-vol-<name> within the 63 characters of
+// a claim name: 8 + 36 + 5 + 14 = 63.
+const MaxVolumeNameLen = 14
+
+// DefaultExtraAccessMode is an extra volume's access mode when none is
+// given, so several session pods of one project can mount it at once.
+const DefaultExtraAccessMode = corev1.ReadWriteMany
+
+// ErrVolumeName refuses a volume name that is not a DNS label of at most
+// MaxVolumeNameLen characters.
+var ErrVolumeName = errors.New("volumes: volume name is not a DNS label of 1 to 14 characters")
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// ValidVolumeName reports whether name is a lowercase DNS label of 1 to
+// MaxVolumeNameLen characters.
+func ValidVolumeName(name string) bool {
+	return len(name) >= 1 && len(name) <= MaxVolumeNameLen && dnsLabel.MatchString(name)
+}
+
+// ExtraClaim names the claim of project projectID's volume name.
+func ExtraClaim(projectID, name string) string {
+	return "project-" + projectID + "-vol-" + name
+}
+
+// ExtraVolume is one extra volume to provision. Size is a Kubernetes
+// quantity and is required. An empty Class asks for the cluster's default
+// class; an empty AccessMode is DefaultExtraAccessMode.
+type ExtraVolume struct {
+	Name       string
+	Size       string
+	Class      string
+	AccessMode string
+}
+
+// StorageClass is a cluster StorageClass offered for extra volumes.
+type StorageClass struct {
+	Name                 string
+	Provisioner          string
+	AllowVolumeExpansion bool
+	Default              bool
+}
+
+// defaultClassAnnotation marks the cluster's default StorageClass.
+const defaultClassAnnotation = "storageclass.kubernetes.io/is-default-class"
+
+// ExtraProvisioner provisions a project's extra volumes and lists the
+// classes they may use.
+type ExtraProvisioner interface {
+	ProvisionExtra(ctx context.Context, projectID string, vols []ExtraVolume) error
+	RemoveExtras(ctx context.Context, projectID string) error
+	StorageClasses(ctx context.Context) ([]StorageClass, error)
+}
+
+var _ ExtraProvisioner = (*Kube)(nil)
+
+// ProvisionExtra creates each volume's claim. It validates every volume
+// before creating any. An existing claim is success only if its size, class
+// and access mode equal the request; otherwise the error wraps
+// ErrClaimMismatch naming the volume, and the claim is left as it is.
+func (k *Kube) ProvisionExtra(ctx context.Context, projectID string, vols []ExtraVolume) error {
+	if !canonicalUUID.MatchString(projectID) {
+		return ErrProjectID
+	}
+	claims := make([]claim, 0, len(vols))
+	seen := map[string]bool{}
+	for _, v := range vols {
+		if !ValidVolumeName(v.Name) {
+			return fmt.Errorf("%w: %q", ErrVolumeName, v.Name)
+		}
+		if seen[v.Name] {
+			return fmt.Errorf("volumes: volume %q is listed twice", v.Name)
+		}
+		seen[v.Name] = true
+		size := strings.TrimSpace(v.Size)
+		q, err := resource.ParseQuantity(size)
+		if err != nil {
+			return fmt.Errorf("volumes: volume %q size %q: %w", v.Name, size, err)
+		}
+		if q.Sign() <= 0 {
+			return fmt.Errorf("volumes: volume %q size %q is not positive", v.Name, size)
+		}
+		mode, err := parseAccessMode(v.AccessMode)
+		if err != nil {
+			return fmt.Errorf("volume %q: %w", v.Name, err)
+		}
+		claims = append(claims, claim{name: ExtraClaim(projectID, v.Name), accessMode: mode, storageClass: strings.TrimSpace(v.Class), size: q})
+	}
+	pvcs := k.client.CoreV1().PersistentVolumeClaims(k.namespace)
+	for _, c := range claims {
+		pvc := k.object(projectID, c)
+		pvc.Labels[VolumeKindLabel] = VolumeKindExtra
+		_, err := pvcs.Create(ctx, pvc, metav1.CreateOptions{})
+		if err == nil {
+			continue
+		}
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create claim %s: %w", c.name, err)
+		}
+		if err := k.checkExtra(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkExtra compares an existing extra claim with the request.
+func (k *Kube) checkExtra(ctx context.Context, want claim) error {
+	if err := k.checkFiles(ctx, want); err != nil {
+		return err
+	}
+	existing, err := k.client.CoreV1().PersistentVolumeClaims(k.namespace).Get(ctx, want.name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read existing claim %s: %w", want.name, err)
+	}
+	have := existing.Spec.Resources.Requests[corev1.ResourceStorage]
+	if have.Cmp(want.size) != 0 {
+		return fmt.Errorf("%w: claim %s has size %s, want %s; volumes cannot be resized",
+			ErrClaimMismatch, want.name, have.String(), want.size.String())
+	}
+	return nil
+}
+
+// RemoveExtras deletes every extra claim of the project, selected by the
+// project and volume-kind labels, so the files, sessions and claude-auth
+// claims are never touched. None left is success.
+func (k *Kube) RemoveExtras(ctx context.Context, projectID string) error {
+	if !canonicalUUID.MatchString(projectID) {
+		return ErrProjectID
+	}
+	sel := labels.SelectorFromSet(labels.Set{ProjectLabel: projectID, VolumeKindLabel: VolumeKindExtra})
+	pvcs := k.client.CoreV1().PersistentVolumeClaims(k.namespace)
+	list, err := pvcs.List(ctx, metav1.ListOptions{LabelSelector: sel.String()})
+	if err != nil {
+		return fmt.Errorf("list extra claims: %w", err)
+	}
+	var errs []error
+	for _, p := range list.Items {
+		err := pvcs.Delete(ctx, p.Name, metav1.DeleteOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete claim %s: %w", p.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// StorageClasses lists the cluster's StorageClasses that the allow-list
+// (Config.ExtraStorageClasses) names, sorted by name. An empty allow-list
+// returns none.
+func (k *Kube) StorageClasses(ctx context.Context) ([]StorageClass, error) {
+	if len(k.extraClasses) == 0 {
+		return nil, nil
+	}
+	list, err := k.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list storage classes: %w", err)
+	}
+	var out []StorageClass
+	for _, sc := range list.Items {
+		if !k.extraClasses[sc.Name] {
+			continue
+		}
+		out = append(out, StorageClass{
+			Name:                 sc.Name,
+			Provisioner:          sc.Provisioner,
+			AllowVolumeExpansion: sc.AllowVolumeExpansion != nil && *sc.AllowVolumeExpansion,
+			Default:              sc.Annotations[defaultClassAnnotation] == "true",
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}

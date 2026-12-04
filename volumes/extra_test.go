@@ -1,0 +1,220 @@
+package volumes
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+const otherPid = "11111111-2222-4333-8444-555555555555"
+
+func TestExtraClaimNameFitsAClaimName(t *testing.T) {
+	if got, want := ExtraClaim(pid, "data"), "project-"+pid+"-vol-data"; got != want {
+		t.Errorf("ExtraClaim = %q, want %q", got, want)
+	}
+	longest := strings.Repeat("a", MaxVolumeNameLen)
+	if n := ExtraClaim(pid, longest); len(n) != 63 {
+		t.Errorf("longest claim name is %d characters, want 63", len(n))
+	}
+}
+
+func TestValidVolumeName(t *testing.T) {
+	for _, ok := range []string{"a", "data", "my-vol-1", "1", strings.Repeat("a", 14)} {
+		if !ValidVolumeName(ok) {
+			t.Errorf("%q rejected", ok)
+		}
+	}
+	for _, bad := range []string{"", strings.Repeat("a", 15), "Data", "-a", "a-", "a_b", "a.b", "a b", "a/b"} {
+		if ValidVolumeName(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func extraVol(name string) ExtraVolume {
+	return ExtraVolume{Name: name, Size: "2Gi", Class: "longhorn"}
+}
+
+// TestProvisionExtraRefusesBadNames: a bad or over-long name is refused and
+// nothing is created, not even for the valid volumes beside it.
+func TestProvisionExtraRefusesBadNames(t *testing.T) {
+	for _, bad := range []string{"", "Upper", strings.Repeat("a", 15), "a_b"} {
+		k, client := newKube(t, Config{})
+		err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{extraVol("good"), extraVol(bad)})
+		if !errors.Is(err, ErrVolumeName) {
+			t.Errorf("name %q: err = %v, want ErrVolumeName", bad, err)
+		}
+		if l, _ := client.CoreV1().PersistentVolumeClaims(ns).List(context.Background(), metav1.ListOptions{}); len(l.Items) != 0 {
+			t.Errorf("name %q: %d claims were created", bad, len(l.Items))
+		}
+	}
+	k, _ := newKube(t, Config{})
+	if err := k.ProvisionExtra(context.Background(), "nope", []ExtraVolume{extraVol("a")}); !errors.Is(err, ErrProjectID) {
+		t.Errorf("bad project id: %v", err)
+	}
+	if err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{extraVol("a"), extraVol("a")}); err == nil {
+		t.Error("a duplicated name was accepted")
+	}
+	for _, v := range []ExtraVolume{{Name: "a"}, {Name: "a", Size: "x"}, {Name: "a", Size: "0"}, {Name: "a", Size: "1Gi", AccessMode: "Bogus"}} {
+		if err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{v}); err == nil {
+			t.Errorf("%+v was accepted", v)
+		}
+	}
+}
+
+func TestProvisionExtraCreatesAndIsIdempotent(t *testing.T) {
+	k, client := newKube(t, Config{})
+	ctx := context.Background()
+	vols := []ExtraVolume{extraVol("data"), {Name: "scratch", Size: "1Gi", AccessMode: "ReadWriteOnce"}}
+	for i := 0; i < 2; i++ {
+		if err := k.ProvisionExtra(ctx, pid, vols); err != nil {
+			t.Fatalf("provision #%d: %v", i+1, err)
+		}
+	}
+	pvc, ok := getClaim(t, client, ExtraClaim(pid, "data"))
+	if !ok {
+		t.Fatal("claim not created")
+	}
+	if pvc.Namespace != ns || len(pvc.Labels) != 3 || pvc.Labels[PartOfLabel] != PartOfValue || pvc.Labels[ProjectLabel] != pid || pvc.Labels[VolumeKindLabel] != VolumeKindExtra {
+		t.Errorf("namespace %q labels %v", pvc.Namespace, pvc.Labels)
+	}
+	if m := pvc.Spec.AccessModes; len(m) != 1 || m[0] != corev1.ReadWriteMany {
+		t.Errorf("default access mode = %v, want [ReadWriteMany]", m)
+	}
+	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != "longhorn" {
+		t.Errorf("class = %v", pvc.Spec.StorageClassName)
+	}
+	if got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; got.Cmp(resource.MustParse("2Gi")) != 0 {
+		t.Errorf("size = %s", got.String())
+	}
+	s, _ := getClaim(t, client, ExtraClaim(pid, "scratch"))
+	if m := s.Spec.AccessModes; len(m) != 1 || m[0] != corev1.ReadWriteOnce {
+		t.Errorf("scratch access mode = %v", m)
+	}
+	if s.Spec.StorageClassName != nil {
+		t.Errorf("empty class should leave the cluster default, got %q", *s.Spec.StorageClassName)
+	}
+	// Re-adding the same set after the claims exist (a removed name coming
+	// back) reattaches, and an empty class matches the default-class claim.
+	if err := k.ProvisionExtra(ctx, pid, vols[1:]); err != nil {
+		t.Errorf("re-adding: %v", err)
+	}
+}
+
+func TestProvisionExtraMismatch(t *testing.T) {
+	ctx := context.Background()
+	for name, v := range map[string]ExtraVolume{
+		"class": {Name: "data", Size: "2Gi", Class: "other"},
+		"mode":  {Name: "data", Size: "2Gi", Class: "longhorn", AccessMode: "ReadWriteOnce"},
+		"size":  {Name: "data", Size: "3Gi", Class: "longhorn"},
+	} {
+		k, client := newKube(t, Config{})
+		if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{extraVol("data")}); err != nil {
+			t.Fatal(err)
+		}
+		err := k.ProvisionExtra(ctx, pid, []ExtraVolume{v})
+		if !errors.Is(err, ErrClaimMismatch) || !strings.Contains(err.Error(), ExtraClaim(pid, "data")) {
+			t.Errorf("%s: err = %v, want ErrClaimMismatch naming the claim", name, err)
+		}
+		pvc, _ := getClaim(t, client, ExtraClaim(pid, "data"))
+		if got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; got.Cmp(resource.MustParse("2Gi")) != 0 {
+			t.Errorf("%s: the existing claim was changed to %s", name, got.String())
+		}
+	}
+}
+
+// TestRemoveExtras: every extra claim of the project goes; its files,
+// sessions and claude-auth claims, another project's extras and a claim
+// without the kind label stay. Remove never deletes extras.
+func TestRemoveExtras(t *testing.T) {
+	k, client := newKube(t, Config{})
+	ctx := context.Background()
+	for _, id := range []string{pid, otherPid} {
+		if err := k.Provision(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := k.ProvisionExtra(ctx, id, []ExtraVolume{extraVol("a"), extraVol("b")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := k.ProvisionClaudeAuth(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove deletes files and sessions only.
+	if err := k.Remove(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{ExtraClaim(pid, "a"), ExtraClaim(pid, "b")} {
+		if _, ok := getClaim(t, client, n); !ok {
+			t.Errorf("Remove deleted extra %s", n)
+		}
+	}
+	if err := k.Provision(ctx, pid); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := k.RemoveExtras(ctx, pid); err != nil {
+			t.Fatalf("RemoveExtras #%d: %v", i+1, err)
+		}
+	}
+	for _, n := range []string{ExtraClaim(pid, "a"), ExtraClaim(pid, "b")} {
+		if _, ok := getClaim(t, client, n); ok {
+			t.Errorf("extra %s survived RemoveExtras", n)
+		}
+	}
+	for _, n := range []string{FilesClaim(pid), SessionsClaim(pid), ExtraClaim(otherPid, "a"), ExtraClaim(otherPid, "b"), FilesClaim(otherPid), ClaudeAuthVolumeName(sid)} {
+		if _, ok := getClaim(t, client, n); !ok {
+			t.Errorf("RemoveExtras deleted %s", n)
+		}
+	}
+	if err := k.RemoveExtras(ctx, "nope"); !errors.Is(err, ErrProjectID) {
+		t.Errorf("bad id: %v", err)
+	}
+}
+
+func class(name, prov string, expand *bool, def bool) *storagev1.StorageClass {
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Provisioner: prov, AllowVolumeExpansion: expand}
+	if def {
+		sc.Annotations = map[string]string{defaultClassAnnotation: "true"}
+	}
+	return sc
+}
+
+func TestStorageClassesFilteredByAllowList(t *testing.T) {
+	yes := true
+	objs := []runtime.Object{
+		class("longhorn", "driver.longhorn.io", &yes, true),
+		class("nfs", "nfs.csi.k8s.io", nil, false),
+		class("secret-tier", "x.example", &yes, false),
+	}
+	ctx := context.Background()
+
+	k, _ := newKube(t, Config{ExtraStorageClasses: []string{" nfs ", "longhorn", "missing"}}, objs...)
+	got, err := k.StorageClasses(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []StorageClass{
+		{Name: "longhorn", Provisioner: "driver.longhorn.io", AllowVolumeExpansion: true, Default: true},
+		{Name: "nfs", Provisioner: "nfs.csi.k8s.io"},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("StorageClasses = %+v, want %+v", got, want)
+	}
+
+	for _, empty := range [][]string{nil, {}, {" ", ""}} {
+		k, _ := newKube(t, Config{ExtraStorageClasses: empty}, objs...)
+		if got, err := k.StorageClasses(ctx); err != nil || len(got) != 0 {
+			t.Errorf("allow-list %q: got %+v, %v; want none", empty, got, err)
+		}
+	}
+}
