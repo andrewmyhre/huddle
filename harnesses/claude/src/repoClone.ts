@@ -137,7 +137,7 @@ async function one(c: RepoClone, git: RepoGit, base: string, scrub?: (s: string)
   const fail = (why: string) => report(c, 'failed', scrubReason(why, scrub));
   const url = `${base}/${c.repository}.git`;
   const parent = dirname(c.path);
-  if (!existsSync(parent)) return fail('the repository workspace is not mounted');
+  if (!existsSync(parent)) return fail('the session's repository workspace is not available (it could not be created, so /repos is not mounted)');
   let kind: 'missing' | 'empty' | 'other' = 'missing';
   if (existsSync(c.path) || safeLstat(c.path)) {
     const st = lstatSync(c.path);

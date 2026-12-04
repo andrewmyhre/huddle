@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
@@ -77,7 +78,7 @@ func TestLaunchCarriesTheRepoWorkspaceAndCloneList(t *testing.T) {
 		if strings.Contains(sp.spec.Env[RepoClonesEnv], "ghs_") {
 			t.Errorf("launch %d clone list holds the token", i)
 		}
-		if !reflect.DeepEqual(sp.spec.RepoWorkspace, &runtime.RepoWorkspace{Size: "10Gi"}) {
+		if w := sp.spec.RepoWorkspace; w == nil || w.Size != "10Gi" || w.Class != "" {
 			t.Errorf("launch %d workspace = %+v, want the 10Gi default on the cluster default class", i, sp.spec.RepoWorkspace)
 		}
 	}
@@ -131,7 +132,7 @@ func TestRepoWorkspaceFollowsTheInstallSetting(t *testing.T) {
 	q := &fakeSessionQueries{row: installedRow(false), links: twoLinks()}
 	acc := newGitHubSessionAccess(q, f.ghWith(t, map[string]any{"repo_workspace_size": "40Gi", "repo_workspace_class": "fast"}), f.srv.Client(), nil)
 	l, _ := acc.access(context.Background(), sqlc.Project{})
-	if !reflect.DeepEqual(l.workspace, &runtime.RepoWorkspace{Size: "40Gi", Class: "fast"}) {
+	if l.workspace == nil || l.workspace.Size != "40Gi" || l.workspace.Class != "fast" {
 		t.Errorf("workspace = %+v, want 40Gi on fast", l.workspace)
 	}
 }
@@ -239,5 +240,37 @@ func TestRepoCloneReportIsStoredScrubbed(t *testing.T) {
 	}
 	if !strings.Contains(got[1], `"status":"failed"`) || !strings.Contains(got[1], "[redacted]") || strings.Contains(got[1], secret) {
 		t.Errorf("failed event = %s", got[1])
+	}
+}
+
+type goneStore struct {
+	sessionStore
+	err error
+}
+
+func (s goneStore) GetSession(context.Context, pgtype.UUID) (sqlc.Session, error) {
+	return sqlc.Session{}, s.err
+}
+
+// The launch's StillWanted answers from the store: a session row that is gone
+// is not wanted, one that is there is, and no workspace stays none.
+// Kills: StillWanted always true, or not set when the store can look up.
+func TestRepoWorkspaceStillWantedFollowsTheSessionRow(t *testing.T) {
+	t.Parallel()
+	id := pgtype.UUID{Valid: true}
+	if got := (&sessionRunner{store: goneStore{}}).repoWorkspaceFor(nil, id); got != nil {
+		t.Errorf("no workspace became %+v", got)
+	}
+	w := &runtime.RepoWorkspace{Size: "10Gi"}
+	gone := (&sessionRunner{store: goneStore{err: pgx.ErrNoRows}}).repoWorkspaceFor(w, id)
+	if gone.StillWanted == nil || gone.StillWanted(context.Background()) {
+		t.Error("a deleted session is still wanted")
+	}
+	there := (&sessionRunner{store: goneStore{}}).repoWorkspaceFor(w, id)
+	if there.StillWanted == nil || !there.StillWanted(context.Background()) {
+		t.Error("a live session is not wanted")
+	}
+	if w.StillWanted != nil {
+		t.Error("the shared plan was changed")
 	}
 }

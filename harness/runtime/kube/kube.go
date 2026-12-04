@@ -731,18 +731,36 @@ func containsEndpoint(list []Endpoint, cidr string, port int32) bool {
 
 // provisionRepoWorkspace makes the session's repository workspace claim when
 // it is absent (IMM-3041). A resume finds it and mounts it as it is.
-func (d *Driver) provisionRepoWorkspace(ctx context.Context, spec runtime.Spec) error {
+//
+// The workspace never fails a launch: when the claim cannot be made (admission
+// has not been told about the claim shape yet, the quota is spent, the
+// provisioner cannot make one) it is logged and the pod starts without it, and
+// the harness reports each repository as failed because /repos is not
+// mounted. The one refusal is a session deleted while the launch was under
+// way: the claim just made is deleted again (the delete's own sweep may have
+// run before it existed) and the launch stops.
+func (d *Driver) provisionRepoWorkspace(ctx context.Context, spec runtime.Spec) (mounted bool, err error) {
 	if spec.RepoWorkspace == nil {
-		return nil
+		return false, nil
 	}
 	p, ok := d.vols.(volumes.SessionRepoProvisioner)
 	if !ok {
-		return errors.New("kube: the volume provisioner cannot make repository workspaces")
+		d.log.Warn("kube: the volume provisioner cannot make repository workspaces; launching without one", zap.String("session", spec.SessionID))
+		return false, nil
 	}
-	if _, err := p.ProvisionSessionRepos(ctx, spec.ProjectID, spec.SessionID, volumes.SessionRepos{Size: spec.RepoWorkspace.Size, Class: spec.RepoWorkspace.Class}); err != nil {
-		return fmt.Errorf("kube: provision the session's repository workspace: %w", err)
+	if _, perr := p.ProvisionSessionRepos(ctx, spec.ProjectID, spec.SessionID, volumes.SessionRepos{Size: spec.RepoWorkspace.Size, Class: spec.RepoWorkspace.Class}); perr != nil {
+		d.log.Warn("kube: the session's repository workspace could not be made; launching without one",
+			zap.String("session", spec.SessionID), zap.String("project", spec.ProjectID), zap.Error(perr))
+		return false, nil
 	}
-	return nil
+	if w := spec.RepoWorkspace.StillWanted; w != nil && !w(ctx) {
+		if rerr := p.RemoveSessionRepos(context.WithoutCancel(ctx), []string{spec.SessionID}); rerr != nil {
+			d.log.Warn("kube: delete the repository workspace of a session deleted during launch failed",
+				zap.String("claim", volumes.SessionReposClaim(spec.SessionID)), zap.Error(rerr))
+		}
+		return false, errors.New("kube: the session was deleted while it was launching")
+	}
+	return true, nil
 }
 
 // Start implements runtime.RuntimeDriver: it re-provisions the project's
@@ -762,8 +780,12 @@ func (d *Driver) Start(ctx context.Context, launchID string, spec runtime.Spec, 
 		if err := d.vols.Provision(ctx, spec.ProjectID); err != nil {
 			return nil, fmt.Errorf("kube: provision project volumes: %w", err)
 		}
-		if err := d.provisionRepoWorkspace(ctx, spec); err != nil {
+		mounted, err := d.provisionRepoWorkspace(ctx, spec)
+		if err != nil {
 			return nil, err
+		}
+		if !mounted {
+			spec.RepoWorkspace = nil
 		}
 	}
 	// Every pod runs as its project's ServiceAccount (IMM-2763), which must

@@ -1273,7 +1273,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 			// The project's volumes (IMM-3030).
 			Mounts: p.mounts,
 			// The session's repository workspace (IMM-3041).
-			RepoWorkspace: p.github.workspace,
+			RepoWorkspace: c.repoWorkspaceFor(p.github.workspace, row.ID),
 		},
 		// The provider's credential and every project secret the harness
 		// holds, whatever its name (IMM-2461).
@@ -3627,4 +3627,23 @@ func (c *sessionRunner) noteCapabilityError(provider pgtype.UUID, model string, 
 			c.log.Warn("cannot record that a model takes no images", zap.String("provider_id", uuidString(provider)), zap.Error(err))
 		}
 	}()
+}
+
+// repoWorkspaceFor is w with the check that the session still exists, which the
+// driver asks after making the session's claim (IMM-3041). A store that cannot
+// look a session up (a fake) asks nothing.
+func (c *sessionRunner) repoWorkspaceFor(w *runtime.RepoWorkspace, id pgtype.UUID) *runtime.RepoWorkspace {
+	if w == nil {
+		return nil
+	}
+	out := *w
+	if g, ok := c.store.(interface {
+		GetSession(ctx context.Context, id pgtype.UUID) (sqlc.Session, error)
+	}); ok {
+		out.StillWanted = func(ctx context.Context) bool {
+			_, err := g.GetSession(ctx, id)
+			return !errors.Is(err, pgx.ErrNoRows)
+		}
+	}
+	return &out
 }

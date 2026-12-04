@@ -110,6 +110,11 @@ type Spec struct {
 type RepoWorkspace struct {
 	Size  string
 	Class string
+	// StillWanted, when set, is asked after the claim is made: false means the
+	// session (or its project) was deleted while the launch was under way, and
+	// the driver deletes the claim it just made and refuses the launch, so a
+	// delete that raced the launch cannot leave a claim behind.
+	StillWanted func(context.Context) bool
 }
 
 // LaunchKindClaudeLogin is a login relay (IMM-2961): the harness image in its
