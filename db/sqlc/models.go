@@ -41,17 +41,18 @@ type GithubEventDelivery struct {
 }
 
 type GithubPullRequest struct {
-	ProjectID       pgtype.UUID
-	RepositoryID    int64
-	Number          int32
-	Repository      string
-	HeadBranch      string
-	HeadSha         string
-	State           string
-	Draft           bool
-	Checks          string
-	GithubUpdatedAt pgtype.Timestamptz
-	UpdatedAt       pgtype.Timestamptz
+	ProjectID        pgtype.UUID
+	RepositoryID     int64
+	Number           int32
+	Repository       string
+	HeadBranch       string
+	HeadSha          string
+	HeadRepositoryID int64
+	State            string
+	Draft            bool
+	Checks           string
+	GithubUpdatedAt  pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
 }
 
 type HarnessImage struct {

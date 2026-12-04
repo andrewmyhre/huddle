@@ -19,6 +19,10 @@ CREATE TABLE github_pull_requests (
     repository text NOT NULL,
     head_branch text NOT NULL,
     head_sha text NOT NULL,
+    -- The repository the head branch lives in; 0 when unknown (a deleted
+    -- fork). A pull request is matched to a session's branch only when it
+    -- equals repository_id: a fork's branch name is the fork owner's choice.
+    head_repository_id bigint NOT NULL DEFAULT 0,
     state text NOT NULL,
     draft boolean NOT NULL DEFAULT false,
     checks text NOT NULL DEFAULT 'none',

@@ -1187,11 +1187,15 @@ type Querier interface {
 	// The pull request to show for each of ids (IMM-2954), one row at most per
 	// session. Scoping is the caller's, as for ListSessionBranches; this adds the
 	// project's own: a pull request is only ever read for the session's project,
-	// and only while that project still links the repository.
-	// First choice is the pull request the agent reported, with the stored state
-	// when the webhook has delivered it (state is '' when not). Otherwise the pull
-	// request whose head branch is the session's branch in one of the project's
-	// linked repositories, an open one before a closed, then the latest.
+	// and only while that project still links the repository through an enabled
+	// GitHub integration.
+	// First choice is a pull request whose head branch is the session's branch in
+	// one of the project's linked repositories, and whose head is in that same
+	// repository (a fork's branch name proves nothing): an open one before a
+	// closed, then the latest. The pull request the agent reported (any tool
+	// output can hold a URL) comes next, and wins only when no branch matches, or
+	// when it is the very pull request the branch names. Its state is '' when no
+	// webhook has delivered it.
 	ListSessionPullRequests(ctx context.Context, ids []pgtype.UUID) ([]ListSessionPullRequestsRow, error)
 	// Newest first by updated_at; ties on updated_at order by id so pages are
 	// stable. A non-null created_by lists only that creator's sessions

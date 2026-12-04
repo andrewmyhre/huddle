@@ -39,25 +39,28 @@ func (q *Queries) ClaimGitHubEventDelivery(ctx context.Context, arg ClaimGitHubE
 }
 
 const listSessionPullRequests = `-- name: ListSessionPullRequests :many
-SELECT DISTINCT ON (x.session_id) x.session_id, x.repository, x.number, x.state, x.draft, x.checks, (x.prio = 0)::boolean AS reported
+SELECT DISTINCT ON (x.session_id) x.session_id, x.repository, x.number, x.state, x.draft, x.checks, x.reported
 FROM (
     SELECT s.id AS session_id, r.repository, r.number,
            COALESCE(p.state, '')::text AS state, COALESCE(p.draft, false)::boolean AS draft, COALESCE(p.checks, '')::text AS checks,
-           0 AS prio, COALESCE(p.github_updated_at, r.updated_at) AS at
+           true AS reported,
+           CASE WHEN p.head_branch = b.branch AND p.head_repository_id = p.repository_id THEN 0 ELSE 3 END AS prio,
+           COALESCE(p.github_updated_at, r.updated_at) AS at
     FROM sessions s
     JOIN session_pull_requests r ON r.session_id = s.id
     JOIN project_integration_links l ON l.project_id = s.project_id AND l.resource_kind = 'repository' AND l.resource_id = r.repository
-    JOIN organization_integrations i ON i.id = l.integration_id AND i.kind = 'github'
+    JOIN organization_integrations i ON i.id = l.integration_id AND i.kind = 'github' AND i.enabled
     LEFT JOIN github_pull_requests p ON p.project_id = s.project_id AND p.repository_id::text = l.resource_external_id AND p.number = r.number
+    LEFT JOIN session_branches b ON b.session_id = s.id AND b.branch <> ''
     WHERE s.id = ANY ($1::uuid[])
     UNION ALL
-    SELECT s.id, p.repository, p.number, p.state, p.draft, p.checks,
+    SELECT s.id, p.repository, p.number, p.state, p.draft, p.checks, false,
            CASE p.state WHEN 'open' THEN 1 ELSE 2 END, p.github_updated_at
     FROM sessions s
     JOIN session_branches b ON b.session_id = s.id AND b.branch <> ''
-    JOIN github_pull_requests p ON p.project_id = s.project_id AND p.head_branch = b.branch
+    JOIN github_pull_requests p ON p.project_id = s.project_id AND p.head_branch = b.branch AND p.head_repository_id = p.repository_id
     JOIN project_integration_links l ON l.project_id = s.project_id AND l.resource_kind = 'repository' AND l.resource_external_id = p.repository_id::text
-    JOIN organization_integrations i ON i.id = l.integration_id AND i.kind = 'github'
+    JOIN organization_integrations i ON i.id = l.integration_id AND i.kind = 'github' AND i.enabled
     WHERE s.id = ANY ($1::uuid[])
 ) x
 ORDER BY x.session_id, x.prio, x.at DESC
@@ -76,11 +79,15 @@ type ListSessionPullRequestsRow struct {
 // The pull request to show for each of ids (IMM-2954), one row at most per
 // session. Scoping is the caller's, as for ListSessionBranches; this adds the
 // project's own: a pull request is only ever read for the session's project,
-// and only while that project still links the repository.
-// First choice is the pull request the agent reported, with the stored state
-// when the webhook has delivered it (state is ” when not). Otherwise the pull
-// request whose head branch is the session's branch in one of the project's
-// linked repositories, an open one before a closed, then the latest.
+// and only while that project still links the repository through an enabled
+// GitHub integration.
+// First choice is a pull request whose head branch is the session's branch in
+// one of the project's linked repositories, and whose head is in that same
+// repository (a fork's branch name proves nothing): an open one before a
+// closed, then the latest. The pull request the agent reported (any tool
+// output can hold a URL) comes next, and wins only when no branch matches, or
+// when it is the very pull request the branch names. Its state is ” when no
+// webhook has delivered it.
 func (q *Queries) ListSessionPullRequests(ctx context.Context, ids []pgtype.UUID) ([]ListSessionPullRequestsRow, error) {
 	rows, err := q.db.Query(ctx, listSessionPullRequests, ids)
 	if err != nil {
@@ -161,7 +168,7 @@ WHERE EXISTS (
     FROM project_integration_links l
     JOIN organization_integrations i ON i.id = l.integration_id
     WHERE l.project_id = fence.project_id
-      AND i.kind = 'github'
+      AND i.kind = 'github' AND i.enabled
       AND l.resource_kind = 'repository'
       AND l.resource_id = $1::text
 )
@@ -224,12 +231,13 @@ func (q *Queries) UpsertGitHubCheckOutcome(ctx context.Context, arg UpsertGitHub
 }
 
 const upsertGitHubPullRequest = `-- name: UpsertGitHubPullRequest :execrows
-INSERT INTO github_pull_requests (project_id, repository_id, number, repository, head_branch, head_sha, state, draft, github_updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO github_pull_requests (project_id, repository_id, number, repository, head_branch, head_sha, head_repository_id, state, draft, github_updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (project_id, repository_id, number) DO UPDATE SET
     repository = EXCLUDED.repository,
     head_branch = EXCLUDED.head_branch,
     head_sha = EXCLUDED.head_sha,
+    head_repository_id = EXCLUDED.head_repository_id,
     state = EXCLUDED.state,
     draft = EXCLUDED.draft,
     github_updated_at = EXCLUDED.github_updated_at,
@@ -238,15 +246,16 @@ WHERE github_pull_requests.github_updated_at <= EXCLUDED.github_updated_at
 `
 
 type UpsertGitHubPullRequestParams struct {
-	ProjectID       pgtype.UUID
-	RepositoryID    int64
-	Number          int32
-	Repository      string
-	HeadBranch      string
-	HeadSha         string
-	State           string
-	Draft           bool
-	GithubUpdatedAt pgtype.Timestamptz
+	ProjectID        pgtype.UUID
+	RepositoryID     int64
+	Number           int32
+	Repository       string
+	HeadBranch       string
+	HeadSha          string
+	HeadRepositoryID int64
+	State            string
+	Draft            bool
+	GithubUpdatedAt  pgtype.Timestamptz
 }
 
 // A pull_request event for a linked repository. An event whose updated_at is
@@ -262,6 +271,7 @@ func (q *Queries) UpsertGitHubPullRequest(ctx context.Context, arg UpsertGitHubP
 		arg.Repository,
 		arg.HeadBranch,
 		arg.HeadSha,
+		arg.HeadRepositoryID,
 		arg.State,
 		arg.Draft,
 		arg.GithubUpdatedAt,

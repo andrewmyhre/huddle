@@ -120,7 +120,7 @@ func (g *GitHubPullRequests) RecordRepoEvent(ctx context.Context, ev github.Repo
 			}
 			if _, err := q.UpsertGitHubPullRequest(ctx, sqlc.UpsertGitHubPullRequestParams{
 				ProjectID: project, RepositoryID: ev.RepositoryID, Number: int32(ev.PRNumber), Repository: ev.Repository,
-				HeadBranch: ev.HeadBranch, HeadSha: ev.HeadSHA, State: ev.State, Draft: ev.Draft,
+				HeadBranch: ev.HeadBranch, HeadSha: ev.HeadSHA, HeadRepositoryID: ev.HeadRepositoryID, State: ev.State, Draft: ev.Draft,
 				GithubUpdatedAt: pgtype.Timestamptz{Time: at, Valid: true},
 			}); err != nil {
 				return err

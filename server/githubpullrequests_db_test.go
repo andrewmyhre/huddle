@@ -90,8 +90,14 @@ func (r *prRig) fire(typ, delivery, body string) {
 }
 
 func prHookBody(repoID int, repo string, number int, state string, merged, draft bool, branch, sha, updated string) string {
-	return fmt.Sprintf(`{"action":"synchronize","repository":{"id":%d,"full_name":%q},"pull_request":{"number":%d,"state":%q,"merged":%v,"draft":%v,"updated_at":%q,"head":{"ref":%q,"sha":%q}}}`,
-		repoID, repo, number, state, merged, draft, updated, branch, sha)
+	return fmt.Sprintf(`{"action":"synchronize","repository":{"id":%d,"full_name":%q},"pull_request":{"number":%d,"state":%q,"merged":%v,"draft":%v,"updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"id":%d}}}}`,
+		repoID, repo, number, state, merged, draft, updated, branch, sha, repoID)
+}
+
+// prForkBody is prHookBody for a pull request whose head is in another repository.
+func prForkBody(repoID, headRepoID int, repo string, number int, branch, sha, updated string) string {
+	return fmt.Sprintf(`{"action":"opened","repository":{"id":%d,"full_name":%q},"pull_request":{"number":%d,"state":"open","merged":false,"draft":false,"updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"id":%d}}}}`,
+		repoID, repo, number, updated, branch, sha, headRepoID)
 }
 
 func checkSuiteBody(repoID int, repo, branch, sha, status, conclusion string, prs ...int) string {
@@ -353,16 +359,59 @@ func TestReportedPullRequestIsKeptOnlyForALinkedRepository(t *testing.T) {
 	if got == nil || got.Number != 5 || got.State != "" || !got.Reported {
 		t.Fatalf("a reported pull request with no webhook shows %+v", got)
 	}
-	// The webhook fills in the state, and the reported one wins over the branch's.
+	// The webhook fills in the state of the reported one. A pull request found
+	// by the session's branch wins over a reported one for another branch (a
+	// URL in any tool's output, such as gh pr list), however new the report.
 	r.branch(r.sessA, "feat/x")
 	r.fire("pull_request", "d1", prHookBody(12, "acme/web", 7, "open", false, false, "feat/x", "s1", "2026-12-01T10:00:00Z"))
 	r.fire("pull_request", "d2", prHookBody(12, "acme/web", 5, "closed", true, false, "feat/other", "s0", "2026-12-01T10:00:00Z"))
 	got = r.shown(r.sessA)
+	if got == nil || got.Number != 7 || got.Reported {
+		t.Fatalf("a reported pull request for another branch beat the branch's: %+v", got)
+	}
+	// With no branch match the reported one shows, with its state.
+	r.branch(r.sessA, "feat/none")
+	got = r.shown(r.sessA)
 	if got == nil || got.Number != 5 || got.State != "merged" || !got.Reported {
 		t.Fatalf("the reported pull request with state shows %+v", got)
+	}
+	// When the reported one is the branch's own, it shows, as reported.
+	r.branch(r.sessA, "feat/other")
+	got = r.shown(r.sessA)
+	if got == nil || got.Number != 5 || !got.Reported {
+		t.Fatalf("the reported pull request on its own branch shows %+v", got)
+	}
+	// A disabled integration shows nothing.
+	if _, err := r.pool.Exec(ctx, `UPDATE organization_integrations SET enabled = false WHERE organization_id = $1`, r.org); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.shown(r.sessA); got != nil {
+		t.Fatalf("with the integration disabled, shown %+v", got)
 	}
 	// Another project's session never shows a number it did not report, whatever the repository holds.
 	if got := r.shown(r.sessB); got != nil {
 		t.Fatalf("another project's session shows %+v", got)
+	}
+}
+
+// Killed by: dropping the head_repository_id = repository_id term from the
+// branch match (the fork's pull request shows); dropping HeadRepositoryID from
+// the upsert (the same-repo pull request then reads 0 and never matches).
+func TestForkPullRequestIsNeverMatchedByBranch(t *testing.T) {
+	t.Parallel()
+	r := newPRRig(t)
+	r.branch(r.sessA, "main")
+	// A fork's pull request whose head branch is called main, and a deleted fork's (no head repo).
+	r.fire("pull_request", "d1", prForkBody(12, 777, "acme/web", 3, "main", "s1", "2026-12-01T10:00:00Z"))
+	r.fire("pull_request", "d2", prForkBody(12, 0, "acme/web", 4, "main", "s2", "2026-12-01T10:00:00Z"))
+	if _, ok := r.row(r.projA, 3); !ok {
+		t.Fatal("the fork's pull request was not stored")
+	}
+	if got := r.shown(r.sessA); got != nil {
+		t.Fatalf("a fork's pull request matched the session's branch: %+v", got)
+	}
+	r.fire("pull_request", "d3", prHookBody(12, "acme/web", 5, "open", false, false, "main", "s3", "2026-12-01T10:00:00Z"))
+	if got := r.shown(r.sessA); got == nil || got.Number != 5 {
+		t.Fatalf("the same-repository pull request shows %+v", got)
 	}
 }
