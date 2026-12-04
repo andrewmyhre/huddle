@@ -219,6 +219,9 @@ type SessionAPI struct {
 	// githubAccess mints a launch's scoped GitHub token (IMM-3004); nil
 	// launches without one.
 	githubAccess *GitHubSessionAccess
+	// sessionIntegrations lists a launch's integrations for session.md
+	// (IMM-3054); nil lists none.
+	sessionIntegrations *SessionIntegrations
 	// repoWorkspaces removes a deleted session's repository workspace claims
 	// (IMM-3041, WithRepoWorkspaces); nil removes none.
 	repoWorkspaces volumes.SessionRepoRemover
@@ -783,6 +786,7 @@ func (a *SessionAPI) createPlan(ctx context.Context, project sqlc.Project, harne
 	}
 	// And a token for its linked GitHub repositories (IMM-3004).
 	p = a.withGitHubAccess(ctx, project, p)
+	p = a.withIntegrations(ctx, project, p)
 	// And its image's pod resources (IMM-2619).
 	if p, err = a.withImageResources(ctx, image.ID, p); err != nil {
 		return labPlan{}, LaunchedImage{}, pgtype.UUID{}, err
@@ -2246,6 +2250,7 @@ func (a *SessionAPI) resume(ctx context.Context, row sqlc.Session, text, by stri
 	// And a fresh GitHub token for its linked repositories (IMM-3004): the
 	// last launch's has expired or soon will.
 	p = a.withGitHubAccess(ctx, project, p)
+	p = a.withIntegrations(ctx, project, p)
 	// And its image's pod resources as they are now (IMM-2619), so an edit
 	// applies from this launch.
 	imageID := ""

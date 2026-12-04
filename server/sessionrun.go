@@ -741,6 +741,9 @@ type sessionRun struct {
 	facts    agentdocs.SessionFacts
 	factsDoc string
 	factsMu  sync.Mutex
+	// integ is the launch's integration inputs (IMM-3054), kept so a live MCP
+	// change re-renders the integration lines.
+	integ integrationInputs
 	// heldRules are the project rules the harness last took (IMM-2580), under rulesMu.
 	heldRules []storedRule
 	rulesMu   sync.Mutex
@@ -1303,6 +1306,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		skills:         launchSkills,
 		skillSet:       skillIDs(launchSkills),
 		facts:          launchFacts,
+		integ:          integrationInputsOf(p),
 		factsDoc:       launchDoc,
 		mcpOwner:       p.mcpOwner,
 		subscription:   p.subscription, subscriptionOwner: p.subscriptionOwner,

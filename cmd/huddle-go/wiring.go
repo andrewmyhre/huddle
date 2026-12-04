@@ -567,6 +567,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// SessionMounter say the project has (IMM-3030); with no host, as the
 	// volumes kind reads only its own stored config.
 	d.sessionAPI.WithSessionMounters(integrationKinds, nil)
+	// session.md lists the integrations the launch has (IMM-3054).
+	d.sessionAPI.WithSessionIntegrations(server.NewSessionIntegrations(integrationKinds, q, log))
 	// A session's repository workspace claim goes with the session (IMM-3041).
 	if r, ok := vols.(volumes.SessionRepoRemover); ok {
 		d.sessionAPI.WithRepoWorkspaces(r)

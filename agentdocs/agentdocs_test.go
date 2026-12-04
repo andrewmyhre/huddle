@@ -445,3 +445,35 @@ func TestSessionKubeSubjectMustParse(t *testing.T) {
 		}
 	}
 }
+
+// IMM-3054: the Integrations section is left out when the launch has none, so
+// a session without integrations renders exactly as before, and lists each
+// integration in kind order otherwise.
+// Kills: always writing the heading (empty case), dropping the sort (order),
+// dropping the line text (content), Clone sharing the slice (clone).
+func TestSessionIntegrationsSection(t *testing.T) {
+	t.Parallel()
+	base := SessionFacts{Project: "P", SessionID: "s1"}
+	if got := RenderSession(base); strings.Contains(got, "Integrations") {
+		t.Errorf("a launch with none has an Integrations section:\n%s", got)
+	}
+	with := base
+	with.Integrations = []IntegrationFact{
+		{Kind: "volumes", Name: "Volumes", Line: "mounted volumes: data at /mnt/data."},
+		{Kind: "github", Name: "GitHub", Line: "linked repositories: acme/api (/repos/api)."},
+		{Kind: "slack", Name: "Slack", Line: "enabled"},
+	}
+	got := RenderSession(with)
+	if !strings.HasPrefix(got, RenderSession(base)) {
+		t.Error("the section is not appended to the unchanged rest of the file")
+	}
+	want := "\n## Integrations\n- GitHub: linked repositories: acme/api (/repos/api).\n- Slack: enabled\n- Volumes: mounted volumes: data at /mnt/data.\n"
+	if !strings.HasSuffix(got, want) {
+		t.Errorf("section = %q, want it to end with %q", got[len(RenderSession(base)):], want)
+	}
+	c := with.Clone()
+	c.Integrations[0].Line = "changed"
+	if with.Integrations[0].Line == "changed" {
+		t.Error("Clone shares Integrations")
+	}
+}

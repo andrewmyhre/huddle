@@ -262,6 +262,34 @@ type SessionMounter interface {
 	SessionMounts(ctx context.Context, h Host, c Call) ([]Mount, error)
 }
 
+// SessionLaunch is what a launch already knows, handed to a SessionDescriber
+// so a kind describes itself for session.md without a query of its own
+// (IMM-3054). It holds names and paths, never a credential value.
+type SessionLaunch struct {
+	// Mounts are the volumes the launch mounts.
+	Mounts []Mount
+	// Repositories are the project's linked repositories and where each is
+	// cloned in the session's repository workspace.
+	Repositories []SessionRepository
+	// GitHubToken: the launch holds a scoped GitHub token (GH_TOKEN).
+	GitHubToken bool
+	// MCPServers are the MCP server names attached to the session.
+	MCPServers []string
+}
+
+// SessionRepository is one linked repository (owner/name) and its clone path.
+type SessionRepository struct {
+	Name, Path string
+}
+
+// SessionDescriber is an optional capability: the line session.md carries for
+// the kind. ok false leaves the kind out of the file (it has nothing for this
+// launch). A kind without it is listed as "<Name>: enabled". The line must not
+// carry a secret value.
+type SessionDescriber interface {
+	SessionLine(in SessionLaunch) (line string, ok bool)
+}
+
 // ClassOffer is one storage class a project may pick for a volume: detected
 // in the cluster and allowed by the global config.
 type ClassOffer struct {

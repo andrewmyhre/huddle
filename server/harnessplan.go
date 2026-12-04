@@ -111,6 +111,9 @@ type labPlan struct {
 	// SessionAPI.withGitHubAccess); never stored, and it redacts itself.
 	github        gitHubLaunch
 	githubNotices []SessionNotice
+	// integrations are the integrations the launch has, for session.md
+	// (IMM-3054, SessionAPI.withIntegrations).
+	integrations []integrations.Integration
 	// kubeAccess is the Kubernetes access this launch has, as the
 	// ServiceAccount subject; session.md renders it (IMM-2766), set at launch
 	// by SessionAPI.withProjectEgress under the Kubernetes runtime (IMM-2763). Custom network rules are not a

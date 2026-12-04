@@ -33,6 +33,7 @@ func sessionFacts(p labPlan, id string, unattended bool, launchMCP, secretNames 
 	f.Personal = personalMCP(p.mcpOwner, launchMCP)
 	f.Egress, f.CIDRs = egressFacts(p.serviceEgress)
 	f.Services = p.egressServices
+	f.Integrations = integrationInputsOf(p).facts(launchMCP)
 	return f
 }
 
@@ -122,6 +123,8 @@ func (r *sessionRun) setSessionMCP(ctx context.Context, names []string) error {
 	return r.refreshSessionContext(ctx, func(f *agentdocs.SessionFacts) {
 		f.MCP = append([]string(nil), names...)
 		f.Personal = personalMCP(r.mcpOwnerNow(), names)
+		// The GitHub line says whether its tools are attached (IMM-3054).
+		f.Integrations = r.integ.facts(names)
 	})
 }
 

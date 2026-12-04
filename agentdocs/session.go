@@ -58,6 +58,16 @@ type SessionFacts struct {
 	// (HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS), so the pod's NetworkPolicy
 	// lets it reach the API server.
 	KubeAPIServer bool
+	// Integrations are the integrations this launch has: enabled for the
+	// organization and, for a project-scoped kind, set up on the project
+	// (IMM-3054). One line each, names and paths only, never a secret value.
+	Integrations []IntegrationFact
+}
+
+// IntegrationFact is one integration session.md lists. Kind orders the list;
+// Name is what a person sees; Line says what the agent has from it.
+type IntegrationFact struct {
+	Kind, Name, Line string
 }
 
 // KubeBinding is one role the project's ServiceAccount holds. Namespace is
@@ -108,6 +118,7 @@ func (f SessionFacts) Clone() SessionFacts {
 	f.CIDRs = append([]string(nil), f.CIDRs...)
 	f.SecretNames = append([]string(nil), f.SecretNames...)
 	f.KubeBindings = append([]KubeBinding(nil), f.KubeBindings...)
+	f.Integrations = append([]IntegrationFact(nil), f.Integrations...)
 	f.Services = make([]ServiceFact, len(f.Services))
 	copy(f.Services, s0)
 	for i := range f.Services {
@@ -167,7 +178,23 @@ func RenderSession(f SessionFacts) string {
 	} else {
 		line("- Approvals: tools outside your set wait for a person in the chat. Participants: see the session's Participants tab.")
 	}
+	renderIntegrations(&b, f.Integrations)
 	return b.String()
+}
+
+// renderIntegrations writes the "## Integrations" section in kind order, and
+// nothing when the launch has none, so a session without integrations renders
+// exactly as it did before.
+func renderIntegrations(b *strings.Builder, ints []IntegrationFact) {
+	if len(ints) == 0 {
+		return
+	}
+	ints = append([]IntegrationFact(nil), ints...)
+	sort.SliceStable(ints, func(i, j int) bool { return ints[i].Kind < ints[j].Kind })
+	fmt.Fprintln(b, "\n## Integrations")
+	for _, in := range ints {
+		fmt.Fprintf(b, "- %s: %s\n", in.Name, in.Line)
+	}
 }
 
 // renderServices writes the reachable Services, grouped by namespace, at most
