@@ -19,6 +19,7 @@ import (
 	"github.com/andrewmyhre/huddle/egress"
 	"github.com/andrewmyhre/huddle/files/brokerclient"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations"
 	huddlemail "github.com/andrewmyhre/huddle/mail"
 	"github.com/andrewmyhre/huddle/mcpclient"
 	"github.com/andrewmyhre/huddle/roles"
@@ -226,6 +227,7 @@ func specDeps(cd app.Deps) deps {
 		organizationInstructions: server.NewOrganizationInstructionAPI(nil, nil),
 		personalMCPSwitches:      server.NewPersonalMCPSwitchAPI(nil, nil),
 		organizationEmail:        server.NewOrganizationEmailAPI(nil, nil, nil),
+		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
 		userSettings:             server.NewUserSettingsAPI(nil, nil),
 		projectFiles:             server.NewProjectFilesAPI(nil, nil),
@@ -535,6 +537,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// An organization's email backend (IMM-2753); its secrets are sealed
 	// with the same credentials key as the providers'.
 	d.organizationEmail = server.NewOrganizationEmailAPI(pool, box, log)
+	// An organization's integrations (IMM-2995): the table of compiled-in
+	// integrations is empty until a story registers one, and their secrets are
+	// sealed with the same credentials key.
+	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrations.NewRegistry(), log)
 	// The built-in Huddle Mail MCP server (IMM-2754): listed at launch for a
 	// project that opted in, and answered by the proxy itself through the
 	// organization's email backend.

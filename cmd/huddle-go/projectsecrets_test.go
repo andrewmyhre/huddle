@@ -206,6 +206,43 @@ func TestOrganizationEmailRoutesPermissions(t *testing.T) {
 	}
 }
 
+// TestOrganizationIntegrationRoutesPermissions: an organization's integration
+// routes (IMM-2995) are registered at their paths with
+// OrganizationIntegrations: Read to list and read, Patch to install or
+// replace and Delete to remove, in the organization. The behaviour is tested
+// in server/organizationintegrations_test.go with these same permissions.
+func TestOrganizationIntegrationRoutesPermissions(t *testing.T) {
+	router, err := newRouter(deps{sessions: sessionsOf{}, authorizer: grantsOnly{}, organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]server.RouteInfo{}
+	for _, r := range router.Routes() {
+		got[r.OperationID] = r
+	}
+	p := func(v server.Verb) server.Permission {
+		return server.Permission{Resource: server.OrganizationIntegrations, Verb: v}
+	}
+	for _, w := range []struct {
+		method, id, path string
+		perm             server.Permission
+	}{
+		{http.MethodGet, "list-organization-integrations", "/api/v1/orgs/{orgID}/integrations", p(server.Read)},
+		{http.MethodGet, "get-organization-integration", "/api/v1/orgs/{orgID}/integrations/{kind}", p(server.Read)},
+		{http.MethodPut, "set-organization-integration", "/api/v1/orgs/{orgID}/integrations/{kind}", p(server.Patch)},
+		{http.MethodDelete, "delete-organization-integration", "/api/v1/orgs/{orgID}/integrations/{kind}", p(server.Delete)},
+	} {
+		r, ok := got[w.id]
+		if !ok {
+			t.Errorf("route %s is not registered", w.id)
+			continue
+		}
+		if r.Method != w.method || r.Path != w.path || r.Permission != server.InOrganization(w.perm) {
+			t.Errorf("route %s = %+v, want %s %s %v", w.id, r, w.method, w.path, w.perm)
+		}
+	}
+}
+
 // TestProjectMCPServerRoutesPermissions: the MCP server routes (IMM-2673)
 // are registered at their paths with the registry's permissions: list and
 // get for ProjectMCPServers: Read (every member), create, patch and delete
