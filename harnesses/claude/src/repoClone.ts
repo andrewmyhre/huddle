@@ -21,9 +21,9 @@
 // reported or logged.
 
 import { execFile } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { create } from '@bufbuild/protobuf';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { RepoCloneReportSchema, type RepoCloneReport } from './gen/huddle/harness/v1/harness_pb.js';
 
 export const REPO_CLONES_ENV = 'HUDDLE_REPO_CLONES';
@@ -45,11 +45,26 @@ export interface RepoCloneOptions {
   /** Redacts the session's secret values from a message. */
   scrub?: (s: string) => string;
   log?: (line: string) => void;
+  /** The time the clone phase as a whole may take before the rest are skipped (IMM-3043); REPO_CLONE_BUDGET_MS. */
+  budgetMs?: number;
+  /** The clock the budget reads; Date.now. */
+  now?: () => number;
+  /**
+   * Called as each report is ready: a `cloning` one when a repository starts
+   * (IMM-3043), then its final one. Awaited, so the caller can wait for the
+   * stream. A throw is ignored.
+   */
+  onReport?: (r: RepoCloneReport) => void | Promise<void>;
 }
 
 export type RepoGit = (cwd: string, args: string[]) => Promise<{ code: number | null; stdout: string; stderr: string }>;
 
 const CLONE_TIMEOUT_MS = 10 * 60 * 1000;
+/** The whole clone phase's budget: repositories not started by then are skipped. */
+export const REPO_CLONE_BUDGET_MS = 5 * 60 * 1000;
+export const REPO_CLONE_SKIPPED = 'skipped, the clone budget ran out';
+/** The reason a clone that replaced a leftover of an interrupted one carries (IMM-3044). */
+export const REPO_CLONE_RETRIED = 'retried after an interrupted clone';
 const repoRe = /^[A-Za-z0-9][A-Za-z0-9-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 
 /** Parses the env value. Entries that are not usable are named in ignored, never fatal. */
@@ -73,7 +88,7 @@ export function parseRepoClones(raw: string | undefined, root = REPOS_ROOT): { c
     const p = (e as { path?: unknown })?.path;
     const ok =
       typeof r === 'string' && typeof p === 'string' && repoRe.test(r) && p.startsWith(root + '/') && !p.slice(root.length + 1).includes('/') &&
-      !p.includes('..') && p.length > root.length + 1 && !seen.has(p);
+      !p.includes('..') && p.length > root.length + 1 && !p.slice(root.length + 1).startsWith('.') && !seen.has(p);
     if (!ok) {
       out.ignored.push(typeof r === 'string' ? r : '(entry)');
       continue;
@@ -145,9 +160,26 @@ async function one(c: RepoClone, git: RepoGit, base: string, scrub?: (s: string)
     kind = isEmptyDir(c.path) ? 'empty' : 'other';
   }
   if (kind !== 'other') {
-    const r = await git(parent, ['clone', '--quiet', url, basename(c.path)]);
-    if (r.code === 0) return report(c, 'cloned');
-    return fail(lastLines(r.stderr) || 'git clone failed');
+    // Clone beside the folder and rename on success (IMM-3044): a clone killed
+    // half way (the timeout, the pod) leaves only the partial, never a folder
+    // that looks like something else. A partial from an earlier launch is ours
+    // by its name (a folder name never starts with a dot), so it is removed and
+    // the clone retried.
+    const partial = join(parent, `.${basename(c.path)}.partial`);
+    const retried = safeLstat(partial);
+    if (retried) rmSync(partial, { recursive: true, force: true });
+    const r = await git(parent, ['clone', '--quiet', url, basename(partial)]);
+    if (r.code !== 0) {
+      rmSync(partial, { recursive: true, force: true });
+      return fail(lastLines(r.stderr) || 'git clone failed');
+    }
+    try {
+      renameSync(partial, c.path);
+    } catch (err) {
+      rmSync(partial, { recursive: true, force: true });
+      return fail(`the clone could not be moved into place: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return report(c, 'cloned', retried ? REPO_CLONE_RETRIED : '');
   }
   // A folder with content: only an existing clone of this very repository is
   // fetched. Its own top level must be the folder (not an enclosing repo).
@@ -182,39 +214,58 @@ function lastLines(stderr: string): string {
   return lines.slice(-2).join(' ');
 }
 
-/** Clones or fetches each repository in turn. Never throws: each outcome is a report. */
+/**
+ * Clones or fetches each repository in turn. Never throws: each outcome is a
+ * report. A repository not started within the budget is reported failed and
+ * skipped (IMM-3043); one already running is not cut short here (git's own
+ * limit applies). onReport sees a `cloning` report as each repository starts
+ * and its final one; the returned list holds the final ones only.
+ */
 export async function cloneRepos(clones: RepoClone[], opts: RepoCloneOptions = {}): Promise<RepoCloneReport[]> {
   const git = opts.git ?? repoGit;
   const base = (opts.base ?? GITHUB_BASE).replace(/\/+$/, '');
+  const now = opts.now ?? Date.now;
+  const budget = opts.budgetMs ?? REPO_CLONE_BUDGET_MS;
+  const began = now();
   const out: RepoCloneReport[] = [];
+  const emit = async (r: RepoCloneReport) => {
+    try {
+      await opts.onReport?.(r);
+    } catch {
+      // progress is best effort
+    }
+  };
   for (const c of clones) {
     let r: RepoCloneReport;
-    try {
-      r = await one(c, git, base, opts.scrub);
-    } catch (err) {
-      r = report(c, 'failed', scrubReason(err instanceof Error ? err.message : String(err), opts.scrub));
+    if (now() - began >= budget) {
+      r = report(c, 'failed', REPO_CLONE_SKIPPED);
+    } else {
+      await emit(report(c, 'cloning'));
+      try {
+        r = await one(c, git, base, opts.scrub);
+      } catch (err) {
+        r = report(c, 'failed', scrubReason(err instanceof Error ? err.message : String(err), opts.scrub));
+      }
     }
     opts.log?.(`repository ${c.repository}: ${r.status}${r.reason ? ` (${r.reason})` : ''}`);
     out.push(r);
+    await emit(r);
   }
   return out;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** Sends each report once the stream is up (best effort, like reportSharedEarly). */
-export async function sendRepoCloneReports(
-  reports: RepoCloneReport[],
+/** Sends one report once the stream is up (best effort, like reportSharedEarly). */
+export async function sendRepoCloneReport(
+  r: RepoCloneReport,
   send: (r: RepoCloneReport) => boolean,
   stopped: () => boolean,
   tries = 50,
   delayMs = 100,
 ): Promise<void> {
-  for (const r of reports) {
-    for (let i = 0; i < tries && !stopped(); i++) {
-      if (send(r)) break;
-      await sleep(delayMs);
-    }
+  for (let i = 0; i < tries && !stopped(); i++) {
+    if (send(r)) return;
+    await sleep(delayMs);
   }
 }
-

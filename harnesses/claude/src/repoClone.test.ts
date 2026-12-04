@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cloneRepos, parseRepoClones, scrubReason, sendRepoCloneReports, repoGit, type RepoGit } from './repoClone.js';
+import { cloneRepos, parseRepoClones, scrubReason, sendRepoCloneReport, repoGit, type RepoGit } from './repoClone.js';
 
 const TOKEN = 'ghs_SECRETtoken0123456789abcdef';
 
@@ -159,6 +159,119 @@ describe('cloneRepos', () => {
   });
 });
 
+describe('clone budget and progress (IMM-3043)', () => {
+  it('skips the repositories not started when the budget has run out and goes on', async () => {
+    let t = 0;
+    const slow: RepoGit = async (cwd, args) => {
+      t += 200_000; // each git call takes 200s of the fake clock
+      return repoGit(cwd, args);
+    };
+    const log: string[] = [];
+    const got = await run(['api', 'web'], { git: slow, now: () => t, budgetMs: 100_000, log: (l: string) => log.push(l) });
+    expect(got.map((r) => [r.repository, r.status, r.reason])).toEqual([
+      ['acme/api', 'cloned', ''],
+      ['acme/web', 'failed', 'skipped, the clone budget ran out'],
+    ]);
+    expect(existsSync(join(repos, 'web'))).toBe(false);
+    expect(log.join('\n')).toContain('acme/web: failed');
+  });
+
+  it('with budget left, every repository is cloned', async () => {
+    const got = await run(['api', 'web'], { budgetMs: 60_000 });
+    expect(got.map((r) => r.status)).toEqual(['cloned', 'cloned']);
+  });
+
+  it('reports cloning as each repository starts, then its final status, and skipped ones only final', async () => {
+    let t = 0;
+    const seen: string[] = [];
+    const slow: RepoGit = async (cwd, args) => {
+      t += 200_000;
+      return repoGit(cwd, args);
+    };
+    await run(['api', 'web'], { git: slow, now: () => t, budgetMs: 100_000, onReport: (r: { repository: string; status: string }) => void seen.push(`${r.repository} ${r.status}`) });
+    expect(seen).toEqual(['acme/api cloning', 'acme/api cloned', 'acme/web failed']);
+  });
+
+  it('sends cloning before the clone runs, not after', async () => {
+    const order: string[] = [];
+    const g: RepoGit = async (cwd, args) => {
+      order.push('git ' + args[0]);
+      return repoGit(cwd, args);
+    };
+    await run(['api'], { git: g, onReport: (r: { status: string }) => void order.push('report ' + r.status) });
+    expect(order).toEqual(['report cloning', 'git clone', 'report cloned']);
+  });
+
+  it('a progress callback that throws does not stop the clone', async () => {
+    const got = await run(['api'], {
+      onReport: () => {
+        throw new Error('stream gone');
+      },
+    });
+    expect(got[0].status).toBe('cloned');
+  });
+});
+
+describe('an interrupted clone is retried (IMM-3044)', () => {
+  const partial = (name: string) => join(repos, `.${name}.partial`);
+
+  it('removes the partial folder a killed clone left and clones again, saying so', async () => {
+    mkdirSync(join(partial('api'), 'objects'), { recursive: true });
+    writeFileSync(join(partial('api'), 'objects', 'half.pack'), 'junk');
+    const got = await run(['api']);
+    expect(got.map((r) => [r.status, r.reason])).toEqual([['cloned', 'retried after an interrupted clone']]);
+    expect(readFileSync(join(repos, 'api', 'a.txt'), 'utf8')).toBe('one\n');
+    expect(existsSync(partial('api'))).toBe(false);
+  });
+
+  it('a clean clone has no retry note and leaves no partial', async () => {
+    const got = await run(['api']);
+    expect(got[0].reason).toBe('');
+    expect(existsSync(partial('api'))).toBe(false);
+  });
+
+  it('clones into the partial folder and renames only on success', async () => {
+    const targets: string[] = [];
+    const g: RepoGit = async (cwd, args) => {
+      if (args[0] === 'clone') {
+        targets.push(args[args.length - 1]);
+        // The final folder does not exist while the clone runs.
+        expect(existsSync(join(repos, 'api'))).toBe(false);
+      }
+      return repoGit(cwd, args);
+    };
+    await run(['api'], { git: g });
+    expect(targets).toEqual(['.api.partial']);
+    // A failed clone leaves nothing at the final path, and the partial is cleaned.
+    const fail: RepoGit = async (cwd, args) => {
+      if (args[0] === 'clone') {
+        mkdirSync(join(cwd, args[args.length - 1]));
+        writeFileSync(join(cwd, args[args.length - 1], 'half'), 'x');
+        return { code: 128, stdout: '', stderr: 'fatal: early EOF' };
+      }
+      return repoGit(cwd, args);
+    };
+    const got = await cloneRepos([clone('web')], { base: remote, git: fail });
+    expect(got[0].status).toBe('failed');
+    expect(existsSync(join(repos, 'web'))).toBe(false);
+    expect(existsSync(partial('web'))).toBe(false);
+  });
+
+  it('still refuses a folder holding anything else, even beside a partial', async () => {
+    mkdirSync(partial('api'));
+    mkdirSync(join(repos, 'api'));
+    writeFileSync(join(repos, 'api', 'mine.txt'), 'keep\n');
+    const got = await run(['api']);
+    expect(got[0].status).toBe('failed');
+    expect(got[0].reason).toContain('left alone');
+    expect(readFileSync(join(repos, 'api', 'mine.txt'), 'utf8')).toBe('keep\n');
+  });
+
+  it('refuses a clone path that is a partial name', () => {
+    expect(parseRepoClones(JSON.stringify([{ repository: 'acme/api', path: '/repos/.api.partial' }])).clones).toEqual([]);
+  });
+});
+
 describe('scrubReason', () => {
   it('removes tokens, credential urls and headers, even without the scrubber', () => {
     const text = `fatal: unable to access 'https://x-access-token:${TOKEN}@github.com/acme/api.git/': Authorization: basic QUJD ${TOKEN}`;
@@ -172,14 +285,14 @@ describe('scrubReason', () => {
   });
 });
 
-describe('sendRepoCloneReports', () => {
+describe('sendRepoCloneReport', () => {
   it('retries until the stream is up and gives up when stopped', async () => {
     let calls = 0;
     const sent: string[] = [];
-    await sendRepoCloneReports([{ repository: 'a/b' } as never], (r) => (++calls < 3 ? false : (sent.push(r.repository), true)), () => false, 10, 1);
+    await sendRepoCloneReport({ repository: 'a/b' } as never, (r) => (++calls < 3 ? false : (sent.push(r.repository), true)), () => false, 10, 1);
     expect(sent).toEqual(['a/b']);
     let n = 0;
-    await sendRepoCloneReports([{ repository: 'a/b' } as never], () => (n++, false), () => true, 10, 1);
+    await sendRepoCloneReport({ repository: 'a/b' } as never, () => (n++, false), () => true, 10, 1);
     expect(n).toBe(0);
   });
 });
