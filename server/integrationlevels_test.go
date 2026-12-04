@@ -309,7 +309,11 @@ func TestKindsReturnsLevelsSchemasAndRequires(t *testing.T) {
 	if sl.Global == nil || !sl.Global.Present || !sl.Global.Valid {
 		t.Errorf("slack global status = %+v", sl.Global)
 	}
-	if pr, _ := sl.Levels[2].Schema["properties"].(map[string]any); pr["api_key"].(map[string]any)["writeOnly"] != true {
+	if len(sl.Levels) != 4 {
+		t.Fatalf("slack has %d levels", len(sl.Levels))
+	}
+	pr, _ := sl.Levels[2].Schema["properties"].(map[string]any)
+	if key, _ := pr["api_key"].(map[string]any); key["writeOnly"] != true || sl.Levels[2].Level != "project" {
 		t.Errorf("project schema lost its secret marker: %v", sl.Levels[2].Schema)
 	}
 	gh := by["github"]
