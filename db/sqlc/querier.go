@@ -44,6 +44,7 @@ type Querier interface {
 	// Blocks a subject that has a row. A second block keeps the first one's time
 	// and blocker, so blocking twice is the same as once. No row, no result.
 	BlockUser(ctx context.Context, arg BlockUserParams) (User, error)
+	CancelOpenWorkflowRunSteps(ctx context.Context, runID pgtype.UUID) error
 	// Cancels one queued message of a session no run on this server holds
 	// (IMM-2786): an idle or interrupted one that waits to resume with its
 	// messages queued. The row stays, settled as failed with failure
@@ -56,6 +57,9 @@ type Querier interface {
 	// Cancels a run that has not finished. No rows: no such run in the project, or
 	// it is already finished, failed or cancelled.
 	CancelWorkflowRun(ctx context.Context, arg CancelWorkflowRunParams) (WorkflowRun, error)
+	// A cancel that reached the engine before the API's own write (or with no
+	// actor). 0 rows: already final.
+	CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID) (int64, error)
 	// The unfinished executions of a run that was just cancelled.
 	CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error
 	// Changes the image a session launches with (IMM-2780) and writes the
@@ -206,6 +210,10 @@ type Querier interface {
 	CreateIntegrationInstallState(ctx context.Context, arg CreateIntegrationInstallStateParams) error
 	CreateInvitation(ctx context.Context, arg CreateInvitationParams) (OrganizationInvitation, error)
 	CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (Organization, error)
+	// CreateSession for a workflow step that runs under a profile: the row and the
+	// session_profiles row in one statement (as CreateChildSession does), so a
+	// resume reapplies the profile as resolved and never runs wider. No parent.
+	CreateProfiledSession(ctx context.Context, arg CreateProfiledSessionParams) (CreateProfiledSessionRow, error)
 	// The new project allows the stock harness image, as its default (IMM-2482),
 	// in the same statement, so no project is ever without a default image.
 	CreateProject(ctx context.Context, arg CreateProjectParams) (CreateProjectRow, error)
@@ -438,6 +446,12 @@ type Querier interface {
 	// A failed delivery, guarded by the lease this worker holds (0 rows: lost): free the row for next_attempt_at, or, when dead, give it
 	// up (dead_at) and keep it for the retention window.
 	FailIntegrationOutbox(ctx context.Context, arg FailIntegrationOutboxParams) (int64, error)
+	// Ends an open run as finished or failed. status and finished_at are set
+	// together (workflow_runs_final_check). 0 rows: the run is already final, for
+	// instance cancelled while its last step ran, and nothing is overwritten.
+	FinishWorkflowRun(ctx context.Context, arg FinishWorkflowRunParams) (int64, error)
+	// Ends a running execution. 0 rows: it was cancelled meanwhile.
+	FinishWorkflowRunStep(ctx context.Context, arg FinishWorkflowRunStepParams) (int64, error)
 	// ForceProjectMCPServerStatus for any realm, the personal one (owner_user_id)
 	// included: a user-driven change of the status, not compare-and-set.
 	ForceMCPServerStatusInRealm(ctx context.Context, arg ForceMCPServerStatusInRealmParams) (int64, error)
@@ -663,6 +677,7 @@ type Querier interface {
 	// such project, no such workflow, or they are of different organizations.
 	GetWorkflowForProject(ctx context.Context, arg GetWorkflowForProjectParams) (Workflow, error)
 	GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) (WorkflowRun, error)
+	GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (WorkflowRun, error)
 	GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams) (WorkflowStep, error)
 	// Whether the project inherits a server of this name (its organization's or
 	// the install's): a server the project creates of that name shadows it, and
@@ -746,6 +761,9 @@ type Querier interface {
 	// Stores a pending run. No rows: the project and the workflow are not of one
 	// organization (the guard is repeated here so a handler bug cannot cross it).
 	InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunParams) (WorkflowRun, error)
+	// Records the start of one execution. Idempotent per (run, seq): a repeat after
+	// a restart is no row (the caller reads the existing one). Only for an open run.
+	InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error)
 	// Appends the step after the last one. No rows: no such workflow in the
 	// organization. A name the workflow already has (ignoring case) is a unique
 	// violation, as is a concurrent append that took the same position.
@@ -1005,6 +1023,12 @@ type Querier interface {
 	// rows. Keep it in step with ListActivity:
 	// TestListOpenActivityMatchesListActivity.
 	ListOpenActivity(ctx context.Context, arg ListOpenActivityParams) ([]ListOpenActivityRow, error)
+	// IMM-3035: the workflow run engine. Unlike the run API's queries these are not
+	// scoped to a project: the engine works from a run id it was handed by the
+	// server itself (a start, or the boot scan), never from a request.
+	// The runs the engine must pick up at boot: pending (a start that was lost) and
+	// running (an API restart). Oldest first, over workflow_runs_open.
+	ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, error)
 	ListOrgPermissionRules(ctx context.Context, organizationID pgtype.UUID) ([]OrgPermissionRule, error)
 	// The Admin's operator view (IMM-2255): every organization with how many
 	// projects and providers it holds and how many distinct subjects are bound
@@ -1278,6 +1302,7 @@ type Querier interface {
 	ListUsersPage(ctx context.Context, arg ListUsersPageParams) ([]User, error)
 	// The executions of a run in the order they ran.
 	ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunStepsParams) ([]WorkflowRunStep, error)
+	ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtype.UUID) ([]WorkflowRunStep, error)
 	// Newest first, at most row_limit, without the snapshot (it is large and the
 	// list does not show it). workflow_id and status NULL mean every one. The keyset
 	// cursor is the (created_at, id) of the last row of the previous page: both
@@ -1426,6 +1451,8 @@ type Querier interface {
 	// not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 	// by one holding only the reason, so no stored value can fail the sweep.
 	MarkRunningSessionsInterrupted(ctx context.Context) (int64, error)
+	// pending to running. 0 rows: the run is already final (a cancel won).
+	MarkWorkflowRunRunning(ctx context.Context, id pgtype.UUID) (int64, error)
 	// Gives the step's answers their id as a label, so the next statement may
 	// rename them in any order (the label index is checked per row).
 	ParkWorkflowStepAnswers(ctx context.Context, arg ParkWorkflowStepAnswersParams) error
@@ -1776,6 +1803,9 @@ type Querier interface {
 	// integration (the sealed tokens are bound to it), so the id argument only
 	// counts for a first insert. A reconnect makes the connection healthy again.
 	UpsertUserIntegrationConnection(ctx context.Context, arg UpsertUserIntegrationConnectionParams) (UserIntegrationConnection, error)
+	// The size the output CHECK measures (pg_column_size of the jsonb value), so
+	// the engine refuses an over-cap output itself instead of failing the write.
+	WorkflowOutputSize(ctx context.Context, output []byte) (int32, error)
 }
 
 var _ Querier = (*Queries)(nil)
