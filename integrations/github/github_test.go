@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/andrewmyhre/huddle/integrations"
 )
@@ -381,5 +382,61 @@ func TestGlobalLoadRefusalNamesNoSecret(t *testing.T) {
 	g = integrations.LoadGlobal(context.Background(), r, func(string) string { return "" }, nil)
 	if st := g.Status("github"); st.Present || st.Valid || !st.Required || len(g.Problems()) != 0 {
 		t.Errorf("absent: %+v %v", st, g.Problems())
+	}
+}
+
+func TestOversizedResponseIsRefusedAsTooLarge(t *testing.T) {
+	pad := strings.Repeat(" ", 2<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Valid JSON once read whole: the bound alone must refuse it.
+		fmt.Fprint(w, pad+`{"id":1,"account":{"login":"late"}}`)
+	}))
+	defer srv.Close()
+	_, err := NewClient(fixedApp(t, srv.URL), srv.Client()).Installation(context.Background(), 1)
+	if err == nil || !strings.Contains(err.Error(), "response too large") {
+		t.Fatalf("err = %v, want response too large", err)
+	}
+}
+
+func TestErrorMessageIsCutOnARuneBoundary(t *testing.T) {
+	// 199 ASCII bytes then a 3-byte character straddling byte 200.
+	body := strings.Repeat("a", 199) + "\u20ac\u20ac"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, `{"message":%q}`, body)
+	}))
+	defer srv.Close()
+	_, err := NewClient(fixedApp(t, srv.URL), srv.Client()).Installation(context.Background(), 1)
+	if err == nil || !utf8.ValidString(err.Error()) || strings.ContainsRune(err.Error(), '\u20ac') {
+		t.Fatalf("err = %q, want valid UTF-8 cut before the straddling character", err)
+	}
+	if len(err.Error()) > len("github: 400 ")+200 {
+		t.Errorf("message not bounded: %d", len(err.Error()))
+	}
+}
+
+// The bound is on what is READ: a server that streams far more than the limit
+// must see the client stop reading, not drain the whole body.
+func TestClientStopsReadingAnOversizedBody(t *testing.T) {
+	var written int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := []byte(strings.Repeat(" ", 64<<10))
+		for i := 0; i < 1024; i++ { // 64 MiB on offer
+			n, err := w.Write(chunk)
+			written += int64(n)
+			if err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	}))
+	_, err := NewClient(fixedApp(t, srv.URL), srv.Client()).Installation(context.Background(), 1)
+	srv.CloseClientConnections()
+	srv.Close()
+	if err == nil || !strings.Contains(err.Error(), "response too large") {
+		t.Fatalf("err = %v", err)
+	}
+	if written >= 32<<20 {
+		t.Errorf("server wrote %d bytes: the client drained the body instead of stopping at the bound", written)
 	}
 }

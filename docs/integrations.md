@@ -99,7 +99,7 @@ Not here: the connection test (`/{kind}/test`).
 
 Kind `github`, auth model `app_install` (`integrations/github`). The deployment owns one GitHub App; an organization only binds an installation of it.
 
-**Operator setup.** Create a GitHub App with these repository permissions: pull requests read, checks read, metadata read, contents read and write (write is for push tokens in a later story). Subscribe it to the webhook events `pull_request`, `check_suite` and `check_run`. Then set, on the api:
+**Operator setup.** Create a GitHub App with these repository permissions: pull requests read, checks read, metadata read, contents read and write (write is for the push token in a later story). Pull requests may be raised to write for that token too (ADR 0004 section 8.2: contents read/write and pull requests only), and the App must never hold the `workflows` permission. Subscribe it to the webhook events `pull_request`, `check_suite` and `check_run`. Then set, on the api:
 
 | Variable | Holds |
 |---|---|

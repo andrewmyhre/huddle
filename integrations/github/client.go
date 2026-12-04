@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // AppConfig is the deployment's GitHub App. Key is the private key and is
@@ -116,6 +117,20 @@ type TokenOptions struct {
 	Permissions  map[string]string
 }
 
+// maxResponse bounds how much of a GitHub answer is read.
+const maxResponse = 1 << 20
+
+// cutUTF8 shortens s to at most n bytes without splitting a character.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
 	if c.http == nil {
 		return errors.New("github: no HTTP client")
@@ -146,16 +161,17 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		return errors.New("github: request failed")
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if len(raw) > maxResponse {
+		return errors.New("github: response too large")
+	}
 	if resp.StatusCode/100 != 2 {
 		var e struct {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(raw, &e)
 		msg := strings.ReplaceAll(e.Message, jwt, "[redacted]")
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = cutUTF8(msg, 200)
 		return fmt.Errorf("github: %d %s", resp.StatusCode, msg)
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
