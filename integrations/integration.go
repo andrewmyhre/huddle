@@ -39,12 +39,16 @@ type Display struct {
 }
 
 // Field is one setting an admin provides. Secret fields are write-only: the
-// core seals them and never returns one.
+// core seals them and never returns one. A ServerSet field is public but is
+// written only by the server (a GitHub installation id bound through GitHub's
+// own setup callback, ADR 0004 G1): an admin's request never sets it, and a
+// save keeps the value already stored.
 type Field struct {
-	Name     string
-	Label    string
-	Secret   bool
-	Required bool
+	Name      string
+	Label     string
+	Secret    bool
+	Required  bool
+	ServerSet bool
 }
 
 // ConfigSchema describes what an admin sets: public fields and write-only
@@ -141,6 +145,8 @@ type Resource struct {
 type ToolProvider interface {
 	ServerName() string
 	Tools(ctx context.Context, h Host, c Call) ([]Tool, error)
+	// CallTool runs one tool. An implementation must reject a name not in
+	// Tools(); the server also checks, but this is the provider's own guard.
 	CallTool(ctx context.Context, h Host, c Call, name string, args []byte) (ToolResult, error)
 }
 

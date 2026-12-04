@@ -265,6 +265,7 @@ type Querier interface {
 	// removed in the same transaction as the organization (IMM-2184).
 	DeleteOrganizationBindings(ctx context.Context, domain string) (int64, error)
 	DeleteOrganizationInstructions(ctx context.Context, organizationID pgtype.UUID) (int64, error)
+	DeleteOrganizationIntegration(ctx context.Context, arg DeleteOrganizationIntegrationParams) (int64, error)
 	// Its OAuth row goes with it (the foreign key cascades).
 	DeletePersonalMCPServer(ctx context.Context, arg DeletePersonalMCPServerParams) (int64, error)
 	// Its overrides go with it. No rows: no such profile in the realm.
@@ -446,6 +447,8 @@ type Querier interface {
 	GetOrganizationEmailBackend(ctx context.Context, organizationID pgtype.UUID) (OrganizationEmailBackend, error)
 	// No rows: the organization has none.
 	GetOrganizationInstructions(ctx context.Context, organizationID pgtype.UUID) (OrganizationInstruction, error)
+	// No rows: the organization has not installed that integration.
+	GetOrganizationIntegration(ctx context.Context, arg GetOrganizationIntegrationParams) (OrganizationIntegration, error)
 	// The organization's own default; mode is NULL when it has none, and no rows
 	// when it has no settings row at all.
 	GetOrganizationPermissionMode(ctx context.Context, organizationID pgtype.UUID) (pgtype.Text, error)
@@ -913,6 +916,7 @@ type Querier interface {
 	// session content. A binding's domain is 'org:' and the id for the
 	// organization, or the project's id for a project binding (db.OrganizationDomain).
 	ListOrganizationCounts(ctx context.Context) ([]ListOrganizationCountsRow, error)
+	ListOrganizationIntegrations(ctx context.Context, organizationID pgtype.UUID) ([]OrganizationIntegration, error)
 	// An organization's own tokens for the management API (IMM-2839), newest
 	// first, revoked and expired ones included. Never the secret's hash. The
 	// tokens of its projects are project tokens and are not listed.
@@ -1175,6 +1179,10 @@ type Querier interface {
 	// of its instructions run one after the other and each audit row keeps the
 	// text its own edit replaced. No rows: no such organization.
 	LockOrganizationForInstructions(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	// Locks the organization's row for the rest of the transaction, so two edits
+	// of its integrations run one after the other and a secret left out of the
+	// second is read from what the first stored. No rows: no such organization.
+	LockOrganizationForIntegrations(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	// Locks the organization's row for the rest of the transaction, so two
 	// registrations of one name run one after the other. No rows: no such
 	// organization.
@@ -1540,6 +1548,10 @@ type Querier interface {
 	UpsertModelCapability(ctx context.Context, arg UpsertModelCapabilityParams) error
 	UpsertOrganizationEmailBackend(ctx context.Context, arg UpsertOrganizationEmailBackendParams) (OrganizationEmailBackend, error)
 	UpsertOrganizationInstructions(ctx context.Context, arg UpsertOrganizationInstructionsParams) (OrganizationInstruction, error)
+	// The row keeps its id when it exists (the sealed secrets are bound to it), so
+	// the id argument only counts for a first insert. A unique violation here is a
+	// GitHub installation or Slack team another organization already holds.
+	UpsertOrganizationIntegration(ctx context.Context, arg UpsertOrganizationIntegrationParams) (OrganizationIntegration, error)
 	UpsertProjectInstructions(ctx context.Context, arg UpsertProjectInstructionsParams) (ProjectInstruction, error)
 	// Writes the registration and the tokens. connected_by and connected_at are
 	// not touched: MarkProjectMCPOAuthConnected sets them when a sign-in finishes,

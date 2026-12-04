@@ -269,8 +269,9 @@ type sessionRunner struct {
 	// skills reads a skill's bundle for a session's SkillFetch (IMM-2878,
 	// SessionAPI.WithSkills); nil serves none.
 	skills SkillSource
-	// huddleMail is the built-in Huddle Mail server (IMM-2754), nil when not wired.
-	huddleMail     *HuddleMail
+	// builtins are the built-in MCP servers (IMM-2754, IMM-3000), keyed by
+	// name; nil when none is wired.
+	builtins       *builtinMCPRegistry
 	dispatchLimits dispatchLimits
 	reserved       dispatchReservations
 

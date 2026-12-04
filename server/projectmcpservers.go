@@ -99,8 +99,8 @@ func validateMCPName(name string) error {
 	if name == mcpReservedName {
 		return errMCPRule(mcpReservedName + " is reserved for the session's own dispatch tools")
 	}
-	if name == HuddleMailServer {
-		return errMCPRule(HuddleMailServer + " is reserved for the built-in Huddle Mail server")
+	if isBuiltinMCPName(name) {
+		return errMCPRule(name + " is reserved for a built-in server")
 	}
 	return nil
 }

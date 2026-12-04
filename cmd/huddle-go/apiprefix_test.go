@@ -270,6 +270,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		// A workflow's steps (IMM-2029).
 		"/api/v1/orgs/{orgID}/workflows/{workflowID}/links": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}/links/{linkID}": true,
 		"/api/v1/orgs/{orgID}/workflows/{workflowID}/steps": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}": true,
+		// An organization's integrations (IMM-2995).
+		"/api/v1/orgs/{orgID}/integrations": true, "/api/v1/orgs/{orgID}/integrations/{kind}": true,
 		// Leave project (IMM-2764).
 		"/api/v1/projects/{projectID}/bindings/me": true,
 	}
