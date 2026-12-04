@@ -42,6 +42,13 @@ func (o *OrganizationAPI) WithVolumes(v ProjectVolumes) *OrganizationAPI {
 	return o
 }
 
+// WithExtraVolumes makes the ensure route's rollback remove the General
+// project's extra claims too (IMM-3030).
+func (o *OrganizationAPI) WithExtraVolumes(v ProjectExtraVolumes) *OrganizationAPI {
+	o.extras = v
+	return o
+}
+
 // requireSignupBinding is the invite-only gate for a write that makes a
 // signed-in user an Owner of something new: in any mode but open the caller
 // must already hold a binding somewhere, so a user whose last binding was
@@ -169,6 +176,7 @@ func (o *OrganizationAPI) generalProvisioner(ctx context.Context) db.PersonalPro
 					zap.String("request_id", RequestIDFromContext(ctx)), zap.String("project", project),
 					zap.String("selector", "huddle-go/project="+project), zap.Error(err))
 			}
+			removeExtraClaims(ctx, o.log, o.extras, project, "remove the extra volumes of a General project that was not created failed; delete its claims by hand")
 		},
 	}
 }

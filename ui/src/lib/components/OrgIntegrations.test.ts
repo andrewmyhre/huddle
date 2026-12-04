@@ -7,19 +7,21 @@ import {
 	listOrgIntegrations,
 	removeOrgIntegration,
 	setOrgIntegration,
+	startGitHubInstall,
 	type IntegrationKind,
 	type OrgIntegration
 } from '$lib/api/integrations';
 
 vi.mock('$lib/api/integrations', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, listIntegrationKinds: vi.fn(), listOrgIntegrations: vi.fn(), setOrgIntegration: vi.fn(), removeOrgIntegration: vi.fn() };
+	return { ...actual, listIntegrationKinds: vi.fn(), listOrgIntegrations: vi.fn(), setOrgIntegration: vi.fn(), removeOrgIntegration: vi.fn(), startGitHubInstall: vi.fn() };
 });
 
 const kindsMock = vi.mocked(listIntegrationKinds);
 const listMock = vi.mocked(listOrgIntegrations);
 const setMock = vi.mocked(setOrgIntegration);
 const removeMock = vi.mocked(removeOrgIntegration);
+const installMock = vi.mocked(startGitHubInstall);
 
 const ORG = '00000000-0000-4000-8000-000000000002';
 const TOKEN = 'xoxb-secret-value-0001';
@@ -304,18 +306,67 @@ describe('app-install kinds (IMM-2980)', () => {
 		expect(screen.queryByRole('button', { name: /Install on GitHub/ })).toBeNull();
 	});
 
-	it('shows "Not installed yet" with a disabled install button when configured but unbound', async () => {
+	it('shows "Not installed yet" with an enabled install button that sends the browser to the URL the server issued', async () => {
 		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		installMock.mockResolvedValue('https://github.com/apps/huddle/installations/new?state=abc');
+		const assign = vi.fn();
+		const real = window.location;
+		Object.defineProperty(window, 'location', { configurable: true, value: { ...real, href: real.href, assign } });
+		try {
+			render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+			expect(await screen.findByTestId('not-installed-yet')).toBeTruthy();
+			const button = screen.getByRole('button', { name: /Install on GitHub/ }) as HTMLButtonElement;
+			expect(button.disabled).toBe(false);
+			await fireEvent.click(button);
+			await waitFor(() => expect(assign).toHaveBeenCalledWith('https://github.com/apps/huddle/installations/new?state=abc'));
+			expect(installMock).toHaveBeenCalledWith(undefined, ORG);
+		} finally {
+			Object.defineProperty(window, 'location', { configurable: true, value: real });
+		}
+	});
+
+	it('shows the server text when starting the install is refused', async () => {
+		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		installMock.mockRejectedValue(problem(409, 'the GitHub App is not configured on this server'));
 		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
-		expect(await screen.findByTestId('not-installed-yet')).toBeTruthy();
-		expect((screen.getByRole('button', { name: /Install on GitHub/ }) as HTMLButtonElement).disabled).toBe(true);
+		await fireEvent.click(await screen.findByRole('button', { name: /Install on GitHub/ }));
+		expect((await screen.findByRole('alert')).textContent).toContain('not configured');
+	});
+
+	it('says what happened when GitHub sends the browser back with ?github=<code>', async () => {
+		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		window.history.replaceState({}, '', '/orgs/acme/integrations?github=installation_claimed');
+		try {
+			render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+			expect((await screen.findByRole('alert')).textContent).toContain('already connected to another organization');
+			expect(window.location.search).toBe('');
+		} finally {
+			window.history.replaceState({}, '', '/');
+		}
+	});
+
+	it('links to uninstall on GitHub for an installed account (an organization has its own settings page)', async () => {
+		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		listMock.mockResolvedValue([row({ kind: 'github', config: { installation_id: 7, account_login: 'acme-inc', account_type: 'Organization' }, secrets_set: [] })]);
+		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+		const link = (await screen.findByRole('link', { name: 'Uninstall on GitHub' })) as HTMLAnchorElement;
+		expect(link.href).toBe('https://github.com/organizations/acme-inc/settings/installations/7');
+		expect(screen.queryByRole('button', { name: /Install on GitHub/ })).toBeNull();
+	});
+
+	it('links a personal account to its own settings page', async () => {
+		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
+		listMock.mockResolvedValue([row({ kind: 'github', config: { installation_id: 9, account_login: 'me', account_type: 'User' }, secrets_set: [] })]);
+		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
+		const link = (await screen.findByRole('link', { name: 'Uninstall on GitHub' })) as HTMLAnchorElement;
+		expect(link.href).toBe('https://github.com/settings/installations/9');
 	});
 
 	it('shows the account once bound and no install hint', async () => {
 		kindsMock.mockResolvedValue([{ ...github, global: { present: true, valid: true } }]);
 		listMock.mockResolvedValue([row({ kind: 'github', config: { installation_id: 7, account_login: 'acme-inc' }, secrets_set: [] })]);
 		render(OrgIntegrations, { orgID: ORG, orgName: 'Acme' });
-		expect(await screen.findByText('acme-inc')).toBeTruthy();
+		expect((await screen.findAllByText('acme-inc')).length).toBeGreaterThan(0);
 		expect(screen.queryByTestId('not-installed-yet')).toBeNull();
 	});
 });

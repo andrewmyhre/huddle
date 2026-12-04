@@ -231,6 +231,7 @@ func specDeps(cd app.Deps) deps {
 		organizationEmail:        server.NewOrganizationEmailAPI(nil, nil, nil),
 		integrationEvents:        server.NewIntegrationEventsAPI(nil, nil, nil, nil),
 		organizationIntegrations: server.NewOrganizationIntegrationsAPI(nil, nil, nil, nil),
+		githubInstall:            server.NewGitHubInstallAPI(nil, nil, nil, nil),
 		projectIntegrations:      server.NewProjectIntegrationsAPI(nil, nil, nil, nil),
 		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
@@ -550,12 +551,16 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	var integrationGlobal *integrations.GlobalConfig
 	// Generic project volumes (IMM-3029): only where the cluster provisioner
 	// exists; the global config then says whether they are on.
-	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q)
+	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q, func(m string) { log.Warn(m) })
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {
 		return fmt.Errorf("integration kinds: %w", err)
 	}
 	d.integrationEvents = server.NewIntegrationEventsAPI(integrationKinds, q, nil, log)
+	// Every launch and resume mounts what the kinds that implement
+	// SessionMounter say the project has (IMM-3030); with no host, as the
+	// volumes kind reads only its own stored config.
+	d.sessionAPI.WithSessionMounters(integrationKinds, nil)
 	// An organization's integrations (IMM-2995): the table of compiled-in
 	// integrations is empty until a story registers one, and their secrets are
 	// sealed with the same credentials key.
@@ -581,6 +586,13 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		log.Warn("integration global config refused", zap.String("problem", problem))
 	}
 	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log).WithGlobal(integrationGlobal)
+	// The GitHub App install flow (IMM-2981) binds an installation to an
+	// organization; it reads the deployment's App from the github kind.
+	if i, err := integrationKinds.Get(integrations.KindGitHub); err == nil {
+		if gh, ok := i.(*github.GitHub); ok {
+			d.githubInstall = server.NewGitHubInstallAPI(pool, gh, d.authorizer, log)
+		}
+	}
 	// The project links (IMM-2999) read the same registry.
 	d.projectIntegrations = server.NewProjectIntegrationsAPI(pool, box, integrationKinds, log)
 	// A person's own connections to them (IMM-3002), sealed with the same key.
@@ -673,6 +685,11 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	if vols != nil {
 		d.projects.WithVolumes(vols)
 		d.organizations.WithVolumes(vols)
+		// Delete removes the project's extra claims, active and kept (IMM-3030).
+		if ev, ok := vols.(server.ProjectExtraVolumes); ok {
+			d.projects.WithExtraVolumes(ev)
+			d.organizations.WithExtraVolumes(ev)
+		}
 	}
 	d.integrationOutbox = q
 	d.backfill = &personalBackfill{enabled: cfg.PersonalOrgBackfill, runner: d.organizations, jobs: db.Backfills{Pool: pool}, log: log}

@@ -3341,6 +3341,25 @@
         ],
         "type": "object"
       },
+      "GitHubInstallOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "description": "The state works once, until this time (10 minutes).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "description": "Where to send the browser: the Huddle GitHub App's install page on github.com, carrying a one-time state.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "GraphWarning": {
         "additionalProperties": false,
         "properties": {
@@ -13202,6 +13221,89 @@
         ]
       }
     },
+    "/api/v1/integrations/github/setup": {
+      "get": {
+        "description": "GitHub sends the admin's browser here after the install, with installation_id, setup_action and the state Start issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400), and the caller must still hold OrganizationIntegrations: Patch in that organization (otherwise 403). The installation id is never trusted: the caller's own GitHub token (from the OAuth code) must list it among their installations for this App, then it is looked up with the App's own credentials, and an installation another organization holds is refused. Answers 303 to the organization's Integrations page with ?github=\u003ccode\u003e (installed, pending_approval, installation_not_found, installation_suspended, installation_claimed, installation_invalid, installation_not_yours, github_unavailable).",
+        "operationId": "github-install-setup",
+        "parameters": [
+          {
+            "description": "GitHub's installation id. Never trusted until GitHub confirms it for the App.",
+            "explode": false,
+            "in": "query",
+            "name": "installation_id",
+            "schema": {
+              "description": "GitHub's installation id. Never trusted until GitHub confirms it for the App.",
+              "maxLength": 20,
+              "type": "string"
+            }
+          },
+          {
+            "description": "install, update or request (the account's owner must approve).",
+            "explode": false,
+            "in": "query",
+            "name": "setup_action",
+            "schema": {
+              "description": "install, update or request (the account's owner must approve).",
+              "maxLength": 20,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The one-time state issued by Start.",
+            "explode": false,
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "description": "The one-time state issued by Start.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "GitHub's OAuth code (the App must request user authorization during installation). Exchanged for the user's token to check they can access the installation.",
+            "explode": false,
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "description": "GitHub's OAuth code (the App must request user authorization during installation). Exchanged for the user's token to check they can access the installation.",
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Finish installing the Huddle GitHub App (the App's Setup URL)",
+        "tags": [
+          "organization-integrations"
+        ]
+      }
+    },
     "/api/v1/listing/stream": {
       "get": {
         "description": "IMM-2649: one stream per signed-in user that tells the sessions list, the Agents dialog, Activity and Queue when to read again. It sends `event: listing` at once and again whenever something the caller may read has changed: a session was started, ended, renamed, deleted, dismissed or marked read, a stop was accepted, a sub-agent was dismissed, a participant or invitation changed, a message was queued, taken in or finished, or a run stored events. The data is `{\"reason\":\"structure\"}` or `{\"reason\":\"events\"}` (a run only stored events), a category and not data, so a client can skip reads that events cannot change and wakes for events alone are at least 2 seconds apart. The signal carries no content, so it shows nothing the lists do not: read the lists through their own routes (GET /activity, /requests, /session-invitations). It is sent for the projects and organizations where the caller holds AgentConversations: Read or Requests: Read, and for changes that name the caller (an invitation). Signals for a change of structure are at least half a second apart. A harness going lost or coming back is signalled too. No client reads on a timer: it reads on each event, the first one after every connect included. A heartbeat comment every 15 seconds re-authorizes the credentials: an `event: error` with {\"reason\":\"unauthorized\",\"retry\":false} ends the stream for good. The stream ends after five minutes so the browser reconnects with fresh credentials. The broker is in memory and serves one API replica; a second replica needs Redis pub/sub or Postgres LISTEN/NOTIFY to be prompt, and 429 at 20 open streams per user; every token (project, organization and install) is refused.",
@@ -15167,6 +15269,50 @@
           }
         },
         "summary": "List an organization's integrations",
+        "tags": [
+          "organization-integrations"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/integrations/github/install": {
+      "post": {
+        "description": "Returns the App's install URL on github.com carrying a one-time state bound to this organization and caller (10 minutes, single use). 409 while the operator has not configured the App. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
+        "operationId": "start-github-install",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubInstallOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start installing the Huddle GitHub App for an organization",
         "tags": [
           "organization-integrations"
         ]

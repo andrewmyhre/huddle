@@ -897,6 +897,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/github/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finish installing the Huddle GitHub App (the App's Setup URL)
+         * @description GitHub sends the admin's browser here after the install, with installation_id, setup_action and the state Start issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400), and the caller must still hold OrganizationIntegrations: Patch in that organization (otherwise 403). The installation id is never trusted: the caller's own GitHub token (from the OAuth code) must list it among their installations for this App, then it is looked up with the App's own credentials, and an installation another organization holds is refused. Answers 303 to the organization's Integrations page with ?github=<code> (installed, pending_approval, installation_not_found, installation_suspended, installation_claimed, installation_invalid, installation_not_yours, github_unavailable).
+         */
+        get: operations["github-install-setup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/listing/stream": {
         parameters: {
             query?: never;
@@ -1532,6 +1552,26 @@ export interface paths {
         get: operations["list-organization-integrations"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{orgID}/integrations/github/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start installing the Huddle GitHub App for an organization
+         * @description Returns the App's install URL on github.com carrying a one-time state bound to this organization and caller (10 minutes, single use). 409 while the operator has not configured the App. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
+         */
+        post: operations["start-github-install"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6498,6 +6538,15 @@ export interface components {
             /** @description What to tell the Admin before granting; absent for the core. */
             warning?: string;
         };
+        GitHubInstallOutputBody: {
+            /**
+             * Format: date-time
+             * @description The state works once, until this time (10 minutes).
+             */
+            expires_at: string;
+            /** @description Where to send the browser: the Huddle GitHub App's install page on github.com, carrying a one-time state. */
+            url: string;
+        };
         GraphWarning: {
             /**
              * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning.
@@ -11010,6 +11059,44 @@ export interface operations {
             };
         };
     };
+    "github-install-setup": {
+        parameters: {
+            query?: {
+                /** @description GitHub's installation id. Never trusted until GitHub confirms it for the App. */
+                installation_id?: string;
+                /** @description install, update or request (the account's owner must approve). */
+                setup_action?: string;
+                /** @description The one-time state issued by Start. */
+                state?: string;
+                /** @description GitHub's OAuth code (the App must request user authorization during installation). Exchanged for the user's token to check they can access the installation. */
+                code?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "stream-listing": {
         parameters: {
             query?: never;
@@ -12456,6 +12543,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationIntegrationsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "start-github-install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallOutputBody"];
                 };
             };
             /** @description Error */

@@ -327,7 +327,13 @@ func TestMountsListOnlyActiveVolumes(t *testing.T) {
 	}
 }
 
-type fakeReader struct{ cfg map[string]any }
+type fakeReader struct {
+	cfg map[string]any
+	// gone: the project's row no longer exists.
+	gone bool
+}
+
+func (f fakeReader) ProjectExists(context.Context, string) (bool, error) { return !f.gone, nil }
 
 func (f fakeReader) ProjectConfig(context.Context, string, string) (map[string]any, error) {
 	return f.cfg, nil
@@ -528,6 +534,107 @@ func TestClusterCallsHaveADeadline(t *testing.T) {
 		if !ok {
 			t.Errorf("cluster call %d ran with no deadline", i)
 		}
+	}
+}
+
+// IMM-3030: a mount must never point at a claim that is not there.
+func TestMountsEnsureTheClaimsExist(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}}
+	ctx := context.Background()
+	// The claim was never made (a save's commit failed after it, or it was
+	// deleted by hand): launching makes it.
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(ctx, kv.ExtraClaim(testProject, "a"), metav1.GetOptions{}); err != nil {
+		t.Errorf("the claim was not ensured: %v", err)
+	}
+	// Asked again it is idempotent.
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Errorf("second call: %v", err)
+	}
+	// A claim of another size is not resized and not refused either: it is
+	// mounted as it is, with a warning, so one edited setting cannot stop the
+	// project's launches.
+	var warned []string
+	r.k.OnWarning(func(m string) { warned = append(warned, m) })
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "2Gi", "longhorn"))}}
+	got, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject})
+	if err != nil || len(got) != 1 || len(warned) != 1 {
+		t.Errorf("differing claim = %v, %v, warnings %v; want the mount and one warning", got, err, warned)
+	}
+	// A retained volume is not made again.
+	r.k.reader = fakeReader{cfg: map[string]any{"retained": volList(v("gone", "1Gi", "longhorn"))}}
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(ctx, kv.ExtraClaim(testProject, "gone"), metav1.GetOptions{}); err == nil {
+		t.Error("a retained volume's claim was made by a launch")
+	}
+}
+
+// IMM-3030: an operator removing a class from the global config after a volume
+// was made with it must not stop the project's launches.
+// Kills: SessionMounts using the strict ProvisionExtra (assertion: error).
+func TestMountsSurviveAClassRemovedFromTheAllowList(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "1Gi", "nfs"))}}
+	ctx := context.Background()
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Fatal(err)
+	}
+	// nfs is RWO there; now the global config drops nfs and changes nothing
+	// else, so the claim's access mode no longer matches what a lookup finds.
+	r.k.global = func() (integrations.Config, bool) {
+		return integrations.Config{Public: map[string]any{"enabled": true, "org_cap": "50Gi",
+			"classes": []any{map[string]any{"name": "longhorn", "largest": "20Gi"}}}}, true
+	}
+	got, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject})
+	if err != nil || len(got) != 1 || got[0].Name != "a" {
+		t.Errorf("mounts after the class was removed = %v, %v; want the mount", got, err)
+	}
+}
+
+type ensureDeadlineProv struct {
+	kv.ExtraProvisioner
+	deadline bool
+	called   bool
+}
+
+func (d *ensureDeadlineProv) EnsureExtra(ctx context.Context, p string, vs []kv.ExtraVolume) ([]string, []string, error) {
+	_, d.deadline = ctx.Deadline()
+	d.called = true
+	return d.ExtraProvisioner.EnsureExtra(ctx, p, vs)
+}
+
+// Kills: the self-heal using the caller's context with no timeout (assertion).
+func TestMountsClusterCallHasADeadline(t *testing.T) {
+	r := newRig(t, nil)
+	d := &ensureDeadlineProv{ExtraProvisioner: r.k.prov}
+	r.k.prov = d
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}}
+	if _, err := r.k.SessionMounts(context.Background(), nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Fatal(err)
+	}
+	if !d.called || !d.deadline {
+		t.Errorf("EnsureExtra called %v with a deadline %v, want both", d.called, d.deadline)
+	}
+}
+
+// A launch that raced a project delete removes the claim it made and refuses.
+// Kills: no existence re-check after the claim is made (assertion).
+func TestMountsOfADeletedProjectLeaveNoClaim(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}, gone: true}
+	ctx := context.Background()
+	got, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject})
+	if err == nil || len(got) != 0 {
+		t.Errorf("mounts of a deleted project = %v, %v; want a refusal", got, err)
+	}
+	l, lerr := r.client.CoreV1().PersistentVolumeClaims("agents").List(ctx, metav1.ListOptions{})
+	if lerr != nil || len(l.Items) != 0 {
+		t.Errorf("claims left = %d (%v), want none", len(l.Items), lerr)
 	}
 }
 

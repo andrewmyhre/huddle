@@ -121,6 +121,8 @@ type fakeGitHub struct {
 	bodies  []string
 	authJWT []string
 	status  int
+	// suspended makes the installation answer carry suspended_at.
+	suspended bool
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -147,7 +149,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/777":
-			fmt.Fprint(w, `{"id":777,"account":{"login":"acme-inc","type":"Organization"},"permissions":{"metadata":"read","pull_requests":"read"},"suspended_at":null}`)
+			susp := "null"
+			if f.suspended {
+				susp = `"2026-12-01T00:00:00Z"`
+			}
+			fmt.Fprintf(w, `{"id":777,"account":{"login":"acme-inc","type":"Organization"},"permissions":{"metadata":"read","pull_requests":"read"},"suspended_at":%s}`, susp)
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/777/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":%q,"expires_at":"2030-01-01T00:00:00Z"}`, fakeToken)

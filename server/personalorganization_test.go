@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -325,5 +326,33 @@ func TestEnsurePersonalReloadsARestoredBinding(t *testing.T) {
 	rec := rig.do(t, orgSubStranger, http.MethodPost, PersonalOrganizationPath, "")
 	if rec.Code != http.StatusOK || rig.bindings.reloads != before+1 {
 		t.Errorf("restored: %d reloads %d -> %d, want 200 and one more", rec.Code, before, rig.bindings.reloads)
+	}
+}
+
+type recordingExtras struct {
+	mu      sync.Mutex
+	removed []string
+}
+
+func (r *recordingExtras) RemoveExtras(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.removed = append(r.removed, id)
+	return nil
+}
+
+// IMM-3030: the ensure route's rollback of General removes its extra claims
+// beside the files and sessions claims.
+// Kills: the Remove closure not calling removeExtraClaims (assertion).
+func TestGeneralRollbackRemovesExtraClaims(t *testing.T) {
+	t.Parallel()
+	rig, _, vols := personalRig(t, "open")
+	ex := &recordingExtras{}
+	rig.api.WithExtraVolumes(ex)
+	id := pgtype.UUID{Bytes: [16]byte{1, 2, 3}, Valid: true}
+	rig.api.generalProvisioner(context.Background()).Remove(context.Background(), id)
+	want := []string{uuidString(id)}
+	if !reflect.DeepEqual(vols.removed, want) || !reflect.DeepEqual(ex.removed, want) {
+		t.Errorf("removed files/sessions %v, extras %v; want %v for both", vols.removed, ex.removed, want)
 	}
 }

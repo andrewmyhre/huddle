@@ -16,6 +16,7 @@ import (
 	"github.com/andrewmyhre/huddle/agentdocs"
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/skills"
 )
 
@@ -102,6 +103,9 @@ type labPlan struct {
 	// projectSlug and orgSlug are the project's slug and its organization's,
 	// for session.md's "Link to files" line (IMM-2779).
 	projectSlug, orgSlug string
+	// mounts are the volumes the session's pod mounts (IMM-3030), from
+	// SessionAPI.withMounts; runtime.Spec.Mounts.
+	mounts []integrations.Mount
 	// kubeAccess is the Kubernetes access this launch has, as the
 	// ServiceAccount subject; session.md renders it (IMM-2766), set at launch
 	// by SessionAPI.withProjectEgress under the Kubernetes runtime (IMM-2763). Custom network rules are not a

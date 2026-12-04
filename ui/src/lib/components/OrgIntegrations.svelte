@@ -9,6 +9,9 @@
 		listOrgIntegrations,
 		removeOrgIntegration,
 		setOrgIntegration,
+		startGitHubInstall,
+		githubManageUrl,
+		GITHUB_INSTALL_MESSAGES,
 		type IntegrationKind,
 		type OrgIntegration,
 		type SetIntegrationInput
@@ -66,8 +69,39 @@
 	}
 
 	onMount(() => {
+		// The GitHub Setup URL sends the browser back with ?github=<code>.
+		const url = new URL(window.location.href);
+		const code = url.searchParams.get('github');
+		if (code) {
+			const m = GITHUB_INSTALL_MESSAGES[code] ?? { ok: false, text: 'GitHub could not be connected. Start again from here.' };
+			if (m.ok) notice = m.text;
+			else actionError = m.text;
+			url.searchParams.delete('github');
+			window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+		}
 		load();
 	});
+
+	/** Sends the browser to the Huddle GitHub App's install page; GitHub brings it back to the server's Setup URL. */
+	async function installOnGitHub() {
+		busy = true;
+		actionError = notice = null;
+		try {
+			window.location.assign(await startGitHubInstall(undefined, orgID));
+		} catch (err) {
+			actionError = integrationErrorText(err, 'install');
+			busy = false;
+		}
+	}
+
+	/** The github.com page that uninstalls the App, once an installation is bound. */
+	function manageUrl(cur: OrgIntegration | undefined): string | null {
+		const id = cur?.config?.installation_id;
+		if (typeof id !== 'number') return null;
+		const login = typeof cur?.config?.account_login === 'string' ? cur.config.account_login : '';
+		const type = typeof cur?.config?.account_type === 'string' ? cur.config.account_type : undefined;
+		return githubManageUrl(id, login, type);
+	}
 
 	function open(kind: IntegrationKind) {
 		editing = kind.kind;
@@ -181,9 +215,16 @@
 						</p>
 					{:else if notBound(kind, cur)}
 						<p class="meta" data-testid="not-installed-yet">
-							Not installed yet. Installing {kind.name} on your account happens on {kind.name}'s own site; that step is not available here yet.
+							Not installed yet. Installing {kind.name} on your account happens on {kind.name}'s own site: you are sent there and brought back here.
 						</p>
-						<button type="button" class="button" disabled title="Not available yet">Install on {kind.name}</button>
+						{#if kind.kind === 'github'}
+							<button type="button" class="button primary" disabled={busy} onclick={installOnGitHub}>Install on {kind.name}</button>
+						{/if}
+					{:else if kind.kind === 'github' && manageUrl(cur)}
+						<p class="meta" data-testid="github-installed">
+							Installed on <strong>{cur?.config?.account_login}</strong>.
+							<a href={manageUrl(cur)} rel="noreferrer noopener" target="_blank">Uninstall on GitHub</a>
+						</p>
 					{/if}
 					{#if kind.docs_url}<p class="meta"><a href={kind.docs_url} rel="noreferrer noopener" target="_blank">Documentation</a></p>{/if}
 					{#if cur}

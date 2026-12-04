@@ -101,6 +101,16 @@ type IntegrationEventSeen struct {
 	DoneAt         pgtype.Timestamptz
 }
 
+type IntegrationInstallState struct {
+	StateHash      []byte
+	OrganizationID pgtype.UUID
+	UserID         string
+	Kind           string
+	CreatedAt      pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+	UsedAt         pgtype.Timestamptz
+}
+
 type IntegrationOutbox struct {
 	ID             int64
 	OrganizationID pgtype.UUID
