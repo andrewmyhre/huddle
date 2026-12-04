@@ -58,6 +58,8 @@ const T=[
 ['Zinc','Neutral zinc greys, near-black primary, compact',['Geist','Geist','Geist Mono'],[6,8,10],6,1,'0 1px 2px rgba(0,0,0,.05)',
  ['#ffffff','#fafafa','#ffffff','#09090b','#71717a','#8e8e96','#e4e4e7','#18181b','#18181b','#dc2626'],['#09090b','#18181b','#27272a','#fafafa','#a1a1aa','#71717a','#27272a','#fafafa','#fafafa','#f87171']],
 ];
+// per-palette explicit accent-hover, for a palette whose 12% mix is invisible (near-black or near-white accent)
+const AH={Zinc:{light:'#27272a',dark:'#e4e4e7'}};
 const keys=['p','s','r','i','d','b','v','a','at','red'];
 const fams=new Set();
 const out=[];const report=[];
@@ -86,6 +88,7 @@ T.forEach((t,n)=>{
   // (Always darkening, as before, took a dark label on a light accent below AA: Soft 3.65, Pastel Mint 3.69, Ink Mono 3.78,
   // Nordic 3.80, Sunset 3.85, Solar 4.09.) Then the same fix() as every other pair, in case 12% is not enough.
   o.ah=mix(o.a,on=='#ffffff'?'#000000':'#ffffff',0.12);
+  if(AH[name]&&AH[name][mode]){o.ah=AH[name][mode]}// explicit hover fill (Zinc: shadcn primary/90), still checked by fix() below
   o.ah=fix(o.ah,[on],4.5,on=='#ffffff'?'#000000':'#ffffff','accent hover',nm,mode);
   toks[mode]=o;
  }

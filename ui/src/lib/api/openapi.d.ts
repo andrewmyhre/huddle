@@ -9291,7 +9291,7 @@ export interface components {
             /** @description Launch my sessions on my Claude subscription by default (IMM-2959). Off by default. When on, and you have a default subscription (Account, Subscriptions) that is signed in and allowed in the project, a new session defaults to it ahead of the project, organization and install defaults, and GET .../providers reports default_source subscription. Otherwise the ordinary defaults decide. */
             launch_on_subscription: boolean;
             /**
-             * @description The palette: colours, type, radius and shadow, one of the 20 in the theme gallery. Independent of theme, which picks the light or dark half. baseline is the app's palette from before the picker. The UI applies it (ui/src/lib/palette.svelte.ts).
+             * @description The palette: colours, type, radius and shadow, one of the 21 in the theme gallery. Independent of theme, which picks the light or dark half. baseline is the app's palette from before the picker. The UI applies it (ui/src/lib/palette.svelte.ts).
              * @enum {string}
              */
             palette: "baseline" | "paper" | "slate-pro" | "terminal" | "high-contrast" | "pastel-mint" | "earth" | "ink-mono" | "nordic" | "solar" | "sunset" | "ocean" | "lavender" | "newsprint" | "vampire" | "forest" | "brutalist" | "soft" | "rose" | "amber" | "zinc";

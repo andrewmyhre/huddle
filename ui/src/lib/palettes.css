@@ -738,7 +738,7 @@
 	--hover: rgba(127, 127, 127, 0.15);
 	--selected: rgba(127, 127, 127, 0.2);
 	--accent: light-dark(#18181b, #fafafa);
-	--accent-hover: light-dark(#151518, #fbfbfb);
+	--accent-hover: light-dark(#27272a, #e4e4e7);
 	--text-on-accent: light-dark(#ffffff, #111111);
 	--accent-text: light-dark(#18181b, #fafafa);
 	--focus-ring: light-dark(#18181b, #fafafa);

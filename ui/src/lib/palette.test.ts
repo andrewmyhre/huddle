@@ -158,6 +158,7 @@ describe('applyPalette and the font link', () => {
 		}
 		expect(fontsHref('baseline')).toBeUndefined();
 		expect(fontsHref('amber')).toContain('family=IBM+Plex+Mono');
+		expect(fontsHref('zinc')).toContain('family=Geist+Mono:wght@400;500;600;700');
 	});
 });
 
