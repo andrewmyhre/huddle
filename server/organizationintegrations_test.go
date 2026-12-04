@@ -236,19 +236,28 @@ func TestOrganizationIntegrationReservedIdsNeedNoDeclaration(t *testing.T) {
 	}
 }
 
+// leakMark is a submitted value no response may echo.
+const leakMark = "leakmark7q2"
+
 func TestOrganizationIntegrationValidation(t *testing.T) {
 	t.Parallel()
 	rig := newIntegRig(t)
 	for name, mod := range map[string]func(map[string]any){
-		"unknown config field":   func(b map[string]any) { b["config"].(map[string]any)["nope"] = "x" },
-		"secret in config":       func(b map[string]any) { b["config"].(map[string]any)["bot_token"] = "x" },
-		"unknown secret":         func(b map[string]any) { b["secrets"].(map[string]any)["nope"] = "x" },
-		"public field as secret": func(b map[string]any) { b["secrets"].(map[string]any)["workspace"] = "x" },
-		"control character":      func(b map[string]any) { b["secrets"].(map[string]any)["bot_token"] = "a\x00b" },
+		"unknown config field":   func(b map[string]any) { b["config"].(map[string]any)["nope"] = leakMark },
+		"secret in config":       func(b map[string]any) { b["config"].(map[string]any)["bot_token"] = leakMark },
+		"unknown secret":         func(b map[string]any) { b["secrets"].(map[string]any)["nope"] = leakMark },
+		"public field as secret": func(b map[string]any) { b["secrets"].(map[string]any)["workspace"] = leakMark },
+		"control character":      func(b map[string]any) { b["secrets"].(map[string]any)["bot_token"] = leakMark + "\x00b" },
 		"missing required":       func(b map[string]any) { delete(b["config"].(map[string]any), "workspace") },
 	} {
-		if rec := rig.put(t, integBody(mod)); rec.Code != http.StatusUnprocessableEntity {
+		// Every refused value carries leakMark: a 422 must name the field and
+		// never echo what was sent, since that may be a secret.
+		rec := rig.put(t, integBody(mod))
+		if rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s = %d %s", name, rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), leakMark) {
+			t.Errorf("%s echoed the submitted value: %s", name, rec.Body)
 		}
 	}
 	// The kind's own Validate runs, and its message never carries a secret.
