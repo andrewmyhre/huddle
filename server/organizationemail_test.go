@@ -96,7 +96,7 @@ func TestOrganizationEmailPermissions(t *testing.T) {
 	}
 	// A grant in another organization is no grant here.
 	other, _ := newUUID()
-	rig.authz.set(map[string]bool{organizationDomainOf(uuidString(other)) + "|OrganizationEmail|Patch": true})
+	rig.authz.set(map[string]bool{organizationDomainOf(uuidString(other)) + "|OrganizationIntegrations|Patch": true})
 	if rec := rig.put(t, sesBody(nil)); rec.Code != http.StatusForbidden {
 		t.Errorf("put with Patch elsewhere = %d", rec.Code)
 	}

@@ -174,8 +174,8 @@ func TestOrganizationInstructionsRoutesPermissions(t *testing.T) {
 }
 
 // TestOrganizationEmailRoutesPermissions: an organization's email backend
-// routes (IMM-2753) are registered at their paths with OrganizationEmail:
-// Read to read and OrganizationEmail: Patch to replace and to send the test,
+// routes (IMM-2753) are registered at their paths with OrganizationIntegrations:
+// Read to read and OrganizationIntegrations: Patch to replace and to send the test,
 // in the organization. The behaviour is tested in
 // server/organizationemail_test.go with these same permissions.
 func TestOrganizationEmailRoutesPermissions(t *testing.T) {
@@ -191,9 +191,9 @@ func TestOrganizationEmailRoutesPermissions(t *testing.T) {
 		method, id, path string
 		perm             server.Permission
 	}{
-		{http.MethodGet, "get-organization-email", "/api/v1/orgs/{orgID}/email", server.Permission{Resource: server.OrganizationEmail, Verb: server.Read}},
-		{http.MethodPut, "set-organization-email", "/api/v1/orgs/{orgID}/email", server.Permission{Resource: server.OrganizationEmail, Verb: server.Patch}},
-		{http.MethodPost, "test-organization-email", "/api/v1/orgs/{orgID}/email/test", server.Permission{Resource: server.OrganizationEmail, Verb: server.Patch}},
+		{http.MethodGet, "get-organization-email", "/api/v1/orgs/{orgID}/email", server.Permission{Resource: server.OrganizationIntegrations, Verb: server.Read}},
+		{http.MethodPut, "set-organization-email", "/api/v1/orgs/{orgID}/email", server.Permission{Resource: server.OrganizationIntegrations, Verb: server.Patch}},
+		{http.MethodPost, "test-organization-email", "/api/v1/orgs/{orgID}/email/test", server.Permission{Resource: server.OrganizationIntegrations, Verb: server.Patch}},
 	} {
 		r, ok := got[w.id]
 		if !ok {

@@ -28,7 +28,7 @@ const problemOf = (error: unknown): Problem =>
 const path = (orgID: string) =>
   `/api/v1/orgs/${encodeURIComponent(orgID)}/email`;
 
-/** GET .../email (OrganizationEmail: Read). `configured` is false while there is no backend. */
+/** GET .../email (OrganizationIntegrations: Read). `configured` is false while there is no backend. */
 export async function getOrgEmail(
   client: ApiClient = createApiClient(),
   orgID: string,
@@ -41,7 +41,7 @@ export async function getOrgEmail(
   return data;
 }
 
-/** PUT .../email (OrganizationEmail: Patch). 422 says which rule the body broke. */
+/** PUT .../email (OrganizationIntegrations: Patch). 422 says which rule the body broke. */
 export async function setOrgEmail(
   client: ApiClient = createApiClient(),
   orgID: string,

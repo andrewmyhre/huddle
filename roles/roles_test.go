@@ -226,8 +226,8 @@ func TestResourceExtraVerbs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("extra verbs = %v, want %v", got, want)
 	}
-	if n := len(Resources()); n != 43 {
-		t.Errorf("%d resources, want 43", n)
+	if n := len(Resources()); n != 42 {
+		t.Errorf("%d resources, want 42", n)
 	}
 }
 

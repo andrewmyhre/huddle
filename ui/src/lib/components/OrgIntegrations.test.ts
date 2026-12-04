@@ -369,4 +369,16 @@ describe('app-install kinds (IMM-2980)', () => {
 		expect((await screen.findAllByText('acme-inc')).length).toBeGreaterThan(0);
 		expect(screen.queryByTestId('not-installed-yet')).toBeNull();
 	});
+	it('shows email as set up on its own tab: its status, and no Add, Edit, Enable or Remove (IMM-3005)', async () => {
+		const email: IntegrationKind = { kind: 'email', name: 'Email', description: 'Mail.', auth_model: 'keys', linkable: false, requires: [], levels: [], managed_elsewhere: true };
+		kindsMock.mockResolvedValue([email]);
+		listMock.mockResolvedValue([row({ kind: 'email', config: { kind: 'ses' }, secrets_set: ['secret_access_key'] })]);
+		mount();
+		expect(await screen.findByText('Installed')).toBeTruthy();
+		expect(screen.getByTestId('managed-elsewhere').textContent).toContain('Email tab');
+		for (const name of [/^Add/, /^Edit/, /^Remove/, /^Enabled/]) {
+			expect(screen.queryByRole('button', { name })).toBeNull();
+		}
+		expect(screen.queryByRole('checkbox')).toBeNull();
+	});
 });

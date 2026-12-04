@@ -1286,13 +1286,15 @@ func registerPersonalMCPSwitches(router *server.Router, a *server.PersonalMCPSwi
 	return nil
 }
 
-// The permissions of an organization's email backend routes (IMM-2753):
-// reading is OrganizationEmail: Read and replacing it or sending the test
-// message OrganizationEmail: Patch, an Organization Admin or Owner. Neither
-// project token role holds either.
+// The permissions of an organization's email backend routes (IMM-2753),
+// folded into the integration resources by IMM-3005 (ADR 0004 section 7.1):
+// reading is OrganizationIntegrations: Read and replacing it or sending the
+// test message OrganizationIntegrations: Patch, an Organization Admin or
+// Owner, the same people who held OrganizationEmail. Neither project token
+// role holds either. They are the variables the integration routes use.
 var (
-	organizationEmailRead  = server.InOrganization(server.Permission{Resource: server.OrganizationEmail, Verb: server.Read})
-	organizationEmailPatch = server.InOrganization(server.Permission{Resource: server.OrganizationEmail, Verb: server.Patch})
+	organizationEmailRead  = organizationIntegrationsRead
+	organizationEmailPatch = organizationIntegrationsPatch
 )
 
 // registerOrganizationEmail registers an organization's email backend routes.
@@ -1304,19 +1306,19 @@ func registerOrganizationEmail(router *server.Router, a *server.OrganizationEmai
 		{server.Operation{
 			OperationID: "get-organization-email", Method: http.MethodGet, Path: server.OrganizationEmailPath,
 			Summary:     "Read an organization's email backend",
-			Description: "The organization's email backend, AWS SES or SMTP, and its sender settings, as `configured: false` while it has none. The answer never carries a secret: it says only whether a secret access key or a password is stored (has_secret, has_password). Needs OrganizationEmail: Read in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.",
+			Description: "The organization's email backend, AWS SES or SMTP, and its sender settings, as `configured: false` while it has none. The answer never carries a secret: it says only whether a secret access key or a password is stored (has_secret, has_password). Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.",
 			Permission:  organizationEmailRead,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Get) }},
 		{server.Operation{
 			OperationID: "set-organization-email", Method: http.MethodPut, Path: server.OrganizationEmailPath,
 			Summary:     "Replace an organization's email backend",
-			Description: "Replaces the backend. kind ses needs ses.region, ses.access_key_id and, the first time and whenever the access key id changes, ses.secret_access_key. kind smtp needs smtp.host (a public name or address), smtp.port and smtp.tls (starttls or implicit; there is no plaintext mode), and optionally smtp.username with smtp.password, which is kept when left out only while host, port and username are unchanged. A secret is write-only and sealed. sender_address is the From address; with sender_domain (a domain the organization controls) a project's mail may come from address_template (default {project}.{org}) at it. 422 for anything invalid, including an SMTP host that is not a public address. Needs OrganizationEmail: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused. Writes an audit event (kind email, action set) that never carries a secret.",
+			Description: "Replaces the backend. kind ses needs ses.region, ses.access_key_id and, the first time and whenever the access key id changes, ses.secret_access_key. kind smtp needs smtp.host (a public name or address), smtp.port and smtp.tls (starttls or implicit; there is no plaintext mode), and optionally smtp.username with smtp.password, which is kept when left out only while host, port and username are unchanged. A secret is write-only and sealed. sender_address is the From address; with sender_domain (a domain the organization controls) a project's mail may come from address_template (default {project}.{org}) at it. 422 for anything invalid, including an SMTP host that is not a public address. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused. Writes an audit event (kind email, action set) that never carries a secret.",
 			Permission:  organizationEmailPatch,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Set) }},
 		{server.Operation{
 			OperationID: "test-organization-email", Method: http.MethodPost, Path: server.OrganizationEmailTestPath,
 			Summary:     "Send a test email to yourself through an organization's email backend",
-			Description: "Sends one message through the saved backend (enabled or not) to the caller's own address and to no other. 409 while the organization has no backend, 422 when the caller has no verified email address (the session keeps one only when the provider verified it), 429 over 5 tests every 10 minutes for the organization, and 502 when it does not send: a fixed text when the SMTP server cannot be reached (no address, banner or certificate detail), else the backend's own refusal with any secret removed. Needs OrganizationEmail: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.",
+			Description: "Sends one message through the saved backend (enabled or not) to the caller's own address and to no other. 409 while the organization has no backend, 422 when the caller has no verified email address (the session keeps one only when the provider verified it), 429 over 5 tests every 10 minutes for the organization, and 502 when it does not send: a fixed text when the SMTP server cannot be reached (no address, banner or certificate detail), else the backend's own refusal with any secret removed. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.",
 			Permission:  organizationEmailPatch,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Test) }},
 	} {

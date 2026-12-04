@@ -138,9 +138,6 @@ func Resources() []server.ResourceDef {
 		// The remote MCP servers a project's sessions may use (IMM-2673,
 		// epic IMM-2672).
 		{Name: "ProjectMCPServers"},
-		// An organization's email backend and its test send (IMM-2753, epic
-		// IMM-2752).
-		{Name: "OrganizationEmail"},
 		// The MCP servers an organization registers for all its projects, and
 		// those the Admin registers for the installation (IMM-2742, epic
 		// IMM-2724).
@@ -295,8 +292,9 @@ func Roles() []coredb.RoleDef {
 				// Services for it, not a Project Manager (ADR 0002 D6).
 				"ProjectEgress: Create", "ProjectEgress: Delete",
 				// The organization's email backend, its credentials and
-				// its test send (IMM-2753): Admin and Owner only.
-				"OrganizationEmail: Read", "OrganizationEmail: Patch",
+				// its test send (IMM-2753) are checked as
+				// OrganizationIntegrations below (IMM-3005): Admin and Owner
+				// only, as before.
 				// The organization's MCP servers (IMM-2742): connecting one
 				// makes every member's sessions act as the connecting
 				// person, across every project of the organization, so it

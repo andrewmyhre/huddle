@@ -28,8 +28,8 @@ import (
 // (cmd/huddle-go/projectsecrets_test.go pins them).
 
 var (
-	emailRead  = Permission{Resource: OrganizationEmail, Verb: Read}
-	emailPatch = Permission{Resource: OrganizationEmail, Verb: Patch}
+	emailRead  = Permission{Resource: OrganizationIntegrations, Verb: Read}
+	emailPatch = Permission{Resource: OrganizationIntegrations, Verb: Patch}
 )
 
 type memEmailStore struct {

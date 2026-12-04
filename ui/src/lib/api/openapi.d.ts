@@ -1547,12 +1547,12 @@ export interface paths {
         };
         /**
          * Read an organization's email backend
-         * @description The organization's email backend, AWS SES or SMTP, and its sender settings, as `configured: false` while it has none. The answer never carries a secret: it says only whether a secret access key or a password is stored (has_secret, has_password). Needs OrganizationEmail: Read in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.
+         * @description The organization's email backend, AWS SES or SMTP, and its sender settings, as `configured: false` while it has none. The answer never carries a secret: it says only whether a secret access key or a password is stored (has_secret, has_password). Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.
          */
         get: operations["get-organization-email"];
         /**
          * Replace an organization's email backend
-         * @description Replaces the backend. kind ses needs ses.region, ses.access_key_id and, the first time and whenever the access key id changes, ses.secret_access_key. kind smtp needs smtp.host (a public name or address), smtp.port and smtp.tls (starttls or implicit; there is no plaintext mode), and optionally smtp.username with smtp.password, which is kept when left out only while host, port and username are unchanged. A secret is write-only and sealed. sender_address is the From address; with sender_domain (a domain the organization controls) a project's mail may come from address_template (default {project}.{org}) at it. 422 for anything invalid, including an SMTP host that is not a public address. Needs OrganizationEmail: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused. Writes an audit event (kind email, action set) that never carries a secret.
+         * @description Replaces the backend. kind ses needs ses.region, ses.access_key_id and, the first time and whenever the access key id changes, ses.secret_access_key. kind smtp needs smtp.host (a public name or address), smtp.port and smtp.tls (starttls or implicit; there is no plaintext mode), and optionally smtp.username with smtp.password, which is kept when left out only while host, port and username are unchanged. A secret is write-only and sealed. sender_address is the From address; with sender_domain (a domain the organization controls) a project's mail may come from address_template (default {project}.{org}) at it. 422 for anything invalid, including an SMTP host that is not a public address. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused. Writes an audit event (kind email, action set) that never carries a secret.
          */
         put: operations["set-organization-email"];
         post?: never;
@@ -1573,7 +1573,7 @@ export interface paths {
         put?: never;
         /**
          * Send a test email to yourself through an organization's email backend
-         * @description Sends one message through the saved backend (enabled or not) to the caller's own address and to no other. 409 while the organization has no backend, 422 when the caller has no verified email address (the session keeps one only when the provider verified it), 429 over 5 tests every 10 minutes for the organization, and 502 when it does not send: a fixed text when the SMTP server cannot be reached (no address, banner or certificate detail), else the backend's own refusal with any secret removed. Needs OrganizationEmail: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.
+         * @description Sends one message through the saved backend (enabled or not) to the caller's own address and to no other. 409 while the organization has no backend, 422 when the caller has no verified email address (the session keeps one only when the provider verified it), 429 over 5 tests every 10 minutes for the organization, and 502 when it does not send: a fixed text when the SMTP server cannot be reached (no address, banner or certificate detail), else the backend's own refusal with any secret removed. Needs OrganizationIntegrations: Patch in the organization (an Organization Admin or Owner); every token (project, organization and install) is refused.
          */
         post: operations["test-organization-email"];
         delete?: never;
@@ -7060,6 +7060,8 @@ export interface components {
             levels: components["schemas"]["IntegrationLevel"][] | null;
             /** @description Whether a project can link resources of this kind (a repository, a channel). */
             linkable: boolean;
+            /** @description True when the kind is configured through its own route (email, at /orgs/{orgID}/email) and the generic PUT and DELETE refuse it with 409. It is listed as installed once configured. */
+            managed_elsewhere?: boolean;
             name: string;
             /** @description Kinds that must be installed and enabled in the organization before this one can be installed or enabled. */
             requires: string[] | null;

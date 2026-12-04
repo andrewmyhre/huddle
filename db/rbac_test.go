@@ -56,8 +56,8 @@ func loadGolden(t *testing.T) goldenBefore {
 func TestPoliciesUnchanged(t *testing.T) {
 	t.Parallel()
 	g := loadGolden(t)
-	if len(g.Policies) != 371 {
-		t.Fatalf("golden has %d p rules, want 371; the control is broken", len(g.Policies))
+	if len(g.Policies) != 367 {
+		t.Fatalf("golden has %d p rules, want 367; the control is broken", len(g.Policies))
 	}
 	var got []string
 	for _, r := range wantedPolicies() {
@@ -94,8 +94,8 @@ func TestPoliciesUnchanged(t *testing.T) {
 func TestStoredPoliciesMatchTheGolden(t *testing.T) {
 	t.Parallel()
 	g := loadGolden(t)
-	if len(g.Policies) != 371 {
-		t.Fatalf("golden has %d p rules, want 371; the control is broken", len(g.Policies))
+	if len(g.Policies) != 367 {
+		t.Fatalf("golden has %d p rules, want 367; the control is broken", len(g.Policies))
 	}
 	read := func(e *Enforcer) []string {
 		t.Helper()

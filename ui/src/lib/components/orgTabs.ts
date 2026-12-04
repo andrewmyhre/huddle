@@ -41,7 +41,7 @@ export function orgTabs(org: Pick<Organization, 'id' | 'slug'>, me: Me | null): 
 	];
 	if (providerAccess(me).canRead(org.id)) tabs.push({ key: 'providers', label: 'Providers', href: href('providers') });
 	if (organizationAccess(me).canRename(org.id)) tabs.push({ key: 'instructions', label: 'Instructions', href: href('instructions') });
-	// The Email tab needs OrganizationEmail: Read, held by the same roles as
+	// The Email tab needs OrganizationIntegrations: Read, held by the same roles as
 	// Organizations: Patch (a test in index.test.ts pins that).
 	if (organizationAccess(me).canRename(org.id)) tabs.push({ key: 'email', label: 'Email', href: href('email') });
 	// The MCP servers tab needs OrganizationMCPServers: Read (IMM-2745), held by the same roles as Organizations: Patch.

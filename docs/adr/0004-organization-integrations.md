@@ -352,6 +352,8 @@ Order: framework, GitHub, email, Slack, Google. Sizes are estimates, not measure
 | | Gmail tools, behind its own project switch | 5 |
 | | Gmail backend kind and sender (needs the Google connection) | 5 |
 
+**Status 2026-12-04 (IMM-3005, story C1 done).** The `email` kind reads the existing `organization_email_backends` table and appears in the organization integrations list with the backend's status; no data moved and no migration was needed. The email routes are checked as `OrganizationIntegrations: Read` and `Patch` and the `OrganizationEmail` resource was removed from `roles/roles.go`, `docs/roles.md` and the golden policy (4 fewer p rules); the same Organization Admin and Owner hold the new ones, so no one's access changed. The generic PUT and DELETE refuse `email` with 409 until IMM-3006 (C2) moves the rows. See `docs/integrations.md` "Email".
+
 Totals from the table: A 44, B 32, C 6, D 39, E 33, **154 points**. The Framework is 44 of them and everything else depends on it, so it is the first epic to cut into stories and the one to review hardest.
 
 ## 14. Not decided here

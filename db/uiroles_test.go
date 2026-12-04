@@ -28,7 +28,8 @@ var updateUIRoles = flag.Bool("update-ui-roles", false, "rewrite ui/src/lib/api/
 // CONVERSATION_DELETE_ROLES). IMM-2484 added ProjectImages: Create (the
 // project Images tab's controls, PROJECT_IMAGE_WRITE_ROLES). IMM-2753 added
 // OrganizationEmail: Read and Patch (the organization Email tab shares
-// ORGANIZATION_ADMIN_ROLES with Organizations: Patch). IMM-2745 added
+// ORGANIZATION_ADMIN_ROLES with Organizations: Patch; IMM-3005 folded them into
+// OrganizationIntegrations: Read and Patch, held by the same roles). IMM-2745 added
 // OrganizationMCPServers: Read and Patch (the organization MCP servers tab,
 // ORGANIZATION_MCP_ROLES). IMM-2880 added ProjectSkills: Create and
 // OrganizationSkills: Read and Patch (the Skills tabs, PROJECT_SKILLS_WRITE_ROLES
@@ -49,7 +50,7 @@ var uiRolePermissions = []string{
 	"ActivityCounts: Read", "AgentConversations: Read", "AgentMessages: Create", "Requests: Read",
 	"Projects: Create", "Providers: Read", "Providers: Create", "Organizations: Patch",
 	"HarnessLab: Run", "AgentConversations: Delete", "ProjectImages: Create", "ProjectMCPServers: Create",
-	"OrganizationEmail: Read", "OrganizationEmail: Patch", "OrganizationMCPServers: Read", "OrganizationMCPServers: Patch",
+	"OrganizationMCPServers: Read", "OrganizationMCPServers: Patch",
 	"ProjectSkills: Create", "OrganizationSkills: Read", "OrganizationSkills: Patch",
 	"ProjectProfiles: Create", "OrganizationProfiles: Read", "OrganizationProfiles: Patch",
 	"OrganizationPermissionRules: Read", "OrganizationPermissionRules: Create", "OrganizationPermissionRules: Delete",

@@ -20,6 +20,7 @@ import (
 
 	"github.com/andrewmyhre/go-web-base/core/logging"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/mail"
 	"github.com/andrewmyhre/huddle/secretbox"
 )
@@ -31,8 +32,8 @@ import (
 // organization that controls a domain, the domain and the local-part
 // template a project's mail may use (mail.Identity).
 //
-// Reading needs OrganizationEmail: Read and changing it, or sending the test
-// message, OrganizationEmail: Patch: an Organization Admin or Owner. Neither
+// Reading needs OrganizationIntegrations: Read and changing it, or sending the
+// test message, OrganizationIntegrations: Patch (IMM-3005, before it OrganizationEmail): an Organization Admin or Owner. Neither
 // project token role holds either.
 //
 // The two secrets are write-only. They are sealed with the credentials key
@@ -643,4 +644,42 @@ func rootCause(err error) error {
 		}
 		err = next
 	}
+}
+
+// IntegrationState reads the organization's backend as the state of the email
+// integration kind (IMM-3005): enabled as stored, the public sender settings
+// and the names of the secrets that are stored, never a value. ok is false
+// while the organization has no backend. It is the reader the email kind is
+// built with.
+func (a *OrganizationEmailAPI) IntegrationState(ctx context.Context, organizationID string) (integrations.OrganizationState, bool, error) {
+	if a.store == nil {
+		return integrations.OrganizationState{}, false, nil
+	}
+	org, err := parseUUID(organizationID)
+	if err != nil {
+		return integrations.OrganizationState{}, false, err
+	}
+	r, err := a.store.GetOrganizationEmailBackend(ctx, org)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return integrations.OrganizationState{}, false, nil
+	} else if err != nil {
+		return integrations.OrganizationState{}, false, err
+	}
+	cfg := map[string]any{"kind": r.Kind, "sender_address": r.SenderAddress}
+	if r.SenderDomain != "" {
+		cfg["sender_domain"] = r.SenderDomain
+	}
+	set := []string{}
+	switch r.Kind {
+	case mail.KindSES:
+		if len(r.SesSecretCiphertext) > 0 {
+			set = append(set, "secret_access_key")
+		}
+	case mail.KindSMTP:
+		if len(r.SmtpPasswordCiphertext) > 0 {
+			set = append(set, "password")
+		}
+	}
+	return integrations.OrganizationState{ID: organizationID, Enabled: r.Enabled, Config: cfg, SecretsSet: set,
+		UpdatedBy: r.UpdatedBy, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time}, true, nil
 }
