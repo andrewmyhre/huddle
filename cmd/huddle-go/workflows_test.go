@@ -80,7 +80,7 @@ func workflowMatrix(t *testing.T, family string) {
 	}
 	routes := map[string]server.RouteInfo{}
 	for _, r := range router.Routes() {
-		if !strings.Contains(r.Path, "/workflows") {
+		if !strings.Contains(r.Path, "/orgs/{orgID}/workflows") {
 			continue
 		}
 		in := "workflows"

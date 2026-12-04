@@ -21,13 +21,9 @@ vi.mock('$lib/api', async (importOriginal) => ({
 	createSession: vi.fn()
 }));
 
-vi.mock('$lib/api/workflows', async (importOriginal) => ({
-	...((await importOriginal()) as Record<string, unknown>),
-	workflowsRegistry: vi.fn(() => ({ list: vi.fn(async () => [{ id: 'w-1', name: 'Issue flow', inputs: [] }]) }))
-}));
 vi.mock('$lib/api/workflowRuns', async (importOriginal) => ({
 	...((await importOriginal()) as Record<string, unknown>),
-	workflowRunsRegistry: vi.fn(() => ({ page: vi.fn(async () => ({ runs: [], nextBefore: undefined })), get: vi.fn() }))
+	workflowRunsRegistry: vi.fn(() => ({ workflows: vi.fn(async () => [{ id: 'w-1', name: 'Issue flow', inputs: [] }]), page: vi.fn(async () => ({ runs: [], nextBefore: undefined })), get: vi.fn() }))
 }));
 
 const org = (slug: string, id: string): Organization => ({ id, slug, name: slug, created_at: '', updated_at: '' }) as Organization;

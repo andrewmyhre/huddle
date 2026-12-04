@@ -2,8 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { ApiError } from '$lib/api';
-	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
-	import type { WorkflowRunDetail } from '$lib/api/workflowRuns';
+	import { workflowRunErrorText, workflowRunsRegistry, type ProjectWorkflow, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 	import { projectWorkflowsHref } from '$lib/routing';
 	import WorkflowRunForm from '$lib/components/WorkflowRunForm.svelte';
 	import WorkflowRunsList from '$lib/components/WorkflowRunsList.svelte';
@@ -20,18 +19,18 @@
 		canRead = false
 	}: { project: { id: string; organization_id: string; slug: string; organization_slug?: string }; run?: string; canRun?: boolean; canRead?: boolean } = $props();
 
-	let workflows: Workflow[] = $state([]);
+	let workflows: ProjectWorkflow[] = $state([]);
 	let loadError: string | null = $state(null);
 	let loaded = $state(false);
-	let running: Workflow | null = $state(null);
+	let running: ProjectWorkflow | null = $state(null);
 	let reload = $state(0);
 
 	onMount(async () => {
 		if (!canRun) return;
 		try {
-			workflows = await workflowsRegistry(project.organization_id).list();
+			workflows = await workflowRunsRegistry(project.id).workflows();
 		} catch (e) {
-			loadError = e instanceof ApiError && e.status === 403 ? 'You cannot list this organization’s workflows.' : workflowErrorText(e, 'see');
+			loadError = e instanceof ApiError && e.status === 403 ? 'You cannot list this project’s workflows.' : workflowRunErrorText(e, 'see');
 		} finally {
 			loaded = true;
 		}

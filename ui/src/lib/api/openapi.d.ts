@@ -5103,6 +5103,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectID}/workflows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the workflows a project can run
+         * @description The project's organization's workflows by name, each with its declared inputs and without its steps, for the project's Run form. This is the project-scoped counterpart of the organization's list: a person bound in the project only (a Contributor) reaches this and not that. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.
+         */
+        get: operations["list-project-workflows"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/requests": {
         parameters: {
             query?: never;
@@ -7203,6 +7223,9 @@ export interface components {
             /** @description Newest first, revoked and expired ones included. Never a secret. */
             tokens: components["schemas"]["ProjectToken"][];
         };
+        ListProjectWorkflowsOutputBody: {
+            workflows: components["schemas"]["ProjectWorkflow"][] | null;
+        };
         ListProjectsOutputBody: {
             /** @description The projects the caller may read, sorted by slug. For a project token, its own project only. */
             projects: components["schemas"]["Project"][];
@@ -8365,6 +8388,15 @@ export interface components {
         ProjectVolumeClassesOutputBody: {
             /** @description The classes the cluster has and the global config allows, by name. */
             classes: components["schemas"]["ProjectVolumeClass"][] | null;
+        };
+        ProjectWorkflow: {
+            /** @description What the workflow is for; empty when none. */
+            description: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The inputs a run takes, in order. */
+            inputs: components["schemas"]["WorkflowDeclaredInput"][] | null;
+            name: string;
         };
         Provider: {
             /** @description The model ids this provider may serve. When the list is not empty only these can be used anywhere in Huddle; empty means every model the provider offers can be used. */
@@ -21727,6 +21759,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-project-workflows": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListProjectWorkflowsOutputBody"];
                 };
             };
             /** @description Error */

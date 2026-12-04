@@ -3,15 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import ProjectWorkflows from './ProjectWorkflows.svelte';
 import { goto } from '$app/navigation';
 import { ApiError } from '$lib/api';
-import { workflowsRegistry } from '$lib/api/workflows';
+import WorkflowRunView from './WorkflowRunView.svelte';
 import { workflowRunsRegistry } from '$lib/api/workflowRuns';
 
 // The project's Workflows tab (IMM-3036): the Run form, the runs list and the run view, over mocked registries.
 vi.mock('$app/navigation', () => ({ goto: vi.fn(async () => {}) }));
-vi.mock('$lib/api/workflows', async (importOriginal) => {
-	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, workflowsRegistry: vi.fn() };
-});
 vi.mock('$lib/api/workflowRuns', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowRunsRegistry: vi.fn() };
@@ -39,12 +35,12 @@ const run = (over: Record<string, unknown> = {}) => ({
 	steps: [],
 	...over
 });
-const runs = { page: vi.fn(), start: vi.fn(), get: vi.fn(), cancel: vi.fn(), list: vi.fn() };
+const runs = { workflows: vi.fn(), page: vi.fn(), start: vi.fn(), get: vi.fn(), cancel: vi.fn(), list: vi.fn() };
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.useRealTimers();
-	vi.mocked(workflowsRegistry).mockReturnValue({ list: vi.fn(async () => [wf]) } as never);
+	runs.workflows.mockResolvedValue([wf]);
 	vi.mocked(workflowRunsRegistry).mockReturnValue(runs as never);
 	runs.page.mockResolvedValue({ runs: [], nextBefore: undefined });
 });
@@ -184,5 +180,58 @@ describe('the run view', () => {
 		runs.get.mockRejectedValue(new ApiError(404, 'GET x'));
 		show({ run: 'nope' });
 		expect((await screen.findByRole('alert')).textContent).toContain('no such run');
+	});
+});
+
+describe('the run view under concurrency (IMM-3036 review)', () => {
+	const done = (status: string) => run({ status, steps: [] });
+	const deferred = <T,>() => {
+		let resolve!: (v: T) => void;
+		const promise = new Promise<T>((r) => (resolve = r));
+		return { promise, resolve };
+	};
+
+	it('skips a poll tick while a read is pending', async () => {
+		vi.useFakeTimers();
+		const tick = deferred<unknown>();
+		runs.get.mockResolvedValueOnce(done('running')).mockReturnValueOnce(tick.promise).mockResolvedValue(done('running'));
+		render(WorkflowRunView, { props: { projectID: 'p-1', runID: 'r-1', back: '/b', pollMs: 1000 } });
+		await vi.advanceTimersByTimeAsync(5000);
+		// The load, then one tick whose read never answers: the next four ticks ask nothing.
+		expect(runs.get).toHaveBeenCalledTimes(2);
+		tick.resolve(done('running'));
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(runs.get).toHaveBeenCalledTimes(3);
+	});
+
+	it('never lets a slow older answer overwrite a newer final one', async () => {
+		vi.useFakeTimers();
+		const slow = deferred<unknown>();
+		runs.get.mockReturnValueOnce(Promise.resolve(done('running'))).mockReturnValueOnce(slow.promise).mockResolvedValue(done('finished'));
+		const { rerender } = render(WorkflowRunView, { props: { projectID: 'p-1', runID: 'r-1', back: '/b', pollMs: 1000 } });
+		await vi.advanceTimersByTimeAsync(1000);
+		// The tick's read is pending; the same run is asked for again (a re-key) and answers final first.
+		await rerender({ projectID: 'p-1', runID: 'r-1', back: '/b', pollMs: 1000 });
+		await vi.advanceTimersByTimeAsync(0);
+		slow.resolve(done('running'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen.getByText('finished')).toBeTruthy();
+		expect(screen.queryByText('running')).toBeNull();
+	});
+
+	it('refetches and resets for another run, ignoring a late answer for the old id', async () => {
+		vi.useFakeTimers();
+		const late = deferred<unknown>();
+		runs.get.mockImplementation((id: string) => (id === 'r-1' ? late.promise : Promise.resolve(run({ id: 'r-2', workflow_name: 'Second flow', status: 'finished' }))));
+		const { rerender } = render(WorkflowRunView, { props: { projectID: 'p-1', runID: 'r-1', back: '/b' } });
+		await vi.advanceTimersByTimeAsync(0);
+		await rerender({ projectID: 'p-1', runID: 'r-2', back: '/b' });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(runs.get).toHaveBeenCalledWith('r-2');
+		expect(screen.getByRole('heading', { name: 'Second flow' })).toBeTruthy();
+		late.resolve(run({ id: 'r-1', workflow_name: 'First flow' }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen.getByRole('heading', { name: 'Second flow' })).toBeTruthy();
+		expect(screen.queryByText('First flow')).toBeNull();
 	});
 });

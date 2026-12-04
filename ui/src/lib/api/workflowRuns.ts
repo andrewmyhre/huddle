@@ -15,6 +15,10 @@ import type { components, paths } from './openapi';
 export type WorkflowRun = components['schemas']['WorkflowRun'];
 export type WorkflowRunDetail = components['schemas']['WorkflowRunDetail'];
 export type WorkflowRunStep = components['schemas']['WorkflowRunStep'];
+/** A workflow as the project's Run form needs it: name and declared inputs, no steps. */
+export type ProjectWorkflow = components['schemas']['ProjectWorkflow'];
+
+export const PROJECT_WORKFLOWS_PATH = '/api/v1/projects/{projectID}/workflows' satisfies keyof paths;
 
 export const WORKFLOW_RUNS_PATH = '/api/v1/projects/{projectID}/workflow-runs' satisfies keyof paths;
 export const WORKFLOW_RUN_PATH = '/api/v1/projects/{projectID}/workflow-runs/{runID}' satisfies keyof paths;
@@ -24,6 +28,8 @@ type Problem = ConstructorParameters<typeof ApiError>[2];
 const problemOf = (error: unknown): Problem => (error && typeof error === 'object' ? (error as Problem) : undefined);
 
 export interface WorkflowRunsRegistry {
+	/** The workflows the project can run (its organization's), by name: reached by a project member, unlike the organization's own list. */
+	workflows(): Promise<ProjectWorkflow[]>;
 	/** Newest first; `workflowID` narrows it to one workflow. */
 	list(opts?: { workflowID?: string; status?: WorkflowRun['status']; limit?: number; before?: string }): Promise<WorkflowRun[]>;
 	/** One page and the cursor of the next (absent on the last page); pass it back as `before`. */
@@ -42,6 +48,11 @@ export function workflowRunsRegistry(projectID: string, client?: ApiClient): Wor
 	const fail = (what: string, response: Response, error: unknown) => new ApiError(response.status, `${what} ${where}`, problemOf(error));
 	const ids = (runID?: string) => ({ path: { projectID, ...(runID ? { runID } : {}) } });
 	return {
+		async workflows() {
+			const { data, error, response } = await c.GET(PROJECT_WORKFLOWS_PATH, { params: ids() });
+			if (!response.ok || !data) throw new ApiError(response.status, `GET /api/v1/projects/${projectID}/workflows`, problemOf(error));
+			return (data.workflows ?? []) as ProjectWorkflow[];
+		},
 		async page(opts = {}) {
 			const query = {
 				...(opts.workflowID ? { workflow_id: opts.workflowID } : {}),

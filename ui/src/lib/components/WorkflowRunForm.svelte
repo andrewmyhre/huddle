@@ -1,7 +1,6 @@
 <script lang="ts">
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
-	import type { Workflow } from '$lib/api/workflows';
+	import { workflowRunErrorText, workflowRunsRegistry, type ProjectWorkflow, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 
 	/**
 	 * The form that starts a run (IMM-3036): a field for each input the workflow declares, required ones marked.
@@ -13,7 +12,7 @@
 		workflow,
 		onstarted,
 		oncancel
-	}: { projectID: string; workflow: Workflow; onstarted: (run: WorkflowRunDetail) => void; oncancel: () => void } = $props();
+	}: { projectID: string; workflow: ProjectWorkflow; onstarted: (run: WorkflowRunDetail) => void; oncancel: () => void } = $props();
 
 	const declared = $derived(workflow.inputs ?? []);
 	let values: Record<string, string> = $state({});

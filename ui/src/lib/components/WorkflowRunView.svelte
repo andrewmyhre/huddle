@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ApiError } from '$lib/api';
 	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
@@ -27,21 +27,44 @@
 	let busy = $state(false);
 	let cancelError: string | null = $state(null);
 
+	// A response is applied only if it is the newest request's: a slow older answer never overwrites a newer
+	// one (a final state above all), and a change of runID starts a newer request, so an answer for the previous
+	// run is dropped too. A tick is skipped while a read is pending.
+	let seq = 0;
+	let inFlight = false;
 	async function refresh() {
+		const mine = ++seq;
+		const id = runID;
+		inFlight = true;
 		try {
-			run = await reg.get(runID);
+			const r = await reg.get(id);
+			if (mine !== seq) return;
+			run = r;
 			error = null;
 		} catch (e) {
+			if (mine !== seq) return;
 			if (e instanceof ApiError && e.status === 404) missing = true;
 			else error = workflowRunErrorText(e, 'see');
+		} finally {
+			if (mine === seq) inFlight = false;
 		}
 	}
-	onMount(() => void refresh());
+	// Mount, and again for another run: start clean, so the old run's body never shows under the new id.
+	$effect(() => {
+		runID;
+		run = null;
+		missing = false;
+		error = null;
+		confirming = false;
+		untrack(() => void refresh());
+	});
 
 	const live = $derived((run as WorkflowRunDetail | null)?.status === 'pending' || (run as WorkflowRunDetail | null)?.status === 'running');
 	$effect(() => {
 		if (!live) return;
-		const t = setInterval(() => void refresh(), pollMs);
+		const t = setInterval(() => {
+			if (!inFlight) void refresh();
+		}, pollMs);
 		return () => clearInterval(t);
 	});
 
