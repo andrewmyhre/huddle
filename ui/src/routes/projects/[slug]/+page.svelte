@@ -6,9 +6,10 @@
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
 	import ProjectsMenuPane from '$lib/components/ProjectsMenuPane.svelte';
 	import ProjectFiles from '$lib/components/ProjectFiles.svelte';
+	import ProjectWorkflows from '$lib/components/ProjectWorkflows.svelte';
 	import ProjectSessions from '$lib/components/ProjectSessions.svelte';
 	import { orgSelection } from '$lib/orgSelection.svelte';
-	import { ORG_PARAM, isMultiOrg, isProjectID, organizationHref, projectEditHref, projectFilesHref, projectPageHref, resolveProjectSlug } from '$lib/routing';
+	import { ORG_PARAM, isMultiOrg, isProjectID, organizationHref, projectEditHref, projectFilesHref, projectPageHref, projectWorkflowsHref, resolveProjectSlug } from '$lib/routing';
 
 	/**
 	 * A project's page (IMM-2779): `/projects/<slug>`, with a Sessions tab (the default) and a Files tab,
@@ -25,7 +26,19 @@
 		return p !== null && projectAccess(me).canReadFiles(p.id, p.organization_id);
 	});
 	/** A `?tab=files` link without that permission lands on Sessions, the default, rather than on a tab it cannot have. */
-	const tab = $derived(page.url.searchParams.get('tab') === 'files' && mayReadFiles ? 'files' : 'sessions');
+	/** The Workflows tab (IMM-3036) is for a caller who may run workflows or read their runs here; the API decides. */
+	const mayRunWorkflows = $derived.by(() => {
+		const p: Project | null = project;
+		return p !== null && projectAccess(me).canRunWorkflows(p.id, p.organization_id);
+	});
+	const mayReadRuns = $derived.by(() => {
+		const p: Project | null = project;
+		return p !== null && projectAccess(me).canReadWorkflowRuns(p.id, p.organization_id);
+	});
+	const mayWorkflows = $derived(mayRunWorkflows || mayReadRuns);
+	const wanted = $derived(page.url.searchParams.get('tab'));
+	const tab = $derived(wanted === 'files' && mayReadFiles ? 'files' : wanted === 'workflows' && mayWorkflows ? 'workflows' : 'sessions');
+	const runID = $derived(page.url.searchParams.get('run') ?? '');
 	const filesPath = $derived(page.url.searchParams.get('path') ?? '');
 	const filesFile = $derived(page.url.searchParams.get('file') ?? '');
 
@@ -135,8 +148,15 @@
 			{#if mayReadFiles}
 				<a href={projectFilesHref(project)} aria-current={tab === 'files' ? 'page' : undefined} class:current={tab === 'files'}>Files</a>
 			{/if}
+			{#if mayWorkflows}
+				<a href={projectWorkflowsHref(project)} aria-current={tab === 'workflows' ? 'page' : undefined} class:current={tab === 'workflows'}>Workflows</a>
+			{/if}
 		</nav>
-		{#if tab === 'files'}
+		{#if tab === 'workflows'}
+			{#key project.id}
+				<ProjectWorkflows {project} run={runID} canRun={mayRunWorkflows} canRead={mayReadRuns} />
+			{/key}
+		{:else if tab === 'files'}
 			<ProjectFiles projectID={project.id} slug={project.slug} organization={project.organization_slug} path={filesPath} file={filesFile} />
 		{:else}
 			{#key project.id}

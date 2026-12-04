@@ -92,6 +92,10 @@ export type ProjectAccess = {
 	canReadFiles: (projectID: string, organizationID?: string) => boolean;
 	/** Link and unlink the project's integration resources (ProjectIntegrations: Create, Delete): a Project Manager and above (IMM-2999). */
 	canManageIntegrations: (projectID: string, organizationID?: string) => boolean;
+	/** Start and cancel the project's workflow runs (Workflows: Run, IMM-3036). */
+	canRunWorkflows: (projectID: string, organizationID?: string) => boolean;
+	/** List and read the project's workflow runs (WorkflowRuns: Read, IMM-3036). */
+	canReadWorkflowRuns: (projectID: string, organizationID?: string) => boolean;
 };
 
 /**
@@ -140,6 +144,14 @@ export function projectAccess(me: Me | null): ProjectAccess {
 		canManageIntegrations: (projectID, organizationID) => {
 			const managers = domainsWith(me, PROJECT_INTEGRATIONS_WRITE_ROLES);
 			return managers.has(projectID) || (organizationID !== undefined && managers.has(organizationDomain(organizationID)));
+		},
+		canRunWorkflows: (projectID, organizationID) => {
+			const runners = domainsWith(me, PROJECT_WORKFLOW_RUN_ROLES);
+			return runners.has(projectID) || (organizationID !== undefined && runners.has(organizationDomain(organizationID)));
+		},
+		canReadWorkflowRuns: (projectID, organizationID) => {
+			const readers = domainsWith(me, PROJECT_WORKFLOW_RUNS_READ_ROLES);
+			return readers.has(projectID) || (organizationID !== undefined && readers.has(organizationDomain(organizationID)));
 		}
 	};
 }
@@ -3192,6 +3204,12 @@ export const PROJECT_FILES_READ_ROLES = [
 	'Organization Admin',
 	'Organization Owner'
 ] as const;
+
+/** Every user role with Workflows: Run (IMM-3036): the Contributor and what inherits it. A test pins it to the role table. */
+export const PROJECT_WORKFLOW_RUN_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
+
+/** Every user role with WorkflowRuns: Read (IMM-3036). A test pins it to the role table. */
+export const PROJECT_WORKFLOW_RUNS_READ_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
 
 /** The catalog, stock first, then by name: GET /api/v1/admin/images (HarnessImages: Read, the global Admin). */
 export async function listHarnessImages(client: ApiClient = createApiClient()): Promise<HarnessImage[]> {

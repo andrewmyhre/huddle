@@ -6,6 +6,7 @@
 	import { organizationHref } from '$lib/routing';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
+	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
 	import WorkflowEditor from '$lib/components/WorkflowEditor.svelte';
 
 	/**
@@ -67,6 +68,8 @@
 		<p><a class="back" href={back}>Back to workflows</a></p>
 		<h2>{view.workflow.name}</h2>
 		{#if view.workflow.description}<p class="description">{view.workflow.description}</p>{/if}
+
+		<WorkflowInputs orgID={org.id} workflowID={view.workflow.id} inputs={view.workflow.inputs ?? []} {canManage} />
 
 		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
 			<h3 id="workflow-steps-heading">Steps</h3>

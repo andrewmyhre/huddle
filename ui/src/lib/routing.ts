@@ -298,6 +298,17 @@ export function projectFilesHref(
 	return h;
 }
 
+/**
+ * A project's Workflows tab (IMM-3036): `/projects/<slug>?tab=workflows`, and `&run=<id>` for one run's view,
+ * then `&org=<organization slug>` when the caller knows it.
+ */
+export function projectWorkflowsHref(project: Pick<Project, 'slug'> & { organization_slug?: string }, at: { run?: string } = {}): string {
+	let h = `/projects/${encodeURIComponent(project.slug)}?tab=workflows`;
+	if (at.run) h += `&run=${encodeURIComponent(at.run)}`;
+	if (project.organization_slug) h += `&${ORG_PARAM}=${encodeURIComponent(project.organization_slug)}`;
+	return h;
+}
+
 /** What a slug names, read from the caller's projects (resolveProjectSlug). */
 export type SlugResolution =
 	| { kind: 'found'; project: Project }

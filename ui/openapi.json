@@ -5281,6 +5281,24 @@
         ],
         "type": "object"
       },
+      "ListProjectWorkflowsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectWorkflow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workflows"
+        ],
+        "type": "object"
+      },
       "ListProjectsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8484,6 +8502,39 @@
         },
         "required": [
           "classes"
+        ],
+        "type": "object"
+      },
+      "ProjectWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "What the workflow is for; empty when none.",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "inputs": {
+            "description": "The inputs a run takes, in order.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "inputs"
         ],
         "type": "object"
       },
@@ -31518,6 +31569,58 @@
           }
         },
         "summary": "Cancel a workflow run",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/workflows": {
+      "get": {
+        "description": "The project's organization's workflows by name, each with its declared inputs and without its steps, for the project's Run form. This is the project-scoped counterpart of the organization's list: a person bound in the project only (a Contributor) reaches this and not that. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.",
+        "operationId": "list-project-workflows",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id or its slug.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProjectWorkflowsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the workflows a project can run",
         "tags": [
           "workflows"
         ]

@@ -393,17 +393,19 @@
 	let promptFor: WorkflowStep | null = $state(null);
 	let promptText = $state('');
 	let skillText = $state('');
+	let profileText = $state('');
 	function openPrompt(s: WorkflowStep) {
 		actionError = null;
 		promptFor = s;
 		promptText = s.prompt ?? '';
 		skillText = s.skill ?? '';
+		profileText = s.profile ?? '';
 	}
 	async function savePrompt() {
 		const s = promptFor;
 		if (!s) return;
 		await run(async () => {
-			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim() });
+			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim() });
 			promptFor = null;
 			await load(true);
 		});
@@ -621,6 +623,8 @@
 		<ConfirmDialog title="Prompt of {promptFor.name}" confirmLabel="Save prompt" busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
 			<label class="field">Prompt<textarea rows="12" maxlength="20000" bind:value={promptText}></textarea></label>
 			<label class="field">Skill (optional)<input type="text" list="graph-skill-options" bind:value={skillText} /></label>
+			<label class="field">Profile (optional)<input type="text" bind:value={profileText} maxlength="64" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="graph-profile-note" /></label>
+			<p class="field-note" id="graph-profile-note">The profile the step runs on, such as coder or reviewer. Empty is the project’s default.</p>
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 			<datalist id="graph-skill-options">{#each skillNames as n (n)}<option value={n}></option>{/each}</datalist>
 		</ConfirmDialog>
@@ -853,6 +857,10 @@
 		position: absolute;
 		transform: translate(-50%, -50%);
 		font: inherit;
+	}
+	.field-note {
+		margin: 0;
+		color: var(--ink-dim);
 	}
 	.field {
 		display: grid;
