@@ -334,7 +334,30 @@ func TestProvisionExtraEquivalentQuantities(t *testing.T) {
 	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{{Name: "a", Size: "1Gi"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{{Name: "a", Size: "1024Mi"}}); err != nil {
+	// 1Gi, 1024Mi and 1073741824 are one size with three canonical strings.
+	for _, size := range []string{"1024Mi", "1073741824"} {
+		if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{{Name: "a", Size: size}}); err != nil {
+			t.Errorf("equivalent quantity %s: %v", size, err)
+		}
+	}
+}
+
+// TestProvisionExtraEquivalentQuantitiesExistingClaim: the existing claim holds
+// the quantity as 1024Mi (the same size as the requested 1Gi, built in code so
+// its text is not canonicalised), which is not a mismatch.
+func TestProvisionExtraEquivalentQuantitiesExistingClaim(t *testing.T) {
+	existing := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: ExtraClaim(pid, "a"), Namespace: ns,
+			Labels: map[string]string{ProjectLabel: pid, VolumeKindLabel: VolumeKindExtra}},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceStorage: *resource.NewQuantity(1024*1024*1024, resource.BinarySI)}},
+		},
+	}
+	existing.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("1024Mi")
+	k, _ := newKube(t, Config{}, existing)
+	if err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{{Name: "a", Size: "1Gi"}}); err != nil {
 		t.Errorf("equivalent quantity: %v", err)
 	}
 }
