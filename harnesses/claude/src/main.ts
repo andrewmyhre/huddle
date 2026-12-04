@@ -25,7 +25,7 @@ import { GOAL_STOP_LIMIT_ENV, GoalEnforcer, goalStopLimit, parseGoalEnv, SESSION
 import { cloneRepos, describeRepos, parseRepoClones, repoSection, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
 import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
-import { GoalOutcomeSchema, WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
+import { GoalOutcomeSchema, GoalProposalSchema, WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
 import { dispatchHandlers, helloCapabilities, mcpHandlers, promptHandler, runnerOptions, skillHandlers } from './wiring.js';
 import type { BranchReport, Prompt } from './gen/huddle/harness/v1/harness_pb.js';
 
@@ -156,10 +156,11 @@ async function main(): Promise<number> {
   // The session's goal (IMM-3058): the launch's, then every SessionGoal push.
   // An unattended session or one under a profile has no tool to report with.
   let hubGoalOutcome: (o: { status: string; text: string; goalVersion: string }) => boolean = () => false;
+  let hubGoalProposal: (p: { objective: string; criteria: string; note: string }) => boolean = () => false;
   const goal =
     config.unattended || config.profile
       ? undefined
-      : new GoalEnforcer({ limit: goalStopLimit(process.env[GOAL_STOP_LIMIT_ENV]), send: (o) => hubGoalOutcome(o) });
+      : new GoalEnforcer({ limit: goalStopLimit(process.env[GOAL_STOP_LIMIT_ENV]), send: (o) => hubGoalOutcome(o), sendProposal: (p) => hubGoalProposal(p) });
   goal?.set(parseGoalEnv(process.env[SESSION_GOAL_ENV]));
   const runner = new Runner(
     mapper,
@@ -225,6 +226,7 @@ async function main(): Promise<number> {
   hubSend = (ev) => hub.send(ev);
   hubBranch = (r) => hub.sendBranchReport(r);
   hubGoalOutcome = (o) => hub.sendGoalOutcome(create(GoalOutcomeSchema, o));
+  hubGoalProposal = (p) => hub.sendGoalProposal(create(GoalProposalSchema, p));
   hubDispatch = (req) => hub.sendDispatch(req);
   hubDispatchCancel = (id) => hub.sendDispatchCancel(id);
   hubSkillFetch = (r) => hub.sendSkillFetch(r);

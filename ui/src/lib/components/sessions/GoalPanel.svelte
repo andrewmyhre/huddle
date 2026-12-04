@@ -2,13 +2,16 @@
 	import { untrack } from 'svelte';
 	import { ApiError, problemText, type ApiClient, type LabEvent } from '$lib/api';
 	import {
+		approveGoalProposal,
 		clearSessionGoal,
 		CRITERIA_MAX,
-		getSessionGoal,
+		getSessionGoalState,
 		goalBody,
 		goalProblems,
 		OBJECTIVE_MAX,
+		rejectGoalProposal,
 		setSessionGoal,
+		type GoalProposal,
 		type SessionGoal
 	} from '$lib/api/goal';
 	import type { AgentEventJSON } from '$lib/agentEvent';
@@ -18,7 +21,10 @@
 	 * the agent's evidence (met) or reason (blocked). Set, Edit and Clear are for the person who started the session or a
 	 * Project Manager. `canManage` is what the participants read already says (absent until it is read, when the controls
 	 * show and the server's answer decides); a 403 on a change hides them for good and leaves the goal read-only. A
-	 * `goal_changed` notice on the session stream (found in `events`) makes it read the goal again.
+	 * `goal_changed` or `goal_proposed` notice on the session stream (found in `events`) makes it read the goal again.
+	 *
+	 * A goal an agent proposed (IMM-3060) is shown as pending, with the agent's note: nothing changes until the owner
+	 * approves it, and Approve and Reject are for whoever may change the goal. Everyone else reads it.
 	 */
 	let {
 		client,
@@ -26,26 +32,34 @@
 		sessionID,
 		events = [],
 		canManage,
-		api = { get: getSessionGoal, set: setSessionGoal, clear: clearSessionGoal }
+		api = { get: getSessionGoalState, set: setSessionGoal, clear: clearSessionGoal, approve: approveGoalProposal, reject: rejectGoalProposal }
 	}: {
 		client?: ApiClient;
 		projectID: string;
 		sessionID: string;
-		/** The session's events held so far: the newest `goal_changed` notice among them triggers a read. */
+		/** The session's events held so far: the newest `goal_changed` or `goal_proposed` notice among them triggers a read. */
 		events?: readonly LabEvent[];
 		/** The viewer may change the goal (ParticipantYou.can_manage); left out until known. */
 		canManage?: boolean;
 		/** The calls, so a test can stand in for the server. */
-		api?: { get: typeof getSessionGoal; set: typeof setSessionGoal; clear: typeof clearSessionGoal };
+		api?: {
+			get: typeof getSessionGoalState;
+			set: typeof setSessionGoal;
+			clear: typeof clearSessionGoal;
+			approve: typeof approveGoalProposal;
+			reject: typeof rejectGoalProposal;
+		};
 	} = $props();
 
 	let goal = $state<SessionGoal | null>(null);
+	let proposal = $state<GoalProposal | null>(null);
 	let refused = $state(false);
 	let editing = $state(false);
 	let confirming = $state(false);
 	let showMore = $state(false);
 	let busy = $state(false);
 	let error = $state('');
+	let proposalError = $state('');
 	let objective = $state('');
 	let criteria = $state('');
 	let seq = 0;
@@ -53,11 +67,12 @@
 	const mayChange = $derived(canManage !== false && !refused);
 	const problems = $derived(goalProblems(objective, criteria));
 	const invalid = $derived(Object.keys(problems).length > 0);
-	// The newest goal_changed notice: reading again whenever it moves, and once on mount.
+	// The newest goal_changed or goal_proposed notice: reading again whenever it moves, and once on mount.
 	const marker = $derived.by(() => {
 		for (let i = events.length - 1; i >= 0; i--) {
 			const e = events[i];
-			if (e.kind === 'notice' && (e.event as AgentEventJSON | undefined)?.notice?.code === 'goal_changed') return e.seq;
+			const code = e.kind === 'notice' ? (e.event as AgentEventJSON | undefined)?.notice?.code : undefined;
+			if (code === 'goal_changed' || code === 'goal_proposed') return e.seq;
 		}
 		return 0;
 	});
@@ -66,7 +81,10 @@
 		const n = ++seq;
 		try {
 			const got = await api.get(client, pid, sid);
-			if (n === seq) goal = got;
+			if (n === seq) {
+				goal = got.goal;
+				proposal = got.proposal;
+			}
 		} catch {
 			// The goal is a convenience: a failed read keeps what is shown, and the next notice reads again.
 		}
@@ -85,6 +103,8 @@
 		if (sessionID === was) return;
 		was = sessionID;
 		goal = null;
+		proposal = null;
+		proposalError = '';
 		refused = false;
 		editing = false;
 		confirming = false;
@@ -118,6 +138,28 @@
 		}
 	}
 
+	/** Decide the pending proposal as it was shown; a proposal replaced since is 409, and the panel reads again. */
+	async function decide(approve: boolean) {
+		const shown = proposal;
+		if (!shown || busy) return;
+		busy = true;
+		proposalError = '';
+		try {
+			const got = await (approve ? api.approve : api.reject)(client, projectID, sessionID, shown.proposed_at);
+			++seq;
+			proposal = null;
+			goal = got ?? goal;
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 403) refused = true;
+			else if (e instanceof ApiError && e.status === 409) {
+				proposalError = 'The proposal changed before you decided. Read the new one and decide again.';
+				void load(projectID, sessionID);
+			} else proposalError = refusal(e, approve ? 'approve the proposal' : 'reject the proposal');
+		} finally {
+			busy = false;
+		}
+	}
+
 	function startEdit() {
 		objective = goal?.objective ?? '';
 		criteria = goal?.criteria ?? '';
@@ -141,7 +183,7 @@
 	const details = $derived((goal?.criteria ?? '') !== '' || outcome !== '');
 </script>
 
-{#if goal || editing || mayChange}
+{#if goal || proposal || editing || mayChange}
 	<section class="goal" aria-label="Session goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
 		{#if editing}
 			<form
@@ -192,8 +234,26 @@
 				</div>
 			{/if}
 			{#if error}<p class="error" role="alert">{error}</p>{/if}
-		{:else if mayChange}
+		{:else if mayChange && !proposal}
 			<button type="button" class="link" onclick={startEdit}>Set goal</button>
+		{/if}
+		{#if proposal && !editing}
+			<div class="proposal" role="group" aria-label="Proposed goal" data-testid="goal-proposal">
+				<p><strong>The agent proposes {goal && goal.status === 'active' ? 'a different goal' : 'a goal'}.</strong> It is pending: nothing changes until the owner approves it.</p>
+				<p class="text" data-testid="proposal-objective"><strong>Objective.</strong> {proposal.objective}</p>
+				{#if proposal.criteria}<p class="text" data-testid="proposal-criteria"><strong>Criteria.</strong> {proposal.criteria}</p>{/if}
+				{#if proposal.note}<p class="text" data-testid="proposal-note"><strong>Why.</strong> {proposal.note}</p>{/if}
+				{#if mayChange}
+					<div class="actions">
+						<button type="button" class="button" disabled={busy} onclick={() => void decide(true)}>Approve proposal</button>
+						<button type="button" class="button" disabled={busy} onclick={() => void decide(false)}>Reject proposal</button>
+					</div>
+					{#if goal && goal.status === 'active'}<small>Approving replaces the current goal and starts it over.</small>{/if}
+				{:else}
+					<small data-testid="proposal-readonly">The session's owner decides.</small>
+				{/if}
+				{#if proposalError}<p class="error" role="alert">{proposalError}</p>{/if}
+			</div>
 		{/if}
 	</section>
 {/if}
@@ -242,6 +302,22 @@
 
 	.badge[data-status='cleared'] {
 		color: var(--ink-dim);
+	}
+
+	.proposal {
+		display: grid;
+		gap: 0.3rem;
+		padding-top: 0.3rem;
+		border-top: var(--edge-width, 1px) dashed var(--divider);
+	}
+
+	.proposal p {
+		margin: 0;
+	}
+
+	.proposal .text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 
 	.more p {

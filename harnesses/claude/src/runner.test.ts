@@ -96,7 +96,7 @@ import {
   SDK_SUBAGENT_TOOLS,
 } from './runner.js';
 import { DISPATCH_TOOL, DispatchBroker, runDispatchTool } from './dispatch.js';
-import { GoalEnforcer, GOAL_SERVER, GOAL_TOOL, type GoalOutcomeOut } from './goal.js';
+import { GoalEnforcer, GOAL_SERVER, GOAL_TOOL, GOAL_PROPOSE_TOOL, type GoalOutcomeOut } from './goal.js';
 
 const MAIN = 'main';
 
@@ -3483,6 +3483,25 @@ describe('session goal in the runner (IMM-3058)', () => {
       hooksOf(fake).PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: GOAL_TOOL, tool_use_id: 't', ...(agent ? { agent_id: agent } : {}) }, 't', { signal: AbortSignal.abort() });
     expect(await call('sub-1')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await call()).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+    await runner.stop();
+  });
+
+  it('offers goal_propose to the main agent only (IMM-3060)', async () => {
+    const { runner, fake } = goalRunner();
+    runner.start();
+    const call = (agent?: string) =>
+      hooksOf(fake).PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: GOAL_PROPOSE_TOOL, tool_use_id: 't', ...(agent ? { agent_id: agent } : {}) }, 't', { signal: AbortSignal.abort() });
+    expect(await call('sub-1')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('propose') } });
+    expect(await call()).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+    expect(runner.allowedTools()).not.toContain(GOAL_PROPOSE_TOOL);
+    await runner.stop();
+  });
+
+  it('offers no goal_propose to an unattended session (IMM-3060)', async () => {
+    const { runner, fake } = goalRunner({ unattended: true });
+    runner.start();
+    const r = await hooksOf(fake).PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: GOAL_PROPOSE_TOOL, tool_use_id: 't' }, 't', { signal: AbortSignal.abort() });
+    expect(JSON.stringify(r)).not.toContain('"allow"');
     await runner.stop();
   });
 

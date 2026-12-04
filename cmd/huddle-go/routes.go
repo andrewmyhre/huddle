@@ -2055,7 +2055,7 @@ func registerSessions(router *server.Router, c *server.SessionAPI, sessions serv
 				Method:      http.MethodGet,
 				Path:        server.ConversationGoalPath,
 				Summary:     "Read a conversation's goal",
-				Description: "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
+				Description: "IMM-3057. Answers `{\"goal\": {...}}`: the objective, the criteria that say it is done, the status (active, met, blocked or cleared), the agent's evidence (met) or reason (blocked), who changed it last and when; `goal` is null when the conversation never had one. `proposal` (IMM-3060) is the goal an agent proposed that no person has decided yet (objective, criteria, the agent's note, who and when), or null; it changes nothing until approved. Needs AgentMessages: Read in the project and a participant of the conversation (or a Project Manager), as the events do; 404 for an unknown id or one of another project.",
 				Tags:        []string{"conversations"},
 				Permission:  messagesRead,
 			}, c.GetGoal)
@@ -2070,6 +2070,28 @@ func registerSessions(router *server.Router, c *server.SessionAPI, sessions serv
 				Tags:        []string{"conversations"},
 				Permission:  messagesCreate,
 			}, c.SetGoal)
+		},
+		func() error {
+			return server.Register(router, server.Operation{
+				OperationID: "approve-conversation-goal-proposal",
+				Method:      http.MethodPost,
+				Path:        server.ConversationGoalProposalApprovePath,
+				Summary:     "Approve the goal an agent proposed",
+				Description: "IMM-3060. Body `{\"proposed_at\": \"...\"}`, the `proposal.proposed_at` the person was shown (GET the goal). The pending proposal becomes the goal exactly as that person's PUT would set it: status active, no evidence or reason, a new version, pushed to the running harness, and a `goal_changed` notice stored. Answers the goal. 409 when the proposal was replaced since, was already decided, or none is pending (nothing changes). An agent can only propose: it has no way to approve. Needs AgentMessages: Create in the project, and then only the person who started the conversation or a Project Manager: 403 for another participant or a non-participant, and for a project token on a conversation it did not start; 404 for an unknown id or one of another project.",
+				Tags:        []string{"conversations"},
+				Permission:  messagesCreate,
+			}, c.ApproveGoalProposal)
+		},
+		func() error {
+			return server.Register(router, server.Operation{
+				OperationID: "reject-conversation-goal-proposal",
+				Method:      http.MethodPost,
+				Path:        server.ConversationGoalProposalRejectPath,
+				Summary:     "Reject the goal an agent proposed",
+				Description: "IMM-3060. Body `{\"proposed_at\": \"...\"}` as for approve. The pending proposal is discarded and the goal is not touched; a `goal_proposed` notice is stored so other viewers update. Answers the goal (null when there is none). 409 when the proposal was replaced since, was already decided, or none is pending. Needs the same right as approve: AgentMessages: Create, and then only the person who started the conversation or a Project Manager.",
+				Tags:        []string{"conversations"},
+				Permission:  messagesCreate,
+			}, c.RejectGoalProposal)
 		},
 		func() error {
 			return server.Register(router, server.Operation{

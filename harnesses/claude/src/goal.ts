@@ -39,6 +39,13 @@ export const MAX_GOAL_STOP_LIMIT = 20;
 export const GOAL_SERVER = 'huddle_goal';
 export const GOAL_TOOL_NAME = 'goal_report';
 export const GOAL_TOOL = `mcp__${GOAL_SERVER}__${GOAL_TOOL_NAME}`;
+/** The tool that proposes a goal for the owner to approve (IMM-3060). */
+export const GOAL_PROPOSE_TOOL_NAME = 'goal_propose';
+export const GOAL_PROPOSE_TOOL = `mcp__${GOAL_SERVER}__${GOAL_PROPOSE_TOOL_NAME}`;
+/** The most proposals one harness process sends: a stuck agent cannot flood the owner. The server keeps one, the newest. */
+export const MAX_PROPOSALS = 10;
+const MAX_OBJECTIVE_CHARS = 300;
+const MAX_NOTE_CHARS = 1000;
 
 /** The most text one report carries; the server holds at most this many characters. */
 const MAX_REPORT_CHARS = 4000;
@@ -76,8 +83,17 @@ export function goalStopLimit(raw: string | undefined): number {
   return n >= 1 && n <= MAX_GOAL_STOP_LIMIT ? n : DEFAULT_GOAL_STOP_LIMIT;
 }
 
+/** What goes to the server for a proposal: a GoalProposal's fields. */
+export interface GoalProposalOut {
+  objective: string;
+  criteria: string;
+  note: string;
+}
+
 export interface GoalEnforcerOptions {
   limit: number;
+  /** Sends a proposal to the server; false when there is no live stream. Without it a proposal is refused. */
+  sendProposal?: (p: GoalProposalOut) => boolean;
   /** Sends an outcome to the server; false when there is no live stream (it is sent again later). */
   send: (o: GoalOutcomeOut) => boolean;
 }
@@ -89,6 +105,7 @@ export class GoalEnforcer {
   private settled = false;
   private blocked = 0;
   private unsent: GoalOutcomeOut[] = [];
+  private proposals = 0;
 
   constructor(private readonly opts: GoalEnforcerOptions) {}
 
@@ -132,6 +149,30 @@ export class GoalEnforcer {
       ok: true,
       text: status === 'met' ? 'Recorded: the goal is met. You may finish.' : 'Recorded: you are blocked and the owner has been told. You may finish.',
     };
+  }
+
+  /**
+   * The propose tool's work (IMM-3060): send the owner a goal to approve. It
+   * never touches the active goal, whatever it is: only a person changes the
+   * goal, and the server keeps this as the one pending proposal, replacing an
+   * earlier one. A bounded number per process; one that did not reach the
+   * server is not queued, because the agent is told and may propose again.
+   */
+  propose(objective: string, criteria: string, note: string): { ok: boolean; text: string } {
+    const obj = objective.trim();
+    const crit = criteria.trim();
+    if (obj === '') return { ok: false, text: 'objective must not be empty: say in one line what the session should achieve.' };
+    if ([...obj].length > MAX_OBJECTIVE_CHARS) return { ok: false, text: `objective must be at most ${MAX_OBJECTIVE_CHARS} characters.` };
+    if (/[\u0000-\u001f\u007f]/.test(obj)) return { ok: false, text: 'objective must be one line with no control character.' };
+    if ([...crit].length > MAX_REPORT_CHARS) return { ok: false, text: `criteria must be at most ${MAX_REPORT_CHARS} characters.` };
+    const n = note.trim();
+    if ([...n].length > MAX_NOTE_CHARS) return { ok: false, text: `note must be at most ${MAX_NOTE_CHARS} characters.` };
+    if (this.proposals >= MAX_PROPOSALS) return { ok: false, text: 'You have proposed enough goals in this session. Wait for the owner to decide.' };
+    if (!this.opts.sendProposal || !this.opts.sendProposal({ objective: obj, criteria: crit, note: n })) {
+      return { ok: false, text: 'The proposal could not be sent right now. Try again in a moment.' };
+    }
+    this.proposals++;
+    return { ok: true, text: 'Proposed; the owner will decide. The session goal has not changed and only the owner can change it.' };
   }
 
   /** The Stop hook's decision: block the stop, or let it through. */
@@ -195,7 +236,12 @@ export const GOAL_TOOL_DESCRIPTION =
   'or with status "blocked" and what you need when you cannot go on without the session owner. It ends the check that stops you finishing. ' +
   'It does nothing when the session has no goal.';
 
-/** The in-process MCP server that offers goal_report. */
+export const GOAL_PROPOSE_DESCRIPTION =
+  'Propose a goal for this session. The owner sees it as pending and decides: nothing changes until they approve it, ' +
+  'and you cannot set, edit or clear the session goal yourself. A new proposal replaces your earlier pending one. ' +
+  'Use it when you think the session should have a goal, or a different one; give the criteria that say it is done.';
+
+/** The in-process MCP server that offers goal_report and goal_propose. */
 export function createGoalServer(goal: GoalEnforcer): McpSdkServerConfigWithInstance {
   const report = tool(
     GOAL_TOOL_NAME,
@@ -209,5 +255,18 @@ export function createGoalServer(goal: GoalEnforcer): McpSdkServerConfigWithInst
       return { content: [{ type: 'text' as const, text: r.text }], ...(r.ok ? {} : { isError: true as const }) };
     },
   );
-  return createSdkMcpServer({ name: GOAL_SERVER, tools: [report] });
+  const propose = tool(
+    GOAL_PROPOSE_TOOL_NAME,
+    GOAL_PROPOSE_DESCRIPTION,
+    {
+      objective: z.string().describe('What the session should achieve, in one line of at most 300 characters.'),
+      criteria: z.string().describe('Free text that says when the objective is done. May be empty.'),
+      note: z.string().optional().describe('Why you propose it. Optional.'),
+    },
+    async (args) => {
+      const r = goal.propose(args.objective, args.criteria, args.note ?? '');
+      return { content: [{ type: 'text' as const, text: r.text }], ...(r.ok ? {} : { isError: true as const }) };
+    },
+  );
+  return createSdkMcpServer({ name: GOAL_SERVER, tools: [report, propose] });
 }

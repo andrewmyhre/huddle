@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import GoalPanel from './GoalPanel.svelte';
 import GoalPanelHarness from './GoalPanelHarness.svelte';
 import { ApiError } from '$lib/api';
-import type { SessionGoal } from '$lib/api/goal';
+import type { GoalProposal, SessionGoal } from '$lib/api/goal';
 
 afterEach(cleanup);
 
@@ -18,9 +18,20 @@ const goal = (o: Partial<SessionGoal> = {}): SessionGoal => ({
 	...o
 });
 
-function fakeApi(initial: SessionGoal | null) {
+const proposal = (o: Partial<GoalProposal> = {}): GoalProposal => ({
+	objective: 'Ship the parser and the lexer',
+	criteria: 'tests pass\nPR open',
+	note: 'the owner asked for both',
+	proposed_by: 'agent',
+	proposed_at: '2026-12-04T01:00:00.123456Z',
+	...o
+});
+
+function fakeApi(initial: SessionGoal | null, pending: GoalProposal | null = null) {
 	return {
-		get: vi.fn().mockResolvedValue(initial),
+		get: vi.fn().mockResolvedValue({ goal: initial, proposal: pending }),
+		approve: vi.fn().mockImplementation(async (_c, _p, _s, _at) => goal({ objective: 'Ship the parser and the lexer', criteria: 'tests pass\nPR open', updated_at: '2026-12-04T02:00:00Z' })),
+		reject: vi.fn().mockImplementation(async () => goal()),
 		set: vi.fn().mockImplementation(async (_c, _p, _s, body) => goal({ ...body, criteria: body.criteria ?? '' })),
 		clear: vi.fn().mockImplementation(async () => goal({ status: 'cleared' }))
 	};
@@ -126,7 +137,7 @@ describe('GoalPanel (IMM-3059)', () => {
 		render(GoalPanelHarness, { props: { api, push: ['other', 'goal_changed'] } as never });
 		await screen.findByTestId('goal-status');
 		expect(api.get).toHaveBeenCalledTimes(1);
-		api.get.mockResolvedValue(goal({ status: 'met', evidence: 'done' }));
+		api.get.mockResolvedValue({ goal: goal({ status: 'met', evidence: 'done' }), proposal: null });
 		await fireEvent.click(screen.getByRole('button', { name: 'push other' }));
 		await new Promise((r) => setTimeout(r, 20));
 		expect(api.get).toHaveBeenCalledTimes(1);
@@ -149,7 +160,7 @@ describe('GoalPanel (IMM-3059)', () => {
 	it('keeps the newer read when an older one answers late', async () => {
 		let late!: (g: SessionGoal) => void;
 		const api = fakeApi(null);
-		api.get.mockReturnValueOnce(new Promise<SessionGoal>((r) => (late = r))).mockResolvedValue(goal({ status: 'met' }));
+		api.get.mockReturnValueOnce(new Promise<{ goal: SessionGoal; proposal: null }>((r) => (late = (g) => r({ goal: g, proposal: null })))).mockResolvedValue({ goal: goal({ status: 'met' }), proposal: null });
 		render(GoalPanelHarness, { props: { api, push: ['goal_changed'] } as never });
 		await fireEvent.click(screen.getByRole('button', { name: 'push goal_changed' }));
 		await waitFor(() => expect(screen.getByTestId('goal-status').textContent).toBe('Met'));
@@ -176,5 +187,90 @@ describe('GoalPanel (IMM-3059)', () => {
 		expect(save.disabled).toBe(false);
 		await fireEvent.click(save);
 		await waitFor(() => expect(api.set).toHaveBeenCalledTimes(1));
+	});
+});
+
+describe('GoalPanel, a proposed goal (IMM-3060)', () => {
+	it('shows the pending proposal with its criteria and the agent note, and says nothing changes yet', async () => {
+		mount(fakeApi(goal(), proposal()));
+		const box = await screen.findByTestId('goal-proposal');
+		expect(within(box).getByTestId('proposal-objective').textContent).toContain('Ship the parser and the lexer');
+		expect(within(box).getByTestId('proposal-criteria').textContent).toContain('tests pass');
+		expect(within(box).getByTestId('proposal-note').textContent).toContain('the owner asked for both');
+		expect(box.textContent).toContain('nothing changes until the owner approves');
+		// The goal itself is untouched while the proposal is pending.
+		expect(screen.getByTestId('goal-objective').textContent).toBe('Ship the parser');
+	});
+
+	it('shows a proposal for a session that has no goal, and leaves out an empty note and criteria', async () => {
+		mount(fakeApi(null, proposal({ criteria: '', note: '' })));
+		const box = await screen.findByTestId('goal-proposal');
+		expect(within(box).queryByTestId('proposal-criteria')).toBeNull();
+		expect(within(box).queryByTestId('proposal-note')).toBeNull();
+		expect(screen.queryByTestId('goal-status')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Set goal' })).toBeNull();
+	});
+
+	it('approves the proposal that was shown, by its version, and then shows it as the goal', async () => {
+		const api = fakeApi(goal(), proposal());
+		mount(api);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Approve proposal' }));
+		await waitFor(() => expect(api.approve).toHaveBeenCalledWith(undefined, 'p1', 's1', '2026-12-04T01:00:00.123456Z'));
+		expect(api.reject).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.queryByTestId('goal-proposal')).toBeNull());
+		expect(screen.getByTestId('goal-objective').textContent).toBe('Ship the parser and the lexer');
+	});
+
+	it('rejects the proposal by its version and keeps the goal', async () => {
+		const api = fakeApi(goal(), proposal());
+		mount(api);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Reject proposal' }));
+		await waitFor(() => expect(api.reject).toHaveBeenCalledWith(undefined, 'p1', 's1', '2026-12-04T01:00:00.123456Z'));
+		expect(api.approve).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.queryByTestId('goal-proposal')).toBeNull());
+		expect(screen.getByTestId('goal-objective').textContent).toBe('Ship the parser');
+	});
+
+	it('is read-only for someone who may not manage: no approve, no reject, and says the owner decides', async () => {
+		mount(fakeApi(goal(), proposal()), { canManage: false });
+		const box = await screen.findByTestId('goal-proposal');
+		expect(within(box).queryByRole('button', { name: 'Approve proposal' })).toBeNull();
+		expect(within(box).queryByRole('button', { name: 'Reject proposal' })).toBeNull();
+		expect(within(box).getByTestId('proposal-readonly').textContent).toContain('owner decides');
+	});
+
+	it('turns the controls off after a 403 and keeps showing the proposal', async () => {
+		const api = fakeApi(goal(), proposal());
+		api.approve.mockRejectedValue(new ApiError(403, 'POST', undefined));
+		mount(api);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Approve proposal' }));
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve proposal' })).toBeNull());
+		expect(screen.getByTestId('goal-proposal')).toBeTruthy();
+	});
+
+	it('on a 409 says the proposal changed and reads the new one', async () => {
+		const api = fakeApi(goal(), proposal());
+		api.approve.mockRejectedValue(new ApiError(409, 'POST', undefined));
+		mount(api);
+		const approve = await screen.findByRole('button', { name: 'Approve proposal' });
+		api.get.mockResolvedValue({ goal: goal(), proposal: proposal({ objective: 'A newer idea', proposed_at: '2026-12-04T03:00:00Z' }) });
+		await fireEvent.click(approve);
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('proposal changed'));
+		await waitFor(() => expect(screen.getByTestId('proposal-objective').textContent).toContain('A newer idea'));
+	});
+
+	it('reads again when a goal_proposed notice arrives, and not for another notice', async () => {
+		const api = fakeApi(goal());
+		render(GoalPanelHarness, { props: { api, push: ['other', 'goal_proposed'] } as never });
+		await screen.findByTestId('goal-status');
+		expect(api.get).toHaveBeenCalledTimes(1);
+		api.get.mockResolvedValue({ goal: goal(), proposal: proposal() });
+		await fireEvent.click(screen.getByRole('button', { name: 'push other' }));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(api.get).toHaveBeenCalledTimes(1);
+		expect(screen.queryByTestId('goal-proposal')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'push goal_proposed' }));
+		await screen.findByTestId('goal-proposal');
+		expect(api.get).toHaveBeenCalledTimes(2);
 	});
 });

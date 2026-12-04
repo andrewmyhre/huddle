@@ -30,6 +30,7 @@ import {
   McpServersSchema,
   SessionGoalSchema,
   GoalOutcomeSchema,
+  GoalProposalSchema,
   SessionContextSchema,
   SnapshotSchema,
   ToHarnessSchema,
@@ -1165,6 +1166,10 @@ describe('HubClient', () => {
     await until(() => seen.some((m) => m.msg.case === 'goalOutcome'), 4000);
     const out = seen.find((m) => m.msg.case === 'goalOutcome');
     expect(out?.msg.value).toMatchObject({ status: 'met', text: 'ok', goalVersion: 'v1' });
+    // A proposal goes up too (IMM-3060).
+    expect(client.sendGoalProposal(create(GoalProposalSchema, { objective: 'o', criteria: 'c', note: 'n' }))).toBe(true);
+    await until(() => seen.some((m) => m.msg.case === 'goalProposal'), 4000);
+    expect(seen.find((m) => m.msg.case === 'goalProposal')?.msg.value).toMatchObject({ objective: 'o', criteria: 'c', note: 'n' });
     client.close();
     await runP;
   }, 10000);

@@ -610,6 +610,15 @@ type SessionGoal struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type SessionGoalProposal struct {
+	SessionID  pgtype.UUID
+	Objective  string
+	Criteria   string
+	Note       string
+	ProposedBy string
+	ProposedAt pgtype.Timestamptz
+}
+
 type SessionMessage struct {
 	SessionID        pgtype.UUID
 	N                int32

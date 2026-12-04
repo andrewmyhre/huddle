@@ -393,10 +393,11 @@ func protoKinds() []string {
 			// claude-login launch, which is no session, and the login relay
 			// (server/claudelogin.go) consumes them.
 			// Nor is a GoalOutcome (IMM-3058): it is recorded on the session's
-			// goal and noticed, and stored as no event.
+			// goal and noticed, and stored as no event. Nor a GoalProposal
+			// (IMM-3060): it is kept as the pending proposal and noticed.
 			if name := string(fields.Get(i).Name()); name != skip && name != "dispatch_requested" && name != "dispatch_cancel" && name != "worktree_report" && name != "branch_report" &&
 				name != "mcp_list_tools" && name != "mcp_call_tool" && name != "mcp_cancel" && name != "skill_fetch" && name != "skills_loaded" &&
-				name != "login_url" && name != "login_result" && name != "goal_outcome" {
+				name != "login_url" && name != "login_result" && name != "goal_outcome" && name != "goal_proposal" {
 				out = append(out, name)
 			}
 		}

@@ -155,6 +155,11 @@ type sessionQueries interface {
 	SetSessionGoal(ctx context.Context, arg sqlc.SetSessionGoalParams) (sqlc.SessionGoal, error)
 	ClearSessionGoal(ctx context.Context, arg sqlc.ClearSessionGoalParams) (sqlc.SessionGoal, error)
 	RecordSessionGoalOutcome(ctx context.Context, arg sqlc.RecordSessionGoalOutcomeParams) (sqlc.SessionGoal, error)
+	// IMM-3060, sessiongoalproposal.go.
+	GetSessionGoalProposal(ctx context.Context, sessionID pgtype.UUID) (sqlc.SessionGoalProposal, error)
+	SetSessionGoalProposal(ctx context.Context, arg sqlc.SetSessionGoalProposalParams) (sqlc.SessionGoalProposal, error)
+	DeleteSessionGoalProposal(ctx context.Context, arg sqlc.DeleteSessionGoalProposalParams) (sqlc.SessionGoalProposal, error)
+	ApproveSessionGoalProposal(ctx context.Context, arg sqlc.ApproveSessionGoalProposalParams) (sqlc.SessionGoal, error)
 	SetSessionSubscriptionShare(ctx context.Context, arg sqlc.SetSessionSubscriptionShareParams) error
 	DeleteSessionSubscriptionShare(ctx context.Context, sessionID pgtype.UUID) error
 	// IMM-2959: the caller's own subscriptions and personal default setting.

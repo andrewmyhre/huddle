@@ -1395,7 +1395,7 @@ func TestDeleteConversation(t *testing.T) {
 	if err := fks.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"session_attachments:c", "session_branches:c", "session_dismissals:c", "session_events:c", "session_goals:c", "session_message_mentions:c", "session_messages:c", "session_participants:c", "session_permission_modes:c", "session_personal_mcp:c", "session_profiles:c", "session_pull_requests:c", "session_reads:c", "session_subscription_shares:c", "sessions:c"}
+	want := []string{"session_attachments:c", "session_branches:c", "session_dismissals:c", "session_events:c", "session_goal_proposals:c", "session_goals:c", "session_message_mentions:c", "session_messages:c", "session_participants:c", "session_permission_modes:c", "session_personal_mcp:c", "session_profiles:c", "session_pull_requests:c", "session_reads:c", "session_subscription_shares:c", "sessions:c"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("foreign keys onto conversations = %v, want %v (each ON DELETE CASCADE)", got, want)
 	}

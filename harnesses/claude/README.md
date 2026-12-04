@@ -590,6 +590,12 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   profile, which have no tools to report with. The tool is allowed by the
   PreToolUse hook but is not in `ALLOWED_TOOLS`, so the Hello's tool list is
   unchanged; `huddle_goal` is a reserved MCP server name.
+  `goal_propose` (IMM-3060, `{objective, criteria, note?}`, same server) lets
+  the main agent propose a goal for the owner to approve; a sub-agent is
+  denied. It sends `GoalProposal` and answers "Proposed; the owner will
+  decide": it never sets, edits or clears the active goal, and the harness
+  has no way to approve. At most 10 are sent per process; the server keeps the
+  newest as the one pending proposal.
 - **Session** (IMM-2010): `HUDDLE_SESSION_ID`, a uuid, names the SDK
   session (`src/session.ts`). Huddle sets it to the session id on
   every container of one session. Before connecting, the harness looks

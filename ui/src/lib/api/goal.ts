@@ -10,8 +10,17 @@ import type { components, paths } from './openapi';
 export type SessionGoal = components['schemas']['SessionGoal'];
 export type GoalInput = components['schemas']['GoalInput'];
 export type GoalStatus = SessionGoal['status'];
+/** A goal an agent proposed (IMM-3060): pending until the session's owner approves or rejects it. */
+export type GoalProposal = components['schemas']['GoalProposal'];
+/** The goal and the pending proposal, as GET reads them. */
+export interface GoalState {
+	goal: SessionGoal | null;
+	proposal: GoalProposal | null;
+}
 
 const GOAL_PATH = '/api/v1/projects/{projectID}/sessions/{sessionID}/goal' satisfies keyof paths;
+const APPROVE_PATH = '/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/approve' satisfies keyof paths;
+const REJECT_PATH = '/api/v1/projects/{projectID}/sessions/{sessionID}/goal/proposal/reject' satisfies keyof paths;
 
 /** The server's limits (docs/sessions.md, "A session's goal"). Characters, not bytes. */
 export const OBJECTIVE_MAX = 300;
@@ -40,10 +49,32 @@ export function goalBody(objective: string, criteria: string): GoalInput {
 	return { objective: objective.trim(), ...(c !== '' ? { criteria: c } : {}) };
 }
 
-/** GET .../sessions/{sessionID}/goal: the goal, or null. */
-export async function getSessionGoal(client: ApiClient = createApiClient(), projectID: string, sessionID: string): Promise<SessionGoal | null> {
+/** GET .../sessions/{sessionID}/goal: the goal and the pending proposal, each or null. */
+export async function getSessionGoalState(client: ApiClient = createApiClient(), projectID: string, sessionID: string): Promise<GoalState> {
 	const { data, error, response } = await client.GET(GOAL_PATH, { params: { path: { projectID, sessionID } } });
 	if (!response.ok || !data) throw new ApiError(response.status, `GET ${GOAL_PATH}`, problemOf(error));
+	return { goal: data.goal ?? null, proposal: data.proposal ?? null };
+}
+
+/** GET .../sessions/{sessionID}/goal: the goal, or null. */
+export async function getSessionGoal(client: ApiClient = createApiClient(), projectID: string, sessionID: string): Promise<SessionGoal | null> {
+	return (await getSessionGoalState(client, projectID, sessionID)).goal;
+}
+
+/**
+ * POST .../goal/proposal/approve: the pending proposal becomes the goal. `proposedAt` is the `proposed_at` of the
+ * proposal that was shown, so a proposal replaced since is refused (409) rather than approved unseen.
+ */
+export async function approveGoalProposal(client: ApiClient = createApiClient(), projectID: string, sessionID: string, proposedAt: string): Promise<SessionGoal | null> {
+	const { data, error, response } = await client.POST(APPROVE_PATH, { params: { path: { projectID, sessionID } }, body: { proposed_at: proposedAt } });
+	if (!response.ok || !data) throw new ApiError(response.status, `POST ${APPROVE_PATH}`, problemOf(error));
+	return data.goal ?? null;
+}
+
+/** POST .../goal/proposal/reject: the pending proposal is discarded and the goal is not touched. */
+export async function rejectGoalProposal(client: ApiClient = createApiClient(), projectID: string, sessionID: string, proposedAt: string): Promise<SessionGoal | null> {
+	const { data, error, response } = await client.POST(REJECT_PATH, { params: { path: { projectID, sessionID } }, body: { proposed_at: proposedAt } });
+	if (!response.ok || !data) throw new ApiError(response.status, `POST ${REJECT_PATH}`, problemOf(error));
 	return data.goal ?? null;
 }
 

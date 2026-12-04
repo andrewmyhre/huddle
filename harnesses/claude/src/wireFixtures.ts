@@ -30,6 +30,7 @@ import {
   BranchReportSchema,
   RepoCloneReportSchema,
   GoalOutcomeSchema,
+  GoalProposalSchema,
   SessionGoalSchema,
   WorktreeReportSchema,
   DispatchResultSchema,
@@ -558,6 +559,11 @@ export const wireFixtures: Record<string, WireFixture> = {
   'goal-outcome': fromHarness({
     case: 'goalOutcome',
     value: create(GoalOutcomeSchema, { status: 'blocked', text: 'needs the production key', goalVersion: '2026-12-04T10:00:00.123456Z' }),
+  }),
+
+  'goal-proposal': fromHarness({
+    case: 'goalProposal',
+    value: create(GoalProposalSchema, { objective: 'ship the report', criteria: 'tests pass\nPR open', note: 'the owner asked for it in chat' }),
   }),
 
   'session-goal': toHarness({

@@ -185,6 +185,12 @@ var sessionAliases = map[string]sessionAlias{
 	"DELETE " + ConversationGoalPath: {"clear-session-goal", func(r *Router, a *SessionAPI, op Operation) error {
 		return Register(r, op, sessionIn[SessionsRouteSessionGoalInput](a.ClearGoal))
 	}},
+	"POST " + ConversationGoalProposalApprovePath: {"approve-session-goal-proposal", func(r *Router, a *SessionAPI, op Operation) error {
+		return Register(r, op, sessionIn[SessionsRouteGoalProposalDecisionInput](a.ApproveGoalProposal))
+	}},
+	"POST " + ConversationGoalProposalRejectPath: {"reject-session-goal-proposal", func(r *Router, a *SessionAPI, op Operation) error {
+		return Register(r, op, sessionIn[SessionsRouteGoalProposalDecisionInput](a.RejectGoalProposal))
+	}},
 	"PUT " + ConversationSubscriptionSharePath: {"share-session-subscription", func(r *Router, a *SessionAPI, op Operation) error {
 		return Register(r, op, sessionInOut[SessionsRouteSessionInput, SessionsRouteSubscriptionShareOutput](a.ShareSubscription))
 	}},
@@ -245,6 +251,7 @@ func sessionTypesConvert() error {
 		{"CompactSessionInput", convertible[SessionsRouteCompactSessionInput, CompactSessionInput]()},
 		{"SessionInput", convertible[SessionsRouteSessionInput, SessionInput]()},
 		{"SessionGoalInput", convertible[SessionsRouteSessionGoalInput, SessionGoalInput]()},
+		{"GoalProposalDecisionInput", convertible[SessionsRouteGoalProposalDecisionInput, GoalProposalDecisionInput]()},
 		{"SetSessionGoalInput", convertible[SessionsRouteSetSessionGoalInput, SetSessionGoalInput]()},
 		{"SessionParticipantsInput", convertible[SessionsRouteSessionParticipantsInput, SessionParticipantsInput]()},
 		{"SessionPermissionModeInput", convertible[SessionsRouteSessionPermissionModeInput, SessionPermissionModeInput]()},
