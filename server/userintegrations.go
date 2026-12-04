@@ -138,6 +138,7 @@ type userIntegrationStore interface {
 type userIntegrationTx interface {
 	LockUserIntegrationConnectionConfig(ctx context.Context, arg sqlc.LockUserIntegrationConnectionConfigParams) (sqlc.LockUserIntegrationConnectionConfigRow, error)
 	UpdateUserIntegrationConfig(ctx context.Context, arg sqlc.UpdateUserIntegrationConfigParams) (int64, error)
+	IsUserBoundInOrganization(ctx context.Context, arg sqlc.IsUserBoundInOrganizationParams) (bool, error)
 }
 
 type pgUserIntegrationStore struct {
@@ -189,6 +190,7 @@ type UserIntegrationConnection struct {
 	ConfigSchema map[string]any `json:"config_schema,omitempty" doc:"The kind's user-level JSON Schema; absent when the kind does not list the user level. writeOnly properties are secrets, readOnly ones are set by the server."`
 	Config       map[string]any `json:"config" doc:"The person's public values for that schema."`
 	SecretsSet   []string       `json:"secrets_set" doc:"The names of the person's secret properties that have a stored value. A secret is never returned."`
+	SecretsError bool           `json:"secrets_error,omitempty" doc:"True when the stored secrets could not be opened (for example after a key change): secrets_set is then empty and the secrets must be entered again."`
 }
 
 // UserIntegrationConfigOutput is the answer of PUT /me/integrations/{connectionID}.
@@ -258,11 +260,15 @@ func (a *UserIntegrationsAPI) List(ctx context.Context, _ *struct{}) (*UserInteg
 		if err != nil {
 			return nil, a.internal(ctx, "read the stored config", err)
 		}
-		secrets, err := openMap(a.box, userIntegrationAAD(r.ID, userIntegrationColConfigSecrets), r.ConfigSecretsCiphertext)
-		if err != nil {
-			return nil, a.internal(ctx, "open the stored config secrets", err)
+		c.Config = cfg
+		// One row whose box does not open (a rotated key) must not hide the
+		// rest: report it on the row, with no secret named.
+		if secrets, err := openMap(a.box, userIntegrationAAD(r.ID, userIntegrationColConfigSecrets), r.ConfigSecretsCiphertext); err != nil {
+			a.log.Warn("open the stored config secrets failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("connection", uuidString(r.ID)), zap.Error(err))
+			c.SecretsError = true
+		} else {
+			c.SecretsSet = setNames(secrets)
 		}
-		c.Config, c.SecretsSet = cfg, setNames(secrets)
 		out.Body.Connections = append(out.Body.Connections, c)
 	}
 	return out, nil
@@ -294,7 +300,10 @@ func (a *UserIntegrationsAPI) Revoke(ctx context.Context, in *RevokeUserIntegrat
 
 // SetConfig is PUT /api/v1/me/integrations/{connectionID}: it saves the
 // caller's own user-level config for the connection's integration. A
-// connection that is not theirs is 404, the same as one that does not exist.
+// connection that is not theirs is 404, the same as one that does not exist,
+// and a person no longer bound in the connection's organization is 403. Like
+// the connections themselves, a person's own config is not written to the
+// organization audit log (by design: it is theirs, not the organization's).
 func (a *UserIntegrationsAPI) SetConfig(ctx context.Context, in *SetUserIntegrationConfigInput) (*UserIntegrationConfigOutput, error) {
 	s, ok := SessionFromContext(ctx)
 	if !ok {
@@ -319,6 +328,13 @@ func (a *UserIntegrationsAPI) SetConfig(ctx context.Context, in *SetUserIntegrat
 			return errIntegration(quoteKind(row.Kind) + " has no user-level config")
 		case !row.Enabled:
 			return errIntegration(quoteKind(row.Kind) + " is turned off for this organization")
+		}
+		// Like OpenTokens, config is for a person still bound in the
+		// organization; a removed member's row stays only so they can revoke it.
+		if bound, err := tx.IsUserBoundInOrganization(ctx, sqlc.IsUserBoundInOrganizationParams{UserID: s.UserID, OrganizationID: row.OrganizationID}); err != nil {
+			return a.internal(ctx, "check the organization membership", err)
+		} else if !bound {
+			return huma.Error403Forbidden("you are no longer a member of that organization")
 		}
 		old, err := publicOf(row.Config)
 		if err != nil {
