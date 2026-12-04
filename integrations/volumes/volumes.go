@@ -581,8 +581,9 @@ func (i *Integration) GuardProjectConfigRemove(_ context.Context, in integration
 	return nil
 }
 
-// SessionMounts is one mount per volume mounted now. A volume taken out is
-// not mounted, whatever its claim still holds.
+// SessionMounts is one mount per volume mounted now, after making sure each
+// one's claim exists. A volume taken out is not mounted, whatever its claim
+// still holds.
 func (i *Integration) SessionMounts(ctx context.Context, _ integrations.Host, c integrations.Call) ([]integrations.Mount, error) {
 	if _, on, err := i.limits(); err != nil || !on {
 		return nil, err
@@ -594,6 +595,26 @@ func (i *Integration) SessionMounts(ctx context.Context, _ integrations.Host, c 
 	vols, err := volsOf(public, "volumes")
 	if err != nil {
 		return nil, err
+	}
+	// Self-heal (IMM-3030): a save whose database commit failed after its
+	// claims were created, or a claim deleted by hand, would leave a mount
+	// pointing at a claim that is not there, and the pod would wait on it
+	// forever. ProvisionExtra is idempotent for the same size, class and
+	// access mode, so it is called for the active volumes before every launch.
+	// A claim that exists with other settings fails the launch (it is not
+	// resized or moved).
+	if len(vols) > 0 {
+		l, _, err := i.limits()
+		if err != nil {
+			return nil, err
+		}
+		extra := make([]kv.ExtraVolume, 0, len(vols))
+		for _, v := range vols {
+			extra = append(extra, kv.ExtraVolume{Name: v.Name, Size: v.Size, Class: v.Class, AccessMode: l.classes[v.Class].AccessMode})
+		}
+		if err := i.prov.ProvisionExtra(ctx, c.ProjectID, extra); err != nil {
+			return nil, fmt.Errorf("ensure the project's volume claims: %w", err)
+		}
 	}
 	var out []integrations.Mount
 	for _, v := range vols {

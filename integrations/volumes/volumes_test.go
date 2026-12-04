@@ -530,3 +530,36 @@ func TestClusterCallsHaveADeadline(t *testing.T) {
 		}
 	}
 }
+
+// IMM-3030: a mount must never point at a claim that is not there.
+func TestMountsEnsureTheClaimsExist(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "1Gi", "longhorn"))}}
+	ctx := context.Background()
+	// The claim was never made (a save's commit failed after it, or it was
+	// deleted by hand): launching makes it.
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(ctx, kv.ExtraClaim(testProject, "a"), metav1.GetOptions{}); err != nil {
+		t.Errorf("the claim was not ensured: %v", err)
+	}
+	// Asked again it is idempotent.
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Errorf("second call: %v", err)
+	}
+	// A claim of another size is not resized: the launch fails, never mounts it.
+	r.k.reader = fakeReader{cfg: map[string]any{"volumes": volList(v("a", "2Gi", "longhorn"))}}
+	got, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject})
+	if err == nil || len(got) != 0 {
+		t.Errorf("mismatched claim = %v, %v; want an error and no mounts", got, err)
+	}
+	// A retained volume is not made again.
+	r.k.reader = fakeReader{cfg: map[string]any{"retained": volList(v("gone", "1Gi", "longhorn"))}}
+	if _, err := r.k.SessionMounts(ctx, nil, integrations.Call{ProjectID: testProject}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.client.CoreV1().PersistentVolumeClaims("agents").Get(ctx, kv.ExtraClaim(testProject, "gone"), metav1.GetOptions{}); err == nil {
+		t.Error("a retained volume's claim was made by a launch")
+	}
+}

@@ -169,6 +169,7 @@ type ProjectAPI struct {
 	authorizer Authorizer
 	bindings   ProjectBindings
 	volumes    ProjectVolumes
+	extras     ProjectExtraVolumes
 	files      ProjectFolders
 	runs       ProjectRuns
 	accounts   KubeAccessAccounts
@@ -185,6 +186,15 @@ type ProjectAPI struct {
 type ProjectVolumes interface {
 	Provision(ctx context.Context, projectID string) error
 	Remove(ctx context.Context, projectID string) error
+}
+
+// ProjectExtraVolumes removes a project's extra volume claims (the volumes
+// integration's, IMM-3030): every claim of the project selected by label,
+// the ones mounted now and the ones taken out and kept. None left is success.
+// It is separate from ProjectVolumes because those two claims go before the
+// project's row and these go after it (see Delete). volumes.Kube implements it.
+type ProjectExtraVolumes interface {
+	RemoveExtras(ctx context.Context, projectID string) error
 }
 
 // ProjectFolders removes a project's folder on the files broker
@@ -237,6 +247,13 @@ func (p *ProjectAPI) WithListedModels(list func(ctx context.Context, id pgtype.U
 // only the database.
 func (p *ProjectAPI) WithVolumes(v ProjectVolumes) *ProjectAPI {
 	p.volumes = v
+	return p
+}
+
+// WithExtraVolumes makes delete, and a create that is rolled back, remove the
+// project's extra volume claims (IMM-3030). Without it none are touched.
+func (p *ProjectAPI) WithExtraVolumes(v ProjectExtraVolumes) *ProjectAPI {
+	p.extras = v
 	return p
 }
 
@@ -878,13 +895,40 @@ func (p *ProjectAPI) Delete(ctx context.Context, in *DeleteProjectInput) (*struc
 		}
 		return nil
 	}
+	var derr error
 	if p.bindings == nil {
-		return nil, del()
+		derr = del()
+	} else {
+		// Under the binding lock, so a Bind into this project runs wholly
+		// before the row and its bindings go (and the sweep removes the new
+		// binding) or wholly after (and its re-read of the project revokes it).
+		derr = p.bindings.Atomically(del)
 	}
-	// Under the binding lock, so a Bind into this project runs wholly
-	// before the row and its bindings go (and the sweep removes the new
-	// binding) or wholly after (and its re-read of the project revokes it).
-	return nil, p.bindings.Atomically(del)
+	if deleted {
+		// The extra claims hold users' data, so they go only once the row is
+		// gone: a failed delete keeps the project with its data. A failure
+		// here cannot be retried through the API (the project no longer
+		// exists), so it is logged for deleting by hand, as a rolled-back
+		// create's is.
+		removeExtraClaims(ctx, p.log, p.extras, uuidString(id), "remove the extra volumes of a deleted project failed; delete its claims by hand")
+	}
+	return nil, derr
+}
+
+// removeExtraClaims removes a project's extra claims, whatever happens to ctx
+// (a cancelled client is one cause of the failures it cleans up after). A
+// failure is logged at error level naming the selector; nothing else can be
+// done with it. ex nil removes nothing.
+func removeExtraClaims(ctx context.Context, log *zap.Logger, ex ProjectExtraVolumes, project, msg string) {
+	if ex == nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), volumeTimeout)
+	defer cancel()
+	if err := ex.RemoveExtras(rctx, project); err != nil {
+		log.Error(msg, zap.String("request_id", RequestIDFromContext(ctx)), zap.String("project", project),
+			zap.String("selector", "huddle-go/project="+project), zap.Error(err))
+	}
 }
 
 // Leave is DELETE /api/v1/projects/{projectID}/bindings/me (IMM-2764): the
@@ -1340,6 +1384,7 @@ func (p *ProjectAPI) removeVolumes(ctx context.Context, project string) {
 			zap.String("request_id", RequestIDFromContext(ctx)), zap.String("project", project),
 			zap.String("selector", "huddle-go/project="+project), zap.Error(err))
 	}
+	removeExtraClaims(ctx, p.log, p.extras, project, "remove the extra volumes of a project that was not created failed; delete its claims by hand")
 }
 
 // checkSlug refuses a slug that would parse as a project id. A path names a

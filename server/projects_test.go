@@ -17,6 +17,8 @@ import (
 
 	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	kv "github.com/andrewmyhre/huddle/volumes"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // These tests run the project API against the real test Postgres and the
@@ -43,9 +45,12 @@ type projectRig struct {
 	enforcer  *db.Enforcer
 	providers *ProviderAPI
 	volumes   *fakeVolumes
-	folders   *fakeFolders
-	runs      *fakeRuns
-	projects  *ProjectAPI
+	// extras is the real claim provisioner over a fake cluster (IMM-3030).
+	extras      *kv.Kube
+	extraClient *fake.Clientset
+	folders     *fakeFolders
+	runs        *fakeRuns
+	projects    *ProjectAPI
 	// invitations is the invitation API behind the rig's routes (IMM-2248).
 	invitations *InvitationAPI
 	// tokens holds the project tokens bearer requests resolve against.
@@ -87,7 +92,11 @@ func newProjectRig(t *testing.T) *projectRig {
 	authz := CasbinAuthorizer{Enforcer: e, Personal: db.NoPersonalDomains{}}
 	rig := &projectRig{pool: pool, enforcer: e, volumes: newFakeVolumes(), folders: newFakeFolders(), runs: &fakeRuns{}, tokens: newMemTokens()}
 	rig.providers = allowLoopbackUpstreams(t, NewProviderAPI(pool, newTestBox(t), nil))
-	projects := NewProjectAPI(pool, authz, authz, nil).WithVolumes(rig.volumes).WithFiles(rig.folders).WithRuns(rig.runs).WithListedModels(rig.providers.ListedModels)
+	rig.extraClient = fake.NewSimpleClientset()
+	if rig.extras, err = kv.New(rig.extraClient, "agents", kv.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	projects := NewProjectAPI(pool, authz, authz, nil).WithVolumes(rig.volumes).WithExtraVolumes(rig.extras).WithFiles(rig.folders).WithRuns(rig.runs).WithListedModels(rig.providers.ListedModels)
 	rig.projects = projects
 	r := NewRouter("t", "0").WithAuth(store, authz).WithTokens(rig.tokens, roleTable{}).WithProjectSlugs(sqlc.New(pool)).WithProjectOrganizations(sqlc.New(pool)).WithOrganizationSlugs(sqlc.New(pool))
 	rig.orgBindings = &hookedBindings{CasbinAuthorizer: authz, realReload: true}
