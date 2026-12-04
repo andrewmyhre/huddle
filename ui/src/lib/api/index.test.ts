@@ -1209,7 +1209,7 @@ describe('access in an organization', () => {
 		expect([a.canRename('other'), a.canManageBindings('other')]).toEqual([false, false]);
 	});
 
-	it('canManageEmail is OrganizationEmail: Patch in that organization only (IMM-2755)', () => {
+	it('canManageEmail is OrganizationIntegrations: Patch in that organization only (IMM-2755)', () => {
 		for (const role of ['Organization Admin', 'Organization Owner']) {
 			const a = organizationAccess(as(role, `org:${orgID}`));
 			expect([a.canManageEmail(orgID), a.canManageEmail('other')]).toEqual([true, false]);
@@ -1617,13 +1617,13 @@ describe('role lists mirror the role table (role-permissions.json, from db/uirol
 		expect(sorted(ORGANIZATION_ADMIN_ROLES)).toEqual(sorted(table['Organizations: Patch']));
 	});
 
-	it('ORGANIZATION_ADMIN_ROLES is every user role with OrganizationEmail: Read and Patch (IMM-2753)', () => {
-		expect(sorted(ORGANIZATION_ADMIN_ROLES)).toEqual(sorted(table['OrganizationEmail: Read']));
-		expect(sorted(ORGANIZATION_ADMIN_ROLES)).toEqual(sorted(table['OrganizationEmail: Patch']));
+	it('ORGANIZATION_ADMIN_ROLES is every user role with OrganizationIntegrations: Read and Patch (IMM-2753)', () => {
+		expect(sorted(ORGANIZATION_ADMIN_ROLES)).toEqual(sorted(table['OrganizationIntegrations: Read']));
+		expect(sorted(ORGANIZATION_ADMIN_ROLES)).toEqual(sorted(table['OrganizationIntegrations: Patch']));
 	});
 
-	it('ORGANIZATION_EMAIL_ROLES is every user role with OrganizationEmail: Patch (IMM-2755)', () => {
-		expect(sorted(ORGANIZATION_EMAIL_ROLES)).toEqual(sorted(table['OrganizationEmail: Patch']));
+	it('ORGANIZATION_EMAIL_ROLES is every user role with OrganizationIntegrations: Patch (IMM-2755)', () => {
+		expect(sorted(ORGANIZATION_EMAIL_ROLES)).toEqual(sorted(table['OrganizationIntegrations: Patch']));
 	});
 
 	it('ORGANIZATION_MCP_ROLES is every user role with OrganizationMCPServers: Read and Patch (IMM-2745)', () => {

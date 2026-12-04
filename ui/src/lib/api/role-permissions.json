@@ -26,14 +26,6 @@
 		"Organization Owner",
 		"Provider Manager"
 	],
-	"OrganizationEmail: Patch": [
-		"Organization Admin",
-		"Organization Owner"
-	],
-	"OrganizationEmail: Read": [
-		"Organization Admin",
-		"Organization Owner"
-	],
 	"OrganizationIntegrations: Patch": [
 		"Organization Admin",
 		"Organization Owner"

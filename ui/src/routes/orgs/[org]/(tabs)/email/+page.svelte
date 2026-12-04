@@ -7,7 +7,7 @@
 	/**
 	 * An organization's email backend (IMM-2753, epic IMM-2752): AWS SES or
 	 * SMTP, the sender address, and a test send to the signed-in person. For
-	 * whoever holds OrganizationEmail: Patch (an Organization Admin or Owner,
+	 * whoever holds OrganizationIntegrations: Patch (an Organization Admin or Owner,
 	 * the same people as may rename the organization); /me only decides what
 	 * to show, the API decides and a refusal is shown as it comes.
 	 *

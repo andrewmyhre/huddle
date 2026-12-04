@@ -20,6 +20,7 @@ import (
 	"github.com/andrewmyhre/huddle/files/brokerclient"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
+	emailkind "github.com/andrewmyhre/huddle/integrations/email"
 	"github.com/andrewmyhre/huddle/integrations/github"
 	huddlemail "github.com/andrewmyhre/huddle/mail"
 	"github.com/andrewmyhre/huddle/mcpclient"
@@ -558,6 +559,9 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// Generic project volumes (IMM-3029): only where the cluster provisioner
 	// exists; the global config then says whether they are on.
 	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q, func(m string) { log.Warn(m) })
+	// The email backend, listed as an integration (IMM-3005): read from its own
+	// table, still edited at /orgs/{orgID}/email.
+	extraKinds = append(extraKinds, emailkind.New(d.organizationEmail.IntegrationState))
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {
 		return fmt.Errorf("integration kinds: %w", err)

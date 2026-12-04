@@ -129,8 +129,6 @@ func TestOrganizationRolesGrantExactly(t *testing.T) {
 		"RoleBindings: Read", "RoleBindings: Create", "RoleBindings: Delete",
 		// The egress allow-list is an Organization Admin's (ADR 0002 D6).
 		"ProjectEgress: Create", "ProjectEgress: Delete",
-		// The organization's email backend (IMM-2753).
-		"OrganizationEmail: Read", "OrganizationEmail: Patch",
 		// The organization's MCP servers (IMM-2742).
 		"OrganizationMCPServers: Read", "OrganizationMCPServers: Create", "OrganizationMCPServers: Patch", "OrganizationMCPServers: Delete",
 		// The organization's skills (IMM-2877).

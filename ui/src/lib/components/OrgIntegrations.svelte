@@ -246,6 +246,11 @@
 					{#if kind.requires && kind.requires.length > 0}
 						<p class="meta">Needs {kind.requires.map(labelOf).join(', ')} installed and turned on first.</p>
 					{/if}
+					{#if kind.managed_elsewhere}
+						<p class="meta" data-testid="managed-elsewhere">
+							{kind.name} is set up on the {kind.name} tab of {orgName}, not here. This list shows whether it is configured and turned on.
+						</p>
+					{:else}
 					<div class="row-actions">
 						{#if cur}
 							<label class="check">
@@ -260,6 +265,7 @@
 							<button type="button" class="button primary" disabled={busy} onclick={() => open(kind)}>Add<span class="sr-only"> {kind.name}</span></button>
 						{/if}
 					</div>
+					{/if}
 
 					{#if editing === kind.kind}
 						<SchemaForm

@@ -12,6 +12,17 @@ The routes that install and configure an organization's integrations (IMM-2995, 
 
 An answer is `{id, kind, enabled, config, secrets_set, updated_by, created_at, updated_at}`. `config` is the public properties of the org-level schema; `secrets_set` names the secret (`writeOnly`) properties that have a value. A secret is never returned.
 
+## Email (IMM-3005)
+
+The `email` kind (`integrations/email`) exposes an organization's existing email backend (`organization_email_backends`, `docs/email.md`) in this list. Nothing moves: the table, the routes at `/api/v1/orgs/{orgID}/email`, the sealing and `OrganizationEmailAPI.SenderFor` are unchanged, and the kind only reads. It implements `integrations.ExternalOrganizationState`, so:
+
+- `GET .../integrations` lists `email` once the organization has configured a backend, with `enabled` as the backend's, `config` `{kind, sender_address, sender_domain}`, `secrets_set` naming the stored secret (`secret_access_key` or `password`), and `id` the organization id. An organization with no backend lists nothing and `GET .../integrations/email` is 404.
+- `PUT` and `DELETE .../integrations/email` are 409 naming the email route: they would store a second copy nothing reads. `GET .../integrations/kinds` marks the kind `managed_elsewhere`, and the Integrations tab shows its status and says it is set up on the Email tab.
+- The email routes are checked as `OrganizationIntegrations: Read` (read) and `Patch` (replace, test send), the same Organization Admin and Owner as before; the `OrganizationEmail` resource is gone (ADR 0004 section 7.1).
+- It adds no `session.md` line: the agent-facing part of email is the `huddle_mail` MCP server, already listed with the launch's MCP servers, and the kind has no `SessionDescriber`. It lists no level and so has no schema.
+
+IMM-3006 migrates the rows into `organization_integrations` and reserves the built-in server names; this kind then reads the table instead.
+
 ## Secrets
 
 A PUT carries `config` (public properties, by name) and `secrets` (secret properties, by name). All of an integration's secret properties are one JSON object sealed as one secretbox into `secrets_ciphertext`, with the additional data `integrationAAD(row id, "secrets")`, so a box moved to another integration's row does not open. A secret left out keeps its stored value (an empty string counts as left out); a required secret with none stored is 422. To clear one, remove the integration: clearing a single secret by sending an empty value is not supported (an empty value keeps it), a known limitation at every level. Unlike the email backend, no destination check ties a kept secret to unchanged fields: the framework cannot know which public fields a secret is sent to, so an integration whose secret must not follow a changed destination checks that in its `Validate` (which sees the kept secrets).

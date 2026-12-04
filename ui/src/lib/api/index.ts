@@ -187,7 +187,7 @@ export function providerAccess(me: Me | null): ProviderAccess {
  */
 export const ORGANIZATION_ADMIN_ROLES = ['Organization Admin', 'Organization Owner'] as const;
 
-/** Every user role with OrganizationEmail: Patch (IMM-2753, IMM-2755). A test pins it to the role table. */
+/** Every user role with OrganizationIntegrations: Patch (IMM-2753, IMM-2755). A test pins it to the role table. */
 export const ORGANIZATION_EMAIL_ROLES = ['Organization Admin', 'Organization Owner'] as const;
 
 /** Every user role with OrganizationMCPServers: Read and Patch (IMM-2745). A test pins it to the role table. */
@@ -231,7 +231,7 @@ export type OrganizationAccess = {
 	canRename: (organizationID: string) => boolean;
 	/** RoleBindings: Read, Create and Delete in the organization. */
 	canManageBindings: (organizationID: string) => boolean;
-	/** OrganizationEmail: Patch in the organization (its Email tab). Mirrors that permission, not Organizations: Patch. */
+	/** OrganizationIntegrations: Patch in the organization (its Email tab). Mirrors that permission, not Organizations: Patch. */
 	canManageEmail: (organizationID: string) => boolean;
 	/** OrganizationMCPServers: Read and Patch in the organization (its MCP servers tab, IMM-2745). */
 	canManageMcp: (organizationID: string) => boolean;
