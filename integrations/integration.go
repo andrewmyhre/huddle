@@ -230,6 +230,26 @@ type SessionMounter interface {
 	SessionMounts(ctx context.Context, h Host, c Call) ([]Mount, error)
 }
 
+// ClassOffer is one storage class a project may pick for a volume: detected
+// in the cluster and allowed by the global config.
+type ClassOffer struct {
+	Name        string
+	Provisioner string
+	// Default marks the cluster's default class.
+	Default bool
+	// Smallest and Largest are the volume sizes the global config allows for
+	// the class, as quantities such as 1Gi and 50Gi.
+	Smallest string
+	Largest  string
+}
+
+// ClassLister lists the storage classes a project picks from. It is
+// optional, discovered by interface assertion, and answers only what is both
+// detected and allowed; it is empty while the kind is off.
+type ClassLister interface {
+	OfferedClasses(ctx context.Context) ([]ClassOffer, error)
+}
+
 // Refusal is an error a kind returns when the user's request breaks one of
 // the kind's rules (a size over a limit, a name already used). The core
 // answers it as a 422 carrying the text. Any other error from a hook is a

@@ -59,6 +59,9 @@ type SetProjectIntegrationConfigInput struct {
 	Body      struct {
 		Config  map[string]any    `json:"config,omitempty" doc:"The public properties of the kind's project-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly)."`
 		Secrets map[string]string `json:"secrets,omitempty" doc:"The secret (writeOnly) properties of the project-level schema, by name. Write-only. A property left out or empty keeps its stored value."`
+		// ExpectedUpdatedAt is optimistic concurrency (IMM-3031): the updated_at
+		// the caller last read.
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty" doc:"Optional. The updated_at the caller last read, or the zero time (0001-01-01T00:00:00Z) to say none was saved. When it is given and the stored config has changed since (or exists, for the zero time), nothing is written and the answer is 409. Left out, the save replaces whatever is stored."`
 	}
 }
 
@@ -211,6 +214,19 @@ func (a *ProjectIntegrationsAPI) GetConfig(ctx context.Context, in *ProjectInteg
 	return &ProjectIntegrationConfigOutput{Body: ans}, nil
 }
 
+// errConfigChanged is the fixed 409 text of a save made from a stale read.
+const errConfigChanged = "this config changed since it was read; reload it and try again"
+
+// sameConfigVersion compares the caller's expected updated_at with the stored
+// row (to the microsecond, which is what the database keeps). The zero time
+// means "nothing was saved".
+func sameConfigVersion(want *time.Time, prev sqlc.ProjectIntegrationConfig, had bool) bool {
+	if want.IsZero() {
+		return !had
+	}
+	return had && want.Truncate(time.Microsecond).Equal(prev.UpdatedAt.Time.Truncate(time.Microsecond))
+}
+
 // SetConfig is PUT /api/v1/projects/{projectID}/integrations/config/{kind}.
 func (a *ProjectIntegrationsAPI) SetConfig(ctx context.Context, in *SetProjectIntegrationConfigInput) (*ProjectIntegrationConfigOutput, error) {
 	s, ok := SessionFromContext(ctx)
@@ -255,6 +271,12 @@ func (a *ProjectIntegrationsAPI) SetConfig(ctx context.Context, in *SetProjectIn
 		had := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return a.internal(ctx, "read the project integration config", err)
+		}
+		// Checked under the organization lock, before any hook acts on the outside world.
+		if want := in.Body.ExpectedUpdatedAt; want != nil {
+			if !sameConfigVersion(want, prev, had) {
+				return huma.Error409Conflict(errConfigChanged)
+			}
 		}
 		id := prev.ID
 		var old map[string]any
