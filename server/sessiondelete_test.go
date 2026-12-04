@@ -80,6 +80,26 @@ func (m *memConvDB) CountSessionDescendants(_ context.Context, id pgtype.UUID) (
 	return int64(len(below)), nil
 }
 
+// ListSessionDescendantIDs is the query's: the ids below id, to any depth.
+func (m *memConvDB) ListSessionDescendantIDs(_ context.Context, id pgtype.UUID) ([]pgtype.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	below := map[pgtype.UUID]bool{}
+	for grew := true; grew; {
+		grew = false
+		for cid, ch := range m.convs {
+			if !below[cid] && ch.ParentSessionID.Valid && (ch.ParentSessionID == id || below[ch.ParentSessionID]) {
+				below[cid], grew = true, true
+			}
+		}
+	}
+	out := make([]pgtype.UUID, 0, len(below))
+	for cid := range below {
+		out = append(out, cid)
+	}
+	return out, nil
+}
+
 // ListProjectSessionIDsByStatus mirrors the query: oldest first.
 func (m *memConvDB) ListProjectSessionIDsByStatus(_ context.Context, a sqlc.ListProjectSessionIDsByStatusParams) ([]pgtype.UUID, error) {
 	m.mu.Lock()

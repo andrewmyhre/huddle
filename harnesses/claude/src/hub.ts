@@ -27,6 +27,7 @@ import {
   type PermissionDecision,
   type BranchReport,
   type WorktreeReport,
+  type RepoCloneReport,
   type InterruptTurn,
   type CompactContext,
   type McpServers,
@@ -362,6 +363,13 @@ export class HubClient {
     const channel = this.activeChannel;
     if (!channel || this.isClosed) return false;
     return channel.push(create(FromHarnessSchema, { msg: { case: 'worktreeReport', value: report } }));
+  }
+
+  /** Tell the server what became of one linked repository's clone (IMM-3041). Best effort. */
+  sendRepoCloneReport(report: RepoCloneReport): boolean {
+    const channel = this.activeChannel;
+    if (!channel || this.isClosed) return false;
+    return channel.push(create(FromHarnessSchema, { msg: { case: 'repoCloneReport', value: report } }));
   }
 
   /**

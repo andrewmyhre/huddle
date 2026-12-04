@@ -624,6 +624,51 @@ func TestGitHubManifestReplaceNeedsConfirmation(t *testing.T) {
 	}
 }
 
+// Replacing the App through the manifest flow keeps the installation's own
+// settings (IMM-3041: the repository workspace size and class) and drops the
+// old App's other values.
+// Kills: building the callback's config from the App alone (the settings are
+// lost), and keeping every old key (the old App's client_id survives).
+func TestGitHubManifestReplaceKeepsInstallSettings(t *testing.T) {
+	t.Parallel()
+	r := newInstRig(t, nil)
+	ctx := r.ctx(instAdmin)
+	put := r.validPut()
+	put.Body.Config["repo_workspace_size"] = "40Gi"
+	put.Body.Config["repo_workspace_class"] = "fast"
+	put.Body.Config["client_id"] = "Iv1.oldapp"
+	put.Body.Secrets["client_secret"] = "old-client-secret-value"
+	if _, err := r.api.Set(ctx, put); err != nil {
+		t.Fatal(err)
+	}
+	in := &GitHubManifestInput{}
+	in.Body.Replace = true
+	out, err := r.api.ManifestStart(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := r.callback(instAdmin, out.Body.State, instManifestCode); err != nil || code != GitHubManifestCreated {
+		t.Fatalf("callback = %q %v", code, err)
+	}
+	row, err := r.q.GetInstallIntegration(context.Background(), integrations.KindGitHub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(row.Config, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored["app_id"] != "987654" || stored["client_id"] != "Iv1.abc123" {
+		t.Errorf("the App was not replaced: %v", stored)
+	}
+	if stored["repo_workspace_size"] != "40Gi" || stored["repo_workspace_class"] != "fast" {
+		t.Errorf("the installation's settings were lost: %v", stored)
+	}
+	if size, class := r.gh.RepoWorkspace(); size != "40Gi" || class != "fast" {
+		t.Errorf("live settings = %q %q", size, class)
+	}
+}
+
 // The callback refuses to store over a deployment-supplied GitHub config.
 func TestGitHubManifestCallbackRefusesWhenEnvironmentSupplies(t *testing.T) {
 	t.Parallel()

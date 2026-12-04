@@ -158,3 +158,33 @@ describe('sessionStream shows a server notice (IMM-2464)', () => {
 		expect(isVisible(entry, { messages: false, thoughts: false, tool_uses: false, hooks: false, timestamps: false })).toBe(true);
 	});
 });
+
+describe('sessionStream shows the repository clone audit (IMM-3041)', () => {
+	const clone = (seq: number, at: string, repo_clone: object) => ({ seq, kind: 'repo_clone', received_at: at, event: { repo_clone } }) as unknown as LabEvent;
+	it('reads one line per repository with a check or a cross, and is never hidden', async () => {
+		const { isVisible } = await import('$lib/displayFilter');
+		const off = { messages: false, thoughts: false, tool_uses: false, hooks: false, timestamps: false };
+		const entries = sessionStream(
+			[],
+			[
+				clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' }),
+				clone(2, '2026-12-04T00:00:01Z', { repository: 'acme/web', path: '/repos/web', status: 'updated' }),
+				clone(3, '2026-12-04T00:00:01Z', { repository: 'acme/old', path: '/repos/old', status: 'failed', reason: 'the folder holds other files' })
+			]
+		);
+		expect(entries.map((e) => e.detail)).toEqual([
+			'Cloned acme/api to /repos/api \u2713',
+			'Updated acme/web in /repos/web \u2713',
+			'Failed: the folder holds other files (acme/old at /repos/old) \u2717'
+		]);
+		expect(entries.map((e) => e.result?.failed)).toEqual([false, false, true]);
+		expect(entries.every((e) => isVisible(e, off))).toBe(true);
+	});
+
+	it('puts the audit at the start of the session even when it was reported after the first message', () => {
+		const msg = { n: 1, message: 'hello', prompt_id: 'conv-c-1', turn_id: '', sent_at: '2026-12-04T00:00:00Z', completed_at: null, consumed_at: null, queued: false } as unknown as SessionMessage;
+		const entries = sessionStream([msg], [clone(1, '2026-12-04T00:00:05Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' })]);
+		expect(entries[0].type).toBe('repo_clone');
+		expect(entries.length).toBe(2);
+	});
+});

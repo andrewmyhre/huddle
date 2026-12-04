@@ -364,6 +364,8 @@ Rollout order (IMM-2969): merge, wait for the dev deploy, then apply the dev pol
 
 A project may have extra named volumes, `project-<uuid>-vol-<name>` in `huddle-go-prod-agents` (IMM-3026; `<name>` is a DNS label of 1 to 14 characters), mounted by its session pods at `/mnt/<name>`. **An admin applies the changed manifests once, before any API that provisions volumes deploys to prod** (a merge reaches dev only). Until then volume provisioning is refused by admission; nothing else changes.
 
+(IMM-3041) A session of a project with linked repositories gets its own repository workspace claim, `session-<session uuid>-repos` (ReadWriteOnce, at most 1Ti, labelled `huddle-go/session`, `huddle-go/project` and `huddle-go/volume-kind=repos`), mounted at `/repos`. **An admin must re-apply `agents-policy.yaml` before an API that makes these claims deploys**; until then the claim is refused, sessions launch without `/repos` and each linked repository is reported as failed. The claim is deleted with its session. There is no storage quota yet: count the claims with `kubectl get pvc -n huddle-go-prod-agents -l huddle-go/volume-kind=repos`.
+
 | File | What |
 |---|---|
 | `agents-policy.yaml` (changed) | `huddle-go-prod-api-agents-claims` admits `project-<uuid>-vol-<name>` labelled `huddle-go/project=<that uuid>` and `huddle-go/volume-kind=extra`; on create it refuses a storage class outside `allowedVolumeClasses` (a list variable in the policy, `['longhorn']`) and, as for every claim, `volumeName`, `selector`, `dataSource` and `dataSourceRef`. `huddle-go-prod-api-harness-pods` lets a pod mount only `project-<its own huddle-go/project uuid>-vol-<name>` claims, never another project's |

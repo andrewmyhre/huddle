@@ -457,6 +457,9 @@ func wireFixtures() map[string]proto.Message {
 		"branch-report": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_BranchReport{
 			BranchReport: &harnessv1.BranchReport{Branch: "feat/imm-2952-session-branch"},
 		}},
+		"repo-clone-report": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_RepoCloneReport{
+			RepoCloneReport: &harnessv1.RepoCloneReport{Repository: "acme/api", Path: "/repos/api", Status: "failed", Reason: "the folder holds something that is not a clone of this repository"},
+		}},
 		"worktree-report": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_WorktreeReport{
 			WorktreeReport: &harnessv1.WorktreeReport{Path: "/workspace/.huddle/worktrees/c1", Branch: "huddle/c1", Head: "abc123", HasCommits: true, Dirty: true, Error: "could not remove", State: "kept"},
 		}},

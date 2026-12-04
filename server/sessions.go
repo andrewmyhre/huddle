@@ -23,6 +23,7 @@ import (
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/integrations"
+	"github.com/andrewmyhre/huddle/volumes"
 )
 
 // The session endpoints (IMM-2107) serve sessionRunner over HTTP.
@@ -133,6 +134,7 @@ type sessionQueries interface {
 	DeleteSession(ctx context.Context, arg sqlc.DeleteSessionParams) (int64, error)
 	// IMM-2652: sub-sessions a delete removes with its session.
 	CountSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
+	ListSessionDescendantIDs(ctx context.Context, id pgtype.UUID) ([]pgtype.UUID, error)
 	ListProjectSessionIDsByStatus(ctx context.Context, arg sqlc.ListProjectSessionIDsByStatusParams) ([]pgtype.UUID, error)
 	CountProjectSessionsByStatus(ctx context.Context, arg sqlc.CountProjectSessionsByStatusParams) (int64, error)
 	// IMM-2466.
@@ -217,6 +219,9 @@ type SessionAPI struct {
 	// githubAccess mints a launch's scoped GitHub token (IMM-3004); nil
 	// launches without one.
 	githubAccess *GitHubSessionAccess
+	// repoWorkspaces removes a deleted session's repository workspace claims
+	// (IMM-3041, WithRepoWorkspaces); nil removes none.
+	repoWorkspaces volumes.SessionRepoRemover
 	// kubeNamespace is the agents namespace the project ServiceAccounts live
 	// in (IMM-2763), empty when the runtime is not Kubernetes; a launch's
 	// session.md names the account's subject from it.

@@ -310,10 +310,6 @@
 
 	.add input {
 		font: inherit;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: var(--ink);
 		min-width: 0;
 	}

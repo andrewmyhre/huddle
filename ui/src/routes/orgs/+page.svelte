@@ -304,10 +304,6 @@
 	/* The same as the project form's inputs, and never wider than the screen. */
 	input[type='text'] {
 		font: inherit;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: inherit;
 		box-sizing: border-box;
 		width: 100%;

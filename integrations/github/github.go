@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"github.com/andrewmyhre/huddle/integrations"
 )
 
@@ -36,7 +38,9 @@ const globalSchema = `{
   "client_id": {"type": "string", "title": "OAuth client ID", "pattern": "^[A-Za-z0-9._-]{1,100}$"},
   "client_secret": {"type": "string", "title": "OAuth client secret", "writeOnly": true, "minLength": 8, "maxLength": 512},
   "private_key": {"type": "string", "title": "Private key (PEM)", "writeOnly": true, "maxLength": 8192},
-  "webhook_secret": {"type": "string", "title": "Webhook secret", "writeOnly": true, "minLength": 16, "maxLength": 512}
+  "webhook_secret": {"type": "string", "title": "Webhook secret", "writeOnly": true, "minLength": 16, "maxLength": 512},
+  "repo_workspace_size": {"type": "string", "title": "Repository workspace size per session (default 10Gi)", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi|Ti)$"},
+  "repo_workspace_class": {"type": "string", "title": "Repository workspace storage class (default: the cluster default class)", "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"}
  }
 }`
 
@@ -164,6 +168,11 @@ func ParseGlobal(cfg integrations.Config) (AppConfig, error) {
 	if app.ClientID != "" && !clientIDRe.MatchString(app.ClientID) {
 		return AppConfig{}, errors.New("client_id is not a valid OAuth client id")
 	}
+	if s := str("repo_workspace_size"); s != "" {
+		if q, err := resource.ParseQuantity(s); err != nil || q.Sign() <= 0 || q.Cmp(resource.MustParse("1Ti")) > 0 {
+			return AppConfig{}, errors.New("repo_workspace_size must be a positive quantity of at most 1Ti, such as 10Gi")
+		}
+	}
 	key, err := parsePrivateKey(cfg.Secrets["private_key"])
 	if err != nil {
 		return AppConfig{}, err
@@ -173,6 +182,37 @@ func ParseGlobal(cfg integrations.Config) (AppConfig, error) {
 		return AppConfig{}, errors.New("webhook_secret must be at least 16 characters")
 	}
 	return app, nil
+}
+
+// DefaultRepoWorkspaceSize is the size of a session's repository workspace
+// (IMM-3041) when the install setting is empty.
+const DefaultRepoWorkspaceSize = "10Gi"
+
+// RepoWorkspace is the install-level setting for a session's repository
+// workspace: the claim's size (DefaultRepoWorkspaceSize when unset) and its
+// storage class ("" is the cluster's default class). It reads the optional
+// repo_workspace_size and repo_workspace_class of the global config, so it
+// works whether or not the App itself is configured, and a value that is not
+// usable falls back to the default rather than stopping a launch.
+func (g *GitHub) RepoWorkspace() (size, class string) {
+	size = DefaultRepoWorkspaceSize
+	g.mu.RLock()
+	fn := g.global
+	g.mu.RUnlock()
+	if fn == nil {
+		return size, ""
+	}
+	cfg, ok := fn()
+	if !ok {
+		return size, ""
+	}
+	if s, _ := cfg.Public["repo_workspace_size"].(string); strings.TrimSpace(s) != "" {
+		if q, err := resource.ParseQuantity(strings.TrimSpace(s)); err == nil && q.Sign() > 0 {
+			size = strings.TrimSpace(s)
+		}
+	}
+	class, _ = cfg.Public["repo_workspace_class"].(string)
+	return size, strings.TrimSpace(class)
 }
 
 // InstallURL is where an admin starts installing the App; the base without a

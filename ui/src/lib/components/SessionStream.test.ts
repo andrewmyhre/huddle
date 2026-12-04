@@ -770,3 +770,18 @@ describe('SessionStream images (IMM-2932)', () => {
 		expect(document.querySelectorAll(`img[src="${png}"]`).length).toBe(2);
 	});
 });
+
+describe('SessionStream repository clone audit (IMM-3041)', () => {
+	it('shows a success as a plain row and a failure as an error row, both wrapped', () => {
+		const ok = { seq: 1, kind: 'repo_clone', received_at: '2026-11-19T00:00:01Z', event: { repo_clone: { repository: 'acme/api', path: '/repos/api', status: 'cloned' } } } as unknown as LabEvent;
+		const bad = { seq: 2, kind: 'repo_clone', received_at: '2026-11-19T00:00:01Z', event: { repo_clone: { repository: 'acme/web', path: '/repos/web', status: 'failed', reason: 'the folder holds other files' } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [ok, bad]) });
+		const rows = container.querySelectorAll('li[data-type="repo_clone"]');
+		expect(rows.length).toBe(2);
+		expect(rows[0].textContent).toContain('Cloned acme/api to /repos/api');
+		expect(rows[0].getAttribute('data-tone')).not.toBe('error');
+		expect(rows[1].getAttribute('data-tone')).toBe('error');
+		expect(rows[1].textContent).toContain('Failed: the folder holds other files');
+		expect(rows[1].querySelector('.detail')?.classList.contains('wrap')).toBe(true);
+	});
+});

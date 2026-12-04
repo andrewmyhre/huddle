@@ -425,6 +425,10 @@ message FromHarness {
     // BranchReport is the git branch the session's workspace is on
     // (IMM-2952). Not stored in the event log.
     BranchReport branch_report = 15;
+    // RepoCloneReport is what became of one linked repository's clone at
+    // launch (IMM-3041): one per repository, sent once the stream is up and
+    // stored as a repo_clone session event.
+    RepoCloneReport repo_clone_report = 16;
   }
 }
 
@@ -473,6 +477,25 @@ message BranchReport {
   // a detached HEAD. Empty clears a branch the server holds; it is not an
   // error. At most 255 bytes are kept.
   string branch = 1;
+}
+
+// RepoCloneReport is the audit line of one linked repository (IMM-3041). The
+// harness reads HUDDLE_REPO_CLONES before the agent's first turn and, for each
+// repository, clones it into the session's repository workspace (an empty or
+// missing folder), fetches it (the folder already holds a clone of that
+// repository; the working tree and branch are left alone) or refuses (the
+// folder holds something else, which is never overwritten). A failure does not
+// stop the launch.
+message RepoCloneReport {
+  // repository is the linked repository's "owner/name".
+  string repository = 1;
+  // path is where it lives in the session, /repos/<folder>.
+  string path = 2;
+  // status is "cloned", "updated" or "failed".
+  string status = 3;
+  // reason says why a clone failed. It never carries a token or a URL with
+  // credentials: the harness scrubs it, and the server scrubs it again.
+  string reason = 4;
 }
 
 // Skill delivery (IMM-2878, epic IMM-2875). The launch config lists the

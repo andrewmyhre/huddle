@@ -2253,6 +2253,37 @@ func (q *Queries) ListSessionChildren(ctx context.Context, id pgtype.UUID) ([]Se
 	return items, nil
 }
 
+const listSessionDescendantIDs = `-- name: ListSessionDescendantIDs :many
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT id FROM below
+`
+
+// The ids of the sessions below id, to any depth (IMM-3041): the ones a delete
+// of id removes with it, whose repository workspace claims must go too.
+func (q *Queries) ListSessionDescendantIDs(ctx context.Context, id pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listSessionDescendantIDs, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionEventsAfter = `-- name: ListSessionEventsAfter :many
 SELECT session_id, seq, received_at, kind, event
 FROM session_events

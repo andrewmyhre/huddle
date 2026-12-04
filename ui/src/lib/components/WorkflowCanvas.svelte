@@ -4,7 +4,7 @@
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepAnswer, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
-	import { CARD_W, DROP_R, END_H, END_W, HEAD_H, BODY_H, OUT_H, autoLayout, cardHeight, clampZoom, curve, curveMid, inputNode, outputNode, outputRow, type Point } from '$lib/workflowCanvas';
+	import { CARD_W, DROP_R, HEAD_H, BODY_H, OUT_H, START_H, START_ID, START_W, autoLayout, cardHeight, cardRect, clampZoom, defaultStartAt, inputNode, outputNode, outputRow, pathD, pathMid, placeAt, route, startOutput, type Point, type Rect } from '$lib/workflowCanvas';
 
 	/**
 	 * The canvas graph editor for a workflow's steps and links (IMM-3038, story IMM-3033). Each step is a card
@@ -13,6 +13,11 @@
 	 * a link, opens the non-drag path. Pointer Events carry mouse, pen and touch alike. Positions are saved with one
 	 * layout request after a drag settles. Readers see the same canvas with no controls. Every write goes through
 	 * the registries, and the server's words are shown for a refusal.
+	 *
+	 * IMM-3042: a Start node (implicit, no row in the database; its place is kept in this browser) links to the first
+	 * step, and dragging its output to a card makes that card first. A double-click on empty canvas, or a link dragged
+	 * to empty canvas, creates a step there. There is no End node: an unlinked output ends the run, and an explicit
+	 * "Ends the run" is a link with no target, shown as a small marker on the output.
 	 */
 	let {
 		orgID,
@@ -50,15 +55,27 @@
 	const stepByID = (id: string) => steps.find((s) => s.id === id);
 	const linkOf = (stepID: string, answerID: string | null) => links.find((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID);
 
-	/** The End node sits right of everything. */
-	const endAt = $derived.by((): Point => {
-		let x = 0;
-		let y = 0;
-		for (const s of steps) x = Math.max(x, at(s.id).x + CARD_W);
-		if (steps.length > 0) y = at(steps[0].id).y;
-		return { x: x + 100, y };
-	});
-	const endIn = $derived<Point>({ x: endAt.x, y: endAt.y + END_H / 2 });
+	/** The Start node's saved place (this browser, per workflow); until it is moved it sits left of the first step. */
+	let startSaved: Point | null = $state(null);
+	const startKey = $derived(`huddle.workflow-start.${workflowID}`);
+	const startAt = $derived(startSaved ?? defaultStartAt(steps[0] ? at(steps[0].id) : undefined));
+	const startRect = $derived<Rect>({ x: startAt.x, y: startAt.y, w: START_W, h: START_H });
+	function loadStart() {
+		try {
+			const raw = localStorage.getItem(startKey);
+			const v = raw ? JSON.parse(raw) : null;
+			startSaved = v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: v.x, y: v.y } : null;
+		} catch {
+			startSaved = null;
+		}
+	}
+	function saveStart() {
+		try {
+			if (startSaved) localStorage.setItem(startKey, JSON.stringify(startSaved));
+		} catch {
+			/* storage is full or blocked: the place is kept for this visit only */
+		}
+	}
 
 	/**
 	 * Reads the steps and links. `silent` (every refresh after a write) keeps the page as it is: the viewport stays
@@ -98,6 +115,7 @@
 	}
 
 	onMount(async () => {
+		loadStart();
 		void loadSkills()
 			.then((n) => (skillNames = [...new Set(n)].sort()))
 			.catch(() => (skillNames = []));
@@ -138,14 +156,14 @@
 		const o = origin();
 		zoomAbout(zoom * f, o.x + w / 2, o.y + h / 2);
 	}
-	/** Fit every card and End in the viewport. A viewport with no size (not laid out) is left alone. */
+	/** Fit every card and the Start node in the viewport. A viewport with no size (not laid out) is left alone. */
 	function fit() {
 		const { w, h } = viewSize();
 		if (w === 0 || h === 0 || steps.length === 0) return;
-		let x0 = Infinity;
-		let y0 = Infinity;
-		let x1 = -Infinity;
-		let y1 = -Infinity;
+		let x0 = startRect.x;
+		let y0 = startRect.y;
+		let x1 = startRect.x + START_W;
+		let y1 = startRect.y + START_H;
 		for (const s of steps) {
 			const p = at(s.id);
 			x0 = Math.min(x0, p.x);
@@ -153,7 +171,6 @@
 			x1 = Math.max(x1, p.x + CARD_W);
 			y1 = Math.max(y1, p.y + cardHeight(s, warningsOf(s.id).length));
 		}
-		x1 = Math.max(x1, endAt.x + END_W);
 		const pad = 24;
 		const z = clampZoom(Math.min((w - 2 * pad) / (x1 - x0), (h - 2 * pad) / (y1 - y0), 1));
 		zoom = z;
@@ -163,6 +180,7 @@
 	type Gesture =
 		| { kind: 'pan'; start: Point; from: Point }
 		| { kind: 'card'; id: string; start: Point; from: Point; prior: Point | undefined; moved: boolean }
+		| { kind: 'start'; start: Point; from: Point; prior: Point | null; moved: boolean }
 		| { kind: 'link'; stepID: string; answerID: string | null; start: Point; moved: boolean };
 	let gesture: Gesture | null = $state(null);
 	/** Fingers on empty canvas, for a pinch. */
@@ -210,9 +228,12 @@
 		const dx = cx(e) - g.start.x;
 		const dy = cy(e) - g.start.y;
 		if (g.kind === 'pan') pan = { x: g.from.x + dx, y: g.from.y + dy };
-		else if (g.kind === 'card') {
-			if (Math.hypot(dx, dy) > 0) g.moved = true;
-			moved = { ...moved, [g.id]: { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom } };
+		else if (g.kind === 'start') {
+			if (Math.hypot(dx, dy) > TAP) g.moved = true;
+			if (g.moved) startSaved = { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom };
+		} else if (g.kind === 'card') {
+			if (Math.hypot(dx, dy) > TAP) g.moved = true;
+			if (g.moved) moved = { ...moved, [g.id]: { x: g.from.x + dx / zoom, y: g.from.y + dy / zoom } };
 		} else {
 			if (Math.hypot(dx, dy) > TAP) g.moved = true;
 			if (g.moved) dragTo = toWorld(cx(e), cy(e));
@@ -226,6 +247,7 @@
 		const g = gesture;
 		gesture = null;
 		dragTo = null;
+		if (g?.kind === 'start') startSaved = g.prior;
 		if (g?.kind === 'card') {
 			const rest = { ...moved };
 			if (g.prior) rest[g.id] = g.prior;
@@ -243,23 +265,32 @@
 		dragTo = null;
 		if (!g) return;
 		if (g.kind === 'card' && g.moved) scheduleSave();
+		if (g.kind === 'start' && g.moved) saveStart();
 		if (g.kind === 'link') {
+			const p = to ?? toWorld(cx(e), cy(e));
+			if (g.stepID === START_ID) {
+				if (g.moved) void dropStart(p);
+				return;
+			}
 			const from = stepByID(g.stepID);
 			if (!from) return;
 			if (!g.moved) {
 				openOutput(from, g.answerID);
 				return;
 			}
-			const p = to ?? toWorld(cx(e), cy(e));
-			void connect(from, g.answerID, dropTarget(p));
+			const hit = dropTarget(p);
+			if (hit) void connect(from, g.answerID, hit.stepID);
+			else if (!overCard(p)) void createFromOutput(from, g.answerID, p);
 		}
 	}
 
-	/** What a link dropped at a world point lands on: a step's input node, End, or nothing. */
-	function dropTarget(p: Point): { stepID: string | null } | null {
+	/** Is a world point inside a card (or the Start node)? A drop there is not on empty canvas. */
+	const overCard = (p: Point) => [startRect, ...steps.map((s) => cardRect(s, at(s.id), warningsOf(s.id).length))].some((r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h);
+
+	/** What a link dropped at a world point lands on: a step's input node, or nothing. */
+	function dropTarget(p: Point): { stepID: string } | null {
 		// At least 44 screen pixels wide, whatever the zoom: at Fit on a phone 30 world pixels would be a few.
 		const r = Math.max(DROP_R, 44 / zoom);
-		if (Math.hypot(p.x - endIn.x, p.y - endIn.y) <= r || (p.x >= endAt.x && p.x <= endAt.x + END_W && p.y >= endAt.y && p.y <= endAt.y + END_H)) return { stepID: null };
 		for (const s of steps) {
 			const n = inputNode(at(s.id));
 			if (Math.hypot(p.x - n.x, p.y - n.y) <= r) return { stepID: s.id };
@@ -284,6 +315,32 @@
 		e.stopPropagation();
 		capture(e);
 		gesture = { kind: 'link', stepID: s.id, answerID, start: { x: cx(e), y: cy(e) }, moved: false };
+	}
+
+	/** The Start node's output: a drag from it is a link drag whose source is Start. */
+	function startStartLink(e: PointerEvent) {
+		if (!canManage) return;
+		e.stopPropagation();
+		capture(e);
+		gesture = { kind: 'link', stepID: START_ID, answerID: null, start: { x: cx(e), y: cy(e) }, moved: false };
+	}
+
+	/** The Start node's body: a drag moves it (its place is kept in this browser). */
+	function startStartMove(e: PointerEvent) {
+		if (!canManage) return;
+		e.stopPropagation();
+		capture(e);
+		gesture = { kind: 'start', start: { x: cx(e), y: cy(e) }, from: startAt, prior: startSaved, moved: false };
+	}
+
+	/** A double-click on empty canvas creates a step there. */
+	function dblclick(e: MouseEvent) {
+		if (!canManage || busy || (e.target as Element).closest('[data-nopan]')) return;
+		void run(async () => {
+			await createAt(toWorld(e.clientX ?? 0, e.clientY ?? 0));
+			partialCreate = false;
+			await load(true);
+		});
 	}
 
 	// ---- saving places ----------------------------------------------------------------------------------------------
@@ -328,23 +385,27 @@
 
 	// ---- writes ------------------------------------------------------------------------------------------------------
 
+	/** A step was created and the write that finishes the gesture (its place, its link, its position) has not succeeded yet. */
+	let partialCreate = false;
 	async function run(what: () => Promise<void>, kind: 'step' | 'link' = 'step') {
 		busy = true;
 		actionError = null;
+		partialCreate = false;
 		try {
 			await what();
 		} catch (e) {
 			actionError = kind === 'link' ? workflowLinkErrorText(e, 'change') : workflowStepErrorText(e, 'change');
-			if (e instanceof ApiError && (e.status === 404 || e.status === 422)) await load(true);
+			// A step that exists on the server but not on the canvas: say so, and read the workflow again so it shows.
+			if (partialCreate) actionError = `A step was created, but the rest of the change failed. ${actionError}`;
+			if (partialCreate || (e instanceof ApiError && (e.status === 404 || e.status === 422))) await load(true);
 		} finally {
 			busy = false;
 		}
 	}
 
-	async function connect(from: WorkflowStep, answerID: string | null, target: { stepID: string | null } | null) {
-		if (!target) return;
+	async function connect(from: WorkflowStep, answerID: string | null, target: string | null) {
 		await run(async () => {
-			await linkReg.set(from.id, answerID, target.stepID);
+			await linkReg.set(from.id, answerID, target);
 			await loadLinks();
 		}, 'link');
 	}
@@ -363,18 +424,51 @@
 		});
 	}
 
-	async function addStep() {
+	/** A name no step has: Step N. */
+	function nextName() {
 		let n = steps.length + 1;
 		while (steps.some((s) => s.name === `Step ${n}`)) n++;
+		return `Step ${n}`;
+	}
+
+	/** Creates a step with its input node at a world point: one create and one layout write. Call inside run(). */
+	async function createAt(p: Point): Promise<WorkflowStep> {
+		const made = await reg.create({ name: nextName() });
+		partialCreate = true;
+		const place = placeAt(p);
+		await reg.setLayout([{ id: made.id, x: place.x, y: place.y }]);
+		return made;
+	}
+
+	async function addStep() {
 		await run(async () => {
-			await reg.create({ name: `Step ${n}` });
+			await reg.create({ name: nextName() });
 			await load(true);
 		});
 	}
 
-	async function makeFirst(s: WorkflowStep) {
+	/** An output dragged to empty canvas: a new step there, linked from that output (one create, one link, one layout write). */
+	async function createFromOutput(from: WorkflowStep, answerID: string | null, p: Point) {
 		await run(async () => {
-			await reg.patch(s.id, { position: 0 });
+			const made = await createAt(p);
+			await linkReg.set(from.id, answerID, made.id);
+			partialCreate = false;
+			await load(true);
+		}, 'link');
+	}
+
+	/** Start's output dropped at a world point: on a card it makes that card first; on empty canvas it creates a first step. */
+	async function dropStart(p: Point) {
+		const hit = dropTarget(p);
+		if (!hit && overCard(p)) return;
+		await run(async () => {
+			if (hit) {
+				if (steps[0]?.id !== hit.stepID) await reg.patch(hit.stepID, { position: 0 });
+			} else {
+				const made = await createAt(p);
+				await reg.patch(made.id, { position: 0 });
+			}
+			partialCreate = false;
 			await load(true);
 		});
 	}
@@ -473,37 +567,54 @@
 			if (have) await linkReg.remove(have.id);
 		} else await linkReg.set(s.id, answerID, value === 'end' ? null : value);
 	}
-	async function removeAnswer() {
-		const o = output;
-		if (!o?.answer) return;
-		const a = o.answer;
+	async function removeAnswerOf(step: WorkflowStep, answerID: string) {
 		await run(async () => {
-			await reg.patch(o.step.id, { answers: (o.step.answers ?? []).filter((x) => x.id !== a.id).map((x) => ({ id: x.id, label: x.label })) });
+			await reg.patch(step.id, { answers: (step.answers ?? []).filter((x) => x.id !== answerID).map((x) => ({ id: x.id, label: x.label })) });
 			output = null;
 			await load(true);
 		});
 	}
+	const removeAnswer = () => (output?.answer ? removeAnswerOf(output.step, output.answer.id) : undefined);
+	/**
+	 * The remove control is invisible until its row is revealed (a mouse over the row, focus in it, or a tap on the
+	 * label), and it takes no pointer until then. A click that is not a keyboard activation (detail 0) before the
+	 * reveal only reveals, so a touch user taps twice and a stray tap on the label's end deletes nothing.
+	 */
+	function tapRemove(e: MouseEvent, step: WorkflowStep, answerID: string) {
+		const key = `${step.id}:${answerID}`;
+		if (revealed !== key && e.detail !== 0) {
+			revealed = key;
+			return;
+		}
+		void removeAnswerOf(step, answerID);
+	}
+	/** The output whose remove control a tap on its label revealed (touch has no hover). */
+	let revealed: string | null = $state(null);
 
 	// ---- links to draw -----------------------------------------------------------------------------------------------
 
 	let selectedLink: string | null = $state(null);
+	/** Every card's rectangle and Start's: what a link keeps clear of. */
+	const obstacles = $derived<Rect[]>([startRect, ...steps.map((s) => cardRect(s, at(s.id), warningsOf(s.id).length))]);
 	const drawn = $derived(
 		links.flatMap((l) => {
 			const from = stepByID(l.from_step_id);
-			if (!from) return [];
+			// An explicit "Ends the run" (no target) is a marker on the output, not a line.
+			if (!from || !l.to_step_id) return [];
+			const to = stepByID(l.to_step_id);
+			if (!to) return [];
 			const a = outputNode(at(from.id), outputRow(from, l.answer_id ?? null));
-			let b: Point;
-			let toName = 'End';
-			if (l.to_step_id) {
-				const to = stepByID(l.to_step_id);
-				if (!to) return [];
-				b = inputNode(at(to.id));
-				toName = to.name;
-			} else b = endIn;
+			const pts = route(a, inputNode(at(to.id)), obstacles);
 			const out = l.answer_id ? ((from.answers ?? []).find((x) => x.id === l.answer_id)?.label ?? 'answer') : ANY_ANSWER;
-			return [{ link: l, d: curve(a, b), mid: curveMid(a, b), from, toName, out }];
+			return [{ link: l, d: pathD(pts), mid: pathMid(pts), from, toName: to.name, out }];
 		})
 	);
+	/** The line from Start to the first step. */
+	const startLine = $derived.by(() => {
+		const first = steps[0];
+		return first ? pathD(route(startOutput(startAt), inputNode(at(first.id)), obstacles)) : null;
+	});
+	const endsRun = (stepID: string, answerID: string | null) => links.some((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID && !l.to_step_id);
 	const selected = $derived(drawn.find((d) => d.link.id === selectedLink));
 	async function removeLink(id: string) {
 		selectedLink = null;
@@ -525,8 +636,9 @@
 	const dragLine = $derived.by(() => {
 		const g = gesture;
 		if (g?.kind !== 'link' || !dragTo) return null;
+		if (g.stepID === START_ID) return pathD(route(startOutput(startAt), dragTo));
 		const s = stepByID(g.stepID);
-		return s ? curve(outputNode(at(s.id), outputRow(s, g.answerID)), dragTo) : null;
+		return s ? pathD(route(outputNode(at(s.id), outputRow(s, g.answerID)), dragTo)) : null;
 	});
 </script>
 
@@ -537,20 +649,11 @@
 	{:else if listError}
 		<p class="error" role="alert">{listError}</p>
 	{:else}
-		<div class="toolbar">
-			{#if canManage}<button type="button" class="button" disabled={busy} onclick={addStep}>Add a step</button>{/if}
-			<button type="button" class="button" aria-label="Zoom out" onclick={() => zoomBy(1 / 1.25)}>−</button>
-			<button type="button" class="button" aria-label="Zoom in" onclick={() => zoomBy(1.25)}>+</button>
-			<button type="button" class="button" onclick={fit}>Fit</button>
-			{#if validation}
-				{#if validation.ok}<span class="ok">No warnings.</span>{:else}<span class="warning">{validation.warnings?.length ?? 0} {(validation.warnings?.length ?? 0) === 1 ? 'warning' : 'warnings'}</span>{/if}
-			{/if}
-		</div>
-		{#if steps.length === 0}<p class="empty">This workflow has no steps yet.</p>{/if}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="viewport" data-testid="graph" bind:this={viewport} onpointerdown={downBackground} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel}>
+		<div class="viewport" data-testid="graph" bind:this={viewport} onpointerdown={downBackground} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} ondblclick={dblclick}>
 			<div class="world" style="transform: translate({pan.x}px, {pan.y}px) scale({zoom})">
 				<svg class="links" width="1" height="1" overflow="visible" aria-hidden={false}>
+					{#if startLine}<path class="line" d={startLine} data-link="start" />{/if}
 					{#each drawn as d (d.link.id)}
 						{#if canManage}
 							<path class="hit" data-nopan role="button" tabindex="0" aria-label="Link from {d.out} of {d.from.name} to {d.toName}" d={d.d} onclick={() => (selectedLink = d.link.id)} onkeydown={(e) => linkKey(e, d.link.id)} />
@@ -560,15 +663,21 @@
 					{#if dragLine}<path class="line drag" d={dragLine} />{/if}
 				</svg>
 
-				<div class="end" data-end style="left: {endAt.x}px; top: {endAt.y}px; width: {END_W}px; height: {END_H}px">
-					<span class="node in" data-node="in" data-step="end" style="left: 0; top: {END_H / 2}px"></span>
-					End
+				<div class="start" data-nopan data-start style="left: {startAt.x}px; top: {startAt.y}px; width: {START_W}px; height: {START_H}px">
+					{#if canManage}
+						<span class="start-body" role="presentation" onpointerdown={startStartMove}>Start</span>
+						<button type="button" class="node out" data-node="out" data-step={START_ID} data-answer="start" data-cx={startOutput(startAt).x} data-cy={startOutput(startAt).y} aria-label="Output of Start" onpointerdown={startStartLink} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && e.preventDefault()}></button>
+					{:else}
+						<span class="start-body">Start</span>
+						<span class="node out" data-node="out" data-step={START_ID} data-answer="start"></span>
+					{/if}
 				</div>
 
 				{#each steps as s, i (s.id)}
 					{@const p = at(s.id)}
 					<div class="card" data-nopan data-card={s.id} style="left: {p.x}px; top: {p.y}px; width: {CARD_W}px; height: {cardHeight(s, warningsOf(s.id).length)}px">
 						<span class="node in" data-node="in" data-step={s.id} data-cx={inputNode(p).x} data-cy={inputNode(p).y} style="left: 0; top: {HEAD_H / 2}px"></span>
+						{#if canManage}<button type="button" class="corner" aria-label="Delete {s.name}" title="Delete {s.name}" onclick={() => (confirmDelete = s)}>×</button>{/if}
 						<div class="head" style="height: {HEAD_H}px">
 							{#if canManage}
 								<span class="handle" role="button" tabindex="-1" aria-label="Move {s.name}" data-handle={s.id} onpointerdown={(e) => startCard(e, s)}>⠿</span>
@@ -576,30 +685,33 @@
 							{:else}
 								<span class="title text">{s.name}</span>
 							{/if}
-							{#if i === 0}<span class="first" title="The first step: the run starts here">Start</span>{/if}
 						</div>
 						<div class="body" style="height: {BODY_H}px">
 							<p class="prompt" title={preview(s)}>{preview(s) || 'No prompt yet.'}</p>
 							{#if canManage}
 								<div class="actions">
 									<button type="button" class="chip" onclick={() => openPrompt(s)}>Edit prompt<span class="sr-only"> of {s.name}</span></button>
-									{#if i !== 0}<button type="button" class="chip" disabled={busy} onclick={() => makeFirst(s)}>Make first<span class="sr-only">: {s.name}</span></button>{/if}
-									<button type="button" class="chip danger" onclick={() => (confirmDelete = s)}>Delete<span class="sr-only"> {s.name}</span></button>
 								</div>
 							{/if}
 						</div>
 						{#each s.answers ?? [] as a, k (a.id)}
-							<div class="out" style="height: {OUT_H}px">
-								<span class="label" title={a.condition || undefined}>{a.label}</span>
+							<!-- svelte-ignore a11y_no_static_element_interactions -->
+							<div class="out" class:revealed={revealed === `${s.id}:${a.id}`} style="height: {OUT_H}px" onpointerenter={(e) => e.pointerType === 'mouse' && (revealed = `${s.id}:${a.id}`)} onpointerleave={(e) => e.pointerType === 'mouse' && revealed === `${s.id}:${a.id}` && (revealed = null)}>
+								{#if canManage}
+									<button type="button" class="remove" aria-label="Remove answer {a.label} of {s.name}" title="Remove answer {a.label}" disabled={busy} onclick={(e) => tapRemove(e, s, a.id)}>×</button>
+								{/if}
+								<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+								<span class="label" title={a.condition || undefined} onclick={() => (revealed = revealed === `${s.id}:${a.id}` ? null : `${s.id}:${a.id}`)}>{a.label}</span>
 								{#if canManage}
 									<button type="button" class="node out" data-node="out" data-step={s.id} data-answer={a.id} data-row={k} data-cx={outputNode(p, k).x} data-cy={outputNode(p, k).y} aria-label="Output {a.label} of {s.name}" onpointerdown={(e) => startLink(e, s, a.id)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), openOutput(s, a.id))}></button>
 								{:else}
 									<span class="node out" data-node="out" data-step={s.id} data-answer={a.id} data-cx={outputNode(p, k).x} data-cy={outputNode(p, k).y}></span>
 								{/if}
+								{#if endsRun(s.id, a.id)}<span class="end-mark" role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
 							</div>
 						{/each}
 						<div class="out plus" style="height: {OUT_H}px">
-							{#if canManage}<button type="button" class="chip" aria-label="Add an answer to {s.name}" onclick={() => openNewAnswer(s)}>+</button>{/if}
+							{#if canManage}<button type="button" class="node add" aria-label="Add an answer to {s.name}" title="Add an answer" onclick={() => openNewAnswer(s)}>+</button>{/if}
 						</div>
 						<div class="out any" style="height: {OUT_H}px">
 							<span class="label implicit" title="Every step has this output: the fall-through when no answer above is chosen.">{ANY_ANSWER}{linkOf(s.id, null) ? '' : ' · ends run'}</span>
@@ -608,10 +720,29 @@
 							{:else}
 								<span class="node out" data-node="out" data-step={s.id} data-answer="any"></span>
 							{/if}
+							{#if endsRun(s.id, null)}<span class="end-mark" role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
 						</div>
 						{#each warningsOf(s.id) as w, k (k)}<p class="card-warning" title={w.message}>{w.message}</p>{/each}
 					</div>
 				{/each}
+			</div>
+			<div class="status" data-nopan>
+				{#if validation}
+					{#if validation.ok}<span class="ok">No warnings.</span>{:else}<span class="warning">{validation.warnings?.length ?? 0} {(validation.warnings?.length ?? 0) === 1 ? 'warning' : 'warnings'}</span>{/if}
+				{/if}
+				{#if steps.length === 0}<span class="empty">{canManage ? 'No steps yet. Double-click to add one.' : 'This workflow has no steps yet.'}</span>{/if}
+			</div>
+			<div class="toolbar" data-nopan role="toolbar" aria-label="Editor tools">
+				{#if canManage}
+					<button type="button" class="glyph" aria-label="Add a step" title="Add a step" disabled={busy} onclick={addStep}>
+						<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="3.5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M13 1.5v5M10.5 4h5" stroke="currentColor" stroke-width="1.4" /></svg>
+					</button>
+				{/if}
+				<button type="button" class="glyph" aria-label="Zoom out" title="Zoom out" onclick={() => zoomBy(1 / 1.25)}>−</button>
+				<button type="button" class="glyph" aria-label="Zoom in" title="Zoom in" onclick={() => zoomBy(1.25)}>+</button>
+				<button type="button" class="glyph" aria-label="Fit" title="Fit" onclick={fit}>
+					<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 5.5v-4h4M10.5 1.5h4v4M14.5 10.5v4h-4M5.5 14.5h-4v-4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+				</button>
 			</div>
 			{#if selected && canManage}
 				<button type="button" class="link-remove" style="left: {selected.mid.x * zoom + pan.x}px; top: {selected.mid.y * zoom + pan.y}px" onclick={() => removeLink(selected.link.id)}>Remove link</button>
@@ -640,9 +771,9 @@
 			<label class="field">
 				Next step
 				<select value={target} onchange={(e) => (target = e.currentTarget.value)}>
-					<option value="">{o.isNew || o.answer ? 'Follows Any' : 'Ends the run (no link)'}</option>
+					<option value="">{o.isNew || o.answer ? 'Follows Any' : 'No link (the run ends)'}</option>
 					{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-					<option value="end">End</option>
+					<option value="end">Ends the run</option>
 				</select>
 			</label>
 			{#if outputError}<p class="error" role="alert">{outputError}</p>{/if}
@@ -662,15 +793,12 @@
 
 <style>
 	.graph-editor {
-		display: grid;
+		display: flex;
+		flex-direction: column;
 		gap: var(--space-s, 0.5rem);
 		min-width: 0;
-	}
-	.toolbar {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--space-xs, 0.25rem);
-		align-items: center;
+		min-height: 0;
+		flex: 1;
 	}
 	.graph-editor :global(.button),
 	.chip,
@@ -681,18 +809,53 @@
 		align-items: center;
 		justify-content: center;
 	}
+	/* The editor fills its container: the page gives the section a height, and the viewport takes what is left. */
 	.viewport {
 		position: relative;
 		overflow: hidden;
-		height: min(70dvh, 640px);
+		flex: 1;
 		min-height: 360px;
 		touch-action: none;
 		cursor: grab;
-		border: var(--edge-width) solid var(--border);
+		border: var(--edge-width) solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--surface);
-		background-image: radial-gradient(var(--border) 1px, transparent 1px);
-		background-size: 24px 24px;
+	}
+	/* The tools: small glyphs in the top-right corner, with the 44px touch target as an invisible hit area. */
+	.toolbar {
+		position: absolute;
+		top: var(--space-xs, 0.25rem);
+		right: var(--space-xs, 0.25rem);
+		display: flex;
+		gap: var(--space-xs, 0.25rem);
+		cursor: default;
+	}
+	.glyph {
+		position: relative;
+		display: inline-grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		font: inherit;
+		line-height: 1;
+		color: var(--ink);
+		background: var(--surface);
+		border: var(--edge-control) solid var(--border);
+		border-radius: var(--radius-xs);
+		cursor: pointer;
+	}
+	.glyph:disabled {
+		opacity: 0.5;
+	}
+	.status {
+		position: absolute;
+		top: var(--space-xs, 0.25rem);
+		left: var(--space-xs, 0.25rem);
+		display: flex;
+		gap: var(--space-s, 0.5rem);
+		font-size: 0.85rem;
+		cursor: default;
 	}
 	.world {
 		position: absolute;
@@ -709,7 +872,8 @@
 	.line {
 		fill: none;
 		stroke: var(--ink-dim);
-		stroke-width: 2.5;
+		stroke-width: 2;
+		stroke-linejoin: round;
 		pointer-events: none;
 	}
 	.line.on {
@@ -725,26 +889,59 @@
 		cursor: pointer;
 	}
 	.card,
-	.end {
+	.start {
 		position: absolute;
 		box-sizing: border-box;
-		border: var(--edge-width) solid var(--border);
+		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--surface);
 		color: var(--ink);
 		cursor: default;
 	}
-	.end {
+	.start {
 		display: grid;
 		place-items: center;
 		font-weight: var(--font-semibold);
+	}
+	.start-body {
+		display: grid;
+		place-items: center;
+		width: 100%;
+		height: 100%;
+		cursor: grab;
+		touch-action: none;
+		user-select: none;
 	}
 	.head {
 		display: flex;
 		align-items: center;
 		gap: var(--space-xs, 0.25rem);
-		padding: 0 var(--space-xs, 0.25rem);
+		padding: 0 22px 0 var(--space-xs, 0.25rem);
 		box-sizing: border-box;
+	}
+	/* The delete glyph in the card's corner; the 44px target is the ::after. */
+	.corner {
+		position: absolute;
+		top: 2px;
+		right: 2px;
+		z-index: 1;
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		display: grid;
+		place-items: center;
+		font: inherit;
+		font-size: 1rem;
+		line-height: 1;
+		color: var(--ink-dim);
+		background: transparent;
+		border: 0;
+		border-radius: 50%;
+		cursor: pointer;
+	}
+	.corner:hover,
+	.corner:focus-visible {
+		color: var(--tone-red);
 	}
 	.handle {
 		display: grid;
@@ -769,12 +966,6 @@
 		padding-left: var(--space-s, 0.5rem);
 		overflow-wrap: anywhere;
 	}
-	.first {
-		font-size: 0.75rem;
-		padding: 0 0.4rem;
-		border: var(--edge-width) solid var(--border);
-		border-radius: 999px;
-	}
 	.body {
 		padding: 0 var(--space-s, 0.5rem);
 		box-sizing: border-box;
@@ -797,9 +988,6 @@
 		font-size: 0.8rem;
 		padding: 0 0.5rem;
 	}
-	.chip.danger {
-		color: var(--tone-red);
-	}
 	.out {
 		position: relative;
 		display: flex;
@@ -816,6 +1004,30 @@
 	}
 	.label.implicit {
 		color: var(--ink-dim);
+	}
+	/* The remove control of an answer: shown on hover or focus, or after a tap on the label (touch has no hover). */
+	.remove {
+		position: relative;
+		margin-right: var(--space-xs, 0.25rem);
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		display: grid;
+		place-items: center;
+		font: inherit;
+		line-height: 1;
+		color: var(--tone-red);
+		background: transparent;
+		border: 0;
+		border-radius: 50%;
+		cursor: pointer;
+		opacity: 0;
+		pointer-events: none;
+	}
+	.out:focus-within .remove,
+	.out.revealed .remove {
+		opacity: 1;
+		pointer-events: auto;
 	}
 	.node {
 		position: absolute;
@@ -836,11 +1048,52 @@
 		touch-action: none;
 		cursor: crosshair;
 	}
-	/* The 44px touch target around the dot. */
-	button.node::after {
+	/* The + that adds an output: the same dot, on the same line as the output nodes. */
+	.node.add {
+		right: -9px;
+		top: 50%;
+		transform: translateY(-50%);
+		display: grid;
+		place-items: center;
+		font: inherit;
+		font-size: 0.8rem;
+		line-height: 1;
+		color: var(--ink-dim);
+		cursor: pointer;
+	}
+	/* The marker for an explicit "Ends the run": a short bar across the output's line. */
+	.end-mark {
+		position: absolute;
+		right: -24px;
+		top: 50%;
+		width: 8px;
+		height: 8px;
+		transform: translateY(-50%);
+		border-right: 3px solid var(--ink-dim);
+	}
+	.end-mark::before {
+		content: '';
+		position: absolute;
+		right: 0;
+		top: 50%;
+		width: 8px;
+		border-top: 2px solid var(--ink-dim);
+		transform: translate(0, -50%);
+	}
+	/* The 44px touch target around each small control, invisible. */
+	button.node::after,
+	.corner::after,
+	.remove::after {
 		content: '';
 		position: absolute;
 		inset: -13px;
+	}
+	@media (pointer: coarse) {
+		.glyph::after {
+			content: '';
+			position: absolute;
+			inset: -8px;
+		}
 	}
 	.card-warning {
 		margin: 0;

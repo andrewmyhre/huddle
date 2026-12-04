@@ -14,6 +14,7 @@ import (
 
 	"github.com/andrewmyhre/go-web-base/core/logging"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/volumes"
 )
 
 // Deleting sessions (IMM-2449). A session is deleted for good:
@@ -160,6 +161,14 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 	if err != nil {
 		return a.internal(ctx, "count sub-sessions", err)
 	}
+	// Their repository workspaces go with them (IMM-3041): named now, because
+	// the rows that name them are gone after the delete.
+	var below []pgtype.UUID
+	if a.repoWorkspaces != nil && descendants > 0 {
+		if below, err = a.q.ListSessionDescendantIDs(sctx, row.ID); err != nil {
+			return a.internal(ctx, "list sub-sessions", err)
+		}
+	}
 	n, err := a.q.DeleteSession(sctx, sqlc.DeleteSessionParams{ID: row.ID, ProjectID: row.ProjectID})
 	if err != nil {
 		return a.internal(ctx, "delete session", err)
@@ -186,6 +195,7 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 	if subs != nil {
 		*subs += int(descendants)
 	}
+	a.removeRepoWorkspaces(ctx, append([]pgtype.UUID{row.ID}, below...))
 	// An event stream still open reads no row on its next pass and ends
 	// (streamLive).
 	a.runner.forgetNoHello(id)
@@ -369,4 +379,34 @@ func (a *SessionAPI) deleteListed(ctx context.Context, id pgtype.UUID, bulk *bul
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// WithRepoWorkspaces has a session's delete remove its repository workspace
+// claim, and those of the sessions that go with it (IMM-3041); nil removes
+// none (the local runtime has no claims).
+func (a *SessionAPI) WithRepoWorkspaces(p volumes.SessionRepoRemover) *SessionAPI {
+	a.repoWorkspaces = p
+	return a
+}
+
+// removeRepoWorkspaces deletes the repository workspace claim of each session
+// in ids after their rows are deleted. A failure is logged, with the claim
+// names to delete by hand, and does not fail the delete: the session is gone
+// and cannot be retried, and a claim that outlives it holds only a clone.
+func (a *SessionAPI) removeRepoWorkspaces(ctx context.Context, ids []pgtype.UUID) {
+	if a.repoWorkspaces == nil {
+		return
+	}
+	strs := make([]string, 0, len(ids))
+	claims := make([]string, 0, len(ids))
+	for _, id := range ids {
+		strs = append(strs, uuidString(id))
+		claims = append(claims, volumes.SessionReposClaim(uuidString(id)))
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteStoreTimeout)
+	defer cancel()
+	if err := a.repoWorkspaces.RemoveSessionRepos(rctx, strs); err != nil {
+		a.log.Warn("session: delete the repository workspace claims failed; delete them by hand",
+			zap.String("request_id", RequestIDFromContext(ctx)), zap.Strings("claims", claims), zap.Error(err))
+	}
 }

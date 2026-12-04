@@ -133,6 +133,7 @@ const expected: Record<string, object> = {
   'worktree-report': {
     msg: { case: 'worktreeReport', value: { path: '/workspace/.huddle/worktrees/c1', branch: 'huddle/c1', head: 'abc123', hasCommits: true, dirty: true, error: 'could not remove', state: 'kept' } },
   },
+  'repo-clone-report': { msg: { case: 'repoCloneReport', value: { repository: 'acme/api', path: '/repos/api', status: 'failed', reason: 'the folder holds something that is not a clone of this repository' } } },
   'branch-report': { msg: { case: 'branchReport', value: { branch: 'feat/imm-2952-session-branch' } } },
   heartbeat: { msg: { case: 'heartbeat', value: { sentAt: at } } },
   'event-agent-started': event(1n, {

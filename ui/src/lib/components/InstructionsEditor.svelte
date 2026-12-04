@@ -185,10 +185,6 @@
 		font: inherit;
 		width: 100%;
 		box-sizing: border-box;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: var(--ink);
 		resize: vertical;
 	}

@@ -127,6 +127,13 @@ spec:
       expression: |-
         has(object.metadata.labels) && 'huddle-go/project' in object.metadata.labels ?
           object.metadata.labels['huddle-go/project'] : ''
+    # A harness pod's session (IMM-3041), or '' when the label is not a uuid:
+    # the one repository workspace it may mount is session-<this uuid>-repos.
+    - name: session
+      expression: |-
+        has(object.metadata.labels) && 'huddle-go/session' in object.metadata.labels &&
+        object.metadata.labels['huddle-go/session'].matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') ?
+          object.metadata.labels['huddle-go/session'] : ''
     # A claude-login pod's subscription (IMM-2961), or '' for any other pod:
     # the one auth claim it may mount is claude-auth-<this uuid>.
     - name: subscription
@@ -213,6 +220,10 @@ spec:
              (variables.project != '' &&
               v.persistentVolumeClaim.claimName.startsWith('project-' + variables.project + '-vol-') &&
               v.persistentVolumeClaim.claimName.substring(size('project-' + variables.project + '-vol-')).matches('^[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?$')))) ||
+          // The session's own repository workspace (IMM-3041), only under its
+          // own huddle-go/session label, which must be a uuid.
+          (has(v.persistentVolumeClaim) && variables.session != '' &&
+            v.persistentVolumeClaim.claimName == 'session-' + variables.session + '-repos') ||
           // A subscription's auth volume (IMM-2961), only under its own
           // huddle-go/subscription label, which must be a uuid.
           (has(v.persistentVolumeClaim) && variables.subscription != '' &&
@@ -232,7 +243,7 @@ spec:
             v.projected.sources.exists(s, has(s.configMap) && s.configMap.name == 'kube-root-ca.crt') &&
             v.projected.sources.exists(s, has(s.downwardAPI) && size(s.downwardAPI.items) == 1 &&
               s.downwardAPI.items[0].fieldRef.fieldPath == 'metadata.namespace')))
-      message: a harness pod may only mount its own project's claims (project-<uuid>-files, -sessions or -vol-<name>, uuid from its huddle-go/project label), its own subscription's auth claim (claude-auth-<uuid>, uuid from its huddle-go/subscription label), emptyDirs and, with its own proj-<uuid> ServiceAccount, the one kube-api-access token volume
+      message: a harness pod may only mount its own project's claims (project-<uuid>-files, -sessions or -vol-<name>, uuid from its huddle-go/project label), its own session's repository workspace (session-<uuid>-repos, uuid from its huddle-go/session label), its own subscription's auth claim (claude-auth-<uuid>, uuid from its huddle-go/subscription label), emptyDirs and, with its own proj-<uuid> ServiceAccount, the one kube-api-access token volume
       reason: Forbidden
     - expression: |-
         object.spec.containers.all(c,
@@ -325,6 +336,9 @@ spec:
     # of 1 to 14 characters (63 less 8 + 36 + 5 for the rest).
     - name: volClaim
       expression: "variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?$')"
+    # A session's repository workspace (IMM-3041): session-<uuid>-repos.
+    - name: repoClaim
+      expression: "variables.claim.metadata.name.matches('^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-repos$')"
     # The storage classes a project volume may use (IMM-3027), a list here
     # because the API's own account cannot be trusted to supply it. To allow
     # another class, add it here, re-apply this policy (README.md) and add it
@@ -350,10 +364,18 @@ spec:
         variables.claim.metadata.name.matches('^claude-auth-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') &&
         has(variables.claim.metadata.labels) &&
         'huddle-go/claude-subscription' in variables.claim.metadata.labels &&
-        variables.claim.metadata.labels['huddle-go/claude-subscription'] == variables.claim.metadata.name.substring(12, 48)
+        variables.claim.metadata.labels['huddle-go/claude-subscription'] == variables.claim.metadata.name.substring(12, 48) ||
+        variables.repoClaim &&
+        has(variables.claim.metadata.labels) &&
+        'huddle-go/session' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/session'] == variables.claim.metadata.name.substring(8, 44) &&
+        'huddle-go/project' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/project'].matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') &&
+        'huddle-go/volume-kind' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/volume-kind'] == 'repos'
       messageExpression: |-
         'huddle-go-api may only ' + request.operation.lowerAscii() +
-        ' project claims (project-<uuid>-files, -sessions or -vol-<name>, labelled huddle-go/project=<uuid>) and subscription auth claims (claude-auth-<uuid>, labelled huddle-go/claude-subscription=<uuid>), not ' +
+        ' project claims (project-<uuid>-files, -sessions or -vol-<name>, labelled huddle-go/project=<uuid>), session repository workspaces (session-<uuid>-repos, labelled huddle-go/session=<uuid>) and subscription auth claims (claude-auth-<uuid>, labelled huddle-go/claude-subscription=<uuid>), not ' +
         variables.claim.metadata.name
       reason: Forbidden
     # Create only, and only for a subscription's auth claim: the one class
@@ -385,6 +407,20 @@ spec:
           has(object.spec.storageClassName) &&
           object.spec.storageClassName in variables.allowedVolumeClasses)
       message: a project volume claim must use an allowed storage class (the allowedVolumeClasses list in this policy)
+      reason: Forbidden
+    # Create only, and only for a repository workspace (IMM-3041): ReadWriteOnce
+    # alone (one pod of the session mounts it) and at most 1Ti. The class is
+    # the install setting's, or the cluster default when it names none, so it
+    # is not pinned here.
+    - expression: |-
+        request.operation != 'CREATE' || !variables.repoClaim || (
+          has(object.spec.accessModes) && size(object.spec.accessModes) == 1 &&
+          object.spec.accessModes[0] == 'ReadWriteOnce' &&
+          has(object.spec.resources) && has(object.spec.resources.requests) &&
+          'storage' in object.spec.resources.requests &&
+          quantity(object.spec.resources.requests['storage']).compareTo(quantity('1Ti')) <= 0 &&
+          quantity(object.spec.resources.requests['storage']).isGreaterThan(quantity('0')))
+      message: a repository workspace claim must be ReadWriteOnce and request at most 1Ti
       reason: Forbidden
     # Create only: a bound claim being deleted has a volumeName.
     - expression: |-

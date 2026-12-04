@@ -35,7 +35,7 @@ Without a logger, or with a nil one, nothing is logged, which is the default.
 | level | events |
 |---|---|
 | Debug | heartbeat, snapshot, hook, progress, usage, thought, state_changed, prompt_consumed, any kind the client does not know, a tool's error text, a poll's retried failure |
-| Info | hello, agent_started, agent_finished, tool_started, tool_finished, turn_started, turn_completed, message, compaction, workspace_changed, task_updated, permission_resolved, question_answered |
+| Info | hello, repo_clone, agent_started, agent_finished, tool_started, tool_finished, turn_started, turn_completed, message, compaction, workspace_changed, task_updated, permission_resolved, question_answered |
 | Warn | provider_error, permission_requested, question_asked |
 | Error | a turn_completed that failed, an agent_finished that FAILED, a lost harness, a failed request (a poll's once its retries are spent) |
 

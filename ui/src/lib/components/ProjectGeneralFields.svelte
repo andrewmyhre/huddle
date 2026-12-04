@@ -73,10 +73,6 @@
 	.field input[type='text'],
 	.field select {
 		font: inherit;
-		padding: 8px 10px;
-		border: var(--edge-control) solid var(--border);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
 		color: inherit;
 		max-width: min(30rem, 100%);
 	}
