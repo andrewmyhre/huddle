@@ -550,12 +550,16 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	var integrationGlobal *integrations.GlobalConfig
 	// Generic project volumes (IMM-3029): only where the cluster provisioner
 	// exists; the global config then says whether they are on.
-	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q)
+	extraKinds := volumesKinds(vols, func() *integrations.GlobalConfig { return integrationGlobal }, q, func(m string) { log.Warn(m) })
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {
 		return fmt.Errorf("integration kinds: %w", err)
 	}
 	d.integrationEvents = server.NewIntegrationEventsAPI(integrationKinds, q, nil, log)
+	// Every launch and resume mounts what the kinds that implement
+	// SessionMounter say the project has (IMM-3030); with no host, as the
+	// volumes kind reads only its own stored config.
+	d.sessionAPI.WithSessionMounters(integrationKinds, nil)
 	// An organization's integrations (IMM-2995): the table of compiled-in
 	// integrations is empty until a story registers one, and their secrets are
 	// sealed with the same credentials key.
@@ -671,6 +675,11 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	if vols != nil {
 		d.projects.WithVolumes(vols)
 		d.organizations.WithVolumes(vols)
+		// Delete removes the project's extra claims, active and kept (IMM-3030).
+		if ev, ok := vols.(server.ProjectExtraVolumes); ok {
+			d.projects.WithExtraVolumes(ev)
+			d.organizations.WithExtraVolumes(ev)
+		}
 	}
 	d.integrationOutbox = q
 	d.backfill = &personalBackfill{enabled: cfg.PersonalOrgBackfill, runner: d.organizations, jobs: db.Backfills{Pool: pool}, log: log}

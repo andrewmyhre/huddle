@@ -1261,6 +1261,8 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 			SubscriptionID: p.subscription,
 			// The image's pod resources (IMM-2619).
 			Resources: p.resources,
+			// The project's volumes (IMM-3030).
+			Mounts: p.mounts,
 		},
 		// The provider's credential and every project secret the harness
 		// holds, whatever its name (IMM-2461).

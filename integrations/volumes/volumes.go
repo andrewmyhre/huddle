@@ -59,6 +59,9 @@ const DefaultClass = "default"
 type ConfigReader interface {
 	// ProjectConfig returns nil when the project has saved none.
 	ProjectConfig(ctx context.Context, organizationID, projectID string) (map[string]any, error)
+	// ProjectExists reports whether the project's row still exists, so a
+	// launch that raced a project delete does not leave a claim behind.
+	ProjectExists(ctx context.Context, projectID string) (bool, error)
 }
 
 // Provisioner is the cluster side: claims and the detected storage classes.
@@ -69,7 +72,11 @@ type Integration struct {
 	prov   kv.ExtraProvisioner
 	global func() (integrations.Config, bool)
 	reader ConfigReader
+	warn   func(string)
 }
+
+// OnWarning sets where the kind reports a problem that does not stop a launch.
+func (i *Integration) OnWarning(f func(string)) { i.warn = f }
 
 var (
 	_ integrations.Integration             = (*Integration)(nil)
@@ -604,8 +611,9 @@ func (i *Integration) GuardProjectConfigRemove(_ context.Context, in integration
 	return nil
 }
 
-// SessionMounts is one mount per volume mounted now. A volume taken out is
-// not mounted, whatever its claim still holds.
+// SessionMounts is one mount per volume mounted now, after making sure each
+// one's claim exists. A volume taken out is not mounted, whatever its claim
+// still holds.
 func (i *Integration) SessionMounts(ctx context.Context, _ integrations.Host, c integrations.Call) ([]integrations.Mount, error) {
 	if _, on, err := i.limits(); err != nil || !on {
 		return nil, err
@@ -617,6 +625,47 @@ func (i *Integration) SessionMounts(ctx context.Context, _ integrations.Host, c 
 	vols, err := volsOf(public, "volumes")
 	if err != nil {
 		return nil, err
+	}
+	// Self-heal (IMM-3030): a save whose database commit failed after its
+	// claims were created, or a claim deleted by hand, would leave a mount
+	// pointing at a claim that is not there, and the pod would wait on it
+	// forever. Only a MISSING claim is created: one that exists is mounted
+	// whatever its settings, so an operator's edit of the class list cannot
+	// stop every launch (a differing claim is warned about). The calls are
+	// bounded, as a save's are, because a launch must not hang on the cluster.
+	if len(vols) > 0 {
+		cctx, cancel := context.WithTimeout(ctx, provisionTimeout)
+		defer cancel()
+		l, _, err := i.limits()
+		if err != nil {
+			return nil, err
+		}
+		extra := make([]kv.ExtraVolume, 0, len(vols))
+		for _, v := range vols {
+			extra = append(extra, kv.ExtraVolume{Name: v.Name, Size: v.Size, Class: v.Class, AccessMode: l.classes[v.Class].AccessMode})
+		}
+		created, differing, err := i.prov.EnsureExtra(cctx, c.ProjectID, extra)
+		if i.warn != nil && len(differing) > 0 {
+			i.warn(fmt.Sprintf("volumes: project %s: claims %v differ from the volumes config and are mounted as they are", c.ProjectID, differing))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ensure the project's volume claims: %w", err)
+		}
+		if len(created) > 0 {
+			// The project may have been deleted since the config was read, and
+			// its delete may already have removed its claims: remove what was
+			// just made and refuse the launch.
+			exists, err := i.reader.ProjectExists(cctx, c.ProjectID)
+			if err != nil {
+				return nil, fmt.Errorf("check the project still exists: %w", err)
+			}
+			if !exists {
+				if rerr := i.prov.RemoveExtras(cctx, c.ProjectID); rerr != nil && i.warn != nil {
+					i.warn(fmt.Sprintf("volumes: project %s was deleted during a launch and its new claims %v could not be removed: %v", c.ProjectID, created, rerr))
+				}
+				return nil, errors.New("the project was deleted")
+			}
+		}
 	}
 	var out []integrations.Mount
 	for _, v := range vols {
