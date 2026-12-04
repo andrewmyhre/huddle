@@ -20,6 +20,7 @@
 
 import { subscriptionDenyRules } from './subscription.js';
 import { READ_DIRS, SESSION_CONTEXT_ENV } from './sessionContext.js';
+import { repoPromptLine, repoUsable, type RepoOutcome } from './repoClone.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
@@ -2056,6 +2057,17 @@ export class Runner {
    * rule matches (deny wins, as the SDK's own rules do), 'allow' when only
    * an allow rule does, undefined when none does.
    */
+  /**
+   * The linked repositories' actual clone outcomes (IMM-3051), set before the
+   * first query: they add a line to the system prompt and each usable clone to
+   * additionalDirectories.
+   */
+  setRepos(outcomes: readonly RepoOutcome[]): void {
+    this.repos = [...outcomes];
+  }
+
+  private repos: RepoOutcome[] = [];
+
   /** Replace the project's always-allow rules (IMM-2417). */
   setProjectRules(rules: ReadonlyArray<{ toolName: string; ruleContent: string; tier?: string }>): void {
     // tier (IMM-2907) is where Huddle holds the rule; an older Huddle sends none.
@@ -2154,7 +2166,7 @@ export class Runner {
       settingSources: [],
       // IMM-2766: the image's agent docs and the launch's session.md, which sit
       // outside the workspace; Read opens them without a prompt.
-      additionalDirectories: [...READ_DIRS],
+      additionalDirectories: [...READ_DIRS, ...this.repos.filter(repoUsable).map((o) => o.path)],
       agentProgressSummaries: true,
       // IMM-2636: stream_event message_start is the signal that an agent began
       // a model call (Mapper.streamEvent); nothing else asks for these frames.
@@ -2202,7 +2214,9 @@ export class Runner {
     delete options.env[AGENT_INSTRUCTIONS_ENV];
     // The rendered session file is on disk by now; a Bash call need not inherit it.
     delete options.env[SESSION_CONTEXT_ENV];
-    if (this.opts.instructions) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: this.opts.instructions };
+    // IMM-3051: where the linked repositories were cloned, from what actually happened.
+    const appended = [this.opts.instructions, repoPromptLine(this.repos)].filter((x) => x).join('\n\n');
+    if (appended) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: appended };
     if (this.profile) {
       // IMM-2883: the profile REPLACES the default prompt (a string systemPrompt
       // is the whole prompt; the preset's append is gone with the preset), so
@@ -2212,7 +2226,7 @@ export class Runner {
       // dispatch is not allowed), strictMcpConfig ignores any other config,
       // and skills [] enables none (omitted is not off).
       if (this.profile.systemPrompt !== '') {
-        options.systemPrompt = this.opts.instructions ? `${this.profile.systemPrompt}\n\n${this.opts.instructions}` : this.profile.systemPrompt;
+        options.systemPrompt = appended ? `${this.profile.systemPrompt}\n\n${appended}` : this.profile.systemPrompt;
       }
       // mcp__ names name nothing here: a profile launch has no MCP server.
       if (this.profile.tools) options.tools = this.profile.tools.filter((t) => !t.startsWith('mcp__'));

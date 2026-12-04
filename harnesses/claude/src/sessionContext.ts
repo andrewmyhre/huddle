@@ -23,6 +23,28 @@ export const READ_DIRS: readonly string[] = [DOCS_DIR, SESSION_DIR];
  * fatal: a session without the file still works).
  */
 export function writeSessionContext(raw: string | undefined, dir: string = SESSION_DIR, onError?: (err: unknown) => void): string | undefined {
+  const state = repoState.get(dir) ?? { base: '', section: '' };
+  state.base = raw ?? '';
+  repoState.set(dir, state);
+  return writeFile(dir, onError);
+}
+
+// The Repositories section (IMM-3051) is kept per directory and appended to
+// every write, so a refresh push (which carries only the server's text) never
+// drops it, and it works when the launch text is empty.
+const repoState = new Map<string, { base: string; section: string }>();
+
+/** Sets the Repositories section and rewrites session.md at once (atomically). */
+export function setRepoSection(section: string, dir: string = SESSION_DIR, onError?: (err: unknown) => void): string | undefined {
+  const state = repoState.get(dir) ?? { base: '', section: '' };
+  state.section = section;
+  repoState.set(dir, state);
+  return writeFile(dir, onError);
+}
+
+function writeFile(dir: string, onError?: (err: unknown) => void): string | undefined {
+  const state = repoState.get(dir);
+  const raw = [state?.base.replace(/\n+$/, ''), state?.section].filter((x) => x).join('\n\n');
   if (!raw) return undefined;
   const path = join(dir, 'session.md');
   try {
