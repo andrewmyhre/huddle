@@ -11,6 +11,11 @@ import type { components, paths } from './openapi';
  *   GET, POST               /api/v1/orgs/{orgID}/workflows/{workflowID}/steps
  *   GET, PATCH, DELETE      .../steps/{stepID}
  *
+ *   PUT                     .../steps/layout   (IMM-3037: the canvas place of steps, one request)
+ *
+ * An answer may carry a `condition` (when to pick it): omitted keeps the stored one, null or empty clears it. A step has a
+ * canvas place, `canvas_x` and `canvas_y`, null until placed; the layout write changes nothing else, not even updated_at.
+ *
  * A PATCH sends only what changes; `position` moves the step (0 is first). `answers` is the whole list, and an entry keeps its answer through its id.
  */
 export type WorkflowStep = components['schemas']['WorkflowStep'];
@@ -20,6 +25,7 @@ export type StepAnswer = components['schemas']['StepAnswer'];
 export type AnswerInput = components['schemas']['AnswerInput'];
 
 export const WORKFLOW_STEPS_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}/steps' satisfies keyof paths;
+export const WORKFLOW_LAYOUT_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/layout' satisfies keyof paths;
 export const WORKFLOW_STEP_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}' satisfies keyof paths;
 
 /** The implicit output every step has. Shown, never sent. */
@@ -40,7 +46,12 @@ export interface WorkflowStepsRegistry {
 	create(body: Partial<StepFields> & { name: string }): Promise<WorkflowStep>;
 	patch(stepID: string, body: Partial<StepFields> & { position?: number }): Promise<WorkflowStep>;
 	remove(stepID: string): Promise<void>;
+	/** Places the steps on the canvas in one request (all or nothing) and returns every step in order. */
+	setLayout(steps: StepPlace[]): Promise<WorkflowStep[]>;
 }
+
+/** One step's canvas place, each from -100000 to 100000. */
+export type StepPlace = components['schemas']['WorkflowLayoutStep'];
 
 /** The operations over one workflow's steps. */
 export function workflowStepsRegistry(orgID: string, workflowID: string, client?: ApiClient): WorkflowStepsRegistry {
@@ -68,6 +79,11 @@ export function workflowStepsRegistry(orgID: string, workflowID: string, client?
 		async remove(stepID) {
 			const { error, response } = await c.DELETE(WORKFLOW_STEP_PATH, ids(stepID));
 			if (!response.ok) throw fail('DELETE', response, error);
+		},
+		async setLayout(steps) {
+			const { data, error, response } = await c.PUT(WORKFLOW_LAYOUT_PATH, { ...ids(), body: { steps } });
+			if (!response.ok || !data) throw fail('PUT', response, error);
+			return (data.steps ?? []) as WorkflowStep[];
 		}
 	};
 }

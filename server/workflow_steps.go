@@ -47,6 +47,12 @@ const (
 	maxStepPrompt    = 20000
 	maxStepAnswers   = 20
 	maxStepAnswerLen = 50
+	// maxAnswerCondition is the longest condition (IMM-3037), in characters.
+	maxAnswerCondition = 1000
+	// maxCanvas bounds a step's canvas place: -maxCanvas to maxCanvas (IMM-3037).
+	maxCanvas = 100000
+	// maxLayoutSteps caps one layout write.
+	maxLayoutSteps = 500
 	// anyAnswer is the implicit output every step has.
 	anyAnswer = "Any"
 )
@@ -58,6 +64,8 @@ var (
 	errStepPosition = errors.New("workflow step position out of range")
 	// errAnswerID is an answer id that is not one of the step's answers.
 	errAnswerID = errors.New("answer id is not an answer of this step")
+	// errLayoutStep is a layout entry naming a step that is not in the workflow.
+	errLayoutStep = errors.New("layout names a step that is not in this workflow")
 )
 
 // answerIn is one entry of a step's answers as the caller sends them: an entry
@@ -66,6 +74,16 @@ var (
 type answerIn struct {
 	ID    pgtype.UUID
 	Label string
+	// Condition is the text telling the agent when to pick the answer. nil is
+	// "not sent": a kept answer keeps its stored condition and a new one has
+	// none. A pointer to "" clears it.
+	Condition *string
+}
+
+// layoutIn is one step's canvas place.
+type layoutIn struct {
+	ID   pgtype.UUID
+	X, Y float64
 }
 
 // stepRow is a step with its answers in order.
@@ -107,6 +125,10 @@ type workflowStepStore interface {
 	Update(ctx context.Context, in changeStepIn) (stepRow, error)
 	// Delete removes the step and closes the gap it leaves in the positions.
 	Delete(ctx context.Context, org, workflow, id pgtype.UUID, actor string) error
+	// SetLayout places the steps on the canvas and returns the workflow's steps
+	// in order. All or nothing: errLayoutStep if any is not a step of the
+	// workflow. It changes neither updated_at nor the order, so takes no lock.
+	SetLayout(ctx context.Context, org, workflow pgtype.UUID, in []layoutIn) ([]stepRow, error)
 	// The links between the steps (workflow_links.go).
 	workflowLinkStore
 }
@@ -245,6 +267,13 @@ func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepR
 	return out, stepErr(err)
 }
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 // insertAnswers adds the entries as new answers, at their index in the list
 // (first is the index of the first entry given).
 func insertAnswers(ctx context.Context, q *sqlc.Queries, org, workflow, step pgtype.UUID, in []answerIn, first int) error {
@@ -253,7 +282,7 @@ func insertAnswers(ctx context.Context, q *sqlc.Queries, org, workflow, step pgt
 		if err != nil {
 			return err
 		}
-		if _, err := q.InsertWorkflowStepAnswer(ctx, sqlc.InsertWorkflowStepAnswerParams{ID: id, StepID: step, WorkflowID: workflow, OrganizationID: org, Label: a.Label, Position: int32(first + i)}); err != nil {
+		if _, err := q.InsertWorkflowStepAnswer(ctx, sqlc.InsertWorkflowStepAnswerParams{ID: id, StepID: step, WorkflowID: workflow, OrganizationID: org, Label: a.Label, Condition: deref(a.Condition), Position: int32(first + i)}); err != nil {
 			return err
 		}
 	}
@@ -319,6 +348,8 @@ func setAnswers(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID,
 	var keep []pgtype.UUID
 	var labels []string
 	var places []int32
+	var conds []string
+	var sets []bool
 	var added []answerIn
 	var addedAt []int
 	for i, a := range in {
@@ -330,6 +361,7 @@ func setAnswers(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID,
 			return errAnswerID
 		}
 		keep, labels, places = append(keep, a.ID), append(labels, a.Label), append(places, int32(i))
+		conds, sets = append(conds, deref(a.Condition)), append(sets, a.Condition != nil)
 	}
 	if keep == nil {
 		keep = []pgtype.UUID{}
@@ -343,7 +375,7 @@ func setAnswers(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID,
 		if err := q.ParkWorkflowStepAnswers(ctx, sqlc.ParkWorkflowStepAnswersParams{StepID: step.ID, WorkflowID: workflow, OrganizationID: org}); err != nil {
 			return err
 		}
-		if _, err := q.SetWorkflowStepAnswers(ctx, sqlc.SetWorkflowStepAnswersParams{StepID: step.ID, WorkflowID: workflow, OrganizationID: org, Ids: keep, Labels: labels, Positions: places}); err != nil {
+		if _, err := q.SetWorkflowStepAnswers(ctx, sqlc.SetWorkflowStepAnswersParams{StepID: step.ID, WorkflowID: workflow, OrganizationID: org, Ids: keep, Labels: labels, Positions: places, Conditions: conds, SetConditions: sets}); err != nil {
 			return err
 		}
 	}
@@ -353,6 +385,31 @@ func setAnswers(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID,
 		}
 	}
 	return nil
+}
+
+func (s pgWorkflowStepStore) SetLayout(ctx context.Context, org, workflow pgtype.UUID, in []layoutIn) ([]stepRow, error) {
+	ids, xs, ys := make([]pgtype.UUID, 0, len(in)), make([]float64, 0, len(in)), make([]float64, 0, len(in))
+	for _, e := range in {
+		ids, xs, ys = append(ids, e.ID), append(xs, e.X), append(ys, e.Y)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := sqlc.New(tx)
+	n, err := q.SetWorkflowStepLayout(ctx, sqlc.SetWorkflowStepLayoutParams{WorkflowID: workflow, OrganizationID: org, Ids: ids, Xs: xs, Ys: ys})
+	if err != nil {
+		return nil, err
+	}
+	if int(n) != len(in) {
+		return nil, errLayoutStep
+	}
+	out, err := readSteps(ctx, q, org, workflow)
+	if err != nil {
+		return nil, err
+	}
+	return out, tx.Commit(ctx)
 }
 
 func (s pgWorkflowStepStore) Delete(ctx context.Context, org, workflow, id pgtype.UUID, actor string) error {
@@ -399,6 +456,8 @@ type WorkflowStep struct {
 	Answers    []StepAnswer `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
 	Skill      string       `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
 	Position   int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
+	CanvasX    *float64     `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
+	CanvasY    *float64     `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
 	CreatedBy  string       `json:"created_by" doc:"The OIDC subject of the person who created it."`
 	UpdatedBy  string       `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
 	CreatedAt  time.Time    `json:"created_at"`
@@ -408,22 +467,29 @@ type WorkflowStep struct {
 // StepAnswer is one declared answer. Its id is stable: a rename keeps it, and
 // the links between steps (IMM-2030) refer to it.
 type StepAnswer struct {
-	ID    string `json:"id" format:"uuid"`
-	Label string `json:"label" doc:"1 to 50 characters, no leading or trailing space, never Any (in any case), unique in the step ignoring case."`
+	ID        string `json:"id" format:"uuid"`
+	Label     string `json:"label" doc:"1 to 50 characters, no leading or trailing space, never Any (in any case), unique in the step ignoring case."`
+	Condition string `json:"condition" doc:"The text telling the agent when to pick this answer: at most 1000 characters, empty when there is none."`
 }
 
 // AnswerInput is one entry of the answers a caller sends.
 type AnswerInput struct {
-	ID    string `json:"id,omitempty" required:"false" format:"uuid" doc:"The id of an existing answer of this step, to keep it under this label and at this place in the list; 422 for an id that is not one of the step's. Omit for a new answer."`
-	Label string `json:"label" doc:"The answer's label: 1 to 50 characters once trimmed, never Any (in any case), no two alike in the list ignoring case."`
+	ID        string                    `json:"id,omitempty" required:"false" format:"uuid" doc:"The id of an existing answer of this step, to keep it under this label and at this place in the list; 422 for an id that is not one of the step's. Omit for a new answer."`
+	Label     string                    `json:"label" doc:"The answer's label: 1 to 50 characters once trimmed, never Any (in any case), no two alike in the list ignoring case."`
+	Condition OmittableNullable[string] `json:"condition,omitempty" required:"false" doc:"When to pick this answer, for the agent: at most 1000 characters once trimmed, no NUL character. Omitted keeps the stored condition of an answer that has an id, and is none for a new answer. Null or an empty string clears it."`
 }
 
 func workflowStepOut(s stepRow) WorkflowStep {
 	answers := make([]StepAnswer, 0, len(s.Answers))
 	for _, a := range s.Answers {
-		answers = append(answers, StepAnswer{ID: uuidString(a.ID), Label: a.Label})
+		answers = append(answers, StepAnswer{ID: uuidString(a.ID), Label: a.Label, Condition: a.Condition})
+	}
+	var cx, cy *float64
+	if s.CanvasX.Valid && s.CanvasY.Valid {
+		cx, cy = &s.CanvasX.Float64, &s.CanvasY.Float64
 	}
 	return WorkflowStep{
+		CanvasX: cx, CanvasY: cy,
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
@@ -529,6 +595,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error409Conflict("a step with that name already exists in this workflow")
 	case errors.Is(err, errStepPosition):
 		return huma.Error422UnprocessableEntity("position must be one of the workflow's places, from 0 to the number of steps less one")
+	case errors.Is(err, errLayoutStep):
+		return huma.Error422UnprocessableEntity("a layout entry names a step that is not in this workflow")
 	case errors.Is(err, errAnswerID):
 		return huma.Error422UnprocessableEntity("an answer id is not one of this step's answers")
 	case errors.Is(err, errStepNotFound):
@@ -592,6 +660,19 @@ func cleanStepAnswers(raw []AnswerInput, allowIDs bool) ([]answerIn, error) {
 		}
 		seen[key] = true
 		e := answerIn{Label: a}
+		if in.Condition.Sent {
+			c := ""
+			if !in.Condition.Null {
+				c = strings.TrimSpace(in.Condition.Value)
+			}
+			switch {
+			case utf8.RuneCountInString(c) > maxAnswerCondition:
+				return nil, huma.Error422UnprocessableEntity("an answer's condition must be at most 1000 characters")
+			case hasNULChar(c):
+				return nil, huma.Error422UnprocessableEntity("an answer's condition must not contain a NUL character")
+			}
+			e.Condition = &c
+		}
 		if in.ID != "" {
 			id, err := parseUUID(in.ID)
 			switch {
@@ -791,4 +872,64 @@ func (a *WorkflowStepAPI) Delete(ctx context.Context, in *WorkflowStepInput) (*s
 	}
 	a.log.Info("workflow step deleted", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(wf)), zap.String("step", uuidString(id)), zap.String("by", actor))
 	return &struct{}{}, nil
+}
+
+// WorkflowLayoutStep is one step's place on the canvas.
+type WorkflowLayoutStep struct {
+	ID string  `json:"id" format:"uuid" doc:"A step of this workflow."`
+	X  float64 `json:"x" minimum:"-100000" maximum:"100000" doc:"The card's x on the canvas."`
+	Y  float64 `json:"y" minimum:"-100000" maximum:"100000" doc:"The card's y on the canvas."`
+}
+
+// SetWorkflowLayoutInput is the request of PUT .../steps/layout.
+type SetWorkflowLayoutInput struct {
+	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
+	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
+	Body       struct {
+		Steps []WorkflowLayoutStep `json:"steps" doc:"The steps to place: 1 to 500, each once. A step left out keeps its place."`
+	}
+}
+
+// SetLayout is PUT .../workflows/{workflowID}/steps/layout: the cheap write of a
+// drag. It sets only the canvas place of the listed steps. It does not change
+// the workflow's or any step's updated_at or updated_by (a card moved is not a
+// content edit) or the order, so it takes no row lock. It is all or nothing: a
+// step that is not in this workflow (or organization) is 422 and nothing moves.
+func (a *WorkflowStepAPI) SetLayout(ctx context.Context, in *SetWorkflowLayoutInput) (*ListWorkflowStepsOutput, error) {
+	actor, err := workflowActor(ctx, "place workflow steps")
+	if err != nil {
+		return nil, err
+	}
+	org, wf, err := a.route(ctx, in.OrgID, in.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(in.Body.Steps); n == 0 || n > maxLayoutSteps {
+		return nil, huma.Error422UnprocessableEntity("steps must list 1 to 500 steps")
+	}
+	items, seen := make([]layoutIn, 0, len(in.Body.Steps)), map[pgtype.UUID]bool{}
+	for _, e := range in.Body.Steps {
+		id, err := parseUUID(e.ID)
+		switch {
+		case err != nil || !id.Valid:
+			return nil, huma.Error422UnprocessableEntity("a layout entry's id is not a uuid")
+		case seen[id]:
+			return nil, huma.Error422UnprocessableEntity("a step is listed twice")
+		case !(e.X >= -maxCanvas && e.X <= maxCanvas && e.Y >= -maxCanvas && e.Y <= maxCanvas):
+			return nil, huma.Error422UnprocessableEntity("x and y must be numbers from -100000 to 100000")
+		}
+		seen[id] = true
+		items = append(items, layoutIn{ID: id, X: e.X, Y: e.Y})
+	}
+	rows, err := a.store.SetLayout(ctx, org, wf, items)
+	if err != nil {
+		return nil, a.storeErr(ctx, "place workflow steps", err)
+	}
+	a.log.Info("workflow steps placed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(wf)), zap.Int("steps", len(items)), zap.String("by", actor))
+	out := &ListWorkflowStepsOutput{}
+	out.Body.Steps = make([]WorkflowStep, 0, len(rows))
+	for _, r := range rows {
+		out.Body.Steps = append(out.Body.Steps, workflowStepOut(r))
+	}
+	return out, nil
 }

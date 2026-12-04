@@ -51,6 +51,12 @@ func registerWorkflowSteps(router *server.Router, a *server.WorkflowStepAPI) err
 			Tags:        tags, Permission: workflowStepsPatch,
 		}, a.Patch),
 		server.Register(router, server.Operation{
+			OperationID: "set-workflow-layout", Method: http.MethodPut, Path: server.WorkflowStepsPath + "/layout",
+			Summary:     "Place steps on the graph editor's canvas",
+			Description: "Sets the canvas x and y of the listed steps (1 to 500, each once, from -100000 to 100000) in one request, for a drag of one card or many. It changes nothing else: not the order, and not updated_at or updated_by of the workflow or the steps, so it is not a content edit and takes no lock. All or nothing: 422 if a step is not in this workflow. Returns the workflow's steps in order. Needs WorkflowSteps: Patch" + workflowWriteNeeds,
+			Tags:        tags, Permission: workflowStepsPatch,
+		}, a.SetLayout),
+		server.Register(router, server.Operation{
 			OperationID: "delete-workflow-step", Method: http.MethodDelete, Path: server.WorkflowStepPath,
 			Summary:     "Delete a workflow step",
 			Description: "Removes the step; the steps after it move up one place. 404 as for read. Needs WorkflowSteps: Delete" + workflowWriteNeeds,

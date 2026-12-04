@@ -63,6 +63,7 @@ All under `/api/v1/orgs/{orgID}/workflows/{workflowID}/steps`, with the **`Workf
 | `GET .../{stepID}` | `get-workflow-step` | `WorkflowSteps: Read` |
 | `PATCH .../{stepID}` | `patch-workflow-step` | `WorkflowSteps: Patch` |
 | `DELETE .../{stepID}` (204) | `delete-workflow-step` | `WorkflowSteps: Delete` |
+| `PUT .../steps/layout` | `set-workflow-layout` (see *Graph editor API*) | `WorkflowSteps: Patch` |
 
 `PATCH` takes `name`, `prompt`, `answers`, `skill` and `position`, each kept when omitted. `name`, `answers` and `position` may not be null (422); a null or empty `prompt` or `skill` clears it. `answers` is the whole new list (see *Answers have ids*). `position` moves the step to that place (0 is first) and the steps it passes shift by one; the move and the field changes are one transaction. A place outside `0 .. n-1` is 422. A delete renumbers the steps after it, so positions are always 0, 1, 2 with no gaps (the unique `(workflow_id, position)` constraint is `DEFERRABLE INITIALLY IMMEDIATE`, checked at the end of each statement, so a renumbering is one `UPDATE`). Two people appending at the same moment can take the same position: the loser gets 409 and tries again.
 
@@ -72,7 +73,7 @@ A step of another organization's workflow, or of another workflow of the same or
 
 - `name`: trimmed, 1 to 100 characters, unique in the workflow ignoring case (409). Names are what a person picks when linking (IMM-2030).
 - `prompt`: at most 20000 characters. Empty is allowed: a draft step. Whether an empty prompt may run is a run-time question for the later run issues.
-- `answers`: the ordered answers the step may return, each `{id?, label}`. At most 20, each label trimmed, 1 to 50 characters, no two alike ignoring case (422). **`Any` is reserved** (ignoring case, 422).
+- `answers`: the ordered answers the step may return, each `{id?, label, condition?}`. At most 20, each label trimmed, 1 to 50 characters, no two alike ignoring case (422). **`Any` is reserved** (ignoring case, 422).
 - A NUL character in a name, prompt, answer or description (of a workflow too) is 422: Postgres text cannot hold it, and it would otherwise be a 500.
 - `skill`: a skill name (lowercase letters, digits and single hyphens, at most 64, the agentskills.io rule in `skills.ValidateName`), or empty for none.
 
@@ -82,7 +83,7 @@ Every step has an implicit `Any` output, the fall-through when the agent selects
 
 ### Answers have ids
 
-An answer is a row with a **stable id**, and the step returns `answers: [{id, label}]` in order. Links between steps (IMM-2030) will **key on the answer id**, not on the label: with a plain list of labels a rename could not be told from a delete plus an add, and a link would be lost. On create and on PATCH, `answers` is a list of `{id?, label}`:
+An answer is a row with a **stable id**, and the step returns `answers: [{id, label}]` in order. Links between steps (IMM-2030) will **key on the answer id**, not on the label: with a plain list of labels a rename could not be told from a delete plus an add, and a link would be lost. On create and on PATCH, `answers` is a list of `{id?, label, condition?}` (see *Graph editor API* for the condition):
 
 - an entry **with** an id keeps that answer: its label and its place in the list may change, and the id stays. The id must be one of this step's answers (422 otherwise, also for an id listed twice or an id that was removed earlier);
 - an entry **without** an id is a new answer with a fresh id;
@@ -108,6 +109,35 @@ The picker lists what the person may read: the organization's skills need `Organ
 `WorkflowSteps.svelte` fills the `Steps` section. Every reader sees the steps in order, each with its prompt, its skill, its declared answers and the implicit `Any`, each followed by where it goes (see *Links*). The `canManageWorkflows` roles also get Add a step, Edit, Move up, Move down and Delete with a confirmation. Move up and down are buttons, not drag handles, so they work from a phone and by keyboard. The form edits the name, the prompt, the answers (one field each, with Remove and Add an answer; blank rows are dropped before sending, and an answer being edited keeps its id so a rename is not a delete and an add) and the skill (an input with a datalist). Targets are 44px, one column, so it works at 390px. The server decides: a 403, 409 or 422 is shown in the server's words.
 
 There is no audit event yet for steps either, as for workflows.
+
+## Graph editor API (IMM-3037, story IMM-3033)
+
+Two additions for the canvas editor (`IMM-3033`; migration 000099, renumber at land time). Nothing here changes how a workflow runs: putting the condition into the run-time prompt is the engine story's job.
+
+### Answer condition
+
+Each answer has an optional `condition`: the text telling the agent when to pick it. The column is `workflow_step_answers.condition text NOT NULL DEFAULT ''` (empty means none), at most **1000 characters** (counted as characters, after trimming; 422, and a CHECK in the table). A NUL character is 422. Every answer in every step response carries `condition` (a string, empty when none).
+
+On create and PATCH an entry of `answers` is `{id?, label, condition?}`, and the condition follows the PATCH convention of the other optional fields:
+
+- **omitted** (no `condition` key): an answer with an id **keeps** its stored condition (a rename or a move does not lose it); a new answer has none;
+- **null or an empty string** (or only white space): **clears** it;
+- **a string**: replaces it (trimmed).
+
+The server tells omitted from null by `OmittableNullable` on `AnswerInput.Condition`. `SetWorkflowStepAnswers` replaces a condition only where the caller sent one (a parallel `set_conditions` array), so a client that does not know the field cannot erase it. The list editor (`WorkflowSteps.svelte`) has a condition field under each answer and always sends the condition it holds, so editing a step through it never loses one.
+
+### Canvas position
+
+`workflow_steps.canvas_x` and `canvas_y` are `double precision`, nullable, and **separate from `position`** (the order, which marks the first step). `null` means not placed: the editor lays the card out. A CHECK keeps the pair together (both null or both set) and each within **-100000 to 100000**. Real numbers, so a drag is not rounded. A new step is not placed. The step response has `canvas_x` and `canvas_y` (null when not placed).
+
+`PUT /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/layout` (`set-workflow-layout`, `WorkflowSteps: Patch`, the permission of editing a step) takes `{steps: [{id, x, y}]}` and returns the workflow's steps in order. It is the cheap write of a drag, for one card or many:
+
+- it sets only the two canvas columns: **no `updated_at` or `updated_by`** of the workflow or of the steps changes (a moved card is not a content edit), and the order is untouched, so it takes **no row lock** (the step PATCH, create and delete still do). A PATCH of a step leaves its place alone;
+- 1 to 500 steps, each once, `x` and `y` within the bound (422);
+- **all or nothing**: every id must be a step of this workflow of this organization, else 422 and nothing moves (the query names both, as every step query does, and the handler compares the rows changed with the list). A workflow of another organization is 404;
+- a step left out of the list keeps its place. There is no way to un-place a step through the API yet; the editor never needs it.
+
+`cmd/huddle-go/workflows_test.go` (`TestWorkflowStepRoutesPermissionMatrix`) pins the permission; `server/workflow_graph_db_test.go` pins the rest over Postgres.
 
 ## Links (IMM-2030)
 
