@@ -106,8 +106,11 @@
 		min-height: 44px;
 	}
 
+	/* The editor fills the section: it takes the page's height below the heading, not a fixed box. */
 	.steps {
-		display: grid;
+		display: flex;
+		flex-direction: column;
+		min-height: max(480px, calc(100dvh - 14rem));
 		gap: var(--space-xs, 0.25rem);
 		padding: var(--space-s, 0.5rem);
 		border: var(--edge-width) dashed var(--border);

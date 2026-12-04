@@ -121,6 +121,31 @@ body {
 	font-family: var(--font-body);
 }
 
+/* Text fields, selects and textareas (IMM-3042): tight padding and rounded edges, one change for the whole app. The
+   selector is wrapped in :where() so it has no specificity of its own and a component that styles its own field still
+   wins. Checkboxes, radios and the other non-text inputs keep the browser's look. On a touch screen a field keeps a
+   44px height, so a phone still has a target to hit. */
+:where(
+	input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='image'], [type='hidden']),
+	select,
+	textarea
+) {
+	padding: 0.2rem 0.45rem;
+	border: var(--edge-control) solid var(--border);
+	border-radius: var(--radius-xs);
+	background: var(--surface);
+	color: inherit;
+}
+
+@media (pointer: coarse) {
+	:where(
+		input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset'], [type='image'], [type='hidden']),
+		select
+	) {
+		min-height: var(--touch, 44px);
+	}
+}
+
 /* The palette's heading and code faces (IMM-2802). Controls do not inherit a font by default, and most of the app's
    buttons and fields set `font: inherit` themselves, so this reaches the text a person reads. */
 h1,

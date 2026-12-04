@@ -97,9 +97,10 @@ describe('rendering', () => {
 		expect(outs).toEqual(['a-done', 'a-stuck', 'any']);
 		expect(document.querySelectorAll('[data-node="in"][data-step="s2"]').length).toBe(1);
 		expect(document.querySelectorAll('[data-link="l1"]').length).toBe(1);
-		// The first step is marked, the second can be made first.
-		expect(within(document.querySelector('[data-card="s1"]') as HTMLElement).getByText('Start')).toBeTruthy();
-		expect(screen.getAllByRole('button', { name: /^Make first/ }).length).toBe(1);
+		// The Start node replaces the first step's chip and Make first; it is linked to the first step.
+		expect(document.querySelectorAll('[data-start]').length).toBe(1);
+		expect(document.querySelectorAll('[data-link="start"]').length).toBe(1);
+		expect(screen.queryByRole('button', { name: /^Make first/ })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Output Any of Code' })).toBeTruthy();
 	});
 
@@ -178,23 +179,6 @@ describe('links', () => {
 		expect(links.set).toHaveBeenCalledTimes(1);
 	});
 
-	it('dragging Any to the End node links Any to End (a null target)', async () => {
-		const { links } = stub();
-		mount(true);
-		await ready();
-		const end = node('[data-end]');
-		await dragTo(node('[data-card="s1"] [data-answer="any"]'), { clientX: parseFloat(end.style.left) + 40, clientY: parseFloat(end.style.top) + 40 });
-		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', null, null));
-	});
-
-	it('dropping on empty canvas links nothing', async () => {
-		const { links } = stub();
-		mount(true);
-		await ready();
-		await dragTo(node('[data-answer="a-done"]'), { clientX: 5000, clientY: 5000 });
-		expect(links.set).not.toHaveBeenCalled();
-	});
-
 	it('tapping a link offers Remove link, which deletes that link', async () => {
 		linkList = [linkRow({})];
 		const { links } = stub();
@@ -267,15 +251,12 @@ describe('positions', () => {
 });
 
 describe('steps', () => {
-	it('edits the name inline and makes a card first through position 0', async () => {
+	it('edits the name inline', async () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
 		await fireEvent.change(screen.getByLabelText('Name of step 1'), { target: { value: 'Build' } });
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { name: 'Build' }));
-		await waitFor(() => expect((screen.getByRole('button', { name: /^Make first/ }) as HTMLButtonElement).disabled).toBe(false));
-		await fireEvent.click(screen.getByRole('button', { name: /^Make first/ }));
-		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s2', { position: 0 }));
 	});
 
 	it('opens the prompt in a dialog with a 20000 character limit and saves it', async () => {
@@ -462,5 +443,224 @@ describe('review fixes', () => {
 		const second = vi.mocked(reg.setLayout).mock.calls[1][0][0];
 		expect(second.x).toBeCloseTo(100 + 50, 6);
 		expect(second.y).toBeCloseTo(100 + 25, 6);
+	});
+});
+
+// IMM-3042: the polish pass. Each test names the change it pins; the mutant that breaks it is in the commit message.
+describe('creating on the canvas', () => {
+	const canvas = () => screen.getByTestId('graph');
+
+	it('double-clicking empty canvas creates a step with its input node at that point, then saves its place', async () => {
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.dblClick(canvas(), { clientX: 900, clientY: 500 });
+		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
+		expect(reg.create).toHaveBeenCalledTimes(1);
+		expect(reg.create).toHaveBeenCalledWith({ name: 'Step 3' });
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 900, y: 500 - 26 }]);
+		expect(links.set).not.toHaveBeenCalled();
+	});
+
+	it('a double-click on a card, or by a reader, creates nothing', async () => {
+		const { reg } = stub();
+		const r = mount(true);
+		await ready();
+		await fireEvent.dblClick(node('[data-card="s1"]'), { clientX: 150, clientY: 150 });
+		expect(reg.create).not.toHaveBeenCalled();
+		r.unmount();
+		mount(false);
+		await ready();
+		await fireEvent.dblClick(canvas(), { clientX: 900, clientY: 500 });
+		expect(reg.create).not.toHaveBeenCalled();
+	});
+
+	it('dragging an output to empty canvas creates a step there, linked from that output: one create, one link, one layout write', async () => {
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		await dragTo(node('[data-answer="a-stuck"]'), { clientX: 1500, clientY: 300 });
+		await waitFor(() => expect(links.set).toHaveBeenCalledTimes(1));
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's3');
+		expect(reg.create).toHaveBeenCalledTimes(1);
+		expect(reg.setLayout).toHaveBeenCalledTimes(1);
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 1500, y: 274 }]);
+	});
+
+	it('dropping an output on its own card creates nothing', async () => {
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		await dragTo(node('[data-answer="a-done"]'), { clientX: 200, clientY: 200 });
+		expect(reg.create).not.toHaveBeenCalled();
+		expect(links.set).not.toHaveBeenCalled();
+	});
+});
+
+describe('the Start node', () => {
+	const startOut = () => node('[data-node="out"][data-step="__start"]');
+
+	it('dragging its output to a card makes that card first through position 0', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await dragTo(startOut(), at(node('[data-node="in"][data-step="s2"]')));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s2', { position: 0 }));
+		expect(reg.patch).toHaveBeenCalledTimes(1);
+	});
+
+	it('dragging it to the card that is already first writes nothing', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await dragTo(startOut(), at(node('[data-node="in"][data-step="s1"]')));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(reg.patch).not.toHaveBeenCalled();
+	});
+
+	it('dragging it to empty canvas creates a step there and makes it first', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await dragTo(startOut(), { clientX: 1500, clientY: 300 });
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { position: 0 }));
+		expect(reg.create).toHaveBeenCalledTimes(1);
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 1500, y: 274 }]);
+	});
+
+	it('is moved by its body and its place is kept in this browser, per workflow', async () => {
+		localStorage.removeItem(`huddle.workflow-start.${WF}`);
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		const start = node('[data-start]');
+		const x0 = parseFloat(start.style.left);
+		await fireEvent.pointerDown(node('.start-body'), { clientX: 10, clientY: 10, pointerId: 1 });
+		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 60, clientY: 40, pointerId: 1 });
+		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 60, clientY: 40, pointerId: 1 });
+		expect(parseFloat(start.style.left)).toBe(x0 + 50);
+		expect(JSON.parse(localStorage.getItem(`huddle.workflow-start.${WF}`) ?? 'null')).toEqual({ x: x0 + 50, y: parseFloat(start.style.top) });
+		// It has no row: nothing was written to the server.
+		expect(reg.setLayout).not.toHaveBeenCalled();
+		expect(reg.patch).not.toHaveBeenCalled();
+		localStorage.removeItem(`huddle.workflow-start.${WF}`);
+	});
+
+	it('is shown to a reader, who cannot drag it', async () => {
+		const { reg } = stub();
+		mount(false);
+		await ready();
+		expect(document.querySelector('[data-start]')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Output of Start' })).toBeNull();
+		await dragTo(node('[data-node="out"][data-step="__start"]'), at(node('[data-node="in"][data-step="s2"]')));
+		expect(reg.patch).not.toHaveBeenCalled();
+	});
+});
+
+describe('End', () => {
+	it('has no End node: an unlinked output already ends the run', async () => {
+		stub();
+		mount(true);
+		await ready();
+		expect(document.querySelector('[data-end]')).toBeNull();
+		expect(document.querySelectorAll('[data-node="in"]').length).toBe(2);
+		expect(screen.queryByText('End')).toBeNull();
+	});
+
+	it('“Ends the run” in the output dialog posts a link with a null target, and the output wears an end marker, not a line', async () => {
+		const { links } = stub();
+		mount(true);
+		await ready();
+		const out = node('[data-answer="a-stuck"]');
+		await fireEvent.pointerDown(out, at(out));
+		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
+		await fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 'end' } });
+		expect((screen.getByRole('option', { name: 'Ends the run' }) as HTMLOptionElement).value).toBe('end');
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', null));
+	});
+
+	it('draws an explicit End link as a marker on its output and draws no line for it', async () => {
+		linkList = [linkRow({ id: 'e1', answer_id: 'a-stuck', to_step_id: null })];
+		stub();
+		mount(true);
+		await ready();
+		const card = within(document.querySelector('[data-card="s1"]') as HTMLElement);
+		expect(card.getAllByRole('img', { name: 'Ends the run' }).length).toBe(1);
+		expect(document.querySelector('[data-link="e1"]')).toBeNull();
+		// The marker sits on the output that ends, not on its neighbours.
+		expect(node('[data-answer="a-stuck"]').parentElement?.querySelector('.end-mark')).toBeTruthy();
+		expect(node('[data-answer="a-done"]').parentElement?.querySelector('.end-mark')).toBeNull();
+	});
+});
+
+describe('card controls', () => {
+	it('removes an answer from its own hover control, sending the other answers only', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove answer done of Code' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { answers: [{ id: 'a-stuck', label: 'stuck' }] }));
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('a tap on an output’s label reveals its remove control (touch has no hover)', async () => {
+		stub();
+		mount(true);
+		await ready();
+		const row = node('[data-answer="a-done"]').parentElement as HTMLElement;
+		expect(row.classList.contains('revealed')).toBe(false);
+		await fireEvent.click(within(row).getByText('done'));
+		expect(row.classList.contains('revealed')).toBe(true);
+		await fireEvent.click(within(row).getByText('done'));
+		expect(row.classList.contains('revealed')).toBe(false);
+	});
+
+	it('the corner × deletes the step only after the confirmation', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Code' }));
+		expect(reg.remove).not.toHaveBeenCalled();
+		expect(screen.getByRole('alertdialog', { name: 'Delete Code?' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete step' }));
+		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('s1'));
+	});
+
+	it('cancelling the confirmation deletes nothing', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Check' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		expect(reg.remove).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('the + that adds an output is a small node on the output column, with a name', async () => {
+		stub();
+		mount(true);
+		await ready();
+		const plus = screen.getByRole('button', { name: 'Add an answer to Code' });
+		expect(plus.classList.contains('node')).toBe(true);
+		expect(plus.textContent).toBe('+');
+		expect(plus.parentElement?.classList.contains('plus')).toBe(true);
+	});
+});
+
+describe('the glyph toolbar', () => {
+	it('has an accessible name on every glyph button, for a manager and a reader', async () => {
+		stub();
+		const r = mount(true);
+		await ready();
+		const bar = screen.getByRole('toolbar');
+		for (const name of ['Add a step', 'Zoom out', 'Zoom in', 'Fit']) expect(within(bar).getByRole('button', { name })).toBeTruthy();
+		for (const b of within(bar).getAllByRole('button')) expect((b.getAttribute('aria-label') ?? '').length).toBeGreaterThan(0);
+		r.unmount();
+		mount(false);
+		await ready();
+		const readerBar = screen.getByRole('toolbar');
+		expect(within(readerBar).queryByRole('button', { name: 'Add a step' })).toBeNull();
+		expect(within(readerBar).getAllByRole('button').length).toBe(3);
 	});
 });
