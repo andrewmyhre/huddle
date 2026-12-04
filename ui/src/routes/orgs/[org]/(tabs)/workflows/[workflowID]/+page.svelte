@@ -6,7 +6,7 @@
 	import { organizationHref } from '$lib/routing';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
-	import WorkflowSteps from '$lib/components/WorkflowSteps.svelte';
+	import WorkflowEditor from '$lib/components/WorkflowEditor.svelte';
 
 	/**
 	 * One workflow (IMM-2028, epic IMM-1997). Today it shows the name and the
@@ -70,7 +70,7 @@
 
 		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
 			<h3 id="workflow-steps-heading">Steps</h3>
-			<WorkflowSteps orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} />
+			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} />
 		</section>
 	</div>
 {/if}
