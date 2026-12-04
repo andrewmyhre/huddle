@@ -53,6 +53,9 @@ type mcpStoreQueries interface {
 	// ListProjectMCPToolSelections is the project's restricted servers
 	// (IMM-2870); a server it does not list offers all its tools.
 	ListProjectMCPToolSelections(ctx context.Context, projectID pgtype.UUID) ([]sqlc.ProjectMcpToolSelection, error)
+	// ListProjectBuiltinToolSelections is the project's restricted built-in
+	// servers (IMM-3001); a built-in it does not list offers all its tools.
+	ListProjectBuiltinToolSelections(ctx context.Context, projectID pgtype.UUID) ([]sqlc.ProjectBuiltinToolSelection, error)
 	SetProjectMCPServerStatus(ctx context.Context, arg sqlc.SetProjectMCPServerStatusParams) (int64, error)
 	SetSharedMCPServerStatus(ctx context.Context, arg sqlc.SetSharedMCPServerStatusParams) (int64, error)
 	// ListEnabledPersonalMCPServers and GetUsersBySubject: the personal tier

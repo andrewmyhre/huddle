@@ -40,6 +40,21 @@ type fakeMCPQueries struct {
 	// selections are the project's tool selections by server id (IMM-2870).
 	selections map[pgtype.UUID][]string
 	selErr     error
+	// builtinSelections are the project's built-in tool selections by name (IMM-3001).
+	builtinSelections map[string][]string
+}
+
+func (f *fakeMCPQueries) ListProjectBuiltinToolSelections(_ context.Context, project pgtype.UUID) ([]sqlc.ProjectBuiltinToolSelection, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.selErr != nil {
+		return nil, f.selErr
+	}
+	var out []sqlc.ProjectBuiltinToolSelection
+	for name, tools := range f.builtinSelections {
+		out = append(out, sqlc.ProjectBuiltinToolSelection{ProjectID: project, BuiltinName: name, Tools: tools})
+	}
+	return out, nil
 }
 
 func (f *fakeMCPQueries) ListProjectMCPToolSelections(_ context.Context, project pgtype.UUID) ([]sqlc.ProjectMcpToolSelection, error) {

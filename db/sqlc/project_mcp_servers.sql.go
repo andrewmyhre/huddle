@@ -27,6 +27,24 @@ func (q *Queries) ClearProjectMCPOAuthTokens(ctx context.Context, serverID pgtyp
 	return result.RowsAffected(), nil
 }
 
+const deleteProjectBuiltinToolSelection = `-- name: DeleteProjectBuiltinToolSelection :execrows
+DELETE FROM project_builtin_tool_selections WHERE project_id = $1 AND builtin_name = $2
+`
+
+type DeleteProjectBuiltinToolSelectionParams struct {
+	ProjectID   pgtype.UUID
+	BuiltinName string
+}
+
+// Back to all of the built-in server's tools.
+func (q *Queries) DeleteProjectBuiltinToolSelection(ctx context.Context, arg DeleteProjectBuiltinToolSelectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteProjectBuiltinToolSelection, arg.ProjectID, arg.BuiltinName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteProjectMCPOAuth = `-- name: DeleteProjectMCPOAuth :execrows
 DELETE FROM project_mcp_oauth WHERE server_id = $1
 `
@@ -398,6 +416,39 @@ func (q *Queries) ListEffectiveProjectMCPServers(ctx context.Context, projectID 
 	return items, nil
 }
 
+const listProjectBuiltinToolSelections = `-- name: ListProjectBuiltinToolSelections :many
+SELECT project_id, builtin_name, tools, created_by, created_at, updated_at FROM project_builtin_tool_selections WHERE project_id = $1 ORDER BY builtin_name
+`
+
+// The project's restricted built-in servers (IMM-3001): a built-in with no
+// row offers all its tools.
+func (q *Queries) ListProjectBuiltinToolSelections(ctx context.Context, projectID pgtype.UUID) ([]ProjectBuiltinToolSelection, error) {
+	rows, err := q.db.Query(ctx, listProjectBuiltinToolSelections, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectBuiltinToolSelection
+	for rows.Next() {
+		var i ProjectBuiltinToolSelection
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.BuiltinName,
+			&i.Tools,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectMCPOverrides = `-- name: ListProjectMCPOverrides :many
 SELECT project_id, server_id, enabled, created_by, created_at, updated_at FROM project_mcp_overrides WHERE project_id = $1 ORDER BY server_id
 `
@@ -659,6 +710,29 @@ func (q *Queries) UpdateProjectMCPServer(ctx context.Context, arg UpdateProjectM
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertProjectBuiltinToolSelection = `-- name: UpsertProjectBuiltinToolSelection :exec
+INSERT INTO project_builtin_tool_selections (project_id, builtin_name, tools, created_by)
+VALUES ($1, $2, $3::text[], $4)
+ON CONFLICT (project_id, builtin_name) DO UPDATE SET tools = EXCLUDED.tools, updated_at = now()
+`
+
+type UpsertProjectBuiltinToolSelectionParams struct {
+	ProjectID   pgtype.UUID
+	BuiltinName string
+	Tools       []string
+	CreatedBy   string
+}
+
+func (q *Queries) UpsertProjectBuiltinToolSelection(ctx context.Context, arg UpsertProjectBuiltinToolSelectionParams) error {
+	_, err := q.db.Exec(ctx, upsertProjectBuiltinToolSelection,
+		arg.ProjectID,
+		arg.BuiltinName,
+		arg.Tools,
+		arg.CreatedBy,
+	)
+	return err
 }
 
 const upsertProjectMCPOAuth = `-- name: UpsertProjectMCPOAuth :exec

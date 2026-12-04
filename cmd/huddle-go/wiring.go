@@ -217,6 +217,7 @@ func specDeps(cd app.Deps) deps {
 		tierRules:                server.NewTierPermissionRuleAPI(nil, nil),
 		tierPermissionMode:       server.NewTierPermissionModeAPI(nil, nil),
 		projectHuddleMail:        server.NewProjectHuddleMailAPI(nil, nil),
+		projectBuiltinTools:      server.NewProjectBuiltinMCPToolsAPI(nil, nil),
 		personalMCP:              server.NewPersonalMCPServerAPI(nil, nil),
 		subscriptions:            server.NewClaudeSubscriptionAPI(nil, volumes.ClaudeAuthVolumeName, nil),
 		claudeLogin:              server.NewClaudeLoginAPI(server.ClaudeSubscriptionLogins{}, "", nil),
@@ -498,6 +499,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	d.tierRules = server.NewTierPermissionRuleAPI(pool, log).WithRuleDelivery(d.sessionAPI)
 	d.tierPermissionMode = server.NewTierPermissionModeAPI(pool, log)
 	d.projectHuddleMail = server.NewProjectHuddleMailAPI(pool, log).WithRulesChanged(d.sessionAPI.RevokeRules)
+	d.sessionAPI.WithBuiltinToolSelection(d.mcpStore.BuiltinToolSelection)
+	d.projectBuiltinTools = server.NewProjectBuiltinMCPToolsAPI(pool, log).WithToolLister(d.sessionAPI.BuiltinMCPTools)
 	callback := cfg.MCPOAuthCallbackURL
 	if callback == "" {
 		log.Warn("connecting MCP servers is off: HUDDLE_MCP_OAUTH_CALLBACK_URL is not set, so there is no callback address")

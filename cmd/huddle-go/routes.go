@@ -129,6 +129,8 @@ type deps struct {
 	tierPermissionMode *server.TierPermissionModeAPI
 	// projectHuddleMail is a project's Huddle Mail opt-in (IMM-2755).
 	projectHuddleMail *server.ProjectHuddleMailAPI
+	// projectBuiltinTools is a project's choice of a built-in server's tools (IMM-3001).
+	projectBuiltinTools *server.ProjectBuiltinMCPToolsAPI
 	// personalMCP is the signed-in user's own MCP servers (IMM-2746); its
 	// OAuth routes are on projectMCPOAuth.
 	personalMCP *server.PersonalMCPServerAPI
@@ -266,6 +268,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.tierRules != nil, func() error { return registerTierPermissionRules(router, d.tierRules) }},
 		{d.tierPermissionMode != nil, func() error { return registerTierPermissionMode(router, d.tierPermissionMode) }},
 		{d.projectHuddleMail != nil, func() error { return registerProjectHuddleMail(router, d.projectHuddleMail) }},
+		{d.projectBuiltinTools != nil, func() error { return registerProjectBuiltinTools(router, d.projectBuiltinTools) }},
 		{d.projectMCPOAuth != nil, func() error { return registerMCPOAuth(router, d.projectMCPOAuth) }},
 		{d.tieredMCP != nil, func() error { return registerTieredMCPServers(router, d.tieredMCP) }},
 		{d.projectMCPOAuth != nil, func() error { return registerTieredMCPOAuth(router, d.projectMCPOAuth) }},
@@ -1102,6 +1105,31 @@ func registerProjectMCPServers(router *server.Router, a *server.ProjectMCPServer
 			Description: "all true stores no selection (every tool, today's behaviour). all false with tools stores exactly those names (1 to 500; 422 otherwise). Sessions launched from now on register only the selected tools, and the API refuses a call to any other tool of the server at once, in a running session too; always-allow rules and per-call asks still apply to the tools that remain. Writes an audit event (kind mcp_server, action set or delete, subject the server's name and \"tools\"); clearing a selection that was not stored changes and audits nothing. Needs ProjectMCPServers: Patch in the project (a Project Manager); every token (project, organization and install) is refused.",
 			Tags:        tags, Permission: projectMCPPatch,
 		}, a.PutTools),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// registerProjectBuiltinTools registers a project's choice of a built-in MCP
+// server's tools (IMM-3001), with the permissions of a user server's selection.
+func registerProjectBuiltinTools(router *server.Router, a *server.ProjectBuiltinMCPToolsAPI) error {
+	tags := []string{"project-mcp-servers"}
+	for _, err := range []error{
+		server.Register(router, server.Operation{
+			OperationID: "get-project-builtin-mcp-server-tools", Method: http.MethodGet, Path: server.ProjectBuiltinMCPToolsPath,
+			Summary:     "List a built-in MCP server's tools and the project's selection",
+			Description: "For a built-in server such as huddle_mail, the same answer as the tools route of a registered server: the tools it lists now (empty with tools_error in fixed words while the project has it off) and which of them the project's sessions load: all true is every tool, the default, including ones added later; otherwise selected names the chosen tools. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Read in the project; every token (project, organization and install) is refused.",
+			Tags:        tags, Permission: projectMCPRead,
+		}, a.Get),
+		server.Register(router, server.Operation{
+			OperationID: "put-project-builtin-mcp-server-tools", Method: http.MethodPut, Path: server.ProjectBuiltinMCPToolsPath,
+			Summary:     "Choose which of a built-in MCP server's tools the project's sessions load",
+			Description: "all true stores no selection (every tool, the default). all false with tools stores exactly those names (1 to 500; 422 otherwise). Sessions launched from now on register only the selected tools, and the API refuses a call to any other tool of the server at once, in a running session too. Writes an audit event (kind mcp_server, action set or delete, subject the server's name and \"tools\"); clearing a selection that was not stored changes and audits nothing. 404 for a name that is not a built-in server. Needs ProjectMCPServers: Patch in the project (a Project Manager); every token (project, organization and install) is refused.",
+			Tags:        tags, Permission: projectMCPPatch,
+		}, a.Put),
 	} {
 		if err != nil {
 			return err
