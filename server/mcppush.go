@@ -163,7 +163,7 @@ func (a *SessionAPI) runMCPEntries(ctx context.Context, r *sessionRun) (entries 
 	lookup := withMCPOwner(ctx, owner)
 	owned := false
 	for _, n := range mcpNames(names) {
-		if n == HuddleMailServer {
+		if isBuiltinMCPName(n) {
 			entries = append(entries, mcpEntry{name: n})
 			continue
 		}

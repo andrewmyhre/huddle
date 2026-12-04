@@ -613,7 +613,10 @@ func TestHuddleMailNameIsReserved(t *testing.T) {
 
 func (rig *mcpRig) mailRun(t *testing.T, mail *mailRig, names ...string) (*sessionRun, *fakeLabSession) {
 	t.Helper()
-	rig.runner.huddleMail = mail.h
+	rig.runner.builtins = newBuiltinMCPRegistry()
+	if err := rig.runner.builtins.register(HuddleMailServer, mail.h.builtinMCP()); err != nil {
+		t.Fatal(err)
+	}
 	rig.runner.store = rig.store
 	id, err := newUUID()
 	if err != nil {
@@ -696,7 +699,7 @@ func TestHuddleMailNeedsTheLaunchConfig(t *testing.T) {
 	rig2 := newMCPRig(t)
 	mail2 := newMailRig(t)
 	_, s2 := rig2.mailRun(t, mail2, HuddleMailServer)
-	rig2.runner.huddleMail = nil
+	rig2.runner.builtins = nil
 	s2.send(mcpCallMsg("c2", HuddleMailServer, "send_email", goodArgs))
 	if c2 := s2.waitMCPCall(t, "c2"); c2.GetErrorKind() != harnessv1.McpErrorKind_MCP_ERROR_KIND_NOT_CONFIGURED {
 		t.Fatalf("unwired call = %+v", c2)

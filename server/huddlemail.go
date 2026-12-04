@@ -587,3 +587,25 @@ func backendRefusalText(err error) string {
 	}
 	return "the email backend rejected the message, so nothing was sent"
 }
+
+// builtinMCP adapts HuddleMail to the built-in dispatch (IMM-3000).
+func (h *HuddleMail) builtinMCP() BuiltinMCPServer { return huddleMailBuiltin{h} }
+
+type huddleMailBuiltin struct{ h *HuddleMail }
+
+func (b huddleMailBuiltin) Enabled(ctx context.Context, p pgtype.UUID) (bool, error) {
+	return b.h.Enabled(ctx, p)
+}
+
+func (b huddleMailBuiltin) List(ctx context.Context, p pgtype.UUID) (string, error) {
+	return b.h.List(ctx, p)
+}
+
+func (b huddleMailBuiltin) Call(ctx context.Context, c BuiltinMCPCall) BuiltinMCPResult {
+	res := b.h.Call(ctx, HuddleMailCall{Project: c.Project, Session: c.Session, StartedBy: c.StartedBy, Tool: c.Tool, Args: c.Args})
+	r := BuiltinMCPResult{Text: res.Text, IsError: res.IsError, Notice: res.Notice}
+	if res.Notice != "" {
+		r.NoticeCode = NoticeMailSent
+	}
+	return r
+}
