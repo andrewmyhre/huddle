@@ -111,3 +111,22 @@ Without this config the kind is listed as "needs operator configuration" and can
 **Org level.** `installation_id` and `account_login` are server-set (`readOnly`): only the install callback (IMM-2981) writes them, never a request. Until then the organization shows "Not installed yet". The org PUT accepts an empty config.
 
 **Client.** `github.Client` signs the App JWT (RS256, `iss` the App id, `iat` 60 seconds back, `exp` nine minutes ahead), reads `GET /app/installations/{id}` and mints installation tokens (`POST .../access_tokens`, optionally narrowed by `repositories` and `permissions`). A token is never stored or logged; `Token` prints and marshals as redacted and only `Reveal` returns it. `Test` reports whether the global config is present and, once installed, whether GitHub still answers for the installation.
+
+## Volumes (IMM-3029)
+
+The `volumes` kind (`integrations/volumes`, migration 000092 widens the kind check) gives a project named volumes backed by any storage class the cluster offers, mounted in its sessions at `/mnt/<name>`. Levels: `global` and `project`. An organization installs it with an empty config to turn it on.
+
+**Global config** (`HUDDLE_INTEGRATION_VOLUMES_CONFIG`): `enabled`; `classes`, each `{name, access_mode (default ReadWriteMany), smallest (default 1Gi), largest}`; `org_cap`, the total of all an organization's volumes (kept ones included); `max_volumes`, the most volumes one project may hold, kept ones included (default 10). The kind is registered only where the cluster provisioner supports extra claims and refuses saves and mounts nothing until `enabled` is true. A class is offered when the cluster has it (`volumes.StorageClasses`, which uses the install allow-list) and the global config names it.
+
+**Project config**: `volumes`, each `{name, size, class}`. The name is a DNS label of at most 14 characters, unique in the project. The size is a whole number of bytes (a fractional size such as `1n` is refused, so the cap cannot be slipped under with many tiny claims) between the class's smallest and largest. `class` is an offered class, or `default` (or empty) for the cluster's default, which is resolved to its concrete name on save: a claim never carries an empty class. On an existing or kept volume `default` means the class it was made with. `retained` is server-set (readOnly): volumes taken out whose claim and data are kept until the project is deleted. They count toward the organization cap and the project's volume limit. Re-adding a kept name with the same size and class reattaches the same claim; any other size or class is refused, and so is resizing or moving a volume that is mounted (no resize in v1).
+
+**Capabilities this kind added to the framework**
+
+| Capability | Called | Effect |
+|---|---|---|
+| `ProjectConfigGuard.GuardProjectConfig` | on a project config save, after schema and `Validate`, inside the transaction that holds the organization lock and a share lock on the project row | returns the config to store (so it may set server-set properties) or a `Refusal` (422); any other error is a 502 and stores nothing. The volumes kind checks the limits, sums the organization's volumes over every other project's config (so two saves cannot both fit under the cap), and provisions the claims for new and reattached volumes before the row is stored. Its cluster calls carry a 20 second deadline so a hung API cannot hold the lock. |
+| `ProjectConfigGuard.GuardProjectConfigRemove` | before a project's saved config is removed | refuses while the project holds volumes or kept ones, so the record of kept data is not dropped |
+| `OrganizationRemoveGuard.GuardOrganizationRemove` | before an organization integration is removed, under the organization lock | refuses while any project of the organization holds volumes or kept ones, because removal cascades the project configs (resetting the cap and orphaning the claims). Turning the integration off is not guarded: the row and the configs are kept. |
+| `SessionMounter.SessionMounts` | at session launch (IMM-3030 wires it) | one `Mount` per volume mounted now (never a kept one), claim `project-<id>-vol-<name>`, path `/mnt/<name>` |
+
+Claims are deleted only when the project is deleted (IMM-3030).

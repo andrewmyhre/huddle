@@ -28,3 +28,25 @@ RETURNING id, project_id, integration_id, config, secrets_ciphertext, secrets_ve
 
 -- name: DeleteProjectIntegrationConfig :execrows
 DELETE FROM project_integration_configs WHERE project_id = sqlc.arg(project_id) AND integration_id = sqlc.arg(integration_id);
+
+-- name: ListOtherProjectIntegrationConfigs :many
+-- Every other project's saved config of one organization integration: what an
+-- organization-wide limit (the volumes cap) sums over. Called under the
+-- organization lock a save takes.
+SELECT project_id, config
+FROM project_integration_configs
+WHERE integration_id = sqlc.arg(integration_id) AND project_id <> sqlc.arg(project_id)
+ORDER BY project_id;
+
+-- name: ListProjectConfigsOfIntegration :many
+-- Every project's saved config of one organization integration. The guard that
+-- runs before the integration is removed reads these (removal cascades them).
+SELECT project_id, config
+FROM project_integration_configs
+WHERE integration_id = sqlc.arg(integration_id)
+ORDER BY project_id;
+
+-- name: LockProjectForShare :one
+-- Holds the project row against a concurrent delete for the rest of the
+-- transaction. No rows: the project is gone.
+SELECT id, organization_id FROM projects WHERE id = sqlc.arg(id) FOR SHARE;
