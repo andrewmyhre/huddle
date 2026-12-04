@@ -48,8 +48,8 @@ every palette defines both halves of its colours with `light-dark()`, so System,
   `paletteStore` (`ui/src/lib/palette.svelte.ts`) mirrors `themeStore`: `load` (from `+layout.svelte`), and `set`
   (apply at once, save the palette alone, revert on failure). The first paint can use a fallback font until the
   stylesheet arrives (`display=swap`); the colours never flash.
-- **The control** is the **Theme** entry in the avatar menu (`ui/src/lib/components/AccountMenu.svelte`, a local copy of
-  web-base-ui's menu plus that one item, because the library menu has no slot), opening `PalettePicker.svelte`: a modal
+- **The control** is the **Theme** item in the avatar menu in the side menu footer (`ui/src/lib/components/AvatarPopout.svelte`,
+  the app's only avatar menu since IMM-3063), which closes the popout and opens `PalettePicker.svelte`: a modal
   radio group, name, description and a four-colour swatch for each of the 21, 44px rows.
 - **What the app uses:** `--font-body` on `body`, `--font-head` on `h1`-`h6`, `--font-mono` on `code`, `pre`, `kbd`
   and `samp` and everywhere a rule already read it, and the colour tokens above. The shape tokens are in every rule

@@ -840,16 +840,15 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 	};
 	const bar = () => document.querySelector('header.topbar') as HTMLElement;
 
-	it('on a phone is one row: the Chat, Files and Participants tabs, then the avatar, and no Sessions toggle (IMM-2600)', async () => {
+	it('on a phone is one row: the Chat, Files and Participants tabs, and no Sessions toggle or avatar (IMM-2600)', async () => {
 		viewport(true);
 		await open();
 		await screen.findByTestId('bar-title');
 		const kids = Array.from(bar().children).map((c) => (c.matches('button.toggle') ? 'toggle' : c.matches('[data-testid="bar-tabs"]') ? 'tabs' : c.matches('[data-testid="bar-title"]') ? 'title' : 'account'));
-		// The title, then the tabs (IMM-2667); the account menu is the avatar and what it opens: everything after.
+		// The title, then the tabs (IMM-2667); nothing else (the avatar menu is in the side menu, IMM-3063).
 		expect(kids.slice(0, 2)).toEqual(['title', 'tabs']);
 		expect(kids).not.toContain('toggle');
-		expect(kids.length).toBeGreaterThan(1);
-		expect(kids.slice(2).every((k) => k === 'account')).toBe(true);
+		expect(kids).toEqual(['title', 'tabs']);
 		const tabs = within(bar()).getByRole('navigation', { name: 'Project' });
 		const links = within(tabs).getAllByRole('link');
 		expect(links.map((a) => a.textContent?.trim())).toEqual(['Chat', 'Files', expect.stringMatching(/^Participants/)]);

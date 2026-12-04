@@ -1,8 +1,8 @@
-// The avatar menu's Theme entry and the picker it opens (IMM-2802).
+// The palette picker (IMM-2802); it is opened from the avatar popout's Theme item (IMM-3063).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
-import AccountMenu from './AccountMenu.svelte';
+import PalettePicker from './PalettePicker.svelte';
 import { getMySettings, patchMySettings } from '$lib/api';
 import { paletteStore } from '$lib/palette.svelte';
 import { PALETTES } from '$lib/palette';
@@ -35,39 +35,9 @@ beforeEach(async () => {
 afterEach(cleanup);
 
 async function openPicker() {
-	render(AccountMenu, { props: { user: robin, onSignOut: vi.fn() } });
-	const avatar = screen.getByRole('button', { name: 'Account menu for Robin Vale' });
-	await fireEvent.click(avatar);
-	await fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
-	return { avatar, dialog: screen.getByRole('dialog', { name: 'Theme' }) as HTMLDialogElement };
+	render(PalettePicker, { props: { open: true, onclose: vi.fn() } });
+	return { dialog: screen.getByRole('dialog', { name: 'Theme' }) as HTMLDialogElement };
 }
-
-describe('avatar menu Theme entry', () => {
-	it('sits between Account and Sign out', async () => {
-		render(AccountMenu, { props: { user: robin, onSignOut: vi.fn() } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Account menu for Robin Vale' }));
-		expect(within(screen.getByRole('list')).getAllByRole('button').map((b) => b.textContent)).toEqual(['Account', 'Theme', 'Sign out']);
-	});
-
-	it('opens a labelled modal dialog and closes the menu', async () => {
-		const { avatar, dialog } = await openPicker();
-		expect(dialog.open).toBe(true);
-		expect(dialog.getAttribute('aria-modal')).toBe('true');
-		expect(avatar.getAttribute('aria-expanded')).toBe('false');
-	});
-
-	it('Close and Escape close it and return focus to the avatar', async () => {
-		const { avatar, dialog } = await openPicker();
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
-		expect(dialog.open).toBe(false);
-		expect(document.activeElement).toBe(avatar);
-		await fireEvent.click(avatar);
-		await fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
-		await fireEvent(dialog, new Event('cancel', { cancelable: true }));
-		expect(dialog.open).toBe(false);
-		expect(document.activeElement).toBe(avatar);
-	});
-});
 
 describe('the palette picker', () => {
 	it('offers all 21 as one radio group with Soft checked by default', async () => {

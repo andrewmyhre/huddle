@@ -177,7 +177,7 @@
 						{#if ctrl.addToProjectIn}
 							<form class="newcomer" aria-label="Invite someone who is not in the project" onsubmit={inviteNewcomer}>
 								<label class="find">
-									<span>Someone not in the project: their user id</span>
+									<span>Someone not in the project: their user id (on their Account page)</span>
 									<input type="text" bind:value={newcomer} autocomplete="off" autocapitalize="off" spellcheck="false" disabled={ctrl.busy} />
 								</label>
 								<label class="also">
