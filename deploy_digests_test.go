@@ -27,7 +27,10 @@ const (
 	digestA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	digestU = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	digestH = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-	commit1 = "0123456789abcdef0123456789abcdef01234567"
+	digestT = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	// typeList is what build-catalog-images leaves for deploy-dev (IMM-3053).
+	typeList = "coding=registry.example.com:30500/huddle-go-harness-coding@" + digestT + ",ops=registry.example.com:30500/huddle-go-harness-ops@" + digestT
+	commit1  = "0123456789abcdef0123456789abcdef01234567"
 )
 
 // allSteps is every step of .woodpecker.yml, with its environment kept raw so
@@ -250,7 +253,7 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 			for _, f := range []string{"api.yaml", "ui.yaml", "ingress.yaml"} {
 				writeFile(t, filepath.Join(work, "deploy/dev", f), mustRead(t, "deploy/dev/"+f), 0o644)
 			}
-			for file, body := range map[string]string{".api-image-digest": c.api, ".ui-image-digest": c.ui, ".harness-image-digest": c.har} {
+			for file, body := range map[string]string{".api-image-digest": c.api, ".ui-image-digest": c.ui, ".harness-image-digest": c.har, ".type-images": typeList} {
 				if body != "-" {
 					writeFile(t, filepath.Join(work, file), body+"\n", 0o644)
 				}
@@ -272,6 +275,7 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 			for _, w := range []string{
 				"image: registry.example.com:30500/huddle-go-api@" + digestA,
 				`"registry.example.com:30500/huddle-go-harness-claude@` + digestH + `"`,
+				`HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "` + typeList + `"`,
 			} {
 				if !strings.Contains(api, w) {
 					t.Errorf("rendered api.yaml lacks %q", w)
@@ -284,6 +288,61 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 				if strings.Contains(f, "set-by-pipeline") || strings.Contains(f, commit1) {
 					t.Errorf("a rendered manifest still holds a placeholder or the commit tag")
 				}
+			}
+		})
+	}
+}
+
+// TestDeployDevRendersTheTypeImages (IMM-3053): deploy-dev renders the
+// type=reference list build-catalog-images left into api.yaml, and stops
+// before anything is applied when it is missing or is not a list of
+// digest-pinned images of this registry's huddle-go-harness- repositories. An
+// empty file (every type failed to build) is fine, and so is a partial list;
+// only a missing file or a malformed list stops the deploy.
+func TestDeployDevRendersTheTypeImages(t *testing.T) {
+	script := stepScript(t, "deploy-dev", `TAG="$${CI_COMMIT_SHA}"`, `kubectl -n "$${NAMESPACE}" apply -f "$${OUT}/api.yaml"`) + "\necho OUT=$OUT\n"
+	reg := "registry.example.com:30500/huddle-go-harness-"
+	for name, c := range map[string]struct {
+		list string // "-" means the file is absent
+		ok   bool
+	}{
+		"two types":          {typeList, true},
+		"one type":           {"ops=" + reg + "ops@" + digestT, true},
+		"absent":             {"-", false},
+		"empty":              {"", true},
+		"a tag":              {"ops=" + reg + "ops:latest", false},
+		"another registry":   {"ops=evil.example.com/huddle-go-harness-ops@" + digestT, false},
+		"another repository": {"ops=registry.example.com:30500/other@" + digestT, false},
+		"a short digest":     {"ops=" + reg + "ops@sha256:abc", false},
+		"a trailing comma":   {"ops=" + reg + "ops@" + digestT + ",", false},
+		"an injected line":   {"ops=" + reg + "ops@" + digestT + "\nx=y", false},
+		"an upper-case type": {"Ops=" + reg + "ops@" + digestT, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := t.TempDir()
+			for _, f := range []string{"api.yaml", "ui.yaml", "ingress.yaml"} {
+				writeFile(t, filepath.Join(work, "deploy/dev", f), mustRead(t, "deploy/dev/"+f), 0o644)
+			}
+			files := map[string]string{".api-image-digest": digestA, ".ui-image-digest": digestU, ".harness-image-digest": digestH}
+			if c.list != "-" {
+				files[".type-images"] = c.list
+			}
+			for file, body := range files {
+				writeFile(t, filepath.Join(work, file), body+"\n", 0o644)
+			}
+			env := append([]string{"PATH=" + os.Getenv("PATH"), "CI_COMMIT_SHA=" + commit1, "REGISTRY=registry.example.com:30500"}, stageRenderer(t, work)...)
+			out, code := runSh(t, work, env, script)
+			if !c.ok {
+				if code != 1 || !strings.Contains(out, "type images: build-catalog-images left") || strings.Contains(out, "OUT=") {
+					t.Fatalf("exit %d, want 1 with the type images message and no apply:\n%s", code, out)
+				}
+				return
+			}
+			if code != 0 {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			if api := mustRead(t, filepath.Join(renderedOut(out), "api.yaml")); !strings.Contains(api, `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "`+c.list+`"`) || strings.Contains(api, "types-set-by-pipeline") {
+				t.Errorf("rendered api.yaml does not carry the list:\n%s", api)
 			}
 		})
 	}
@@ -304,7 +363,7 @@ func TestDeployDevRecordsTheDigests(t *testing.T) {
 	writeFile(t, filepath.Join(bin, "kubectl"), "#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done > \"$CALLS\"\n", 0o755)
 	out, code := runSh(t, t.TempDir(), []string{
 		"PATH=" + bin + ":" + os.Getenv("PATH"), "CALLS=" + calls, "NAMESPACE=huddle-go-dev", "TAG=" + commit1,
-		"API_DIGEST=" + digestA, "UI_DIGEST=" + digestU, "HARNESS_DIGEST=" + digestH,
+		"API_DIGEST=" + digestA, "UI_DIGEST=" + digestU, "HARNESS_DIGEST=" + digestH, "TYPE_IMAGES=" + typeList,
 	}, script)
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -320,7 +379,7 @@ func TestDeployDevRecordsTheDigests(t *testing.T) {
 	if err := json.Unmarshal([]byte(args[len(want)]), &patch); err != nil {
 		t.Fatalf("the patch is not JSON: %v\n%s", err, args[len(want)])
 	}
-	if w := map[string]string{"commit": commit1, "api": digestA, "ui": digestU, "harness": digestH}; !reflect.DeepEqual(patch.Data, w) {
+	if w := map[string]string{"commit": commit1, "api": digestA, "ui": digestU, "harness": digestH, "types": typeList}; !reflect.DeepEqual(patch.Data, w) {
 		t.Errorf("patch data = %v, want %v", patch.Data, w)
 	}
 }
@@ -351,8 +410,10 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 		wantExit   int
 		wantMsg    string
 		wantMarker bool // the rendered ui.yaml is the run's commit's, not an older one
+		noTypes    bool // the record is the four old fields: no catalog images
 	}
 	all := digestA + " " + digestU + " " + digestH
+	prodList := "ops=registry.example.com:30500/huddle-go-harness-ops@" + digestT
 	for _, c := range []sc{
 		{name: "the record is the run's commit", rec: "newer", wantMsg: "0 commits behind", wantMarker: true},
 		{name: "the record is older than the run's commit", rec: "recorded", wantMsg: "1 commit(s) behind the run's commit"},
@@ -379,6 +440,9 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 		{name: "a missing digest", rec: "recorded", digests: digestA + " " + digestU, wantExit: 1, wantMsg: "invalid digest"},
 		{name: "a tag in the record", rec: "recorded", digests: "latest " + digestU + " " + digestH, wantExit: 1, wantMsg: "invalid digest"},
 		{name: "image gone from the registry", rec: "recorded", registry: "404", wantExit: 1, wantMsg: "returned 404"},
+		// IMM-3053: the catalog images dev built ride in the record's fifth field.
+		{name: "a record from before catalog images has none", rec: "newer", digests: all, wantMsg: "0 commits behind", wantMarker: true, noTypes: true},
+		{name: "a malformed type list", rec: "recorded", digests: all + " ops=evil/x:latest", wantExit: 1, wantMsg: "the recorded list is malformed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work, bin := t.TempDir(), t.TempDir()
@@ -428,7 +492,7 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 			}
 			digests := c.digests
 			if digests == "" {
-				digests = all
+				digests = all + " " + prodList
 			}
 			deployed := c.deployed
 			if sha, ok := commits[deployed]; ok {
@@ -495,6 +559,18 @@ esac
 				t.Errorf("the checkout is at %s, want the recorded %s", head, rec)
 			}
 			curls := mustRead(t, calls+".curl")
+			if c.noTypes {
+				if api := mustRead(t, filepath.Join(renderedOut(out), "api.yaml")); !strings.Contains(api, `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: ""`) {
+					t.Errorf("a record with no catalog images must render an empty list:\n%s", api)
+				}
+			} else {
+				if w := "/v2/huddle-go-harness-ops/manifests/" + digestT; !strings.Contains(curls, w) {
+					t.Errorf("the registry was not asked about the catalog image %s:\n%s", w, curls)
+				}
+				if api := mustRead(t, filepath.Join(renderedOut(out), "api.yaml")); !strings.Contains(api, `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "`+prodList+`"`) {
+					t.Errorf("rendered api.yaml does not carry the recorded catalog images:\n%s", api)
+				}
+			}
 			for _, w := range []string{"/v2/huddle-go-api/manifests/" + digestA, "/v2/huddle-go-ui/manifests/" + digestU, "/v2/huddle-go-harness-claude/manifests/" + digestH} {
 				if !strings.Contains(curls, w) {
 					t.Errorf("the registry was not asked about %s:\n%s", w, curls)
