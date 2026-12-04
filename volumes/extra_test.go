@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const otherPid = "11111111-2222-4333-8444-555555555555"
@@ -216,5 +217,124 @@ func TestStorageClassesFilteredByAllowList(t *testing.T) {
 		if got, err := k.StorageClasses(ctx); err != nil || len(got) != 0 {
 			t.Errorf("allow-list %q: got %+v, %v; want none", empty, got, err)
 		}
+	}
+}
+
+// TestStorageClassesGetsNamesNeverLists: the API's role may get but not list
+// StorageClasses, so only allow-listed names are fetched, a missing one is
+// skipped, and no list verb is used.
+func TestStorageClassesGetsNamesNeverLists(t *testing.T) {
+	k, client := newKube(t, Config{ExtraStorageClasses: []string{"longhorn", "gone"}},
+		class("longhorn", "driver.longhorn.io", nil, false), class("other", "x", nil, false))
+	got, err := k.StorageClasses(context.Background())
+	if err != nil || len(got) != 1 || got[0].Name != "longhorn" {
+		t.Fatalf("got %+v, %v; want only longhorn", got, err)
+	}
+	fetched := map[string]bool{}
+	for _, a := range client.Actions() {
+		if a.GetResource().Resource != "storageclasses" {
+			continue
+		}
+		if a.GetVerb() != "get" {
+			t.Errorf("verb %q used on storageclasses", a.GetVerb())
+		}
+		if g, ok := a.(k8stesting.GetAction); ok {
+			fetched[g.GetName()] = true
+		}
+	}
+	if fetched["other"] || !fetched["longhorn"] || !fetched["gone"] {
+		t.Errorf("fetched %v", fetched)
+	}
+}
+
+func TestStorageClassDefaultAnnotations(t *testing.T) {
+	std, beta, none := class("std", "p", nil, true), class("beta", "p", nil, false), class("none", "p", nil, false)
+	beta.Annotations = map[string]string{defaultClassBetaAnnotation: "true"}
+	k, _ := newKube(t, Config{ExtraStorageClasses: []string{"std", "beta", "none"}}, std, beta, none)
+	got, _ := k.StorageClasses(context.Background())
+	if len(got) != 3 || got[0].Name != "beta" || !got[0].Default || got[1].Name != "none" || got[1].Default || got[2].Name != "std" || !got[2].Default {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// TestProvisionExtraEmptyClassAfterDefaulting: admission fills in the default
+// class on a claim made with none; re-provisioning with an empty class is not
+// a mismatch, while a named class still is.
+func TestProvisionExtraEmptyClassAfterDefaulting(t *testing.T) {
+	k, client := newKube(t, Config{})
+	ctx := context.Background()
+	v := ExtraVolume{Name: "data", Size: "1Gi"}
+	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{v}); err != nil {
+		t.Fatal(err)
+	}
+	pvc, _ := getClaim(t, client, ExtraClaim(pid, "data"))
+	def := "standard"
+	pvc.Spec.StorageClassName = &def
+	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Update(ctx, pvc, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{v}); err != nil {
+		t.Errorf("empty class vs defaulted claim: %v", err)
+	}
+	v.Class = "other"
+	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{v}); !errors.Is(err, ErrClaimMismatch) {
+		t.Errorf("named class: %v", err)
+	}
+}
+
+// TestProvisionExtraRequiresLabels: a same-named claim without the extra
+// labels would never be deleted, so it is a mismatch.
+func TestProvisionExtraRequiresLabels(t *testing.T) {
+	for name, labels := range map[string]map[string]string{
+		"none":          nil,
+		"no kind":       {ProjectLabel: pid},
+		"no project":    {VolumeKindLabel: VolumeKindExtra},
+		"other project": {ProjectLabel: otherPid, VolumeKindLabel: VolumeKindExtra},
+	} {
+		q := resource.MustParse("1Gi")
+		stray := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: ExtraClaim(pid, "data"), Namespace: ns, Labels: labels},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: q}},
+			},
+		}
+		k, _ := newKube(t, Config{}, stray)
+		err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{{Name: "data", Size: "1Gi"}})
+		if !errors.Is(err, ErrClaimMismatch) {
+			t.Errorf("%s: err = %v, want ErrClaimMismatch", name, err)
+		}
+	}
+}
+
+// TestRemoveExtrasOnlyDeletesExtraShapedNames: a claim that carries the
+// labels but not the project-<id>-vol- name is left alone.
+func TestRemoveExtrasOnlyDeletesExtraShapedNames(t *testing.T) {
+	odd := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "something-else", Namespace: ns,
+		Labels: map[string]string{ProjectLabel: pid, VolumeKindLabel: VolumeKindExtra}}}
+	k, client := newKube(t, Config{}, odd)
+	if err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{extraVol("a")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.RemoveExtras(context.Background(), pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := getClaim(t, client, "something-else"); !ok {
+		t.Error("a labelled claim of another shape was deleted")
+	}
+	if _, ok := getClaim(t, client, ExtraClaim(pid, "a")); ok {
+		t.Error("the extra survived")
+	}
+}
+
+// TestProvisionExtraEquivalentQuantities: 1Gi and 1024Mi are the same size.
+func TestProvisionExtraEquivalentQuantities(t *testing.T) {
+	k, _ := newKube(t, Config{})
+	ctx := context.Background()
+	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{{Name: "a", Size: "1Gi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ProvisionExtra(ctx, pid, []ExtraVolume{{Name: "a", Size: "1024Mi"}}); err != nil {
+		t.Errorf("equivalent quantity: %v", err)
 	}
 }
