@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSession, listSessionEvents, listSessionPage, listRequests, type Session } from '$lib/api';
-import { SessionController, STREAM_BATCH_MS, STREAM_RETRY_AFTER_MS } from './sessionController.svelte';
+import { SessionController, STREAM_BATCH_MS, STREAM_RETRY_AFTER_MS, IDLE_WATCH_MS } from './sessionController.svelte';
 import { SessionEventStream, STREAM_MAX_FAILURES, STREAM_RETRY_MS, RESYNC_MAX, applyMessageDelta } from './eventStream';
 
 vi.mock('$lib/api', async (importOriginal) => {
@@ -297,8 +297,10 @@ describe('session event stream (IMM-2408)', () => {
 		await tick(300);
 		expect(getMock).toHaveBeenCalledTimes(gets + 1);
 		expect(listMock).toHaveBeenCalledTimes(1);
-		await tick(LONG);
-		expect(getMock).toHaveBeenCalledTimes(gets + 1);
+		// Then only the idle watch reads (IMM-3074), one read per IDLE_WATCH_MS, and opens no stream while idle.
+		await tick(IDLE_WATCH_MS * 10);
+		expect(getMock.mock.calls.length - gets).toBeGreaterThanOrEqual(9);
+		expect(getMock.mock.calls.length - gets).toBeLessThanOrEqual(12);
 		expect(FakeES.all).toHaveLength(1);
 		ctrl.destroy();
 	});

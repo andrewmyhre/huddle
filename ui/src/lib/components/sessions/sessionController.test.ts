@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, createSession, setSessionPermissionMode, answerPermission, getSession, listSessionEvents, listSessionPage, stopSession, type Session } from '$lib/api';
-import { SessionController } from './sessionController.svelte';
+import { SessionController, IDLE_WATCH_MS } from './sessionController.svelte';
 
 vi.mock('$lib/api', async (importOriginal) => {
 	const original = await importOriginal<typeof import('$lib/api')>();
@@ -39,11 +39,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
 	vi.useRealTimers();
 });
 
 describe('SessionController poll chain', () => {
-	it('polls every second while live and stops, reloading the list, once it ends', async () => {
+	it('polls every second while live and, once it ends, reloads the list and watches slowly', async () => {
 		const c = conv('a');
 		getMock.mockResolvedValueOnce(detail(c, true)).mockResolvedValueOnce(detail(conv('a', 'idle'), false));
 		const ctrl = new SessionController('p');
@@ -53,8 +54,93 @@ describe('SessionController poll chain', () => {
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(getMock).toHaveBeenCalledTimes(2);
 		expect(listMock).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(5000);
+		// Not every second: an idle session is read at IDLE_WATCH_MS.
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS - 1);
 		expect(getMock).toHaveBeenCalledTimes(2);
+		ctrl.destroy();
+	});
+
+	// IMM-3074: the server stores a notice for an idle session and starts the agent on a goal by itself; the open
+	// view has no stream then, so only a watch shows either.
+	it('an open idle session shows a server-originated event and a run it did not start, without a reload', async () => {
+		const idle = conv('a', 'idle');
+		getMock.mockResolvedValue(detail(idle, false));
+		eventsMock.mockResolvedValue({ events: [], next_after_seq: 0 });
+		const ctrl = new SessionController('p');
+		ctrl.openSession(idle);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ctrl.session?.events).toHaveLength(0);
+		const notice = { seq: 1, kind: 'notice', notice: { code: 'goal_changed', text: 'A set the goal: x' } };
+		eventsMock.mockResolvedValue({ events: [notice], next_after_seq: 1 });
+		getMock.mockResolvedValue(detail(conv('a', 'running'), true));
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS);
+		expect(ctrl.session?.events.map((e) => e.seq)).toEqual([1]);
+		expect(ctrl.session?.session.status).toBe('running');
+		ctrl.destroy();
+	});
+
+	function setHidden(h: boolean) {
+		Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+		document.dispatchEvent(new Event('visibilitychange'));
+	}
+
+	it('the idle watch pauses in a hidden tab and reads at once when it is visible again', async () => {
+		getMock.mockResolvedValue(detail(conv('a', 'idle'), false));
+		const ctrl = new SessionController('p');
+		ctrl.openSession(conv('a', 'idle'));
+		await vi.advanceTimersByTimeAsync(0);
+		setHidden(true);
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS); // the pending timer fires once and does not re-arm
+		const n = getMock.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS * 5);
+		expect(getMock.mock.calls.length).toBe(n);
+		setHidden(false);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(getMock.mock.calls.length).toBe(n + 1);
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS);
+		expect(getMock.mock.calls.length).toBe(n + 2);
+		ctrl.destroy();
+		// The listener is gone with the controller.
+		setHidden(true);
+		setHidden(false);
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS * 3);
+		expect(getMock.mock.calls.length).toBe(n + 2);
+	});
+
+	it.each([401, 403])('a %i ends the idle watch', async (status) => {
+		getMock.mockRejectedValue(new ApiError(status, 'GET x'));
+		const ctrl = new SessionController('p');
+		ctrl.openSession(conv('a', 'idle'));
+		await vi.advanceTimersByTimeAsync(0);
+		const n = getMock.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(120000);
+		expect(getMock.mock.calls.length).toBe(n);
+		ctrl.destroy();
+	});
+
+	it.each(['closeSession', 'destroy'] as const)('no idle watch timer survives %s', async (how) => {
+		getMock.mockResolvedValue(detail(conv('a', 'idle'), false));
+		const ctrl = new SessionController('p');
+		ctrl.openSession(conv('a', 'idle'));
+		await vi.advanceTimersByTimeAsync(0);
+		const n = getMock.mock.calls.length;
+		expect(vi.getTimerCount()).toBeGreaterThan(0);
+		ctrl[how]();
+		// A stale timer would only fire into poll()'s generation guard and read nothing, so count the timers too.
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(IDLE_WATCH_MS * 10);
+		expect(getMock.mock.calls.length).toBe(n);
+		ctrl.destroy();
+	});
+
+	it('a gone session is not watched', async () => {
+		getMock.mockRejectedValue(new ApiError(404, 'gone'));
+		const ctrl = new SessionController('p');
+		ctrl.openSession(conv('a', 'idle'));
+		await vi.advanceTimersByTimeAsync(0);
+		const n = getMock.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(getMock.mock.calls.length).toBeLessThanOrEqual(n + 1);
 		ctrl.destroy();
 	});
 
