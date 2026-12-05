@@ -821,3 +821,22 @@ describe('the toasts', () => {
 		expect(screen.queryByTestId('org-toast')).toBeNull();
 	});
 });
+
+describe('why there is no user (a page waiting on the organizations reads it)', () => {
+	it('is signed-out when /me says nobody, error when /me fails, and cleared once the organizations load', async () => {
+		api.getMe.mockResolvedValue(null);
+		render(Shell);
+		await waitFor(() => expect(orgSelection.noUser).toBe('signed-out'));
+		cleanup();
+		orgSelection.clear();
+		api.getMe.mockRejectedValue(new Error('503'));
+		render(Shell);
+		await waitFor(() => expect(orgSelection.noUser).toBe('error'));
+		cleanup();
+		orgSelection.clear('signed-out');
+		api.getMe.mockReset().mockResolvedValue(me());
+		render(Shell);
+		await waitFor(() => expect(orgSelection.loaded).toBe(true));
+		expect(orgSelection.noUser).toBeNull();
+	});
+});

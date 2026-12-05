@@ -36,6 +36,7 @@
 	import { legacyFilesLink, newSessionHref, NEW_PARAM, PROJECT_PARAM, selectedSessionID, selectedTab, sessionHref, sessionTabHref } from '$lib/sessions';
 	import { userDirectory } from '$lib/userDirectory.svelte';
 	import { orgSelection } from '$lib/orgSelection.svelte';
+	import { takeSignInReturn } from '$lib/signInReturn';
 	import { isOwnPersonal, orgLabel } from '$lib/orgLabel';
 	import NewSessionPane from '$lib/components/NewSessionPane.svelte';
 	import LeftPane from '$lib/components/LeftPane.svelte';
@@ -128,6 +129,12 @@
 				} catch (e) {
 					if (!(e instanceof ApiError && e.status === 403)) throw e;
 				}
+			}
+			// Signed in from a page that sent the visitor to sign in (a shared project or file link): go back there.
+			const back = takeSignInReturn();
+			if (back !== null) {
+				await goto(back, { replaceState: true });
+				return;
 			}
 			view = { kind: 'signed-in', user, organizations };
 			if (organizations === null || organizations.length > 0) {

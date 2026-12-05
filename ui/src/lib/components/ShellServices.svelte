@@ -58,12 +58,12 @@
 		getMe()
 			.then(async (m) => {
 				me = m;
-				if (!m) return orgSelection.clear();
+				if (!m) return orgSelection.clear('signed-out');
 				await loadOrganizations(m.id);
 			})
 			.catch(() => {
 				me = null;
-				orgSelection.clear();
+				orgSelection.clear('error');
 			});
 	});
 

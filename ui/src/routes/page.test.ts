@@ -17,6 +17,7 @@ vi.mock('$lib/api', async (importOriginal) => ({
 import Page from './+page.svelte';
 import { ApiError } from '$lib/api';
 import { orgSelection } from '$lib/orgSelection.svelte';
+import { goto } from '$app/navigation';
 
 const robin = {
 	id: '100000000000000000001',
@@ -57,6 +58,15 @@ describe('landing page: sign-in and first run', () => {
 		expect(screen.queryByRole('button', { name: /Account menu/ })).toBeNull();
 		expect(container.querySelector('header.topbar img.avatar')).toBeNull();
 		expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
+	});
+
+	it('signed in from a shared link: goes back to the link the visitor was asked to sign in from, once', async () => {
+		sessionStorage.setItem('huddle.signInReturn', '/projects/research?tab=files&file=docs%2Fa.md');
+		vi.mocked(goto).mockClear();
+		api.getMe.mockResolvedValue(robin);
+		render(Page);
+		await vi.waitFor(() => expect(goto).toHaveBeenCalledWith('/projects/research?tab=files&file=docs%2Fa.md', { replaceState: true }));
+		expect(sessionStorage.getItem('huddle.signInReturn')).toBeNull();
 	});
 
 	it('an API failure is an error, not a signed-out page', async () => {

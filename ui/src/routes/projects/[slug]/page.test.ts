@@ -485,3 +485,32 @@ describe('the Edit project button beside the name in the phone bar (IMM-3067)', 
 		expect(screen.queryByRole('link', { name: 'Edit project' })).toBeNull();
 	});
 });
+
+describe('nobody signed in (a shared link opened first)', () => {
+	it('offers sign-in to a signed-out visitor instead of loading for good, and remembers the link to come back to', async () => {
+		at('research', '?tab=files&file=docs%2Fa.md');
+		orgSelection.clear('signed-out');
+		render(Page);
+		const link = await screen.findByRole('link', { name: 'Sign in with Google' });
+		expect(screen.queryByText('Loading the project…')).toBeNull();
+		expect(listProjects).not.toHaveBeenCalled();
+		link.addEventListener('click', (e) => e.preventDefault());
+		link.click();
+		expect(sessionStorage.getItem('huddle.signInReturn')).toBe('/projects/research?tab=files&file=docs%2Fa.md');
+	});
+
+	it('says Huddle could not be reached when /me failed, with a retry', async () => {
+		orgSelection.clear('error');
+		render(Page);
+		expect((await screen.findByRole('alert')).textContent).toContain('Could not reach Huddle');
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+		expect(screen.queryByText('Loading the project…')).toBeNull();
+	});
+
+	it('still waits quietly while it is not known yet who is signed in', async () => {
+		orgSelection.clear();
+		render(Page);
+		expect(screen.getByText('Loading the project…')).toBeTruthy();
+		expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
+	});
+});

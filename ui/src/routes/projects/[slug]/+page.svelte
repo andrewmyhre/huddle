@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ApiError, getMe, getProject, listProjects, projectAccess, type Me, type Project } from '$lib/api';
+	import { ApiError, getMe, getProject, listProjects, projectAccess, SIGN_IN_PATH, type Me, type Project } from '$lib/api';
 	import BarTitle from '$lib/components/BarTitle.svelte';
 	import { narrow } from '$lib/narrow.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
@@ -11,6 +11,7 @@
 	import ProjectWorkflows from '$lib/components/ProjectWorkflows.svelte';
 	import ProjectSessions from '$lib/components/ProjectSessions.svelte';
 	import { orgSelection } from '$lib/orgSelection.svelte';
+	import { rememberSignInReturn } from '$lib/signInReturn';
 	import { ORG_PARAM, isMultiOrg, isProjectID, organizationHref, projectEditHref, projectFilesHref, projectPageHref, projectWorkflowsHref, resolveProjectSlug } from '$lib/routing';
 
 	/**
@@ -48,6 +49,15 @@
 
 	let loading = $state(true);
 	let error: string | null = $state(null);
+	/**
+	 * Nobody to load the project for: a signed-out visitor (a shared link opened before signing in) is offered sign-in,
+	 * and comes back to this address after it; a failed /me is an error to retry. Without this the page waited for
+	 * organizations that are never read, and said "Loading the project…" for good.
+	 */
+	const noUser = $derived(orgSelection.noUser);
+	function signIn() {
+		rememberSignInReturn(page.url.pathname + page.url.search);
+	}
 
 	const notFound = 'No such project, or you cannot see it.';
 	/** The link whose `org` has been applied: a later change of the menu's organization is the person's, and wins over the link's. */
@@ -125,7 +135,14 @@
 <ProjectsMenuPane />
 
 <div class="stack">
-	{#if loading}
+	{#if noUser === 'signed-out'}
+		<p class="status">You are not signed in.</p>
+		<!-- A full page load: sign-in is a server redirect, not an app route. -->
+		<a class="button" href={SIGN_IN_PATH} data-sveltekit-reload onclick={signIn}>Sign in with Google</a>
+	{:else if noUser === 'error'}
+		<p class="error" role="alert">Could not reach Huddle. Try again.</p>
+		<button class="button" type="button" onclick={() => location.reload()}>Retry</button>
+	{:else if loading}
 		<p role="status">Loading the project…</p>
 	{:else if error}
 		<p class="error" role="alert">{error}</p>

@@ -191,3 +191,20 @@ describe('the notice for an implicit change (IMM-2796)', () => {
 		}
 	});
 });
+
+describe('noUser', () => {
+	it('is unknown by default, kept by clear(why), and dropped by load and by loadFailed', () => {
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.clear('signed-out');
+		expect(orgSelection.noUser).toBe('signed-out');
+		orgSelection.load('u', [a]);
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.clear('error');
+		expect(orgSelection.noUser).toBe('error');
+		orgSelection.loadFailed('u');
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.clear('error');
+		orgSelection.clear();
+		expect(orgSelection.noUser).toBeNull();
+	});
+});
