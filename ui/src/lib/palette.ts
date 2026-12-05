@@ -6,7 +6,7 @@
  * The choice is stored on the server (user setting `palette`, so it follows them across devices) and applied here by
  * putting data-palette on <html>; palettes.css (generated from the gallery by scripts/gen-palettes.mjs) has one block
  * per palette. `baseline` is the palette app.css had before the picker and has no block: it is app.css itself. With no
- * data-palette at all the page is Soft, the default. The last applied id is cached in localStorage so the next load
+ * data-palette at all the page is Zinc, the default. The last applied id is cached in localStorage so the next load
  * paints it before the settings arrive; app.html carries the inline script that reads it, and palette.test.ts runs
  * that script against this module.
  *
@@ -24,7 +24,7 @@ export type { PaletteInfo };
 export const PALETTES: readonly PaletteInfo[] = PALETTE_LIST;
 export type PaletteId = string;
 
-export const DEFAULT_PALETTE: PaletteId = 'soft';
+export const DEFAULT_PALETTE: PaletteId = 'zinc';
 
 /** localStorage key of the cache. */
 export const PALETTE_KEY = 'huddle.palette';

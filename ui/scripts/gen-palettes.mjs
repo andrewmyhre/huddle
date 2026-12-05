@@ -37,8 +37,8 @@ for (let n = 1; n <= 21; n++) {
 	meta.push({ id, name, description, fonts, page: sw('--page'), surface: sw('--surface'), accent: sw('--accent'), ink: sw('--ink') });
 	// Baseline is the app.css :root palette as it stands: no override block, so it cannot drift from it.
 	if (id === 'baseline') continue;
-	// Soft is the default, so it also answers a page with no data-palette (a boot script that could not run).
-	const sel = id === 'soft' ? `:root[data-palette='soft'],\n:root:not([data-palette])` : `:root[data-palette='${id}']`;
+	// Zinc is the default, so it also answers a page with no data-palette (a boot script that could not run).
+	const sel = id === 'zinc' ? `:root[data-palette='zinc'],\n:root:not([data-palette])` : `:root[data-palette='${id}']`;
 	// A palette with no shadow says `none`, which is not valid inside the comma list app.css builds with it
 	// (`0 6px 20px var(--shadow), var(--shadow-card)` would drop the whole declaration), so it is a zero shadow.
 	const out = decls.map(([k, v]) => [k, k === '--shadow-card' && v === 'none' ? '0 0 0 transparent' : v]);

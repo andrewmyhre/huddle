@@ -21,13 +21,13 @@ function freshDoc(): Document {
 const bars = (doc: Document) => Array.from(doc.querySelectorAll('meta[name="theme-color"]')).map((m) => m.getAttribute('content'));
 
 describe('the palette list', () => {
-	it('has the 21 of the gallery, Baseline first and Soft the default', () => {
+	it('has the 21 of the gallery, Baseline first and Zinc the default', () => {
 		expect(PALETTES).toHaveLength(21);
 		expect(new Set(IDS).size).toBe(21);
 		expect(IDS[0]).toBe('baseline');
-		expect(DEFAULT_PALETTE).toBe('soft');
+		expect(DEFAULT_PALETTE).toBe('zinc');
 		expect(IDS).toContain(DEFAULT_PALETTE);
-		expect(paletteInfo('soft').name).toBe('Soft');
+		expect(paletteInfo('zinc').name).toBe('Zinc');
 	});
 
 	it('has a css block for every palette but Baseline, which is app.css as it stands', () => {
@@ -38,8 +38,10 @@ describe('the palette list', () => {
 		expect(palettesCss.match(/^:root\[data-palette=/gm)).toHaveLength(20);
 	});
 
-	it('answers a page with no data-palette with Soft', () => {
-		expect(palettesCss).toMatch(/:root\[data-palette='soft'\],\n:root:not\(\[data-palette\]\) \{/);
+	it('answers a page with no data-palette with Zinc, and Soft no longer does', () => {
+		expect(palettesCss).toMatch(/:root\[data-palette='zinc'\],\n:root:not\(\[data-palette\]\) \{/);
+		expect(palettesCss.match(/:root:not\(\[data-palette\]\)/g)).toHaveLength(1);
+		expect(palettesCss).toMatch(/:root\[data-palette='soft'\] \{/);
 	});
 
 	it('gives every block the colour, type and shape tokens, with a light and a dark half for colours', () => {
@@ -77,11 +79,11 @@ describe('the cache', () => {
 	beforeEach(() => localStorage.clear());
 
 	it('round trips a palette and reads the default when empty or not a palette', () => {
-		expect(readCachedPalette()).toBe('soft');
+		expect(readCachedPalette()).toBe('zinc');
 		cachePalette('terminal');
 		expect(readCachedPalette()).toBe('terminal');
 		localStorage.setItem(PALETTE_KEY, 'neon');
-		expect(readCachedPalette()).toBe('soft');
+		expect(readCachedPalette()).toBe('zinc');
 	});
 
 	it('survives a store that throws', () => {
@@ -93,7 +95,7 @@ describe('the cache', () => {
 				throw new Error('blocked');
 			}
 		};
-		expect(readCachedPalette(boom)).toBe('soft');
+		expect(readCachedPalette(boom)).toBe('zinc');
 		expect(() => cachePalette('rose', boom)).not.toThrow();
 	});
 });
@@ -190,7 +192,7 @@ describe('the inline script in app.html', () => {
 		}
 	});
 
-	it('leaves no data-palette (so the page is Soft) for nothing cached, a throwing store or no store', () => {
+	it('leaves no data-palette (so the page is Zinc) for nothing cached, a throwing store or no store', () => {
 		for (const c of [{ getItem: () => null }, { getItem: () => '' }, 'throws', 'missing'] as const) {
 			expect(runInline(c).documentElement.hasAttribute('data-palette'), JSON.stringify(c)).toBe(false);
 		}
@@ -200,8 +202,8 @@ describe('the inline script in app.html', () => {
 		for (const bad of ['neon', 'Soft', '', 'constructor', 'hasOwnProperty', '__proto__', '"><script>']) {
 			const doc = runInline({ getItem: (k) => (k === PALETTE_KEY ? bad : null) });
 			expect(doc.documentElement.hasAttribute('data-palette'), bad).toBe(false);
-			// ...and the bars are Soft's, the page's palette.
-			expect(bars(doc), bad).toEqual(paletteInfo('soft').page);
+			// ...and the bars are Zinc's, the page's palette.
+			expect(bars(doc), bad).toEqual(paletteInfo('zinc').page);
 		}
 	});
 
@@ -250,15 +252,15 @@ describe('paletteStore', () => {
 		return { paletteStore, get: vi.mocked(api.getMySettings), patch: vi.mocked(api.patchMySettings) };
 	}
 
-	it('starts on the cache, or Soft', async () => {
+	it('starts on the cache, or Zinc', async () => {
 		const { paletteStore } = await fresh();
-		expect(paletteStore.current).toBe('soft');
+		expect(paletteStore.current).toBe('zinc');
 		localStorage.setItem(PALETTE_KEY, 'forest');
 		vi.resetModules();
 		expect((await import('./palette.svelte')).paletteStore.current).toBe('forest');
 	});
 
-	it('load applies and caches the server palette, and loads Soft fonts even with no cache', async () => {
+	it('load applies and caches the server palette, and loads the chosen fonts even with no cache', async () => {
 		const { paletteStore, get } = await fresh();
 		get.mockResolvedValue({ palette: 'ocean' } as never);
 		await paletteStore.load();
@@ -272,10 +274,10 @@ describe('paletteStore', () => {
 		const { paletteStore, get } = await fresh();
 		get.mockRejectedValue(new Error('offline'));
 		await paletteStore.load();
-		expect(paletteStore.current).toBe('soft');
+		expect(paletteStore.current).toBe('zinc');
 		get.mockResolvedValue({ palette: 'neon' } as never);
 		await paletteStore.load();
-		expect(paletteStore.current).toBe('soft');
+		expect(paletteStore.current).toBe('zinc');
 	});
 
 	it('set applies at once, saves only the palette and caches it', async () => {

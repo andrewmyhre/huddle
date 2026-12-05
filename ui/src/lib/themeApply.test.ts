@@ -95,9 +95,9 @@ describe('the inline script in app.html', () => {
 	it('applies a cached light or dark exactly as applyTheme does', () => {
 		for (const t of ['light', 'dark'] as const) {
 			const got = runInline({ getItem: (k) => (k === THEME_KEY ? t : null) });
-			// With no palette cached the page is Soft, so the bars are Soft's page colours (IMM-2802).
+			// With no palette cached the page is Zinc, so the bars are Zinc's page colours (IMM-2802).
 			const want = freshDoc();
-			applyPalette('soft', want);
+			applyPalette('zinc', want);
 			applyTheme(t, want);
 			expect(got.documentElement.getAttribute('data-theme')).toBe(t);
 			expect(bars(got)).toEqual(bars(want));
@@ -116,8 +116,8 @@ describe('the inline script in app.html', () => {
 		for (const c of cases) {
 			const doc = runInline(c);
 			expect(doc.documentElement.hasAttribute('data-theme'), JSON.stringify(c)).toBe(false);
-			// Not forced: each bar is its own mode's colour of the palette in use, Soft with none cached (IMM-2802).
-			expect(bars(doc)).toEqual(paletteInfo('soft').page);
+			// Not forced: each bar is its own mode's colour of the palette in use, Zinc with none cached (IMM-2802).
+			expect(bars(doc)).toEqual(paletteInfo('zinc').page);
 		}
 	});
 

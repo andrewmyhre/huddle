@@ -18,7 +18,7 @@ VALUES (
     COALESCE(sqlc.narg(show_timestamps)::boolean, false),
     COALESCE(sqlc.narg(launch_on_subscription)::boolean, false),
     COALESCE(sqlc.narg(theme)::text, 'system'),
-    COALESCE(sqlc.narg(palette)::text, 'soft')
+    COALESCE(sqlc.narg(palette)::text, 'zinc')
 )
 ON CONFLICT (user_id) DO UPDATE SET
     show_messages  = COALESCE(sqlc.narg(show_messages)::boolean, user_settings.show_messages),
