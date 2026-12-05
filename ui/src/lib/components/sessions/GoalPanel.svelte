@@ -33,7 +33,7 @@
 	 * may change what, are as they were.
 	 *
 	 * IMM-3069: the dialog is the form, with two buttons only: Set and Clear. The objective and criteria are fields
-	 * prefilled from the pending proposal, else the goal (a cleared goal too, so Set restores it). Set with a proposal
+	 * prefilled from the pending proposal, else the goal; a cleared goal is not prefilled (the fields are empty, IMM-3073). Set with a proposal
 	 * pending approves it when the fields still equal it, else PUTs the edited goal and rejects the proposal so it does
 	 * not linger. Clear rejects a pending proposal and clears an active goal. IMM-3070: the dialog has no Done button: a successful Set or Clear closes it and returns focus to the flag button; an error keeps it open. Escape or a tap on the backdrop closes it too (the only ways for a read-only viewer).
 	 */
@@ -107,9 +107,9 @@
 		untrack(() => void load(pid, sid));
 	});
 
-	// What the fields are prefilled from: the pending proposal, else the goal (cleared too, so Set restores it).
-	const base = $derived(proposal ? { objective: proposal.objective, criteria: proposal.criteria ?? '' } : goal ? { objective: goal.objective, criteria: goal.criteria ?? '' } : { objective: '', criteria: '' });
-	const baseKey = $derived(proposal ? `p|${proposal.proposed_at}|${proposal.objective}|${proposal.criteria ?? ''}` : goal ? `g|${goal.updated_at}|${goal.status}|${goal.objective}|${goal.criteria ?? ''}` : '');
+	// What the fields are prefilled from: the pending proposal, else the goal. A cleared goal is not prefilled (IMM-3073).
+	const base = $derived(proposal ? { objective: proposal.objective, criteria: proposal.criteria ?? '' } : goal && goal.status !== 'cleared' ? { objective: goal.objective, criteria: goal.criteria ?? '' } : { objective: '', criteria: '' });
+	const baseKey = $derived(proposal ? `p|${proposal.proposed_at}|${proposal.objective}|${proposal.criteria ?? ''}` : goal && goal.status !== 'cleared' ? `g|${goal.updated_at}|${goal.status}|${goal.objective}|${goal.criteria ?? ''}` : '');
 	let seeded = { key: '', objective: '', criteria: '' };
 	function seed() {
 		objective = base.objective;
