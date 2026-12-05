@@ -14,6 +14,7 @@
 		permissionResolutions,
 		questionAskedOf,
 		questionResolutions,
+		type AgentEventJSON,
 		type FoldedCall,
 		type StreamEntry
 	} from '$lib/agentEvent';
@@ -262,6 +263,18 @@
 		}
 	}
 
+	/** A goal notice (IMM-3071): a change of the session's goal, whoever made it. They name who and what in their own text. */
+	function isGoalNotice(x: StreamEntry): boolean {
+		if (x.type !== 'notice') return false;
+		const code = ((x.json as LabEvent | undefined)?.event as AgentEventJSON | undefined)?.notice?.code;
+		return code === 'goal_changed' || code === 'goal_proposed' || code === 'goal_stop_limit';
+	}
+
+	/** The criteria, evidence or reason behind a goal notice, shown when its row is expanded. */
+	function goalDetailOf(x: StreamEntry): string {
+		return isGoalNotice(x) ? (((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice?.detail ?? '') : '';
+	}
+
 	function oneLineOf(s: string): string {
 		return s.replace(/\s+/g, ' ').trim();
 	}
@@ -391,7 +404,7 @@
 				class="entry {x.source === 'event' ? 'event' : 'msg'}"
 				data-key={x.key}
 				data-type={x.type}
-				data-tone={x.type === 'repo_clone' && x.result?.failed ? 'error' : tone(x.type)}
+				data-tone={x.type === 'repo_clone' && x.result?.failed ? 'error' : isGoalNotice(x) ? 'goal' : tone(x.type)}
 				data-kind={x.source === 'event' ? x.kind : undefined}
 				data-turn={x.turn ?? undefined}
 			>
@@ -404,7 +417,9 @@
 						onclick={() => toggle(x.key)}>{expanded ? '▾' : '▸'}</button
 					>
 					{@render clock(x.at, true)}
-					<span class="type">{x.type}</span>
+					<span class="type"
+						>{#if isGoalNotice(x)}<svg class="goalflag" data-testid="goal-notice-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M6 21V4" /><path d="M6 4h11l-2.5 4 2.5 4H6" /></svg>{/if}{x.type}</span
+					>
 					{#if senderOf(x)}
 						<span class="author" title={userDirectory.title(senderOf(x))}>{userDirectory.author(senderOf(x), meID)}</span>
 					{/if}
@@ -536,6 +551,7 @@
 						{/each}
 					</ol>
 				{:else if expanded}
+					{#if goalDetailOf(x)}<p class="goaldetail" data-testid="goal-notice-detail">{goalDetailOf(x)}</p>{/if}
 					<div class="jsonbox">
 						<CopyButton text={JSON.stringify(x.json, null, 2)} label={`Copy event JSON of ${x.type}`} />
 						<pre class="json">{JSON.stringify(x.json, null, 2)}</pre>
@@ -590,6 +606,23 @@
 	}
 	.entry[data-tone='state'] {
 		--tone: var(--tone-pink);
+	}
+	.entry[data-tone='goal'] {
+		--tone: var(--tone-teal);
+	}
+	.goaldetail {
+		margin: 0.25rem 0 0.25rem 1.5rem;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.goalflag {
+		vertical-align: -2px;
+		margin-right: 0.25rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		stroke-linejoin: round;
 	}
 	.entry[data-tone='error'] {
 		--tone: var(--tone-red);

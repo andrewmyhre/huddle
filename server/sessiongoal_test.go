@@ -133,6 +133,7 @@ func (rig *convAPIRig) goalVersion(t *testing.T, id string) time.Time {
 func goalRig(t *testing.T) (*convAPIRig, Conversation) {
 	t.Helper()
 	rig := newConvAPIRig(t, nil)
+	rig.nameTheCaller()
 	c := rig.create(t, "hello")
 	rig.waitTurns(t, c.ID, 1)
 	return rig, c
@@ -255,7 +256,7 @@ func TestGoalChangesStoreANoticeAndWakeTheStream(t *testing.T) {
 		t.Fatal("clear failed")
 	}
 	got := rig.goalNotices(t, c.ID)
-	if len(got) != 2 || got[0] != "Goal set: ship the thing" || got[1] != "Goal cleared" {
+	if len(got) != 2 || got[0] != goalTester+" set the goal: ship the thing" || got[1] != goalTester+" cleared the goal" {
 		t.Fatalf("goal notices = %q, want set then cleared", got)
 	}
 }
@@ -348,7 +349,7 @@ func TestRecordGoalOutcome(t *testing.T) {
 	default:
 		t.Fatal("recording an outcome did not wake the streams")
 	}
-	if got := rig.goalNotices(t, c.ID); got[len(got)-1] != "Goal blocked: need creds" {
+	if got := rig.goalNotices(t, c.ID); got[len(got)-1] != "The agent reported the goal blocked: need creds" {
 		t.Fatalf("notices = %q", got)
 	}
 	// A recorded outcome is not overwritten, and a cleared goal is not revived.

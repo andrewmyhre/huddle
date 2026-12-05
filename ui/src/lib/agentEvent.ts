@@ -19,7 +19,7 @@ import { backgroundWaitText } from '$lib/sessions';
 export type AgentEventJSON = {
 	hello?: { harness_kind?: string; harness_version?: string };
 	/** A server notice (IMM-2464): something about the launch, such as egress it could not apply. */
-	notice?: { code?: string; text?: string };
+	notice?: { code?: string; text?: string; action?: string; actor?: string; detail?: string };
 	/** What became of one linked repository's clone at launch (IMM-3041). */
 	repo_clone?: { repository?: string; path?: string; status?: string; reason?: string };
 	agent_event?: {

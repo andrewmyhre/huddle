@@ -524,6 +524,13 @@ func (a *ProjectEgressAPI) internal(ctx context.Context, what string, err error)
 type SessionNotice struct {
 	Code string `json:"code"`
 	Text string `json:"text"`
+	// Action, Actor and Detail are set by the goal notices (IMM-3071) and
+	// left out of every other: what happened (set, changed, cleared, approved,
+	// rejected, proposed, met, blocked), the subject of the person who did it
+	// (empty for the agent) and the criteria or evidence behind the text.
+	Action string `json:"action,omitempty"`
+	Actor  string `json:"actor,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // The notice codes of a launch's egress.

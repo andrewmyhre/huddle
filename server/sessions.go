@@ -758,6 +758,10 @@ func (a *SessionAPI) Create(ctx context.Context, in *CreateConversationInput) (*
 		}
 		return nil, huma.Error503ServiceUnavailable(errSessionsUnavailable.Error())
 	}
+	if b.Goal != nil {
+		// The goal given at create is a person's setting of it too (IMM-3071), recorded as a PUT records it.
+		a.personGoalNotice(ctx, row, by, GoalActionSet, "set the goal: "+goalObjective, goalCriteria)
+	}
 	out := &ConversationCreatedOutput{}
 	out.Body.Conversation = a.fromRow(row, r)
 	out.Body.Message = sessionMessageFromPrompt(first)

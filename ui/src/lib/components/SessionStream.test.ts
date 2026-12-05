@@ -239,6 +239,59 @@ describe('message extras (IMM-2403)', () => {
 	});
 });
 
+describe('SessionStream goal notices (IMM-3071)', () => {
+	const goalTexts: [string, string, string][] = [
+		['goal_changed', 'Ada set the goal: ship v1', 'set'],
+		['goal_changed', 'Ada changed the goal: ship v2', 'changed'],
+		['goal_changed', 'Ada cleared the goal', 'cleared'],
+		['goal_changed', "Ada approved the agent's goal: ship v3", 'approved'],
+		['goal_proposed', "Ada rejected the agent's proposed goal", 'rejected'],
+		['goal_proposed', 'The agent proposed a goal: ship v4', 'proposed'],
+		['goal_changed', 'The agent reported the goal met', 'met'],
+		['goal_changed', 'The agent reported the goal blocked: no creds', 'blocked']
+	];
+	it('shows every goal change as a visible entry with its text and a flag icon', () => {
+		const events = goalTexts.map(([code, text, action], i) => ({ seq: i + 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code, text, action } } }) as unknown as LabEvent);
+		const { container } = render(SessionStream, { entries: stream([], events) });
+		const rows = [...container.querySelectorAll('li[data-type="notice"]')];
+		expect(rows).toHaveLength(goalTexts.length);
+		rows.forEach((row, i) => {
+			expect(row.textContent).toContain(goalTexts[i][1]);
+			expect(row.getAttribute('data-tone')).toBe('goal');
+			expect(row.querySelector('[data-testid="goal-notice-icon"]')).not.toBeNull();
+		});
+	});
+
+	it('shows a goal notice stop limit with the goal flag and tone, not the error tone', () => {
+		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'goal_stop_limit', text: 'Goal not confirmed: x' } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [notice]) });
+		const row = container.querySelector('li[data-type="notice"]');
+		expect(row?.getAttribute('data-tone')).toBe('goal');
+		expect(row?.querySelector('[data-testid="goal-notice-icon"]')).not.toBeNull();
+	});
+
+	it('shows the criteria or evidence of a goal notice, line breaks kept, when its row is expanded', async () => {
+		const detail = 'tests pass\nPR open';
+		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'goal_changed', text: 'Ada set the goal: ship', detail } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [notice]) });
+		expect(container.querySelector('[data-testid="goal-notice-detail"]')).toBeNull();
+		await fireEvent.click(container.querySelector('li[data-type="notice"] button.arrow') as HTMLElement);
+		const shown = container.querySelector('[data-testid="goal-notice-detail"]');
+		expect(shown?.textContent).toBe(detail);
+		const { readFileSync } = await import('node:fs');
+		const css = readFileSync('src/lib/components/SessionStream.svelte', 'utf8');
+		expect(css).toMatch(/\.goaldetail \{[^}]*white-space: pre-wrap/);
+	});
+
+	it('gives another notice no flag icon and keeps its warning tone', () => {
+		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'egress_unavailable', text: 'x' } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [notice]) });
+		const row = container.querySelector('li[data-type="notice"]');
+		expect(row?.querySelector('[data-testid="goal-notice-icon"]')).toBeNull();
+		expect(row?.getAttribute('data-tone')).toBe('error');
+	});
+});
+
 describe('SessionStream server notices (IMM-2464)', () => {
 	it('shows a notice as a warning row with its text', () => {
 		const text = 'This launch has none of the project\'s 2 egress allow-list entries: egress discovery is still reading the cluster.';

@@ -33,6 +33,7 @@ func goalRunRigHeld(t *testing.T) *convAPIRig {
 func goalRunRigWith(t *testing.T, plan *sessionPlan) *convAPIRig {
 	t.Helper()
 	rig := newConvAPIRig(t, plan)
+	rig.nameTheCaller()
 	rig.api.wireGoal()
 	rig.api.runner.afterLaunch = rig.api.catchUpGoal
 	return rig
@@ -201,7 +202,7 @@ func TestHarnessOutcomeIsRecordedWithItsVersion(t *testing.T) {
 		t.Fatalf("goal after a blocked report = %+v", g)
 	}
 	got := rig.goalNotices(t, c.ID)
-	if got[len(got)-1] != "Goal blocked: needs the prod key" {
+	if got[len(got)-1] != "The agent reported the goal blocked: needs the prod key" {
 		t.Fatalf("notices = %q", got)
 	}
 }
