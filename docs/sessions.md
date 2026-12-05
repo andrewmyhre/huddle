@@ -2234,7 +2234,11 @@ makes the served document say `text/event-stream` on its 200.
   When it is not live, the stream sends what is left and then `end`. So an
   `idle` session with a run in flight keeps the stream open for the next
   message; an `idle` one with no run here (after its harness ended) ends it, and
-  a client that sends a message opens a new stream from its last id.
+  a client that sends a message opens a new stream from its last id. The server
+  also stores events for such a session on its own (a goal notice, the prompt it
+  sends for a goal, another person's message), and an ended stream cannot carry
+  them, so the web client keeps reading an open session that is not live every 3
+  s (`IDLE_WATCH_MS`, IMM-3074) and opens a stream when that read finds a run.
 - **Re-authorization.** The stream outlives the request that was authorized, so
   on every heartbeat (15s) it replays the request's Cookie and Authorization
   headers through the same session middleware, bearer middleware and guard
@@ -2305,7 +2309,9 @@ connection, reconnect after 2 s (4 s for the next in a row) from the last
 seq. Three failures in a row, no `EventSource`, or a constructor that
 throws, fall back to polling every second, doubling after each failed read
 up to 30 s and back to 1 s on success; the stream is tried again 30 s later.
-`skipped` frames only advance the cursor. Closing or switching the
+A session that is not live is read every 3 s by the same controller (not
+for a gone one; doubling after failed reads), so server-originated events show
+without a reload. `skipped` frames only advance the cursor. Closing or switching the
 session closes the stream. Tests: `sessionStream.test.ts`.
 
 Tests are in `server/sessionstream_test.go`.
