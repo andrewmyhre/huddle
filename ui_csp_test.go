@@ -22,7 +22,7 @@ var wantCSP = []string{
 	"worker-src 'self'",
 	"object-src 'none'",
 	"base-uri 'self'",
-	"form-action 'self'",
+	"form-action 'self' https://github.com", // the GitHub App manifest form posts to github.com (IMM-3040, IMM-3076)
 	"frame-ancestors 'none'",
 }
 
@@ -48,13 +48,15 @@ func TestUICSP(t *testing.T) {
 	if got, want := m[1], strings.Join(wantCSP, "; "); got != want {
 		t.Errorf("CSP = %q\nwant  %q", got, want)
 	}
-	// The remote origins are the owner's Google avatar (IMM-2550) and the palette web fonts, the Google Fonts
-	// stylesheet host in style-src and the font file host in font-src (IMM-2802); any other scheme-bearing source is a loosening.
-	if got := strings.Count(m[1], "https:"); got != 3 ||
+	// The remote origins are the owner's Google avatar (IMM-2550), the palette web fonts, the Google Fonts
+	// stylesheet host in style-src and the font file host in font-src (IMM-2802), and github.com in form-action for
+	// the GitHub App manifest post (IMM-3076); any other scheme-bearing source is a loosening.
+	if got := strings.Count(m[1], "https:"); got != 4 ||
 		!strings.Contains(m[1], "img-src 'self' data: blob: https://lh3.googleusercontent.com") ||
 		!strings.Contains(m[1], "style-src 'self' https://fonts.googleapis.com;") ||
-		!strings.Contains(m[1], "font-src 'self' https://fonts.gstatic.com;") {
-		t.Errorf("CSP must name https: exactly three times (avatar in img-src, fonts.googleapis.com in style-src, fonts.gstatic.com in font-src); found %d", got)
+		!strings.Contains(m[1], "font-src 'self' https://fonts.gstatic.com;") ||
+		!strings.Contains(m[1], "form-action 'self' https://github.com;") {
+		t.Errorf("CSP must name https: exactly four times (avatar in img-src, fonts.googleapis.com in style-src, fonts.gstatic.com in font-src, github.com in form-action); found %d", got)
 	}
 	for _, bad := range []string{"unsafe-inline", "unsafe-eval", "*", "http:"} {
 		if strings.Contains(m[1], bad) {

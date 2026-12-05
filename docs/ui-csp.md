@@ -26,7 +26,7 @@ The UI is a SvelteKit static build served by nginx (`deploy/ui.Dockerfile`, `dep
 | `worker-src` | `'self'` | The service worker, `/service-worker.js`. |
 | `object-src` | `'none'` | No plugins. |
 | `base-uri` | `'self'` | An injected `<base>` cannot redirect relative URLs. |
-| `form-action` | `'self'` | The UI's forms are handled in JS. Google sign-in is a navigation to `/auth/google` (then a redirect to Google), and navigations and redirects are not governed by `form-action` or `connect-src`. |
+| `form-action` | `'self' https://github.com` | `https://github.com` because *Create GitHub App* (IMM-3040) must post the App manifest to GitHub as a real form submission, which `'self'` alone blocked with no visible error (IMM-3076); github.com is the only host it posts to, for an account or an organization owner. Otherwise the UI's forms are handled in JS. Google sign-in is a navigation to `/auth/google` (then a redirect to Google), and navigations and redirects are not governed by `form-action` or `connect-src`. |
 | `frame-ancestors` | `'none'` | The UI cannot be framed (clickjacking). |
 
 Not set: `upgrade-insecure-requests` (TLS ends at Cloudflare) and `X-Frame-Options` (`frame-ancestors` covers it).
