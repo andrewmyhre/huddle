@@ -35,7 +35,7 @@
 	 * IMM-3069: the dialog is the form, with two buttons only: Set and Clear. The objective and criteria are fields
 	 * prefilled from the pending proposal, else the goal (a cleared goal too, so Set restores it). Set with a proposal
 	 * pending approves it when the fields still equal it, else PUTs the edited goal and rejects the proposal so it does
-	 * not linger. Clear rejects a pending proposal and clears an active goal. (ModalDialog's own Done is dialog chrome.)
+	 * not linger. Clear rejects a pending proposal and clears an active goal. IMM-3070: the dialog has no Done button: a successful Set or Clear closes it and returns focus to the flag button; an error keeps it open. Escape or a tap on the backdrop closes it too (the only ways for a read-only viewer).
 	 */
 	let {
 		client,
@@ -170,6 +170,13 @@
 	const savedKey = () => `${proposal?.proposed_at}|${objective.trim()}|${criteria.trim()}`;
 	const unchanged = $derived(!proposal && !!goal && goal.status !== 'cleared' && objective.trim() === goal.objective.trim() && criteria.trim() === (goal.criteria ?? '').trim());
 
+	/** A change went through: close the dialog and give focus back to the flag button. */
+	async function finish() {
+		open = false;
+		await tick();
+		opener?.focus();
+	}
+
 	async function set() {
 		if (invalid || busy || unchanged) return;
 		const shown = proposal;
@@ -197,6 +204,7 @@
 					proposal = null;
 				}
 			}
+			void finish();
 		} catch (e) {
 			if (phase === 'dismiss the proposal' && !(e instanceof ApiError && (e.status === 403 || e.status === 409))) error = 'Saved the goal, but could not dismiss the proposal.';
 			else fail(e, phase);
@@ -221,6 +229,7 @@
 				++seq;
 				goal = got;
 			}
+			void finish();
 		} catch (e) {
 			fail(e, 'clear the goal');
 		} finally {
@@ -279,7 +288,7 @@
 			{:else if goal}<span class="dot" data-testid="goal-dot" data-status={goal.status} data-shape={SHAPES[goal.status]} aria-hidden="true">{MARKS[goal.status]}</span>{/if}
 		</button>
 	</span>
-	<ModalDialog bind:open {opener} title="Session goal" titleID={`goal-title-${sessionID}`} testid="goal-backdrop">
+	<ModalDialog bind:open {opener} title="Session goal" titleID={`goal-title-${sessionID}`} testid="goal-backdrop" closeButton={false}>
 	<section class="goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
 		<p class="state">Status: <span data-testid="goal-status" data-status={goal?.status ?? 'none'}>{goal ? LABELS[goal.status] : 'No goal'}</span></p>
 		{#if outcome}<p class="text outcome" data-testid="goal-outcome"><strong>{goal?.status === 'met' ? 'Evidence.' : 'Reason.'}</strong> {outcome}</p>{/if}

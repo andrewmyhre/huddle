@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import GoalPanel from './GoalPanel.svelte';
 import GoalPanelHarness from './GoalPanelHarness.svelte';
+import ModalDialogHarness from './ModalDialogHarness.svelte';
 import GoalBesideModeHarness from './GoalBesideModeHarness.svelte';
 import { ApiError } from '$lib/api';
 import type { GoalProposal, SessionGoal } from '$lib/api/goal';
@@ -111,6 +112,8 @@ describe('GoalPanel, the dialog form (IMM-3069)', () => {
 		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
 		await fireEvent.click(setBtn());
 		await waitFor(() => expect(api.set).toHaveBeenCalledWith(undefined, 'p1', 's1', { objective: 'Ship the parser', criteria: 'old' }));
+		// A successful Set closes the dialog (IMM-3070): open it again.
+		await fireEvent.click(screen.getByTestId('goal-button'));
 		await fireEvent.input(crit(), { target: { value: 'new criteria' } });
 		await fireEvent.click(setBtn());
 		await waitFor(() => expect(api.set).toHaveBeenLastCalledWith(undefined, 'p1', 's1', { objective: 'Ship the parser', criteria: 'new criteria' }));
@@ -122,6 +125,8 @@ describe('GoalPanel, the dialog form (IMM-3069)', () => {
 		await waitFor(() => expect(clearBtn().disabled).toBe(false));
 		await fireEvent.click(clearBtn());
 		await waitFor(() => expect(api.clear).toHaveBeenCalledWith(undefined, 'p1', 's1'));
+		// A successful Clear closes the dialog (IMM-3070): open it again to read the new state.
+		await fireEvent.click(screen.getByTestId('goal-button'));
 		await waitFor(() => expect(screen.getByTestId('goal-status').textContent).toBe('Cleared'));
 		expect(panelButtons()).toEqual(['Set', 'Clear']);
 		// The cleared goal's text stays in the fields, so Set restores it.
@@ -291,7 +296,7 @@ describe('GoalPanel, the button (IMM-3068)', () => {
 		await fireEvent.click(await screen.findByTestId('goal-button'));
 		expect(screen.getByTestId('goal-proposal-dot')).toBeTruthy();
 		expect(within(dialog()).getByTestId('proposal-readonly')).toBeTruthy();
-		expect(within(dialog()).queryAllByRole('button').filter((b) => b.textContent !== 'Done')).toHaveLength(0);
+		expect(within(dialog()).queryAllByRole('button')).toHaveLength(0);
 	});
 
 	it('has no button for a viewer who may not manage when there is nothing to read', async () => {
@@ -340,9 +345,9 @@ describe('GoalPanel, focus when the goal goes away (IMM-3068)', () => {
 		render(GoalBesideModeHarness, { props: { api, canManage: false, push: ['goal_changed'] } as never });
 		const button = await screen.findByTestId('goal-button');
 		await fireEvent.click(button);
-		const done = within(screen.getByTestId('goal-backdrop')).getAllByRole('button').at(-1)!;
-		done.focus();
-		expect(document.activeElement).toBe(done);
+		const box = within(screen.getByTestId('goal-backdrop')).getByRole('dialog');
+		box.focus();
+		expect(document.activeElement).toBe(box);
 		api.get.mockResolvedValue({ goal: null, proposal: null });
 		await fireEvent.click(screen.getByRole('button', { name: 'push goal_changed' }));
 		await waitFor(() => expect(screen.queryByTestId('goal-button')).toBeNull());
@@ -522,5 +527,104 @@ describe('GoalPanel, a proposed goal (IMM-3060, IMM-3069)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'push goal_proposed' }));
 		await screen.findByTestId('goal-proposal');
 		expect(api.get).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('GoalPanel, no Done button; Set and Clear close the dialog (IMM-3070)', () => {
+	const flag = () => screen.getByTestId('goal-button');
+	const dialog = () => screen.getByTestId('goal-backdrop');
+	const shut = () => (screen.getByTestId('goal-backdrop') as HTMLElement).hidden;
+
+	it('has no Done button, though ModalDialog still draws one for its other users', async () => {
+		await mount(fakeApi(goal()));
+		await screen.findByTestId('goal-status');
+		expect(within(dialog()).queryByRole('button', { name: 'Done' })).toBeNull();
+		cleanup();
+		render(ModalDialogHarness, { props: {} as never });
+		expect(within(screen.getByTestId('md-backdrop')).getByRole('button', { name: 'Done' })).toBeTruthy();
+	});
+
+	it('closes on a successful Set and focuses the flag button', async () => {
+		const api = fakeApi(goal());
+		await mount(api);
+		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		await fireEvent.input(obj(), { target: { value: 'Ship it faster' } });
+		await fireEvent.click(setBtn());
+		await waitFor(() => expect(shut()).toBe(true));
+		await waitFor(() => expect(document.activeElement).toBe(flag()));
+		expect(api.set).toHaveBeenCalledTimes(1);
+	});
+
+	it('closes when Set approves a proposal, and when it PUTs then rejects one', async () => {
+		const a = fakeApi(null, proposal());
+		await mount(a);
+		await waitFor(() => expect(obj().value).toBe('Ship the parser and the lexer'));
+		await fireEvent.click(setBtn());
+		await waitFor(() => expect(shut()).toBe(true));
+		expect(a.approve).toHaveBeenCalled();
+		cleanup();
+		const b = fakeApi(null, proposal());
+		await mount(b);
+		await waitFor(() => expect(obj().value).toBe('Ship the parser and the lexer'));
+		await fireEvent.input(obj(), { target: { value: 'Something else' } });
+		await fireEvent.click(setBtn());
+		await waitFor(() => expect(shut()).toBe(true));
+		expect(b.set).toHaveBeenCalled();
+		expect(b.reject).toHaveBeenCalled();
+		await waitFor(() => expect(document.activeElement).toBe(flag()));
+	});
+
+	it('closes on a successful Clear of an active goal, and of a proposal', async () => {
+		const a = fakeApi(goal());
+		await mount(a);
+		await waitFor(() => expect(clearBtn().disabled).toBe(false));
+		await fireEvent.click(clearBtn());
+		await waitFor(() => expect(shut()).toBe(true));
+		await waitFor(() => expect(document.activeElement).toBe(flag()));
+		expect(a.clear).toHaveBeenCalled();
+		cleanup();
+		const b = fakeApi(null, proposal());
+		await mount(b);
+		await waitFor(() => expect(clearBtn().disabled).toBe(false));
+		await fireEvent.click(clearBtn());
+		await waitFor(() => expect(shut()).toBe(true));
+		expect(b.reject).toHaveBeenCalled();
+	});
+
+	it('stays open and shows the error when Set or Clear fails', async () => {
+		const a = fakeApi(goal());
+		a.set.mockRejectedValue(new Error('boom'));
+		a.clear.mockRejectedValue(new Error('boom'));
+		await mount(a);
+		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		await fireEvent.input(obj(), { target: { value: 'Ship it faster' } });
+		await fireEvent.click(setBtn());
+		await waitFor(() => expect(within(dialog()).getByRole('alert').textContent).toContain('Could not save the goal'));
+		expect(shut()).toBe(false);
+		await fireEvent.click(clearBtn());
+		await waitFor(() => expect(within(dialog()).getByRole('alert').textContent).toContain('Could not clear the goal'));
+		expect(shut()).toBe(false);
+	});
+
+	it('lets a read-only viewer close with Escape or a tap on the backdrop, and returns focus to the flag', async () => {
+		await mount(fakeApi(goal()), { canManage: false });
+		await screen.findByTestId('goal-status');
+		expect(within(dialog()).queryAllByRole('button')).toHaveLength(0);
+		await fireEvent.keyDown(within(dialog()).getByRole('dialog'), { key: 'Escape' });
+		await waitFor(() => expect(shut()).toBe(true));
+		await waitFor(() => expect(document.activeElement).toBe(flag()));
+		await fireEvent.click(flag());
+		expect(shut()).toBe(false);
+		await fireEvent.click(dialog().querySelector('.scrim')!);
+		await waitFor(() => expect(shut()).toBe(true));
+	});
+
+	it('keeps Tab on the dialog when it holds no control', async () => {
+		await mount(fakeApi(goal()), { canManage: false });
+		const box = within(dialog()).getByRole('dialog');
+		// fireEvent resolves false when the handler called preventDefault: Tab is held on the dialog, not let out.
+		expect(await fireEvent.keyDown(box, { key: 'Tab' })).toBe(false);
+		expect(await fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(false);
+		expect(document.activeElement).toBe(box);
 	});
 });
