@@ -10,6 +10,7 @@
 	import AllowAll from './AllowAll.svelte';
 	import { heldPermissions } from '$lib/agentEvent';
 	import { pendingToAllow } from '$lib/allowAll';
+	import type { Snippet } from 'svelte';
 	import RestartSession from './RestartSession.svelte';
 	import type { ParticipantsController } from './participants.svelte';
 	import { userDirectory } from '$lib/userDirectory.svelte';
@@ -33,7 +34,8 @@
 		height = $bindable(0),
 		optionsOpen = $bindable(false),
 		people,
-		meID
+		meID,
+		goal
 	}: {
 		ctrl: SessionController;
 		s: Conv;
@@ -58,6 +60,8 @@
 		/** The session's people (IMM-2608): the @ in the field suggests them and the project's other members. Left out, no suggestions. */
 		people?: ParticipantsController;
 		meID?: string;
+		/** The session goal's button (IMM-3068), passed on to the status row. */
+		goal?: Snippet;
 	} = $props();
 
 	const nameOf = (id: string) => {
@@ -88,7 +92,7 @@
 </script>
 
 <div class="follow" bind:this={box}>
-	<StatusRow {ctrl} {s} {filtersOpen} {filtersFailed} {onfilters} {agentsOpen} {onagents} {contextOpen} {oncontext}>
+	<StatusRow {ctrl} {s} {filtersOpen} {filtersFailed} {onfilters} {agentsOpen} {onagents} {contextOpen} {oncontext} {goal}>
 		{#snippet lead()}
 			{#if turnRunning}<StopTurn {ctrl} {s} />{/if}
 		{/snippet}

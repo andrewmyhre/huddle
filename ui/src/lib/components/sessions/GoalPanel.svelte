@@ -15,6 +15,7 @@
 		type SessionGoal
 	} from '$lib/api/goal';
 	import type { AgentEventJSON } from '$lib/agentEvent';
+	import ModalDialog from './ModalDialog.svelte';
 
 	/**
 	 * A session's goal (IMM-3059), compact above the stream: the objective, a status badge, the criteria on demand and
@@ -25,6 +26,11 @@
 	 *
 	 * A goal an agent proposed (IMM-3060) is shown as pending, with the agent's note: nothing changes until the owner
 	 * approves it, and Approve and Reject are for whoever may change the goal. Everyone else reads it.
+	 *
+	 * IMM-3068: the goal is a compact icon button, mounted beside the permission mode button in the status row, in place
+	 * of the panel that sat above the stream. The button carries the status (a coloured dot, and its name in the label)
+	 * and a pending proposal (an amber dot), so both stay noticeable; it opens the panel in a dialog. The panel, and who
+	 * may change what, are as they were.
 	 */
 	let {
 		client,
@@ -55,6 +61,8 @@
 	let proposal = $state<GoalProposal | null>(null);
 	let refused = $state(false);
 	let editing = $state(false);
+	let open = $state(false);
+	let opener: HTMLElement | undefined = $state();
 	let confirming = $state(false);
 	let showMore = $state(false);
 	let busy = $state(false);
@@ -109,6 +117,7 @@
 		editing = false;
 		confirming = false;
 		showMore = false;
+		open = false;
 		error = '';
 	});
 
@@ -180,10 +189,32 @@
 
 	const LABELS = { active: 'Active', met: 'Met', blocked: 'Blocked', cleared: 'Cleared' } as const;
 	const outcome = $derived(goal?.status === 'met' ? goal.evidence : goal?.status === 'blocked' ? goal.reason : '');
+	const buttonLabel = $derived(
+		proposal ? `Session goal: proposal pending${goal ? `, goal ${LABELS[goal.status].toLowerCase()}` : ''}` : goal ? `Session goal: ${LABELS[goal.status].toLowerCase()}` : 'Session goal: none set'
+	);
 	const details = $derived((goal?.criteria ?? '') !== '' || outcome !== '');
 </script>
 
 {#if goal || proposal || editing || mayChange}
+	<span class="entry" data-testid="goal-entry">
+		<button
+			type="button"
+			class="icon"
+			data-testid="goal-button"
+			data-status={goal?.status ?? 'none'}
+			data-proposal={proposal ? 'pending' : undefined}
+			bind:this={opener}
+			aria-haspopup="dialog"
+			aria-expanded={open}
+			aria-label={buttonLabel}
+			title={buttonLabel}
+			onclick={() => (open = true)}>
+			<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M6 21V4" /><path d="M6 4h11l-2.5 4 2.5 4H6" /></svg>
+			{#if proposal}<span class="dot proposal-dot" data-testid="goal-proposal-dot" aria-hidden="true"></span>
+			{:else if goal}<span class="dot" data-testid="goal-dot" data-status={goal.status} aria-hidden="true"></span>{/if}
+		</button>
+	</span>
+	<ModalDialog bind:open {opener} title="Session goal" titleID={`goal-title-${sessionID}`} testid="goal-backdrop">
 	<section class="goal" aria-label="Session goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
 		{#if editing}
 			<form
@@ -256,9 +287,71 @@
 			</div>
 		{/if}
 	</section>
+	</ModalDialog>
 {/if}
 
 <style>
+	.entry {
+		display: inline-flex;
+		align-items: center;
+		flex: none;
+	}
+
+	.icon {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: var(--touch, 44px);
+		min-height: var(--touch, 44px);
+		padding: 0;
+		border: none;
+		border-radius: 0.35rem;
+		background: transparent;
+		color: var(--ink-dim);
+		cursor: pointer;
+	}
+
+	.icon:focus-visible {
+		outline: 2px solid var(--tone-blue);
+		outline-offset: 1px;
+	}
+
+	.icon svg {
+		flex: none;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.dot {
+		position: absolute;
+		top: 0.55rem;
+		right: 0.55rem;
+		width: 0.6rem;
+		height: 0.6rem;
+		border-radius: 999px;
+		background: var(--tone-blue);
+	}
+
+	.dot[data-status='met'] {
+		background: var(--tone-green);
+	}
+
+	.dot[data-status='blocked'] {
+		background: var(--tone-red);
+	}
+
+	.dot[data-status='cleared'] {
+		background: var(--ink-dim);
+	}
+
+	.dot.proposal-dot {
+		background: var(--tone-amber);
+	}
+
 	.goal {
 		display: grid;
 		gap: 0.4rem;
