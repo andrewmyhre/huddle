@@ -77,6 +77,12 @@ export const POLL_MAX_MS = 30000;
 export const STOP_GRACE_MS = 15000;
 /** A Date header reading this close to the held offset is its jitter, not a clock that moved (IMM-2590), in ms. */
 export const CLOCK_JITTER_MS = 1500;
+/**
+ * How often an open session that is not live (idle, interrupted, stopped, failed) is read again (IMM-3074). Its
+ * stream has ended and the server holds none for it, so without this read what the server does on its own (a goal
+ * notice, the prompt it sends for a goal, another person's message, which resumes the run) never shows until a reload.
+ */
+export const IDLE_WATCH_MS = 3000;
 /** After the stream is given up (or ended), polling runs this long before the stream is tried again. */
 export const STREAM_RETRY_AFTER_MS = 30000;
 /**
@@ -851,13 +857,16 @@ export class SessionController {
 	};
 
 	private async poll(gen: number): Promise<void> {
+		// A watch timer may still be pending when a send starts the chain: one chain only.
+		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
 		const s = this.session;
 		if (!s || this.destroyed || gen !== this.generation) return;
 		this.polling = true;
 		if (live(s)) this.listStale = true;
-		// Not awaited: a slow queue read must not hold up the session's own poll.
-		void this.queued.reload(s.id);
+		// Not awaited: a slow queue read must not hold up the session's own poll. A watch of an idle session
+		// reads no queue; a run it finds opens a stream, whose connect frame carries the queue signal.
+		if (live(s)) void this.queued.reload(s.id);
 		this.inFlight = true;
 		await this.refresh(s, gen);
 		if (this.destroyed || gen !== this.generation) return;
@@ -886,6 +895,11 @@ export class SessionController {
 			if (this.listStale) {
 				this.listStale = false;
 				this.loadSaved();
+			}
+			// Keep watching (IMM-3074): the server starts runs and stores notices for an idle session on its own.
+			if (!s.gone) {
+				const delay = Math.min(IDLE_WATCH_MS * 2 ** Math.max(0, this.failures - 1), POLL_MAX_MS);
+				this.timer = setTimeout(() => this.poll(gen), delay);
 			}
 		}
 	}
