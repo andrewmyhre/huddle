@@ -128,6 +128,7 @@ func (a *SessionAPI) ApproveGoalProposal(ctx context.Context, in *GoalProposalDe
 	}
 	a.personGoalNotice(ctx, row, by, GoalActionApproved, "approved the agent's goal: "+g.Objective, g.Criteria)
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
+	a.kickGoal(ctx, in.ProjectID, in.SessionID, goalFromRow(g), by)
 	a.log.Info("session goal proposal approved",
 		zap.String("scope", logging.ScopeAPI),
 		zap.String("request_id", RequestIDFromContext(ctx)),
