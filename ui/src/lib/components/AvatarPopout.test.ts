@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 const api = vi.hoisted(() => ({ signOut: vi.fn() }));
 vi.mock('$lib/api', async (importOriginal) => ({ ...((await importOriginal()) as object), ...api }));
@@ -45,6 +46,48 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+});
+
+describe('the one avatar menu (IMM-3063)', () => {
+	it('has a Theme item between the choices and Account, which closes it and opens the palette picker', async () => {
+		const { avatar } = setup();
+		const panel = await open(avatar);
+		const labels = within(panel).getAllByRole('button').map((b) => b.textContent?.trim());
+		expect(labels.slice(-2)).toEqual(['Theme', 'Log out']);
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Theme' }));
+		expect(screen.queryByRole('dialog', { name: 'Account' })).toBeNull();
+		expect(avatar.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.getByRole('dialog', { name: 'Theme', hidden: true })).toBeTruthy();
+		expect(screen.getAllByRole('radio', { hidden: true }).length).toBe(21);
+	});
+
+	it('closing the picker returns focus to the avatar', async () => {
+		const { avatar } = setup();
+		const panel = await open(avatar);
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Theme' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Close', hidden: true }));
+		expect(document.activeElement).toBe(avatar);
+	});
+
+	it('shows the avatar picture from /me as given, from the Google CDN host the CSP allows (IMM-2550)', () => {
+		const { container } = render(AvatarPopout, { props: { me: { ...ada, avatar: 'https://lh3.googleusercontent.com/a/x=s96-c' }, afterLogout: vi.fn() } });
+		expect(container.querySelector('img.avatar')?.getAttribute('src')).toBe('https://lh3.googleusercontent.com/a/x=s96-c');
+	});
+
+	it('is the only account menu in the app: no source file mentions AccountMenu, and the home page has no avatar of its own', () => {
+		const files: string[] = [];
+		const walk = (d: string) => {
+			for (const n of readdirSync(d)) {
+				const p = join(d, n);
+				if (statSync(p).isDirectory()) walk(p);
+				else if (/\.(svelte|ts)$/.test(n) && !/\.test\./.test(n)) files.push(p);
+			}
+		};
+		walk('src');
+		expect(files.length).toBeGreaterThan(50);
+		expect(files.filter((f) => /\bAccountMenu\b/.test(readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')))).toEqual([]);
+		expect(readFileSync('src/routes/+page.svelte', 'utf8')).not.toMatch(/Avatar|AccountMenu/);
+	});
 });
 
 describe('the avatar popout (IMM-2940)', () => {

@@ -8,7 +8,7 @@ import { applyPalette, cachePalette, isPalette, readCachedPalette, type PaletteI
  * truth), and `set` applies a choice at once and saves it, putting the old value back if the save fails.
  */
 class PaletteStore {
-	current: PaletteId = $state('soft');
+	current: PaletteId = $state('zinc');
 	/** Saves in flight. */
 	pending = $state(0);
 	/** The last value the server confirmed (a load or a save answer), which a failed save falls back to. */

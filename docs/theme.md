@@ -31,15 +31,18 @@ A second, independent choice: the **palette** (colours, type, radius, edge and s
 (`docs/design/theme-mockups/index.html`, contrast checked by its `gen.js`). A person picks a palette AND a mode, and
 every palette defines both halves of its colours with `light-dark()`, so System, Light and Dark work under each.
 
-- **Stored on the server** as the user setting `palette` (default `soft`; column `user_settings.palette`, migration
+- **Stored on the server** as the user setting `palette` (default `zinc`; column `user_settings.palette`, migration
   `000055`, `docs/user-settings.md`). The mode keeps `theme`. The Settings page's radio group is now headed "Light or
   dark" so there is one thing called Theme, the picker in the avatar menu.
 - **The data** is generated from the gallery: `ui/scripts/gen-palettes.mjs` (run from `ui/`) writes
   `ui/src/lib/palettes.css` (one `:root[data-palette='id'] { ... }` block per palette) and
   `ui/src/lib/palettes.generated.ts` (id, name, description, font families, four swatch colours). `palette.test.ts`
   fails if the checked-in files are stale. **Baseline** is the app's own palette from before the picker and has no
-  block: it is `app.css` as it stands, so it cannot drift. **Soft** is the default and its block also answers a page
-  with no `data-palette` (`:root:not([data-palette])`), so an unset or unreadable cache is Soft with no script at all.
+  block: it is `app.css` as it stands, so it cannot drift. **Zinc** is the default (IMM-3064; it was Soft until then) and its block also answers a page
+  with no `data-palette` (`:root:not([data-palette])`), so an unset or unreadable cache is Zinc with no script at all.
+  Migration `000106` moved the default and every stored `soft` to `zinc`: a stored `soft` cannot be told apart from
+  never having chosen, so a person who picked Soft on purpose chooses it again. Its down migration restores only the
+  column default, because it cannot know who was moved.
 - **Applied by `ui/src/lib/palette.ts`** (`applyPalette`): sets `data-palette` on `<html>` and manages the one
   `<link id="palette-fonts">` to Google Fonts for that palette's families (replaced on change, removed for Baseline's
   system fonts; hosts in `docs/ui-csp.md`). Every font token ends in a system stack, so a blocked font falls back.
@@ -48,8 +51,8 @@ every palette defines both halves of its colours with `light-dark()`, so System,
   `paletteStore` (`ui/src/lib/palette.svelte.ts`) mirrors `themeStore`: `load` (from `+layout.svelte`), and `set`
   (apply at once, save the palette alone, revert on failure). The first paint can use a fallback font until the
   stylesheet arrives (`display=swap`); the colours never flash.
-- **The control** is the **Theme** entry in the avatar menu (`ui/src/lib/components/AccountMenu.svelte`, a local copy of
-  web-base-ui's menu plus that one item, because the library menu has no slot), opening `PalettePicker.svelte`: a modal
+- **The control** is the **Theme** item in the avatar menu in the side menu footer (`ui/src/lib/components/AvatarPopout.svelte`,
+  the app's only avatar menu since IMM-3063), which closes the popout and opens `PalettePicker.svelte`: a modal
   radio group, name, description and a four-colour swatch for each of the 21, 44px rows.
 - **What the app uses:** `--font-body` on `body`, `--font-head` on `h1`-`h6`, `--font-mono` on `code`, `pre`, `kbd`
   and `samp` and everywhere a rule already read it, and the colour tokens above. The shape tokens are in every rule

@@ -609,8 +609,7 @@
 }
 
 /* Soft */
-:root[data-palette='soft'],
-:root:not([data-palette]) {
+:root[data-palette='soft'] {
 	--font-head: 'Figtree', system-ui, sans-serif;
 	--font-body: 'Figtree', system-ui, sans-serif;
 	--font-mono: 'Fira Mono', ui-monospace, monospace;
@@ -724,7 +723,8 @@
 }
 
 /* Zinc */
-:root[data-palette='zinc'] {
+:root[data-palette='zinc'],
+:root:not([data-palette]) {
 	--font-head: 'Geist', system-ui, sans-serif;
 	--font-body: 'Geist', system-ui, sans-serif;
 	--font-mono: 'Geist Mono', ui-monospace, monospace;

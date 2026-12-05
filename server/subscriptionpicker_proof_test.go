@@ -37,7 +37,7 @@ func TestSubscriptionPickerProofServer(t *testing.T) {
 	settings := func() map[string]any {
 		rig.db.mu.Lock()
 		defer rig.db.mu.Unlock()
-		return map[string]any{"display": map[string]bool{"messages": true, "thoughts": true, "tool_uses": true, "hooks": false, "timestamps": false}, "theme": "system", "palette": "soft", "launch_on_subscription": rig.db.userSubDefault[testSub], "updated_at": nil}
+		return map[string]any{"display": map[string]bool{"messages": true, "thoughts": true, "tool_uses": true, "hooks": false, "timestamps": false}, "theme": "system", "palette": "zinc", "launch_on_subscription": rig.db.userSubDefault[testSub], "updated_at": nil}
 	}
 	reply := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")

@@ -15,7 +15,6 @@ vi.mock('$lib/api', async (importOriginal) => ({
 }));
 
 import Page from './+page.svelte';
-import { userDirectory } from '$lib/userDirectory.svelte';
 import { ApiError } from '$lib/api';
 import { orgSelection } from '$lib/orgSelection.svelte';
 
@@ -39,7 +38,7 @@ beforeEach(() => {
 	api.listProjects.mockResolvedValue([]);
 });
 
-describe('landing page: sign-in, account menu and first run', () => {
+describe('landing page: sign-in and first run', () => {
 	it('signed out: offers a full-page sign-in link to /auth/google', async () => {
 		api.getMe.mockResolvedValue(null);
 		render(Page);
@@ -50,57 +49,13 @@ describe('landing page: sign-in, account menu and first run', () => {
 		expect(link.hasAttribute('data-sveltekit-reload')).toBe(true);
 	});
 
-	it('signed in: the account menu carries the name and avatar from /api/v1/me, and the page is the Sessions dashboard', async () => {
+	it('signed in: the page is the Sessions dashboard with no avatar menu of its own', async () => {
 		api.getMe.mockResolvedValue(robin);
 		const { container } = render(Page);
-		const menu = await screen.findByRole('button', { name: 'Account menu for Robin Vale' });
-		expect(menu.querySelector('img')?.getAttribute('src') ?? container.querySelector('img.avatar')?.getAttribute('src')).toBe(robin.avatar);
 		expect(await screen.findByRole('heading', { level: 1, name: 'Sessions' })).toBeTruthy();
-		expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
-	});
-
-	it('the avatar src is /me\'s avatar as given, from the Google CDN host the CSP allows (IMM-2550)', async () => {
-		api.getMe.mockResolvedValue(robin);
-		const { container } = render(Page);
-		await screen.findByRole('button', { name: 'Account menu for Robin Vale' });
-		const img = container.querySelector('img.avatar');
-		expect(img?.getAttribute('src')).toBe(robin.avatar);
-		// The cause of the broken image was the CSP's img-src, which refused a Google-hosted picture; the host it must
-		// allow is pinned in ui_csp_test.go (TestUICSPAllowsTheGoogleAvatar), outside this tree, which CI's UI job lacks.
-		expect(new URL(img!.getAttribute('src')!).origin).toBe('https://lh3.googleusercontent.com');
-	});
-
-	it('signing out from the avatar menu returns to the sign-in page', async () => {
-		api.getMe.mockResolvedValue(robin);
-		api.signOut.mockResolvedValue(undefined);
-		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Account menu for Robin Vale' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-		expect(api.signOut).toHaveBeenCalledTimes(1);
-		expect(await screen.findByRole('link', { name: 'Sign in with Google' })).toBeTruthy();
+		// One avatar menu, in the side menu footer (IMM-3063): the page has none of its own in the top bar.
 		expect(screen.queryByRole('button', { name: /Account menu/ })).toBeNull();
-	});
-
-	it('signing out forgets the names and emails the user directory held (IMM-2202)', async () => {
-		api.getMe.mockResolvedValue(robin);
-		api.signOut.mockResolvedValue(undefined);
-		const clear = vi.spyOn(userDirectory, 'clear');
-		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Account menu for Robin Vale' }));
-		expect(clear).not.toHaveBeenCalled();
-		await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-		await screen.findByRole('link', { name: 'Sign in with Google' });
-		expect(clear).toHaveBeenCalledTimes(1);
-		clear.mockRestore();
-	});
-
-	it('a failed sign out is an error, not a signed-out page', async () => {
-		api.getMe.mockResolvedValue(robin);
-		api.signOut.mockRejectedValue(new Error('503'));
-		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Account menu for Robin Vale' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-		expect((await screen.findByRole('alert')).textContent).toContain('Could not reach Huddle');
+		expect(container.querySelector('header.topbar img.avatar')).toBeNull();
 		expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
 	});
 
@@ -161,7 +116,7 @@ describe('landing page: sign-in, account menu and first run', () => {
 			it('does not ask again once the user has their own personal organization', async () => {
 				api.listOrganizations.mockResolvedValue([mine]);
 				render(Page);
-				await screen.findByRole('button', { name: /Account menu/ });
+				await screen.findByRole('heading', { level: 1, name: 'Sessions' });
 				expect(api.ensurePersonalOrganization).not.toHaveBeenCalled();
 			});
 
@@ -196,7 +151,7 @@ describe('landing page: sign-in, account menu and first run', () => {
 			it('is not tried when the organizations could not be read', async () => {
 				api.listOrganizations.mockRejectedValue(new Error('503'));
 				render(Page);
-				await screen.findByRole('button', { name: /Account menu/ });
+				await screen.findByRole('heading', { level: 1, name: 'Sessions' });
 				expect(api.ensurePersonalOrganization).not.toHaveBeenCalled();
 			});
 		});
@@ -220,7 +175,7 @@ describe('landing page: sign-in, account menu and first run', () => {
 		it('is not shown to a user who is in an organization', async () => {
 			api.getMe.mockResolvedValue(newcomer);
 			render(Page);
-			await screen.findByRole('button', { name: /Account menu/ });
+			await screen.findByRole('heading', { level: 1, name: 'Sessions' });
 			expect(screen.queryByRole('heading', { name: 'You are not in an organization yet' })).toBeNull();
 			expect(screen.queryByRole('form')).toBeNull();
 		});
@@ -229,7 +184,7 @@ describe('landing page: sign-in, account menu and first run', () => {
 			api.getMe.mockResolvedValue(newcomer);
 			api.listOrganizations.mockRejectedValue(new Error('503'));
 			render(Page);
-			await screen.findByRole('button', { name: /Account menu/ });
+			await screen.findByRole('heading', { level: 1, name: 'Sessions' });
 			expect(screen.queryByRole('heading', { name: 'You are not in an organization yet' })).toBeNull();
 		});
 

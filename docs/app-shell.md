@@ -73,7 +73,9 @@ Pointer down calls `preventDefault` (no native drag of a link, no selection) and
 
 ## The avatar popout
 
-The footer avatar is a button named `Account menu` (it was a link to `/account`). It opens a small popout above the footer, which holds the user's name and email, a Light / Dark / Auto choice, an **Account** link to `/account`, and **Log out**.
+This is the app's only avatar menu. The home page's top-right avatar menu (`AccountMenu`) was removed in IMM-3063.
+
+The footer avatar is a button named `Account menu` (it was a link to `/account`). It opens a small popout above the footer, which holds the user's name and email, a Light / Dark / Auto choice, a **Theme** item (closes the popout and opens the palette picker, IMM-3063; closing the picker returns focus to the avatar), an **Account** link to `/account`, and **Log out**.
 
 - **Theme:** the choices call `themeStore.set` (`light`, `dark`, or `system` for Auto), so the choice is server-backed and applied at once. The current one is `aria-pressed`. A failed save shows an alert and the store puts back the last saved theme.
 - **Log out:** `signOut()` (`POST /api/v1/auth/logout`), then a full load of `/`, which shows the "not signed in" page with its Sign in button (the same as `routes/+page.svelte`). Not `/auth/google`: the server's sign-in sets `prompt=select_account` and would sign the user straight back in. A failed sign-out stays on the page with an alert.
