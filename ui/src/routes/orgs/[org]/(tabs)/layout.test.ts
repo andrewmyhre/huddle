@@ -4,6 +4,8 @@ import { createRawSnippet } from 'svelte';
 import Layout from './+layout.svelte';
 import Host from '$lib/testing/PaneOutlet.svelte';
 import { leftPane } from '$lib/leftPane.svelte';
+import { narrow } from '$lib/narrow.svelte';
+import { barTitle } from '$lib/barTitle.svelte';
 import ProvidersInLayout from '$lib/testing/ProvidersInLayout.svelte';
 import { listOrganizations, listProjects, getMe, listOrganizationProviders } from '$lib/api';
 import { orgTabs, currentOrgTab } from '$lib/components/orgTabs';
@@ -41,6 +43,8 @@ const currentTab = () => {
 
 beforeEach(() => {
 	leftPane.clear();
+	barTitle.clear();
+	narrow.current = false;
 	vi.clearAllMocks();
 	at('/orgs/acme');
 	listOrgsMock.mockResolvedValue([acme, other]);
@@ -292,5 +296,23 @@ describe('tab helpers', () => {
 		expect(keys(contributor)).not.toContain('tokens');
 		expect(keys(null)).not.toContain('tokens');
 		expect(orgTabs(acme, acmeAdmin).find((t) => t.key === 'tokens')?.href).toBe('/orgs/acme/tokens');
+	});
+});
+
+describe('the title in the phone bar (IMM-3066)', () => {
+	it('registers the organization name in the bar on a phone and hides the in-page h1 from sight, not from screen readers', async () => {
+		narrow.current = true;
+		render(Host, { layout: Layout, children: child });
+		const h1 = await screen.findByRole('heading', { level: 1, name: 'Acme' });
+		expect(within(screen.getByTestId('phone-title')).getByTestId('bar-name').textContent).toBe('Acme');
+		expect(h1.classList.contains('visually-hidden')).toBe(true);
+	});
+
+	it('registers nothing on desktop and keeps the h1 visible', async () => {
+		render(Host, { layout: Layout, children: child });
+		const h1 = await screen.findByRole('heading', { level: 1, name: 'Acme' });
+		expect(within(screen.getByTestId('phone-title')).queryByTestId('bar-name')).toBeNull();
+		expect(barTitle.current).toBeNull();
+		expect(h1.classList.contains('visually-hidden')).toBe(false);
 	});
 });

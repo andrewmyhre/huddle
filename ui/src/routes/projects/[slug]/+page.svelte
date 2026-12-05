@@ -3,6 +3,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { ApiError, getMe, getProject, listProjects, projectAccess, type Me, type Project } from '$lib/api';
+	import BarTitle from '$lib/components/BarTitle.svelte';
+	import { narrow } from '$lib/narrow.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
 	import ProjectsMenuPane from '$lib/components/ProjectsMenuPane.svelte';
 	import ProjectFiles from '$lib/components/ProjectFiles.svelte';
@@ -18,6 +20,8 @@
 	 * redirects to the slug. The Files tab is shown to a caller with ProjectFiles: Read (`canReadFiles`, IMM-2760) and needs nothing else: no session is read to show it. A `?tab=files` link without the permission opens Sessions.
 	 */
 	const slug = $derived(page.params.slug ?? '');
+	/** On a phone the project's name sits in the shell's bar (IMM-3066) and the page's h1 stays for screen readers only. */
+	const phone = $derived(narrow.current);
 	let project: Project | null = $state(null);
 	let me: Me | null = $state(null);
 	/** The Files tab is for a caller `/me` says holds ProjectFiles: Read here; the API still decides (a 403 reads inside the tab). */
@@ -134,8 +138,13 @@
 				{ label: 'Projects', href: '/projects' },
 				{ label: project.name }
 			]} />
+		{#if phone}
+			<BarTitle>
+				<span class="bar-name" data-testid="bar-name">{project?.name ?? ''}</span>
+			</BarTitle>
+		{/if}
 		<header>
-			<h1>{project.name}</h1>
+			<h1 class:visually-hidden={phone}>{project.name}</h1>
 			<p class="lede">
 				<!-- IMM-2703: for a caller who may edit the project; the API still decides. -->
 				{#if projectAccess(me).canEdit(project.id, project.organization_id)}
@@ -192,6 +201,13 @@
 	}
 	h1 {
 		overflow-wrap: anywhere;
+	}
+	.bar-name {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: var(--font-semibold);
 	}
 	.tabs {
 		display: flex;

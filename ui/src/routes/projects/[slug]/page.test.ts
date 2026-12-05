@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
+import Host from '$lib/testing/PaneOutlet.svelte';
+import { createRawSnippet, type Component, type Snippet } from 'svelte';
+import { narrow } from '$lib/narrow.svelte';
+import { barTitle } from '$lib/barTitle.svelte';
 import { leftPane } from '$lib/leftPane.svelte';
 import { ApiError, createSession, getMe, getProject, listProjectFiles, listProjects, listSessionPage, type Me, type Organization, type Project, type Session } from '$lib/api';
 import { goto } from '$app/navigation';
@@ -43,6 +47,8 @@ const at = (slug: string, search = '') => {
 
 beforeEach(() => {
 	cleanup();
+	narrow.current = false;
+	barTitle.clear();
 	localStorage.clear();
 	leftPane.clear();
 	orgSelection.clear();
@@ -412,5 +418,30 @@ describe('the Workflows tab (IMM-3036)', () => {
 		await screen.findByRole('heading', { name: 'Research' });
 		expect(tabLink()).toBeNull();
 		expect(screen.queryByRole('button', { name: /^Run / })).toBeNull();
+	});
+});
+
+describe('the title in the phone bar (IMM-3066)', () => {
+	const none = createRawSnippet(() => ({ render: () => '<span></span>' }));
+	const renderIt = () => render(Host, { layout: Page as unknown as Component<{ children: Snippet }>, children: none });
+	const inBar = () => within(screen.getByTestId('phone-title'));
+
+	it('registers the name in the bar on a phone and hides the in-page h1 from sight, not from screen readers', async () => {
+		narrow.current = true;
+		vi.mocked(getProject).mockResolvedValue(mine);
+		renderIt();
+		const h1 = await screen.findByRole('heading', { level: 1, name: 'Research' });
+		expect(inBar().getByTestId('bar-name').textContent).toBe('Research');
+		expect(h1.classList.contains('visually-hidden')).toBe(true);
+	});
+
+	it('registers nothing on desktop and keeps the h1 visible', async () => {
+		narrow.current = false;
+		vi.mocked(getProject).mockResolvedValue(mine);
+		renderIt();
+		const h1 = await screen.findByRole('heading', { level: 1, name: 'Research' });
+		expect(inBar().queryByTestId('bar-name')).toBeNull();
+		expect(barTitle.current).toBeNull();
+		expect(h1.classList.contains('visually-hidden')).toBe(false);
 	});
 });
