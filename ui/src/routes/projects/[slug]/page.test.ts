@@ -445,3 +445,43 @@ describe('the title in the phone bar (IMM-3066)', () => {
 		expect(h1.classList.contains('visually-hidden')).toBe(false);
 	});
 });
+
+describe('the Edit project button beside the name in the phone bar (IMM-3067)', () => {
+	const none = createRawSnippet(() => ({ render: () => '<span></span>' }));
+	const renderIt = () => render(Host, { layout: Page as unknown as Component<{ children: Snippet }>, children: none });
+	const inBar = () => within(screen.getByTestId('phone-title'));
+
+	it('on a phone is in the bar after the name, absent from the page body, and opens the editor', async () => {
+		narrow.current = true;
+		vi.mocked(getMe).mockResolvedValue(as('Organization Manager', mine.id));
+		vi.mocked(getProject).mockResolvedValue(mine);
+		renderIt();
+		await screen.findByRole('heading', { level: 1, name: 'Research' });
+		const link = await inBar().findByRole('link', { name: 'Edit project' });
+		expect(link.getAttribute('href')).toBe(`/projects?edit=${mine.id}`);
+		const name = inBar().getByTestId('bar-name');
+		expect(name.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getAllByRole('link', { name: 'Edit project' })).toHaveLength(1);
+		expect(within(screen.getByRole('banner', { hidden: true })).queryByRole('link', { name: 'Edit project' })).toBeNull();
+	});
+
+	it('on desktop is in the page body and not in the bar', async () => {
+		narrow.current = false;
+		vi.mocked(getMe).mockResolvedValue(as('Organization Manager', mine.id));
+		vi.mocked(getProject).mockResolvedValue(mine);
+		renderIt();
+		await screen.findByRole('heading', { level: 1, name: 'Research' });
+		expect(within(screen.getByRole('banner', { hidden: true })).getByRole('link', { name: 'Edit project' })).toBeTruthy();
+		expect(screen.getAllByRole('link', { name: 'Edit project' })).toHaveLength(1);
+		expect(inBar().queryByRole('link', { name: 'Edit project' })).toBeNull();
+	});
+
+	it('on a phone is not shown to a caller who may not edit', async () => {
+		narrow.current = true;
+		vi.mocked(getProject).mockResolvedValue(mine);
+		renderIt();
+		await screen.findByRole('heading', { level: 1, name: 'Research' });
+		expect(inBar().getByTestId('bar-name')).toBeTruthy();
+		expect(screen.queryByRole('link', { name: 'Edit project' })).toBeNull();
+	});
+});

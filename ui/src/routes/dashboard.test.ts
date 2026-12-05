@@ -823,6 +823,24 @@ describe('the dashboard bar Edit project link (IMM-2703)', () => {
 		expect(within(bar()).queryByRole('link', { name: 'Edit project' })).toBeNull();
 	});
 
+	it('on a phone sits in the shell bar after the name, not in the page bar (IMM-3067)', async () => {
+		viewport(true);
+		await open(owner);
+		const phoneBar = screen.getByTestId('phone-bar');
+		const link = await within(phoneBar).findByRole('link', { name: 'Edit project' });
+		expect(link.getAttribute('href')).toBe('/projects?edit=p-1');
+		const title = within(phoneBar).getByTestId('bar-title');
+		expect(title.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(within(bar()).queryByRole('link', { name: 'Edit project' })).toBeNull();
+	});
+
+	it('on a phone is not in the shell bar for a caller who may not edit (IMM-3067)', async () => {
+		viewport(true);
+		await open(me);
+		await within(screen.getByTestId('phone-bar')).findByTestId('bar-title');
+		expect(screen.queryByRole('link', { name: 'Edit project' })).toBeNull();
+	});
+
 	it('is a 44px target', () => {
 		const css = readFileSync('src/routes/+page.svelte', 'utf8');
 		expect(css).toMatch(/\.bar-edit \{[^}]*min-width: var\(--touch, 44px\);[^}]*min-height: var\(--touch, 44px\);/);
