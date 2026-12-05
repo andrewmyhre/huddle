@@ -68,6 +68,10 @@ import { QueuedRequests } from './queuedRequests.svelte';
 import { SessionEventStream, applyMessageDelta, streamSupported } from './eventStream';
 import { liveMentions, mentionFailure, type Mention } from '$lib/mentions';
 
+function hidden(): boolean {
+	return typeof document !== 'undefined' && document.hidden;
+}
+
 /** The provider select's value for one of the caller's subscriptions: `subscription:<id>` (IMM-2959). */
 export const SUBSCRIPTION_PREFIX = 'subscription:';
 
@@ -240,6 +244,14 @@ export class SessionController {
 	private generation = 0;
 	// A poll chain is running for the open session: a timer is pending or a refresh is in flight.
 	private polling = false;
+	/** The idle watch (IMM-3074) is armed: its timer runs, or is held back while the tab is hidden. */
+	private watching = false;
+	/** A read was refused with 401 or 403: the idle watch stops. */
+	private denied = false;
+	private readonly onVisible = () => {
+		if (hidden() || !this.watching || this.destroyed || !this.session) return;
+		this.poll(this.generation);
+	};
 	// Bumped by every request to open a session, so a slow start cannot
 	// replace one opened after it was asked for.
 	private opening = 0;
@@ -284,6 +296,7 @@ export class SessionController {
 		private readonly organization?: string,
 		private readonly userID?: string
 	) {
+		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisible);
 		// One client for the controller's life: the route remounts the screen per project.
 		this.client = organization ? createApiClient({ organization }) : undefined;
 		this.queued = new QueuedRequests(this.client);
@@ -591,6 +604,7 @@ export class SessionController {
 		this.flushDrafts();
 		this.clearCancelTimer();
 		this.destroyed = true;
+		if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisible);
 		this.stopFeeds();
 		this.newTray.destroy();
 		this.followTray.destroy();
@@ -788,6 +802,7 @@ export class SessionController {
 			s.error = null;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) s.gone = true;
+			if (e instanceof ApiError && (e.status === 401 || e.status === 403)) this.denied = true;
 			s.error = describe(e, 'Could not read this session.');
 		}
 	}
@@ -857,11 +872,12 @@ export class SessionController {
 	};
 
 	private async poll(gen: number): Promise<void> {
+		const s = this.session;
+		if (!s || this.destroyed || gen !== this.generation) return;
 		// A watch timer may still be pending when a send starts the chain: one chain only.
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
-		const s = this.session;
-		if (!s || this.destroyed || gen !== this.generation) return;
+		this.watching = false;
 		this.polling = true;
 		if (live(s)) this.listStale = true;
 		// Not awaited: a slow queue read must not hold up the session's own poll. A watch of an idle session
@@ -897,9 +913,14 @@ export class SessionController {
 				this.loadSaved();
 			}
 			// Keep watching (IMM-3074): the server starts runs and stores notices for an idle session on its own.
-			if (!s.gone) {
-				const delay = Math.min(IDLE_WATCH_MS * 2 ** Math.max(0, this.failures - 1), POLL_MAX_MS);
-				this.timer = setTimeout(() => this.poll(gen), delay);
+			// Not for a gone session, or one the server refused (401, 403: no global auth handler takes over here).
+			if (!s.gone && !this.denied) {
+				this.watching = true;
+				// A hidden tab does not read; becoming visible reads at once (onVisible).
+				if (!hidden()) {
+					const delay = Math.min(IDLE_WATCH_MS * 2 ** Math.max(0, this.failures - 1), POLL_MAX_MS);
+					this.timer = setTimeout(() => this.poll(gen), delay);
+				}
 			}
 		}
 	}
@@ -911,6 +932,8 @@ export class SessionController {
 		if (!this.sending) this.followSend = null;
 		this.generation++;
 		this.polling = false;
+		this.watching = false;
+		this.denied = false;
 		this.inFlight = false;
 		this.failures = 0;
 		this.streamRetryAt = 0;
