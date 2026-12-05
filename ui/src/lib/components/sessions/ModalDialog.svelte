@@ -15,6 +15,7 @@
 		title,
 		titleID,
 		testid,
+		closeButton = true,
 		children
 	}: {
 		open: boolean;
@@ -26,6 +27,8 @@
 		titleID: string;
 		/** The backdrop's data-testid. */
 		testid: string;
+		/** Draw the Done button (default). A dialog that closes itself when its job is done turns it off (IMM-3070); Escape and a tap on the backdrop still close it. */
+		closeButton?: boolean;
 		children: Snippet;
 	} = $props();
 
@@ -58,8 +61,13 @@
 			return;
 		}
 		if (e.key !== 'Tab' || !box) return;
-		// Never empty: Done is always there.
 		const items = [...box.querySelectorAll<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])')];
+		// Without Done a dialog may have no control at all (a read-only viewer): Tab stays on the dialog itself.
+		if (items.length === 0) {
+			e.preventDefault();
+			box.focus();
+			return;
+		}
 		const first = items[0];
 		const last = items[items.length - 1];
 		const at = document.activeElement;
@@ -80,7 +88,7 @@
 	<div class="dialog" role="dialog" aria-modal="true" aria-labelledby={titleID} tabindex="-1" bind:this={box} onkeydown={keys}>
 		<h2 id={titleID}>{title}</h2>
 		<div class="body" data-testid="dialog-body">{@render children()}</div>
-		<button type="button" class="button done" onclick={close}>Done</button>
+		{#if closeButton}<button type="button" class="button done" onclick={close}>Done</button>{/if}
 	</div>
 </div>
 
