@@ -12,6 +12,8 @@
 		type Project
 	} from '$lib/api';
 	import { isMultiOrg } from '$lib/routing';
+	import BarTitle from '$lib/components/BarTitle.svelte';
+	import { narrow } from '$lib/narrow.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
 	import OrgMenuPane from '$lib/components/OrgMenuPane.svelte';
 	import { orgTabs, currentOrgTab } from '$lib/components/orgTabs';
@@ -85,6 +87,8 @@
 		load(page.params.org ?? '');
 	});
 
+	/** On a phone the organization's name sits in the shell's bar (IMM-3066) and the page's h1 stays for screen readers only. */
+	const phone = $derived(narrow.current);
 	const tabs = $derived(view.kind === 'ready' ? orgTabs(view.org, me) : []);
 	const current = $derived(currentOrgTab(page.url.pathname));
 	const title = $derived(
@@ -106,10 +110,15 @@
 	</div>
 {:else}
 	{@const org = view.org}
+	{#if phone}
+		<BarTitle>
+			<span class="bar-name" data-testid="bar-name">{view.kind === 'ready' ? view.org.name : ''}</span>
+		</BarTitle>
+	{/if}
 	<div class="stack org-section">
 		<header>
 			<Breadcrumb items={[{ label: 'Organizations', href: '/orgs' }, { label: org.name }]} />
-			<h1>{org.name}</h1>
+			<h1 class:visually-hidden={phone}>{org.name}</h1>
 			<p class="lede">{org.slug}</p>
 		</header>
 
@@ -129,5 +138,13 @@
 
 	.error {
 		color: var(--red);
+	}
+
+	.bar-name {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: var(--font-semibold);
 	}
 </style>
