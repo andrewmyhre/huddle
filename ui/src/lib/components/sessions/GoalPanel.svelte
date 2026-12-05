@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { ApiError, problemText, type ApiClient, type LabEvent } from '$lib/api';
 	import {
 		approveGoalProposal,
@@ -15,6 +15,7 @@
 		type SessionGoal
 	} from '$lib/api/goal';
 	import type { AgentEventJSON } from '$lib/agentEvent';
+	import ModalDialog from './ModalDialog.svelte';
 
 	/**
 	 * A session's goal (IMM-3059), compact above the stream: the objective, a status badge, the criteria on demand and
@@ -25,6 +26,11 @@
 	 *
 	 * A goal an agent proposed (IMM-3060) is shown as pending, with the agent's note: nothing changes until the owner
 	 * approves it, and Approve and Reject are for whoever may change the goal. Everyone else reads it.
+	 *
+	 * IMM-3068: the goal is a compact icon button, mounted beside the permission mode button in the status row, in place
+	 * of the panel that sat above the stream. The button carries the status (a coloured dot, and its name in the label)
+	 * and a pending proposal (an amber dot), so both stay noticeable; it opens the panel in a dialog. The panel, and who
+	 * may change what, are as they were.
 	 */
 	let {
 		client,
@@ -55,6 +61,8 @@
 	let proposal = $state<GoalProposal | null>(null);
 	let refused = $state(false);
 	let editing = $state(false);
+	let open = $state(false);
+	let opener: HTMLElement | undefined = $state();
 	let confirming = $state(false);
 	let showMore = $state(false);
 	let busy = $state(false);
@@ -109,6 +117,7 @@
 		editing = false;
 		confirming = false;
 		showMore = false;
+		open = false;
 		error = '';
 	});
 
@@ -178,13 +187,59 @@
 		if (await change('clear the goal', () => api.clear(client, projectID, sessionID))) confirming = false;
 	}
 
+	const SHAPES = { active: 'filled', met: 'check', blocked: 'bang', cleared: 'ring' } as const;
+	const MARKS = { active: '', met: '\u2713', blocked: '!', cleared: '' } as const;
 	const LABELS = { active: 'Active', met: 'Met', blocked: 'Blocked', cleared: 'Cleared' } as const;
 	const outcome = $derived(goal?.status === 'met' ? goal.evidence : goal?.status === 'blocked' ? goal.reason : '');
+	const buttonLabel = $derived(
+		proposal ? `Session goal: proposal pending${goal ? `, goal ${LABELS[goal.status].toLowerCase()}` : ''}` : goal ? `Session goal: ${LABELS[goal.status].toLowerCase()}` : 'Session goal: none set'
+	);
+	const visible = $derived(!!(goal || proposal || editing || mayChange));
+	// IMM-3068: when everything this shows goes away while the dialog is open (the goal or proposal went elsewhere),
+	// the button and dialog unmount and focus would fall to the page. Take it to the composer, else the status row.
+	let fallbackRow: HTMLElement | null = null;
+	$effect.pre(() => {
+		if (open && visible) fallbackRow = opener?.closest<HTMLElement>('[data-testid="status-row"]') ?? null;
+	});
+	$effect(() => {
+		if (visible || !untrack(() => open)) return;
+		open = false;
+		const row = fallbackRow;
+		fallbackRow = null;
+		void tick().then(() => {
+			const at = document.activeElement;
+			if (at && at !== document.body) return;
+			const target = row?.closest('.follow')?.querySelector<HTMLElement>('textarea, input[type="text"]') ?? row;
+			if (!target) return;
+			if (target === row) target.tabIndex = -1;
+			target.focus();
+		});
+	});
 	const details = $derived((goal?.criteria ?? '') !== '' || outcome !== '');
 </script>
 
 {#if goal || proposal || editing || mayChange}
-	<section class="goal" aria-label="Session goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
+	<span class="entry" data-testid="goal-entry">
+		<button
+			type="button"
+			class="icon"
+			data-testid="goal-button"
+			data-status={goal?.status ?? 'none'}
+			data-proposal={proposal ? 'pending' : undefined}
+			bind:this={opener}
+			aria-haspopup="dialog"
+			aria-expanded={open}
+			aria-label={buttonLabel}
+			title={buttonLabel}
+			onclick={() => (open = true)}>
+			<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M6 21V4" /><path d="M6 4h11l-2.5 4 2.5 4H6" /></svg>
+			<!-- Each state has its own shape as well as its own colour (WCAG 1.4.1); the label above carries the state in words. -->
+			{#if proposal}<span class="dot proposal-dot" data-testid="goal-proposal-dot" data-shape="question" aria-hidden="true">?</span>
+			{:else if goal}<span class="dot" data-testid="goal-dot" data-status={goal.status} data-shape={SHAPES[goal.status]} aria-hidden="true">{MARKS[goal.status]}</span>{/if}
+		</button>
+	</span>
+	<ModalDialog bind:open {opener} title="Session goal" titleID={`goal-title-${sessionID}`} testid="goal-backdrop">
+	<section class="goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
 		{#if editing}
 			<form
 				class="form"
@@ -256,9 +311,80 @@
 			</div>
 		{/if}
 	</section>
+	</ModalDialog>
 {/if}
 
 <style>
+	.entry {
+		display: inline-flex;
+		align-items: center;
+		flex: none;
+	}
+
+	.icon {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: var(--touch, 44px);
+		min-height: var(--touch, 44px);
+		padding: 0;
+		border: none;
+		border-radius: 0.35rem;
+		background: transparent;
+		color: var(--ink-dim);
+		cursor: pointer;
+	}
+
+	.icon:focus-visible {
+		outline: 2px solid var(--tone-blue);
+		outline-offset: 1px;
+	}
+
+	.icon svg {
+		flex: none;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.dot {
+		position: absolute;
+		top: 0.35rem;
+		right: 0.35rem;
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		width: 0.9rem;
+		height: 0.9rem;
+		border-radius: 999px;
+		background: var(--tone-blue);
+		color: var(--text-on-accent);
+		font-size: 0.65rem;
+		font-weight: 800;
+		line-height: 1;
+	}
+
+	.dot[data-status='met'] {
+		background: var(--tone-green);
+	}
+
+	.dot[data-status='blocked'] {
+		background: var(--tone-red);
+	}
+
+	/* Cleared is a hollow ring: no fill, so it differs from the filled active dot without colour. */
+	.dot[data-shape='ring'] {
+		background: transparent;
+		border: 2px solid var(--ink-dim);
+	}
+
+	.dot.proposal-dot {
+		background: var(--tone-amber);
+	}
+
 	.goal {
 		display: grid;
 		gap: 0.4rem;

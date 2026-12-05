@@ -22,7 +22,8 @@
 		contextOpen = false,
 		oncontext,
 		lead,
-		names
+		names,
+		goal
 	}: {
 		ctrl: SessionController;
 		s: Conv;
@@ -44,6 +45,8 @@
 		lead?: Snippet;
 		/** The model and image links (IMM-2868): between the lead and the icons, truncating before anything else gives way. */
 		names?: Snippet;
+		/** The session goal's button (IMM-3068): beside the permission mode button, the same row and size. */
+		goal?: Snippet;
 	} = $props();
 
 	const fill = $derived(s.session.context);
@@ -62,6 +65,7 @@
 	</div>
 	{@render names?.()}
 	<div class="icons" data-testid="status-icons">
+	{@render goal?.()}
 	<PermissionModeControl
 		mode={s.session.permission_mode}
 		locked={s.session.permission_mode_locked ?? false}
@@ -284,7 +288,11 @@
 			padding: 0 0.35rem;
 		}
 
+		/* The goal button makes the icons wider: at 320px they wrap onto a second line, end-aligned, rather than push the row out. */
 		.icons {
+			flex: 0 1 auto;
+			flex-wrap: wrap;
+			justify-content: flex-end;
 			gap: 0.1rem;
 		}
 

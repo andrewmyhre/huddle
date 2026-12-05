@@ -458,15 +458,6 @@
 		<ParticipantsPanel ctrl={participants} {meID} />
 	{/if}
 	<div class="chat" hidden={onParticipants} data-testid="session-chat">
-	{#if projectFiles}
-		<!-- The session's goal (IMM-3059): read again on each goal_changed notice; its controls follow can_manage once the people are read. -->
-		<GoalPanel
-			client={ctrl.apiClient}
-			projectID={projectFiles.projectID}
-			sessionID={s.id}
-			events={s.events}
-			canManage={goalCanManage(participants)} />
-	{/if}
 	<!-- The stream's own box, so its growth can be watched (IMM-2569). -->
 	{#if tabs.ids.length > 0}
 		<AgentTabBar
@@ -561,8 +552,14 @@
 			Jump to latest ({stick.unseen} new)
 		</button>
 	{/if}
-	<FollowUpBox {ctrl} {s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} />
+	<FollowUpBox {ctrl} {s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} />
 	</div>
+	{#snippet goal()}
+		{#if projectFiles}
+			<!-- The session's goal (IMM-3059, IMM-3068): a button beside the permission mode button; read again on each goal_changed notice, its controls follow can_manage once the people are read. -->
+			<GoalPanel client={ctrl.apiClient} projectID={projectFiles.projectID} sessionID={s.id} events={s.events} canManage={goalCanManage(participants)} />
+		{/if}
+	{/snippet}
 	<StreamFilterDialog bind:open={filtersOpen} bind:display={ctrl.display} bind:loadFailed={filtersFailed} opener={filtersOpener} />
 	<AgentsDialog bind:open={agentsOpen} {s} {ctrl} opener={agentsOpener} onopen={(id) => switchTabs(openTab(tabs, id, s.view))} />
 	<ContextDialog bind:open={contextOpen} {ctrl} {s} opener={contextOpener} />
