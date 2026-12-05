@@ -31,6 +31,11 @@
 	 * of the panel that sat above the stream. The button carries the status (a coloured dot, and its name in the label)
 	 * and a pending proposal (an amber dot), so both stay noticeable; it opens the panel in a dialog. The panel, and who
 	 * may change what, are as they were.
+	 *
+	 * IMM-3069: the dialog is the form, with two buttons only: Set and Clear. The objective and criteria are fields
+	 * prefilled from the pending proposal, else the goal (a cleared goal too, so Set restores it). Set with a proposal
+	 * pending approves it when the fields still equal it, else PUTs the edited goal and rejects the proposal so it does
+	 * not linger. Clear rejects a pending proposal and clears an active goal. (ModalDialog's own Done is dialog chrome.)
 	 */
 	let {
 		client,
@@ -60,17 +65,14 @@
 	let goal = $state<SessionGoal | null>(null);
 	let proposal = $state<GoalProposal | null>(null);
 	let refused = $state(false);
-	let editing = $state(false);
 	let open = $state(false);
 	let opener: HTMLElement | undefined = $state();
-	let confirming = $state(false);
-	let showMore = $state(false);
-	let busy = $state(false);
+	let acting = $state<'' | 'set' | 'clear'>('');
 	let error = $state('');
-	let proposalError = $state('');
 	let objective = $state('');
 	let criteria = $state('');
 	let seq = 0;
+	const busy = $derived(acting !== '');
 
 	const mayChange = $derived(canManage !== false && !refused);
 	const problems = $derived(goalProblems(objective, criteria));
@@ -105,6 +107,33 @@
 		untrack(() => void load(pid, sid));
 	});
 
+	// What the fields are prefilled from: the pending proposal, else the goal (cleared too, so Set restores it).
+	const base = $derived(proposal ? { objective: proposal.objective, criteria: proposal.criteria ?? '' } : goal ? { objective: goal.objective, criteria: goal.criteria ?? '' } : { objective: '', criteria: '' });
+	const baseKey = $derived(proposal ? `p|${proposal.proposed_at}|${proposal.objective}|${proposal.criteria ?? ''}` : goal ? `g|${goal.updated_at}|${goal.status}|${goal.objective}|${goal.criteria ?? ''}` : '');
+	let seeded = { key: '', objective: '', criteria: '' };
+	function seed() {
+		objective = base.objective;
+		criteria = base.criteria;
+		seeded = { key: baseKey, objective: base.objective, criteria: base.criteria };
+	}
+	// A new source reseeds the fields unless the person has edited them; opening the dialog always reseeds.
+	$effect(() => {
+		const k = baseKey;
+		untrack(() => {
+			if (k === seeded.key) return;
+			if (objective === seeded.objective && criteria === seeded.criteria) seed();
+			else seeded = { ...seeded, key: k };
+		});
+	});
+	let wasOpen = false;
+	$effect(() => {
+		const o = open;
+		untrack(() => {
+			if (o && !wasOpen) seed();
+			wasOpen = o;
+		});
+	});
+
 	// Another session: nothing of this one's stays on screen.
 	let was = untrack(() => sessionID);
 	$effect.pre(() => {
@@ -112,13 +141,12 @@
 		was = sessionID;
 		goal = null;
 		proposal = null;
-		proposalError = '';
 		refused = false;
-		editing = false;
-		confirming = false;
-		showMore = false;
 		open = false;
 		error = '';
+		objective = '';
+		criteria = '';
+		seeded = { key: '', objective: '', criteria: '' };
 	});
 
 	function refusal(e: unknown, what: string): string {
@@ -126,65 +154,66 @@
 		return `Could not ${what}. Please try again.`;
 	}
 
-	/** Run a change; a 403 turns the controls off. */
-	async function change(what: string, run: () => Promise<SessionGoal | null>): Promise<boolean> {
-		busy = true;
-		error = '';
-		try {
-			const got = await run();
-			++seq;
-			goal = got;
-			return true;
-		} catch (e) {
-			if (e instanceof ApiError && e.status === 403) {
-				refused = true;
-				editing = false;
-				confirming = false;
-			} else error = refusal(e, what);
-			return false;
-		} finally {
-			busy = false;
-		}
+	/** A failed call: a 403 turns the controls off for good, a 409 on a proposal reads the new one. */
+	function fail(e: unknown, what: string) {
+		if (e instanceof ApiError && e.status === 403) refused = true;
+		else if (e instanceof ApiError && e.status === 409) {
+			error = 'The proposal changed before you decided. Read the new one and decide again.';
+			void load(projectID, sessionID);
+		} else error = refusal(e, what);
 	}
 
-	/** Decide the pending proposal as it was shown; a proposal replaced since is 409, and the panel reads again. */
-	async function decide(approve: boolean) {
-		const shown = proposal;
-		if (!shown || busy) return;
-		busy = true;
-		proposalError = '';
-		try {
-			const got = await (approve ? api.approve : api.reject)(client, projectID, sessionID, shown.proposed_at);
-			++seq;
-			proposal = null;
-			goal = got ?? goal;
-		} catch (e) {
-			if (e instanceof ApiError && e.status === 403) refused = true;
-			else if (e instanceof ApiError && e.status === 409) {
-				proposalError = 'The proposal changed before you decided. Read the new one and decide again.';
-				void load(projectID, sessionID);
-			} else proposalError = refusal(e, approve ? 'approve the proposal' : 'reject the proposal');
-		} finally {
-			busy = false;
-		}
-	}
+	const sameAsProposal = $derived(!!proposal && objective.trim() === proposal.objective.trim() && criteria.trim() === (proposal.criteria ?? '').trim());
 
-	function startEdit() {
-		objective = goal?.objective ?? '';
-		criteria = goal?.criteria ?? '';
-		error = '';
-		confirming = false;
-		editing = true;
-	}
-
-	async function save() {
+	async function set() {
 		if (invalid || busy) return;
-		if (await change('save the goal', () => api.set(client, projectID, sessionID, goalBody(objective, criteria)))) editing = false;
+		const shown = proposal;
+		acting = 'set';
+		error = '';
+		try {
+			if (shown && sameAsProposal) {
+				const got = await api.approve(client, projectID, sessionID, shown.proposed_at);
+				++seq;
+				proposal = null;
+				goal = got ?? goal;
+			} else {
+				const got = await api.set(client, projectID, sessionID, goalBody(objective, criteria));
+				++seq;
+				goal = got;
+				if (shown) {
+					// The edited goal replaces the proposal: reject it so it does not linger.
+					await api.reject(client, projectID, sessionID, shown.proposed_at);
+					proposal = null;
+				}
+			}
+		} catch (e) {
+			fail(e, shown && sameAsProposal ? 'approve the proposal' : 'save the goal');
+		} finally {
+			acting = '';
+		}
 	}
 
 	async function clear() {
 		if (busy) return;
-		if (await change('clear the goal', () => api.clear(client, projectID, sessionID))) confirming = false;
+		const shown = proposal;
+		acting = 'clear';
+		error = '';
+		try {
+			if (shown) {
+				await api.reject(client, projectID, sessionID, shown.proposed_at);
+				++seq;
+				proposal = null;
+			}
+			if (goal?.status === 'active') {
+				const got = await api.clear(client, projectID, sessionID);
+				++seq;
+				goal = got;
+			}
+		} catch (e) {
+			fail(e, 'clear the goal');
+		} finally {
+			acting = '';
+		}
 	}
 
 	const SHAPES = { active: 'filled', met: 'check', blocked: 'bang', cleared: 'ring' } as const;
@@ -194,7 +223,7 @@
 	const buttonLabel = $derived(
 		proposal ? `Session goal: proposal pending${goal ? `, goal ${LABELS[goal.status].toLowerCase()}` : ''}` : goal ? `Session goal: ${LABELS[goal.status].toLowerCase()}` : 'Session goal: none set'
 	);
-	const visible = $derived(!!(goal || proposal || editing || mayChange));
+	const visible = $derived(!!(goal || proposal || mayChange));
 	// IMM-3068: when everything this shows goes away while the dialog is open (the goal or proposal went elsewhere),
 	// the button and dialog unmount and focus would fall to the page. Take it to the composer, else the status row.
 	let fallbackRow: HTMLElement | null = null;
@@ -215,10 +244,10 @@
 			target.focus();
 		});
 	});
-	const details = $derived((goal?.criteria ?? '') !== '' || outcome !== '');
+	const canClear = $derived(goal?.status === 'active' || !!proposal);
 </script>
 
-{#if goal || proposal || editing || mayChange}
+{#if goal || proposal || mayChange}
 	<span class="entry" data-testid="goal-entry">
 		<button
 			type="button"
@@ -240,75 +269,50 @@
 	</span>
 	<ModalDialog bind:open {opener} title="Session goal" titleID={`goal-title-${sessionID}`} testid="goal-backdrop">
 	<section class="goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
-		{#if editing}
+		<p class="state">Status: <span data-testid="goal-status" data-status={goal?.status ?? 'none'}>{goal ? LABELS[goal.status] : 'No goal'}</span></p>
+		{#if outcome}<p class="text outcome" data-testid="goal-outcome"><strong>{goal?.status === 'met' ? 'Evidence.' : 'Reason.'}</strong> {outcome}</p>{/if}
+		{#if proposal}
+			{#if mayChange}<p class="text" data-testid="goal-proposal">Proposed by the agent{proposal.note ? `: ${proposal.note}` : ''}. Nothing changes until you Set it.</p>{/if}
+		{/if}
+		{#if mayChange}
 			<form
 				class="form"
 				onsubmit={(e) => {
 					e.preventDefault();
-					void save();
+					void set();
 				}}>
 				<label class="field">
 					<span>Objective</span>
 					<input type="text" bind:value={objective} aria-label="Goal objective" aria-invalid={problems.objective ? 'true' : undefined} />
-					<small class:error={!!problems.objective}>{problems.objective ?? `${[...objective.trim()].length} of ${OBJECTIVE_MAX} characters.`}</small>
+					<small>What this session should achieve, in one line.</small>
+					{#if problems.objective}<small class="error">{problems.objective}</small>{/if}
 				</label>
 				<label class="field">
-					<span>Criteria (optional)</span>
-					<textarea rows="3" bind:value={criteria} aria-label="Goal criteria" aria-invalid={problems.criteria ? 'true' : undefined}></textarea>
-					<small class:error={!!problems.criteria}>{problems.criteria ?? `How the session knows it is done. At most ${CRITERIA_MAX} characters.`}</small>
+					<span>Criteria</span>
+					<textarea rows="4" bind:value={criteria} aria-label="Goal criteria" aria-invalid={problems.criteria ? 'true' : undefined}></textarea>
+					<small>Optional. The checks that prove it is done; the agent must show evidence for each before it reports the goal met.</small>
+					{#if problems.criteria}<small class="error">{problems.criteria}</small>{/if}
 				</label>
 				{#if error}<p class="error" role="alert">{error}</p>{/if}
 				<div class="actions">
-					<button type="submit" class="button" disabled={invalid || busy}>{busy ? 'Saving…' : 'Save goal'}</button>
-					<button type="button" class="button" disabled={busy} onclick={() => (editing = false)}>Cancel</button>
+					<button type="submit" class="button" disabled={invalid || busy}>{acting === 'set' ? 'Setting…' : 'Set'}</button>
+					<button type="button" class="button danger" disabled={busy || !canClear} onclick={() => void clear()}>{acting === 'clear' ? 'Clearing…' : 'Clear'}</button>
 				</div>
 			</form>
-		{:else if goal}
-			<div class="row">
-				<span class="badge" data-status={goal.status} data-testid="goal-status">{LABELS[goal.status]}</span>
-				<span class="objective" data-testid="goal-objective">{goal.objective}</span>
-				{#if details}
-					<button type="button" class="link" aria-expanded={showMore} onclick={() => (showMore = !showMore)}>{showMore ? 'Hide details' : 'Details'}</button>
-				{/if}
-				{#if mayChange && !confirming}
-					<button type="button" class="link" onclick={startEdit}>{goal.status === 'cleared' ? 'Set again' : 'Edit goal'}</button>
-					{#if goal.status !== 'cleared'}<button type="button" class="link" onclick={() => (confirming = true)}>Clear goal</button>{/if}
-				{/if}
-			</div>
-			{#if showMore && details}
-				<div class="more" data-testid="goal-details">
-					{#if goal.criteria}<p><strong>Criteria.</strong> {goal.criteria}</p>{/if}
-					{#if outcome}<p><strong>{goal.status === 'met' ? 'Evidence.' : 'Reason.'}</strong> {outcome}</p>{/if}
-				</div>
+		{:else}
+			{#if goal}
+				<p class="text"><strong>Objective.</strong> <span data-testid="goal-objective">{goal.objective}</span></p>
+				{#if goal.criteria}<p class="text" data-testid="goal-criteria"><strong>Criteria.</strong> {goal.criteria}</p>{/if}
 			{/if}
-			{#if confirming}
-				<div class="confirm" role="group" aria-label="Clear the goal?">
-					<span>Clear this goal? Its objective is kept in the record.</span>
-					<button type="button" class="button danger" disabled={busy} onclick={() => void clear()}>{busy ? 'Clearing…' : 'Clear goal'}</button>
-					<button type="button" class="button" disabled={busy} onclick={() => (confirming = false)}>Keep goal</button>
-				</div>
-			{/if}
-			{#if error}<p class="error" role="alert">{error}</p>{/if}
-		{:else if mayChange && !proposal}
-			<button type="button" class="link" onclick={startEdit}>Set goal</button>
-		{/if}
-		{#if proposal && !editing}
-			<div class="proposal" role="group" aria-label="Proposed goal" data-testid="goal-proposal">
-				<p><strong>The agent proposes {goal && goal.status === 'active' ? 'a different goal' : 'a goal'}.</strong> It is pending: nothing changes until the owner approves it.</p>
-				<p class="text" data-testid="proposal-objective"><strong>Objective.</strong> {proposal.objective}</p>
-				{#if proposal.criteria}<p class="text" data-testid="proposal-criteria"><strong>Criteria.</strong> {proposal.criteria}</p>{/if}
-				{#if proposal.note}<p class="text" data-testid="proposal-note"><strong>Why.</strong> {proposal.note}</p>{/if}
-				{#if mayChange}
-					<div class="actions">
-						<button type="button" class="button" disabled={busy} onclick={() => void decide(true)}>Approve proposal</button>
-						<button type="button" class="button" disabled={busy} onclick={() => void decide(false)}>Reject proposal</button>
-					</div>
-					{#if goal && goal.status === 'active'}<small>Approving replaces the current goal and starts it over.</small>{/if}
-				{:else}
+			{#if proposal}
+				<div class="proposal" data-testid="goal-proposal">
+					<p class="text"><strong>Proposed by the agent.</strong> Nothing changes until the owner approves it.</p>
+					<p class="text" data-testid="proposal-objective"><strong>Objective.</strong> {proposal.objective}</p>
+					{#if proposal.criteria}<p class="text" data-testid="proposal-criteria"><strong>Criteria.</strong> {proposal.criteria}</p>{/if}
+					{#if proposal.note}<p class="text" data-testid="proposal-note"><strong>Why.</strong> {proposal.note}</p>{/if}
 					<small data-testid="proposal-readonly">The session's owner decides.</small>
-				{/if}
-				{#if proposalError}<p class="error" role="alert">{proposalError}</p>{/if}
-			</div>
+				</div>
+			{/if}
 		{/if}
 	</section>
 	</ModalDialog>
@@ -395,64 +399,27 @@
 		font-size: var(--text-s, 0.9rem);
 	}
 
-	.row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.25rem 0.6rem;
-		min-width: 0;
+	.state,
+	.text {
+		margin: 0;
 	}
 
-	.objective {
-		flex: 1 1 12rem;
-		min-width: 0;
+	.text {
+		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-	}
-
-	.badge {
-		flex: none;
-		padding: 0.05rem 0.5rem;
-		border: 1px solid currentColor;
-		border-radius: 999px;
-		font-weight: 600;
-		color: var(--tone-blue);
-	}
-
-	.badge[data-status='met'] {
-		color: var(--tone-green);
-	}
-
-	.badge[data-status='blocked'] {
-		color: var(--tone-red);
-	}
-
-	.badge[data-status='cleared'] {
-		color: var(--ink-dim);
+		max-height: 10rem;
+		overflow-y: auto;
 	}
 
 	.proposal {
 		display: grid;
 		gap: 0.3rem;
-		padding-top: 0.3rem;
-		border-top: var(--edge-width, 1px) dashed var(--divider);
 	}
 
-	.proposal p {
-		margin: 0;
+	.state span {
+		font-weight: 600;
 	}
 
-	.proposal .text {
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-	}
-
-	.more p {
-		margin: 0.2rem 0;
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-	}
-
-	.link,
 	.button {
 		font: inherit;
 		min-height: var(--touch, 44px);
@@ -462,9 +429,13 @@
 		cursor: pointer;
 	}
 
-	.link {
-		border: none;
-		text-decoration: underline;
+	.button {
+		font: inherit;
+		min-height: var(--touch, 44px);
+		padding: 0 0.6rem;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
 	}
 
 	.button {
@@ -477,7 +448,6 @@
 		color: var(--tone-red);
 	}
 
-	.confirm,
 	.actions {
 		display: flex;
 		flex-wrap: wrap;
