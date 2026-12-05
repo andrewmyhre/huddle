@@ -128,7 +128,7 @@ func (r *sessionRun) recordGoalOutcome(o *harnessv1.GoalOutcome) {
 		if text == "" {
 			text = "the agent was held to the goal and still tried to stop"
 		}
-		r.notice(SessionNotice{Code: NoticeGoalStopLimit, Text: "Goal not confirmed: " + cutRunes(text, 300)})
+		r.notice(SessionNotice{Code: NoticeGoalStopLimit, Action: "stop_limit", Text: "Goal not confirmed: " + cutRunes(text, 300)})
 		return
 	case GoalMet, GoalBlocked:
 	default:

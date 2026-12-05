@@ -144,3 +144,40 @@ func TestGoalNoticeNamesAnUnknownPersonSafely(t *testing.T) {
 		t.Fatalf("notices = %+v", got)
 	}
 }
+
+// Killed by: no notice at create, a text that does not name the creator, or
+// the criteria left out of the detail.
+func TestGoalGivenAtCreateIsRecordedInTheStream(t *testing.T) {
+	t.Parallel()
+	rig := goalRunRigHeld(t)
+	c := rig.createWithGoal(t, "ship it", "tests pass")
+	rig.launched(t)
+	got := rig.goalStreamNotices(t, c.ID)
+	if len(got) != 1 {
+		t.Fatalf("notices = %+v, want 1", got)
+	}
+	wantGoalNotice(t, got[0], NoticeGoalChanged, GoalActionSet, testSub, goalTester+" set the goal: ship it", "tests pass")
+}
+
+// Killed by: removing the cap on a goal notice's detail, or on a proposal
+// notice's detail.
+func TestGoalNoticeDetailIsCapped(t *testing.T) {
+	t.Parallel()
+	rig, c := goalRig(t)
+	row := rig.storedRow(c.ID)
+	long := ""
+	for i := 0; i < maxGoalText+500; i++ {
+		long += "y"
+	}
+	rig.api.goalNotice(context.Background(), row, SessionNotice{Text: "a", Detail: long})
+	rig.api.proposalNotice(context.Background(), row, SessionNotice{Text: "b", Detail: long})
+	got := rig.goalStreamNotices(t, c.ID)
+	if len(got) != 2 {
+		t.Fatalf("notices = %d, want 2", len(got))
+	}
+	for _, n := range got {
+		if r := []rune(n.Detail); len(r) != maxGoalText+3 {
+			t.Fatalf("detail has %d runes, want the cap %d plus the ellipsis", len(r), maxGoalText)
+		}
+	}
+}

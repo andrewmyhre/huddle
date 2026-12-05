@@ -267,7 +267,12 @@
 	function isGoalNotice(x: StreamEntry): boolean {
 		if (x.type !== 'notice') return false;
 		const code = ((x.json as LabEvent | undefined)?.event as AgentEventJSON | undefined)?.notice?.code;
-		return code === 'goal_changed' || code === 'goal_proposed';
+		return code === 'goal_changed' || code === 'goal_proposed' || code === 'goal_stop_limit';
+	}
+
+	/** The criteria, evidence or reason behind a goal notice, shown when its row is expanded. */
+	function goalDetailOf(x: StreamEntry): string {
+		return isGoalNotice(x) ? (((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice?.detail ?? '') : '';
 	}
 
 	function oneLineOf(s: string): string {
@@ -546,6 +551,7 @@
 						{/each}
 					</ol>
 				{:else if expanded}
+					{#if goalDetailOf(x)}<p class="goaldetail" data-testid="goal-notice-detail">{goalDetailOf(x)}</p>{/if}
 					<div class="jsonbox">
 						<CopyButton text={JSON.stringify(x.json, null, 2)} label={`Copy event JSON of ${x.type}`} />
 						<pre class="json">{JSON.stringify(x.json, null, 2)}</pre>
@@ -603,6 +609,11 @@
 	}
 	.entry[data-tone='goal'] {
 		--tone: var(--tone-teal);
+	}
+	.goaldetail {
+		margin: 0.25rem 0 0.25rem 1.5rem;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 	.goalflag {
 		vertical-align: -2px;

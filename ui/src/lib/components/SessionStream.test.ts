@@ -262,6 +262,27 @@ describe('SessionStream goal notices (IMM-3071)', () => {
 		});
 	});
 
+	it('shows a goal notice stop limit with the goal flag and tone, not the error tone', () => {
+		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'goal_stop_limit', text: 'Goal not confirmed: x' } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [notice]) });
+		const row = container.querySelector('li[data-type="notice"]');
+		expect(row?.getAttribute('data-tone')).toBe('goal');
+		expect(row?.querySelector('[data-testid="goal-notice-icon"]')).not.toBeNull();
+	});
+
+	it('shows the criteria or evidence of a goal notice, line breaks kept, when its row is expanded', async () => {
+		const detail = 'tests pass\nPR open';
+		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'goal_changed', text: 'Ada set the goal: ship', detail } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [notice]) });
+		expect(container.querySelector('[data-testid="goal-notice-detail"]')).toBeNull();
+		await fireEvent.click(container.querySelector('li[data-type="notice"] button.arrow') as HTMLElement);
+		const shown = container.querySelector('[data-testid="goal-notice-detail"]');
+		expect(shown?.textContent).toBe(detail);
+		const { readFileSync } = await import('node:fs');
+		const css = readFileSync('src/lib/components/SessionStream.svelte', 'utf8');
+		expect(css).toMatch(/\.goaldetail \{[^}]*white-space: pre-wrap/);
+	});
+
 	it('gives another notice no flag icon and keeps its warning tone', () => {
 		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'egress_unavailable', text: 'x' } } } as unknown as LabEvent;
 		const { container } = render(SessionStream, { entries: stream([], [notice]) });

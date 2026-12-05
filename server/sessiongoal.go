@@ -158,6 +158,7 @@ func checkedGoal(g GoalInput) (objective, criteria string, err error) {
 // directly, as before.
 func (a *SessionAPI) goalNotice(ctx context.Context, row sqlc.Session, n SessionNotice) {
 	n.Code = NoticeGoalChanged
+	n.Detail = cutRunes(n.Detail, maxGoalText)
 	if r := a.runner.activeSession(uuidString(row.ID)); r != nil {
 		r.notice(n)
 		return

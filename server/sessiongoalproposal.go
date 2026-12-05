@@ -92,6 +92,7 @@ var ErrGoalProposalRedundant = errors.New("the proposed goal is the active goal"
 // session has one for the reason goalNotice gives.
 func (a *SessionAPI) proposalNotice(ctx context.Context, row sqlc.Session, n SessionNotice) {
 	n.Code = NoticeGoalProposed
+	n.Detail = cutRunes(n.Detail, maxGoalText)
 	if r := a.runner.activeSession(uuidString(row.ID)); r != nil {
 		r.notice(n)
 		return
@@ -156,7 +157,7 @@ func (a *SessionAPI) RejectGoalProposal(ctx context.Context, in *GoalProposalDec
 	if err != nil {
 		return nil, a.internal(ctx, "reject session goal proposal", err)
 	}
-	a.proposalNotice(ctx, row, SessionNotice{Text: a.actorLabel(ctx, by) + " rejected the agent's proposed goal", Action: GoalActionRejected, Actor: by, Detail: p.Objective})
+	a.proposalNotice(ctx, row, SessionNotice{Text: a.actorLabel(ctx, by) + " rejected the agent's proposed goal", Action: GoalActionRejected, Actor: by, Detail: cutRunes(p.Objective, maxGoalObjective)})
 	a.log.Info("session goal proposal rejected",
 		zap.String("scope", logging.ScopeAPI),
 		zap.String("request_id", RequestIDFromContext(ctx)),
