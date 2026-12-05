@@ -485,3 +485,25 @@ describe('the Edit project button beside the name in the phone bar (IMM-3067)', 
 		expect(screen.queryByRole('link', { name: 'Edit project' })).toBeNull();
 	});
 });
+
+describe('no signed-in user (IMM-3078)', () => {
+	it('offers sign-in, not a spinner, when /me returned nothing', async () => {
+		orgSelection.clear();
+		orgSelection.markSignedOut();
+		at('research', '?tab=files&org=default&file=docs%2Fa.md');
+		render(Page);
+		await screen.findByText('You are not signed in.');
+		expect(screen.getByRole('link', { name: 'Sign in with Google' }).getAttribute('href')).toBe('/auth/google');
+		expect(screen.queryByText('Loading the project…')).toBeNull();
+		expect(getProject).not.toHaveBeenCalled();
+	});
+
+	it('shows an error with Retry, not a spinner, when /me failed', async () => {
+		orgSelection.clear();
+		orgSelection.markMeFailed();
+		render(Page);
+		await screen.findByRole('alert');
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+		expect(screen.queryByText('Loading the project…')).toBeNull();
+	});
+});

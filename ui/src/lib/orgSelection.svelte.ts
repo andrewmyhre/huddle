@@ -56,6 +56,11 @@ class OrgSelection {
 	loaded = $state(false);
 	/** The last fetch of the organizations failed; the menu retries on the next navigation. */
 	failed = $state(false);
+	/**
+	 * Why nothing will load, when the shell could not get the user (IMM-3078): `signed-out` when /me returned nothing,
+	 * `me-failed` when it threw, else null. A page that waits for `loaded` or `failed` reads this instead of waiting forever.
+	 */
+	noUser = $state<'signed-out' | 'me-failed' | null>(null);
 	/** The selected organization's id, or null. */
 	selectedID = $state<string | null>(null);
 	/** Counts the times the first-run ensure made the personal organization, so the menu reads /me again (IMM-2737). */
@@ -84,6 +89,7 @@ class OrgSelection {
 	/** Take the signed-in user's organizations: restore the stored choice, drop a stale one, pick the only one or else the personal one. */
 	load(userID: string, organizations: Organization[]): void {
 		this.#userID = userID;
+		this.noUser = null;
 		this.organizations = organizations;
 		const key = STORAGE_PREFIX + userID;
 		const stored = read(key);
@@ -113,8 +119,19 @@ class OrgSelection {
 		return this.selectedID !== null;
 	}
 
+	/** /me returned nothing: nobody is signed in (IMM-3078). Call after `clear()`. */
+	markSignedOut(): void {
+		this.noUser = 'signed-out';
+	}
+
+	/** /me failed (IMM-3078). Call after `clear()`. */
+	markMeFailed(): void {
+		this.noUser = 'me-failed';
+	}
+
 	/** Forget everything (signed out, or /me failed): no switcher, and no Sessions or Projects. */
 	clear(): void {
+		this.noUser = null;
 		this.#userID = null;
 		this.organizations = [];
 		this.selectedID = null;
