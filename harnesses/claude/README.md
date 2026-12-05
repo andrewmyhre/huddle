@@ -575,6 +575,11 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   objective and criteria and asks it to check each against evidence, until
   the agent calls `goal_report` (the in-process MCP server `huddle_goal`,
   tool `mcp__huddle_goal__goal_report`, `{status: "met" | "blocked", text}`).
+  The server is created with `alwaysLoad: true` (IMM-3075): with tool search on
+  (Anthropic) the SDK otherwise defers an MCP tool's schema until the model
+  searches for it, and an agent told to call a tool it cannot see says it has
+  none. The hold reason, the kick prompt and session.md all name the tool as
+  the model sees it.
   `met` carries the evidence, `blocked` what the agent needs from the owner;
   either ends the hold for that goal version and is sent as a
   `GoalOutcome` with the version. A tool, not parsed text, so the verdict is

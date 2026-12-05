@@ -95,6 +95,19 @@ type goalSetter interface {
 	SetSessionGoal(ctx context.Context, goal *harnessv1.SessionGoal) error
 }
 
+// goalUnsupportedReporter is a LabSession that knows its harness has no goal
+// tools: the hub's Session.
+type goalUnsupportedReporter interface {
+	SessionGoalUnsupported() bool
+}
+
+// goalToolsMissing says whether sess is known to lack the goal tools (IMM-3075):
+// a live harness whose Hello did not advertise session_goal. Unknown is false.
+func goalToolsMissing(sess any) bool {
+	s, ok := sess.(goalUnsupportedReporter)
+	return ok && s.SessionGoalUnsupported()
+}
+
 // setSessionGoal gives a running session's harness g (nil: the session has no
 // goal) and re-renders session.md. An unattended run has no tools to report
 // with, so it is never held to a goal. A run with no session yet keeps nothing:
@@ -103,10 +116,16 @@ func (r *sessionRun) setSessionGoal(ctx context.Context, g *SessionGoal) error {
 	if r.unattended {
 		return nil
 	}
-	err := r.refreshSessionContext(ctx, func(f *agentdocs.SessionFacts) { f.Goal = goalFactOf(g) })
 	r.mu.Lock()
 	sess := r.session
 	r.mu.Unlock()
+	noReport := goalToolsMissing(sess)
+	err := r.refreshSessionContext(ctx, func(f *agentdocs.SessionFacts) {
+		f.Goal = goalFactOf(g)
+		if f.Goal != nil {
+			f.Goal.NoReport = noReport
+		}
+	})
 	if s, ok := sess.(goalSetter); ok {
 		if e := s.SetSessionGoal(ctx, goalMessage(g)); e != nil && err == nil {
 			err = e

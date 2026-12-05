@@ -28,7 +28,9 @@ const NoticeGoalKickFailed = "goal_kick_failed"
 const goalKickTimeout = 2 * time.Minute
 
 // goalKickPrompt is the prompt that starts the agent on g.
-func goalKickPrompt(g *SessionGoal) string {
+// With report false the harness has no goal_report tool (IMM-3075), so the
+// prompt leaves the sentence about it out: the goal is saved and shown anyway.
+func goalKickPrompt(g *SessionGoal, report bool) string {
 	var b strings.Builder
 	b.WriteString("The goal was set: " + g.Objective + ".")
 	if g.Criteria != "" {
@@ -36,7 +38,11 @@ func goalKickPrompt(g *SessionGoal) string {
 	} else {
 		b.WriteString(" ")
 	}
-	b.WriteString("Work toward it now; check the criteria and report with goal_report when it is met or blocked.")
+	if report {
+		b.WriteString("Work toward it now; check the criteria and report with the mcp__huddle_goal__goal_report tool when it is met or blocked.")
+	} else {
+		b.WriteString("Work toward it now and check the criteria.")
+	}
 	return b.String()
 }
 
@@ -105,7 +111,6 @@ func (a *SessionAPI) kickGoal(ctx context.Context, projectID, sessionID string, 
 		return
 	}
 	in := &SendConversationMessageInput{ProjectID: projectID, SessionID: sessionID}
-	in.Body.Message = goalKickPrompt(g)
 	in.Body.IdempotencyKey = "goal-" + goalVersion(g.UpdatedAt)
 	bg := context.WithoutCancel(ctx)
 	a.runner.wg.Add(1)
@@ -128,6 +133,15 @@ func (a *SessionAPI) kickGoal(ctx context.Context, projectID, sessionID string, 
 		if err != nil || cur.Status != GoalActive || !cur.UpdatedAt.Time.Equal(g.UpdatedAt) {
 			return
 		}
+		// Known only once the settle is over: a resume may be what launched it.
+		missing := false
+		if r := a.runner.activeSession(sessionID); r != nil {
+			r.mu.Lock()
+			sess := r.session
+			r.mu.Unlock()
+			missing = goalToolsMissing(sess)
+		}
+		in.Body.Message = goalKickPrompt(g, !missing)
 		if _, err = a.sendMessage(sendCtx, in); err == nil {
 			return
 		}

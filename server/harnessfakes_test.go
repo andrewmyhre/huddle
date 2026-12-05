@@ -126,6 +126,8 @@ type fakeLabSession struct {
 	ctxDocs []string
 	// goals are the goals given to SetSessionGoal (IMM-3058).
 	goals []*harnessv1.SessionGoal
+	// goalUnsupported is a harness whose Hello lacks session_goal (IMM-3075).
+	goalUnsupported bool
 	// ruleSets are the lists given to SetPermissionRules (IMM-2907).
 	ruleSets [][]*harnessv1.PermissionRule
 	// slowMcp makes SetMcpServers take that long.
@@ -167,6 +169,12 @@ func (s *fakeLabSession) SetSessionGoal(_ context.Context, g *harnessv1.SessionG
 	defer s.mu.Unlock()
 	s.goals = append(s.goals, g)
 	return nil
+}
+
+func (s *fakeLabSession) SessionGoalUnsupported() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.goalUnsupported
 }
 
 func (s *fakeLabSession) sentGoals() []*harnessv1.SessionGoal {

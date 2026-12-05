@@ -880,6 +880,16 @@ func (s *Session) SessionGoalSupported() bool {
 	return s.live != nil && s.goalCapable
 }
 
+// SessionGoalUnsupported reports whether a live harness's Hello said it does
+// not hold the agent to a goal (no session_goal, an image older than IMM-3058):
+// such a harness has no goal_report tool. False when there is no live stream
+// yet, because nothing is known then (IMM-3075).
+func (s *Session) SessionGoalUnsupported() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live != nil && !s.goalCapable
+}
+
 // sendGoalAfterAttached sends st the goal set so far, if it should get one,
 // under goalMu so a SetSessionGoal that lands in between sends its newer goal
 // after this one.

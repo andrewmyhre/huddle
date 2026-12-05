@@ -75,6 +75,10 @@ type SessionFacts struct {
 // GoalFact is a session's active goal as session.md says it.
 type GoalFact struct {
 	Objective, Criteria string
+	// NoReport is true when the session's harness is known to have no
+	// goal_report tool (IMM-3075): the section then says the goal and leaves out
+	// the sentence about reporting with a tool the agent does not have.
+	NoReport bool
 }
 
 // IntegrationFact is one integration session.md lists. Kind orders the list;
@@ -214,7 +218,10 @@ func renderGoal(b *strings.Builder, g *GoalFact) {
 			fmt.Fprintf(b, "  > %s\n", l)
 		}
 	}
-	fmt.Fprintln(b, "- You cannot end your turn until you call the goal_report tool: status \"met\" with evidence for each criterion, or status \"blocked\" with why you need the owner. The owner may edit or clear the goal at any time.")
+	if g.NoReport {
+		return
+	}
+	fmt.Fprintln(b, "- You cannot end your turn until you call the mcp__huddle_goal__goal_report tool: status \"met\" with evidence for each criterion, or status \"blocked\" with why you need the owner. The owner may edit or clear the goal at any time.")
 }
 
 // renderIntegrations writes the "## Integrations" section in kind order, and

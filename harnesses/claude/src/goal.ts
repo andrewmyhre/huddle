@@ -268,5 +268,12 @@ export function createGoalServer(goal: GoalEnforcer): McpSdkServerConfigWithInst
       return { content: [{ type: 'text' as const, text: r.text }], ...(r.ok ? {} : { isError: true as const }) };
     },
   );
-  return createSdkMcpServer({ name: GOAL_SERVER, tools: [report, propose] });
+  return createSdkMcpServer({
+    name: GOAL_SERVER,
+    tools: [report, propose],
+    // IMM-3075: with tool search on (Anthropic), the SDK defers an MCP tool's schema
+    // until the model searches for it. The hold reason names goal_report, so a model that
+    // does not see it listed concludes it has no such tool and gives up. Always load.
+    alwaysLoad: true,
+  });
 }

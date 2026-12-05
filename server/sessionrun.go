@@ -1262,6 +1262,11 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		g := c.readGoal(gctx, row.ID)
 		gcancel()
 		if v := goalEnvValue(g); v != "" {
+			// IMM-3075: this launch-time session.md always names goal_report,
+			// because the harness's capabilities are unknown before its Hello.
+			// A harness without session_goal ignores the goal anyway; the
+			// next setSessionGoal re-render drops the sentence. Accepted as
+			// cosmetic.
 			env[SessionGoalEnv] = v
 			launchFacts.Goal = goalFactOf(g)
 		}

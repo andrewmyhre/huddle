@@ -312,4 +312,11 @@ describe('goal_propose (IMM-3060)', () => {
     const tools = Object.keys((s.instance as unknown as { _registeredTools: Record<string, unknown> })._registeredTools);
     expect(tools.sort()).toEqual(['goal_propose', 'goal_report']);
   });
+
+  // IMM-3075: deferred behind tool search, the tool is not in the model's list, so a hold reason that names it reads as naming a tool it lacks.
+  it('marks every goal tool always loaded, so tool search never defers it', () => {
+    const s = createGoalServer(makeP().goal);
+    const reg = (s.instance as unknown as { _registeredTools: Record<string, { _meta?: Record<string, unknown> }> })._registeredTools;
+    for (const name of ['goal_report', 'goal_propose']) expect(reg[name]?._meta?.['anthropic/alwaysLoad']).toBe(true);
+  });
 });
