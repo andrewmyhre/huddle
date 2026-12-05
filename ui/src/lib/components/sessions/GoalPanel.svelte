@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { ApiError, problemText, type ApiClient, type LabEvent } from '$lib/api';
 	import {
 		approveGoalProposal,
@@ -187,11 +187,34 @@
 		if (await change('clear the goal', () => api.clear(client, projectID, sessionID))) confirming = false;
 	}
 
+	const SHAPES = { active: 'filled', met: 'check', blocked: 'bang', cleared: 'ring' } as const;
+	const MARKS = { active: '', met: '\u2713', blocked: '!', cleared: '' } as const;
 	const LABELS = { active: 'Active', met: 'Met', blocked: 'Blocked', cleared: 'Cleared' } as const;
 	const outcome = $derived(goal?.status === 'met' ? goal.evidence : goal?.status === 'blocked' ? goal.reason : '');
 	const buttonLabel = $derived(
 		proposal ? `Session goal: proposal pending${goal ? `, goal ${LABELS[goal.status].toLowerCase()}` : ''}` : goal ? `Session goal: ${LABELS[goal.status].toLowerCase()}` : 'Session goal: none set'
 	);
+	const visible = $derived(!!(goal || proposal || editing || mayChange));
+	// IMM-3068: when everything this shows goes away while the dialog is open (the goal or proposal went elsewhere),
+	// the button and dialog unmount and focus would fall to the page. Take it to the composer, else the status row.
+	let fallbackRow: HTMLElement | null = null;
+	$effect.pre(() => {
+		if (open && visible) fallbackRow = opener?.closest<HTMLElement>('[data-testid="status-row"]') ?? null;
+	});
+	$effect(() => {
+		if (visible || !untrack(() => open)) return;
+		open = false;
+		const row = fallbackRow;
+		fallbackRow = null;
+		void tick().then(() => {
+			const at = document.activeElement;
+			if (at && at !== document.body) return;
+			const target = row?.closest('.follow')?.querySelector<HTMLElement>('textarea, input[type="text"]') ?? row;
+			if (!target) return;
+			if (target === row) target.tabIndex = -1;
+			target.focus();
+		});
+	});
 	const details = $derived((goal?.criteria ?? '') !== '' || outcome !== '');
 </script>
 
@@ -210,12 +233,13 @@
 			title={buttonLabel}
 			onclick={() => (open = true)}>
 			<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M6 21V4" /><path d="M6 4h11l-2.5 4 2.5 4H6" /></svg>
-			{#if proposal}<span class="dot proposal-dot" data-testid="goal-proposal-dot" aria-hidden="true"></span>
-			{:else if goal}<span class="dot" data-testid="goal-dot" data-status={goal.status} aria-hidden="true"></span>{/if}
+			<!-- Each state has its own shape as well as its own colour (WCAG 1.4.1); the label above carries the state in words. -->
+			{#if proposal}<span class="dot proposal-dot" data-testid="goal-proposal-dot" data-shape="question" aria-hidden="true">?</span>
+			{:else if goal}<span class="dot" data-testid="goal-dot" data-status={goal.status} data-shape={SHAPES[goal.status]} aria-hidden="true">{MARKS[goal.status]}</span>{/if}
 		</button>
 	</span>
 	<ModalDialog bind:open {opener} title="Session goal" titleID={`goal-title-${sessionID}`} testid="goal-backdrop">
-	<section class="goal" aria-label="Session goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
+	<section class="goal" data-testid="goal-panel" data-status={goal?.status ?? 'none'}>
 		{#if editing}
 			<form
 				class="form"
@@ -328,12 +352,19 @@
 
 	.dot {
 		position: absolute;
-		top: 0.55rem;
-		right: 0.55rem;
-		width: 0.6rem;
-		height: 0.6rem;
+		top: 0.35rem;
+		right: 0.35rem;
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		width: 0.9rem;
+		height: 0.9rem;
 		border-radius: 999px;
 		background: var(--tone-blue);
+		color: var(--bg, #fff);
+		font-size: 0.65rem;
+		font-weight: 800;
+		line-height: 1;
 	}
 
 	.dot[data-status='met'] {
@@ -344,8 +375,10 @@
 		background: var(--tone-red);
 	}
 
-	.dot[data-status='cleared'] {
-		background: var(--ink-dim);
+	/* Cleared is a hollow ring: no fill, so it differs from the filled active dot without colour. */
+	.dot[data-shape='ring'] {
+		background: transparent;
+		border: 2px solid var(--ink-dim);
 	}
 
 	.dot.proposal-dot {

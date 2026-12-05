@@ -219,6 +219,32 @@ describe('GoalPanel, the button (IMM-3068)', () => {
 		expect(screen.getByTestId('goal-dot').getAttribute('data-status')).toBe(status);
 	});
 
+	it.each([
+		['active', 'filled', ''],
+		['met', 'check', '\u2713'],
+		['blocked', 'bang', '!'],
+		['cleared', 'ring', '']
+	] as const)('draws %s as its own shape, not only a colour', async (status, shape, mark) => {
+		mountClosed(fakeApi(goal({ status })));
+		const dot = await screen.findByTestId('goal-dot');
+		expect(dot.getAttribute('data-shape')).toBe(shape);
+		expect(dot.textContent).toBe(mark);
+		expect(dot.getAttribute('aria-hidden')).toBe('true');
+	});
+
+	it('draws a pending proposal as a "?" mark, apart from every goal state', async () => {
+		mountClosed(fakeApi(goal(), proposal()));
+		const dot = await screen.findByTestId('goal-proposal-dot');
+		expect(dot.getAttribute('data-shape')).toBe('question');
+		expect(dot.textContent).toBe('?');
+		expect(dot.getAttribute('aria-hidden')).toBe('true');
+	});
+
+	it('does not repeat the dialog title as a second landmark name on the panel', async () => {
+		await mount(fakeApi(goal()));
+		expect(screen.getByTestId('goal-panel').hasAttribute('aria-label')).toBe(false);
+	});
+
 	it('says no goal is set, with no dot, for a viewer who may set one', async () => {
 		mountClosed(fakeApi(null));
 		const button = await screen.findByTestId('goal-button');
@@ -283,6 +309,22 @@ describe('GoalPanel, beside the permission mode button (IMM-3068)', () => {
 		expect(screen.queryByRole('button', { name: 'Edit goal' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Clear goal' })).toBeNull();
 		expect(screen.getByTestId('permission-mode')).toBeTruthy();
+	});
+});
+
+describe('GoalPanel, focus when the goal goes away (IMM-3068)', () => {
+	it('moves focus to the composer when the proposal is withdrawn under the open dialog', async () => {
+		const api = fakeApi(null, proposal());
+		render(GoalBesideModeHarness, { props: { api, canManage: false, push: ['goal_changed'] } as never });
+		const button = await screen.findByTestId('goal-button');
+		await fireEvent.click(button);
+		const done = within(screen.getByTestId('goal-backdrop')).getAllByRole('button').at(-1)!;
+		done.focus();
+		expect(document.activeElement).toBe(done);
+		api.get.mockResolvedValue({ goal: null, proposal: null });
+		await fireEvent.click(screen.getByRole('button', { name: 'push goal_changed' }));
+		await waitFor(() => expect(screen.queryByTestId('goal-button')).toBeNull());
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Message')));
 	});
 });
 
