@@ -140,14 +140,22 @@
 			]} />
 		{#if phone}
 			<BarTitle>
-				<span class="bar-name" data-testid="bar-name">{project?.name ?? ''}</span>
+				<div class="bar-row">
+					<span class="bar-name" data-testid="bar-name">{project?.name ?? ''}</span>
+					<!-- IMM-3067: the edit button sits beside the name in the bar on a phone, and is not in the page then. -->
+					{#if project && projectAccess(me).canEdit(project.id, project.organization_id)}
+						<a class="bar-edit" href={projectEditHref(project)} aria-label="Edit project" title="Edit project">
+							<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+						</a>
+					{/if}
+				</div>
 			</BarTitle>
 		{/if}
 		<header>
 			<h1 class:visually-hidden={phone}>{project.name}</h1>
 			<p class="lede">
 				<!-- IMM-2703: for a caller who may edit the project; the API still decides. -->
-				{#if projectAccess(me).canEdit(project.id, project.organization_id)}
+				{#if !phone && projectAccess(me).canEdit(project.id, project.organization_id)}
 					<a class="edit-link" href={projectEditHref(project)}>Edit project</a>
 				{/if}
 			</p>
@@ -202,7 +210,23 @@
 	h1 {
 		overflow-wrap: anywhere;
 	}
+	.bar-row {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+	}
+	.bar-edit {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: var(--touch, 44px);
+		min-height: var(--touch, 44px);
+		color: var(--ink-dim);
+	}
 	.bar-name {
+		flex: 1 1 0;
+		min-width: 0;
 		display: block;
 		overflow: hidden;
 		text-overflow: ellipsis;

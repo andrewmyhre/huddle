@@ -411,6 +411,12 @@
 <svelte:head><title>{title}</title></svelte:head>
 <svelte:window onkeydown={onWindowKey} />
 
+{#snippet editLink(projectID: string)}
+	<a class="bar-edit" href={projectEditHref({ id: projectID })} aria-label="Edit project" title="Edit project">
+		<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
+	</a>
+{/snippet}
+
 {#if view.kind === 'signed-in'}
 	<header class="topbar">
 		{#if barTarget}
@@ -422,8 +428,13 @@
 					<!-- The snippet is drawn by the shell and can outlive this branch by a tick, so it checks again. -->
 					<BarTitle>
 						{#if barTarget && ctrl?.session}
-							<div class="bar-title" data-testid="bar-title">
-								<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
+							<div class="bar-row">
+								<div class="bar-title" data-testid="bar-title">
+									<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
+								</div>
+								{#if canEditProject(barTarget.projectID)}
+									{@render editLink(barTarget.projectID)}
+								{/if}
 							</div>
 						{/if}
 					</BarTitle>
@@ -435,10 +446,9 @@
 			{:else}
 				<span class="grow"></span>
 			{/if}
-			{#if canEditProject(barTarget.projectID)}
-				<a class="bar-edit" href={projectEditHref({ id: barTarget.projectID })} aria-label="Edit project" title="Edit project">
-					<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
-				</a>
+			<!-- On a phone with the session open the button sits in the shell's bar beside the name (IMM-3067), not here. -->
+			{#if canEditProject(barTarget.projectID) && !(phone && ctrl?.session && ctrl.session.id === selectedID)}
+				{@render editLink(barTarget.projectID)}
 			{/if}
 			<div class="bar-tabs" data-testid="bar-tabs">
 				<ProjectTabs glyphs={phone} tabs={['chat', 'files', 'participants']} current={tab} hrefOf={(t) => (t === 'files' ? projectFilesHref({ slug: barTarget.projectSlug, organization_slug: barTarget.organization }) : withFilterParams(sessionTabHref(selectedID, t === 'participants' ? 'participants' : 'chat'), page.url.searchParams))} counts={participants?.loaded ? { participants: participants.count } : {}} />
@@ -600,6 +610,13 @@
 	   their labels' ends before the title is squeezed out, which keeps room for at least a few words of it. */
 	.bar-title {
 		flex: 1 1 0;
+		min-width: 0;
+	}
+
+	/* A phone's name and the Edit project button share the shell's bar row: the name takes the rest, the button keeps its 44px (IMM-3067). */
+	.bar-row {
+		display: flex;
+		align-items: center;
 		min-width: 0;
 	}
 
