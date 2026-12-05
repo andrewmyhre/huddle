@@ -263,7 +263,7 @@ func TestApproveAppliesTheProposalLikeAPut(t *testing.T) {
 	if last := s.sentGoals()[len(s.sentGoals())-1]; last.GetObjective() != "ship v2" || last.GetVersion() != goalVersion(g.UpdatedAt) || last.GetCleared() {
 		t.Fatalf("pushed goal = %v", last)
 	}
-	if n := rig.goalNotices(t, c.ID); n[len(n)-1] != "Goal set: ship v2" {
+	if n := rig.goalNotices(t, c.ID); n[len(n)-1] != goalTester+" approved the agent's goal: ship v2" {
 		t.Fatalf("goal_changed notices = %q", n)
 	}
 	// The same proposal cannot be decided twice.
@@ -295,7 +295,7 @@ func TestRejectDiscardsTheProposalAndKeepsTheGoal(t *testing.T) {
 	if len(s.sentGoals()) != pushed {
 		t.Fatal("a rejection pushed a goal to the harness")
 	}
-	if n := rig.goalNoticeTexts(t, c.ID, NoticeGoalProposed); len(n) != 2 || n[1] != "Goal proposal rejected: something else" {
+	if n := rig.goalNoticeTexts(t, c.ID, NoticeGoalProposed); len(n) != 2 || n[1] != goalTester+" rejected the agent's proposed goal" {
 		t.Fatalf("goal_proposed notices = %q", n)
 	}
 	if code, _ := rig.decide(t, c.ID, ConversationGoalProposalRejectPath, p.ProposedAt); code != http.StatusConflict {

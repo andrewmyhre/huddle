@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/andrewmyhre/go-web-base/core/logging"
+	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/db/sqlc"
 )
 
@@ -155,13 +156,51 @@ func checkedGoal(g GoalInput) (objective, criteria string, err error) {
 // and a notice written straight to the log would take a seq the run then
 // writes, so one of the two would be lost. A session with no run has it stored
 // directly, as before.
-func (a *SessionAPI) goalNotice(ctx context.Context, row sqlc.Session, text string) {
-	n := SessionNotice{Code: NoticeGoalChanged, Text: text}
+func (a *SessionAPI) goalNotice(ctx context.Context, row sqlc.Session, n SessionNotice) {
+	n.Code = NoticeGoalChanged
 	if r := a.runner.activeSession(uuidString(row.ID)); r != nil {
 		r.notice(n)
 		return
 	}
 	a.storedNotice(ctx, row, n)
+}
+
+// The goal notices' actions (SessionNotice.Action).
+const (
+	GoalActionSet      = "set"
+	GoalActionChanged  = "changed"
+	GoalActionCleared  = "cleared"
+	GoalActionApproved = "approved"
+	GoalActionRejected = "rejected"
+	GoalActionProposed = "proposed"
+)
+
+// actorLabel is the name a notice gives a person: the directory name as a
+// message's sender is named (senderLabel), "an automated client" for a token.
+func (a *SessionAPI) actorLabel(ctx context.Context, by string) string {
+	if strings.HasPrefix(by, db.TokenSubjectPrefix) {
+		return senderAutomated
+	}
+	if a.runner.names == nil {
+		return senderUnknown
+	}
+	rows, err := a.runner.names(ctx, []string{by})
+	if err != nil {
+		a.log.Warn("session goal: read the actor's name failed", zap.Error(err))
+		return senderUnknown
+	}
+	for _, u := range rows {
+		if u.Subject == by {
+			return senderLabel(u)
+		}
+	}
+	return senderUnknown
+}
+
+// personGoalNotice is the notice of a person's change of the goal: the text
+// names them, "<name> <verb> ...", and the notice carries who and what.
+func (a *SessionAPI) personGoalNotice(ctx context.Context, row sqlc.Session, by, action, text, detail string) {
+	a.goalNotice(ctx, row, SessionNotice{Text: a.actorLabel(ctx, by) + " " + text, Action: action, Actor: by, Detail: detail})
 }
 
 // goalOwnerSession is the session for a change of its goal: only the person
@@ -231,11 +270,19 @@ func (a *SessionAPI) SetGoal(ctx context.Context, in *SetSessionGoalInput) (*Ses
 	if err != nil {
 		return nil, err
 	}
+	action := GoalActionSet
+	if cur, err := a.q.GetSessionGoal(ctx, row.ID); err == nil && cur.Status == GoalActive {
+		action = GoalActionChanged
+	}
 	g, err := a.q.SetSessionGoal(ctx, sqlc.SetSessionGoalParams{SessionID: row.ID, Objective: objective, Criteria: criteria, UpdatedBy: by})
 	if err != nil {
 		return nil, a.internal(ctx, "set session goal", err)
 	}
-	a.goalNotice(ctx, row, "Goal set: "+objective)
+	verb := "set"
+	if action == GoalActionChanged {
+		verb = "changed"
+	}
+	a.personGoalNotice(ctx, row, by, action, verb+" the goal: "+objective, criteria)
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	a.log.Info("session goal set",
 		zap.String("scope", logging.ScopeAPI),
@@ -281,7 +328,7 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 	if err != nil {
 		return nil, a.internal(ctx, "clear session goal", err)
 	}
-	a.goalNotice(ctx, row, "Goal cleared")
+	a.personGoalNotice(ctx, row, by, GoalActionCleared, "cleared the goal", "")
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	out.Body.Goal = goalFromRow(g)
 	return out, nil
@@ -326,7 +373,11 @@ func (a *SessionAPI) RecordGoalOutcome(ctx context.Context, sessionID pgtype.UUI
 	}
 	defer a.wakeStream(uuidString(sessionID))
 	if row, err := a.q.GetSession(ctx, sessionID); err == nil {
-		a.goalNotice(ctx, row, "Goal "+status+": "+cutRunes(text, 200))
+		n := SessionNotice{Text: "The agent reported the goal met", Action: status, Detail: text}
+		if status == GoalBlocked {
+			n.Text = "The agent reported the goal blocked: " + cutRunes(text, 200)
+		}
+		a.goalNotice(ctx, row, n)
 	} else {
 		a.log.Warn("session goal: read the session for its notice failed", zap.String("session_id", uuidString(sessionID)), zap.Error(err))
 	}

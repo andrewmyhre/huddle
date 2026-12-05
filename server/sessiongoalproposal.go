@@ -77,7 +77,7 @@ func (a *SessionAPI) RecordGoalProposal(ctx context.Context, sessionID pgtype.UU
 	}
 	defer a.wakeStream(uuidString(sessionID))
 	if row, err := a.q.GetSession(ctx, sessionID); err == nil {
-		a.proposalNotice(ctx, row, "The agent proposed a goal: "+cutRunes(objective, 200))
+		a.proposalNotice(ctx, row, SessionNotice{Text: "The agent proposed a goal: " + cutRunes(objective, 200), Action: GoalActionProposed, Detail: criteria})
 	} else {
 		a.log.Warn("session goal: read the session for its notice failed", zap.String("session_id", uuidString(sessionID)), zap.Error(err))
 	}
@@ -90,8 +90,8 @@ var ErrGoalProposalRedundant = errors.New("the proposed goal is the active goal"
 
 // proposalNotice stores the goal_proposed notice, through the run when the
 // session has one for the reason goalNotice gives.
-func (a *SessionAPI) proposalNotice(ctx context.Context, row sqlc.Session, text string) {
-	n := SessionNotice{Code: NoticeGoalProposed, Text: text}
+func (a *SessionAPI) proposalNotice(ctx context.Context, row sqlc.Session, n SessionNotice) {
+	n.Code = NoticeGoalProposed
 	if r := a.runner.activeSession(uuidString(row.ID)); r != nil {
 		r.notice(n)
 		return
@@ -125,7 +125,7 @@ func (a *SessionAPI) ApproveGoalProposal(ctx context.Context, in *GoalProposalDe
 	if err != nil {
 		return nil, a.internal(ctx, "approve session goal proposal", err)
 	}
-	a.goalNotice(ctx, row, "Goal set: "+g.Objective)
+	a.personGoalNotice(ctx, row, by, GoalActionApproved, "approved the agent's goal: "+g.Objective, g.Criteria)
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	a.log.Info("session goal proposal approved",
 		zap.String("scope", logging.ScopeAPI),
@@ -156,7 +156,7 @@ func (a *SessionAPI) RejectGoalProposal(ctx context.Context, in *GoalProposalDec
 	if err != nil {
 		return nil, a.internal(ctx, "reject session goal proposal", err)
 	}
-	a.proposalNotice(ctx, row, "Goal proposal rejected: "+cutRunes(p.Objective, 200))
+	a.proposalNotice(ctx, row, SessionNotice{Text: a.actorLabel(ctx, by) + " rejected the agent's proposed goal", Action: GoalActionRejected, Actor: by, Detail: p.Objective})
 	a.log.Info("session goal proposal rejected",
 		zap.String("scope", logging.ScopeAPI),
 		zap.String("request_id", RequestIDFromContext(ctx)),
