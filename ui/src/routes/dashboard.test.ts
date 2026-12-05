@@ -845,10 +845,9 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 		await open();
 		await screen.findByTestId('bar-title');
 		const kids = Array.from(bar().children).map((c) => (c.matches('button.toggle') ? 'toggle' : c.matches('[data-testid="bar-tabs"]') ? 'tabs' : c.matches('[data-testid="bar-title"]') ? 'title' : 'account'));
-		// The title, then the tabs (IMM-2667); nothing else (the avatar menu is in the side menu, IMM-3063).
-		expect(kids.slice(0, 2)).toEqual(['title', 'tabs']);
+		// The title is in the shell's bar on a phone (IMM-3065), and the avatar menu is in the side menu (IMM-3063): this row is the tabs alone.
 		expect(kids).not.toContain('toggle');
-		expect(kids).toEqual(['title', 'tabs']);
+		expect(kids).toEqual(['tabs']);
 		const tabs = within(bar()).getByRole('navigation', { name: 'Project' });
 		const links = within(tabs).getAllByRole('link');
 		expect(links.map((a) => a.textContent?.trim())).toEqual(['Chat', 'Files', expect.stringMatching(/^Participants/)]);
@@ -858,17 +857,32 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 		expect(bar().querySelector('.grow')).toBeNull();
 	});
 
-	it('on a phone puts the title in the bar, left of the tabs, with no title row or second tab bar or pip in the thread (IMM-2667)', async () => {
+	it('on a phone puts the title in the shell bar beside the menu button, tabs below, with no title row or second tab bar or pip in the thread (IMM-3065)', async () => {
 		viewport(true);
 		await open();
 		const thread = screen.getByRole('region', { name: 'Session' });
 		expect(within(thread).queryByRole('navigation', { name: 'Project' })).toBeNull();
 		expect(thread.querySelector('.status')).toBeNull();
 		expect(within(thread).queryByTestId('session-head')).toBeNull();
-		const title = await within(bar()).findByTestId('bar-title');
+		const phoneBar = screen.getByTestId('phone-bar');
+		const title = await within(phoneBar).findByTestId('bar-title');
 		expect(title.querySelector('h2')?.textContent?.trim()).toBe('Conv 33');
+		// One row: the menu button, then the title, in the same bar (not a bar of its own above the title).
+		const button = within(phoneBar).getByTestId('shell-show-left');
+		expect(Array.from(phoneBar.children)[0]).toBe(button);
+		expect(button.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(phoneBar.querySelector('[data-testid="phone-title"]')?.contains(title)).toBe(true);
+		// The title is not in the tabs' row any more.
+		expect(within(bar()).queryByTestId('bar-title')).toBeNull();
 		const tabs = within(bar()).getByTestId('bar-tabs');
-		expect(title.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(phoneBar.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('on a desktop keeps the title in the page bar, left of the tabs, and draws no phone bar', async () => {
+		await open();
+		const title = await within(bar()).findByTestId('bar-title');
+		expect(screen.queryByTestId('phone-bar')).toBeNull();
+		expect(title.compareDocumentPosition(within(bar()).getByTestId('bar-tabs')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it('shows the project name in the bar and the hidden heading when the session has no title, and a titled one unchanged (IMM-2669)', async () => {
@@ -894,7 +908,7 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 		viewport(true);
 		api.listActivity.mockResolvedValue(fourRows());
 		render(Harness);
-		await screen.findByRole('button', { name: 'Menu' });
+		await screen.findByRole('button', { name: 'Open menu' });
 		await waitFor(() => expect(document.querySelector('header.topbar')).not.toBeNull());
 		expect(within(bar()).queryByRole('navigation', { name: 'Project' })).toBeNull();
 		expect(within(bar()).queryByRole('button', { name: 'Sessions' })).toBeNull();

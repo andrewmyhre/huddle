@@ -310,7 +310,7 @@ describe('the palette in the main menu (IMM-2800)', () => {
 		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
 		render(ShellHarness);
 		// A phone at the bare Sessions address starts on the left pane.
-		await screen.findByRole('button', { name: 'Close the menu' });
+		await screen.findByRole('button', { name: 'Close menu' });
 		await waitFor(() => expect(api.getMe).toHaveBeenCalled());
 		expect(screen.queryByRole('button', { name: 'Go to' })).toBeNull();
 	});

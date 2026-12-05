@@ -20,6 +20,7 @@ vi.mock('$lib/api', async (importOriginal) => ({ ...((await importOriginal()) as
 
 import Shell from '$lib/testing/ShellHarness.svelte';
 import ShellRoute from '$lib/testing/ShellRoute.svelte';
+import BarTitleHost from '$lib/testing/BarTitleHost.svelte';
 import LeftPaneHost from '$lib/testing/LeftPaneHost.svelte';
 import { fakeRoute } from '$lib/testing/fakePage.svelte';
 import { goto } from '$app/navigation';
@@ -529,13 +530,95 @@ describe('a phone (760px and under): one pane at a time', () => {
 
 	it('shows the left pane with the Menu button and the main pane with the close button', async () => {
 		render(Shell);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Menu' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Open menu' }));
 		expect(shell.pane).toBe('left');
 		expect(left().hidden).toBe(false);
 		expect(mainPane().hidden).toBe(true);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Close the menu' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Close menu' }));
 		expect(shell.pane).toBe('main');
 		expect(left().hidden).toBe(true);
+	});
+
+	// IMM-3065: the menu button and the page's title share one row, and the button closes the menu too.
+	describe('the phone bar and the side-menu control (IMM-3065)', () => {
+		// Only one pane shows on a phone, so the other's control is hidden from the accessibility tree: find both by id.
+		const opener = () => screen.getByTestId('shell-show-left');
+		const closer = () => screen.getByTestId('shell-close-left');
+
+		it('puts the title in the same bar as the menu button, after it, and draws no title row without one', async () => {
+			const { rerender } = render(BarTitleHost, { title: true });
+			await screen.findByTestId('shell-show-left');
+			const bar = screen.getByTestId('phone-bar');
+			expect(Array.from(bar.children).map((c) => c.getAttribute('data-testid'))).toEqual(['shell-show-left', 'phone-title']);
+			expect(within(screen.getByTestId('phone-title')).getByTestId('host-title').textContent).toBe('A very long session name');
+			await rerender({ title: false });
+			expect(screen.queryByTestId('phone-title')).toBeNull();
+			expect(Array.from(bar.children).map((c) => c.getAttribute('data-testid'))).toEqual(['shell-show-left']);
+		});
+
+		it('lets the title take the rest of the row and shrink, so a long one is cut and not wrapped', () => {
+			const src = readFileSync('src/lib/components/AppShell.svelte', 'utf8');
+			const rule = /\.phone-title \{([^}]*)\}/.exec(src)?.[1] ?? '';
+			expect(rule).toMatch(/flex:\s*1 1 0/);
+			expect(rule).toMatch(/min-width:\s*0/);
+		});
+
+		it('draws the side-menu glyph, not the hamburger, on the opener and the closer', async () => {
+			render(Shell);
+			await screen.findByTestId('shell-show-left');
+			for (const b of [opener(), closer()]) {
+				const svg = b.querySelector('svg')!;
+				expect(svg.getAttribute('data-testid')).toBe('side-menu-icon');
+				expect(svg.querySelector('rect')).not.toBeNull();
+				expect(svg.getAttribute('stroke')).toBe('currentColor');
+				expect(svg.innerHTML).not.toContain('M4 7h16');
+			}
+		});
+
+		it('toggles aria-expanded on the opener with the pane, and the closer is expanded and sits at the top right of the menu', async () => {
+			render(Shell);
+			await screen.findByTestId('shell-show-left');
+			expect(screen.getByRole('button', { name: 'Open menu' }).getAttribute('aria-expanded')).toBe('false');
+			await fireEvent.click(opener());
+			expect(opener().getAttribute('aria-expanded')).toBe('true');
+			expect(screen.getByRole('button', { name: 'Close menu' })).toBe(closer());
+			expect(closer().getAttribute('aria-expanded')).toBe('true');
+			expect(left().hidden).toBe(false);
+			// The closer is the first thing in the menu pane, pushed to the right edge.
+			expect(left().firstElementChild).toBe(closer());
+			const src = readFileSync('src/lib/components/AppShell.svelte', 'utf8');
+			expect(/\.shell\.phone \.phone-close \{([^}]*)\}/.exec(src)?.[1]).toMatch(/align-self:\s*flex-end/);
+			await fireEvent.click(closer());
+			expect(shell.pane).toBe('main');
+			expect(opener().getAttribute('aria-expanded')).toBe('false');
+		});
+
+		it('moves focus to the closer when the menu opens, and back to the opener when it closes', async () => {
+			render(Shell);
+			await screen.findByTestId('shell-show-left');
+			await fireEvent.click(opener());
+			await waitFor(() => expect(document.activeElement).toBe(closer()));
+			await fireEvent.click(closer());
+			await waitFor(() => expect(document.activeElement).toBe(opener()));
+		});
+
+		it('returns focus to the opener when Escape closes the menu', async () => {
+			render(Shell);
+			await screen.findByTestId('shell-show-left');
+			await fireEvent.click(opener());
+			await waitFor(() => expect(document.activeElement).toBe(closer()));
+			await fireEvent.keyDown(closer(), { key: 'Escape' });
+			expect(shell.pane).toBe('main');
+			await waitFor(() => expect(document.activeElement).toBe(opener()));
+		});
+
+		it('does not take focus when the shell flips the pane itself', async () => {
+			render(Shell);
+			await screen.findByTestId('shell-show-left');
+			shell.showPane('left');
+			await waitFor(() => expect(left().hidden).toBe(false));
+			expect(document.activeElement).not.toBe(closer());
+		});
 	});
 
 	it('follows shell.showPane, which pages use', async () => {
