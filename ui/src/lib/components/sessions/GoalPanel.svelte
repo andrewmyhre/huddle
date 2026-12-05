@@ -165,9 +165,15 @@
 
 	const sameAsProposal = $derived(!!proposal && objective.trim() === proposal.objective.trim() && criteria.trim() === (proposal.criteria ?? '').trim());
 
+	// The edited goal was saved and only dismissing the proposal failed: a retry rejects, and does not PUT again.
+	let saved: string | null = null;
+	const savedKey = () => `${proposal?.proposed_at}|${objective.trim()}|${criteria.trim()}`;
+	const unchanged = $derived(!proposal && !!goal && goal.status !== 'cleared' && objective.trim() === goal.objective.trim() && criteria.trim() === (goal.criteria ?? '').trim());
+
 	async function set() {
-		if (invalid || busy) return;
+		if (invalid || busy || unchanged) return;
 		const shown = proposal;
+		let phase = shown && sameAsProposal ? 'approve the proposal' : 'save the goal';
 		acting = 'set';
 		error = '';
 		try {
@@ -177,17 +183,23 @@
 				proposal = null;
 				goal = got ?? goal;
 			} else {
-				const got = await api.set(client, projectID, sessionID, goalBody(objective, criteria));
-				++seq;
-				goal = got;
+				if (!shown || saved !== savedKey()) {
+					const got = await api.set(client, projectID, sessionID, goalBody(objective, criteria));
+					++seq;
+					goal = got;
+					if (shown) saved = savedKey();
+				}
 				if (shown) {
 					// The edited goal replaces the proposal: reject it so it does not linger.
+					phase = 'dismiss the proposal';
 					await api.reject(client, projectID, sessionID, shown.proposed_at);
+					saved = null;
 					proposal = null;
 				}
 			}
 		} catch (e) {
-			fail(e, shown && sameAsProposal ? 'approve the proposal' : 'save the goal');
+			if (phase === 'dismiss the proposal' && !(e instanceof ApiError && (e.status === 403 || e.status === 409))) error = 'Saved the goal, but could not dismiss the proposal.';
+			else fail(e, phase);
 		} finally {
 			acting = '';
 		}
@@ -283,19 +295,19 @@
 				}}>
 				<label class="field">
 					<span>Objective</span>
-					<input type="text" bind:value={objective} aria-label="Goal objective" aria-invalid={problems.objective ? 'true' : undefined} />
-					<small>What this session should achieve, in one line.</small>
+					<input type="text" bind:value={objective} aria-label="Goal objective" aria-describedby={`goal-objective-hint-${sessionID}`} aria-invalid={problems.objective ? 'true' : undefined} />
+					<small id={`goal-objective-hint-${sessionID}`}>What this session should achieve, in one line.</small>
 					{#if problems.objective}<small class="error">{problems.objective}</small>{/if}
 				</label>
 				<label class="field">
 					<span>Criteria</span>
-					<textarea rows="4" bind:value={criteria} aria-label="Goal criteria" aria-invalid={problems.criteria ? 'true' : undefined}></textarea>
-					<small>Optional. The checks that prove it is done; the agent must show evidence for each before it reports the goal met.</small>
+					<textarea rows="4" bind:value={criteria} aria-label="Goal criteria" aria-describedby={`goal-criteria-hint-${sessionID}`} aria-invalid={problems.criteria ? 'true' : undefined}></textarea>
+					<small id={`goal-criteria-hint-${sessionID}`}>Optional. The checks that prove it is done; the agent must show evidence for each before it reports the goal met.</small>
 					{#if problems.criteria}<small class="error">{problems.criteria}</small>{/if}
 				</label>
 				{#if error}<p class="error" role="alert">{error}</p>{/if}
 				<div class="actions">
-					<button type="submit" class="button" disabled={invalid || busy}>{acting === 'set' ? 'Setting…' : 'Set'}</button>
+					<button type="submit" class="button" disabled={invalid || busy || unchanged}>{acting === 'set' ? 'Setting…' : 'Set'}</button>
 					<button type="button" class="button danger" disabled={busy || !canClear} onclick={() => void clear()}>{acting === 'clear' ? 'Clearing…' : 'Clear'}</button>
 				</div>
 			</form>
@@ -427,18 +439,6 @@
 		background: transparent;
 		color: inherit;
 		cursor: pointer;
-	}
-
-	.button {
-		font: inherit;
-		min-height: var(--touch, 44px);
-		padding: 0 0.6rem;
-		background: transparent;
-		color: inherit;
-		cursor: pointer;
-	}
-
-	.button {
 		border: var(--edge-control, 1px) solid var(--border);
 		border-radius: 0.35rem;
 	}

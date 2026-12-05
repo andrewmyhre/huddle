@@ -134,6 +134,7 @@ describe('GoalPanel, the dialog form (IMM-3069)', () => {
 		api.set.mockRejectedValue(new ApiError(403, 'PUT', undefined));
 		await mount(api);
 		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		await fireEvent.input(obj(), { target: { value: 'Ship the parser fast' } });
 		await fireEvent.click(setBtn());
 		await waitFor(() => expect(panelButtons()).toEqual([]));
 		expect(screen.getByTestId('goal-objective').textContent).toBe('Ship the parser');
@@ -346,6 +347,56 @@ describe('GoalPanel, focus when the goal goes away (IMM-3068)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'push goal_changed' }));
 		await waitFor(() => expect(screen.queryByTestId('goal-button')).toBeNull());
 		await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Message')));
+	});
+});
+
+describe('GoalPanel, review fixes (IMM-3069)', () => {
+	it.each([
+		['active', {}],
+		['met', { evidence: 'CI green' }],
+		['blocked', { reason: 'no access' }]
+	] as const)('disables Set on an unchanged %s goal, and enables it once the fields differ', async (status, extra) => {
+		const api = fakeApi(goal({ status, criteria: 'c', ...extra }));
+		await mount(api);
+		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		expect(setBtn().disabled).toBe(true);
+		await fireEvent.input(obj(), { target: { value: '  Ship the parser  ' } });
+		expect(setBtn().disabled).toBe(true);
+		await fireEvent.input(crit(), { target: { value: 'd' } });
+		expect(setBtn().disabled).toBe(false);
+		await fireEvent.input(crit(), { target: { value: 'c' } });
+		expect(setBtn().disabled).toBe(true);
+		expect(api.set).not.toHaveBeenCalled();
+	});
+
+	it('keeps Set enabled on a cleared goal so it can be restored', async () => {
+		await mount(fakeApi(goal({ status: 'cleared' })));
+		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		expect(setBtn().disabled).toBe(false);
+	});
+
+	it('says the goal was saved when only dismissing the proposal fails, and a retry only rejects', async () => {
+		const api = fakeApi(goal(), proposal());
+		api.reject.mockRejectedValueOnce(new ApiError(500, 'POST', undefined)).mockImplementation(async () => goal());
+		await mount(api);
+		await waitFor(() => expect(obj().value).toBe('Ship the parser and the lexer'));
+		await fireEvent.input(obj(), { target: { value: 'Ship only the lexer' } });
+		await fireEvent.click(setBtn());
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Saved the goal, but could not dismiss the proposal.'));
+		expect(api.set).toHaveBeenCalledTimes(1);
+		await fireEvent.click(setBtn());
+		await waitFor(() => expect(api.reject).toHaveBeenCalledTimes(2));
+		expect(api.set).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(screen.queryByTestId('goal-proposal')).toBeNull());
+	});
+
+	it('links each hint to its field', async () => {
+		await mount(fakeApi(null));
+		await screen.findByTestId('goal-panel');
+		for (const [field, hint] of [[obj(), 'What this session should achieve, in one line.'], [crit(), 'Optional. The checks that prove it is done; the agent must show evidence for each before it reports the goal met.']] as const) {
+			const id = field.getAttribute('aria-describedby')!;
+			expect(document.getElementById(id)!.textContent).toBe(hint);
+		}
 	});
 });
 
