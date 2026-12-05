@@ -496,7 +496,7 @@ describe('nobody signed in (a shared link opened first)', () => {
 		expect(listProjects).not.toHaveBeenCalled();
 		link.addEventListener('click', (e) => e.preventDefault());
 		link.click();
-		expect(sessionStorage.getItem('huddle.signInReturn')).toBe('/projects/research?tab=files&file=docs%2Fa.md');
+		expect(JSON.parse(sessionStorage.getItem('huddle.signInReturn') ?? '{}').path).toBe('/projects/research?tab=files&file=docs%2Fa.md');
 	});
 
 	it('says Huddle could not be reached when /me failed, with a retry', async () => {

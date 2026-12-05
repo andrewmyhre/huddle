@@ -130,9 +130,13 @@
 					if (!(e instanceof ApiError && e.status === 403)) throw e;
 				}
 			}
-			// Signed in from a page that sent the visitor to sign in (a shared project or file link): go back there.
+			// Signed in from a page that sent the visitor to sign in (a shared project or file link): go back there. The
+			// sign-in always lands on a bare `/`, so only that address follows it; any other visit just drops the entry.
+			// After the first-run ensure, so the user's personal organization exists first. A user in no organization
+			// stays for the create form: no project is theirs to see yet.
 			const back = takeSignInReturn();
-			if (back !== null) {
+			const fromSignIn = page.url.pathname === '/' && page.url.search === '';
+			if (back !== null && fromSignIn && (organizations === null || organizations.length > 0)) {
 				await goto(back, { replaceState: true });
 				return;
 			}

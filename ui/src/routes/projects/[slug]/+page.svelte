@@ -136,7 +136,7 @@
 
 <div class="stack">
 	{#if noUser === 'signed-out'}
-		<p class="status">You are not signed in.</p>
+		<p class="status" role="status">You are not signed in.</p>
 		<!-- A full page load: sign-in is a server redirect, not an app route. -->
 		<a class="button" href={SIGN_IN_PATH} data-sveltekit-reload onclick={signIn}>Sign in with Google</a>
 	{:else if noUser === 'error'}
