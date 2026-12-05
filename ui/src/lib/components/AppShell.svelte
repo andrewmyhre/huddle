@@ -5,7 +5,8 @@
 	import { leftPane } from '$lib/leftPane.svelte';
 	import { narrow } from '$lib/narrow.svelte';
 	import { RAIL_WIDTH, shell } from '$lib/shell.svelte';
-	import { MENU_ICONS } from '$lib/menuIcons';
+	import { barTitle } from '$lib/barTitle.svelte';
+	import SideMenuIcon from './SideMenuIcon.svelte';
 	import ShellServices from './ShellServices.svelte';
 	import ShellNav from './ShellNav.svelte';
 	import ShellFooter from './ShellFooter.svelte';
@@ -32,6 +33,28 @@
 	// settings are their own appearance, Account > Appearance, so the gear never leads to a page that refuses them.
 	const settingsHref = $derived(isGlobalAdmin(me) ? '/settings' : '/account/appearance');
 	const entry = $derived(leftPane.current);
+	const titleContent = $derived(barTitle.current);
+
+	// Focus follows the control the person used (IMM-3065): opening the menu moves it to the close control, closing puts it
+	// back on the opener. Set only by those paths, so the shell's own flips (the first paint, a followed link) leave it alone.
+	let opener = $state<HTMLButtonElement>();
+	let closer = $state<HTMLButtonElement>();
+	let focusNext: 'opener' | 'closer' | null = null;
+	function openMenu() {
+		focusNext = 'closer';
+		shell.showPane('left');
+	}
+	function closeMenu() {
+		focusNext = 'opener';
+		shell.showPane('main');
+	}
+	$effect(() => {
+		const pane = shell.pane;
+		const want = focusNext;
+		if (!want) return;
+		focusNext = null;
+		queueMicrotask(() => (pane === 'left' ? closer : opener)?.focus());
+	});
 
 	onMount(() => {
 		shell.load();
@@ -67,7 +90,7 @@
 	function onLeftKey(e: KeyboardEvent) {
 		if (phone && e.key === 'Escape' && !e.defaultPrevented) {
 			e.preventDefault();
-			shell.showPane('main');
+			closeMenu();
 		}
 	}
 
@@ -123,8 +146,8 @@
 			<ShellRail {me} {settingsHref} />
 		{:else}
 			{#if phone}
-				<button type="button" class="phone-close" aria-label="Close the menu" data-testid="shell-close-left" onclick={() => shell.showPane('main')}>
-					<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
+				<button type="button" class="phone-close" bind:this={closer} aria-label="Close menu" aria-expanded="true" data-testid="shell-close-left" onclick={closeMenu}>
+					<SideMenuIcon />
 				</button>
 			{/if}
 			<div class="left-body" data-testid="left-body">
@@ -156,9 +179,10 @@
 	<div class="main" data-testid="main-pane" hidden={phone && shell.pane !== 'main'}>
 		{#if phone}
 			<div class="phone-bar" data-testid="phone-bar">
-				<button type="button" class="menu-button" aria-label="Menu" data-testid="shell-show-left" onclick={() => shell.showPane('left')}>
-					<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">{@html MENU_ICONS['Main menu']}</svg>
+				<button type="button" class="menu-button" bind:this={opener} aria-label="Open menu" aria-expanded={shell.pane === 'left'} data-testid="shell-show-left" onclick={openMenu}>
+					<SideMenuIcon />
 				</button>
+				{#if titleContent}<div class="phone-title" data-testid="phone-title">{@render titleContent()}</div>{/if}
 			</div>
 		{/if}
 		<div class="content">
@@ -270,12 +294,20 @@
 		z-index: 9;
 		display: flex;
 		align-items: center;
+		gap: 0.25rem;
 		padding: 0.25rem 0.5rem;
 		background: var(--page);
 		border-bottom: 1px solid var(--divider);
 	}
 
+	/* The page's title shares the bar's row with the button and takes the rest of it (IMM-3065); a long one is cut. */
+	.phone-title {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+
 	.menu-button {
+		flex: none;
 		display: flex;
 		align-items: center;
 		justify-content: center;

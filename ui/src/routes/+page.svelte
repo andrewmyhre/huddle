@@ -25,6 +25,7 @@
 	import NewSessionForm from '$lib/components/NewSessionForm.svelte';
 	import OrganizationForm from '$lib/components/OrganizationForm.svelte';
 	import ProjectTabs from '$lib/components/ProjectTabs.svelte';
+	import BarTitle from '$lib/components/BarTitle.svelte';
 	import SessionTitle from '$lib/components/sessions/SessionTitle.svelte';
 	import Breadcrumb, { type Crumb } from '$lib/components/Breadcrumb.svelte';
 	import type { SessionController } from '$lib/components/sessions/sessionController.svelte';
@@ -431,9 +432,21 @@
 			<!-- The open session's title on the left, then its Chat, Files and Participants tabs, then the avatar, at every width
 			     (IMM-2551, IMM-2667, IMM-2668). A phone's tabs are glyphs; wider, a glyph and its label. -->
 			{#if ctrl?.session && ctrl.session.id === selectedID}
-				<div class="bar-title" data-testid="bar-title">
-					<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
-				</div>
+				{#if phone}
+					<!-- A phone's title sits in the shell's bar beside the menu button (IMM-3065), so this row is the tabs alone. -->
+					<!-- The snippet is drawn by the shell and can outlive this branch by a tick, so it checks again. -->
+					<BarTitle>
+						{#if barTarget && ctrl?.session}
+							<div class="bar-title" data-testid="bar-title">
+								<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
+							</div>
+						{/if}
+					</BarTitle>
+				{:else}
+					<div class="bar-title" data-testid="bar-title">
+						<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
+					</div>
+				{/if}
 			{:else}
 				<span class="grow"></span>
 			{/if}
@@ -595,6 +608,8 @@
 	.bar-tabs {
 		flex: 0 1 auto;
 		min-width: 0;
+		/* Without the title in this row (a phone's sits in the shell's bar, IMM-3065) the tabs still end at the right. */
+		margin-left: auto;
 	}
 
 	/* Wider than a phone the tabs carry a label: when the row is short (large text, a long Participants count) they give up
