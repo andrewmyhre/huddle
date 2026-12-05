@@ -256,7 +256,7 @@ func TestGoalChangesStoreANoticeAndWakeTheStream(t *testing.T) {
 		t.Fatal("clear failed")
 	}
 	got := rig.goalNotices(t, c.ID)
-	if len(got) != 2 || got[0] != goalTester+" set the goal: ship the thing" || got[1] != goalTester+" cleared the goal" {
+	if len(got) != 2 || got[0] != goalTester+" set the goal: ship the thing" || got[1] != "Goal cleared" {
 		t.Fatalf("goal notices = %q, want set then cleared", got)
 	}
 }

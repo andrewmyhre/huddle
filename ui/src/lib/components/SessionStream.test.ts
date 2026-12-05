@@ -243,7 +243,7 @@ describe('SessionStream goal notices (IMM-3071)', () => {
 	const goalTexts: [string, string, string][] = [
 		['goal_changed', 'Ada set the goal: ship v1', 'set'],
 		['goal_changed', 'Ada changed the goal: ship v2', 'changed'],
-		['goal_changed', 'Ada cleared the goal', 'cleared'],
+		['goal_changed', 'Goal cleared', 'cleared'],
 		['goal_changed', "Ada approved the agent's goal: ship v3", 'approved'],
 		['goal_proposed', "Ada rejected the agent's proposed goal", 'rejected'],
 		['goal_proposed', 'The agent proposed a goal: ship v4', 'proposed'],
@@ -281,6 +281,16 @@ describe('SessionStream goal notices (IMM-3071)', () => {
 		const { readFileSync } = await import('node:fs');
 		const css = readFileSync('src/lib/components/SessionStream.svelte', 'utf8');
 		expect(css).toMatch(/\.goaldetail \{[^}]*white-space: pre-wrap/);
+	});
+
+	it('names who cleared the goal in the expanded row, not in its text', async () => {
+		const notice = { seq: 1, kind: 'notice', received_at: '2026-11-19T00:00:01Z', event: { notice: { code: 'goal_changed', text: 'Goal cleared', action: 'cleared', actor: 'u1' } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [notice]), meID: 'u1' });
+		const row = container.querySelector('li[data-type="notice"]') as HTMLElement;
+		expect(row.textContent).toContain('Goal cleared');
+		expect(container.querySelector('[data-testid="goal-notice-detail"]')).toBeNull();
+		await fireEvent.click(row.querySelector('button.arrow') as HTMLElement);
+		expect(container.querySelector('[data-testid="goal-notice-detail"]')?.textContent).toBe('Cleared by You');
 	});
 
 	it('gives another notice no flag icon and keeps its warning tone', () => {

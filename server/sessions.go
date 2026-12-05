@@ -175,6 +175,9 @@ type SessionAPI struct {
 	// resumeWait, when set, runs just before a message waits for another
 	// request's resume (a test seam, so a test can tell the wait began).
 	resumeWait func()
+	// goalKickBeforeSend, when set, runs in a goal kick just before it re-reads
+	// the goal and sends (a test seam, so a test can change the goal there).
+	goalKickBeforeSend func()
 	// plan checks a harness, provider and model and builds the harness env,
 	// as the planner does (HarnessPlanner.plan); a field so a test can supply
 	// one without Postgres.

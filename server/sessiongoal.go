@@ -272,8 +272,11 @@ func (a *SessionAPI) SetGoal(ctx context.Context, in *SetSessionGoalInput) (*Ses
 		return nil, err
 	}
 	action := GoalActionSet
+	unchanged := false
 	if cur, err := a.q.GetSessionGoal(ctx, row.ID); err == nil && cur.Status == GoalActive {
 		action = GoalActionChanged
+		// The same goal again is not a new one to start on (IMM-3072).
+		unchanged = cur.Objective == objective && cur.Criteria == criteria
 	}
 	g, err := a.q.SetSessionGoal(ctx, sqlc.SetSessionGoalParams{SessionID: row.ID, Objective: objective, Criteria: criteria, UpdatedBy: by})
 	if err != nil {
@@ -285,6 +288,9 @@ func (a *SessionAPI) SetGoal(ctx context.Context, in *SetSessionGoalInput) (*Ses
 	}
 	a.personGoalNotice(ctx, row, by, action, verb+" the goal: "+objective, criteria)
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
+	if !unchanged {
+		a.kickGoal(ctx, in.ProjectID, in.SessionID, goalFromRow(g), by)
+	}
 	a.log.Info("session goal set",
 		zap.String("scope", logging.ScopeAPI),
 		zap.String("request_id", RequestIDFromContext(ctx)),
@@ -329,7 +335,7 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 	if err != nil {
 		return nil, a.internal(ctx, "clear session goal", err)
 	}
-	a.personGoalNotice(ctx, row, by, GoalActionCleared, "cleared the goal", "")
+	a.goalNotice(ctx, row, SessionNotice{Text: "Goal cleared", Action: GoalActionCleared, Actor: by})
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	out.Body.Goal = goalFromRow(g)
 	return out, nil
