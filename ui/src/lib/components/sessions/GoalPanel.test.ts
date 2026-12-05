@@ -77,13 +77,28 @@ describe('GoalPanel, the dialog form (IMM-3069)', () => {
 		expect(clearBtn().disabled).toBe(true);
 	});
 
-	it('prefills from the goal, and from a cleared goal, and shows the hints', async () => {
-		await mount(fakeApi(goal({ status: 'cleared', criteria: 'old criteria' })));
+	it('prefills from the goal, and shows the hints', async () => {
+		await mount(fakeApi(goal({ criteria: 'old criteria' })));
 		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
 		expect(crit().value).toBe('old criteria');
 		expect(screen.getByText('What this session should achieve, in one line.')).toBeTruthy();
 		expect(screen.getByText('Optional. The checks that prove it is done; the agent must show evidence for each before it reports the goal met.')).toBeTruthy();
+		expect(clearBtn().disabled).toBe(false);
+	});
+
+	it('does not prefill a cleared goal: the fields are empty, the status reads Cleared, Set is disabled', async () => {
+		await mount(fakeApi(goal({ status: 'cleared', criteria: 'old criteria' })));
+		await waitFor(() => expect(screen.getByTestId('goal-status').textContent).toBe('Cleared'));
+		expect(obj().value).toBe('');
+		expect(crit().value).toBe('');
+		expect(setBtn().disabled).toBe(true);
 		expect(clearBtn().disabled).toBe(true);
+	});
+
+	it('still prefills a pending proposal on a cleared goal', async () => {
+		await mount(fakeApi(goal({ status: 'cleared' }), proposal()));
+		await waitFor(() => expect(obj().value).toBe('Ship the parser and the lexer'));
+		expect(crit().value).toBe('tests pass\nPR open');
 	});
 
 	it('shows the evidence or the reason as text, with no Details toggle', async () => {
@@ -106,12 +121,13 @@ describe('GoalPanel, the dialog form (IMM-3069)', () => {
 		await waitFor(() => expect(screen.getByTestId('goal-status').textContent).toBe('Active'));
 	});
 
-	it('Set on an edited goal sends the criteria, and restores a cleared goal', async () => {
-		const api = fakeApi(goal({ status: 'cleared', criteria: 'old' }));
+	it('Set on an edited goal sends the criteria', async () => {
+		const api = fakeApi(goal({ criteria: 'old' }));
 		await mount(api);
 		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		await fireEvent.input(crit(), { target: { value: 'edited' } });
 		await fireEvent.click(setBtn());
-		await waitFor(() => expect(api.set).toHaveBeenCalledWith(undefined, 'p1', 's1', { objective: 'Ship the parser', criteria: 'old' }));
+		await waitFor(() => expect(api.set).toHaveBeenCalledWith(undefined, 'p1', 's1', { objective: 'Ship the parser', criteria: 'edited' }));
 		// A successful Set closes the dialog (IMM-3070): open it again.
 		await fireEvent.click(screen.getByTestId('goal-button'));
 		await fireEvent.input(crit(), { target: { value: 'new criteria' } });
@@ -129,8 +145,9 @@ describe('GoalPanel, the dialog form (IMM-3069)', () => {
 		await fireEvent.click(screen.getByTestId('goal-button'));
 		await waitFor(() => expect(screen.getByTestId('goal-status').textContent).toBe('Cleared'));
 		expect(panelButtons()).toEqual(['Set', 'Clear']);
-		// The cleared goal's text stays in the fields, so Set restores it.
-		expect(obj().value).toBe('Ship the parser');
+		// A cleared goal is not prefilled: the fields are empty (IMM-3073).
+		expect(obj().value).toBe('');
+		expect(crit().value).toBe('');
 		expect(clearBtn().disabled).toBe(true);
 	});
 
@@ -374,9 +391,11 @@ describe('GoalPanel, review fixes (IMM-3069)', () => {
 		expect(api.set).not.toHaveBeenCalled();
 	});
 
-	it('keeps Set enabled on a cleared goal so it can be restored', async () => {
+	it('keeps Set enabled on a cleared goal once the old text is typed again', async () => {
 		await mount(fakeApi(goal({ status: 'cleared' })));
-		await waitFor(() => expect(obj().value).toBe('Ship the parser'));
+		await waitFor(() => expect(screen.getByTestId('goal-status').textContent).toBe('Cleared'));
+		expect(setBtn().disabled).toBe(true);
+		await fireEvent.input(obj(), { target: { value: 'Ship the parser' } });
 		expect(setBtn().disabled).toBe(false);
 	});
 
