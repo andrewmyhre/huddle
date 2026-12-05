@@ -23,3 +23,17 @@ func TestRenderGoalQuotesEveryLineOfCriteriaWithALoneCR(t *testing.T) {
 		}
 	}
 }
+
+// IMM-3075. Killed by: dropping the NoReport branch (the sentence names a tool
+// the harness lacks) or dropping the full tool name (the model sees it as
+// mcp__huddle_goal__goal_report).
+func TestRenderGoalNamesTheToolAsTheModelSeesItOrOmitsIt(t *testing.T) {
+	with := RenderSession(SessionFacts{Goal: &GoalFact{Objective: "o"}})
+	if !strings.Contains(with, "mcp__huddle_goal__goal_report") {
+		t.Errorf("goal section lacks the full tool name:\n%s", with)
+	}
+	without := RenderSession(SessionFacts{Goal: &GoalFact{Objective: "o", NoReport: true}})
+	if strings.Contains(without, "goal_report") || !strings.Contains(without, "Objective: o") {
+		t.Errorf("a harness without the tool: want the goal and no mention of goal_report:\n%s", without)
+	}
+}
