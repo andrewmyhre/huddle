@@ -361,7 +361,7 @@
 		height: 0.9rem;
 		border-radius: 999px;
 		background: var(--tone-blue);
-		color: var(--bg, #fff);
+		color: var(--text-on-accent);
 		font-size: 0.65rem;
 		font-weight: 800;
 		line-height: 1;
