@@ -335,7 +335,7 @@ func (a *SessionAPI) ClearGoal(ctx context.Context, in *SessionGoalInput) (*Sess
 	if err != nil {
 		return nil, a.internal(ctx, "clear session goal", err)
 	}
-	a.personGoalNotice(ctx, row, by, GoalActionCleared, "cleared the goal", "")
+	a.goalNotice(ctx, row, SessionNotice{Text: "Goal cleared", Action: GoalActionCleared, Actor: by})
 	a.pushGoal(ctx, in.SessionID, goalFromRow(g))
 	out.Body.Goal = goalFromRow(g)
 	return out, nil

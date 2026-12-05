@@ -70,7 +70,7 @@ func TestGoalSetEditClearNoticesNameThePerson(t *testing.T) {
 	}
 	wantGoalNotice(t, got[0], NoticeGoalChanged, GoalActionSet, testSub, goalTester+" set the goal: ship v1", "tests pass")
 	wantGoalNotice(t, got[1], NoticeGoalChanged, GoalActionChanged, testSub, goalTester+" changed the goal: ship v2", "")
-	wantGoalNotice(t, got[2], NoticeGoalChanged, GoalActionCleared, testSub, goalTester+" cleared the goal", "")
+	wantGoalNotice(t, got[2], NoticeGoalChanged, GoalActionCleared, testSub, "Goal cleared", "")
 	// After a clear the goal is new again, not an edit.
 	wantGoalNotice(t, got[3], NoticeGoalChanged, GoalActionSet, testSub, goalTester+" set the goal: ship v3", "")
 }

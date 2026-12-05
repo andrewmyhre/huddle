@@ -166,6 +166,7 @@
 	// Every user message names its sender, solo sessions included (IMM-1995): the label is never gated on a second person.
 	// Who sent each user message: ask the directory for the subjects not resolved yet (it asks once per subject).
 	$effect(() => userDirectory.want(entries.map(senderOf)));
+	$effect(() => userDirectory.want(entries.map(clearedByOf)));
 
 	/** The people a user message mentioned (IMM-2608): ids; none for any other entry. */
 	function mentionsOf(x: StreamEntry): string[] {
@@ -270,9 +271,19 @@
 		return code === 'goal_changed' || code === 'goal_proposed' || code === 'goal_stop_limit';
 	}
 
-	/** The criteria, evidence or reason behind a goal notice, shown when its row is expanded. */
+	/** The subject of the person who cleared the goal (the "Goal cleared" notice names nobody in its text); empty for any other entry. */
+	function clearedByOf(x: StreamEntry): string {
+		if (!isGoalNotice(x)) return '';
+		const n = ((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice;
+		return n?.action === 'cleared' ? (n.actor ?? '') : '';
+	}
+
+	/** The criteria, evidence or reason behind a goal notice, shown when its row is expanded; for a cleared goal, who cleared it. */
 	function goalDetailOf(x: StreamEntry): string {
-		return isGoalNotice(x) ? (((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice?.detail ?? '') : '';
+		if (!isGoalNotice(x)) return '';
+		const by = clearedByOf(x);
+		if (by) return `Cleared by ${userDirectory.author(by, meID)}`;
+		return ((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice?.detail ?? '';
 	}
 
 	function oneLineOf(s: string): string {
