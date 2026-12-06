@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { getSession, listSessionEvents, listSessionPage, listRequests, type Session, type LabAgent } from '$lib/api';
+import { getSession, listSessionEvents, listSessionPage, listRequests, sendSessionMessage, type Session, type LabAgent } from '$lib/api';
 import { SessionController } from './sessionController.svelte';
 import SessionThread from './SessionThread.svelte';
 import { newConv } from './sessionState';
+import { typeMarkdown } from './editorTestKit';
 
 vi.mock('$lib/api', async (importOriginal) => {
 	const original = await importOriginal<typeof import('$lib/api')>();
-	return { ...original, listSessionPage: vi.fn(), listProjectProviders: vi.fn(), getSession: vi.fn(), listSessionEvents: vi.fn(), listRequests: vi.fn() };
+	return { ...original, listSessionPage: vi.fn(), listProjectProviders: vi.fn(), getSession: vi.fn(), listSessionEvents: vi.fn(), listRequests: vi.fn(), sendSessionMessage: vi.fn() };
 });
 
 // IMM-2899: a sub-agent dispatched into a session of its own, as a tab backed by that session.
@@ -191,5 +192,49 @@ describe('a direct link to a sub-agent session', () => {
 	it('shows nothing for a session no parent started', async () => {
 		await mount([], null);
 		expect(screen.queryByTestId('sub-agent-of')).toBeNull();
+	});
+});
+
+// IMM-3101: the box under a sub-agent's tab belongs to that session, never to the parent.
+describe('the follow-up box under a sub-agent tab', () => {
+	async function open() {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		// A child that takes messages (the server refuses a single-reply one, below).
+		kid.session!.session = { ...kid.session!.session, status: 'idle' } as never;
+		const ctrl = await mount([], kid);
+		await fireEvent.click(screen.getByRole('button', { name: /agents? running|agents/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Open name-kid' }));
+		return { kid, ctrl };
+	}
+
+	it('sends a message composed under the child tab to the child, not the parent', async () => {
+		vi.mocked(sendSessionMessage).mockResolvedValue({ n: 1, prompt_id: 'p1', message: 'x', sent_at: '2026-01-01T00:00:01Z' } as never);
+		await open();
+		await typeMarkdown(screen.getByLabelText('Follow-up'), 'hello child');
+		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(sendSessionMessage)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(sendSessionMessage).mock.calls[0][2]).toBe('kid');
+		expect(vi.mocked(sendSessionMessage).mock.calls[0][3]).toContain('hello child');
+	});
+
+	it('sends from Main to the parent', async () => {
+		vi.mocked(sendSessionMessage).mockResolvedValue({ n: 1, prompt_id: 'p1', message: 'x', sent_at: '2026-01-01T00:00:01Z' } as never);
+		await mount([], childOf([]));
+		await typeMarkdown(screen.getByLabelText('Follow-up'), 'hello parent');
+		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(sendSessionMessage).mock.calls[0][2]).toBe('c-1');
+	});
+
+	it('says a single-reply sub-agent takes no message, with no box that could send to the parent', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, single_reply: true, status: 'stopped' } as never;
+		await mount([], kid);
+		await fireEvent.click(screen.getByRole('button', { name: /agents? running|agents/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Open name-kid' }));
+		expect(screen.getByTestId('single-reply-note').textContent).toContain('takes no more messages');
+		expect(screen.queryByLabelText('Follow-up')).toBeNull();
+		expect(vi.mocked(sendSessionMessage)).not.toHaveBeenCalled();
 	});
 });

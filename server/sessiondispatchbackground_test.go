@@ -85,7 +85,7 @@ func TestBackgroundDispatchAnswersAtOnceAndDeliversLater(t *testing.T) {
 	sendBackground(ps, "d1", "look for bugs")
 	res := ps.waitResult(t, "d1")
 	child := rig.child(t, 0)
-	if res.GetError() != "" || res.GetText() != "" || res.GetChildSessionId() != child.idStr || res.GetChildTitle() != "researcher" {
+	if res.GetError() != "" || res.GetText() != "" || res.GetChildSessionId() != child.idStr || res.GetChildTitle() != "researcher: look for bugs" {
 		t.Fatalf("result = %+v, want the child's id %s and title, no text, no error", res, child.idStr)
 	}
 	if len(got()) != 0 {
@@ -93,7 +93,7 @@ func TestBackgroundDispatchAnswersAtOnceAndDeliversLater(t *testing.T) {
 	}
 	release()
 	d := waitDelivered(t, got, 1)[0]
-	want := fmt.Sprintf("[Sub-agent finished] %q (session %s) ended: completed.\n\nfound 3 bugs", "researcher", child.idStr)
+	want := fmt.Sprintf("[Sub-agent finished] %q (session %s) ended: completed.\n\nfound 3 bugs", "researcher: look for bugs", child.idStr)
 	if d.parentID != parent.idStr || d.childID != child.idStr || !strings.HasPrefix(d.text, want) {
 		t.Fatalf("delivery = %+v, want parent %s and text starting %q", d, parent.idStr, want)
 	}
@@ -335,12 +335,12 @@ func TestBackgroundResultReachesTheLiveParent(t *testing.T) {
 	sendBackground(rig.ps, "d1", "check the docs")
 	res := rig.ps.waitResult(t, "d1")
 	child := rig.child(t)
-	if res.GetChildSessionId() != uuidString(child.ID) || res.GetChildTitle() != "researcher" || res.GetError() != "" {
+	if res.GetChildSessionId() != uuidString(child.ID) || res.GetChildTitle() != "researcher: check the docs" || res.GetError() != "" {
 		t.Fatalf("result = %+v, want the child's id and title", res)
 	}
 	waitUntil(t, "the parent's second prompt", func() bool { return len(rig.ps.promptList()) == 2 })
 	p := rig.ps.promptList()[1]
-	wantPrefix := fmt.Sprintf("|[Sub-agent finished] %q (session %s) ended: completed.\n\nanswer 1", "researcher", uuidString(child.ID))
+	wantPrefix := fmt.Sprintf("|[Sub-agent finished] %q (session %s) ended: completed.\n\nanswer 1", "researcher: check the docs", uuidString(child.ID))
 	if !strings.Contains(p, wantPrefix) || strings.Contains(p, "[From ") {
 		t.Fatalf("parent prompt = %q, want %q and no [From] prefix", p, wantPrefix)
 	}

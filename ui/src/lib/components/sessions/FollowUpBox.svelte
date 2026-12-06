@@ -35,7 +35,8 @@
 		optionsOpen = $bindable(false),
 		people,
 		meID,
-		goal
+		goal,
+		parentTitle = ''
 	}: {
 		ctrl: SessionController;
 		s: Conv;
@@ -62,6 +63,8 @@
 		meID?: string;
 		/** The session goal's button (IMM-3068), passed on to the status row. */
 		goal?: Snippet;
+		/** The title of the session this one is a sub-agent of (IMM-3101), for the note a sub-agent shows in place of the box. */
+		parentTitle?: string;
 	} = $props();
 
 	const nameOf = (id: string) => {
@@ -121,6 +124,11 @@
 		<!-- A failed session never resumes (the server answers 409), so there is nothing to type into (IMM-2618). -->
 		<p class="failed-note" role="status" data-testid="failed-note">
 			This session failed and cannot take more messages. Its stream is above; start a new session to continue the work.
+		</p>
+	{:else if s.session.single_reply}
+		<!-- A dispatched sub-agent answers its one task and takes no follow-up (the server answers 409, IMM-3101): say so, rather than offer a box that sends nowhere. -->
+		<p class="failed-note" role="status" data-testid="single-reply-note">
+			This sub-agent answers one task and takes no more messages. To follow up, message its parent session{#if parentTitle}, {parentTitle}{/if}.
 		</p>
 	{:else if reopenable(s)}
 		<!-- A stopped session takes no message (the server answers 409): Resume reopens it from here (IMM-2641). -->

@@ -969,16 +969,23 @@ func singleLine(s string) string {
 	}, s)), " ")
 }
 
-// dispatchTitle is the title of a dispatched child: the agent type when the
-// request gave one, else the prompt's first line, cut short.
+// dispatchTitle is the title of a dispatched child (IMM-3101): the agent type
+// and the prompt's first line, "coder: IMM-3097 parent tools", so children of
+// one type can be told apart; the prompt's first line alone when the request
+// gave no agent type, and the agent type alone when the prompt is empty. The
+// protocol carries no description, so the prompt's first line stands in for it.
 func dispatchTitle(req *harnessv1.DispatchRequested) string {
 	// What the model sent is untrusted text: control characters become
 	// spaces, and the result must pass the rule a rename's title does
 	// (validSessionTitle); a title that cannot is the generic one.
 	t := singleLine(req.GetAgentType())
-	if t == "" {
-		first, _, _ := strings.Cut(strings.TrimSpace(req.GetPrompt()), "\n")
-		t = singleLine(first)
+	first, _, _ := strings.Cut(strings.TrimSpace(req.GetPrompt()), "\n")
+	first = singleLine(first)
+	switch {
+	case t == "":
+		t = first
+	case first != "":
+		t += ": " + first
 	}
 	if v, why := validSessionTitle(truncateRunes(t, 80)); why == "" {
 		return v

@@ -552,7 +552,12 @@
 			Jump to latest ({stick.unseen} new)
 		</button>
 	{/if}
-	<FollowUpBox {ctrl} {s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} />
+	<!-- The box belongs to the session on show (IMM-3101): a dispatched sub-agent's tab writes to that session, never to the parent. A child still loading has no box. -->
+	{#if tabs.active !== null && !tabConv && sessionIDOfTab(s.view, tabs.active, kids)}
+		<p role="status" data-testid="sub-agent-loading">Loading the sub-agent…</p>
+	{:else}
+	<FollowUpBox ctrl={tabCtrl ?? ctrl} s={tabConv ?? s} parentTitle={tabCtrl ? shownTitle(s.session.title, projectName) : ''} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} />
+	{/if}
 	</div>
 	{#snippet goal()}
 		{#if projectFiles}

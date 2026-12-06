@@ -139,8 +139,8 @@ func TestDispatchChildCarriesTheParentsRights(t *testing.T) {
 	if !got.SingleReply || !got.Unattended {
 		t.Errorf("child single_reply %v unattended %v, want true and the parent's true", got.SingleReply, got.Unattended)
 	}
-	if got.Depth != 1 || got.ParentToolCallID.String != "tool-d1" || got.Title != "researcher" {
-		t.Errorf("child depth %d, tool call %q, title %q; want 1, tool-d1, researcher", got.Depth, got.ParentToolCallID.String, got.Title)
+	if got.Depth != 1 || got.ParentToolCallID.String != "tool-d1" || got.Title != "researcher: check the tests" {
+		t.Errorf("child depth %d, tool call %q, title %q; want 1, tool-d1, researcher: check the tests", got.Depth, got.ParentToolCallID.String, got.Title)
 	}
 	// The child's pod carries the project's secrets and the credential of
 	// the parent's provider, as the parent's does.
@@ -159,8 +159,8 @@ func TestDispatchChildTitleFallsBackToThePrompt(t *testing.T) {
 		t.Errorf("title = %q, want the first line", got)
 	}
 	req.AgentType = " reviewer "
-	if got := dispatchTitle(req); got != "reviewer" {
-		t.Errorf("title = %q, want the agent type", got)
+	if got := dispatchTitle(req); got != "reviewer: check the tests" {
+		t.Errorf("title = %q, want the agent type and the first line", got)
 	}
 }
 

@@ -198,6 +198,10 @@
 						<SharedGlyph count={r.participant_count} />
 					</a>
 					<!-- Outside the row's link: a link may not nest in a link (IMM-2954). -->
+					{#if r.parent_session_id}
+						{@const parent = rows.find((x) => x.id === r.parent_session_id)}
+						<span class="prline subof" data-testid="row-sub-agent-of">sub-agent of <a href={hrefOf(r.parent_session_id)}>{parent ? parent.title || 'Untitled' : 'its parent session'}</a></span>
+					{/if}
 					{#if r.pull_request}<span class="prline"><PullRequestChip pr={r.pull_request} /></span>{/if}
 				</li>
 			{/each}
@@ -273,6 +277,11 @@
 		display: block;
 		min-width: 0;
 		padding: 0 0.75rem 0.3rem 1.85rem;
+	}
+
+	.subof {
+		font-size: var(--text-s, 0.85rem);
+		color: var(--ink-dim);
 	}
 
 	li.picking .prline {
