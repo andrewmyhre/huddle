@@ -130,6 +130,9 @@ func newDispatchRig(t *testing.T) *dispatchRig {
 		}
 	}
 	rig.runner.launchChild = rig.launch
+	// The rig's harness is a new one: it says dispatch_background_default
+	// (IMM-3103). A test of an old harness clears it before the parent starts.
+	rig.launcher.caps = &harnessv1.Capabilities{DispatchBackgroundDefault: true}
 	return rig
 }
 

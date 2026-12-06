@@ -4644,9 +4644,17 @@ type Capabilities struct {
 	// session_goal: the harness honours SessionGoal (IMM-3058): it holds the
 	// agent to the goal with a Stop hook and reports a GoalOutcome. Huddle
 	// never sends a SessionGoal to a harness that does not say true here.
-	SessionGoal   bool `protobuf:"varint,34,opt,name=session_goal,json=sessionGoal,proto3" json:"session_goal,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SessionGoal bool `protobuf:"varint,34,opt,name=session_goal,json=sessionGoal,proto3" json:"session_goal,omitempty"`
+	// dispatch_background_default: the harness leaves DispatchRequested.background
+	// unset when the model gave none, and handles either answer (IMM-3103). Only
+	// then does Huddle read an unset background as "decide": background from a
+	// session that can receive the result, blocking from a single-reply one. A
+	// harness that does not say true here (one from before IMM-3103 wrote
+	// background: false as an absent proto3 bool) gets a blocking wait for an
+	// unset background, as it expects.
+	DispatchBackgroundDefault bool `protobuf:"varint,35,opt,name=dispatch_background_default,json=dispatchBackgroundDefault,proto3" json:"dispatch_background_default,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *Capabilities) Reset() {
@@ -4906,6 +4914,13 @@ func (x *Capabilities) GetRepoClones() bool {
 func (x *Capabilities) GetSessionGoal() bool {
 	if x != nil {
 		return x.SessionGoal
+	}
+	return false
+}
+
+func (x *Capabilities) GetDispatchBackgroundDefault() bool {
+	if x != nil {
+		return x.DispatchBackgroundDefault
 	}
 	return false
 }
@@ -8423,8 +8438,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"harness_id\x18\x01 \x01(\tR\tharnessId\x12!\n" +
 	"\fharness_kind\x18\x02 \x01(\tR\vharnessKind\x12'\n" +
 	"\x0fharness_version\x18\x03 \x01(\tR\x0eharnessVersion\x12C\n" +
-	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\xc3\n" +
-	"\n" +
+	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\x83\v\n" +
 	"\fCapabilities\x12%\n" +
 	"\x0esubagent_tools\x18\x01 \x01(\bR\rsubagentTools\x12%\n" +
 	"\x0esubagent_state\x18\x02 \x01(\bR\rsubagentState\x12,\n" +
@@ -8467,7 +8481,8 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x14live_session_context\x18  \x01(\bR\x12liveSessionContext\x12\x1f\n" +
 	"\vrepo_clones\x18! \x01(\bR\n" +
 	"repoClones\x12!\n" +
-	"\fsession_goal\x18\" \x01(\bR\vsessionGoal\"@\n" +
+	"\fsession_goal\x18\" \x01(\bR\vsessionGoal\x12>\n" +
+	"\x1bdispatch_background_default\x18# \x01(\bR\x19dispatchBackgroundDefault\"@\n" +
 	"\tHeartbeat\x123\n" +
 	"\asent_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\"\xc1\x0e\n" +
 	"\n" +

@@ -1159,7 +1159,11 @@ describe('HubClient', () => {
       [true, '', ''],
     ]);
     const hello = seen[0];
-    if (hello.msg.case === 'hello') expect(hello.msg.value.capabilities?.sessionGoal).toBe(true);
+    if (hello.msg.case === 'hello') {
+      expect(hello.msg.value.capabilities?.sessionGoal).toBe(true);
+      // IMM-3103: the server reads an unset dispatch background as its own to decide only from this.
+      expect(hello.msg.value.capabilities?.dispatchBackgroundDefault).toBe(true);
+    }
     else throw new Error('first message is not Hello');
     // An outcome goes up the stream.
     expect(client.sendGoalOutcome(create(GoalOutcomeSchema, { status: 'met', text: 'ok', goalVersion: 'v1' }))).toBe(true);
