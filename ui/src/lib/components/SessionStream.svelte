@@ -402,6 +402,22 @@
 	{/if}
 {/snippet}
 
+{#snippet turnBadge(x: StreamEntry)}
+	{#if x.turn === 'queued'}
+		<span class="turn">queued</span>
+	{:else if x.turn === 'unsent'}
+		<span class="turn">not sent</span>
+	{:else if x.turn === 'interrupted'}
+		<span class="turn failed">interrupted</span>
+	{:else if x.turn === 'open'}
+		<span class="turn">in flight</span>
+	{:else if x.turn === 'failed'}
+		<span class="turn failed">failed</span>
+	{:else if x.turn === 'cancelled'}
+		<span class="turn" title="A person cancelled this turn">cancelled</span>
+	{/if}
+{/snippet}
+
 {#snippet prompt(x: StreamEntry)}
 					{@const ev = eventOf(x)}
 					{@const req = ev ? permissionRequestOf(ev) : undefined}
@@ -422,7 +438,15 @@
 			{@const expanded = open.has(x.key)}
 			{@const sub = subAgentOf(x)}
 			{#if sub}
-				<li class="entry msg subagent" data-key={x.key} data-type="subagent_finished"><SubAgentCard result={sub} {onopenchild} /></li>
+				<li class="entry msg subagent" data-key={x.key} data-type="subagent_finished" data-turn={x.turn ?? undefined}>
+					<SubAgentCard result={sub} {onopenchild}>
+						{#snippet meta()}
+							{@render clock(x.at, true)}
+							{@render turnBadge(x)}
+							{#if lineActions}{@render lineActions(x)}{/if}
+						{/snippet}
+					</SubAgentCard>
+				</li>
 			{:else}
 			<li
 				class="entry {x.source === 'event' ? 'event' : 'msg'}"
@@ -488,19 +512,7 @@
 					{#if x.attachments > 0}
 						<span class="attachments">{x.attachments === 1 ? '1 attachment' : `${x.attachments} attachments`}</span>
 					{/if}
-					{#if x.turn === 'queued'}
-						<span class="turn">queued</span>
-					{:else if x.turn === 'unsent'}
-						<span class="turn">not sent</span>
-					{:else if x.turn === 'interrupted'}
-						<span class="turn failed">interrupted</span>
-					{:else if x.turn === 'open'}
-						<span class="turn">in flight</span>
-					{:else if x.turn === 'failed'}
-						<span class="turn failed">failed</span>
-					{:else if x.turn === 'cancelled'}
-						<span class="turn" title="A person cancelled this turn">cancelled</span>
-					{/if}
+					{@render turnBadge(x)}
 					{#if lineActions}{@render lineActions(x)}{/if}
 				</div>
 				{#if x.kind === 'permission_requested'}
