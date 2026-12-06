@@ -207,6 +207,7 @@ export const wireFixtures: Record<string, WireFixture> = {
         freshTurns: true,
         temperature: true,
         interruptTurn: true,
+        dispatchBackgroundDefault: true,
         projectPermissionRules: true,
         liveMcpServers: true,
         liveSessionContext: true,

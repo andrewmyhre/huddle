@@ -226,15 +226,18 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 }
 
 // dispatchBackground is whether req runs in the background (IMM-3103): the
-// request's own value when it set one, else background for a session that can
-// receive the result and blocking for a single-reply one (a sub-agent, a
-// workflow step session), which ends with its turn. An explicit true from a
-// single-reply session is refused by dispatchOne.
+// request's own value when it set one. Unset is the server's to decide only
+// for a harness whose Hello advertised dispatch_background_default: background
+// for a session that can receive the result, blocking for a single-reply one
+// (a sub-agent, a workflow step session), which ends with its turn. A harness
+// without the capability (IMM-3096 to IMM-3102 wrote background: false as an
+// absent proto3 bool) gets a blocking wait, as it expects. An explicit true
+// from a single-reply session is refused by dispatchOne.
 func (r *sessionRun) dispatchBackground(req *harnessv1.DispatchRequested) bool {
 	if req.Background != nil {
 		return req.GetBackground()
 	}
-	return !r.singleReply
+	return r.dispatchBackgroundDefault.Load() && !r.singleReply
 }
 
 // respond sends res to the harness on its live stream, logging a failure.

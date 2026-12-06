@@ -581,6 +581,52 @@ func TestUnsetBackgroundFromASingleReplyRootSessionBlocks(t *testing.T) {
 	}
 }
 
+// A harness whose Hello lacks dispatch_background_default (IMM-3096 to
+// IMM-3102) wrote background: false as an absent proto3 bool, so an unset
+// request means blocking, even from a root session that could take the result.
+func TestUnsetBackgroundFromAnOldHarnessBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	rig.launcher.caps = nil
+	got := rig.recordDeliveries()
+	_, ps := rig.parentRun(t)
+	rig.setBehavior(rig.reply("the reply"))
+
+	sendDispatchUnset(ps, "d1", "work")
+	res := ps.waitResult(t, "d1")
+	if res.GetError() != "" || res.GetText() != "the reply" || res.GetChildSessionId() != "" {
+		t.Fatalf("result = %+v, want the blocking reply", res)
+	}
+	if len(got()) != 0 {
+		t.Fatal("a blocking call delivered a prompt")
+	}
+	// Explicit true still goes to the background.
+	behavior, release := rig.replyAfter(t, "later")
+	rig.setBehavior(behavior)
+	sendBackground(ps, "d2", "work")
+	res = ps.waitResult(t, "d2")
+	if res.GetChildSessionId() == "" || res.GetText() != "" {
+		t.Fatalf("explicit true result = %+v, want the background answer", res)
+	}
+	release()
+	waitDelivered(t, got, 1)
+}
+
+// The capability is the current stream's: a reconnect's Hello restates it.
+func TestDispatchBackgroundDefaultFollowsTheLatestHello(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	parent, ps := rig.parentRun(t)
+	hello := func(caps *harnessv1.Capabilities) {
+		ps.send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_Hello{Hello: &harnessv1.Hello{HarnessId: "h", HarnessKind: LabHarnessClaude, HarnessVersion: "1", Capabilities: caps}}})
+	}
+	req := &harnessv1.DispatchRequested{}
+	hello(&harnessv1.Capabilities{})
+	waitUntil(t, "the capability cleared", func() bool { return !parent.dispatchBackground(req) })
+	hello(&harnessv1.Capabilities{DispatchBackgroundDefault: true})
+	waitUntil(t, "the capability set", func() bool { return parent.dispatchBackground(req) })
+}
+
 func TestExplicitFalseFromARootSessionBlocks(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchRig(t)

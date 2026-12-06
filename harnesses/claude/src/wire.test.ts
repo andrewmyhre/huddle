@@ -120,6 +120,7 @@ const expected: Record<string, object> = {
           liveSessionContext: true,
           repoClones: true,
           sessionGoal: true,
+          dispatchBackgroundDefault: true,
           compactContext: true,
           contextUsageEvents: true,
         },

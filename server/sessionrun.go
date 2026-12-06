@@ -1017,6 +1017,11 @@ type sessionRun struct {
 	// interruptCapable is whether it advertised interrupt_turn (IMM-2026,
 	// sessioninterrupt.go).
 	interruptCapable bool
+	// dispatchBackgroundDefault is whether the live Hello advertised
+	// dispatch_background_default (IMM-3103): only then is an unset
+	// DispatchRequested.background the server's to decide. Taken from every
+	// Hello, so a reconnect restates it.
+	dispatchBackgroundDefault atomic.Bool
 	// interrupting is the turn a "send now" has asked the harness to
 	// interrupt (IMM-2026), until a completion of that turn arrives
 	// (however it ended). It has no timeout of its own: the turn's end
@@ -3047,6 +3052,7 @@ func (r *sessionRun) record(m *harnessv1.FromHarness) bool {
 		r.consumedCapable = h.GetCapabilities().GetPromptConsumed()
 		r.freshCapable = h.GetCapabilities().GetFreshTurns()
 		r.interruptCapable = h.GetCapabilities().GetInterruptTurn()
+		r.dispatchBackgroundDefault.Store(h.GetCapabilities().GetDispatchBackgroundDefault())
 		r.compactCapable = h.GetCapabilities().GetCompactContext()
 		r.delivery = deliveryFromHello(h.GetCapabilities(), r.providerInline)
 	}
