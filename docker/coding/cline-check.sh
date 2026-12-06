@@ -66,7 +66,7 @@ printf 'git -C "$R" fetch -q origin main\nx=$(git ls-remote u)\n  git push -q u\
 [ "$(bare "$W/plant-git" | wc -l)" = 3 ] && ok "bare-git pattern fires on planted fetch, ls-remote and push (control)" || bad "bare-git pattern is blind (control)"
 printf 'flow_git -C "$R" fetch -q origin main\nflow_git --always push -q u\n- Do NOT run git push\n' > "$W/plant-ok"
 bare "$W/plant-ok" >/dev/null && bad "bare-git pattern flags flow_git or prose (control)" || ok "bare-git pattern ignores flow_git and prose (control)"
-# Count every call, including ones inside $( ), and pin each kind exactly: 5 fetches
+# Count every call, including ones inside $( ), and pin each kind exactly: 6 fetches
 # (no --always), 4 pushes (flow-pr's is the fourth) and 2 ls-remotes (each must carry --always, or a host with a
 # credential helper would send them unauthenticated). A new site changes a number here.
 for f in "$D"/*; do
@@ -77,9 +77,9 @@ done
 calls=$(grep -hE '^[^#]*flow_git (--always|-C)' "$D"/* | grep -v '^flow_git()')
 count() { grep -cE "$1" <<<"$calls" || true; }
 n_all=$(grep -c . <<<"$calls"); n_fetch=$(count 'flow_git -C [^ ]+ fetch '); n_push=$(count 'flow_git --always push '); n_ls=$(count 'flow_git --always (-C [^ ]+ )?ls-remote ')
-[ "$n_all" = 11 ] && [ "$n_fetch" = 5 ] && [ "$n_push" = 4 ] && [ "$n_ls" = 2 ] \
-  && ok "11 flow_git calls: 5 fetch, 4 push and 2 ls-remote (push and ls-remote with --always)" \
-  || bad "flow_git calls: all=$n_all fetch=$n_fetch push=$n_push ls-remote=$n_ls (want 11, 5, 4, 2)"
+[ "$n_all" = 12 ] && [ "$n_fetch" = 6 ] && [ "$n_push" = 4 ] && [ "$n_ls" = 2 ] \
+  && ok "12 flow_git calls: 6 fetch, 4 push and 2 ls-remote (push and ls-remote with --always)" \
+  || bad "flow_git calls: all=$n_all fetch=$n_fetch push=$n_push ls-remote=$n_ls (want 12, 6, 4, 2)"
 # corepack: the pod root is read-only, so flow_corepack_home must move COREPACK_HOME to a
 # writable path and seed it, and the image must not point COREPACK_HOME at /opt.
 DF=$PWD/Dockerfile
@@ -293,6 +293,14 @@ gate "flow-take fast-forwards a fix child that built on the PR branch" 0 "on fix
 child huddle/c3 main three.txt; C3=$(git -C "$TR" rev-parse huddle/c3)
 gate "flow-take refuses a fix child that did not start from the PR branch" 3 "did not start from the PR branch" "$D/flow-take" IMM-7 --repo "$TR" --branch huddle/c3 --head "$C3"
 [ "$(git -C "$W/own7" rev-parse HEAD)" = "$C2" ] && ok "a refused flow-take leaves the worktree where it was" || bad "a refused flow-take moved the worktree"
+
+# A child that worked in its own /repos pushed its branch to origin (IMM-3099): flow-take fetches it.
+OR=$W/take-origin.git; git init -q --bare -b main "$OR"; git -C "$TR" remote add origin "$OR"; git -C "$TR" push -q origin main
+CL=$W/take-clone; git clone -q "$OR" "$CL"; git -C "$CL" checkout -q -b huddle/r1; echo r > "$CL/r.txt"; $G -C "$CL" add -A; $G -C "$CL" commit -q -m r; R1=$(git -C "$CL" rev-parse HEAD); git -C "$CL" push -q origin huddle/r1
+gate "flow-take says to push when the branch is on neither side" 3 "must push its branch" "$D/flow-take" IMM-10 --repo "$TR" --branch huddle/unpushed --head "$R1"
+gate "flow-take fetches a pushed branch the repository lacks" 0 "on fix/imm-10" "$D/flow-take" IMM-10 --repo "$TR" --branch huddle/r1 --head "$R1" --worktree "$W/own10"
+[ "$(git -C "$W/own10" rev-parse HEAD)" = "$R1" ] && ok "flow-take: worktree at the fetched tip" || bad "flow-take fetched tip"
+gate "flow-take refuses a stale local tip and says to push" 3 "ask it to push" "$D/flow-take" IMM-11 --repo "$TR" --branch huddle/c1 --head 0000000 --worktree "$W/own11"
 
 # --own names the PR branch (IMM-2888); --branch stays the child's.
 child huddle/o1 main own.txt; O1=$(git -C "$TR" rev-parse huddle/o1)

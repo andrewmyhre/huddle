@@ -4,7 +4,9 @@
 # repository (/workspace/.huddle/worktrees/<id>, branch huddle/<id>); every pod of
 # the project shares that repository, so the child's branch is visible here with no
 # fetch. The hand-off is the branch, never the child's path: the dispatch result
-# carries branch and head only when the child committed.
+# carries branch and head only when the child committed. A child that worked in its own
+# /repos volume (IMM-3099) shares nothing with this pod: it pushes its branch to origin, and
+# when the head is not here flow-take fetches the branch from origin before it refuses.
 #
 #   flow-take IMM-n --branch <child branch> --head <sha it reported>
 #             [--own <PR branch name>] [--repo <the project checkout>] [--worktree <dir>]
@@ -20,7 +22,7 @@
 # so flow-pr's push is a fast-forward too. Prints the worktree path as its last line
 # and records take.worktree and take.head. Run flow-check and flow-pr there.
 #
-# Refuses (3) with no branch or head, an unknown branch, a tip that is not the reported
+# Refuses (3) with no branch or head, a branch neither here nor on origin, a tip that is not the reported
 # head, a child that added no commit, or a branch that is not a fast-forward.
 #
 # Once the take is recorded, work has (re)started, so the issue's Linear state moves
@@ -31,6 +33,7 @@
 # Exit: 0 taken. 2 could not run. 3 refused: the child's step failed.
 . "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/flow-gate"
 set -uo pipefail
+. "$SCRIPTS/flow-git-auth"
 warn() { echo "$ME: WARNING: $*" >&2; }
 
 ISSUE="" REPO="" BRANCH="" HEAD="" WT="" OWNARG=""
@@ -48,9 +51,17 @@ done
 [ -n "$ISSUE" ] || die "usage: flow-take IMM-n --branch <child branch> --head <sha> [--own <PR branch>] [--repo <checkout>] [--worktree <dir>]"
 [ -n "$BRANCH" ] && [ -n "$HEAD" ] || refuse "the child reported no branch and head, so it committed nothing; that step failed, stop for a person"
 REPO=$(git -C "${REPO:-.}" rev-parse --show-toplevel) || die "not a git repo"
-TIP=$(git -C "$REPO" rev-parse --verify -q "refs/heads/$BRANCH^{commit}") \
-  || refuse "no branch $BRANCH in $REPO; the child's commits are not visible here"
-[ "$TIP" = "$HEAD" ] || refuse "$BRANCH is at ${TIP:0:9} but the child reported ${HEAD:0:9}"
+TIP=$(git -C "$REPO" rev-parse --verify -q "refs/heads/$BRANCH^{commit}")
+if [ "$TIP" != "$HEAD" ]; then
+  # A child whose work was in its own /repos volume (IMM-3099) pushed its branch to origin
+  # instead; no other session can see that volume. Fetch it quietly and use the remote tip.
+  if flow_git -C "$REPO" fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null; then
+    RTIP=$(git -C "$REPO" rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}")
+    [ "$RTIP" = "$HEAD" ] && TIP=$RTIP
+  fi
+fi
+[ -n "$TIP" ] || refuse "no branch $BRANCH here or on origin; a child that worked in its own /repos must push its branch to origin and report it again, because no other session can see that volume"
+[ "$TIP" = "$HEAD" ] || refuse "$BRANCH is at ${TIP:0:9} but the child reported ${HEAD:0:9}; if the child committed in its own /repos, ask it to push the branch to origin"
 
 LOWER=$(tr '[:upper:]' '[:lower:]' <<<"$ISSUE")
 OWN=$(stget pr.branch); [ -n "$OWN" ] || OWN=$(stget take.branch); OWN=${OWN:-${OWNARG:-fix/$LOWER}}
