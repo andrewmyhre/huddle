@@ -102,6 +102,9 @@ func newAgentEvent(seq uint64, kind proto.Message) *harnessv1.FromHarness {
 
 // wireFixtures is the single source of truth for the wire fixture values.
 // Names are the file stems in testdata/wire.
+// trueV is the address of true, for an optional bool field.
+var trueV = true
+
 func wireFixtures() map[string]proto.Message {
 	return map[string]proto.Message{
 		"hello": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_Hello{Hello: &harnessv1.Hello{
@@ -455,7 +458,7 @@ func wireFixtures() map[string]proto.Message {
 			InterruptTurn: &harnessv1.InterruptTurn{TurnId: "turn-1", DetachChildren: true},
 		}},
 		"dispatch-requested": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
-			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder", Background: true},
+			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder", Background: &trueV},
 		}},
 		"dispatch-detach": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchDetach{
 			DispatchDetach: &harnessv1.DispatchDetach{RequestId: "dispatch-1"},

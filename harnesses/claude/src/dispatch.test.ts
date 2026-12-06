@@ -233,19 +233,60 @@ describe('DispatchBroker (IMM-2655)', () => {
     expect(sent[0].background).toBe(false);
   });
 
-  it('an omitted background is true from a root session (IMM-3103)', () => {
+  it('an omitted background is sent unset, so the server decides (IMM-3103)', () => {
     const { broker, sent } = rig();
     void broker.dispatch({ prompt: 'a' }, 'ta');
-    expect(sent[0].background).toBe(true);
+    broker.canDetach = false;
+    void broker.dispatch({ prompt: 'b' }, 'tb');
+    void broker.dispatch({ prompt: 'c', background: true }, 'tc');
+    expect(sent[0].background).toBeUndefined();
+    expect(sent[1].background).toBeUndefined();
+    expect(sent[2].background).toBe(true);
   });
 
-  it('an omitted background blocks from a single-reply session, an explicit true is still sent (IMM-3103)', () => {
-    const { broker, sent } = rig();
-    broker.canDetach = false;
-    void broker.dispatch({ prompt: 'a' }, 'ta');
-    void broker.dispatch({ prompt: 'b', background: true }, 'tb');
-    expect(sent[0].background).toBe(false);
-    expect(sent[1].background).toBe(true);
+  it('an unset call takes either answer: a background start or a blocking result (IMM-3103)', async () => {
+    const { broker } = rig();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const b = broker.dispatch({ prompt: 'b' }, 'tb');
+    broker.resolve(answer('req-1', { childSessionId: 'c1', childTitle: 'T' }));
+    broker.resolve(answer('req-2', { text: 'the reply', childSessionId: 'c2' }));
+    expect(await a).toMatchObject({ ok: true, text: expect.stringContaining('in the background') });
+    expect(await b).toMatchObject({ ok: true, text: 'the reply' });
+  });
+
+  it('an unset call interrupted before its answer detaches once, and the server\'s background answer afterwards is ignored (IMM-3103)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const ac = new AbortController();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta', ac.signal);
+    broker.beginInterrupt();
+    ac.abort();
+    broker.detachAll();
+    expect(detaches).toEqual(['req-1']);
+    expect(cancels).toEqual([]);
+    expect(await a).toMatchObject({ ok: true });
+    // The server chose background: it answers at once, then acks the detach.
+    // The first answer makes the harness resend the detach (the server only
+    // acks it for a background call, its watcher delivering once).
+    broker.resolve(answer('req-1', { childSessionId: 'c1', childTitle: 'T' }));
+    expect(detaches).toEqual(['req-1', 'req-1']);
+    broker.resolve(detachAck('req-1'));
+    expect(broker.size()).toBe(0);
+  });
+
+  it('runDispatchTool: an omitted background call, then an interrupt, ends ok and detaches (IMM-3103)', async () => {
+    const { broker, sent, cancels, detaches } = rig();
+    const ac = new AbortController();
+    const p = runDispatchTool(broker, { prompt: 'go' }, { signal: ac.signal });
+    expect(sent[0].background).toBeUndefined();
+    broker.beginInterrupt();
+    ac.abort();
+    broker.detachAll();
+    const r = await p;
+    expect(r.isError).toBeUndefined();
+    expect(detaches).toEqual(['req-1']);
+    expect(cancels).toEqual([]);
+    broker.resolve(detachAck('req-1'));
+    expect(broker.size()).toBe(0);
   });
 
   it('a refused background call is still an error result (IMM-3096)', async () => {

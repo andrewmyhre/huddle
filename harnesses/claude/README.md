@@ -360,10 +360,13 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   every pending call at once (a send now's interrupt detaches, as above; an
   abort that the interrupt itself causes is detached too, via
   `DispatchBroker.beginInterrupt`; a Cancel turn's cancels). **Background (IMM-3096, default since IMM-3103):** a
-  call that omits `background` runs in the background from a root session
-  and blocks from a single-reply one (`DispatchBroker.canDetach`, false when
-  `config.worktreeId` is set); `background: false` waits. A new harness on a
-  server older than IMM-3096 blocks, because that server ignores the field.
+  call that omits `background` sends it unset and the server decides:
+  background for a session that can receive the result, a blocking wait for
+  a single-reply one (a sub-agent, a workflow step session). `background: false`
+  waits. The harness handles either answer. A new harness on a
+  server older than IMM-3096 blocks, because that server ignores the field;
+  an old harness on a new server sends `background` explicitly (false when
+  not given), so it keeps blocking.
   With `background: true` the request carries `background` and the server answers
   at once with `child_session_id` and `child_title`; the call returns that
   at once, so the turn can end. The child's result then arrives later as a

@@ -259,8 +259,16 @@ func (rig *dispatchRig) parentRun(t *testing.T) (*sessionRun, *fakeLabSession) {
 	return r, rig.sessionOf(t, r)
 }
 
-// sendDispatch sends a DispatchRequested from s's harness.
+// sendDispatch sends a blocking DispatchRequested (background false) from s's
+// harness. Since IMM-3103 an unset background is the server's to decide.
 func sendDispatch(s *fakeLabSession, id, prompt string) {
+	no := false
+	s.send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
+		DispatchRequested: &harnessv1.DispatchRequested{RequestId: id, ToolCallId: "tool-" + id, Prompt: prompt, AgentType: "researcher", Background: &no}}})
+}
+
+// sendDispatchUnset sends a DispatchRequested that leaves background unset.
+func sendDispatchUnset(s *fakeLabSession, id, prompt string) {
 	s.send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
 		DispatchRequested: &harnessv1.DispatchRequested{RequestId: id, ToolCallId: "tool-" + id, Prompt: prompt, AgentType: "researcher"}}})
 }
@@ -912,7 +920,8 @@ func TestDispatchFailedYieldReleasesItsReservation(t *testing.T) {
 	rig.runner.mu.Lock()
 	parent.childrenClosed = false
 	rig.runner.mu.Unlock()
-	res := parent.dispatchOne(&harnessv1.DispatchRequested{RequestId: "d1", ToolCallId: "t1", Prompt: "work"})
+	no := false
+	res := parent.dispatchOne(&harnessv1.DispatchRequested{RequestId: "d1", ToolCallId: "t1", Prompt: "work", Background: &no})
 	if !strings.Contains(res.GetError(), "ended before the sub-agent could start") {
 		t.Fatalf("result = %+v, want the yield's failure", res)
 	}

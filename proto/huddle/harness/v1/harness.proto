@@ -853,9 +853,11 @@ message DispatchRequested {
   string profile = 8;
   // background asks for the answer at once, with the child's session id and
   // title (IMM-3096), so the parent's turn can end. The child's result then
-  // arrives later as a new prompt in the parent session. Refused for a
-  // single-reply session.
-  bool background = 9;
+  // arrives later as a new prompt in the parent session. Unset (IMM-3103) lets
+  // the server decide: background for a session that can receive the result,
+  // blocking for a single-reply one. An explicit true is refused for a
+  // single-reply session; an explicit false blocks.
+  optional bool background = 9;
 }
 
 
