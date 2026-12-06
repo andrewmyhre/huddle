@@ -27,6 +27,8 @@
 	import { typed } from '$lib/typewriter';
 	import PermissionPrompt from './PermissionPrompt.svelte';
 	import QuestionCarousel from './QuestionCarousel.svelte';
+	import SubAgentCard from './sessions/SubAgentCard.svelte';
+	import { SUBAGENT_PREFIX, subAgentResult } from '$lib/subagentMessage';
 
 	/**
 	 * A session as one chronological stream (IMM-2111): one line per
@@ -160,7 +162,14 @@
 
 	/** The subject that sent a user message (IMM-2568); empty for anything else. */
 	function senderOf(x: StreamEntry): string {
-		return x.type === 'user' && x.source === 'message' ? ((x.json as SessionMessage).created_by ?? '') : '';
+		const by = x.type === 'user' && x.source === 'message' ? ((x.json as SessionMessage).created_by ?? '') : '';
+		// A finished sub-agent's result is no person's message (IMM-3098): it has no sender to look up or show.
+		return by.startsWith(SUBAGENT_PREFIX) ? '' : by;
+	}
+
+	/** A finished background sub-agent's result message (IMM-3098), rendered as its own card. */
+	function subAgentOf(x: StreamEntry) {
+		return x.type === 'user' && x.source === 'message' ? subAgentResult((x.json as SessionMessage).created_by, x.text) : undefined;
 	}
 
 	// Every user message names its sender, solo sessions included (IMM-1995): the label is never gated on a second person.
@@ -411,6 +420,10 @@
 
 {#snippet item(x: StreamEntry)}
 			{@const expanded = open.has(x.key)}
+			{@const sub = subAgentOf(x)}
+			{#if sub}
+				<li class="entry msg subagent" data-key={x.key} data-type="subagent_finished"><SubAgentCard result={sub} {onopenchild} /></li>
+			{:else}
 			<li
 				class="entry {x.source === 'event' ? 'event' : 'msg'}"
 				data-key={x.key}
@@ -569,6 +582,7 @@
 					</div>
 				{/if}
 			</li>
+			{/if}
 {/snippet}
 
 {#if zoom}
