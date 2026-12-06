@@ -552,6 +552,7 @@ func (a *SessionAPI) Start(ctx context.Context, launcher LabLauncher) error {
 	// A dispatch request of a harness starts its child here (IMM-2653); set
 	// before the runner can launch anything, so no run reads it unsynchronised.
 	a.runner.launchChild = a.dispatchChild
+	a.runner.deliverSubagent = a.deliverSubagentResult
 	if err := a.runner.Start(ctx, launcher); err != nil {
 		return err
 	}

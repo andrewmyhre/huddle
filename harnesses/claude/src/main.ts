@@ -123,10 +123,13 @@ async function main(): Promise<number> {
   // is made below, so the broker reaches it through this late binding.
   let hubDispatch: (req: DispatchRequested) => boolean = () => false;
   let hubDispatchCancel: (requestId: string) => boolean = () => false;
+  let hubDispatchDetach: (requestId: string) => boolean = () => false;
   const dispatch = new DispatchBroker(
     (req) => hubDispatch(req),
     undefined,
     (id) => hubDispatchCancel(id),
+    undefined,
+    (id) => hubDispatchDetach(id),
   );
   // The project's MCP servers (IMM-2676): a broker whenever the session is attended (a
   // push can add servers to a launch that named none, IMM-2773), so an unattended session does no MCP work.
@@ -229,6 +232,7 @@ async function main(): Promise<number> {
   hubGoalProposal = (p) => hub.sendGoalProposal(create(GoalProposalSchema, p));
   hubDispatch = (req) => hub.sendDispatch(req);
   hubDispatchCancel = (id) => hub.sendDispatchCancel(id);
+  hubDispatchDetach = (id) => hub.sendDispatchDetach(id);
   hubSkillFetch = (r) => hub.sendSkillFetch(r);
   hubMcp = { list: (r) => hub.sendMcpListTools(r), call: (r) => hub.sendMcpCallTool(r), cancel: (id) => hub.sendMcpCancel(id) };
 

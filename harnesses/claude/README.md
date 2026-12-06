@@ -307,7 +307,7 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   offered them and the hook denies them anyway. A sub-agent they started
   would share this pod's one memory limit. In their place each query gets an
   in-process MCP server `huddle` (`src/dispatch.ts`, `createSdkMcpServer`)
-  with one tool, `dispatch_agent(prompt, agent_type?, description?, image?, model?, provider?)`,
+  with one tool, `dispatch_agent(prompt, agent_type?, description?, image?, model?, provider?, profile?, background?)`,
   so the model calls `mcp__huddle__dispatch_agent`. A call sends
   `FromHarness.dispatch_requested` (request id, the CLI's tool use id from
   the call's `_meta["claudecode/toolUseId"]`, else the id the `PreToolUse`
@@ -323,8 +323,11 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   when the session may run it: an unattended session gets no `mcpServers` and
   no allowlist, and a session whose `HUDDLE_HARNESS_ALLOWED_TOOLS` leaves it
   out does not either. A call ends exactly once: by its result, by the CLI
-  aborting it or the turn being interrupted (both send
-  `FromHarness.dispatch_cancel` so the server stops the child, IMM-2659), or by `failAll` when the run itself ends (a stop, the query
+  aborting it (which sends `FromHarness.dispatch_cancel` so the server stops
+  the child, IMM-2659), by the turn being interrupted (which sends
+  `FromHarness.dispatch_detach` instead and ends the call with an ok result
+  saying the child continues in the background, IMM-3096: a person's new
+  message must not kill the child's work), or by `failAll` when the run itself ends (a stop, the query
   ending, process exit). A hub stream ending and reconnecting fails nothing:
   the server's wait survives a reconnect and answers on the current stream
   (`Session.RespondDispatch`), so the result arrives on the new one. A request
@@ -344,7 +347,15 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   (35s, a little over twice the server's stop timeout), so the parent's
   provider slot is back before the tool result is sent; an interrupted turn
   and a structured or fresh query that ends while the session lives cancel
-  every pending call at once. A stop or the session's end sends no cancel:
+  every pending call at once (the interrupt ones detach, as above; an abort
+  that the interrupt itself causes is detached too, via
+  `DispatchBroker.beginInterrupt`). **Background (IMM-3096):** with
+  `background: true` the request carries `background` and the server answers
+  at once with `child_session_id` and `child_title`; the call returns that
+  at once, so the turn can end. The child's result then arrives later as a
+  new prompt starting `[Sub-agent finished]`, with no `[From ...]` prefix,
+  which starts a new turn. A single-reply session (a sub-agent itself) is
+  refused a background dispatch by the server with an error result. A stop or the session's end sends no cancel:
   the server stops a parent's children with it (IMM-2659). The stop is the cascade's: a pod still starting starts, then stops.
 - **A worktree per dispatched child** (IMM-2656): the server sets
   `HUDDLE_WORKTREE_ID` to the child's session id on a dispatched child

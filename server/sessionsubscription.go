@@ -224,7 +224,9 @@ func checkSubscriptionResume(row sqlc.Session, by string) error {
 	if !isSubscriptionSession(row) {
 		return nil
 	}
-	if by != "" && by != row.CreatedBy {
+	if by != "" && by != row.CreatedBy && !strings.HasPrefix(by, subagentSubjectPrefix) {
+		// A finished sub-agent's result (IMM-3096) resumes its parent on the
+		// parent's own plan, as the sub-agent itself ran on it.
 		return errNotSubscriptionOwner()
 	}
 	return nil

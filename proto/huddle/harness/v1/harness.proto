@@ -173,6 +173,11 @@ message DispatchResult {
   // until then.
   string branch = 4;
   string head = 5;
+  // child_session_id and child_title name the child that was started. They
+  // are set on the immediate answer to a background request (IMM-3096),
+  // which carries no text and no error; empty otherwise.
+  string child_session_id = 6;
+  string child_title = 7;
 }
 
 // CompactContext asks the harness to compact the root agent's context
@@ -462,7 +467,23 @@ message FromHarness {
     // as the session's one pending proposal and changes nothing until a person
     // approves it.
     GoalProposal goal_proposal = 18;
+    // DispatchDetach leaves a pending DispatchRequested's child running as a
+    // background child (IMM-3096): sent instead of DispatchCancel when the
+    // parent's turn was interrupted by a person.
+    DispatchDetach dispatch_detach = 19;
   }
+}
+
+// DispatchDetach ends the wait of one DispatchRequested of this harness
+// without stopping its child (IMM-3096). The parent's turn was interrupted
+// (a person sent a new message), so the harness settles the tool call itself,
+// and the server keeps the child running and treats it as a background child
+// from then on: its result reaches the parent later as a new prompt. Only the
+// run that sent the request may detach it; a detach for an unknown or
+// finished request does nothing. There is no answer.
+message DispatchDetach {
+  // request_id is the DispatchRequested.request_id to detach.
+  string request_id = 1;
 }
 
 // GoalProposal is a goal the agent proposes through its goal_propose tool
@@ -812,6 +833,11 @@ message DispatchRequested {
   // such as "coder"; empty is the default launch. The server refuses a name
   // it does not know with an error result, and starts no child.
   string profile = 8;
+  // background asks for the answer at once, with the child's session id and
+  // title (IMM-3096), so the parent's turn can end. The child's result then
+  // arrives later as a new prompt in the parent session. Refused for a
+  // single-reply session.
+  bool background = 9;
 }
 
 

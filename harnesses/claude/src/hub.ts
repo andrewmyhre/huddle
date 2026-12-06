@@ -10,6 +10,7 @@ import {
   HarnessHub,
   type AgentEvent,
   DispatchCancelSchema,
+  DispatchDetachSchema,
   McpCancelSchema,
   type McpCallTool,
   type McpCallToolResult,
@@ -307,6 +308,18 @@ export class HubClient {
     const channel = this.activeChannel;
     if (!channel || this.isClosed) return false;
     return channel.push(create(FromHarnessSchema, { msg: { case: 'dispatchCancel', value: create(DispatchCancelSchema, { requestId }) } }));
+  }
+
+  /**
+   * Leave a dispatch_agent request's child running (IMM-3096): the turn that
+   * waited for it was interrupted, and the server treats the child as a
+   * background child from now on. Best effort, false when there is no live
+   * stream.
+   */
+  sendDispatchDetach(requestId: string): boolean {
+    const channel = this.activeChannel;
+    if (!channel || this.isClosed) return false;
+    return channel.push(create(FromHarnessSchema, { msg: { case: 'dispatchDetach', value: create(DispatchDetachSchema, { requestId }) } }));
   }
 
   /**

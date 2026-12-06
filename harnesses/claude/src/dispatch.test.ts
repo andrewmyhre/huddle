@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { create } from '@bufbuild/protobuf';
 import {
   DISPATCH_CANCELLED_REASON,
+  DISPATCH_DETACHED_TEXT,
   DISPATCH_EMPTY_PROMPT_REASON,
   DISPATCH_LOST_REASON,
   DISPATCH_SERVER,
@@ -26,6 +27,7 @@ function rig(cancelWaitMs = 60_000) {
   let n = 0;
   const live = { value: true };
   const cancels: string[] = [];
+  const detaches: string[] = [];
   const broker = new DispatchBroker(
     (req) => {
       if (live.value) sent.push(req);
@@ -37,8 +39,12 @@ function rig(cancelWaitMs = 60_000) {
       return live.value;
     },
     cancelWaitMs,
+    (id) => {
+      detaches.push(id);
+      return live.value;
+    },
   );
-  return { broker, sent, live, cancels };
+  return { broker, sent, live, cancels, detaches };
 }
 
 const answer = (requestId: string, over: Partial<{ text: string; error: string; branch: string; head: string }> = {}) =>
@@ -205,6 +211,59 @@ describe('DispatchBroker (IMM-2655)', () => {
     expect(await peek(b)).toEqual({ ok: false, error: DISPATCH_CANCELLED_REASON });
     expect(cancels.sort()).toEqual(['req-1', 'req-2']);
     expect(broker.size()).toBe(0);
+  });
+
+  it('a background call sends background and returns at once with the child id and title (IMM-3096)', async () => {
+    const { broker, sent } = rig();
+    const p = broker.dispatch({ prompt: 'a', background: true }, 'ta');
+    expect(sent[0].background).toBe(true);
+    broker.resolve(create(DispatchResultSchema, { requestId: 'req-1', childSessionId: 'child-9', childTitle: 'reviewer' }));
+    const o = await p;
+    expect(o).toMatchObject({ ok: true, text: expect.stringContaining('(session child-9)') });
+    expect(o).toMatchObject({ text: expect.stringContaining('"reviewer"') });
+    expect(broker.size()).toBe(0);
+  });
+
+  it('a blocking call sends background false (IMM-3096)', () => {
+    const { broker, sent } = rig();
+    void broker.dispatch({ prompt: 'a' }, 'ta');
+    expect(sent[0].background).toBe(false);
+  });
+
+  it('a refused background call is still an error result (IMM-3096)', async () => {
+    const { broker } = rig();
+    const p = broker.dispatch({ prompt: 'a', background: true }, 'ta');
+    broker.resolve(answer('req-1', { error: 'dispatch refused: no' }));
+    await expect(p).resolves.toEqual({ ok: false, error: 'dispatch refused: no' });
+  });
+
+  it('detachAll sends dispatch_detach, never dispatch_cancel, and ends each call ok (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const b = broker.dispatch({ prompt: 'b' }, 'tb');
+    broker.detachAll();
+    const ok = { ok: true, text: DISPATCH_DETACHED_TEXT, branch: '', head: '' };
+    expect(await peek(a)).toEqual(ok);
+    expect(await peek(b)).toEqual(ok);
+    expect(detaches.sort()).toEqual(['req-1', 'req-2']);
+    expect(cancels).toEqual([]);
+    expect(broker.size()).toBe(0);
+  });
+
+  it('an abort during an interrupt detaches; an abort outside one still cancels (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const ac = new AbortController();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta', ac.signal);
+    broker.beginInterrupt();
+    ac.abort();
+    expect(await peek(a)).toMatchObject({ ok: true });
+    expect(detaches).toEqual(['req-1']);
+    expect(cancels).toEqual([]);
+    broker.endInterrupt();
+    const ac2 = new AbortController();
+    void broker.dispatch({ prompt: 'b' }, 'tb', ac2.signal);
+    ac2.abort();
+    expect(cancels).toEqual(['req-2']);
   });
 
   it('failAll (the run ending) sends no cancel: the server stops children with the parent (IMM-2659)', async () => {

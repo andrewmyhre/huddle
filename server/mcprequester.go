@@ -134,6 +134,10 @@ func (r *sessionRun) resolveRequester(ctx context.Context, authors []string) mcp
 	}
 	who := ""
 	for _, a := range authors {
+		if strings.HasPrefix(a, subagentSubjectPrefix) {
+			// A sub-agent's result started the turn (IMM-3096): no person asked.
+			return mcpRequester{refuse: requesterNobody}
+		}
 		person := a
 		if strings.HasPrefix(a, "token:") {
 			var ok bool

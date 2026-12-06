@@ -271,6 +271,12 @@ type sessionRunner struct {
 	// caps (zero fields are the defaults) and reserved the children being
 	// created, both read under mu.
 	launchChild childLauncher
+	// deliverSubagent hands a finished background child's result to its
+	// parent session as a new prompt (IMM-3096, SessionAPI.deliverSubagentResult);
+	// the API sets it. Nil: nothing is delivered. subagentDeliveryDelay is the
+	// wait between attempts (zero: the default).
+	deliverSubagent       func(ctx context.Context, parentID, childID, text string) error
+	subagentDeliveryDelay time.Duration
 	// mcp answers the harness's MCP requests (IMM-2675, mcpproxy.go); the
 	// API sets it before Start. Nil: every request is refused.
 	mcp *mcpProxy
@@ -812,6 +818,10 @@ type sessionRun struct {
 	// childrenClosed is set, under the runner's mu, once the run has stopped
 	// its children for the last time: no child may launch after it.
 	childrenClosed bool
+	// childrenStopping is set, under mu, once the run stops its children
+	// (a stop, or the run ending), so a child's end is then no news for it
+	// (IMM-3096).
+	childrenStopping bool
 	// firstBy is who sent the launch's first message: the session's
 	// creator, or a resume's sender.
 	firstBy string
@@ -1958,6 +1968,13 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 				// server. Not stored.
 				continue
 			}
+			if d := m.GetDispatchDetach(); d != nil {
+				// The turn that waited for a dispatch_agent call was interrupted
+				// (IMM-3096): the child keeps running as a background child. Not
+				// stored.
+				r.detachDispatch(d.GetRequestId())
+				continue
+			}
 			if c := m.GetDispatchCancel(); c != nil {
 				// A dispatch_agent call was aborted (IMM-2659): stops the child
 				// that request started. Not stored.
@@ -2638,6 +2655,9 @@ func (r *sessionRun) slotGranted() {
 func (r *sessionRun) requestStop() bool {
 	r.mu.Lock()
 	ok := r.requestStopLocked()
+	if ok {
+		r.childrenStopping = true
+	}
 	r.mu.Unlock()
 	if ok {
 		// Asked at once, so a child does not wait for the parent's harness to
@@ -2702,6 +2722,9 @@ func (c *sessionRunner) activeChildrenLocked(parent string) []*sessionRun {
 // child's result must also select on that child's own stopReq and ctx, so a
 // stopped child answers the wait instead of leaving it for this bound.
 func (r *sessionRun) stopChildren() {
+	r.mu.Lock()
+	r.childrenStopping = true
+	r.mu.Unlock()
 	gaveUp := map[string]bool{}
 	for {
 		r.c.mu.Lock()

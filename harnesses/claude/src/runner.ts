@@ -1950,18 +1950,22 @@ export class Runner {
     if (!seg || seg.closing || seg.ended !== undefined) return false;
     if (!this.mapper.interruptRequested(turnId)) return false;
     this.interrupted = true;
+    // The interrupt aborts the pending dispatch_agent calls: they are to be
+    // detached, not cancelled (IMM-3096).
+    this.opts.dispatch?.beginInterrupt();
     try {
       await seg.handle.interrupt();
     } catch {
+      this.opts.dispatch?.endInterrupt();
       // The query is gone or refused: the turn is not interrupted, and a
       // dead query fails it through its own end.
       this.mapper.interruptFailed(turnId);
       this.interrupted = false;
       return false;
     }
-    // The turn's pending dispatch_agent calls end with it, and the server
-    // stops their children (IMM-2659).
-    this.opts.dispatch?.cancelAll();
+    // The turn's pending dispatch_agent calls end with it, but their children
+    // keep running in the background and report later (IMM-3096).
+    this.opts.dispatch?.detachAll();
     this.opts.mcp?.cancelAll();
     return true;
   }

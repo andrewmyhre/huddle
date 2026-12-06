@@ -127,7 +127,10 @@ const expected: Record<string, object> = {
     },
   },
   'dispatch-requested': {
-    msg: { case: 'dispatchRequested', value: { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder' } },
+    msg: { case: 'dispatchRequested', value: { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder', background: true } },
+  },
+  'dispatch-detach': {
+    msg: { case: 'dispatchDetach', value: { requestId: 'dispatch-1' } },
   },
   'dispatch-cancel': {
     msg: { case: 'dispatchCancel', value: { requestId: 'dispatch-1' } },
@@ -436,7 +439,7 @@ const expected: Record<string, object> = {
     msg: { case: 'interruptTurn', value: { turnId: 'turn-1' } },
   },
   'dispatch-result': {
-    msg: { case: 'dispatchResult', value: { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123' } },
+    msg: { case: 'dispatchResult', value: { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123', childSessionId: 'c1', childTitle: 'reviewer' } },
   },
   'mcp-list-tools': {
     msg: { case: 'mcpListTools', value: { requestId: 'mcp-1', server: 'monarch' } },

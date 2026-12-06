@@ -207,7 +207,7 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 	if r.dispatching == nil {
 		r.dispatching = map[string]*dispatchCall{}
 	}
-	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{})}
+	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{})}
 	r.mu.Unlock()
 	r.c.wg.Add(1)
 	go func() {
@@ -236,6 +236,55 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 type dispatchCall struct {
 	cancelC chan struct{}
 	once    sync.Once
+	// detachC closes when the harness detaches the request (IMM-3096): its
+	// turn was interrupted, so the wait ends and the child carries on as a
+	// background child.
+	detachC    chan struct{}
+	detachOnce sync.Once
+}
+
+// subagentSubjectPrefix starts the created_by of a message a finished
+// background sub-agent's result became in its parent session (IMM-3096):
+// "subagent:<child session id>". It is not a person, so the message carries
+// no "[From ...]" prefix and acts for no one's personal MCP servers.
+const subagentSubjectPrefix = "subagent:"
+
+// subagentDeliveryAttempts and the delay between them: a result that cannot
+// be handed to the parent yet (the server cannot launch, the parent is busy
+// resuming) is tried again a few times before it is given up with a warning.
+const subagentDeliveryAttempts = 3
+
+const subagentDeliveryDelay = 5 * time.Second
+
+// detachDispatch is the harness detaching request id because the turn that
+// waited for it was interrupted (IMM-3096): the child is kept, and the wait
+// ends. A single-reply session ends once its turn completes and so could never
+// receive the result, so for it a detach is a cancel and the child stops.
+// An unknown or finished id does nothing. It reports whether a request in
+// flight was detached.
+func (r *sessionRun) detachDispatch(id string) bool {
+	if r.singleReply {
+		return r.cancelDispatch(id)
+	}
+	r.mu.Lock()
+	call := r.dispatching[id]
+	r.mu.Unlock()
+	if call == nil {
+		return false
+	}
+	call.detachOnce.Do(func() { close(call.detachC) })
+	return true
+}
+
+// dispatchDetachC is the channel that closes when request id is detached;
+// nil (never ready) for a request this run is not serving.
+func (r *sessionRun) dispatchDetachC(id string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if call := r.dispatching[id]; call != nil {
+		return call.detachC
+	}
+	return nil
 }
 
 // cancelDispatch is the harness withdrawing request id because its tool call
@@ -294,9 +343,23 @@ func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.Di
 		res.Error = "dispatch refused: an unattended conversation cannot start sub-agents"
 		return res
 	}
+	// A background child's result is a new prompt to this session, which a
+	// single-reply session (it stops once its first turn completes, and takes
+	// no other message) could never receive. Refusing is simpler than keeping
+	// its run alive, and the model can dispatch without background, which waits.
+	if req.GetBackground() && r.singleReply {
+		res.Error = "dispatch refused: this conversation is itself a sub-agent and ends once its turn completes, so a background sub-agent's result could not reach it. Dispatch without background: the call then waits for the sub-agent"
+		return res
+	}
 	release, err := r.c.reserveChild(r, req.GetToolCallId())
 	if err != nil {
 		res.Error = err.Error()
+		return res
+	}
+	if req.GetBackground() {
+		// Answered at once, with no provider slot given back (IMM-3096): the
+		// parent's turn is not held open by this call.
+		r.startBackground(req, release, res)
 		return res
 	}
 	// The parent's turn stays open while its tool waits, so it gives its
@@ -327,6 +390,109 @@ func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.Di
 	return res
 }
 
+// startBackground launches the child of a background request, answers res
+// with its id and title, and watches it for its end.
+func (r *sessionRun) startBackground(req *harnessv1.DispatchRequested, release func(), res *harnessv1.DispatchResult) {
+	child, err := r.c.launchChild(r.ctx, r, req)
+	release()
+	if err != nil {
+		r.log.Warn("session: a background sub-agent was refused", zap.String("request_id", req.GetRequestId()), zap.Error(err))
+		res.Error = "the sub-agent could not be started: " + dispatchErrorText(err)
+		return
+	}
+	title := dispatchTitle(req)
+	res.ChildSessionId, res.ChildTitle = child.idStr, title
+	r.watchBackground(child, title)
+}
+
+// watchBackground waits for a background (or detached) child's run to end and
+// delivers its result to this session as a new prompt (IMM-3096). Nothing is
+// delivered when this session is stopping or ended: its children end with it,
+// and a stopped session is not woken.
+func (r *sessionRun) watchBackground(child *sessionRun, title string) {
+	r.c.wg.Add(1)
+	go func() {
+		defer r.c.wg.Done()
+		select {
+		case <-child.finished:
+		case <-r.ctx.Done():
+			return
+		case <-r.supersededC:
+			return
+		}
+		if r.childrenEnding() {
+			return
+		}
+		res := &harnessv1.DispatchResult{}
+		child.dispatchOutcome(res)
+		child.worktreeOutcome(res)
+		text := subagentResultText(title, child.idStr, res)
+		r.c.deliverSubagentResult(r, child.idStr, text)
+	}()
+}
+
+// childrenEnding reports whether this run is stopping its children or ending,
+// so a child's end is not news for it: a stop, a delete or the run's end.
+func (r *sessionRun) childrenEnding() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.userStopped || r.closing || r.childrenStopping || r.ctx.Err() != nil
+}
+
+// subagentResultText is the prompt a finished background child becomes in its
+// parent, phrased for the model (IMM-3096).
+func subagentResultText(title, id string, res *harnessv1.DispatchResult) string {
+	var b strings.Builder
+	if res.GetError() != "" {
+		fmt.Fprintf(&b, "[Sub-agent finished] %q (session %s) ended: failed.\n\n%s", title, id, res.GetError())
+	} else {
+		text := res.GetText()
+		if text == "" {
+			text = "(the sub-agent finished with no reply)"
+		}
+		fmt.Fprintf(&b, "[Sub-agent finished] %q (session %s) ended: completed.\n\n%s", title, id, text)
+	}
+	if res.GetBranch() != "" {
+		fmt.Fprintf(&b, "\n\n[The sub-agent committed to branch %s", res.GetBranch())
+		if res.GetHead() != "" {
+			fmt.Fprintf(&b, " at %s", res.GetHead())
+		}
+		b.WriteString(".]")
+	}
+	return b.String()
+}
+
+// deliverSubagentResult hands a finished background child's result to its
+// parent session as a new prompt (IMM-3096), retried a few times when the
+// parent cannot take it yet. Failure is logged: the child's own session still
+// holds the reply.
+func (c *sessionRunner) deliverSubagentResult(parent *sessionRun, childID, text string) {
+	if c.deliverSubagent == nil {
+		return
+	}
+	delay := c.subagentDeliveryDelay
+	if delay <= 0 {
+		delay = subagentDeliveryDelay
+	}
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent.ctx), 2*time.Minute)
+		err := c.deliverSubagent(ctx, parent.idStr, childID, text)
+		cancel()
+		if err == nil {
+			return
+		}
+		if attempt >= subagentDeliveryAttempts {
+			parent.log.Warn("session: a background sub-agent's result was not delivered", zap.String("child_id", childID), zap.Error(err))
+			return
+		}
+		select {
+		case <-time.After(delay):
+		case <-parent.ctx.Done():
+			return
+		}
+	}
+}
+
 // waitForChild launches the child of req and waits for its result into res.
 // release ends the request's reservation once the launch has returned.
 func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func(), res *harnessv1.DispatchResult) {
@@ -344,6 +510,13 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 	// grandchild is stopped by the cascade, not by this wait.
 	select {
 	case <-child.finished:
+	case <-r.dispatchDetachC(req.GetRequestId()):
+		// The turn was interrupted (IMM-3096): the child is kept and treated
+		// as a background child from here on. The harness has settled its tool
+		// call, so this answer is only the server's record of it.
+		r.watchBackground(child, dispatchTitle(req))
+		res.Text = "the sub-agent continues in the background; its result will arrive later as a new message"
+		return
 	case <-r.dispatchCancelC(req.GetRequestId()):
 		// The harness aborted the call (IMM-2659): stop the child as a
 		// parent's stop does, and wait for it, so its slot and counters are
@@ -748,4 +921,65 @@ func (a *SessionAPI) dispatchChild(ctx context.Context, parent *sessionRun, req 
 		return nil, err
 	}
 	return r, nil
+}
+
+// deliverSubagentResult hands text, a finished background child's result, to
+// its parent session as a new prompt (IMM-3096), the way a person's message
+// reaches it: through the parent's live run (queued behind an open turn, or a
+// new turn when idle), else by resuming the parent, which launches its pod.
+// The message is stored as the parent's, created_by "subagent:<child id>",
+// with no "[From ...]" prefix. A parent that was stopped, failed or deleted
+// gets nothing (nil): a stop is final and a stopped session is not woken.
+func (a *SessionAPI) deliverSubagentResult(ctx context.Context, parentID, childID, text string) error {
+	by := subagentSubjectPrefix + childID
+	pid, err := parseUUID(parentID)
+	if err != nil {
+		return err
+	}
+	for range sessionSendRounds {
+		if r := a.runner.activeSession(parentID); r != nil {
+			res, _, err := r.sendTaken(ctx, labPromptReq{text: text, author: by})
+			if err == nil {
+				err = res.err
+			}
+			switch {
+			case errors.Is(err, errLabRunEnded):
+				// It is ending: once its final status is written it may be
+				// resumable, so wait for that and look again.
+				select {
+				case <-r.finished:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				continue
+			case err != nil:
+				return err
+			}
+			return nil
+		}
+		if ch := a.runner.resumingC(parentID); ch != nil {
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
+		row, err := a.q.GetSession(ctx, pid)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("read the parent conversation: %w", err)
+		case !sessionResumable(row.Status):
+			// Stopped, failed or still running elsewhere: nothing is delivered.
+			return nil
+		}
+		_, _, err = a.resume(ctx, row, text, by, nil, nil, false, keyedSend{})
+		if errors.Is(err, errResumeBusy) {
+			continue
+		}
+		return err
+	}
+	return errSessionBusy
 }
