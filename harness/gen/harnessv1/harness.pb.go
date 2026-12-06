@@ -4332,9 +4332,11 @@ type DispatchRequested struct {
 	Profile string `protobuf:"bytes,8,opt,name=profile,proto3" json:"profile,omitempty"`
 	// background asks for the answer at once, with the child's session id and
 	// title (IMM-3096), so the parent's turn can end. The child's result then
-	// arrives later as a new prompt in the parent session. Refused for a
-	// single-reply session.
-	Background    bool `protobuf:"varint,9,opt,name=background,proto3" json:"background,omitempty"`
+	// arrives later as a new prompt in the parent session. Unset (IMM-3103) lets
+	// the server decide: background for a session that can receive the result,
+	// blocking for a single-reply one. An explicit true is refused for a
+	// single-reply session; an explicit false blocks.
+	Background    *bool `protobuf:"varint,9,opt,name=background,proto3,oneof" json:"background,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4426,8 +4428,8 @@ func (x *DispatchRequested) GetProfile() string {
 }
 
 func (x *DispatchRequested) GetBackground() bool {
-	if x != nil {
-		return x.Background
+	if x != nil && x.Background != nil {
+		return *x.Background
 	}
 	return false
 }
@@ -8399,7 +8401,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"hasCommits\x12\x14\n" +
 	"\x05dirty\x18\x05 \x01(\bR\x05dirty\x12\x14\n" +
 	"\x05error\x18\x06 \x01(\tR\x05error\x12\x14\n" +
-	"\x05state\x18\a \x01(\tR\x05state\"\x8d\x02\n" +
+	"\x05state\x18\a \x01(\tR\x05state\"\xa1\x02\n" +
 	"\x11DispatchRequested\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12 \n" +
@@ -8411,10 +8413,11 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x05image\x18\x05 \x01(\tR\x05image\x12\x1a\n" +
 	"\bprovider\x18\x06 \x01(\tR\bprovider\x12\x14\n" +
 	"\x05model\x18\a \x01(\tR\x05model\x12\x18\n" +
-	"\aprofile\x18\b \x01(\tR\aprofile\x12\x1e\n" +
+	"\aprofile\x18\b \x01(\tR\aprofile\x12#\n" +
 	"\n" +
-	"background\x18\t \x01(\bR\n" +
-	"background\"\xb7\x01\n" +
+	"background\x18\t \x01(\bH\x00R\n" +
+	"background\x88\x01\x01B\r\n" +
+	"\v_background\"\xb7\x01\n" +
 	"\x05Hello\x12\x1d\n" +
 	"\n" +
 	"harness_id\x18\x01 \x01(\tR\tharnessId\x12!\n" +
@@ -9115,6 +9118,7 @@ func file_huddle_harness_v1_harness_proto_init() {
 		(*FromHarness_GoalProposal)(nil),
 		(*FromHarness_DispatchDetach)(nil),
 	}
+	file_huddle_harness_v1_harness_proto_msgTypes[37].OneofWrappers = []any{}
 	file_huddle_harness_v1_harness_proto_msgTypes[41].OneofWrappers = []any{
 		(*AgentEvent_AgentStarted)(nil),
 		(*AgentEvent_StateChanged)(nil),

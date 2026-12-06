@@ -22,8 +22,8 @@
 // entry stays, marked detaching, until the server answers with a
 // dispatch_result { detached }; a hub reconnect resends the detach, and a
 // result that arrives while detaching is not dropped, the resent detach has
-// the server deliver it to the parent as a new message. A call in the background (the default, IMM-3103, except for a session that
-// cannot detach, a dispatched child, which blocks by default) is answered by the
+// the server deliver it to the parent as a new message. A call in the background (the server's default, IMM-3103, except for a single-reply
+// session, which waits by default) is answered by the
 // server at once with the child's id and title, so the turn can end. A hub stream ending and reconnecting does NOT end a
 // call: the server's dispatch wait survives a reconnect and answers on the
 // current stream (harness/hub Session.RespondDispatch), so the result still
@@ -60,7 +60,7 @@ export const DISPATCH_TOOL_DESCRIPTION =
   'tell the person what you started and end your turn. When the sub-agent finishes, its result arrives as a new message starting "[Sub-agent finished]", which starts a new turn; ' +
   'messages from people are answered in the meantime, and a person\'s message does not stop the sub-agent. ' +
   'Set background: false to wait for the sub-agent and get its final reply in this call: use it only when you need the result within the same turn and the wait is short. ' +
-  'A session that is itself a sub-agent cannot dispatch in the background, so for it the call waits by default. Several blocking calls in one message run in parallel. ' +
+  'A single-reply session (a sub-agent, or a workflow step session) cannot dispatch in the background, so for it the call waits by default. Several blocking calls in one message run in parallel. ' +
   'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later. ' +
   'A sub-agent has its own /repos that you cannot see: if it changed code there, tell it to push its branch to origin before it ends and to report the branch and head, then git fetch to see it.';
 
@@ -75,7 +75,7 @@ export interface DispatchInput {
   /** The provider (id or name) and model the sub-agent runs; omitted means this session's (IMM-2882). */
   provider?: string;
   model?: string;
-  /** Return at once with the child's session id and title; its result arrives later as a new message (IMM-3096). Omitted: true, or false when the session cannot detach (IMM-3103). */
+  /** Return at once with the child's session id and title; its result arrives later as a new message (IMM-3096). Omitted: the server decides (IMM-3103): background, or a wait for a single-reply session. */
   background?: boolean;
 }
 
@@ -101,8 +101,15 @@ interface Pending {
   settle: (o: DispatchOutcome) => void;
   /** Set once the call was aborted and dispatch_cancel sent: it now waits for the server's reply. */
   cancelling?: boolean;
-  /** The call asked for background: true, so the server's immediate answer starts a background child. */
+  /**
+   * The call asked for background: true, or left it unset (IMM-3103) and the
+   * server may choose it: either way an immediate answer with a child id is a
+   * background start. Only an explicit true is known to be background before
+   * the answer.
+   */
   background: boolean;
+  /** The call omitted background, so the server decides and the harness learns the choice from the answer. */
+  unset: boolean;
   /**
    * The call was settled by a turn interrupt that kept its child (IMM-3096).
    * The entry stays, only to receive the server's answer to the detach.
@@ -197,16 +204,18 @@ export class DispatchBroker {
     if (prompt === '') return Promise.resolve({ ok: false, error: DISPATCH_EMPTY_PROMPT_REASON });
     const profile = input.profile?.trim() ?? '';
     if (signal?.aborted) return Promise.resolve({ ok: false, error: DISPATCH_CANCELLED_REASON });
-    // Background is the default (IMM-3103), except for a session that cannot
-    // receive the result: a dispatched child (canDetach false) keeps blocking,
-    // because the server refuses it a background dispatch. An explicit true is
-    // sent as asked and the server refuses it there, as before.
-    const background = input.background ?? this.canDetach;
+    // Background is the server's default (IMM-3103): an omitted background is
+    // sent unset, and the server answers at once for a session that can
+    // receive the result, or blocks for a single-reply one. An explicit value
+    // is sent as asked.
+    const background = input.background === true;
+    const unset = input.background === undefined;
     const requestId = this.newId();
     return new Promise<DispatchOutcome>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const entry: Pending = {
         background,
+        unset,
         settle: (o) => {
           if (timer) clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
@@ -224,6 +233,8 @@ export class DispatchBroker {
           // The abort is the interrupt's own: keep the child (IMM-3096). A
           // background call is answered at once by the server and has no wait
           // to end, so it stays pending for that answer.
+          // An unset call has not learnt the server's choice: it detaches, and
+          // the server only acks a detach for a call it ran in the background.
           if (entry.background) return;
           this.detach(requestId, entry);
           return;
@@ -246,7 +257,8 @@ export class DispatchBroker {
         profile,
         provider: input.provider ?? '',
         model: input.model ?? '',
-        background,
+        // Only what the model gave: unset is the server's to decide.
+        ...(input.background === undefined ? {} : { background: input.background }),
       });
       let sent = false;
       try {
@@ -281,7 +293,8 @@ export class DispatchBroker {
     }
     if (result.detached) return true; // the answer to a detach this call never sent
     this.pending.delete(result.requestId);
-    p.settle(p.background && result.error === '' && result.childSessionId !== '' ? backgroundOutcome(result) : outcomeFromWire(result));
+    const startedBackground = (p.background || p.unset) && result.error === '' && result.childSessionId !== '' && result.text === '';
+    p.settle(startedBackground ? backgroundOutcome(result) : outcomeFromWire(result));
     return true;
   }
 
@@ -435,7 +448,7 @@ export function createDispatchServer(broker: DispatchBroker): McpSdkServerConfig
       image: z.string().optional().describe('The id of a harness image the project allows, for a task that needs different tooling. Omit it to use this session\'s image.'),
       model: z.string().optional().describe('The model the sub-agent runs, when it should differ from this session\'s. The project must allow it; a refused model fails the call. Omit it to use this session\'s model.'),
       provider: z.string().optional().describe('The id or name of the provider the sub-agent runs on, when it should differ from this session\'s. Needs model too. Omit both to use this session\'s.'),
-      background: z.boolean().optional().describe('Default true (false for a session that is itself a sub-agent): return at once with the sub-agent\'s session id, end your turn, and its result arrives later as a new message that starts a new turn. Pass false to wait for the result in this call, only when you need it in this turn and the wait is short.'),
+      background: z.boolean().optional().describe('Default true (false for a single-reply session, such as a sub-agent or a workflow step): return at once with the sub-agent\'s session id, end your turn, and its result arrives later as a new message that starts a new turn. Pass false to wait for the result in this call, only when you need it in this turn and the wait is short.'),
       profile: z.string().optional().describe('The name of a profile for the sub-agent, such as "coder" or "reviewer". The server resolves it to the model, tools and system prompt your project set for that role, and refuses an unknown name with the names available. A profile child gets no MCP servers, no skills and no sub-agents of its own. Omit it for the default launch.'),
     },
     (args, extra) => runDispatchTool(broker, args, extra),

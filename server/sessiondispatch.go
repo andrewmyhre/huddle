@@ -208,7 +208,7 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 	if r.dispatching == nil {
 		r.dispatching = map[string]*dispatchCall{}
 	}
-	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{}), background: req.GetBackground(), title: dispatchTitle(req)}
+	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{}), background: r.dispatchBackground(req), title: dispatchTitle(req)}
 	r.mu.Unlock()
 	r.c.wg.Add(1)
 	go func() {
@@ -223,6 +223,18 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 			r.c.deliverSubagentResult(r, deliver.childID, deliver.text)
 		}
 	}()
+}
+
+// dispatchBackground is whether req runs in the background (IMM-3103): the
+// request's own value when it set one, else background for a session that can
+// receive the result and blocking for a single-reply one (a sub-agent, a
+// workflow step session), which ends with its turn. An explicit true from a
+// single-reply session is refused by dispatchOne.
+func (r *sessionRun) dispatchBackground(req *harnessv1.DispatchRequested) bool {
+	if req.Background != nil {
+		return req.GetBackground()
+	}
+	return !r.singleReply
 }
 
 // respond sends res to the harness on its live stream, logging a failure.
@@ -503,7 +515,7 @@ func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.Di
 	// single-reply session (it stops once its first turn completes, and takes
 	// no other message) could never receive. Refusing is simpler than keeping
 	// its run alive, and the model can dispatch without background, which waits.
-	if req.GetBackground() && r.singleReply {
+	if req.Background != nil && req.GetBackground() && r.singleReply {
 		res.Error = "dispatch refused: this conversation is itself a sub-agent and ends once its turn completes, so a background sub-agent's result could not reach it. Dispatch without background: the call then waits for the sub-agent"
 		return res
 	}
@@ -512,7 +524,7 @@ func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.Di
 		res.Error = err.Error()
 		return res
 	}
-	if req.GetBackground() {
+	if r.dispatchBackground(req) {
 		// Answered at once, with no provider slot given back (IMM-3096): the
 		// parent's turn is not held open by this call.
 		r.startBackground(req, release, res)
