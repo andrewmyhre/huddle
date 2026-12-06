@@ -70,6 +70,10 @@ type SessionFacts struct {
 	// out. The section is a note for the agent; the harness enforces the goal
 	// on its own.
 	Goal *GoalFact
+	// Repos are the paths of the linked repositories cloned into this
+	// session's own /repos volume (IMM-3041), empty when the launch has none.
+	// The "Isolation" section (IMM-3099) is written only when it is not.
+	Repos []string
 }
 
 // GoalFact is a session's active goal as session.md says it.
@@ -136,6 +140,7 @@ func (f SessionFacts) Clone() SessionFacts {
 	f.SecretNames = append([]string(nil), f.SecretNames...)
 	f.KubeBindings = append([]KubeBinding(nil), f.KubeBindings...)
 	f.Integrations = append([]IntegrationFact(nil), f.Integrations...)
+	f.Repos = append([]string(nil), f.Repos...)
 	if f.Goal != nil {
 		g := *f.Goal
 		f.Goal = &g
@@ -200,8 +205,24 @@ func RenderSession(f SessionFacts) string {
 		line("- Approvals: tools outside your set wait for a person in the chat. Participants: see the session's Participants tab.")
 	}
 	renderIntegrations(&b, f.Integrations, f.IntegrationsUnreadable)
+	renderIsolation(&b, f.Repos)
 	renderGoal(&b, f.Goal)
 	return b.String()
+}
+
+// renderIsolation writes the "## Isolation" section (IMM-3099), and nothing
+// when the launch has no repository workspace: the claims are about /repos, so
+// they are only true, and only useful, when this session has one.
+func renderIsolation(b *strings.Builder, repos []string) {
+	if len(repos) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n## Isolation\n"+
+		"- You run in your own pod. /repos is your session's own volume (%s): no other session, child or parent, can see it.\n"+
+		"- Only /workspace (the project's shared file folder) and the git remote are shared between sessions.\n"+
+		"- A sub-agent you dispatch has its own pod and its own /repos, so it does not see your checkout and you do not see its commits.\n"+
+		"- To hand commits to another session, push a branch to origin and have the other session run `git fetch`. Never report a local path or an unpushed sha as a handoff.\n",
+		strings.Join(repos, ", "))
 }
 
 // renderGoal writes the "## Goal" section (IMM-3058), and nothing when the

@@ -46,7 +46,8 @@ export const DISPATCH_TOOL_DESCRIPTION =
   'Run a sub-agent in its own pod and return its final reply. The sub-agent works on the same project in a separate workspace, ' +
   'with its own memory and cpu limits, so a heavy task cannot take this session down. Give it a complete, self-contained prompt: ' +
   'it sees none of this conversation. This call waits until the sub-agent finishes. Several calls in one message run in parallel. ' +
-  'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later.';
+  'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later. '+
+  'A sub-agent has its own /repos that you cannot see: if it changed code there, tell it to push its branch to origin before it ends and to report the branch and head, then git fetch to see it.';
 
 /** What a dispatch call asks for, from the model's tool input. */
 export interface DispatchInput {

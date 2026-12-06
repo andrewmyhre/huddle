@@ -37,3 +37,18 @@ func TestRenderGoalNamesTheToolAsTheModelSeesItOrOmitsIt(t *testing.T) {
 		t.Errorf("a harness without the tool: want the goal and no mention of goal_report:\n%s", without)
 	}
 }
+
+// IMM-3099. Killed by: writing the section unconditionally, dropping it for a
+// launch with repositories, or dropping the push-and-fetch handoff sentence.
+func TestRenderIsolationOnlyWithARepositoryWorkspace(t *testing.T) {
+	without := RenderSession(SessionFacts{})
+	if strings.Contains(without, "## Isolation") {
+		t.Fatalf("a launch with no repositories got the section:\n%s", without)
+	}
+	got := RenderSession(SessionFacts{Repos: []string{"/repos/huddle"}})
+	for _, want := range []string{"\n## Isolation\n", "/repos/huddle", "own /repos", "push a branch to origin", "git fetch", "Never report a local path or an unpushed sha"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
