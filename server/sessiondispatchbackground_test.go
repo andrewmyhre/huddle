@@ -428,3 +428,99 @@ func TestDeliverSubagentResultToAStoppedParentDeliversNothing(t *testing.T) {
 		t.Errorf("%d messages stored, want 1", len(ms))
 	}
 }
+
+// TestBackgroundRequestDetachedWhileLaunchingDeliversOnce: a detach that lands
+// while a background request is still launching only acks. The watcher alone
+// delivers the child's result, once, and never an empty prompt.
+// Kills: detaching a background call (an empty delivery plus the watcher's).
+func TestBackgroundRequestDetachedWhileLaunchingDeliversOnce(t *testing.T) {
+	t.Parallel()
+	for i := 0; i < 20; i++ {
+		rig := newDispatchRig(t)
+		got := rig.recordDeliveries()
+		_, ps := rig.parentRun(t)
+		rig.setBehavior(rig.reply("done"))
+		sendBackground(ps, "d1", "work")
+		sendDispatchDetach(ps, "d1")
+		ps.waitResult(t, "d1")
+		d := waitDelivered(t, got, 1)
+		time.Sleep(20 * time.Millisecond)
+		d = got()
+		if len(d) != 1 || d[0].childID == "" || d[0].text == "" {
+			t.Fatalf("run %d: deliveries = %+v, want exactly one non-empty", i, d)
+		}
+	}
+}
+
+// TestDeliverSubagentResultRefusesAnEmptyResult: nothing is sent for no child
+// and no text.
+func TestDeliverSubagentResultRefusesAnEmptyResult(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	got := rig.recordDeliveries()
+	parent, _ := rig.parentRun(t)
+	rig.runner.deliverSubagentResult(parent, "", "")
+	if d := got(); len(d) != 0 {
+		t.Fatalf("an empty result was delivered: %+v", d)
+	}
+}
+
+// TestDetachedRefusalIsNotDeliveredAsFinished: a blocking request refused
+// before any child exists, then detached, delivers no "[Sub-agent finished]".
+func TestDetachedRefusalIsNotDeliveredAsFinished(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	got := rig.recordDeliveries()
+	parent, ps := rig.parentRun(t)
+	call := &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{}), detached: true}
+	parent.mu.Lock()
+	parent.dispatching = map[string]*dispatchCall{"d1": call}
+	parent.mu.Unlock()
+	out, deliver := parent.finishDispatch("d1", &harnessv1.DispatchResult{RequestId: "d1", Error: "dispatch refused: too many"})
+	if deliver != nil || !out.GetDetached() || !strings.Contains(out.GetText(), "too many") {
+		t.Fatalf("out = %+v, deliver = %+v", out, deliver)
+	}
+	markerPassed(t, ps, "m")
+	if len(got()) != 0 {
+		t.Fatal("a delivery for a sub-agent that never started")
+	}
+}
+
+// TestCancelDuringBackgroundLaunchStopsTheChild: a cancel that lands while a
+// background child is launching stops it once it registers, and delivers
+// nothing.
+// Kills: startBackground ignoring cancelC (the child runs on).
+func TestCancelDuringBackgroundLaunchStopsTheChild(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	got := rig.recordDeliveries()
+	parent, ps := rig.parentRun(t)
+	rig.hangChildren()
+	rig.mu.Lock()
+	rig.gate = make(chan struct{})
+	rig.mu.Unlock()
+	rig.releaseGateOnCleanup(t)
+
+	sendBackground(ps, "d1", "work")
+	waitUntil(t, "the launch to be held", func() bool { return rig.requestCount() == 1 })
+	sendDispatchCancel(ps, "d1")
+	waitUntil(t, "the cancel to reach the request", func() bool {
+		select {
+		case <-parent.dispatchCancelC("d1"):
+			return true
+		default:
+			return false
+		}
+	})
+	rig.openGate()
+	child := rig.child(t, 0)
+	finishedWithin(t, "the cancelled background child", child)
+	res := ps.waitResult(t, "d1")
+	if !strings.Contains(res.GetError(), "cancelled") || res.GetChildSessionId() != "" {
+		t.Fatalf("result = %+v, want a cancelled error", res)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if d := got(); len(d) != 0 {
+		t.Fatalf("a cancelled child's result was delivered: %+v", d)
+	}
+}

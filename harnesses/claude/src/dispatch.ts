@@ -212,7 +212,10 @@ export class DispatchBroker {
       const onAbort = (): void => {
         if (this.pending.get(requestId) !== entry || entry.cancelling || entry.detaching) return;
         if (this.interrupting) {
-          // The abort is the interrupt's own: keep the child (IMM-3096).
+          // The abort is the interrupt's own: keep the child (IMM-3096). A
+          // background call is answered at once by the server and has no wait
+          // to end, so it stays pending for that answer.
+          if (entry.background) return;
           this.detach(requestId, entry);
           return;
         }
@@ -306,6 +309,10 @@ export class DispatchBroker {
         p.settle({ ok: false, error: DISPATCH_CANCELLED_REASON });
         continue;
       }
+      // A background call has no wait to end: the server answers it at once
+      // and the child is the server's to keep. It stays pending and settles
+      // from that answer.
+      if (p.background) continue;
       this.detach(id, p);
     }
   }

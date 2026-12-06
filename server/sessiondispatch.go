@@ -208,7 +208,7 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 	if r.dispatching == nil {
 		r.dispatching = map[string]*dispatchCall{}
 	}
-	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{})}
+	r.dispatching[id] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{}), background: req.GetBackground(), title: dispatchTitle(req)}
 	r.mu.Unlock()
 	r.c.wg.Add(1)
 	go func() {
@@ -282,7 +282,9 @@ func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*
 		text = subagentResultText(call.title, call.childID, final)
 	}
 	if !call.detached {
-		if call.childID != "" {
+		if call.childID != "" && !call.background {
+			// Never a background call: its answer is not the child's result,
+			// and its watcher delivers that.
 			r.rememberSentLocked(id, &sentDispatch{childID: call.childID, text: text})
 		}
 		return res, nil
@@ -292,7 +294,15 @@ func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*
 	case call.stopped:
 		ack.Text = detachStoppedText
 		return ack, nil
-	case call.bgWatching:
+	case call.bgWatching || call.background:
+		// The background watcher owns the child's result.
+		return ack, nil
+	case call.childID == "":
+		// No child was ever launched (a cap refusal, an empty prompt, a failed
+		// launch): there is nothing to deliver, and a "finished" prompt would
+		// start a turn about a sub-agent that never ran.
+		r.log.Warn("session: a detached dispatch request ended with no sub-agent", zap.String("request_id", id), zap.String("error", final.GetError()))
+		ack.Text = "no sub-agent was started: " + final.GetError()
 		return ack, nil
 	}
 	return ack, &subagentDelivery{childID: call.childID, text: text}
@@ -337,7 +347,10 @@ type dispatchCall struct {
 	// child exists; final, the child's own outcome when it ended before the
 	// wait did (a later slot error would replace it in the answer).
 	detached, stopped, bgWatching bool
-	childID, title                string
+	// background is set at registration from the request: a background call is
+	// answered at once and its child belongs to the watcher.
+	background     bool
+	childID, title string
 	final                         *harnessv1.DispatchResult
 }
 
@@ -373,6 +386,17 @@ const subagentDeliveryDelay = 5 * time.Second
 func (r *sessionRun) detachDispatch(sess LabSession, id string) bool {
 	r.mu.Lock()
 	call := r.dispatching[id]
+	if call != nil && call.background {
+		// A background call has no wait to end and its watcher owns the
+		// result: a detach only acks, and the request stays as it is.
+		r.mu.Unlock()
+		r.c.wg.Add(1)
+		go func() {
+			defer r.c.wg.Done()
+			r.respond(sess, &harnessv1.DispatchResult{RequestId: id, Detached: true, Text: detachKeptText})
+		}()
+		return true
+	}
 	if call != nil {
 		call.detached = true
 		if r.singleReply {
@@ -525,16 +549,59 @@ func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.Di
 // startBackground launches the child of a background request, answers res
 // with its id and title, and watches it for its end.
 func (r *sessionRun) startBackground(req *harnessv1.DispatchRequested, release func(), res *harnessv1.DispatchResult) {
+	id := req.GetRequestId()
+	cancelC := r.dispatchCancelC(id)
+	cancelled := func() bool {
+		select {
+		case <-cancelC:
+			return cancelC != nil
+		default:
+			return false
+		}
+	}
+	if cancelled() {
+		release()
+		res.Error = "the dispatch was cancelled before the sub-agent started"
+		return
+	}
 	child, err := r.c.launchChild(r.ctx, r, req)
 	release()
 	if err != nil {
-		r.log.Warn("session: a background sub-agent was refused", zap.String("request_id", req.GetRequestId()), zap.Error(err))
+		r.log.Warn("session: a background sub-agent was refused", zap.String("request_id", id), zap.Error(err))
 		res.Error = "the sub-agent could not be started: " + dispatchErrorText(err)
 		return
 	}
 	title := dispatchTitle(req)
 	res.ChildSessionId, res.ChildTitle = child.idStr, title
+	if cancelled() {
+		// Cancel turn landed during the launch: stop the child as soon as it
+		// exists, and deliver nothing.
+		r.stopCancelledChild(child)
+		res.ChildSessionId, res.ChildTitle = "", ""
+		res.Error = "the dispatch was cancelled, so the sub-agent was stopped"
+		child.worktreeOutcome(res)
+		return
+	}
+	r.mu.Lock()
+	if call := r.dispatching[id]; call != nil {
+		call.childID, call.bgWatching = child.idStr, true
+	}
+	r.mu.Unlock()
 	r.watchBackground(child, title)
+}
+
+// stopCancelledChild stops child as a parent's stop does and waits for it, as
+// far as the stop bound allows.
+func (r *sessionRun) stopCancelledChild(child *sessionRun) {
+	child.requestStop()
+	t := time.NewTimer(2 * r.c.stopTimeout)
+	defer t.Stop()
+	select {
+	case <-child.finished:
+	case <-t.C:
+		child.cancel()
+		r.log.Error("session: a cancelled sub-agent did not stop in time", zap.String("child_id", child.idStr))
+	}
 }
 
 // watchBackground waits for a background (or detached) child's run to end and
@@ -605,6 +672,10 @@ func (c *sessionRunner) deliverSubagentResult(parent *sessionRun, childID, text 
 	if c.deliverSubagent == nil {
 		return
 	}
+	if childID == "" && text == "" {
+		parent.log.Warn("session: an empty sub-agent result was not delivered")
+		return
+	}
 	delay := c.subagentDeliveryDelay
 	if delay <= 0 {
 		delay = subagentDeliveryDelay
@@ -667,15 +738,7 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 		// parent's stop does, and wait for it, so its slot and counters are
 		// released and its worktree has been reported before the answer.
 		// The bound is stopChildren's.
-		child.requestStop()
-		t := time.NewTimer(2 * r.c.stopTimeout)
-		defer t.Stop()
-		select {
-		case <-child.finished:
-		case <-t.C:
-			child.cancel()
-			r.log.Error("session: a cancelled sub-agent did not stop in time", zap.String("child_id", child.idStr))
-		}
+		r.stopCancelledChild(child)
 		res.Error = "the dispatch was cancelled, so the sub-agent was stopped"
 		child.worktreeOutcome(res)
 		return

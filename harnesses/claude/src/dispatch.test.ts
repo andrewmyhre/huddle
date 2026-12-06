@@ -49,7 +49,7 @@ function rig(cancelWaitMs = 60_000) {
 
 const detachAck = (requestId: string) => create(DispatchResultSchema, { requestId, detached: true, text: 'kept' });
 
-const answer = (requestId: string, over: Partial<{ text: string; error: string; branch: string; head: string }> = {}) =>
+const answer = (requestId: string, over: Partial<{ text: string; error: string; branch: string; head: string; childSessionId: string; childTitle: string }> = {}) =>
   create(DispatchResultSchema, { requestId, ...over });
 
 describe('DispatchBroker (IMM-2655)', () => {
@@ -254,6 +254,20 @@ describe('DispatchBroker (IMM-2655)', () => {
     expect(broker.resolve(detachAck('req-1'))).toBe(true);
     expect(broker.resolve(detachAck('req-2'))).toBe(true);
     expect(broker.size()).toBe(0);
+  });
+
+  it('detachAll leaves a background call pending for the server\'s immediate answer (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const bg = broker.dispatch({ prompt: 'a', background: true }, 'ta');
+    const fg = broker.dispatch({ prompt: 'b' }, 'tb');
+    broker.detachAll();
+    expect(detaches).toEqual(['req-2']);
+    expect(cancels).toEqual([]);
+    expect(await peek(fg)).toMatchObject({ ok: true });
+    expect(await peek(bg)).toBe('PENDING');
+    expect(broker.size()).toBe(2);
+    broker.resolve(answer('req-1', { childSessionId: 'c1', childTitle: 'T' }));
+    expect(await bg).toMatchObject({ ok: true, text: expect.stringContaining('c1') });
   });
 
   it('a result that crosses the detach is not dropped: the detach goes out again and the entry waits for the ack (IMM-3096)', async () => {
