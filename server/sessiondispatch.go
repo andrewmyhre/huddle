@@ -351,7 +351,7 @@ type dispatchCall struct {
 	// answered at once and its child belongs to the watcher.
 	background     bool
 	childID, title string
-	final                         *harnessv1.DispatchResult
+	final          *harnessv1.DispatchResult
 }
 
 // subagentSubjectPrefix starts the created_by of a message a finished

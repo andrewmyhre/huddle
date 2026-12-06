@@ -275,7 +275,7 @@ func TestStructsCoverEveryProtoField(t *testing.T) {
 		if name == "FromHarness" || name == "AgentEvent" {
 			return
 		}
-		if name == "DispatchRequested" || name == "DispatchCancel" || name == "WorktreeReport" || name == "BranchReport" ||
+		if name == "DispatchRequested" || name == "DispatchCancel" || name == "DispatchDetach" || name == "WorktreeReport" || name == "BranchReport" ||
 			name == "McpListTools" || name == "McpCallTool" || name == "McpCancel" || name == "SkillFetch" || name == "SkillsLoaded" || name == "SkillSkipped" ||
 			name == "LoginUrl" || name == "LoginResult" || name == "GoalOutcome" || name == "GoalProposal" {
 			// Never a stored event (IMM-2653, IMM-2656): the server answers

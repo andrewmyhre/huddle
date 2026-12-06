@@ -381,7 +381,7 @@ func protoKinds() []string {
 	add := func(md protoreflect.MessageDescriptor, oneof string, skip string) {
 		fields := md.Oneofs().ByName(protoreflect.Name(oneof)).Fields()
 		for i := range fields.Len() {
-			// A DispatchRequested (IMM-2653) and a DispatchCancel (IMM-2659) are never stored: the server
+			// A DispatchRequested (IMM-2653) and a DispatchCancel (IMM-2659) and a DispatchDetach (IMM-3096) are never stored: the server
 			// serves it and the child's session holds its prompt. Nor is
 			// a WorktreeReport (IMM-2656): it becomes a notice and part of
 			// the dispatch result.
@@ -395,7 +395,7 @@ func protoKinds() []string {
 			// Nor is a GoalOutcome (IMM-3058): it is recorded on the session's
 			// goal and noticed, and stored as no event. Nor a GoalProposal
 			// (IMM-3060): it is kept as the pending proposal and noticed.
-			if name := string(fields.Get(i).Name()); name != skip && name != "dispatch_requested" && name != "dispatch_cancel" && name != "worktree_report" && name != "branch_report" &&
+			if name := string(fields.Get(i).Name()); name != skip && name != "dispatch_requested" && name != "dispatch_cancel" && name != "dispatch_detach" && name != "worktree_report" && name != "branch_report" &&
 				name != "mcp_list_tools" && name != "mcp_call_tool" && name != "mcp_cancel" && name != "skill_fetch" && name != "skills_loaded" &&
 				name != "login_url" && name != "login_result" && name != "goal_outcome" && name != "goal_proposal" {
 				out = append(out, name)
