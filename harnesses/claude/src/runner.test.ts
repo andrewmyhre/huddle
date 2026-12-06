@@ -3222,7 +3222,7 @@ describe('dispatch_agent (IMM-2655)', () => {
     await flush();
     fake.feed(assistantText('working'));
     await flush();
-    const call = runDispatchTool(broker, { prompt: 'go' }, {});
+    const call = runDispatchTool(broker, { prompt: 'go', background: false }, {});
     expect(sent).toHaveLength(1);
     await expect(runner.interruptTurn('turn-1', true)).resolves.toBe(true);
     const res = await peek(call);
@@ -3242,7 +3242,7 @@ describe('dispatch_agent (IMM-2655)', () => {
     await flush();
     fake.feed(assistantText('working'));
     await flush();
-    const call = runDispatchTool(broker, { prompt: 'go' }, {});
+    const call = runDispatchTool(broker, { prompt: 'go', background: false }, {});
     await expect(runner.interruptTurn('turn-1')).resolves.toBe(true);
     expect(await peek(call)).toMatchObject({ isError: true });
     expect(cancels).toEqual([sent[0].requestId]);
@@ -3261,7 +3261,7 @@ describe('dispatch_agent (IMM-2655)', () => {
     (fake.query.interrupt as unknown as { mockImplementation(f: () => Promise<void>): void }).mockImplementation(async () => {
       ac.abort();
     });
-    const call = runDispatchTool(broker, { prompt: 'go' }, { signal: ac.signal });
+    const call = runDispatchTool(broker, { prompt: 'go', background: false }, { signal: ac.signal });
     await expect(runner.interruptTurn('turn-1')).resolves.toBe(true);
     expect(await peek(call)).toMatchObject({ isError: true });
     expect(cancels).toEqual([sent[0].requestId]);
@@ -3280,7 +3280,7 @@ describe('dispatch_agent (IMM-2655)', () => {
     (fake.query.interrupt as unknown as { mockImplementation(f: () => Promise<void>): void }).mockImplementation(async () => {
       ac.abort();
     });
-    const call = runDispatchTool(broker, { prompt: 'go' }, { signal: ac.signal });
+    const call = runDispatchTool(broker, { prompt: 'go', background: false }, { signal: ac.signal });
     await expect(runner.interruptTurn('turn-1', true)).resolves.toBe(true);
     expect(await peek(call)).not.toHaveProperty('isError');
     expect(detaches).toEqual([sent[0].requestId]);
@@ -3290,7 +3290,7 @@ describe('dispatch_agent (IMM-2655)', () => {
   it('an interrupt the runner refuses cancels nothing (IMM-2659)', async () => {
     const { runner, broker, cancels } = dispatching();
     runner.start();
-    const call = runDispatchTool(broker, { prompt: 'go' }, {});
+    const call = runDispatchTool(broker, { prompt: 'go', background: false }, {});
     await expect(runner.interruptTurn('no-such-turn')).resolves.toBe(false);
     expect(await peek(call)).toBe('PENDING');
     expect(cancels).toEqual([]);
@@ -3299,7 +3299,7 @@ describe('dispatch_agent (IMM-2655)', () => {
   it('a stop while a dispatch is pending ends the call without a hang', async () => {
     const { runner, fake, broker } = dispatching();
     runner.start();
-    const call = runDispatchTool(broker, { prompt: 'go' }, {});
+    const call = runDispatchTool(broker, { prompt: 'go', background: false }, {});
     expect(broker.size()).toBe(1);
     await runner.stop();
     // Settled by the stop itself, not by a timeout: peek, then size.

@@ -359,13 +359,23 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   and a structured or fresh query that ends while the session lives cancel
   every pending call at once (a send now's interrupt detaches, as above; an
   abort that the interrupt itself causes is detached too, via
-  `DispatchBroker.beginInterrupt`; a Cancel turn's cancels). **Background (IMM-3096):** with
-  `background: true` the request carries `background` and the server answers
+  `DispatchBroker.beginInterrupt`; a Cancel turn's cancels). **Background (IMM-3096, default since IMM-3103):** a
+  call that omits `background` sends it unset and the server decides:
+  background for a session that can receive the result, a blocking wait for
+  a single-reply one (a sub-agent, a workflow step session). `background: false`
+  waits. The harness handles either answer. A new harness on a
+  server older than IMM-3096 blocks, because that server ignores the field.
+  An old harness (IMM-3096 to IMM-3102) on a new server blocks, because it
+  does not advertise the `dispatch_background_default` capability (this
+  harness sets it in its Hello), and the server runs an unset call in the
+  background only for a Hello that does. There is no rollout-order
+  requirement (`docs/sessions.md`).
+  With `background: true` the request carries `background` and the server answers
   at once with `child_session_id` and `child_title`; the call returns that
   at once, so the turn can end. The child's result then arrives later as a
   new prompt starting `[Sub-agent finished]`, with no `[From ...]` prefix,
   which starts a new turn. A single-reply session (a sub-agent itself) is
-  refused a background dispatch by the server with an error result. A stop or the session's end sends no cancel:
+  refused an explicit `background: true` by the server with an error result. A stop or the session's end sends no cancel:
   the server stops a parent's children with it (IMM-2659). The stop is the cascade's: a pod still starting starts, then stops.
 - **list_agents, read_agent, stop_agent (IMM-3097):** three more tools on
   the same `huddle` MCP server, offered wherever `dispatch_agent` is (attended

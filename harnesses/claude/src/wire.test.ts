@@ -120,6 +120,7 @@ const expected: Record<string, object> = {
           liveSessionContext: true,
           repoClones: true,
           sessionGoal: true,
+          dispatchBackgroundDefault: true,
           compactContext: true,
           contextUsageEvents: true,
         },
@@ -128,6 +129,12 @@ const expected: Record<string, object> = {
   },
   'dispatch-requested': {
     msg: { case: 'dispatchRequested', value: { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder', background: true } },
+  },
+  'dispatch-requested-background-false': {
+    msg: { case: 'dispatchRequested', value: { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder', background: false } },
+  },
+  'dispatch-requested-background-unset': {
+    msg: { case: 'dispatchRequested', value: { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder' } },
   },
   'dispatch-detach': {
     msg: { case: 'dispatchDetach', value: { requestId: 'dispatch-1' } },
@@ -531,6 +538,10 @@ const expected: Record<string, object> = {
   },
 };
 
+// Fields a fixture leaves unset on purpose: an optional field's absence is a
+// case on the wire (IMM-3103). harness/hub/wire_test.go lists the same paths.
+const unsetOnPurpose = new Set(['dispatch-requested-background-unset.dispatch_requested.background']);
+
 // Collects the path of every field (recursively) that holds its zero value.
 // Only the selected member of a oneof is required, but a oneof must be set.
 function unsetFields(path: string, r: ReflectMessage, out: string[]): void {
@@ -541,6 +552,7 @@ function unsetFields(path: string, r: ReflectMessage, out: string[]): void {
     if (field.oneof && r.oneofCase(field.oneof) !== field) continue;
     const at = `${path}.${field.name}`;
     if (!r.isSet(field)) {
+      if (unsetOnPurpose.has(at)) continue;
       out.push(at);
       continue;
     }
@@ -571,7 +583,12 @@ describe('wire fixtures (Go <-> TypeScript)', () => {
   for (const name of Object.keys(wireFixtures)) {
     it(`${name}: the Go fixture decodes to the expected field values`, () => {
       const goBytes = readFileSync(join(wireDir, `${name}.bin`));
-      expect(wireFixtures[name].decode(goBytes)).toMatchObject(expected[name]);
+      const decoded = wireFixtures[name].decode(goBytes);
+      expect(decoded).toMatchObject(expected[name]);
+      // An unset optional field is absent, not false (IMM-3103).
+      if (name.endsWith('-background-unset')) {
+        expect((decoded as unknown as { msg: { value: { background?: boolean } } }).msg.value.background).toBeUndefined();
+      }
     });
 
     it(`${name}: the TS-built message sets every field`, () => {

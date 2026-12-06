@@ -481,6 +481,9 @@ type Capabilities struct {
 	// SessionGoal is set when the harness holds the agent to the session's
 	// goal (IMM-3058).
 	SessionGoal bool `json:"session_goal"`
+	// DispatchBackgroundDefault is set when the harness leaves an omitted
+	// dispatch_agent background unset and the server decides (IMM-3103).
+	DispatchBackgroundDefault bool `json:"dispatch_background_default"`
 }
 
 // Hello is the harness identifying itself; it comes first, and again

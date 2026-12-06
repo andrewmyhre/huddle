@@ -500,5 +500,13 @@ grep -q '^FROM ${HARNESS_IMAGE} AS cline-tools$' "$DF" && grep -q '^FROM cline-t
 grep -qE '^(ENTRYPOINT|CMD)' "$DF" && bad "Dockerfile sets ENTRYPOINT or CMD" || ok "Dockerfile sets no ENTRYPOINT or CMD"
 grep -qiE 'ENV .*(TOKEN|KEY|SECRET|PASSWORD)=' "$DF" && bad "Dockerfile bakes a credential into ENV" || ok "Dockerfile bakes no credential into ENV"
 
+# The issue-flow skill keeps its end-turn-and-resume flow (IMM-3103): children
+# are dispatched in the background, the wait is recorded, the turn ends, and
+# the [Sub-agent finished] message resumes it.
+SK=$PWD/skills/issue-flow/SKILL.md
+for want in 'background: true' 'wait.step' 'wait.child' 'end your turn' '[Sub-agent finished]' 'background: false'; do
+  grep -qF -- "$want" "$SK" && ok "issue-flow skill still says: $want" || bad "issue-flow skill lost: $want"
+done
+
 echo "cline-check: $FAILS failure(s)"
 exit "$FAILS"

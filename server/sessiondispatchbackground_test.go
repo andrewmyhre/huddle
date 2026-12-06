@@ -20,7 +20,7 @@ import (
 
 func sendBackground(s *fakeLabSession, id, prompt string) {
 	s.send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
-		DispatchRequested: &harnessv1.DispatchRequested{RequestId: id, ToolCallId: "tool-" + id, Prompt: prompt, AgentType: "researcher", Background: true}}})
+		DispatchRequested: &harnessv1.DispatchRequested{RequestId: id, ToolCallId: "tool-" + id, Prompt: prompt, AgentType: "researcher", Background: &trueV}}})
 }
 
 func sendDispatchDetach(s *fakeLabSession, id string) {
@@ -524,3 +524,176 @@ func TestCancelDuringBackgroundLaunchStopsTheChild(t *testing.T) {
 		t.Fatalf("a cancelled child's result was delivered: %+v", d)
 	}
 }
+
+// Unset background (IMM-3103): the server decides. A session that can receive
+// the result gets the background answer; a single-reply session, root or not,
+// blocks and is not refused; an explicit true from a single-reply session is
+// refused; an explicit false blocks.
+
+func TestUnsetBackgroundFromARootSessionRunsInTheBackground(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	got := rig.recordDeliveries()
+	_, ps := rig.parentRun(t)
+	behavior, release := rig.replyAfter(t, "done")
+	rig.setBehavior(behavior)
+
+	sendDispatchUnset(ps, "d1", "work")
+	res := ps.waitResult(t, "d1")
+	child := rig.child(t, 0)
+	if res.GetError() != "" || res.GetText() != "" || res.GetChildSessionId() != child.idStr {
+		t.Fatalf("result = %+v, want the immediate background answer", res)
+	}
+	release()
+	waitDelivered(t, got, 1)
+}
+
+func TestUnsetBackgroundFromASingleReplyRootSessionBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	got := rig.recordDeliveries()
+	parent, ps := rig.parentRun(t)
+	// A workflow step session: single-reply with no parent.
+	parent.mu.Lock()
+	parent.singleReply = true
+	parent.mu.Unlock()
+	rig.setBehavior(rig.reply("the reply"))
+
+	sendDispatchUnset(ps, "d1", "work")
+	res := ps.waitResult(t, "d1")
+	if res.GetError() != "" || res.GetText() != "the reply" {
+		t.Fatalf("result = %+v, want the blocking reply and no refusal", res)
+	}
+	if len(got()) != 0 {
+		t.Fatal("a blocking call delivered a prompt")
+	}
+
+	// An explicit true is still refused; an explicit false blocks.
+	sendBackground(ps, "d2", "work")
+	res = ps.waitResult(t, "d2")
+	if !strings.Contains(res.GetError(), "dispatch refused") {
+		t.Fatalf("explicit true result = %+v, want a refusal", res)
+	}
+	sendDispatch(ps, "d3", "work")
+	res = ps.waitResult(t, "d3")
+	if res.GetError() != "" || res.GetText() != "the reply" {
+		t.Fatalf("explicit false result = %+v, want the blocking reply", res)
+	}
+}
+
+// A harness whose Hello lacks dispatch_background_default (IMM-3096 to
+// IMM-3102) wrote background: false as an absent proto3 bool, so an unset
+// request means blocking, even from a root session that could take the result.
+func TestUnsetBackgroundFromAnOldHarnessBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	rig.launcher.caps = nil
+	got := rig.recordDeliveries()
+	_, ps := rig.parentRun(t)
+	rig.setBehavior(rig.reply("the reply"))
+
+	sendDispatchUnset(ps, "d1", "work")
+	res := ps.waitResult(t, "d1")
+	if res.GetError() != "" || res.GetText() != "the reply" || res.GetChildSessionId() != "" {
+		t.Fatalf("result = %+v, want the blocking reply", res)
+	}
+	if len(got()) != 0 {
+		t.Fatal("a blocking call delivered a prompt")
+	}
+	// Explicit true still goes to the background.
+	behavior, release := rig.replyAfter(t, "later")
+	rig.setBehavior(behavior)
+	sendBackground(ps, "d2", "work")
+	res = ps.waitResult(t, "d2")
+	if res.GetChildSessionId() == "" || res.GetText() != "" {
+		t.Fatalf("explicit true result = %+v, want the background answer", res)
+	}
+	release()
+	waitDelivered(t, got, 1)
+}
+
+// The capability is the current stream's: a reconnect's Hello restates it.
+func TestDispatchBackgroundDefaultFollowsTheLatestHello(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	parent, ps := rig.parentRun(t)
+	hello := func(caps *harnessv1.Capabilities) {
+		ps.send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_Hello{Hello: &harnessv1.Hello{HarnessId: "h", HarnessKind: LabHarnessClaude, HarnessVersion: "1", Capabilities: caps}}})
+	}
+	req := &harnessv1.DispatchRequested{}
+	hello(&harnessv1.Capabilities{})
+	waitUntil(t, "the capability cleared", func() bool { return !parent.dispatchBackground(req) })
+	hello(&harnessv1.Capabilities{DispatchBackgroundDefault: true})
+	waitUntil(t, "the capability set", func() bool { return parent.dispatchBackground(req) })
+}
+
+// The decision is made once, at registration: a Hello that flips the
+// capability before the call launches does not change how it runs.
+func TestDispatchFollowsTheValueItWasRegisteredWith(t *testing.T) {
+	t.Parallel()
+	for _, registered := range []bool{true, false} {
+		rig := newDispatchRig(t)
+		parent, _ := rig.parentRun(t)
+		rig.setBehavior(rig.reply("the reply"))
+		parent.dispatchBackgroundDefault.Store(registered)
+		req := &harnessv1.DispatchRequested{RequestId: "d1", ToolCallId: "t1", Prompt: "work"}
+		parent.mu.Lock()
+		if parent.dispatching == nil {
+			parent.dispatching = map[string]*dispatchCall{}
+		}
+		parent.dispatching["d1"] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{}), background: parent.dispatchBackground(req)}
+		parent.mu.Unlock()
+		parent.dispatchBackgroundDefault.Store(!registered)
+		res := parent.dispatchOne(req)
+		if got := res.GetChildSessionId() != ""; got != registered {
+			t.Fatalf("registered background=%v: result = %+v, background answer = %v", registered, res, got)
+		}
+	}
+}
+
+func TestExplicitFalseFromARootSessionBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	_, ps := rig.parentRun(t)
+	rig.setBehavior(rig.reply("the reply"))
+	sendDispatch(ps, "d1", "work")
+	res := ps.waitResult(t, "d1")
+	if res.GetError() != "" || res.GetText() != "the reply" || res.GetChildSessionId() != "" {
+		t.Fatalf("result = %+v, want the blocking reply", res)
+	}
+}
+
+// TestUnsetCallInterruptedBeforeItsAnswerDeliversOnce: the harness learns
+// background only from the immediate answer, so an unset call interrupted
+// first detaches. The server ran it in the background, so the detach is only
+// acked and the child's result is delivered once, by the watcher.
+func TestUnsetCallInterruptedBeforeItsAnswerDeliversOnce(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	got := rig.recordDeliveries()
+	_, ps := rig.parentRun(t)
+	behavior, release := rig.replyAfter(t, "late")
+	rig.setBehavior(behavior)
+
+	sendDispatchUnset(ps, "d1", "work")
+	ps.waitResult(t, "d1")
+	sendDispatchDetach(ps, "d1")
+	waitUntil(t, "the detach ack", func() bool {
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+		for _, r := range ps.dispatched {
+			if r.GetRequestId() == "d1" && r.GetDetached() {
+				return true
+			}
+		}
+		return false
+	})
+	release()
+	waitDelivered(t, got, 1)
+	time.Sleep(100 * time.Millisecond)
+	if n := len(got()); n != 1 {
+		t.Fatalf("%d deliveries, want exactly 1", n)
+	}
+}
+
+var trueV = true

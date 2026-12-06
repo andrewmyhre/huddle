@@ -524,6 +524,9 @@ export class HubClient {
             // IMM-2026: InterruptTurn cuts the running turn short with
             // Query.interrupt(); the session stays up.
             interruptTurn: true,
+            // IMM-3103: an omitted dispatch_agent background goes out unset
+            // and the server decides; only a server told this reads unset so.
+            dispatchBackgroundDefault: true,
             // IMM-2455: CompactContext sends the CLI /compact (runner.ts,
             // COMPACT_COMMAND), which an unattended session cannot run; and
             // after each turn and compaction the runner reads

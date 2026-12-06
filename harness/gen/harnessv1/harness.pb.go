@@ -4784,9 +4784,11 @@ type DispatchRequested struct {
 	Profile string `protobuf:"bytes,8,opt,name=profile,proto3" json:"profile,omitempty"`
 	// background asks for the answer at once, with the child's session id and
 	// title (IMM-3096), so the parent's turn can end. The child's result then
-	// arrives later as a new prompt in the parent session. Refused for a
-	// single-reply session.
-	Background    bool `protobuf:"varint,9,opt,name=background,proto3" json:"background,omitempty"`
+	// arrives later as a new prompt in the parent session. Unset (IMM-3103) lets
+	// the server decide: background for a session that can receive the result,
+	// blocking for a single-reply one. An explicit true is refused for a
+	// single-reply session; an explicit false blocks.
+	Background    *bool `protobuf:"varint,9,opt,name=background,proto3,oneof" json:"background,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4878,8 +4880,8 @@ func (x *DispatchRequested) GetProfile() string {
 }
 
 func (x *DispatchRequested) GetBackground() bool {
-	if x != nil {
-		return x.Background
+	if x != nil && x.Background != nil {
+		return *x.Background
 	}
 	return false
 }
@@ -5094,9 +5096,17 @@ type Capabilities struct {
 	// session_goal: the harness honours SessionGoal (IMM-3058): it holds the
 	// agent to the goal with a Stop hook and reports a GoalOutcome. Huddle
 	// never sends a SessionGoal to a harness that does not say true here.
-	SessionGoal   bool `protobuf:"varint,34,opt,name=session_goal,json=sessionGoal,proto3" json:"session_goal,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SessionGoal bool `protobuf:"varint,34,opt,name=session_goal,json=sessionGoal,proto3" json:"session_goal,omitempty"`
+	// dispatch_background_default: the harness leaves DispatchRequested.background
+	// unset when the model gave none, and handles either answer (IMM-3103). Only
+	// then does Huddle read an unset background as "decide": background from a
+	// session that can receive the result, blocking from a single-reply one. A
+	// harness that does not say true here (one from before IMM-3103 wrote
+	// background: false as an absent proto3 bool) gets a blocking wait for an
+	// unset background, as it expects.
+	DispatchBackgroundDefault bool `protobuf:"varint,35,opt,name=dispatch_background_default,json=dispatchBackgroundDefault,proto3" json:"dispatch_background_default,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *Capabilities) Reset() {
@@ -5356,6 +5366,13 @@ func (x *Capabilities) GetRepoClones() bool {
 func (x *Capabilities) GetSessionGoal() bool {
 	if x != nil {
 		return x.SessionGoal
+	}
+	return false
+}
+
+func (x *Capabilities) GetDispatchBackgroundDefault() bool {
+	if x != nil {
+		return x.DispatchBackgroundDefault
 	}
 	return false
 }
@@ -8890,7 +8907,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"hasCommits\x12\x14\n" +
 	"\x05dirty\x18\x05 \x01(\bR\x05dirty\x12\x14\n" +
 	"\x05error\x18\x06 \x01(\tR\x05error\x12\x14\n" +
-	"\x05state\x18\a \x01(\tR\x05state\"\x8d\x02\n" +
+	"\x05state\x18\a \x01(\tR\x05state\"\xa1\x02\n" +
 	"\x11DispatchRequested\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12 \n" +
@@ -8902,17 +8919,17 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x05image\x18\x05 \x01(\tR\x05image\x12\x1a\n" +
 	"\bprovider\x18\x06 \x01(\tR\bprovider\x12\x14\n" +
 	"\x05model\x18\a \x01(\tR\x05model\x12\x18\n" +
-	"\aprofile\x18\b \x01(\tR\aprofile\x12\x1e\n" +
+	"\aprofile\x18\b \x01(\tR\aprofile\x12#\n" +
 	"\n" +
-	"background\x18\t \x01(\bR\n" +
-	"background\"\xb7\x01\n" +
+	"background\x18\t \x01(\bH\x00R\n" +
+	"background\x88\x01\x01B\r\n" +
+	"\v_background\"\xb7\x01\n" +
 	"\x05Hello\x12\x1d\n" +
 	"\n" +
 	"harness_id\x18\x01 \x01(\tR\tharnessId\x12!\n" +
 	"\fharness_kind\x18\x02 \x01(\tR\vharnessKind\x12'\n" +
 	"\x0fharness_version\x18\x03 \x01(\tR\x0eharnessVersion\x12C\n" +
-	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\xc3\n" +
-	"\n" +
+	"\fcapabilities\x18\x04 \x01(\v2\x1f.huddle.harness.v1.CapabilitiesR\fcapabilities\"\x83\v\n" +
 	"\fCapabilities\x12%\n" +
 	"\x0esubagent_tools\x18\x01 \x01(\bR\rsubagentTools\x12%\n" +
 	"\x0esubagent_state\x18\x02 \x01(\bR\rsubagentState\x12,\n" +
@@ -8955,7 +8972,8 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x14live_session_context\x18  \x01(\bR\x12liveSessionContext\x12\x1f\n" +
 	"\vrepo_clones\x18! \x01(\bR\n" +
 	"repoClones\x12!\n" +
-	"\fsession_goal\x18\" \x01(\bR\vsessionGoal\"@\n" +
+	"\fsession_goal\x18\" \x01(\bR\vsessionGoal\x12>\n" +
+	"\x1bdispatch_background_default\x18# \x01(\bR\x19dispatchBackgroundDefault\"@\n" +
 	"\tHeartbeat\x123\n" +
 	"\asent_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\"\xc1\x0e\n" +
 	"\n" +
@@ -9620,6 +9638,7 @@ func file_huddle_harness_v1_harness_proto_init() {
 		(*FromHarness_ReadAgentRequested)(nil),
 		(*FromHarness_StopAgentRequested)(nil),
 	}
+	file_huddle_harness_v1_harness_proto_msgTypes[42].OneofWrappers = []any{}
 	file_huddle_harness_v1_harness_proto_msgTypes[46].OneofWrappers = []any{
 		(*AgentEvent_AgentStarted)(nil),
 		(*AgentEvent_StateChanged)(nil),

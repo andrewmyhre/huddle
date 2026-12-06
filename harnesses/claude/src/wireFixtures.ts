@@ -212,6 +212,7 @@ export const wireFixtures: Record<string, WireFixture> = {
         freshTurns: true,
         temperature: true,
         interruptTurn: true,
+        dispatchBackgroundDefault: true,
         projectPermissionRules: true,
         liveMcpServers: true,
         liveSessionContext: true,
@@ -550,6 +551,16 @@ export const wireFixtures: Record<string, WireFixture> = {
   'dispatch-requested': fromHarness({
     case: 'dispatchRequested',
     value: create(DispatchRequestedSchema, { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder', background: true }),
+  }),
+
+  'dispatch-requested-background-false': fromHarness({
+    case: 'dispatchRequested',
+    value: create(DispatchRequestedSchema, { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder', background: false }),
+  }),
+
+  'dispatch-requested-background-unset': fromHarness({
+    case: 'dispatchRequested',
+    value: create(DispatchRequestedSchema, { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder' }),
   }),
 
   'dispatch-detach': fromHarness({

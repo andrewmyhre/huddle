@@ -102,6 +102,13 @@ func newAgentEvent(seq uint64, kind proto.Message) *harnessv1.FromHarness {
 
 // wireFixtures is the single source of truth for the wire fixture values.
 // Names are the file stems in testdata/wire.
+// trueV is the address of true, for an optional bool field.
+var trueV = true
+
+// falseV is the address of false: an explicit false is on the wire for an
+// optional bool, where a plain proto3 false is not.
+var falseV = false
+
 func wireFixtures() map[string]proto.Message {
 	return map[string]proto.Message{
 		"hello": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_Hello{Hello: &harnessv1.Hello{
@@ -109,39 +116,40 @@ func wireFixtures() map[string]proto.Message {
 			HarnessKind:    "claude-agent-sdk",
 			HarnessVersion: "2.1.60",
 			Capabilities: &harnessv1.Capabilities{
-				SubagentTools:          true,
-				SubagentState:          true,
-				ExactParentLinks:       true,
-				PermissionRequests:     true,
-				AgentModel:             true,
-				AgentProvider:          true,
-				HookNames:              []string{"PreToolUse", "Stop"},
-				ModelCallActivity:      true,
-				AllowedTools:           []string{"Read", "Task"},
-				CompactionEvents:       true,
-				CwdEvents:              true,
-				WorktreeEvents:         true,
-				TaskEvents:             true,
-				ProgressEvents:         true,
-				UsageEvents:            true,
-				UsagePerAgent:          true,
-				ThoughtEvents:          true,
-				QuestionRequests:       true,
-				StructuredOutput:       true,
-				Unattended:             true,
-				PromptConsumed:         true,
-				FreshTurns:             true,
-				Temperature:            true,
-				InterruptTurn:          true,
-				ProjectPermissionRules: true,
-				LiveMcpServers:         true,
-				LiveSessionContext:     true,
-				RepoClones:             true,
-				SessionGoal:            true,
-				CompactContext:         true,
-				ContextUsageEvents:     true,
-				InlineMediaTypes:       []string{"image/png", "application/pdf"},
-				AttachmentFiles:        true,
+				SubagentTools:             true,
+				SubagentState:             true,
+				ExactParentLinks:          true,
+				PermissionRequests:        true,
+				AgentModel:                true,
+				AgentProvider:             true,
+				HookNames:                 []string{"PreToolUse", "Stop"},
+				ModelCallActivity:         true,
+				AllowedTools:              []string{"Read", "Task"},
+				CompactionEvents:          true,
+				CwdEvents:                 true,
+				WorktreeEvents:            true,
+				TaskEvents:                true,
+				ProgressEvents:            true,
+				UsageEvents:               true,
+				UsagePerAgent:             true,
+				ThoughtEvents:             true,
+				QuestionRequests:          true,
+				StructuredOutput:          true,
+				Unattended:                true,
+				PromptConsumed:            true,
+				FreshTurns:                true,
+				Temperature:               true,
+				InterruptTurn:             true,
+				ProjectPermissionRules:    true,
+				LiveMcpServers:            true,
+				LiveSessionContext:        true,
+				RepoClones:                true,
+				SessionGoal:               true,
+				DispatchBackgroundDefault: true,
+				CompactContext:            true,
+				ContextUsageEvents:        true,
+				InlineMediaTypes:          []string{"image/png", "application/pdf"},
+				AttachmentFiles:           true,
 			},
 		}}},
 		"event-agent-started": newAgentEvent(1, &harnessv1.AgentStarted{
@@ -456,7 +464,13 @@ func wireFixtures() map[string]proto.Message {
 			InterruptTurn: &harnessv1.InterruptTurn{TurnId: "turn-1", DetachChildren: true},
 		}},
 		"dispatch-requested": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
-			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder", Background: true},
+			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder", Background: &trueV},
+		}},
+		"dispatch-requested-background-false": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
+			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder", Background: &falseV},
+		}},
+		"dispatch-requested-background-unset": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
+			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder"},
 		}},
 		"dispatch-detach": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchDetach{
 			DispatchDetach: &harnessv1.DispatchDetach{RequestId: "dispatch-1"},
@@ -625,6 +639,13 @@ func TestWireFromTypeScript(t *testing.T) {
 	}
 }
 
+// unsetFixtureFields names the fields a fixture leaves unset on purpose: an
+// optional field's absence is itself a case on the wire (IMM-3103), and the
+// TypeScript check (wire.test.ts) lists the same paths.
+var unsetFixtureFields = map[string]bool{
+	"dispatch-requested-background-unset.dispatch_requested.background": true,
+}
+
 // requireEveryFieldSet fails for any field of m (recursively) that holds its
 // zero value, so a field dropped from the fixture literals, or one added to
 // the proto without a fixture value, cannot slip past the byte comparisons.
@@ -638,6 +659,9 @@ func requireEveryFieldSet(t *testing.T, path string, m protoreflect.Message) {
 			continue
 		}
 		at := path + "." + string(fd.Name())
+		if !m.Has(fd) && unsetFixtureFields[at] {
+			continue
+		}
 		if !m.Has(fd) {
 			t.Errorf("%s is unset or zero", at)
 			continue

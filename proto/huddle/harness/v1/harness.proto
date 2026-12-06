@@ -940,9 +940,11 @@ message DispatchRequested {
   string profile = 8;
   // background asks for the answer at once, with the child's session id and
   // title (IMM-3096), so the parent's turn can end. The child's result then
-  // arrives later as a new prompt in the parent session. Refused for a
-  // single-reply session.
-  bool background = 9;
+  // arrives later as a new prompt in the parent session. Unset (IMM-3103) lets
+  // the server decide: background for a session that can receive the result,
+  // blocking for a single-reply one. An explicit true is refused for a
+  // single-reply session; an explicit false blocks.
+  optional bool background = 9;
 }
 
 
@@ -1095,6 +1097,14 @@ message Capabilities {
   // agent to the goal with a Stop hook and reports a GoalOutcome. Huddle
   // never sends a SessionGoal to a harness that does not say true here.
   bool session_goal = 34;
+  // dispatch_background_default: the harness leaves DispatchRequested.background
+  // unset when the model gave none, and handles either answer (IMM-3103). Only
+  // then does Huddle read an unset background as "decide": background from a
+  // session that can receive the result, blocking from a single-reply one. A
+  // harness that does not say true here (one from before IMM-3103 wrote
+  // background: false as an absent proto3 bool) gets a blocking wait for an
+  // unset background, as it expects.
+  bool dispatch_background_default = 35;
 }
 
 // Heartbeat carries the send time; Huddle judges liveness from when it

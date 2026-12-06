@@ -11,6 +11,7 @@
 	import ProjectWorkflows from '$lib/components/ProjectWorkflows.svelte';
 	import ProjectSessions from '$lib/components/ProjectSessions.svelte';
 	import { orgSelection } from '$lib/orgSelection.svelte';
+	import { rememberSignInReturn } from '$lib/signInReturn';
 	import { ORG_PARAM, isMultiOrg, isProjectID, organizationHref, projectEditHref, projectFilesHref, projectPageHref, projectWorkflowsHref, resolveProjectSlug } from '$lib/routing';
 
 	/**
@@ -48,6 +49,10 @@
 
 	let loading = $state(true);
 	let error: string | null = $state(null);
+	/** A signed-out visitor (a shared link opened before signing in) comes back to this address after sign-in. */
+	function signIn() {
+		rememberSignInReturn(page.url.pathname + page.url.search);
+	}
 
 	const notFound = 'No such project, or you cannot see it.';
 	/** The link whose `org` has been applied: a later change of the menu's organization is the person's, and wins over the link's. */
@@ -128,8 +133,8 @@
 	{#if orgSelection.noUser === 'signed-out'}
 		<!-- IMM-3078: the shell found nobody signed in, so the load would wait for organizations that never come. -->
 		<p role="status">You are not signed in.</p>
-		<!-- A full page load: sign-in is a server redirect, not an app route. The auth API has no return-to. -->
-		<a class="button" href={SIGN_IN_PATH} data-sveltekit-reload>Sign in with Google</a>
+		<!-- A full page load: sign-in is a server redirect, not an app route. The link is remembered so the home page sends the visitor back to it. -->
+		<a class="button" href={SIGN_IN_PATH} data-sveltekit-reload onclick={signIn}>Sign in with Google</a>
 	{:else if orgSelection.noUser === 'me-failed'}
 		<p class="error" role="alert">Could not reach Huddle. Try again.</p>
 		<button class="button" type="button" onclick={() => location.reload()}>Retry</button>
