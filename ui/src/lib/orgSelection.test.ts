@@ -12,6 +12,21 @@ beforeEach(() => {
 	orgSelection.clear();
 });
 
+describe('orgSelection no user (IMM-3078)', () => {
+	it('records signed out and /me failed, and clear and load reset it', () => {
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.markSignedOut();
+		expect(orgSelection.noUser).toBe('signed-out');
+		orgSelection.markMeFailed();
+		expect(orgSelection.noUser).toBe('me-failed');
+		orgSelection.clear();
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.markMeFailed();
+		orgSelection.load('u1', [a]);
+		expect(orgSelection.noUser).toBeNull();
+	});
+});
+
 describe('orgSelection (IMM-2599)', () => {
 	it('selects the only organization without asking', () => {
 		orgSelection.load('u1', [a]);
@@ -189,22 +204,5 @@ describe('the notice for an implicit change (IMM-2796)', () => {
 		} finally {
 			vi.useRealTimers();
 		}
-	});
-});
-
-describe('noUser', () => {
-	it('is unknown by default, kept by clear(why), and dropped by load and by loadFailed', () => {
-		expect(orgSelection.noUser).toBeNull();
-		orgSelection.clear('signed-out');
-		expect(orgSelection.noUser).toBe('signed-out');
-		orgSelection.load('u', [a]);
-		expect(orgSelection.noUser).toBeNull();
-		orgSelection.clear('error');
-		expect(orgSelection.noUser).toBe('error');
-		orgSelection.loadFailed('u');
-		expect(orgSelection.noUser).toBeNull();
-		orgSelection.clear('error');
-		orgSelection.clear();
-		expect(orgSelection.noUser).toBeNull();
 	});
 });

@@ -486,25 +486,37 @@ describe('the Edit project button beside the name in the phone bar (IMM-3067)', 
 	});
 });
 
-describe('nobody signed in (a shared link opened first)', () => {
-	it('offers sign-in to a signed-out visitor instead of loading for good, and remembers the link to come back to', async () => {
+describe('no signed-in user (IMM-3078)', () => {
+	it('offers sign-in, not a spinner, when /me returned nothing', async () => {
+		orgSelection.clear();
+		orgSelection.markSignedOut();
+		at('research', '?tab=files&org=default&file=docs%2Fa.md');
+		render(Page);
+		await screen.findByText('You are not signed in.');
+		expect(screen.getByRole('link', { name: 'Sign in with Google' }).getAttribute('href')).toBe('/auth/google');
+		expect(screen.queryByText('Loading the project…')).toBeNull();
+		expect(getProject).not.toHaveBeenCalled();
+	});
+
+	it('shows an error with Retry, not a spinner, when /me failed', async () => {
+		orgSelection.clear();
+		orgSelection.markMeFailed();
+		render(Page);
+		await screen.findByRole('alert');
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+		expect(screen.queryByText('Loading the project…')).toBeNull();
+	});
+
+	it('remembers the shared link, so sign-in comes back to it', async () => {
 		at('research', '?tab=files&file=docs%2Fa.md');
-		orgSelection.clear('signed-out');
+		orgSelection.clear();
+		orgSelection.markSignedOut();
 		render(Page);
 		const link = await screen.findByRole('link', { name: 'Sign in with Google' });
-		expect(screen.queryByText('Loading the project…')).toBeNull();
 		expect(listProjects).not.toHaveBeenCalled();
 		link.addEventListener('click', (e) => e.preventDefault());
 		link.click();
 		expect(JSON.parse(sessionStorage.getItem('huddle.signInReturn') ?? '{}').path).toBe('/projects/research?tab=files&file=docs%2Fa.md');
-	});
-
-	it('says Huddle could not be reached when /me failed, with a retry', async () => {
-		orgSelection.clear('error');
-		render(Page);
-		expect((await screen.findByRole('alert')).textContent).toContain('Could not reach Huddle');
-		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
-		expect(screen.queryByText('Loading the project…')).toBeNull();
 	});
 
 	it('still waits quietly while it is not known yet who is signed in', async () => {

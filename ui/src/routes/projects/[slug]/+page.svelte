@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ApiError, getMe, getProject, listProjects, projectAccess, SIGN_IN_PATH, type Me, type Project } from '$lib/api';
+	import { ApiError, SIGN_IN_PATH, getMe, getProject, listProjects, projectAccess, type Me, type Project } from '$lib/api';
 	import BarTitle from '$lib/components/BarTitle.svelte';
 	import { narrow } from '$lib/narrow.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
@@ -49,12 +49,7 @@
 
 	let loading = $state(true);
 	let error: string | null = $state(null);
-	/**
-	 * Nobody to load the project for: a signed-out visitor (a shared link opened before signing in) is offered sign-in,
-	 * and comes back to this address after it; a failed /me is an error to retry. Without this the page waited for
-	 * organizations that are never read, and said "Loading the project…" for good.
-	 */
-	const noUser = $derived(orgSelection.noUser);
+	/** A signed-out visitor (a shared link opened before signing in) comes back to this address after sign-in. */
 	function signIn() {
 		rememberSignInReturn(page.url.pathname + page.url.search);
 	}
@@ -135,11 +130,12 @@
 <ProjectsMenuPane />
 
 <div class="stack">
-	{#if noUser === 'signed-out'}
-		<p class="status" role="status">You are not signed in.</p>
-		<!-- A full page load: sign-in is a server redirect, not an app route. -->
+	{#if orgSelection.noUser === 'signed-out'}
+		<!-- IMM-3078: the shell found nobody signed in, so the load would wait for organizations that never come. -->
+		<p role="status">You are not signed in.</p>
+		<!-- A full page load: sign-in is a server redirect, not an app route. The link is remembered so the home page sends the visitor back to it. -->
 		<a class="button" href={SIGN_IN_PATH} data-sveltekit-reload onclick={signIn}>Sign in with Google</a>
-	{:else if noUser === 'error'}
+	{:else if orgSelection.noUser === 'me-failed'}
 		<p class="error" role="alert">Could not reach Huddle. Try again.</p>
 		<button class="button" type="button" onclick={() => location.reload()}>Retry</button>
 	{:else if loading}

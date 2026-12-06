@@ -57,11 +57,10 @@ class OrgSelection {
 	/** The last fetch of the organizations failed; the menu retries on the next navigation. */
 	failed = $state(false);
 	/**
-	 * Why there is no user to load organizations for: 'signed-out' (/me said nobody is signed in) or 'error' (/me
-	 * failed). Null while that is not known yet, and once a user's organizations are loaded or their fetch failed. A
-	 * page that waits for `loaded` or `failed` reads it, so it does not wait forever for a signed-out visitor.
+	 * Why nothing will load, when the shell could not get the user (IMM-3078): `signed-out` when /me returned nothing,
+	 * `me-failed` when it threw, else null. A page that waits for `loaded` or `failed` reads this instead of waiting forever.
 	 */
-	noUser = $state<'signed-out' | 'error' | null>(null);
+	noUser = $state<'signed-out' | 'me-failed' | null>(null);
 	/** The selected organization's id, or null. */
 	selectedID = $state<string | null>(null);
 	/** Counts the times the first-run ensure made the personal organization, so the menu reads /me again (IMM-2737). */
@@ -90,6 +89,7 @@ class OrgSelection {
 	/** Take the signed-in user's organizations: restore the stored choice, drop a stale one, pick the only one or else the personal one. */
 	load(userID: string, organizations: Organization[]): void {
 		this.#userID = userID;
+		this.noUser = null;
 		this.organizations = organizations;
 		const key = STORAGE_PREFIX + userID;
 		const stored = read(key);
@@ -102,7 +102,6 @@ class OrgSelection {
 		this.selectedID = kept ?? (organizations.length === 1 ? organizations[0].id : (personal?.id ?? null));
 		this.loaded = true;
 		this.failed = false;
-		this.noUser = null;
 	}
 
 	/**
@@ -113,7 +112,6 @@ class OrgSelection {
 		this.#userID = userID;
 		this.selectedID = read(STORAGE_PREFIX + userID);
 		this.failed = true;
-		this.noUser = null;
 	}
 
 	/** Whether an organization is chosen (a stored choice counts while the list could not be fetched). */
@@ -121,17 +119,24 @@ class OrgSelection {
 		return this.selectedID !== null;
 	}
 
-	/**
-	 * Forget everything (signed out, or /me failed): no switcher, and no Sessions or Projects. `why` says which, for a
-	 * page waiting on the organizations (noUser); without it the state is simply unknown again.
-	 */
-	clear(why: 'signed-out' | 'error' | null = null): void {
+	/** /me returned nothing: nobody is signed in (IMM-3078). Call after `clear()`. */
+	markSignedOut(): void {
+		this.noUser = 'signed-out';
+	}
+
+	/** /me failed (IMM-3078). Call after `clear()`. */
+	markMeFailed(): void {
+		this.noUser = 'me-failed';
+	}
+
+	/** Forget everything (signed out, or /me failed): no switcher, and no Sessions or Projects. */
+	clear(): void {
+		this.noUser = null;
 		this.#userID = null;
 		this.organizations = [];
 		this.selectedID = null;
 		this.loaded = false;
 		this.failed = false;
-		this.noUser = why;
 	}
 
 	select(id: string): void {
