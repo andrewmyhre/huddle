@@ -233,3 +233,20 @@ func TestSessionContextLinksFilesFromTheStore(t *testing.T) {
 		t.Errorf("a resume lacks the link to files:\n%s", got)
 	}
 }
+
+// A launch that clones repositories tells the agent its /repos is its own
+// (IMM-3099); one with no clones says nothing about isolation.
+// Kills: not copying p.github.clones into the facts.
+func TestSessionFactsCarryTheClonedRepositories(t *testing.T) {
+	t.Parallel()
+	f := sessionFacts(labPlan{projectName: "P", github: gitHubLaunch{clones: repoClones([]string{"acme/api"})}}, "id1", false, nil, nil)
+	if len(f.Repos) != 1 || f.Repos[0] != "/repos/api" {
+		t.Fatalf("Repos = %v, want [/repos/api]", f.Repos)
+	}
+	if !strings.Contains(agentdocs.RenderSession(f), "## Isolation") {
+		t.Error("session.md has no Isolation section for a launch that clones")
+	}
+	if f := sessionFacts(labPlan{projectName: "P"}, "id1", false, nil, nil); len(f.Repos) != 0 {
+		t.Errorf("Repos = %v with no clones", f.Repos)
+	}
+}
