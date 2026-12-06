@@ -35,6 +35,9 @@ func sessionFacts(p labPlan, id string, unattended bool, launchMCP, secretNames 
 	f.Services = p.egressServices
 	f.Integrations = integrationInputsOf(p).facts(launchMCP)
 	f.IntegrationsUnreadable = p.integrationsUnreadable
+	for _, c := range p.github.clones {
+		f.Repos = append(f.Repos, c.Path)
+	}
 	return f
 }
 

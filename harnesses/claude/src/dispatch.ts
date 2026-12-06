@@ -58,7 +58,8 @@ export const DISPATCH_TOOL_DESCRIPTION =
   'it sees none of this conversation. This call waits until the sub-agent finishes. Several calls in one message run in parallel. ' +
   'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later. ' +
   'Set background: true to return at once with the sub-agent\'s session id and title instead of waiting: your turn can then end, and when the sub-agent finishes its result arrives as a new message starting "[Sub-agent finished]", which starts a new turn. ' +
-  'Use it for long work you do not need to wait for. If a person sends a new message while a call is waiting, the sub-agent is not stopped: it carries on in the background and its result arrives the same way (a Cancel turn does stop it). A session that is itself a sub-agent cannot dispatch in the background.';
+  'Use it for long work you do not need to wait for. If a person sends a new message while a call is waiting, the sub-agent is not stopped: it carries on in the background and its result arrives the same way (a Cancel turn does stop it). A session that is itself a sub-agent cannot dispatch in the background. ' +
+  'A sub-agent has its own /repos that you cannot see: if it changed code there, tell it to push its branch to origin before it ends and to report the branch and head, then git fetch to see it.';
 
 /** What a dispatch call asks for, from the model's tool input. */
 export interface DispatchInput {

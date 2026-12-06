@@ -308,7 +308,10 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   would share this pod's one memory limit. In their place each query gets an
   in-process MCP server `huddle` (`src/dispatch.ts`, `createSdkMcpServer`)
   with one tool, `dispatch_agent(prompt, agent_type?, description?, image?, model?, provider?, profile?, background?)`,
-  so the model calls `mcp__huddle__dispatch_agent`. A call sends
+  so the model calls `mcp__huddle__dispatch_agent`. The tool description says
+  that a child's `/repos` is private to its pod (IMM-3099): a child that
+  changed code there pushes its branch to `origin` before it ends and reports
+  the branch and head, and the parent runs `git fetch`. A call sends
   `FromHarness.dispatch_requested` (request id, the CLI's tool use id from
   the call's `_meta["claudecode/toolUseId"]`, else the id the `PreToolUse`
   hook saw for that call, matched by prompt, so the child's

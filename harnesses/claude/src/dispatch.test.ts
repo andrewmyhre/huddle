@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { create } from '@bufbuild/protobuf';
 import {
+  DISPATCH_TOOL_DESCRIPTION,
   DISPATCH_CANCELLED_REASON,
   DISPATCH_DETACHED_TEXT,
   DISPATCH_EMPTY_PROMPT_REASON,
@@ -426,5 +427,13 @@ describe('createDispatchServer', () => {
     expect(server.timeout).toBeGreaterThanOrEqual(60 * 60 * 1000);
     expect(server.instance).toBeDefined();
     expect(DISPATCH_TOOL).toBe('mcp__huddle__dispatch_agent');
+  });
+});
+
+describe('dispatch_agent description (IMM-3099)', () => {
+  it('tells the parent a child pushes its branch because /repos is private to its pod', () => {
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('/repos');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('push its branch to origin');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('git fetch');
   });
 });
