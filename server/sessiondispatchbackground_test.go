@@ -627,6 +627,30 @@ func TestDispatchBackgroundDefaultFollowsTheLatestHello(t *testing.T) {
 	waitUntil(t, "the capability set", func() bool { return parent.dispatchBackground(req) })
 }
 
+// The decision is made once, at registration: a Hello that flips the
+// capability before the call launches does not change how it runs.
+func TestDispatchFollowsTheValueItWasRegisteredWith(t *testing.T) {
+	t.Parallel()
+	for _, registered := range []bool{true, false} {
+		rig := newDispatchRig(t)
+		parent, _ := rig.parentRun(t)
+		rig.setBehavior(rig.reply("the reply"))
+		parent.dispatchBackgroundDefault.Store(registered)
+		req := &harnessv1.DispatchRequested{RequestId: "d1", ToolCallId: "t1", Prompt: "work"}
+		parent.mu.Lock()
+		if parent.dispatching == nil {
+			parent.dispatching = map[string]*dispatchCall{}
+		}
+		parent.dispatching["d1"] = &dispatchCall{cancelC: make(chan struct{}), detachC: make(chan struct{}), background: parent.dispatchBackground(req)}
+		parent.mu.Unlock()
+		parent.dispatchBackgroundDefault.Store(!registered)
+		res := parent.dispatchOne(req)
+		if got := res.GetChildSessionId() != ""; got != registered {
+			t.Fatalf("registered background=%v: result = %+v, background answer = %v", registered, res, got)
+		}
+	}
+}
+
 func TestExplicitFalseFromARootSessionBlocks(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchRig(t)

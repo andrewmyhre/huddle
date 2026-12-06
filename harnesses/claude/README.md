@@ -364,9 +364,12 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   background for a session that can receive the result, a blocking wait for
   a single-reply one (a sub-agent, a workflow step session). `background: false`
   waits. The harness handles either answer. A new harness on a
-  server older than IMM-3096 blocks, because that server ignores the field;
-  an old harness on a new server sends `background` explicitly (false when
-  not given), so it keeps blocking.
+  server older than IMM-3096 blocks, because that server ignores the field.
+  An old harness (IMM-3096 to IMM-3102) on a new server blocks, because it
+  does not advertise the `dispatch_background_default` capability (this
+  harness sets it in its Hello), and the server runs an unset call in the
+  background only for a Hello that does. There is no rollout-order
+  requirement (`docs/sessions.md`).
   With `background: true` the request carries `background` and the server answers
   at once with `child_session_id` and `child_title`; the call returns that
   at once, so the turn can end. The child's result then arrives later as a

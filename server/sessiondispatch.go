@@ -240,6 +240,24 @@ func (r *sessionRun) dispatchBackground(req *harnessv1.DispatchRequested) bool {
 	return r.dispatchBackgroundDefault.Load() && !r.singleReply
 }
 
+// registeredBackground is the decision serveDispatch recorded for req at
+// registration, so a Hello that changes the capability between registration
+// and launch cannot make the call run differently from its record. A request
+// with no record (dispatchOne called directly) is decided now.
+func (r *sessionRun) registeredBackground(req *harnessv1.DispatchRequested) bool {
+	r.mu.Lock()
+	call := r.dispatching[req.GetRequestId()]
+	var bg bool
+	if call != nil {
+		bg = call.background
+	}
+	r.mu.Unlock()
+	if call != nil {
+		return bg
+	}
+	return r.dispatchBackground(req)
+}
+
 // respond sends res to the harness on its live stream, logging a failure.
 func (r *sessionRun) respond(sess LabSession, res *harnessv1.DispatchResult) {
 	responder, ok := sess.(dispatchResponder)
@@ -527,7 +545,7 @@ func (r *sessionRun) dispatchOne(req *harnessv1.DispatchRequested) *harnessv1.Di
 		res.Error = err.Error()
 		return res
 	}
-	if r.dispatchBackground(req) {
+	if r.registeredBackground(req) {
 		// Answered at once, with no provider slot given back (IMM-3096): the
 		// parent's turn is not held open by this call.
 		r.startBackground(req, release, res)
