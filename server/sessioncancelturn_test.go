@@ -40,6 +40,11 @@ func TestCancelTurnWhileRunning(t *testing.T) {
 	if got := s.h.interruptList(); len(got) != 1 || got[0] != turn {
 		t.Fatalf("interrupts = %v, want exactly turn %q", got, turn)
 	}
+	// Cancel turn stops the turn's sub-agents: it is the plain InterruptTurn,
+	// not the detaching one a send now uses (IMM-3096).
+	if wasInterruptedDetaching(s.sess) {
+		t.Error("Cancel turn sent an interrupt that detaches children")
+	}
 	rigIdle(t, s)
 	one := s.msg(t, 1)
 	if one.Success == nil || *one.Success || one.Failure != failureCancelled || one.Queued {

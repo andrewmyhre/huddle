@@ -3221,14 +3221,48 @@ describe('dispatch_agent (IMM-2655)', () => {
     await flush();
     const call = runDispatchTool(broker, { prompt: 'go' }, {});
     expect(sent).toHaveLength(1);
-    await expect(runner.interruptTurn('turn-1')).resolves.toBe(true);
+    await expect(runner.interruptTurn('turn-1', true)).resolves.toBe(true);
     const res = await peek(call);
     expect(res).not.toHaveProperty('isError');
     expect(res).toMatchObject({ content: [{ text: expect.stringContaining('continues in the background') }] });
     expect(detaches).toEqual([sent[0].requestId]);
     expect(cancels).toEqual([]);
-    expect(broker.size()).toBe(0);
+    // Kept until the server answers the detach.
+    expect(broker.size()).toBe(1);
     expect(fake.query.interrupt).toHaveBeenCalledOnce();
+  });
+
+  it('Cancel turn (no detach_children) cancels the pending dispatch requests, as before IMM-3096', async () => {
+    const { runner, fake, broker, sent, cancels, detaches } = dispatching();
+    runner.start();
+    runner.prompt('p1', 'one');
+    await flush();
+    fake.feed(assistantText('working'));
+    await flush();
+    const call = runDispatchTool(broker, { prompt: 'go' }, {});
+    await expect(runner.interruptTurn('turn-1')).resolves.toBe(true);
+    expect(await peek(call)).toMatchObject({ isError: true });
+    expect(cancels).toEqual([sent[0].requestId]);
+    expect(detaches).toEqual([]);
+    expect(broker.size()).toBe(0);
+  });
+
+  it('a Cancel turn whose abort arrives during the interrupt still cancels, never detaches', async () => {
+    const { runner, fake, broker, sent, cancels, detaches } = dispatching();
+    runner.start();
+    runner.prompt('p1', 'one');
+    await flush();
+    fake.feed(assistantText('working'));
+    await flush();
+    const ac = new AbortController();
+    (fake.query.interrupt as unknown as { mockImplementation(f: () => Promise<void>): void }).mockImplementation(async () => {
+      ac.abort();
+    });
+    const call = runDispatchTool(broker, { prompt: 'go' }, { signal: ac.signal });
+    await expect(runner.interruptTurn('turn-1')).resolves.toBe(true);
+    expect(await peek(call)).toMatchObject({ isError: true });
+    expect(cancels).toEqual([sent[0].requestId]);
+    expect(detaches).toEqual([]);
   });
 
   it('an abort the interrupt itself causes detaches instead of cancelling (IMM-3096)', async () => {
@@ -3244,7 +3278,7 @@ describe('dispatch_agent (IMM-2655)', () => {
       ac.abort();
     });
     const call = runDispatchTool(broker, { prompt: 'go' }, { signal: ac.signal });
-    await expect(runner.interruptTurn('turn-1')).resolves.toBe(true);
+    await expect(runner.interruptTurn('turn-1', true)).resolves.toBe(true);
     expect(await peek(call)).not.toHaveProperty('isError');
     expect(detaches).toEqual([sent[0].requestId]);
     expect(cancels).toEqual([]);

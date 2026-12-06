@@ -94,11 +94,13 @@ export function promptHandler(runner: Pick<Runner, 'prompt'>): (p: Prompt) => vo
  * answers on the new stream. Calls fail only when the run ends (the runner's
  * stop and query end, and main's exit path).
  */
-export function dispatchHandlers(broker: DispatchBroker): Required<Pick<HubOptions, 'onDispatchResult'>> {
+export function dispatchHandlers(broker: DispatchBroker): Required<Pick<HubOptions, 'onDispatchResult' | 'onAttached'>> {
   return {
     onDispatchResult: (r) => {
       broker.resolve(r);
     },
+    // A detach the server has not answered goes out again on the new stream (IMM-3096).
+    onAttached: () => broker.resendDetaches(),
   };
 }
 

@@ -174,7 +174,7 @@ func TestDetachOfAnUnknownRequestDoesNothing(t *testing.T) {
 	parent, ps := rig.parentRun(t)
 	sendDispatchDetach(ps, "never-sent")
 	markerPassed(t, ps, "m")
-	if parent.detachDispatch("never-sent") {
+	if parent.detachDispatch(ps, "never-sent") {
 		t.Error("detachDispatch reported a request not in flight")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
@@ -213,21 +214,109 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 	go func() {
 		defer r.c.wg.Done()
 		res := r.dispatchOne(req)
-		r.mu.Lock()
-		delete(r.dispatching, id)
-		r.mu.Unlock()
-		responder, ok := sess.(dispatchResponder)
-		if !ok {
-			r.log.Warn("session: the harness session cannot be sent a dispatch result", zap.String("request_id", id))
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), labWriteTimeout)
-		defer cancel()
-		if err := responder.RespondDispatch(ctx, res); err != nil {
-			// The harness is gone or reconnecting: its tool call died with it.
-			r.log.Warn("session: a dispatch result was not delivered", zap.String("request_id", id), zap.Error(err))
+		// The blocking result is sent only if no detach reached the request
+		// first (IMM-3096); the check and the table's removal are one critical
+		// section, as detachDispatch's is, so a detach lands on one side of it.
+		out, deliver := r.finishDispatch(id, res)
+		r.respond(sess, out)
+		if deliver != nil {
+			r.c.deliverSubagentResult(r, deliver.childID, deliver.text)
 		}
 	}()
+}
+
+// respond sends res to the harness on its live stream, logging a failure.
+func (r *sessionRun) respond(sess LabSession, res *harnessv1.DispatchResult) {
+	responder, ok := sess.(dispatchResponder)
+	if !ok {
+		r.log.Warn("session: the harness session cannot be sent a dispatch result", zap.String("request_id", res.GetRequestId()))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), labWriteTimeout)
+	defer cancel()
+	if err := responder.RespondDispatch(ctx, res); err != nil {
+		// The harness is gone or reconnecting: its tool call died with it, or,
+		// for the answer to a detach, the harness asks again after it
+		// reconnects.
+		r.log.Warn("session: a dispatch result was not delivered", zap.String("request_id", res.GetRequestId()), zap.Error(err))
+	}
+}
+
+// subagentDelivery is a child's result to hand to the parent as a new prompt.
+type subagentDelivery struct{ childID, text string }
+
+// sentDispatchKept is how many blocking results one run remembers having sent
+// (see sentDispatch).
+const sentDispatchKept = 16
+
+// sentDispatch is a blocking result already sent to the harness, kept for a
+// detach that crosses it (IMM-3096): the harness detached before the result
+// reached it, so the tool call is settled and the result must reach the parent
+// as a prompt instead. Held in memory only, the newest sentDispatchKept per run.
+type sentDispatch struct {
+	childID, text string
+	delivered     bool
+}
+
+// finishDispatch is the end of a request's serving: it removes the request and
+// decides what the harness is sent. A request detached meanwhile is answered
+// with the detach's ack, never the blocking result, and the child's result is
+// delivered to the parent as a prompt (unless its background watcher already
+// does, or the session is single-reply and the child was stopped). A request
+// not detached has its result remembered, for a detach that is still on its way.
+func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*harnessv1.DispatchResult, *subagentDelivery) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	call := r.dispatching[id]
+	delete(r.dispatching, id)
+	if call == nil {
+		return res, nil
+	}
+	final := res
+	if call.final != nil {
+		// The child's own outcome, before a slot error replaced it.
+		final = call.final
+	}
+	text := ""
+	if call.childID != "" || final.GetError() != "" {
+		text = subagentResultText(call.title, call.childID, final)
+	}
+	if !call.detached {
+		if call.childID != "" {
+			r.rememberSentLocked(id, &sentDispatch{childID: call.childID, text: text})
+		}
+		return res, nil
+	}
+	ack := &harnessv1.DispatchResult{RequestId: id, Detached: true, Text: detachKeptText}
+	switch {
+	case call.stopped:
+		ack.Text = detachStoppedText
+		return ack, nil
+	case call.bgWatching:
+		return ack, nil
+	}
+	return ack, &subagentDelivery{childID: call.childID, text: text}
+}
+
+// What the server tells the harness a detach came to (informational: the
+// harness has settled the tool call already).
+const (
+	detachKeptText    = "the sub-agent was not stopped; its result will arrive later as a new message"
+	detachStoppedText = "the sub-agent was stopped: this conversation ends with its turn and cannot receive a background result"
+)
+
+func (r *sessionRun) rememberSentLocked(id string, d *sentDispatch) {
+	if r.sentDispatches == nil {
+		r.sentDispatches = map[string]*sentDispatch{}
+	}
+	if _, dup := r.sentDispatches[id]; !dup {
+		r.sentOrder = append(r.sentOrder, id)
+		for len(r.sentOrder) > sentDispatchKept {
+			delete(r.sentDispatches, r.sentOrder[0])
+			r.sentOrder = r.sentOrder[1:]
+		}
+	}
+	r.sentDispatches[id] = d
 }
 
 // dispatchCall is one request of this run's harness being served. Only this
@@ -241,6 +330,15 @@ type dispatchCall struct {
 	// background child.
 	detachC    chan struct{}
 	detachOnce sync.Once
+	// The fields below are guarded by the run's mu. detached is set by a
+	// detach that reached the request in flight; stopped, by one that stopped
+	// the child because the session is single-reply; bgWatching, once
+	// watchBackground owns the child's result; childID and title, once the
+	// child exists; final, the child's own outcome when it ended before the
+	// wait did (a later slot error would replace it in the answer).
+	detached, stopped, bgWatching bool
+	childID, title                string
+	final                         *harnessv1.DispatchResult
 }
 
 // subagentSubjectPrefix starts the created_by of a message a finished
@@ -258,22 +356,56 @@ const subagentDeliveryDelay = 5 * time.Second
 
 // detachDispatch is the harness detaching request id because the turn that
 // waited for it was interrupted (IMM-3096): the child is kept, and the wait
-// ends. A single-reply session ends once its turn completes and so could never
+// ends. Every detach is answered (DispatchResult.detached) and the child's
+// result is never lost:
+//   - the request is in flight: it is marked detached under the lock, so
+//     serveDispatch's goroutine, which checks it before sending a blocking
+//     result, answers the ack instead, and the result reaches the parent as a
+//     prompt (the background watcher when the wait was still on, else the
+//     goroutine). The ack goes out when the request ends.
+//   - the blocking result was sent already (the detach crossed it): the
+//     remembered result is delivered as a prompt, once, and the ack is sent now.
+//   - nothing is known of it (a repeat, a finished request): the ack is sent.
+//
+// A single-reply session ends once its turn completes and so could never
 // receive the result, so for it a detach is a cancel and the child stops.
-// An unknown or finished id does nothing. It reports whether a request in
-// flight was detached.
-func (r *sessionRun) detachDispatch(id string) bool {
-	if r.singleReply {
-		return r.cancelDispatch(id)
-	}
+// It reports whether a request in flight was detached.
+func (r *sessionRun) detachDispatch(sess LabSession, id string) bool {
 	r.mu.Lock()
 	call := r.dispatching[id]
-	r.mu.Unlock()
-	if call == nil {
-		return false
+	if call != nil {
+		call.detached = true
+		if r.singleReply {
+			call.stopped = true
+		}
+		r.mu.Unlock()
+		if r.singleReply {
+			r.cancelDispatch(id)
+		} else {
+			call.detachOnce.Do(func() { close(call.detachC) })
+		}
+		return true
 	}
-	call.detachOnce.Do(func() { close(call.detachC) })
-	return true
+	ack := &harnessv1.DispatchResult{RequestId: id, Detached: true, Text: detachKeptText}
+	var deliver *subagentDelivery
+	if sent := r.sentDispatches[id]; sent != nil && !sent.delivered {
+		sent.delivered = true
+		if r.singleReply {
+			ack.Text = detachStoppedText
+		} else {
+			deliver = &subagentDelivery{childID: sent.childID, text: sent.text}
+		}
+	}
+	r.mu.Unlock()
+	r.c.wg.Add(1)
+	go func() {
+		defer r.c.wg.Done()
+		r.respond(sess, ack)
+		if deliver != nil {
+			r.c.deliverSubagentResult(r, deliver.childID, deliver.text)
+		}
+	}()
+	return false
 }
 
 // dispatchDetachC is the channel that closes when request id is detached;
@@ -443,7 +575,10 @@ func (r *sessionRun) childrenEnding() bool {
 // parent, phrased for the model (IMM-3096).
 func subagentResultText(title, id string, res *harnessv1.DispatchResult) string {
 	var b strings.Builder
-	if res.GetError() != "" {
+	if id == "" {
+		// A detached request that never got a child (its launch failed).
+		fmt.Fprintf(&b, "[Sub-agent finished] %q ended: failed.\n\n%s", title, res.GetError())
+	} else if res.GetError() != "" {
 		fmt.Fprintf(&b, "[Sub-agent finished] %q (session %s) ended: failed.\n\n%s", title, id, res.GetError())
 	} else {
 		text := res.GetText()
@@ -503,6 +638,12 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 		res.Error = "the sub-agent could not be started: " + dispatchErrorText(err)
 		return
 	}
+	id := req.GetRequestId()
+	r.mu.Lock()
+	if call := r.dispatching[id]; call != nil {
+		call.childID, call.title = child.idStr, dispatchTitle(req)
+	}
+	r.mu.Unlock()
 	// The wait ends when the child's run does, or when this run is asked to
 	// stop, is cancelled or superseded: a session that is itself a
 	// child answers its own stop here, so its parent's bounded stopChildren
@@ -513,9 +654,13 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 	case <-r.dispatchDetachC(req.GetRequestId()):
 		// The turn was interrupted (IMM-3096): the child is kept and treated
 		// as a background child from here on. The harness has settled its tool
-		// call, so this answer is only the server's record of it.
+		// call; serveDispatch answers the detach's ack, not a result.
+		r.mu.Lock()
+		if call := r.dispatching[id]; call != nil {
+			call.bgWatching = true
+		}
+		r.mu.Unlock()
 		r.watchBackground(child, dispatchTitle(req))
-		res.Text = "the sub-agent continues in the background; its result will arrive later as a new message"
 		return
 	case <-r.dispatchCancelC(req.GetRequestId()):
 		// The harness aborted the call (IMM-2659): stop the child as a
@@ -546,6 +691,14 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 	}
 	child.dispatchOutcome(res)
 	child.worktreeOutcome(res)
+	// Kept as the child's own outcome: the slot the caller takes back may
+	// replace res with an error, and a detach that crosses the answer must
+	// still deliver the child's result.
+	r.mu.Lock()
+	if call := r.dispatching[id]; call != nil {
+		call.final = proto.Clone(res).(*harnessv1.DispatchResult)
+	}
+	r.mu.Unlock()
 }
 
 // NoticeWorktreeKept is the notice of a dispatched child whose git worktree
@@ -938,7 +1091,12 @@ func (a *SessionAPI) deliverSubagentResult(ctx context.Context, parentID, childI
 	}
 	for range sessionSendRounds {
 		if r := a.runner.activeSession(parentID); r != nil {
-			res, _, err := r.sendTaken(ctx, labPromptReq{text: text, author: by})
+			res, taken, err := r.sendTaken(ctx, labPromptReq{text: text, author: by})
+			if err != nil && taken {
+				// The run took the message and ctx ended before its answer: it
+				// accepts it regardless, so sending again would send it twice.
+				return nil
+			}
 			if err == nil {
 				err = res.err
 			}

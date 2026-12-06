@@ -131,6 +131,9 @@ async function main(): Promise<number> {
     undefined,
     (id) => hubDispatchDetach(id),
   );
+  // A dispatched child ends with its turn, so it could never receive a
+  // detached sub-agent's result: an interrupt cancels its sub-agents (IMM-3096).
+  if (config.worktreeId) dispatch.canDetach = false;
   // The project's MCP servers (IMM-2676): a broker whenever the session is attended (a
   // push can add servers to a launch that named none, IMM-2773), so an unattended session does no MCP work.
   if (config.ignoredMcpServers.length > 0) {
@@ -218,7 +221,7 @@ async function main(): Promise<number> {
     onInterruptTurn: (i) => {
       // Fire and forget: the turn's outcome is its TurnCompleted. An id
       // that is not the running turn is ignored by the runner.
-      runner.interruptTurn(i.turnId).catch(report);
+      runner.interruptTurn(i.turnId, i.detachChildren).catch(report);
     },
     onCompactContext: (c) => {
       // The runner answers with Compaction events carrying the request id,

@@ -672,7 +672,7 @@ func (r *sessionRun) builtinCall(ctx context.Context, q *harnessv1.McpCallTool, 
 		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, mcpToolNotSelectedText(q.GetServer(), q.GetTool())
 		return out
 	}
-	res := srv.Call(ctx, BuiltinMCPCall{Project: pid, Session: r.id, StartedBy: r.firstBy, Tool: q.GetTool(), Args: args})
+	res := srv.Call(ctx, BuiltinMCPCall{Project: pid, Session: r.id, StartedBy: r.starter, Tool: q.GetTool(), Args: args})
 	body, err := json.Marshal([]map[string]string{{"type": "text", "text": cleanText(res.Text, mcpMaxResultBytes)}})
 	if err != nil {
 		out.ErrorKind, out.Error = harnessv1.McpErrorKind_MCP_ERROR_KIND_INTERNAL, mcpUndeliverableText

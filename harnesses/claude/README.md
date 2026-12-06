@@ -324,10 +324,17 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   no allowlist, and a session whose `HUDDLE_HARNESS_ALLOWED_TOOLS` leaves it
   out does not either. A call ends exactly once: by its result, by the CLI
   aborting it (which sends `FromHarness.dispatch_cancel` so the server stops
-  the child, IMM-2659), by the turn being interrupted (which sends
-  `FromHarness.dispatch_detach` instead and ends the call with an ok result
-  saying the child continues in the background, IMM-3096: a person's new
-  message must not kill the child's work), or by `failAll` when the run itself ends (a stop, the query
+  the child, IMM-2659), by the turn being interrupted by a person's new message (`InterruptTurn.
+  detach_children`, a send now), which sends `FromHarness.dispatch_detach`
+  instead and ends the call with an ok result saying the child continues in
+  the background (IMM-3096: a person's new message must not kill the child's
+  work). The entry stays, detaching, until the server answers the detach
+  (`dispatch_result.detached`); a hub reconnect resends it
+  (`DispatchBroker.resendDetaches`), and a result that arrives meanwhile is
+  not dropped, the server delivers it as a message. A Cancel turn (no
+  `detach_children`) and a session that is itself a sub-agent (`canDetach`
+  false: it ends with its turn) cancel the calls and stop the children as
+  before. Or by `failAll` when the run itself ends (a stop, the query
   ending, process exit). A hub stream ending and reconnecting fails nothing:
   the server's wait survives a reconnect and answers on the current stream
   (`Session.RespondDispatch`), so the result arrives on the new one. A request
@@ -347,9 +354,9 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   (35s, a little over twice the server's stop timeout), so the parent's
   provider slot is back before the tool result is sent; an interrupted turn
   and a structured or fresh query that ends while the session lives cancel
-  every pending call at once (the interrupt ones detach, as above; an abort
-  that the interrupt itself causes is detached too, via
-  `DispatchBroker.beginInterrupt`). **Background (IMM-3096):** with
+  every pending call at once (a send now's interrupt detaches, as above; an
+  abort that the interrupt itself causes is detached too, via
+  `DispatchBroker.beginInterrupt`; a Cancel turn's cancels). **Background (IMM-3096):** with
   `background: true` the request carries `background` and the server answers
   at once with `child_session_id` and `child_title`; the call returns that
   at once, so the turn can end. The child's result then arrives later as a

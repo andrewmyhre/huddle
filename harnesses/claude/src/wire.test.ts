@@ -436,10 +436,10 @@ const expected: Record<string, object> = {
     },
   },
   'interrupt-turn': {
-    msg: { case: 'interruptTurn', value: { turnId: 'turn-1' } },
+    msg: { case: 'interruptTurn', value: { turnId: 'turn-1', detachChildren: true } },
   },
   'dispatch-result': {
-    msg: { case: 'dispatchResult', value: { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123', childSessionId: 'c1', childTitle: 'reviewer' } },
+    msg: { case: 'dispatchResult', value: { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123', childSessionId: 'c1', childTitle: 'reviewer', detached: true } },
   },
   'mcp-list-tools': {
     msg: { case: 'mcpListTools', value: { requestId: 'mcp-1', server: 'monarch' } },

@@ -768,12 +768,12 @@ export const wireFixtures: Record<string, WireFixture> = {
 
   'interrupt-turn': toHarness({
     case: 'interruptTurn',
-    value: create(InterruptTurnSchema, { turnId: 'turn-1' }),
+    value: create(InterruptTurnSchema, { turnId: 'turn-1', detachChildren: true }),
   }),
 
   'dispatch-result': toHarness({
     case: 'dispatchResult',
-    value: create(DispatchResultSchema, { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123', childSessionId: 'c1', childTitle: 'reviewer' }),
+    value: create(DispatchResultSchema, { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123', childSessionId: 'c1', childTitle: 'reviewer', detached: true }),
   }),
 
   'mcp-list-tools': fromHarness({

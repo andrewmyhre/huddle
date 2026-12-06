@@ -1751,8 +1751,14 @@ type DispatchResult struct {
 	// which carries no text and no error; empty otherwise.
 	ChildSessionId string `protobuf:"bytes,6,opt,name=child_session_id,json=childSessionId,proto3" json:"child_session_id,omitempty"`
 	ChildTitle     string `protobuf:"bytes,7,opt,name=child_title,json=childTitle,proto3" json:"child_title,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// detached marks the server's answer to a DispatchDetach (IMM-3096), not a
+	// result: sent for every detach, so the harness knows the server has taken
+	// it. text then says what became of the child: kept running, or stopped
+	// (a single-reply session cannot receive a background result). Never with
+	// an error.
+	Detached      bool `protobuf:"varint,8,opt,name=detached,proto3" json:"detached,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DispatchResult) Reset() {
@@ -1832,6 +1838,13 @@ func (x *DispatchResult) GetChildTitle() string {
 		return x.ChildTitle
 	}
 	return ""
+}
+
+func (x *DispatchResult) GetDetached() bool {
+	if x != nil {
+		return x.Detached
+	}
+	return false
 }
 
 // CompactContext asks the harness to compact the root agent's context
@@ -2030,10 +2043,17 @@ func (x *PermissionRule) GetTier() string {
 //     have sent them yet.
 //   - The harness stays up and takes the next prompt.
 type InterruptTurn struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TurnId        string                 `protobuf:"bytes,1,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TurnId string                 `protobuf:"bytes,1,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	// detach_children says why the turn is cut (IMM-3096). False (the default,
+	// and what an older server sends) is a cancel: a person pressed Cancel turn,
+	// so the harness cancels the turn's pending dispatch_agent calls and the
+	// server stops their children. True is a send now, a person's new message
+	// overtaking the turn: the pending calls are detached (DispatchDetach) and
+	// their children keep running as background children.
+	DetachChildren bool `protobuf:"varint,2,opt,name=detach_children,json=detachChildren,proto3" json:"detach_children,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *InterruptTurn) Reset() {
@@ -2071,6 +2091,13 @@ func (x *InterruptTurn) GetTurnId() string {
 		return x.TurnId
 	}
 	return ""
+}
+
+func (x *InterruptTurn) GetDetachChildren() bool {
+	if x != nil {
+		return x.DetachChildren
+	}
+	return false
 }
 
 // Prompt is one user prompt, identified for TurnStarted and TurnCompleted.
@@ -2990,8 +3017,13 @@ func (*FromHarness_DispatchDetach) isFromHarness_Msg() {}
 // (a person sent a new message), so the harness settles the tool call itself,
 // and the server keeps the child running and treats it as a background child
 // from then on: its result reaches the parent later as a new prompt. Only the
-// run that sent the request may detach it; a detach for an unknown or
-// finished request does nothing. There is no answer.
+// run that sent the request may detach it. The server answers every detach
+// with DispatchResult.detached, and never loses the child's result: when the
+// child had already finished, or its blocking result was being sent, the
+// result reaches the parent as a new prompt instead of the tool call. The
+// harness keeps the request id until the answer, resends the detach after a
+// hub reconnect, and does not drop a result that arrives meanwhile. A detach
+// for an unknown or finished request is answered and does nothing else.
 type DispatchDetach struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// request_id is the DispatchRequested.request_id to detach.
@@ -8188,7 +8220,7 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\aservers\x18\x01 \x03(\v2\x1c.huddle.harness.v1.McpServerR\aservers\"O\n" +
 	"\tMcpServer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12.\n" +
-	"\x04tier\x18\x02 \x01(\x0e2\x1a.huddle.harness.v1.McpTierR\x04tier\"\xd0\x01\n" +
+	"\x04tier\x18\x02 \x01(\x0e2\x1a.huddle.harness.v1.McpTierR\x04tier\"\xec\x01\n" +
 	"\x0eDispatchResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x12\n" +
@@ -8198,7 +8230,8 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x04head\x18\x05 \x01(\tR\x04head\x12(\n" +
 	"\x10child_session_id\x18\x06 \x01(\tR\x0echildSessionId\x12\x1f\n" +
 	"\vchild_title\x18\a \x01(\tR\n" +
-	"childTitle\"/\n" +
+	"childTitle\x12\x1a\n" +
+	"\bdetached\x18\b \x01(\bR\bdetached\"/\n" +
 	"\x0eCompactContext\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\"J\n" +
@@ -8207,9 +8240,10 @@ const file_huddle_harness_v1_harness_proto_rawDesc = "" +
 	"\x0ePermissionRule\x12\x1b\n" +
 	"\ttool_name\x18\x01 \x01(\tR\btoolName\x12!\n" +
 	"\frule_content\x18\x02 \x01(\tR\vruleContent\x12\x12\n" +
-	"\x04tier\x18\x03 \x01(\tR\x04tier\"(\n" +
+	"\x04tier\x18\x03 \x01(\tR\x04tier\"Q\n" +
 	"\rInterruptTurn\x12\x17\n" +
-	"\aturn_id\x18\x01 \x01(\tR\x06turnId\"\x8b\x02\n" +
+	"\aturn_id\x18\x01 \x01(\tR\x06turnId\x12'\n" +
+	"\x0fdetach_children\x18\x02 \x01(\bR\x0edetachChildren\"\x8b\x02\n" +
 	"\x06Prompt\x12\x1b\n" +
 	"\tprompt_id\x18\x01 \x01(\tR\bpromptId\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12<\n" +

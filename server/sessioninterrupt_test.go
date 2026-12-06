@@ -29,6 +29,22 @@ func (s *fakeLabSession) InterruptTurn(_ context.Context, turnID string) error {
 	return nil
 }
 
+// detachingInterrupts holds the sessions an InterruptTurnDetaching (a send
+// now, IMM-3096) was sent to; a Cancel turn's plain InterruptTurn is not in it.
+var detachingInterrupts sync.Map // *fakeLabSession -> true
+
+// InterruptTurnDetaching makes fakeLabSession a turnDetachInterrupter: it
+// records the detaching kind and then behaves as InterruptTurn does.
+func (s *fakeLabSession) InterruptTurnDetaching(ctx context.Context, turnID string) error {
+	detachingInterrupts.Store(s, true)
+	return s.InterruptTurn(ctx, turnID)
+}
+
+func wasInterruptedDetaching(s *fakeLabSession) bool {
+	_, ok := detachingInterrupts.Load(s)
+	return ok
+}
+
 // interruptErrors are errors InterruptTurn returns, by session (after its
 // hook ran, so the frame "may have reached" the harness).
 var interruptErrors sync.Map // *fakeLabSession -> error
@@ -71,10 +87,10 @@ func TestInterruptTurn(t *testing.T) {
 	t.Cleanup(func() { interruptHooks.Delete(sess) })
 
 	// Not an open turn: refused, nothing sent.
-	if err := run.interruptTurn(context.Background(), "turn-99"); !errors.Is(err, errNoOpenTurn) {
+	if err := run.interruptTurn(context.Background(), "turn-99", false); !errors.Is(err, errNoOpenTurn) {
 		t.Fatalf("interruptTurn(unknown) = %v, want errNoOpenTurn", err)
 	}
-	if err := run.interruptTurn(context.Background(), ""); !errors.Is(err, errNoOpenTurn) {
+	if err := run.interruptTurn(context.Background(), "", false); !errors.Is(err, errNoOpenTurn) {
 		t.Fatalf("interruptTurn(empty) = %v, want errNoOpenTurn", err)
 	}
 	select {
@@ -83,7 +99,7 @@ func TestInterruptTurn(t *testing.T) {
 	default:
 	}
 
-	if err := run.interruptTurn(context.Background(), "turn-1"); err != nil {
+	if err := run.interruptTurn(context.Background(), "turn-1", false); err != nil {
 		t.Fatalf("interruptTurn: %v", err)
 	}
 	select {
@@ -115,7 +131,7 @@ func TestInterruptTurn(t *testing.T) {
 		t.Errorf("launched %d harnesses, want 1", n)
 	}
 	// The completed turn is no longer open.
-	if err := run.interruptTurn(context.Background(), "turn-1"); !errors.Is(err, errNoOpenTurn) {
+	if err := run.interruptTurn(context.Background(), "turn-1", false); !errors.Is(err, errNoOpenTurn) {
 		t.Errorf("interruptTurn(done) = %v, want errNoOpenTurn", err)
 	}
 }
@@ -139,7 +155,7 @@ func TestInterruptTurnNeedsTheCapability(t *testing.T) {
 	sent := false
 	interruptHooks.Store(rig.launcher.all()[0], func(string) { sent = true })
 	t.Cleanup(func() { interruptHooks.Delete(rig.launcher.all()[0]) })
-	if err := run.interruptTurn(context.Background(), "turn-1"); !errors.Is(err, errInterruptUnsupported) {
+	if err := run.interruptTurn(context.Background(), "turn-1", false); !errors.Is(err, errInterruptUnsupported) {
 		t.Fatalf("interruptTurn = %v, want errInterruptUnsupported", err)
 	}
 	if sent {
@@ -152,12 +168,12 @@ func TestInterruptTurnNeedsTheCapability(t *testing.T) {
 func TestInterruptTurnRefusals(t *testing.T) {
 	t.Parallel()
 	run := &sessionRun{prompts: []labPrompt{{id: "p-1", sent: true}}}
-	if err := run.interruptTurn(context.Background(), ""); !errors.Is(err, errNoOpenTurn) {
+	if err := run.interruptTurn(context.Background(), "", false); !errors.Is(err, errNoOpenTurn) {
 		t.Errorf("interruptTurn(empty) = %v, want errNoOpenTurn", err)
 	}
 	run.prompts[0].turnID = "turn-1"
 	run.closing = true
-	if err := run.interruptTurn(context.Background(), "turn-1"); !errors.Is(err, errSessionEnded) {
+	if err := run.interruptTurn(context.Background(), "turn-1", false); !errors.Is(err, errSessionEnded) {
 		t.Errorf("interruptTurn(ending) = %v, want errSessionEnded", err)
 	}
 }

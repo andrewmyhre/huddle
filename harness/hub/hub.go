@@ -501,6 +501,18 @@ func (s *Session) RetireAgent(agentID string) error {
 // whose Hello advertised interrupt_turn, since an older one would ignore
 // it and the turn would run on.
 func (s *Session) InterruptTurn(ctx context.Context, turnID string) error {
+	return s.interruptTurn(turnID, false)
+}
+
+// InterruptTurnDetaching is InterruptTurn for a person's new message
+// overtaking the turn (send now, IMM-3096): the harness keeps the turn's
+// pending sub-agents running as background children instead of cancelling
+// them (InterruptTurn.detach_children). InterruptTurn is the cancel.
+func (s *Session) InterruptTurnDetaching(ctx context.Context, turnID string) error {
+	return s.interruptTurn(turnID, true)
+}
+
+func (s *Session) interruptTurn(turnID string, detach bool) error {
 	if turnID == "" {
 		return ErrInvalidTurn
 	}
@@ -508,9 +520,9 @@ func (s *Session) InterruptTurn(ctx context.Context, turnID string) error {
 	if st == nil {
 		return ErrNotConnected
 	}
-	s.log.Info("hub: interrupt turn", zap.String("launch", s.id), zap.String("turn_id", turnID))
+	s.log.Info("hub: interrupt turn", zap.String("launch", s.id), zap.String("turn_id", turnID), zap.Bool("detach_children", detach))
 	return st.send(&harnessv1.ToHarness{
-		Msg: &harnessv1.ToHarness_InterruptTurn{InterruptTurn: &harnessv1.InterruptTurn{TurnId: turnID}},
+		Msg: &harnessv1.ToHarness_InterruptTurn{InterruptTurn: &harnessv1.InterruptTurn{TurnId: turnID, DetachChildren: detach}},
 	})
 }
 

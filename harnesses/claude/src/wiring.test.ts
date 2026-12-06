@@ -153,7 +153,7 @@ describe('wiring (IMM-2655)', () => {
     const a = broker.dispatch({ prompt: 'a' }, 'ta');
     h.onDispatchResult(create(DispatchResultSchema, { requestId: 'r1', text: 'A' }));
     await expect(a).resolves.toMatchObject({ ok: true, text: 'A' });
-    expect(Object.keys(h)).toEqual(['onDispatchResult']);
+    expect(Object.keys(h)).toEqual(['onDispatchResult', 'onAttached']);
   });
 
   it('hands the dispatch broker to the runner, and an unattended Hello advertises no dispatch tool', () => {

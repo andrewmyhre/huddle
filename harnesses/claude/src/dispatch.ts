@@ -17,7 +17,12 @@
 // NOT stop the child (IMM-3096): the harness sends dispatch_detach, the
 // server keeps the child running as a background child, and the call ends at
 // once with an ok result saying its result will arrive later as a new
-// message. A call with background: true is answered by the server at once
+// message. A Cancel turn is a cancel, not a detach (InterruptTurn.
+// detach_children is false): the children stop. The detach is a handshake: the
+// entry stays, marked detaching, until the server answers with a
+// dispatch_result { detached }; a hub reconnect resends the detach, and a
+// result that arrives while detaching is not dropped, the resent detach has
+// the server deliver it to the parent as a new message. A call with background: true is answered by the server at once
 // with the child's id and title, so the turn can end. A hub stream ending and reconnecting does NOT end a
 // call: the server's dispatch wait survives a reconnect and answers on the
 // current stream (harness/hub Session.RespondDispatch), so the result still
@@ -53,7 +58,7 @@ export const DISPATCH_TOOL_DESCRIPTION =
   'it sees none of this conversation. This call waits until the sub-agent finishes. Several calls in one message run in parallel. ' +
   'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later. ' +
   'Set background: true to return at once with the sub-agent\'s session id and title instead of waiting: your turn can then end, and when the sub-agent finishes its result arrives as a new message starting "[Sub-agent finished]", which starts a new turn. ' +
-  'Use it for long work you do not need to wait for. If a person interrupts a call that is waiting, the sub-agent is not stopped: it carries on in the background and its result arrives the same way. A session that is itself a sub-agent cannot dispatch in the background.';
+  'Use it for long work you do not need to wait for. If a person sends a new message while a call is waiting, the sub-agent is not stopped: it carries on in the background and its result arrives the same way (a Cancel turn does stop it). A session that is itself a sub-agent cannot dispatch in the background.';
 
 /** What a dispatch call asks for, from the model's tool input. */
 export interface DispatchInput {
@@ -94,6 +99,11 @@ interface Pending {
   cancelling?: boolean;
   /** The call asked for background: true, so the server's immediate answer starts a background child. */
   background: boolean;
+  /**
+   * The call was settled by a turn interrupt that kept its child (IMM-3096).
+   * The entry stays, only to receive the server's answer to the detach.
+   */
+  detaching?: boolean;
 }
 
 export class DispatchBroker {
@@ -105,6 +115,12 @@ export class DispatchBroker {
   private readonly sendDetach: (requestId: string) => boolean;
   /** Set while a turn interrupt is under way: an abort then detaches instead of cancelling (IMM-3096). */
   private interrupting = false;
+  /**
+   * Whether an interrupt may keep the sub-agents running. False for a session
+   * that is itself a sub-agent: it ends with its turn and could never receive a
+   * background result, so there an interrupt cancels them.
+   */
+  canDetach = true;
 
   /**
    * send hands the request to the hub stream and says whether it went out
@@ -194,12 +210,10 @@ export class DispatchBroker {
       // call and takes it back before answering, and the tool result must
       // not release the parent's next step before that (IMM-2659, IMM-2654).
       const onAbort = (): void => {
-        if (this.pending.get(requestId) !== entry || entry.cancelling) return;
+        if (this.pending.get(requestId) !== entry || entry.cancelling || entry.detaching) return;
         if (this.interrupting) {
           // The abort is the interrupt's own: keep the child (IMM-3096).
-          this.pending.delete(requestId);
-          this.detachRequest(requestId);
-          entry.settle({ ok: true, text: DISPATCH_DETACHED_TEXT, branch: '', head: '' });
+          this.detach(requestId, entry);
           return;
         }
         entry.cancelling = true;
@@ -242,6 +256,18 @@ export class DispatchBroker {
   resolve(result: DispatchResult): boolean {
     const p = this.pending.get(result.requestId);
     if (!p) return false;
+    if (p.detaching) {
+      if (!result.detached) {
+        // The result crossed the detach on the wire. It is not dropped: the
+        // server holds it for the detach, which goes out again now, and
+        // delivers it to the parent as a new message.
+        this.detachRequest(result.requestId);
+        return true;
+      }
+      this.pending.delete(result.requestId);
+      return true;
+    }
+    if (result.detached) return true; // the answer to a detach this call never sent
     this.pending.delete(result.requestId);
     p.settle(p.background && result.error === '' && result.childSessionId !== '' ? backgroundOutcome(result) : outcomeFromWire(result));
     return true;
@@ -253,7 +279,7 @@ export class DispatchBroker {
    * cancelling it.
    */
   beginInterrupt(): void {
-    this.interrupting = true;
+    this.interrupting = this.canDetach;
   }
 
   /** The interrupt failed: aborts cancel again. */
@@ -269,15 +295,40 @@ export class DispatchBroker {
    */
   detachAll(): void {
     this.interrupting = false;
+    if (!this.canDetach) {
+      this.cancelAll();
+      return;
+    }
     for (const [id, p] of [...this.pending]) {
-      this.pending.delete(id);
+      if (p.detaching) continue;
       if (p.cancelling) {
+        this.pending.delete(id);
         p.settle({ ok: false, error: DISPATCH_CANCELLED_REASON });
         continue;
       }
-      this.detachRequest(id);
-      p.settle({ ok: true, text: DISPATCH_DETACHED_TEXT, branch: '', head: '' });
+      this.detach(id, p);
     }
+  }
+
+  /**
+   * Settle call id ok and tell the server to keep its child. The entry stays,
+   * detaching, until the server answers (resolve) so a result that crosses the
+   * detach is not lost, and resendDetaches can repeat it.
+   */
+  private detach(id: string, p: Pending): void {
+    p.detaching = true;
+    this.detachRequest(id);
+    p.settle({ ok: true, text: DISPATCH_DETACHED_TEXT, branch: '', head: '' });
+  }
+
+  /**
+   * The hub accepted a stream (a reconnect): the server's answer to a detach
+   * sent on the stream before may have been lost with it, and a detach sent
+   * while there was no stream went nowhere (IMM-3096). Send every unanswered one
+   * again; the server answers a repeat.
+   */
+  resendDetaches(): void {
+    for (const [id, p] of this.pending) if (p.detaching) this.detachRequest(id);
   }
 
   /**
@@ -285,7 +336,9 @@ export class DispatchBroker {
    * the server and end each call with an error (IMM-2659).
    */
   cancelAll(reason: string = DISPATCH_CANCELLED_REASON): void {
+    this.interrupting = false;
     for (const [id, p] of [...this.pending]) {
+      if (p.detaching) continue; // settled already; its child is the server's to keep
       this.pending.delete(id);
       if (!p.cancelling) this.cancelRequest(id);
       p.settle({ ok: false, error: reason });

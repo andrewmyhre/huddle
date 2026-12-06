@@ -452,7 +452,7 @@ func wireFixtures() map[string]proto.Message {
 			},
 		}},
 		"interrupt-turn": &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_InterruptTurn{
-			InterruptTurn: &harnessv1.InterruptTurn{TurnId: "turn-1"},
+			InterruptTurn: &harnessv1.InterruptTurn{TurnId: "turn-1", DetachChildren: true},
 		}},
 		"dispatch-requested": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchRequested{
 			DispatchRequested: &harnessv1.DispatchRequested{RequestId: "dispatch-1", ToolCallId: "tool-1", Prompt: "review the diff", AgentType: "reviewer", Image: "img-1", Provider: "local", Model: "qwen3", Profile: "coder", Background: true},
@@ -482,7 +482,7 @@ func wireFixtures() map[string]proto.Message {
 			WorktreeReport: &harnessv1.WorktreeReport{Path: "/workspace/.huddle/worktrees/c1", Branch: "huddle/c1", Head: "abc123", HasCommits: true, Dirty: true, Error: "could not remove", State: "kept"},
 		}},
 		"dispatch-result": &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_DispatchResult{
-			DispatchResult: &harnessv1.DispatchResult{RequestId: "dispatch-1", Text: "two findings", Error: "none", Branch: "huddle/c1", Head: "abc123", ChildSessionId: "c1", ChildTitle: "reviewer"},
+			DispatchResult: &harnessv1.DispatchResult{RequestId: "dispatch-1", Text: "two findings", Error: "none", Branch: "huddle/c1", Head: "abc123", ChildSessionId: "c1", ChildTitle: "reviewer", Detached: true},
 		}},
 		"mcp-list-tools": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_McpListTools{
 			McpListTools: &harnessv1.McpListTools{RequestId: "mcp-1", Server: "monarch"},
