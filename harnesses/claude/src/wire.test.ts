@@ -135,6 +135,27 @@ const expected: Record<string, object> = {
   'dispatch-cancel': {
     msg: { case: 'dispatchCancel', value: { requestId: 'dispatch-1' } },
   },
+  'list-agents-requested': {
+    msg: { case: 'listAgentsRequested', value: { requestId: 'agents-1' } },
+  },
+  'read-agent-requested': {
+    msg: { case: 'readAgentRequested', value: { requestId: 'agents-2', sessionId: 'c1' } },
+  },
+  'stop-agent-requested': {
+    msg: { case: 'stopAgentRequested', value: { requestId: 'agents-3', sessionId: 'c1' } },
+  },
+  'agents-result': {
+    msg: {
+      case: 'agentsResult',
+      value: {
+        requestId: 'agents-1',
+        error: 'none',
+        text: 'partial',
+        truncated: true,
+        agents: [{ sessionId: 'c1', title: 'reviewer', state: 'finished', startedUnixMs: 1780000000000n, elapsedMs: 4500n, background: true, branch: 'huddle/c1', head: 'abc123', error: 'e' }],
+      },
+    },
+  },
   'worktree-report': {
     msg: { case: 'worktreeReport', value: { path: '/workspace/.huddle/worktrees/c1', branch: 'huddle/c1', head: 'abc123', hasCommits: true, dirty: true, error: 'could not remove', state: 'kept' } },
   },
@@ -408,7 +429,7 @@ const expected: Record<string, object> = {
   },
   'snapshot-request': { msg: { case: 'snapshotRequest', value: { requestId: 'req-1' } } },
   attached: {
-    msg: { case: 'attached', value: { appliedSeq: { 'agent-1': 7n, 'agent-2': 3n } } },
+    msg: { case: 'attached', value: { appliedSeq: { 'agent-1': 7n, 'agent-2': 3n }, agentControl: true } },
   },
   'permission-decision': {
     msg: {

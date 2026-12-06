@@ -367,6 +367,22 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   which starts a new turn. A single-reply session (a sub-agent itself) is
   refused a background dispatch by the server with an error result. A stop or the session's end sends no cancel:
   the server stops a parent's children with it (IMM-2659). The stop is the cascade's: a pod still starting starts, then stops.
+- **list_agents, read_agent, stop_agent (IMM-3097):** three more tools on
+  the same `huddle` MCP server, offered wherever `dispatch_agent` is (attended
+  sessions; not under a profile), in `src/agents.ts` (`AgentsBroker`,
+  `agentTools`; `createDispatchServer(broker, agents)` registers them). Each
+  call sends `FromHarness.list_agents_requested`, `read_agent_requested` or
+  `stop_agent_requested` and waits for `ToHarness.agents_result` with the same
+  request id (a backstop of `AGENTS_WAIT_MS`, 70s, because a stop waits for
+  the child to end). The server scopes them to this session's own direct
+  children and answers a refusal (another session's child, a grandchild, an
+  unknown id) with `error`, returned as an error tool result. A stopped
+  child's result is not delivered as `[Sub-agent finished]`. They work only on
+  a stream whose `Attached.agent_control` is true (`AgentsBroker.setSupported`,
+  from `dispatchHandlers`); against an older server each fails at once with an
+  error result and sends nothing. The calls are in the allowlist
+  (`ALLOWED_TOOLS`, so Hello's `allowed_tools` lists them) and end with the
+  query (`failAll`).
 - **A worktree per dispatched child** (IMM-2656): the server sets
   `HUDDLE_WORKTREE_ID` to the child's session id on a dispatched child
   only (`src/worktree.ts`). At start, when the workspace root is a git

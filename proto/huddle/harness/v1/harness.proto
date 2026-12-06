@@ -28,6 +28,12 @@ service HarnessHub {
 // is the first message the hub writes on every accepted attach.
 message Attached {
   map<string, uint64> applied_seq = 1;
+  // agent_control says this server answers ListAgentsRequested,
+  // ReadAgentRequested and StopAgentRequested (IMM-3097). A harness offers
+  // its list_agents, read_agent and stop_agent tools only on a stream whose
+  // Attached says true: an older server ignores the requests and would leave
+  // the tool call waiting for ever.
+  bool agent_control = 2;
 }
 
 // ToHarness is what Huddle sends down the stream to the harness: the
@@ -88,6 +94,9 @@ message ToHarness {
     // goal and on every edit or clear, only to a harness whose Hello says
     // Capabilities.session_goal.
     SessionGoal session_goal = 16;
+    // AgentsResult is the server's answer to a ListAgentsRequested,
+    // ReadAgentRequested or StopAgentRequested (IMM-3097).
+    AgentsResult agents_result = 17;
   }
 }
 
@@ -484,7 +493,85 @@ message FromHarness {
     // background child (IMM-3096): sent instead of DispatchCancel when the
     // parent's turn was interrupted by a person.
     DispatchDetach dispatch_detach = 19;
+    // ListAgentsRequested, ReadAgentRequested and StopAgentRequested are the
+    // harness's list_agents, read_agent and stop_agent tool calls (IMM-3097).
+    // Each is answered with an AgentsResult. Not stored in the event log.
+    ListAgentsRequested list_agents_requested = 20;
+    ReadAgentRequested read_agent_requested = 21;
+    StopAgentRequested stop_agent_requested = 22;
   }
+}
+
+// ListAgentsRequested asks for the sub-agents this session dispatched
+// (IMM-3097): the harness's list_agents tool. Answered with an AgentsResult
+// whose agents are the session's own direct children, oldest first.
+message ListAgentsRequested {
+  // request_id is the harness's id for the request, echoed on the answer.
+  string request_id = 1;
+}
+
+// ReadAgentRequested asks for one child's reply and state (IMM-3097): the
+// harness's read_agent tool. Answered with an AgentsResult holding that one
+// agent and its text. A session id that is not a direct child of the
+// requesting session (another session's, or a grandchild) is refused with an
+// error in the answer.
+message ReadAgentRequested {
+  string request_id = 1;
+  // session_id is the child's session id, as list_agents or a background
+  // dispatch returned it.
+  string session_id = 2;
+}
+
+// StopAgentRequested stops one child (IMM-3097): the harness's stop_agent
+// tool. The server stops it the way it stops a session's children when the
+// session itself is stopped, and answers once the child's run has ended (or
+// the stop bound passed) with an AgentsResult holding the child as it then
+// is. The stopped child's result is not delivered to the parent as a
+// "[Sub-agent finished]" message: the stop answer is the parent's word on it.
+// Scoped as ReadAgentRequested is.
+message StopAgentRequested {
+  string request_id = 1;
+  string session_id = 2;
+}
+
+// AgentInfo is one dispatched child as the parent sees it (IMM-3097).
+message AgentInfo {
+  string session_id = 1;
+  // title is the child's title: the agent type or description it was
+  // dispatched with.
+  string title = 2;
+  // state is one of starting, running, idle, finished, failed or stopped.
+  string state = 3;
+  // started_unix_ms is when the parent dispatched it; elapsed_ms how long it
+  // has run, or ran if it ended.
+  int64 started_unix_ms = 4;
+  int64 elapsed_ms = 5;
+  // background is whether it was dispatched with background: true, or
+  // detached by an interrupt (its result then arrives as a new message).
+  bool background = 6;
+  // branch and head are the git branch and head sha the child reported,
+  // empty until it has.
+  string branch = 7;
+  string head = 8;
+  // error says why the child failed or was stopped; empty otherwise.
+  string error = 9;
+}
+
+// AgentsResult answers ListAgentsRequested, ReadAgentRequested and
+// StopAgentRequested (IMM-3097). A non-empty error is a refusal or failure in
+// words for the model, and the harness returns it as an error tool result:
+// the parent is never failed by it.
+message AgentsResult {
+  // request_id echoes the request it answers.
+  string request_id = 1;
+  string error = 2;
+  // agents is every child for a list, the one child for a read or stop.
+  repeated AgentInfo agents = 3;
+  // text is, for a read, the child's final reply, or its latest message
+  // while it runs; empty for a list and a stop.
+  string text = 4;
+  // truncated says text was cut at the server's size cap.
+  bool truncated = 5;
 }
 
 // DispatchDetach ends the wait of one DispatchRequested of this harness

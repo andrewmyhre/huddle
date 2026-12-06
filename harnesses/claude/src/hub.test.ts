@@ -12,6 +12,10 @@ import { HubClient, type HubOptions } from './hub.js';
 import { DispatchBroker } from './dispatch.js';
 import {
   AgentEventSchema,
+  AgentsResultSchema,
+  type AgentsResult,
+  ListAgentsRequestedSchema,
+  ReadAgentRequestedSchema,
   AgentStartedSchema,
   AttachedSchema,
   DispatchRequestedSchema,
@@ -801,6 +805,45 @@ describe('HubClient', () => {
     expect(attaches).toBe(1);
     // After close a request goes nowhere.
     expect(client.sendDispatch(create(DispatchRequestedSchema, { requestId: 'late', prompt: 'p' }))).toBe(false);
+  }, 10000);
+
+  it('sends an agents request on the live stream and hands the result and Attached.agent_control to their callbacks (IMM-3097)', async () => {
+    const seen: FromHarness[] = [];
+    const { server: s, addr } = await listen(
+      connectNodeAdapter({
+        routes: (router) =>
+          router.service(HarnessHub, {
+            async *attach(reqs) {
+              yield create(ToHarnessSchema, { msg: { case: 'attached', value: create(AttachedSchema, { appliedSeq: {}, agentControl: true }) } });
+              for await (const m of reqs) {
+                seen.push(m);
+                if (m.msg.case === 'readAgentRequested') {
+                  yield create(ToHarnessSchema, {
+                    msg: { case: 'agentsResult', value: create(AgentsResultSchema, { requestId: m.msg.value.requestId, text: 'reply' }) },
+                  });
+                }
+              }
+            },
+          }),
+      }),
+    );
+    server = s;
+    const results: AgentsResult[] = [];
+    const attached: boolean[] = [];
+    const { client } = makeClient(addr, { onAgentsResult: (r) => results.push(r), onAttached: (a) => attached.push(a.agentControl) });
+    expect(client.sendAgents({ case: 'listAgentsRequested', value: create(ListAgentsRequestedSchema, { requestId: 'early' }) })).toBe(false);
+    const runP = client.run();
+    await until(() => seen.some((m) => m.msg.case === 'hello'), 4000);
+    await until(() => attached.length === 1, 4000);
+    expect(attached).toEqual([true]);
+    expect(client.sendAgents({ case: 'readAgentRequested', value: create(ReadAgentRequestedSchema, { requestId: 'a1', sessionId: 'c1' }) })).toBe(true);
+    await until(() => results.length === 1, 4000);
+    expect(results[0]).toMatchObject({ requestId: 'a1', text: 'reply' });
+    const req = seen.find((m) => m.msg.case === 'readAgentRequested');
+    expect(req?.msg.case === 'readAgentRequested' && req.msg.value).toMatchObject({ requestId: 'a1', sessionId: 'c1' });
+    expect(seen.some((m) => m.msg.case === 'listAgentsRequested')).toBe(false);
+    client.close();
+    await runP;
   }, 10000);
 
   it('sends a dispatch cancel on the live stream, and nothing without one (IMM-2659)', async () => {

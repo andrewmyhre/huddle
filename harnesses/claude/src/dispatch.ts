@@ -33,6 +33,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { create } from '@bufbuild/protobuf';
 import { z } from 'zod/v4';
+import { agentTools, type AgentsBroker } from './agents.js';
 import { DispatchRequestedSchema, type DispatchRequested, type DispatchResult } from './gen/huddle/harness/v1/harness_pb.js';
 
 /** The MCP server's name: the tool is mcp__huddle__dispatch_agent. */
@@ -413,10 +414,11 @@ export async function runDispatchTool(
 }
 
 /**
- * The in-process MCP server that offers dispatch_agent. A failed dispatch is
+ * The in-process MCP server that offers dispatch_agent and, given agents,
+ * list_agents, read_agent and stop_agent (IMM-3097, agents.ts). A failed dispatch is
  * an error tool result (isError), never a throw, so the parent carries on.
  */
-export function createDispatchServer(broker: DispatchBroker): McpSdkServerConfigWithInstance {
+export function createDispatchServer(broker: DispatchBroker, agents?: AgentsBroker): McpSdkServerConfigWithInstance {
   const dispatchTool = tool(
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_DESCRIPTION,
@@ -432,5 +434,5 @@ export function createDispatchServer(broker: DispatchBroker): McpSdkServerConfig
     },
     (args, extra) => runDispatchTool(broker, args, extra),
   );
-  return createSdkMcpServer({ name: DISPATCH_SERVER, tools: [dispatchTool], timeout: DISPATCH_TIMEOUT_MS });
+  return createSdkMcpServer({ name: DISPATCH_SERVER, tools: [dispatchTool, ...(agents ? agentTools(agents) : [])], timeout: DISPATCH_TIMEOUT_MS });
 }

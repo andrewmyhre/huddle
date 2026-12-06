@@ -102,6 +102,8 @@ type fakeLabSession struct {
 	onStop func(s *fakeLabSession)
 	// dispatched are the DispatchResults sent to the harness (IMM-2653).
 	dispatched []*harnessv1.DispatchResult
+	// agentResults are the AgentsResults sent to the harness (IMM-3097).
+	agentResults []*harnessv1.AgentsResult
 	// onDispatch runs as a result is handed to the session, before it is kept.
 	onDispatch func()
 	// mcpLists and mcpCallResults are the MCP results sent to the harness

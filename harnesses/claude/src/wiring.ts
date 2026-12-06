@@ -7,7 +7,8 @@
 // tools and ask.
 
 import type { HarnessConfig } from './env.js';
-import type { Prompt } from './gen/huddle/harness/v1/harness_pb.js';
+import type { AgentsResult, Prompt } from './gen/huddle/harness/v1/harness_pb.js';
+import type { AgentsBroker } from './agents.js';
 import type { DispatchBroker } from './dispatch.js';
 import type { HubOptions } from './hub.js';
 import type { McpBroker } from './mcp.js';
@@ -15,7 +16,7 @@ import type { SkillBroker } from './skills.js';
 import { attachmentsFromWire, type Runner, type RunnerOptions } from './runner.js';
 
 /** The parts of RunnerOptions that do not come from the configuration. */
-export type RunnerDeps = Pick<RunnerOptions, 'env' | 'onError' | 'session' | 'dispatch' | 'mcp' | 'skillsPlugin' | 'goal'>;
+export type RunnerDeps = Pick<RunnerOptions, 'env' | 'onError' | 'session' | 'dispatch' | 'agents' | 'mcp' | 'skillsPlugin' | 'goal'>;
 
 /** The Runner's options for config. */
 export function runnerOptions(config: HarnessConfig, deps: RunnerDeps): RunnerOptions {
@@ -29,6 +30,7 @@ export function runnerOptions(config: HarnessConfig, deps: RunnerDeps): RunnerOp
     toolSearchOff: config.toolSearchOff,
     session: deps.session,
     dispatch: deps.dispatch,
+    agents: deps.agents,
     // Goals need tools to report with: none for an unattended session or one under a profile (IMM-3058).
     goal: config.unattended || config.profile ? undefined : deps.goal,
     // An unattended session does no MCP work at all (IMM-2676), nor does one under a profile (IMM-2883).
@@ -94,13 +96,18 @@ export function promptHandler(runner: Pick<Runner, 'prompt'>): (p: Prompt) => vo
  * answers on the new stream. Calls fail only when the run ends (the runner's
  * stop and query end, and main's exit path).
  */
-export function dispatchHandlers(broker: DispatchBroker): Required<Pick<HubOptions, 'onDispatchResult' | 'onAttached'>> {
+export function dispatchHandlers(broker: DispatchBroker, agents?: AgentsBroker): Required<Pick<HubOptions, 'onDispatchResult' | 'onAttached'>> & Pick<HubOptions, 'onAgentsResult'> {
   return {
     onDispatchResult: (r) => {
       broker.resolve(r);
     },
     // A detach the server has not answered goes out again on the new stream (IMM-3096).
-    onAttached: () => broker.resendDetaches(),
+    // The stream's Attached says whether the server answers agent requests (IMM-3097).
+    onAttached: (a) => {
+      agents?.setSupported(a.agentControl);
+      broker.resendDetaches();
+    },
+    ...(agents ? { onAgentsResult: (r: AgentsResult) => void agents.resolve(r) } : {}),
   };
 }
 

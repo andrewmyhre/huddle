@@ -22,6 +22,8 @@ import {
   LoginUrlSchema,
   type McpListTools,
   type McpListToolsResult,
+  type AgentsResult,
+  type Attached,
   type DispatchRequested,
   type DispatchResult,
   type FromHarness,
@@ -43,6 +45,7 @@ import {
   type SnapshotRequest,
 } from './gen/huddle/harness/v1/harness_pb.js';
 import { INLINE_MEDIA_TYPES } from './runner.js';
+import type { AgentsRequest } from './agents.js';
 
 export interface HubOptions {
   addr: string;
@@ -115,12 +118,14 @@ export interface HubOptions {
    * broker settles the pending call. An unknown request id is dropped there.
    */
   onDispatchResult?: (r: DispatchResult) => void;
+  /** The server's answer to a list_agents, read_agent or stop_agent request (IMM-3097). */
+  onAgentsResult?: (r: AgentsResult) => void;
   /**
    * Called each time the hub accepts a stream (its Attached), on the first and
    * on every reconnect. The dispatch broker resends the detaches the server has
    * not answered (IMM-3096).
    */
-  onAttached?: () => void;
+  onAttached?: (attached: Attached) => void;
   /** The server's answers to MCP proxy requests (IMM-2676); the MCP broker settles the pending calls. */
   onMcpListToolsResult?: (r: McpListToolsResult) => void;
   onMcpCallToolResult?: (r: McpCallToolResult) => void;
@@ -162,7 +167,8 @@ interface HubResolvedOptions {
   questionRequests: boolean;
   unattended: boolean;
   onDispatchResult?: (r: DispatchResult) => void;
-  onAttached?: () => void;
+  onAgentsResult?: (r: AgentsResult) => void;
+  onAttached?: (attached: Attached) => void;
   onMcpListToolsResult?: (r: McpListToolsResult) => void;
   onMcpCallToolResult?: (r: McpCallToolResult) => void;
   onSkillBundle?: (r: SkillBundle) => void;
@@ -268,6 +274,7 @@ export class HubClient {
       questionRequests: opts.questionRequests ?? false,
       unattended: opts.unattended ?? false,
       onDispatchResult: opts.onDispatchResult,
+      onAgentsResult: opts.onAgentsResult,
       onAttached: opts.onAttached,
       onMcpListToolsResult: opts.onMcpListToolsResult,
       onMcpCallToolResult: opts.onMcpCallToolResult,
@@ -316,6 +323,17 @@ export class HubClient {
     const channel = this.activeChannel;
     if (!channel || this.isClosed) return false;
     return channel.push(create(FromHarnessSchema, { msg: { case: 'dispatchCancel', value: create(DispatchCancelSchema, { requestId }) } }));
+  }
+
+  /**
+   * Send a list_agents, read_agent or stop_agent request (IMM-3097) on the live
+   * stream, and say whether it went out. Not queued for a later stream, like
+   * sendDispatch: a stale stop must not run after its call has failed.
+   */
+  sendAgents(req: AgentsRequest): boolean {
+    const channel = this.activeChannel;
+    if (!channel || this.isClosed) return false;
+    return channel.push(create(FromHarnessSchema, { msg: req }));
   }
 
   /**
@@ -631,7 +649,7 @@ export class HubClient {
           inflight = inflight.filter(unconfirmed);
           this.pending = this.pending.filter(unconfirmed);
           try {
-            this.opts.onAttached?.();
+            this.opts.onAttached?.(m.msg.value);
           } catch {
             // a callback error must not end the stream
           }
@@ -715,6 +733,14 @@ export class HubClient {
           // callback error must not end the stream.
           try {
             this.opts.onDispatchResult?.(m.msg.value);
+          } catch {
+            // a callback error must not end the stream
+          }
+        } else if (m.msg.case === 'agentsResult') {
+          // The server's answer to a list_agents, read_agent or stop_agent
+          // request (IMM-3097). A callback error must not end the stream.
+          try {
+            this.opts.onAgentsResult?.(m.msg.value);
           } catch {
             // a callback error must not end the stream
           }
