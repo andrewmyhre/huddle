@@ -227,10 +227,25 @@ describe('DispatchBroker (IMM-2655)', () => {
     expect(broker.size()).toBe(0);
   });
 
-  it('a blocking call sends background false (IMM-3096)', () => {
+  it('an explicit background false sends background false (IMM-3096)', () => {
+    const { broker, sent } = rig();
+    void broker.dispatch({ prompt: 'a', background: false }, 'ta');
+    expect(sent[0].background).toBe(false);
+  });
+
+  it('an omitted background is true from a root session (IMM-3103)', () => {
     const { broker, sent } = rig();
     void broker.dispatch({ prompt: 'a' }, 'ta');
+    expect(sent[0].background).toBe(true);
+  });
+
+  it('an omitted background blocks from a single-reply session, an explicit true is still sent (IMM-3103)', () => {
+    const { broker, sent } = rig();
+    broker.canDetach = false;
+    void broker.dispatch({ prompt: 'a' }, 'ta');
+    void broker.dispatch({ prompt: 'b', background: true }, 'tb');
     expect(sent[0].background).toBe(false);
+    expect(sent[1].background).toBe(true);
   });
 
   it('a refused background call is still an error result (IMM-3096)', async () => {
@@ -242,8 +257,8 @@ describe('DispatchBroker (IMM-2655)', () => {
 
   it('detachAll sends dispatch_detach, never dispatch_cancel, and ends each call ok (IMM-3096)', async () => {
     const { broker, cancels, detaches } = rig();
-    const a = broker.dispatch({ prompt: 'a' }, 'ta');
-    const b = broker.dispatch({ prompt: 'b' }, 'tb');
+    const a = broker.dispatch({ prompt: 'a', background: false }, 'ta');
+    const b = broker.dispatch({ prompt: 'b', background: false }, 'tb');
     broker.detachAll();
     const ok = { ok: true, text: DISPATCH_DETACHED_TEXT, branch: '', head: '' };
     expect(await peek(a)).toEqual(ok);
@@ -260,7 +275,7 @@ describe('DispatchBroker (IMM-2655)', () => {
   it('detachAll leaves a background call pending for the server\'s immediate answer (IMM-3096)', async () => {
     const { broker, cancels, detaches } = rig();
     const bg = broker.dispatch({ prompt: 'a', background: true }, 'ta');
-    const fg = broker.dispatch({ prompt: 'b' }, 'tb');
+    const fg = broker.dispatch({ prompt: 'b', background: false }, 'tb');
     broker.detachAll();
     expect(detaches).toEqual(['req-2']);
     expect(cancels).toEqual([]);
@@ -273,7 +288,7 @@ describe('DispatchBroker (IMM-2655)', () => {
 
   it('a result that crosses the detach is not dropped: the detach goes out again and the entry waits for the ack (IMM-3096)', async () => {
     const { broker, detaches } = rig();
-    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const a = broker.dispatch({ prompt: 'a', background: false }, 'ta');
     broker.detachAll();
     expect(await peek(a)).toMatchObject({ ok: true });
     expect(detaches).toEqual(['req-1']);
@@ -290,9 +305,9 @@ describe('DispatchBroker (IMM-2655)', () => {
 
   it('resendDetaches repeats every unanswered detach after a hub reconnect, and only those (IMM-3096)', async () => {
     const { broker, live, detaches } = rig();
-    const a = broker.dispatch({ prompt: 'a' }, 'ta');
-    const b = broker.dispatch({ prompt: 'b' }, 'tb');
-    const c = broker.dispatch({ prompt: 'c' }, 'tc');
+    const a = broker.dispatch({ prompt: 'a', background: false }, 'ta');
+    const b = broker.dispatch({ prompt: 'b', background: false }, 'tb');
+    const c = broker.dispatch({ prompt: 'c', background: false }, 'tc');
     // The detach of a and b goes out while the stream is down: it is lost.
     broker.resolve(answer('req-3', { text: 'c done' }));
     expect(await peek(c)).toMatchObject({ ok: true });
@@ -312,7 +327,7 @@ describe('DispatchBroker (IMM-2655)', () => {
   it('an interrupt of a session that is itself a sub-agent cancels instead (IMM-3096)', async () => {
     const { broker, cancels, detaches } = rig();
     broker.canDetach = false;
-    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const a = broker.dispatch({ prompt: 'a', background: false }, 'ta');
     broker.beginInterrupt();
     broker.detachAll();
     expect(await peek(a)).toMatchObject({ ok: false });
@@ -324,7 +339,7 @@ describe('DispatchBroker (IMM-2655)', () => {
   it('an abort during an interrupt detaches; an abort outside one still cancels (IMM-3096)', async () => {
     const { broker, cancels, detaches } = rig();
     const ac = new AbortController();
-    const a = broker.dispatch({ prompt: 'a' }, 'ta', ac.signal);
+    const a = broker.dispatch({ prompt: 'a', background: false }, 'ta', ac.signal);
     broker.beginInterrupt();
     ac.abort();
     expect(await peek(a)).toMatchObject({ ok: true });
@@ -332,14 +347,14 @@ describe('DispatchBroker (IMM-2655)', () => {
     expect(cancels).toEqual([]);
     broker.endInterrupt();
     const ac2 = new AbortController();
-    void broker.dispatch({ prompt: 'b' }, 'tb', ac2.signal);
+    void broker.dispatch({ prompt: 'b', background: false }, 'tb', ac2.signal);
     ac2.abort();
     expect(cancels).toEqual(['req-2']);
   });
 
   it('failAll (the run ending) sends no cancel: the server stops children with the parent (IMM-2659)', async () => {
     const { broker, cancels } = rig();
-    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const a = broker.dispatch({ prompt: 'a', background: false }, 'ta');
     broker.failAll();
     expect(await peek(a)).toMatchObject({ ok: false });
     expect(cancels).toEqual([]);
@@ -435,5 +450,14 @@ describe('dispatch_agent description (IMM-3099)', () => {
     expect(DISPATCH_TOOL_DESCRIPTION).toContain('/repos');
     expect(DISPATCH_TOOL_DESCRIPTION).toContain('push its branch to origin');
     expect(DISPATCH_TOOL_DESCRIPTION).toContain('git fetch');
+  });
+
+  it('the description makes background the default and says to end the turn (IMM-3103)', () => {
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('By default the call returns at once');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('end your turn');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('[Sub-agent finished]');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('background: false');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('wait is short');
+    expect(DISPATCH_TOOL_DESCRIPTION).toContain('waits by default');
   });
 });

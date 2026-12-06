@@ -359,13 +359,17 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   and a structured or fresh query that ends while the session lives cancel
   every pending call at once (a send now's interrupt detaches, as above; an
   abort that the interrupt itself causes is detached too, via
-  `DispatchBroker.beginInterrupt`; a Cancel turn's cancels). **Background (IMM-3096):** with
-  `background: true` the request carries `background` and the server answers
+  `DispatchBroker.beginInterrupt`; a Cancel turn's cancels). **Background (IMM-3096, default since IMM-3103):** a
+  call that omits `background` runs in the background from a root session
+  and blocks from a single-reply one (`DispatchBroker.canDetach`, false when
+  `config.worktreeId` is set); `background: false` waits. A new harness on a
+  server older than IMM-3096 blocks, because that server ignores the field.
+  With `background: true` the request carries `background` and the server answers
   at once with `child_session_id` and `child_title`; the call returns that
   at once, so the turn can end. The child's result then arrives later as a
   new prompt starting `[Sub-agent finished]`, with no `[From ...]` prefix,
   which starts a new turn. A single-reply session (a sub-agent itself) is
-  refused a background dispatch by the server with an error result. A stop or the session's end sends no cancel:
+  refused an explicit `background: true` by the server with an error result. A stop or the session's end sends no cancel:
   the server stops a parent's children with it (IMM-2659). The stop is the cascade's: a pod still starting starts, then stops.
 - **A worktree per dispatched child** (IMM-2656): the server sets
   `HUDDLE_WORKTREE_ID` to the child's session id on a dispatched child
