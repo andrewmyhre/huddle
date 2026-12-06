@@ -42,7 +42,7 @@ export const AGENTS_UNREACHABLE_REASON = 'Huddle could not be reached; try again
 export const AGENTS_LOST_REASON = 'this session ended before Huddle answered';
 export const AGENTS_CANCELLED_REASON = 'the call was cancelled before Huddle answered';
 export const AGENTS_TIMEOUT_REASON = 'Huddle did not answer in time; try again later';
-/** The most a call may wait: the server's stop waits up to 30s for the child, so a little over twice that. */
+/** The most a call may wait: the server's stop waits up to 30s for the child, so a little over twice that. Pinned by TestAgentsHarnessWaitCoversTheStopBound in server/. */
 export const AGENTS_WAIT_MS = 70_000;
 
 export type AgentsOutcome = { ok: true; text: string } | { ok: false; error: string };

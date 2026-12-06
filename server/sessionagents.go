@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -32,16 +33,34 @@ import (
 // at a character boundary and the answer says so.
 const agentReadMaxBytes = 16 * 1024
 
-// agentsKeptPerParent and agentParentsKept bound the registry's memory: the
-// newest agentsKeptPerParent children of a parent, and the newest
-// agentParentsKept parents.
+// The registry's memory bounds apply to ended children's snapshots only. A
+// child still running (or ending, its snapshot not yet taken) is never
+// evicted: it is always listable and stoppable by its parent.
+// agentSnapshotsPerParent caps the ended snapshots of one parent;
+// agentSnapshotBytesKept caps the stored snapshot bytes server-wide (a few
+// MiB, not the 256 MiB the old count caps allowed). Eviction takes the
+// oldest ended snapshot of the parent least recently active.
 const (
-	agentsKeptPerParent = 64
-	agentParentsKept    = 256
+	agentSnapshotsPerParent = 64
+	agentSnapshotBytesKept  = 4 << 20
+	agentSnapshotOverhead   = 512
 )
+
+// agentsHarnessWait is how long the harness waits for an agents result
+// (AGENTS_WAIT_MS in harnesses/claude/src/agents.ts). A stop_agent answer
+// takes at most the stop bound (2 x stopTimeout), so this must exceed it:
+// pinned by TestAgentsHarnessWaitCoversTheStopBound.
+const agentsHarnessWait = 70 * time.Second
 
 // childStoppedError is dispatchOutcome's error for a child a stop ended.
 const childStoppedError = "the sub-agent was stopped before it finished"
+
+// agentAlreadyFinished and agentFinishedFirst answer a stop that found the
+// child ended: nothing was stopped, and its result is delivered as usual.
+const (
+	agentAlreadyFinished = "the sub-agent had already finished, so nothing was stopped. A background sub-agent's result arrives as a [Sub-agent finished] message as usual."
+	agentFinishedFirst   = "the sub-agent finished on its own as the stop arrived, so nothing was stopped. A background sub-agent's result arrives as a [Sub-agent finished] message as usual."
+)
 
 // stopAgentSent is what the answer to stop_agent says of a child it stopped.
 const stopAgentSent = "the sub-agent was stopped. Its result will not arrive as a [Sub-agent finished] message."
@@ -54,9 +73,8 @@ type dispatchedChild struct {
 	run  *sessionRun
 	snap *agentSnapshot
 	// background: it was dispatched with background: true, or its blocking
-	// call was detached. stopped: stop_agent stopped it, so its result is not
-	// delivered to the parent. Both under agentRegistry.mu.
-	background, stopped bool
+	// call was detached. Under agentRegistry.mu.
+	background bool
 }
 
 // agentSnapshot is a finished child's state, kept after its run is dropped.
@@ -67,11 +85,33 @@ type agentSnapshot struct {
 	ended     time.Time
 }
 
+// size is the snapshot's accounted bytes.
+func (s *agentSnapshot) size() int {
+	return agentSnapshotOverhead + len(s.text) + len(s.info.GetTitle()) + len(s.info.GetError()) + len(s.info.GetBranch()) + len(s.info.GetHead())
+}
+
 // agentRegistry holds the children each session dispatched, under mu.
 type agentRegistry struct {
 	mu      sync.Mutex
 	byOwner map[string][]*dispatchedChild
-	order   []string
+	// active is each owner's last activity (a counter, not a clock), so
+	// eviction takes the least recently used parent.
+	active    map[string]uint64
+	tick      uint64
+	snapBytes int
+	// stopped holds the children stop_agent stopped, by child id, until
+	// their delivery is skipped or they end without one. It is not part of
+	// the evictable snapshots: a stopped child whose snapshot was evicted
+	// is still not delivered.
+	stopped map[string]struct{}
+}
+
+func (g *agentRegistry) touchLocked(owner string) {
+	g.tick++
+	if g.active == nil {
+		g.active = map[string]uint64{}
+	}
+	g.active[owner] = g.tick
 }
 
 // add registers ch under owner.
@@ -81,17 +121,75 @@ func (g *agentRegistry) add(owner string, ch *dispatchedChild) {
 	if g.byOwner == nil {
 		g.byOwner = map[string][]*dispatchedChild{}
 	}
-	kids, known := g.byOwner[owner]
-	if !known {
-		g.order = append(g.order, owner)
-		if len(g.order) > agentParentsKept {
-			delete(g.byOwner, g.order[0])
-			g.order = g.order[1:]
+	g.byOwner[owner] = append(g.byOwner[owner], ch)
+	g.touchLocked(owner)
+}
+
+// setSnapshot stores ch's snapshot, drops its run, and evicts what the bounds
+// no longer allow.
+func (g *agentRegistry) setSnapshot(owner string, ch *dispatchedChild, snap *agentSnapshot) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ch.snap, ch.run = snap, nil
+	g.snapBytes += snap.size()
+	g.touchLocked(owner)
+	g.evictLocked()
+}
+
+// evictLocked drops ended snapshots (never a live child) until each parent is
+// within agentSnapshotsPerParent and the total within agentSnapshotBytesKept.
+func (g *agentRegistry) evictLocked() {
+	for owner, kids := range g.byOwner {
+		for g.endedCount(kids) > agentSnapshotsPerParent {
+			g.dropOldestEnded(owner)
+			kids = g.byOwner[owner]
 		}
 	}
-	kids = append(kids, ch)
-	if len(kids) > agentsKeptPerParent {
-		kids = kids[len(kids)-agentsKeptPerParent:]
+	for g.snapBytes > agentSnapshotBytesKept {
+		var victim string
+		var best uint64
+		found := false
+		for owner, kids := range g.byOwner {
+			if g.endedCount(kids) == 0 {
+				continue
+			}
+			if at := g.active[owner]; !found || at < best {
+				victim, best, found = owner, at, true
+			}
+		}
+		if !found {
+			return
+		}
+		g.dropOldestEnded(victim)
+	}
+}
+
+func (g *agentRegistry) endedCount(kids []*dispatchedChild) int {
+	n := 0
+	for _, ch := range kids {
+		if ch.snap != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// dropOldestEnded removes owner's oldest ended child; an owner left with no
+// children is forgotten.
+func (g *agentRegistry) dropOldestEnded(owner string) {
+	kids := g.byOwner[owner]
+	for i, ch := range kids {
+		if ch.snap == nil {
+			continue
+		}
+		g.snapBytes -= ch.snap.size()
+		kids = append(kids[:i:i], kids[i+1:]...)
+		break
+	}
+	if len(kids) == 0 {
+		delete(g.byOwner, owner)
+		delete(g.active, owner)
+		return
 	}
 	g.byOwner[owner] = kids
 }
@@ -100,6 +198,7 @@ func (g *agentRegistry) add(owner string, ch *dispatchedChild) {
 func (g *agentRegistry) list(owner string) []*dispatchedChild {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.touchLocked(owner)
 	return append([]*dispatchedChild(nil), g.byOwner[owner]...)
 }
 
@@ -109,42 +208,43 @@ func (g *agentRegistry) find(owner, id string) *dispatchedChild {
 	defer g.mu.Unlock()
 	for _, ch := range g.byOwner[owner] {
 		if ch.id == id {
+			g.touchLocked(owner)
 			return ch
 		}
 	}
 	return nil
 }
 
-// setFlags sets background and stopped on owner's child id when given.
-func (g *agentRegistry) setFlags(owner, id string, background, stopped bool) {
+// markBackground notes that owner's child id is a background child.
+func (g *agentRegistry) markBackground(owner, id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, ch := range g.byOwner[owner] {
 		if ch.id == id {
-			ch.background = ch.background || background
-			ch.stopped = ch.stopped || stopped
+			ch.background = true
 		}
 	}
 }
 
-// stoppedByParent reports whether stop_agent stopped child id (any owner).
+// stoppedByParent reports whether stop_agent stopped child id.
 func (g *agentRegistry) stoppedByParent(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, kids := range g.byOwner {
-		for _, ch := range kids {
-			if ch.id == id && ch.stopped {
-				return true
-			}
-		}
-	}
-	return false
+	_, ok := g.stopped[id]
+	return ok
 }
 
-func (g *agentRegistry) flags(ch *dispatchedChild) (background, stopped bool) {
+// clearStopped forgets the stopped mark of child id.
+func (g *agentRegistry) clearStopped(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return ch.background, ch.stopped
+	delete(g.stopped, id)
+}
+
+func (g *agentRegistry) isBackground(ch *dispatchedChild) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return ch.background
 }
 
 // registerChild records child as dispatched by r, and snapshots it when its
@@ -161,9 +261,12 @@ func (r *sessionRun) registerChild(child *sessionRun, title string, background b
 			return
 		}
 		snap := r.c.snapshotChild(ch)
-		r.c.agents.mu.Lock()
-		ch.snap, ch.run = snap, nil
-		r.c.agents.mu.Unlock()
+		r.c.agents.setSnapshot(r.idStr, ch, snap)
+		if !r.c.agents.isBackground(ch) {
+			// A blocking child's result is the dispatch answer, never a
+			// delivery: nothing will consume a stopped mark.
+			r.c.agents.clearStopped(child.idStr)
+		}
 	}()
 }
 
@@ -181,14 +284,13 @@ func (c *sessionRunner) agentsDone() <-chan struct{} {
 // markChildBackground notes that r's blocking call for child was detached: it
 // is a background child from here on.
 func (r *sessionRun) markChildBackground(childID string) {
-	r.c.agents.setFlags(r.idStr, childID, true, false)
+	r.c.agents.markBackground(r.idStr, childID)
 }
 
 // snapshotChild reads a finished child's run into a snapshot.
 func (c *sessionRunner) snapshotChild(ch *dispatchedChild) *agentSnapshot {
 	info, text, truncated := ch.run.agentView(ch, c.now())
-	bg, _ := c.agents.flags(ch)
-	info.Background = bg
+	info.Background = c.agents.isBackground(ch)
 	return &agentSnapshot{info: info, text: text, truncated: truncated, ended: c.now()}
 }
 
@@ -206,14 +308,18 @@ func (r *sessionRun) agentView(ch *dispatchedChild, now time.Time) (*harnessv1.A
 	if ended {
 		res := &harnessv1.DispatchResult{}
 		r.dispatchOutcome(res)
+		// Classified before worktreeOutcome appends its note to the error.
+		stopped := r.stoppedOutcome()
 		r.worktreeOutcome(res)
 		info.Branch, info.Head = res.GetBranch(), res.GetHead()
 		text = res.GetText()
 		switch {
 		case res.GetError() == "":
 			info.State = "finished"
-		case res.GetError() == childStoppedError:
-			info.State, info.Error = "stopped", res.GetError()
+		case stopped:
+			// The worktree note stays in the text.
+			info.State, info.Error = "stopped", childStoppedError
+			text = strings.TrimSpace(strings.TrimPrefix(res.GetError(), childStoppedError))
 		default:
 			info.State, info.Error, text = "failed", res.GetError(), ""
 		}
@@ -272,7 +378,7 @@ func (c *sessionRunner) childInfo(ch *dispatchedChild) (*harnessv1.AgentInfo, st
 	c.agents.mu.Lock()
 	snap, run := ch.snap, ch.run
 	c.agents.mu.Unlock()
-	bg, _ := c.agents.flags(ch)
+	bg := c.agents.isBackground(ch)
 	if snap != nil {
 		return proto.Clone(snap.info).(*harnessv1.AgentInfo), snap.text, snap.truncated
 	}
@@ -369,31 +475,58 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 	if ch == nil {
 		return agentRefusal(sid)
 	}
+	// The finished check and the stopped mark are one step under the
+	// registry lock, which the delivery check reads.
 	r.c.agents.mu.Lock()
 	run := ch.run
-	r.c.agents.mu.Unlock()
-	var note string
-	if run == nil {
-		note = "the sub-agent had already ended, so nothing was stopped."
-	} else {
+	finished := run == nil
+	if run != nil {
 		select {
 		case <-run.finished:
-			note = "the sub-agent had already ended, so nothing was stopped."
+			finished = true
 		default:
-			r.c.agents.setFlags(r.idStr, sid, false, true)
-			run.requestStop()
-			t := time.NewTimer(2 * r.c.stopTimeout)
-			select {
-			case <-run.finished:
-				note = stopAgentSent
-			case <-t.C:
-				run.cancel()
-				r.log.Error("session: a sub-agent did not stop in time", zap.String("child_id", sid))
-				note = "the stop was requested but the sub-agent had not ended in time; it was cancelled. " + stopAgentSent
+			if r.c.agents.stopped == nil {
+				r.c.agents.stopped = map[string]struct{}{}
 			}
-			t.Stop()
+			r.c.agents.stopped[sid] = struct{}{}
+		}
+	}
+	r.c.agents.mu.Unlock()
+	var note string
+	if finished {
+		note = agentAlreadyFinished
+	} else {
+		run.requestStop()
+		t := time.NewTimer(2 * r.c.stopTimeout)
+		select {
+		case <-run.finished:
+			note = stopAgentSent
+		case <-t.C:
+			run.cancel()
+			r.log.Error("session: a sub-agent did not stop in time", zap.String("child_id", sid))
+			note = "the stop was requested but the sub-agent had not ended in time; it was cancelled. " + stopAgentSent
+		}
+		t.Stop()
+		if !run.stoppedOutcome() {
+			// It ended on its own as the stop arrived: its result stands and
+			// is delivered as usual.
+			note = agentFinishedFirst
 		}
 	}
 	info, _, _ := r.c.childInfo(ch)
 	return &harnessv1.AgentsResult{Agents: []*harnessv1.AgentInfo{info}, Text: note}
+}
+
+// stoppedOutcome reports whether this finished run's outcome is a stop, the
+// case dispatchOutcome reports as childStoppedError (same precedence).
+func (r *sessionRun) stoppedOutcome() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.prompts) > 0 {
+		first := r.prompts[0]
+		if first.done && (first.ok || first.turnError != "") {
+			return false
+		}
+	}
+	return r.endReason != SessionEndOutOfMemory && r.userStopped
 }

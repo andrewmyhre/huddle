@@ -613,6 +613,7 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 	r.c.wg.Add(1)
 	go func() {
 		defer r.c.wg.Done()
+		defer r.c.agents.clearStopped(child.idStr)
 		select {
 		case <-child.finished:
 		case <-r.ctx.Done():
@@ -621,6 +622,13 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 			return
 		}
 		if r.childrenEnding() {
+			return
+		}
+		if r.c.agents.stoppedByParent(child.idStr) && child.stoppedOutcome() {
+			// The parent stopped this child with stop_agent (IMM-3097): the
+			// stop's own answer was its word on it, so nothing more is sent.
+			// A child that finished on its own as the stop arrived is
+			// delivered.
 			return
 		}
 		res := &harnessv1.DispatchResult{}
@@ -675,11 +683,6 @@ func (c *sessionRunner) deliverSubagentResult(parent *sessionRun, childID, text 
 	}
 	if childID == "" && text == "" {
 		parent.log.Warn("session: an empty sub-agent result was not delivered")
-		return
-	}
-	if c.agents.stoppedByParent(childID) {
-		// The parent stopped this child with stop_agent (IMM-3097): the
-		// stop's own answer was its word on it, so nothing more is sent.
 		return
 	}
 	delay := c.subagentDeliveryDelay
