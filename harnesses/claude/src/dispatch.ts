@@ -22,8 +22,9 @@
 // entry stays, marked detaching, until the server answers with a
 // dispatch_result { detached }; a hub reconnect resends the detach, and a
 // result that arrives while detaching is not dropped, the resent detach has
-// the server deliver it to the parent as a new message. A call with background: true is answered by the server at once
-// with the child's id and title, so the turn can end. A hub stream ending and reconnecting does NOT end a
+// the server deliver it to the parent as a new message. A call in the background (the default, IMM-3103, except for a session that
+// cannot detach, a dispatched child, which blocks by default) is answered by the
+// server at once with the child's id and title, so the turn can end. A hub stream ending and reconnecting does NOT end a
 // call: the server's dispatch wait survives a reconnect and answers on the
 // current stream (harness/hub Session.RespondDispatch), so the result still
 // arrives on the new one.
@@ -53,12 +54,14 @@ export const DISPATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const TOOL_USE_ID_META = 'claudecode/toolUseId';
 
 export const DISPATCH_TOOL_DESCRIPTION =
-  'Run a sub-agent in its own pod and return its final reply. The sub-agent works on the same project in a separate workspace, ' +
+  'Run a sub-agent in its own pod. The sub-agent works on the same project in a separate workspace, ' +
   'with its own memory and cpu limits, so a heavy task cannot take this session down. Give it a complete, self-contained prompt: ' +
-  'it sees none of this conversation. This call waits until the sub-agent finishes. Several calls in one message run in parallel. ' +
+  'it sees none of this conversation. By default the call returns at once with the sub-agent\'s session id and title and the sub-agent runs in the background: ' +
+  'tell the person what you started and end your turn. When the sub-agent finishes, its result arrives as a new message starting "[Sub-agent finished]", which starts a new turn; ' +
+  'messages from people are answered in the meantime, and a person\'s message does not stop the sub-agent. ' +
+  'Set background: false to wait for the sub-agent and get its final reply in this call: use it only when you need the result within the same turn and the wait is short. ' +
+  'A session that is itself a sub-agent cannot dispatch in the background, so for it the call waits by default. Several blocking calls in one message run in parallel. ' +
   'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later. ' +
-  'Set background: true to return at once with the sub-agent\'s session id and title instead of waiting: your turn can then end, and when the sub-agent finishes its result arrives as a new message starting "[Sub-agent finished]", which starts a new turn. ' +
-  'Use it for long work you do not need to wait for. If a person sends a new message while a call is waiting, the sub-agent is not stopped: it carries on in the background and its result arrives the same way (a Cancel turn does stop it). A session that is itself a sub-agent cannot dispatch in the background. ' +
   'A sub-agent has its own /repos that you cannot see: if it changed code there, tell it to push its branch to origin before it ends and to report the branch and head, then git fetch to see it.';
 
 /** What a dispatch call asks for, from the model's tool input. */
@@ -72,7 +75,7 @@ export interface DispatchInput {
   /** The provider (id or name) and model the sub-agent runs; omitted means this session's (IMM-2882). */
   provider?: string;
   model?: string;
-  /** Return at once with the child's session id and title; its result arrives later as a new message (IMM-3096). */
+  /** Return at once with the child's session id and title; its result arrives later as a new message (IMM-3096). Omitted: true, or false when the session cannot detach (IMM-3103). */
   background?: boolean;
 }
 
@@ -194,11 +197,16 @@ export class DispatchBroker {
     if (prompt === '') return Promise.resolve({ ok: false, error: DISPATCH_EMPTY_PROMPT_REASON });
     const profile = input.profile?.trim() ?? '';
     if (signal?.aborted) return Promise.resolve({ ok: false, error: DISPATCH_CANCELLED_REASON });
+    // Background is the default (IMM-3103), except for a session that cannot
+    // receive the result: a dispatched child (canDetach false) keeps blocking,
+    // because the server refuses it a background dispatch. An explicit true is
+    // sent as asked and the server refuses it there, as before.
+    const background = input.background ?? this.canDetach;
     const requestId = this.newId();
     return new Promise<DispatchOutcome>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const entry: Pending = {
-        background: input.background === true,
+        background,
         settle: (o) => {
           if (timer) clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
@@ -238,7 +246,7 @@ export class DispatchBroker {
         profile,
         provider: input.provider ?? '',
         model: input.model ?? '',
-        background: input.background === true,
+        background,
       });
       let sent = false;
       try {
@@ -427,7 +435,7 @@ export function createDispatchServer(broker: DispatchBroker): McpSdkServerConfig
       image: z.string().optional().describe('The id of a harness image the project allows, for a task that needs different tooling. Omit it to use this session\'s image.'),
       model: z.string().optional().describe('The model the sub-agent runs, when it should differ from this session\'s. The project must allow it; a refused model fails the call. Omit it to use this session\'s model.'),
       provider: z.string().optional().describe('The id or name of the provider the sub-agent runs on, when it should differ from this session\'s. Needs model too. Omit both to use this session\'s.'),
-      background: z.boolean().optional().describe('Return at once with the sub-agent\'s session id instead of waiting for it. Its result arrives later as a new message that starts a new turn. Default false.'),
+      background: z.boolean().optional().describe('Default true (false for a session that is itself a sub-agent): return at once with the sub-agent\'s session id, end your turn, and its result arrives later as a new message that starts a new turn. Pass false to wait for the result in this call, only when you need it in this turn and the wait is short.'),
       profile: z.string().optional().describe('The name of a profile for the sub-agent, such as "coder" or "reviewer". The server resolves it to the model, tools and system prompt your project set for that role, and refuses an unknown name with the names available. A profile child gets no MCP servers, no skills and no sub-agents of its own. Omit it for the default launch.'),
     },
     (args, extra) => runDispatchTool(broker, args, extra),
