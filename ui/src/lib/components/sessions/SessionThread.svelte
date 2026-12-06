@@ -533,7 +533,7 @@
 		<!-- The stream status: what the stream is doing, at the bottom of it (IMM-2854). -->
 		<StreamStatus {s} />
 		{#if projectFiles}
-			<BackgroundAgents {kids} events={s.events} projectID={projectFiles.projectID} client={ctrl.apiClient} onopenchild={(id) => switchTabs(openTab(tabs, id, s.view))} />
+			<BackgroundAgents {kids} events={s.events} clockOffset={s.clockOffset} projectID={projectFiles.projectID} client={ctrl.apiClient} onopenchild={(id) => switchTabs(openTab(tabs, id, s.view))} />
 		{/if}
 	</div>
 

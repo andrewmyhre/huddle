@@ -1,11 +1,21 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { SubAgentResult } from '$lib/subagentMessage';
 
 	/**
 	 * A finished background sub-agent's result (IMM-3098): its own compact card, never a person's message. The reply is
 	 * collapsed until asked for; the title opens the child (its agent tab).
 	 */
-	let { result, onopenchild }: { result: SubAgentResult; onopenchild?: (id: string) => void } = $props();
+	let {
+		result,
+		onopenchild,
+		meta
+	}: {
+		result: SubAgentResult;
+		onopenchild?: (id: string) => void;
+		/** The message's own clock, turn badge and line actions, which the stream renders (a queued result shows as queued). */
+		meta?: Snippet;
+	} = $props();
 
 	let open = $state(false);
 	const outcome = $derived(result.outcome ? ` (${result.outcome})` : '');
@@ -13,6 +23,7 @@
 
 <div class="card" data-testid="subagent-card" data-outcome={result.outcome || undefined}>
 	<div class="head">
+		{#if meta}{@render meta()}{/if}
 		<span class="label">Sub-agent finished:</span>
 		{#if onopenchild}
 			<button type="button" class="link" aria-label={`Open ${result.title}`} onclick={() => onopenchild(result.childID)}>{result.title}</button>
