@@ -506,4 +506,23 @@ describe('no signed-in user (IMM-3078)', () => {
 		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
 		expect(screen.queryByText('Loading the project…')).toBeNull();
 	});
+
+	it('remembers the shared link, so sign-in comes back to it', async () => {
+		at('research', '?tab=files&file=docs%2Fa.md');
+		orgSelection.clear();
+		orgSelection.markSignedOut();
+		render(Page);
+		const link = await screen.findByRole('link', { name: 'Sign in with Google' });
+		expect(listProjects).not.toHaveBeenCalled();
+		link.addEventListener('click', (e) => e.preventDefault());
+		link.click();
+		expect(JSON.parse(sessionStorage.getItem('huddle.signInReturn') ?? '{}').path).toBe('/projects/research?tab=files&file=docs%2Fa.md');
+	});
+
+	it('still waits quietly while it is not known yet who is signed in', async () => {
+		orgSelection.clear();
+		render(Page);
+		expect(screen.getByText('Loading the project…')).toBeTruthy();
+		expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
+	});
 });
