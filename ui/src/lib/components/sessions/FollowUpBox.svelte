@@ -35,8 +35,7 @@
 		optionsOpen = $bindable(false),
 		people,
 		meID,
-		goal,
-		parentTitle = ''
+		goal
 	}: {
 		ctrl: SessionController;
 		s: Conv;
@@ -126,10 +125,14 @@
 			This session failed and cannot take more messages. Its stream is above; start a new session to continue the work.
 		</p>
 	{:else if s.session.single_reply}
-		<!-- A dispatched sub-agent answers its one task and takes no follow-up (the server answers 409, IMM-3101): say so, rather than offer a box that sends nowhere. -->
-		<p class="failed-note" role="status" data-testid="single-reply-note">
-			This sub-agent answers one task and takes no more messages. To follow up, message its parent session{#if parentTitle}, {parentTitle}{/if}.
-		</p>
+		<!-- The server refuses a message to a single-reply session (409): say so rather than offer a box that sends nowhere. A dispatched sub-agent takes messages once its first result is with its parent (IMM-3101), so until then this is a wait, not a refusal. Static text: no role="status". -->
+		{#if !s.session.parent_session_id}
+			<p class="failed-note" data-testid="single-reply-note">This conversation takes one message.</p>
+		{:else if s.session.status === 'running' || s.session.status === 'queued'}
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent is working on its task. You can message it once it has replied.</p>
+		{:else}
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent ended before it replied, so it takes no messages.</p>
+		{/if}
 	{:else if reopenable(s)}
 		<!-- A stopped session takes no message (the server answers 409): Resume reopens it from here (IMM-2641). -->
 		<p class="resume-note" data-testid="resume-note">

@@ -584,6 +584,18 @@ func (m *memConvDB) RedirectSession(_ context.Context, a sqlc.RedirectSessionPar
 }
 
 // SetSessionBranch is the query's: fenced on the generation, stored as sent.
+func (m *memConvDB) ClearChildSingleReply(_ context.Context, id pgtype.UUID) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.convs[id]
+	if !ok || !c.SingleReply || !c.ParentSessionID.Valid {
+		return 0, nil
+	}
+	c.SingleReply = false
+	m.convs[id] = c
+	return 1, nil
+}
+
 func (m *memConvDB) SetSessionBranch(_ context.Context, a sqlc.SetSessionBranchParams) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

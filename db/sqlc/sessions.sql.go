@@ -3141,6 +3141,27 @@ func (q *Queries) SessionHasEventsBefore(ctx context.Context, arg SessionHasEven
 	return has_older, err
 }
 
+const clearChildSingleReply = `-- name: ClearChildSingleReply :execrows
+UPDATE sessions
+SET single_reply = false
+WHERE id = $1
+  AND single_reply
+  AND parent_session_id IS NOT NULL
+`
+
+// A dispatched child's first result has been handed to its parent (IMM-3101):
+// it is an ordinary session from here, so it takes messages and resumes like
+// one. Only a child (a session with a parent) and only while the flag is
+// set: 0 rows otherwise, so a repeat is harmless. The generation is left
+// alone: no run is superseded by this.
+func (q *Queries) ClearChildSingleReply(ctx context.Context, sessionID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, clearChildSingleReply, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setSessionBranch = `-- name: SetSessionBranch :execrows
 WITH fence AS (
     SELECT c.id

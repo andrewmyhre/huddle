@@ -40,6 +40,8 @@ type sessionQueries interface {
 	sessionStore
 	// IMM-2606, sessionparticipants.go.
 	participantQueries
+	// IMM-3101, sessiondispatch.go: a dispatched child takes messages once its first result is handed over.
+	ClearChildSingleReply(ctx context.Context, sessionID pgtype.UUID) (int64, error)
 	// IMM-2581, permissionmode.go.
 	SetSessionPermissionMode(ctx context.Context, arg sqlc.SetSessionPermissionModeParams) (sqlc.SetSessionPermissionModeRow, error)
 	InheritPermissionMode(ctx context.Context, arg sqlc.InheritPermissionModeParams) error
@@ -553,6 +555,7 @@ func (a *SessionAPI) Start(ctx context.Context, launcher LabLauncher) error {
 	// before the runner can launch anything, so no run reads it unsynchronised.
 	a.runner.launchChild = a.dispatchChild
 	a.runner.deliverSubagent = a.deliverSubagentResult
+	a.runner.openChild = a.openChild
 	if err := a.runner.Start(ctx, launcher); err != nil {
 		return err
 	}

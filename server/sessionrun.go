@@ -275,7 +275,11 @@ type sessionRunner struct {
 	// parent session as a new prompt (IMM-3096, SessionAPI.deliverSubagentResult);
 	// the API sets it. Nil: nothing is delivered. subagentDeliveryDelay is the
 	// wait between attempts (zero: the default).
-	deliverSubagent       func(ctx context.Context, parentID, childID, text string) error
+	deliverSubagent func(ctx context.Context, parentID, childID, text string) error
+	// openChild makes a dispatched child an ordinary session once its first
+	// result is handed to its parent (IMM-3101, SessionAPI.openChild); the API
+	// sets it. Nil: nothing changes.
+	openChild             func(ctx context.Context, childID string)
 	subagentDeliveryDelay time.Duration
 	// mcp answers the harness's MCP requests (IMM-2675, mcpproxy.go); the
 	// API sets it before Start. Nil: every request is refused.

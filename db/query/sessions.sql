@@ -1304,6 +1304,18 @@ WITH up AS (
 )
 SELECT up.id, up.project_id, up.created_by, up.title, up.harness_kind, up.provider_id, up.provider_name, up.model, up.status, up.summary, up.created_at, up.updated_at, up.generation, up.single_reply, up.unattended, up.idempotency_key, up.request_hash, up.image_id, up.image_reference, up.parent_session_id, up.parent_tool_call_id, up.depth, up.subscription_id FROM up;
 
+-- name: ClearChildSingleReply :execrows
+-- A dispatched child's first result has been handed to its parent (IMM-3101):
+-- it is an ordinary session from here, so it takes messages and resumes like
+-- one. Only a child (a session with a parent) and only while the flag is
+-- set: 0 rows otherwise, so a repeat is harmless. The generation is left
+-- alone: no run is superseded by this.
+UPDATE sessions
+SET single_reply = false
+WHERE id = sqlc.arg(session_id)
+  AND single_reply
+  AND parent_session_id IS NOT NULL;
+
 -- name: SetSessionBranch :execrows
 -- The branch a session's harness reports (IMM-2952), fenced like
 -- AppendSessionEvents: 0 rows when the run has been superseded or the session

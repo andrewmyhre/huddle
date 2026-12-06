@@ -214,6 +214,12 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 	go func() {
 		defer r.c.wg.Done()
 		res := r.dispatchOne(req)
+		r.mu.Lock()
+		answered := ""
+		if call := r.dispatching[id]; call != nil {
+			answered = call.answered
+		}
+		r.mu.Unlock()
 		// The blocking result is sent only if no detach reached the request
 		// first (IMM-3096); the check and the table's removal are one critical
 		// section, as detachDispatch's is, so a detach lands on one side of it.
@@ -222,6 +228,9 @@ func (r *sessionRun) serveDispatch(sess LabSession, req *harnessv1.DispatchReque
 		if deliver != nil {
 			r.c.deliverSubagentResult(r, deliver.childID, deliver.text)
 		}
+		// The child's first result is with the parent (answered on the tool
+		// call, or delivered by the detach that crossed it).
+		r.c.openChildSession(r, answered)
 	}()
 }
 
@@ -385,6 +394,10 @@ type dispatchCall struct {
 	background     bool
 	childID, title string
 	final          *harnessv1.DispatchResult
+	// answered is the child whose own outcome a blocking wait has read
+	// (IMM-3101): its first result is on its way to the parent as the tool
+	// call's answer, after which the child takes messages.
+	answered string
 }
 
 // subagentSubjectPrefix starts the created_by of a message a finished
@@ -653,6 +666,9 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 			return
 		}
 		if r.childrenEnding() {
+			// Skipped: the parent is ending, so the result goes nowhere, and the
+			// child's first turn is over all the same (IMM-3101).
+			r.c.openChildSession(r, child.idStr)
 			return
 		}
 		res := &harnessv1.DispatchResult{}
@@ -660,7 +676,20 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 		child.worktreeOutcome(res)
 		text := subagentResultText(title, child.idStr, res)
 		r.c.deliverSubagentResult(r, child.idStr, text)
+		r.c.openChildSession(r, child.idStr)
 	}()
+}
+
+// openChildSession makes the child a session that takes messages (IMM-3101),
+// once its first result has been handed to parent: answered on the blocking
+// tool call, or delivered or skipped as a "[Sub-agent finished]" message. The
+// result is delivered once, for the first turn only: the watcher and the
+// blocking wait belong to the first run, and a resumed child has neither.
+func (c *sessionRunner) openChildSession(parent *sessionRun, childID string) {
+	if childID == "" || c.openChild == nil {
+		return
+	}
+	c.openChild(context.WithoutCancel(parent.ctx), childID)
 }
 
 // childrenEnding reports whether this run is stopping its children or ending,
@@ -787,6 +816,11 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 	}
 	child.dispatchOutcome(res)
 	child.worktreeOutcome(res)
+	r.mu.Lock()
+	if call := r.dispatching[id]; call != nil {
+		call.answered = child.idStr
+	}
+	r.mu.Unlock()
 	// Kept as the child's own outcome: the slot the caller takes back may
 	// replace res with an error, and a detach that crosses the answer must
 	// still deliver the child's result.
@@ -1243,4 +1277,20 @@ func (a *SessionAPI) deliverSubagentResult(ctx context.Context, parentID, childI
 		return err
 	}
 	return errSessionBusy
+}
+
+// openChild clears a dispatched child's single_reply flag (IMM-3101): its
+// first result is with its parent, so it is an ordinary session from here and
+// a message to it resumes it like any other. Persisted, so it survives a
+// restart. A failure is logged: the child stays single-reply, as it was.
+func (a *SessionAPI) openChild(ctx context.Context, childID string) {
+	id, err := parseUUID(childID)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := a.q.ClearChildSingleReply(ctx, id); err != nil {
+		a.log.Warn("session: a finished sub-agent could not be opened to messages", zap.String("child_id", childID), zap.Error(err))
+	}
 }

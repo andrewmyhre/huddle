@@ -109,6 +109,12 @@ type Querier interface {
 	// is unexpired, and stamps the attempt in the same statement, so two resends
 	// at once send one email (IMM-2690).
 	ClaimInvitationResend(ctx context.Context, arg ClaimInvitationResendParams) (pgtype.UUID, error)
+	// A dispatched child's first result has been handed to its parent (IMM-3101):
+	// it is an ordinary session from here, so it takes messages and resumes like
+	// one. Only a child (a session with a parent) and only while the flag is
+	// set: 0 rows otherwise, so a repeat is harmless. The generation is left
+	// alone: no run is superseded by this.
+	ClearChildSingleReply(ctx context.Context, sessionID pgtype.UUID) (int64, error)
 	// Run before SetClaudeSubscriptionDefault, so the partial unique index never sees two.
 	ClearClaudeSubscriptionDefault(ctx context.Context, ownerUserID string) (int64, error)
 	// The GitHub App installation an organization holds, changed by GitHub's own

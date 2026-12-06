@@ -1,0 +1,125 @@
+package server
+
+import (
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// holdChild makes the rig's child sessions keep their first turn open until
+// release is called: the child's harness session and prompt id are kept.
+func holdChild(rig *dispatchAPIRig) (release func()) {
+	var mu sync.Mutex
+	var held []func()
+	inner := rig.launcher.onPrompt
+	rig.launcher.onPrompt = func(s *fakeLabSession, promptID string) {
+		if l := s.promptList(); len(l) == 1 && strings.Contains(l[0], "|stall child") {
+			mu.Lock()
+			held = append(held, func() { inner(s, promptID) })
+			mu.Unlock()
+			return
+		}
+		inner(s, promptID)
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, f := range held {
+			f()
+		}
+		held = nil
+	}
+}
+
+func (rig *dispatchAPIRig) finishedMessages(t *testing.T) int {
+	n := 0
+	for _, m := range rig.messages(t, rig.parent.ID) {
+		if strings.HasPrefix(m.Message, "[Sub-agent finished]") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestDispatchedChildTakesMessagesOnceItsResultIsHandedOver (IMM-3101): a send
+// to a dispatched child is refused while its first turn is pending, so the
+// parent's dispatch is never disturbed. Once its result is delivered to the
+// parent the child is an ordinary session (single_reply cleared in the
+// store): Resume reopens it, a message resumes it in its own harness, and the
+// parent gets no second result.
+// Kills: refusing every message to a child; clearing the flag before the
+// result is handed over; delivering the resumed run's end to the parent.
+func TestDispatchedChildTakesMessagesOnceItsResultIsHandedOver(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchAPIRig(t, nil)
+	release := holdChild(rig)
+	sendBackground(rig.ps, "d1", "stall child")
+	rig.ps.waitResult(t, "d1")
+	child := rig.child(t)
+	cid := uuidString(child.ID)
+	if !child.SingleReply {
+		t.Fatal("a dispatched child starts single-reply")
+	}
+	if rec := rig.send(t, cid, "push your branch"); rec.Code != http.StatusConflict {
+		t.Fatalf("send before the first reply = %d: %s, want 409", rec.Code, rec.Body)
+	}
+	if rec := rig.resumeConv(t, cid); rec.Code != http.StatusOK && rec.Code != http.StatusConflict {
+		t.Fatalf("resume before the first reply = %d", rec.Code)
+	}
+	release()
+	waitUntil(t, "the result in the parent", func() bool { return rig.finishedMessages(t) == 1 })
+	waitUntil(t, "the child opened to messages", func() bool { return !rig.child(t).SingleReply })
+	waitUntil(t, "the child's run to end", func() bool { return rig.api.runner.activeSession(cid) == nil })
+	if rec := rig.resumeConv(t, cid); rec.Code != http.StatusOK {
+		t.Fatalf("resume after the first reply = %d: %s", rec.Code, rec.Body)
+	}
+	launched := len(rig.launcher.all())
+	if rec := rig.send(t, cid, "push your branch"); rec.Code != http.StatusAccepted {
+		t.Fatalf("send after the first reply = %d: %s, want 202", rec.Code, rec.Body)
+	}
+	waitUntil(t, "the child's harness relaunched", func() bool { return len(rig.launcher.all()) == launched+1 })
+	waitUntil(t, "the resumed child's turn", func() bool {
+		ps := rig.launcher.all()[launched].promptList()
+		return len(ps) == 1 && strings.Contains(ps[0], "push your branch")
+	})
+	waitUntil(t, "the resumed run to end its turn", func() bool {
+		for _, m := range rig.messages(t, cid) {
+			if m.Message == "push your branch" {
+				return true
+			}
+		}
+		return false
+	})
+	if n := rig.finishedMessages(t); n != 1 {
+		t.Errorf("the parent holds %d [Sub-agent finished] messages, want 1", n)
+	}
+	if n := len(rig.ps.promptList()); n != 2 {
+		t.Errorf("the parent's harness got %d prompts, want 2 (its task and the one result)", n)
+	}
+	if got := rig.child(t); got.SingleReply {
+		t.Error("the stored child is single-reply again")
+	}
+}
+
+// TestChildOpenIsPersisted (IMM-3101): the child's openness is in the store,
+// not in a run, so a restarted server (a new runner over the same rows) still
+// sends to it, and a root session is untouched by it.
+func TestChildOpenIsPersisted(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchAPIRig(t, nil)
+	sendBackground(rig.ps, "d1", "work")
+	rig.ps.waitResult(t, "d1")
+	cid := uuidString(rig.child(t).ID)
+	waitUntil(t, "the child opened", func() bool { return !rig.child(t).SingleReply })
+	rig.db.mu.Lock()
+	row := rig.db.convs[mustUUID(t, cid)]
+	rig.db.mu.Unlock()
+	if row.SingleReply {
+		t.Fatal("the row still says single_reply")
+	}
+	n, err := rig.db.ClearChildSingleReply(t.Context(), mustUUID(t, rig.parent.ID))
+	if err != nil || n != 0 {
+		t.Errorf("clearing a session with no parent = %d, %v; want 0 rows", n, err)
+	}
+}
