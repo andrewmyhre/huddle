@@ -12,6 +12,21 @@ beforeEach(() => {
 	orgSelection.clear();
 });
 
+describe('orgSelection no user (IMM-3078)', () => {
+	it('records signed out and /me failed, and clear and load reset it', () => {
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.markSignedOut();
+		expect(orgSelection.noUser).toBe('signed-out');
+		orgSelection.markMeFailed();
+		expect(orgSelection.noUser).toBe('me-failed');
+		orgSelection.clear();
+		expect(orgSelection.noUser).toBeNull();
+		orgSelection.markMeFailed();
+		orgSelection.load('u1', [a]);
+		expect(orgSelection.noUser).toBeNull();
+	});
+});
+
 describe('orgSelection (IMM-2599)', () => {
 	it('selects the only organization without asking', () => {
 		orgSelection.load('u1', [a]);

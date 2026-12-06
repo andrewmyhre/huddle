@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ApiError, getMe, getProject, listProjects, projectAccess, type Me, type Project } from '$lib/api';
+	import { ApiError, SIGN_IN_PATH, getMe, getProject, listProjects, projectAccess, type Me, type Project } from '$lib/api';
 	import BarTitle from '$lib/components/BarTitle.svelte';
 	import { narrow } from '$lib/narrow.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
@@ -125,7 +125,15 @@
 <ProjectsMenuPane />
 
 <div class="stack">
-	{#if loading}
+	{#if orgSelection.noUser === 'signed-out'}
+		<!-- IMM-3078: the shell found nobody signed in, so the load would wait for organizations that never come. -->
+		<p role="status">You are not signed in.</p>
+		<!-- A full page load: sign-in is a server redirect, not an app route. The auth API has no return-to. -->
+		<a class="button" href={SIGN_IN_PATH} data-sveltekit-reload>Sign in with Google</a>
+	{:else if orgSelection.noUser === 'me-failed'}
+		<p class="error" role="alert">Could not reach Huddle. Try again.</p>
+		<button class="button" type="button" onclick={() => location.reload()}>Retry</button>
+	{:else if loading}
 		<p role="status">Loading the project…</p>
 	{:else if error}
 		<p class="error" role="alert">{error}</p>
