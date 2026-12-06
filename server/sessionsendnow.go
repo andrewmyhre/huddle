@@ -120,7 +120,7 @@ func (r *sessionRun) sendNow(ctx context.Context, n int) (ConversationMessage, e
 	r.interrupting = turnID
 	out := sessionMessageFromPrompt(r.prompts[idx].api())
 	r.mu.Unlock()
-	switch err := r.interruptTurn(ctx, turnID); {
+	switch err := r.interruptTurn(ctx, turnID, true); {
 	case err == nil, errors.Is(err, errNoOpenTurn):
 		// The turn finished by itself meanwhile: the message goes next all
 		// the same (its completion lifted the hold).

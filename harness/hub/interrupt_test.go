@@ -34,7 +34,16 @@ func TestInterruptTurn(t *testing.T) {
 		t.Fatalf("InterruptTurn: %v", err)
 	}
 	got := recvTo(t, s, 2*time.Second)
-	if it := got.GetInterruptTurn(); it == nil || it.GetTurnId() != "turn-1" {
-		t.Fatalf("message on stream = %v, want InterruptTurn turn-1", got)
+	if it := got.GetInterruptTurn(); it == nil || it.GetTurnId() != "turn-1" || it.GetDetachChildren() {
+		t.Fatalf("message on stream = %v, want InterruptTurn turn-1 that cancels children", got)
+	}
+
+	// A send now keeps the turn's sub-agents running (IMM-3096).
+	if err := sess.InterruptTurnDetaching(context.Background(), "turn-2"); err != nil {
+		t.Fatalf("InterruptTurnDetaching: %v", err)
+	}
+	got = recvTo(t, s, 2*time.Second)
+	if it := got.GetInterruptTurn(); it == nil || it.GetTurnId() != "turn-2" || !it.GetDetachChildren() {
+		t.Fatalf("message on stream = %v, want InterruptTurn turn-2 detaching children", got)
 	}
 }

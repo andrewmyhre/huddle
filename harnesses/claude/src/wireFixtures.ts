@@ -26,6 +26,7 @@ import {
   CompactionTrigger,
   CompactContextSchema,
   DispatchCancelSchema,
+  DispatchDetachSchema,
   DispatchRequestedSchema,
   BranchReportSchema,
   RepoCloneReportSchema,
@@ -543,7 +544,12 @@ export const wireFixtures: Record<string, WireFixture> = {
 
   'dispatch-requested': fromHarness({
     case: 'dispatchRequested',
-    value: create(DispatchRequestedSchema, { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder' }),
+    value: create(DispatchRequestedSchema, { requestId: 'dispatch-1', toolCallId: 'tool-1', prompt: 'review the diff', agentType: 'reviewer', image: 'img-1', provider: 'local', model: 'qwen3', profile: 'coder', background: true }),
+  }),
+
+  'dispatch-detach': fromHarness({
+    case: 'dispatchDetach',
+    value: create(DispatchDetachSchema, { requestId: 'dispatch-1' }),
   }),
 
   'dispatch-cancel': fromHarness({
@@ -762,12 +768,12 @@ export const wireFixtures: Record<string, WireFixture> = {
 
   'interrupt-turn': toHarness({
     case: 'interruptTurn',
-    value: create(InterruptTurnSchema, { turnId: 'turn-1' }),
+    value: create(InterruptTurnSchema, { turnId: 'turn-1', detachChildren: true }),
   }),
 
   'dispatch-result': toHarness({
     case: 'dispatchResult',
-    value: create(DispatchResultSchema, { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123' }),
+    value: create(DispatchResultSchema, { requestId: 'dispatch-1', text: 'two findings', error: 'none', branch: 'huddle/c1', head: 'abc123', childSessionId: 'c1', childTitle: 'reviewer', detached: true }),
   }),
 
   'mcp-list-tools': fromHarness({

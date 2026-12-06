@@ -10,6 +10,7 @@ import {
   HarnessHub,
   type AgentEvent,
   DispatchCancelSchema,
+  DispatchDetachSchema,
   McpCancelSchema,
   type McpCallTool,
   type McpCallToolResult,
@@ -114,6 +115,12 @@ export interface HubOptions {
    * broker settles the pending call. An unknown request id is dropped there.
    */
   onDispatchResult?: (r: DispatchResult) => void;
+  /**
+   * Called each time the hub accepts a stream (its Attached), on the first and
+   * on every reconnect. The dispatch broker resends the detaches the server has
+   * not answered (IMM-3096).
+   */
+  onAttached?: () => void;
   /** The server's answers to MCP proxy requests (IMM-2676); the MCP broker settles the pending calls. */
   onMcpListToolsResult?: (r: McpListToolsResult) => void;
   onMcpCallToolResult?: (r: McpCallToolResult) => void;
@@ -155,6 +162,7 @@ interface HubResolvedOptions {
   questionRequests: boolean;
   unattended: boolean;
   onDispatchResult?: (r: DispatchResult) => void;
+  onAttached?: () => void;
   onMcpListToolsResult?: (r: McpListToolsResult) => void;
   onMcpCallToolResult?: (r: McpCallToolResult) => void;
   onSkillBundle?: (r: SkillBundle) => void;
@@ -260,6 +268,7 @@ export class HubClient {
       questionRequests: opts.questionRequests ?? false,
       unattended: opts.unattended ?? false,
       onDispatchResult: opts.onDispatchResult,
+      onAttached: opts.onAttached,
       onMcpListToolsResult: opts.onMcpListToolsResult,
       onMcpCallToolResult: opts.onMcpCallToolResult,
       onSkillBundle: opts.onSkillBundle,
@@ -307,6 +316,18 @@ export class HubClient {
     const channel = this.activeChannel;
     if (!channel || this.isClosed) return false;
     return channel.push(create(FromHarnessSchema, { msg: { case: 'dispatchCancel', value: create(DispatchCancelSchema, { requestId }) } }));
+  }
+
+  /**
+   * Leave a dispatch_agent request's child running (IMM-3096): the turn that
+   * waited for it was interrupted, and the server treats the child as a
+   * background child from now on. Best effort, false when there is no live
+   * stream.
+   */
+  sendDispatchDetach(requestId: string): boolean {
+    const channel = this.activeChannel;
+    if (!channel || this.isClosed) return false;
+    return channel.push(create(FromHarnessSchema, { msg: { case: 'dispatchDetach', value: create(DispatchDetachSchema, { requestId }) } }));
   }
 
   /**
@@ -609,6 +630,11 @@ export class HubClient {
           for (const [agentId, seq] of Object.entries(m.msg.value.appliedSeq)) applied.set(agentId, seq);
           inflight = inflight.filter(unconfirmed);
           this.pending = this.pending.filter(unconfirmed);
+          try {
+            this.opts.onAttached?.();
+          } catch {
+            // a callback error must not end the stream
+          }
           continue;
         }
         if (m.msg.case === 'prompt') {

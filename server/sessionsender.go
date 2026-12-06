@@ -92,6 +92,9 @@ func (r *sessionRun) senderLabels(ctx context.Context, subjects []string) map[st
 		switch {
 		case s == "":
 			out[s] = ""
+		case strings.HasPrefix(s, subagentSubjectPrefix):
+			// A finished sub-agent's result (IMM-3096): no sender, no prefix.
+			out[s] = ""
 		case strings.HasPrefix(s, db.TokenSubjectPrefix):
 			out[s] = senderAutomated
 		default:

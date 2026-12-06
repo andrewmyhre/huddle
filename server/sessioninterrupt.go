@@ -40,12 +40,23 @@ type turnInterrupter interface {
 	InterruptTurn(ctx context.Context, turnID string) error
 }
 
+// turnDetachInterrupter is what a LabSession offers to interrupt a turn for a
+// person's new message (send now, IMM-3096): the turn's pending sub-agents
+// are kept running. A session without it is sent the plain InterruptTurn.
+type turnDetachInterrupter interface {
+	InterruptTurnDetaching(ctx context.Context, turnID string) error
+}
+
 // interruptTurn asks the harness to interrupt turn turnID, which must be the
 // turn of a message of this run that has not completed. The harness ignores
 // the request if the turn finished meanwhile, so a race with the turn's own
 // end is harmless; the outcome arrives as the turn's completion on the
 // event stream, not as a return value.
-func (r *sessionRun) interruptTurn(ctx context.Context, turnID string) error {
+//
+// detach says the interrupt is a person's new message (send now), so the
+// harness keeps the turn's sub-agents running (IMM-3096); false is Cancel turn,
+// which stops them.
+func (r *sessionRun) interruptTurn(ctx context.Context, turnID string, detach bool) error {
 	r.mu.Lock()
 	sess, capable, closing := r.session, r.interruptCapable, r.closing
 	open := false
@@ -65,6 +76,9 @@ func (r *sessionRun) interruptTurn(ctx context.Context, turnID string) error {
 	ti, ok := sess.(turnInterrupter)
 	if !capable || !ok {
 		return errInterruptUnsupported
+	}
+	if td, ok := sess.(turnDetachInterrupter); ok && detach {
+		return td.InterruptTurnDetaching(ctx, turnID)
 	}
 	return ti.InterruptTurn(ctx, turnID)
 }

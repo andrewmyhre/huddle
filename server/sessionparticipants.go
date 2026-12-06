@@ -192,10 +192,11 @@ func (a *SessionAPI) isProjectMember(ctx context.Context, sub string, project pg
 }
 
 // validSubject is the shape of a person's id: non-blank, as long as a
-// binding's subject may be, and not a project token's.
+// binding's subject may be, and not a project token's or a sub-agent's
+// (subagentSubjectPrefix, IMM-3096).
 func validSubject(s string) bool {
 	return s != "" && strings.TrimSpace(s) == s && utf8.RuneCountInString(s) <= maxParticipantSubjects &&
-		!strings.HasPrefix(s, "token:") && !strings.ContainsRune(s, 0)
+		!strings.HasPrefix(s, "token:") && !strings.HasPrefix(s, subagentSubjectPrefix) && !strings.ContainsRune(s, 0)
 }
 
 // Participant is one person in a session.

@@ -271,6 +271,12 @@ type sessionRunner struct {
 	// caps (zero fields are the defaults) and reserved the children being
 	// created, both read under mu.
 	launchChild childLauncher
+	// deliverSubagent hands a finished background child's result to its
+	// parent session as a new prompt (IMM-3096, SessionAPI.deliverSubagentResult);
+	// the API sets it. Nil: nothing is delivered. subagentDeliveryDelay is the
+	// wait between attempts (zero: the default).
+	deliverSubagent       func(ctx context.Context, parentID, childID, text string) error
+	subagentDeliveryDelay time.Duration
 	// mcp answers the harness's MCP requests (IMM-2675, mcpproxy.go); the
 	// API sets it before Start. Nil: every request is refused.
 	mcp *mcpProxy
@@ -773,6 +779,10 @@ type sessionRun struct {
 	// dispatching holds the request ids of the harness's dispatch requests
 	// being served (IMM-2653), under mu.
 	dispatching map[string]*dispatchCall
+	// sentDispatches are the newest blocking results sent (IMM-3096), under mu,
+	// oldest first in sentOrder: a detach that crosses a result finds it here.
+	sentDispatches map[string]*sentDispatch
+	sentOrder      []string
 	// mcpAllowed is the set of MCP server names this run may use. It starts
 	// as the launch config's (MCPServersEnv, IMM-2675) and is replaced as a
 	// whole by refreshRunMCP when a server changes (IMM-2774): read it
@@ -812,9 +822,18 @@ type sessionRun struct {
 	// childrenClosed is set, under the runner's mu, once the run has stopped
 	// its children for the last time: no child may launch after it.
 	childrenClosed bool
+	// childrenStopping is set, under mu, once the run stops its children
+	// (a stop, or the run ending), so a child's end is then no news for it
+	// (IMM-3096).
+	childrenStopping bool
 	// firstBy is who sent the launch's first message: the session's
 	// creator, or a resume's sender.
 	firstBy string
+	// starter is the person the run's built-in MCP calls are attributed to
+	// (mail reply-to, an integration's requester). It is firstBy, except that a
+	// resume caused by a finished sub-agent's result (IMM-3096) is no
+	// person's: the session's own author keeps it.
+	starter string
 	// mcpOwner is the owner of the personal MCP servers this run was
 	// launched with (labPlan.mcpOwner); empty when it has none. Unlike firstBy
 	// it does not depend on who sent the launching message.
@@ -1275,7 +1294,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 	env[SessionContextEnv] = launchDoc
 	ctx, cancel := context.WithCancel(base)
 	r := &sessionRun{
-		c: c, id: row.ID, idStr: id, gen: row.Generation, projectID: project, firstBy: row.CreatedBy,
+		c: c, id: row.ID, idStr: id, gen: row.Generation, projectID: project, firstBy: row.CreatedBy, starter: row.CreatedBy,
 		parentID: parentIDOf(row), depth: row.Depth,
 		provider: p.provider.ID, model: p.cfg.Model, launchLimit: p.provider.ConcurrencyLimit, runCap: c.runCapOf(p.provider.RunCapSeconds),
 		providerInline: c.launchInline(p),
@@ -1349,6 +1368,9 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 	if resume != nil {
 		r.resumedFrom, r.seq, r.seqBase = resume.from, resume.lastSeq, resume.lastSeq
 		r.firstBy, r.keepReason = resume.by, resume.keep
+		if !strings.HasPrefix(resume.by, subagentSubjectPrefix) {
+			r.starter = resume.by
+		}
 		r.priorMessages = make([]ConversationMessage, 0, len(resume.messages))
 		for _, m := range resume.messages {
 			r.nBase = max(r.nBase, int(m.N))
@@ -1956,6 +1978,13 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 			if r.serveMCP(sess, m) {
 				// An MCP list or call (IMM-2675): proxied to the remote
 				// server. Not stored.
+				continue
+			}
+			if d := m.GetDispatchDetach(); d != nil {
+				// The turn that waited for a dispatch_agent call was interrupted
+				// (IMM-3096): the child keeps running as a background child. Not
+				// stored.
+				r.detachDispatch(sess, d.GetRequestId())
 				continue
 			}
 			if c := m.GetDispatchCancel(); c != nil {
@@ -2638,6 +2667,9 @@ func (r *sessionRun) slotGranted() {
 func (r *sessionRun) requestStop() bool {
 	r.mu.Lock()
 	ok := r.requestStopLocked()
+	if ok {
+		r.childrenStopping = true
+	}
 	r.mu.Unlock()
 	if ok {
 		// Asked at once, so a child does not wait for the parent's harness to
@@ -2702,6 +2734,9 @@ func (c *sessionRunner) activeChildrenLocked(parent string) []*sessionRun {
 // child's result must also select on that child's own stopReq and ctx, so a
 // stopped child answers the wait instead of leaving it for this bound.
 func (r *sessionRun) stopChildren() {
+	r.mu.Lock()
+	r.childrenStopping = true
+	r.mu.Unlock()
 	gaveUp := map[string]bool{}
 	for {
 		r.c.mu.Lock()

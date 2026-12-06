@@ -173,6 +173,17 @@ message DispatchResult {
   // until then.
   string branch = 4;
   string head = 5;
+  // child_session_id and child_title name the child that was started. They
+  // are set on the immediate answer to a background request (IMM-3096),
+  // which carries no text and no error; empty otherwise.
+  string child_session_id = 6;
+  string child_title = 7;
+  // detached marks the server's answer to a DispatchDetach (IMM-3096), not a
+  // result: sent for every detach, so the harness knows the server has taken
+  // it. text then says what became of the child: kept running, or stopped
+  // (a single-reply session cannot receive a background result). Never with
+  // an error.
+  bool detached = 8;
 }
 
 // CompactContext asks the harness to compact the root agent's context
@@ -238,6 +249,13 @@ message PermissionRule {
 //   - The harness stays up and takes the next prompt.
 message InterruptTurn {
   string turn_id = 1;
+  // detach_children says why the turn is cut (IMM-3096). False (the default,
+  // and what an older server sends) is a cancel: a person pressed Cancel turn,
+  // so the harness cancels the turn's pending dispatch_agent calls and the
+  // server stops their children. True is a send now, a person's new message
+  // overtaking the turn: the pending calls are detached (DispatchDetach) and
+  // their children keep running as background children.
+  bool detach_children = 2;
 }
 
 // Prompt is one user prompt, identified for TurnStarted and TurnCompleted.
@@ -462,7 +480,28 @@ message FromHarness {
     // as the session's one pending proposal and changes nothing until a person
     // approves it.
     GoalProposal goal_proposal = 18;
+    // DispatchDetach leaves a pending DispatchRequested's child running as a
+    // background child (IMM-3096): sent instead of DispatchCancel when the
+    // parent's turn was interrupted by a person.
+    DispatchDetach dispatch_detach = 19;
   }
+}
+
+// DispatchDetach ends the wait of one DispatchRequested of this harness
+// without stopping its child (IMM-3096). The parent's turn was interrupted
+// (a person sent a new message), so the harness settles the tool call itself,
+// and the server keeps the child running and treats it as a background child
+// from then on: its result reaches the parent later as a new prompt. Only the
+// run that sent the request may detach it. The server answers every detach
+// with DispatchResult.detached, and never loses the child's result: when the
+// child had already finished, or its blocking result was being sent, the
+// result reaches the parent as a new prompt instead of the tool call. The
+// harness keeps the request id until the answer, resends the detach after a
+// hub reconnect, and does not drop a result that arrives meanwhile. A detach
+// for an unknown or finished request is answered and does nothing else.
+message DispatchDetach {
+  // request_id is the DispatchRequested.request_id to detach.
+  string request_id = 1;
 }
 
 // GoalProposal is a goal the agent proposes through its goal_propose tool
@@ -812,6 +851,11 @@ message DispatchRequested {
   // such as "coder"; empty is the default launch. The server refuses a name
   // it does not know with an error result, and starts no child.
   string profile = 8;
+  // background asks for the answer at once, with the child's session id and
+  // title (IMM-3096), so the parent's turn can end. The child's result then
+  // arrives later as a new prompt in the parent session. Refused for a
+  // single-reply session.
+  bool background = 9;
 }
 
 

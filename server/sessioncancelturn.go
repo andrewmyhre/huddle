@@ -112,7 +112,7 @@ func (r *sessionRun) cancelTurn(ctx context.Context, by, want string) (turnCance
 	c := turnCancel{turnID: turnID, by: by, at: r.c.now()}
 	r.interrupting, r.cancelled = turnID, c
 	r.mu.Unlock()
-	switch err := r.interruptTurn(ctx, turnID); {
+	switch err := r.interruptTurn(ctx, turnID, false); {
 	case err == nil:
 		return c, nil
 	case errors.Is(err, errNoOpenTurn):

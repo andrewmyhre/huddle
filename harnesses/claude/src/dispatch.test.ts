@@ -3,6 +3,7 @@ import { create } from '@bufbuild/protobuf';
 import {
   DISPATCH_TOOL_DESCRIPTION,
   DISPATCH_CANCELLED_REASON,
+  DISPATCH_DETACHED_TEXT,
   DISPATCH_EMPTY_PROMPT_REASON,
   DISPATCH_LOST_REASON,
   DISPATCH_SERVER,
@@ -27,6 +28,7 @@ function rig(cancelWaitMs = 60_000) {
   let n = 0;
   const live = { value: true };
   const cancels: string[] = [];
+  const detaches: string[] = [];
   const broker = new DispatchBroker(
     (req) => {
       if (live.value) sent.push(req);
@@ -38,11 +40,17 @@ function rig(cancelWaitMs = 60_000) {
       return live.value;
     },
     cancelWaitMs,
+    (id) => {
+      detaches.push(id);
+      return live.value;
+    },
   );
-  return { broker, sent, live, cancels };
+  return { broker, sent, live, cancels, detaches };
 }
 
-const answer = (requestId: string, over: Partial<{ text: string; error: string; branch: string; head: string }> = {}) =>
+const detachAck = (requestId: string) => create(DispatchResultSchema, { requestId, detached: true, text: 'kept' });
+
+const answer = (requestId: string, over: Partial<{ text: string; error: string; branch: string; head: string; childSessionId: string; childTitle: string }> = {}) =>
   create(DispatchResultSchema, { requestId, ...over });
 
 describe('DispatchBroker (IMM-2655)', () => {
@@ -206,6 +214,127 @@ describe('DispatchBroker (IMM-2655)', () => {
     expect(await peek(b)).toEqual({ ok: false, error: DISPATCH_CANCELLED_REASON });
     expect(cancels.sort()).toEqual(['req-1', 'req-2']);
     expect(broker.size()).toBe(0);
+  });
+
+  it('a background call sends background and returns at once with the child id and title (IMM-3096)', async () => {
+    const { broker, sent } = rig();
+    const p = broker.dispatch({ prompt: 'a', background: true }, 'ta');
+    expect(sent[0].background).toBe(true);
+    broker.resolve(create(DispatchResultSchema, { requestId: 'req-1', childSessionId: 'child-9', childTitle: 'reviewer' }));
+    const o = await p;
+    expect(o).toMatchObject({ ok: true, text: expect.stringContaining('(session child-9)') });
+    expect(o).toMatchObject({ text: expect.stringContaining('"reviewer"') });
+    expect(broker.size()).toBe(0);
+  });
+
+  it('a blocking call sends background false (IMM-3096)', () => {
+    const { broker, sent } = rig();
+    void broker.dispatch({ prompt: 'a' }, 'ta');
+    expect(sent[0].background).toBe(false);
+  });
+
+  it('a refused background call is still an error result (IMM-3096)', async () => {
+    const { broker } = rig();
+    const p = broker.dispatch({ prompt: 'a', background: true }, 'ta');
+    broker.resolve(answer('req-1', { error: 'dispatch refused: no' }));
+    await expect(p).resolves.toEqual({ ok: false, error: 'dispatch refused: no' });
+  });
+
+  it('detachAll sends dispatch_detach, never dispatch_cancel, and ends each call ok (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const b = broker.dispatch({ prompt: 'b' }, 'tb');
+    broker.detachAll();
+    const ok = { ok: true, text: DISPATCH_DETACHED_TEXT, branch: '', head: '' };
+    expect(await peek(a)).toEqual(ok);
+    expect(await peek(b)).toEqual(ok);
+    expect(detaches.sort()).toEqual(['req-1', 'req-2']);
+    expect(cancels).toEqual([]);
+    // The entries stay until the server answers the detach (IMM-3096).
+    expect(broker.size()).toBe(2);
+    expect(broker.resolve(detachAck('req-1'))).toBe(true);
+    expect(broker.resolve(detachAck('req-2'))).toBe(true);
+    expect(broker.size()).toBe(0);
+  });
+
+  it('detachAll leaves a background call pending for the server\'s immediate answer (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const bg = broker.dispatch({ prompt: 'a', background: true }, 'ta');
+    const fg = broker.dispatch({ prompt: 'b' }, 'tb');
+    broker.detachAll();
+    expect(detaches).toEqual(['req-2']);
+    expect(cancels).toEqual([]);
+    expect(await peek(fg)).toMatchObject({ ok: true });
+    expect(await peek(bg)).toBe('PENDING');
+    expect(broker.size()).toBe(2);
+    broker.resolve(answer('req-1', { childSessionId: 'c1', childTitle: 'T' }));
+    expect(await bg).toMatchObject({ ok: true, text: expect.stringContaining('c1') });
+  });
+
+  it('a result that crosses the detach is not dropped: the detach goes out again and the entry waits for the ack (IMM-3096)', async () => {
+    const { broker, detaches } = rig();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    broker.detachAll();
+    expect(await peek(a)).toMatchObject({ ok: true });
+    expect(detaches).toEqual(['req-1']);
+    // The child's real result arrives before the ack.
+    expect(broker.resolve(answer('req-1', { text: 'the real answer' }))).toBe(true);
+    expect(detaches).toEqual(['req-1', 'req-1']);
+    expect(broker.size()).toBe(1);
+    // Then the server's ack settles the handshake.
+    expect(broker.resolve(detachAck('req-1'))).toBe(true);
+    expect(broker.size()).toBe(0);
+    // Nothing is left to receive a late repeat.
+    expect(broker.resolve(detachAck('req-1'))).toBe(false);
+  });
+
+  it('resendDetaches repeats every unanswered detach after a hub reconnect, and only those (IMM-3096)', async () => {
+    const { broker, live, detaches } = rig();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    const b = broker.dispatch({ prompt: 'b' }, 'tb');
+    const c = broker.dispatch({ prompt: 'c' }, 'tc');
+    // The detach of a and b goes out while the stream is down: it is lost.
+    broker.resolve(answer('req-3', { text: 'c done' }));
+    expect(await peek(c)).toMatchObject({ ok: true });
+    live.value = false;
+    broker.detachAll();
+    expect(detaches).toEqual(['req-1', 'req-2']);
+    expect(await peek(a)).toMatchObject({ ok: true });
+    expect(await peek(b)).toMatchObject({ ok: true });
+    // The server answers one of them; the stream comes back.
+    broker.resolve(detachAck('req-1'));
+    live.value = true;
+    broker.resendDetaches();
+    expect(detaches).toEqual(['req-1', 'req-2', 'req-2']);
+    expect(broker.size()).toBe(1);
+  });
+
+  it('an interrupt of a session that is itself a sub-agent cancels instead (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    broker.canDetach = false;
+    const a = broker.dispatch({ prompt: 'a' }, 'ta');
+    broker.beginInterrupt();
+    broker.detachAll();
+    expect(await peek(a)).toMatchObject({ ok: false });
+    expect(cancels).toEqual(['req-1']);
+    expect(detaches).toEqual([]);
+    expect(broker.size()).toBe(0);
+  });
+
+  it('an abort during an interrupt detaches; an abort outside one still cancels (IMM-3096)', async () => {
+    const { broker, cancels, detaches } = rig();
+    const ac = new AbortController();
+    const a = broker.dispatch({ prompt: 'a' }, 'ta', ac.signal);
+    broker.beginInterrupt();
+    ac.abort();
+    expect(await peek(a)).toMatchObject({ ok: true });
+    expect(detaches).toEqual(['req-1']);
+    expect(cancels).toEqual([]);
+    broker.endInterrupt();
+    const ac2 = new AbortController();
+    void broker.dispatch({ prompt: 'b' }, 'tb', ac2.signal);
+    ac2.abort();
+    expect(cancels).toEqual(['req-2']);
   });
 
   it('failAll (the run ending) sends no cancel: the server stops children with the parent (IMM-2659)', async () => {

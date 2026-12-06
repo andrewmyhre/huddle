@@ -1943,25 +1943,36 @@ export class Runner {
    * CLI keeps them queued, sdk.d.ts interrupt_receipt_v1 still_queued) and
    * prompts waiting here in the queue are untouched: they run in order after
    * the turn, so none is lost and none runs twice.
+   *
+   * detachChildren (InterruptTurn.detach_children, IMM-3096) is set by a send
+   * now: the turn's pending sub-agents keep running and report later. Unset
+   * (Cancel turn, and an older server) they are cancelled.
    */
-  async interruptTurn(turnId: string): Promise<boolean> {
+  async interruptTurn(turnId: string, detachChildren = false): Promise<boolean> {
     if (this.stopped || this.sessionEnded) return false;
     const seg = this.live;
     if (!seg || seg.closing || seg.ended !== undefined) return false;
     if (!this.mapper.interruptRequested(turnId)) return false;
     this.interrupted = true;
+    // The interrupt aborts the pending dispatch_agent calls. A person's new
+    // message (detachChildren, send now) keeps their children running: they
+    // are detached. Cancel turn cancels them, as before IMM-3096.
+    if (detachChildren) this.opts.dispatch?.beginInterrupt();
     try {
       await seg.handle.interrupt();
     } catch {
+      if (detachChildren) this.opts.dispatch?.endInterrupt();
       // The query is gone or refused: the turn is not interrupted, and a
       // dead query fails it through its own end.
       this.mapper.interruptFailed(turnId);
       this.interrupted = false;
       return false;
     }
-    // The turn's pending dispatch_agent calls end with it, and the server
-    // stops their children (IMM-2659).
-    this.opts.dispatch?.cancelAll();
+    // The turn's pending dispatch_agent calls end with it. After a send now
+    // their children keep running in the background and report later
+    // (IMM-3096); after a Cancel turn the server stops them (IMM-2659).
+    if (detachChildren) this.opts.dispatch?.detachAll();
+    else this.opts.dispatch?.cancelAll();
     this.opts.mcp?.cancelAll();
     return true;
   }

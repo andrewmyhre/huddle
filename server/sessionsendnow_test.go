@@ -484,6 +484,11 @@ func TestSendNowGoesAheadOfOtherHeldMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the chosen message goes", func() bool { return s.sent() == s.ids(1, three) })
+	// A send now is a person's new message: the turn's sub-agents are kept
+	// running, not cancelled (IMM-3096).
+	if !wasInterruptedDetaching(s.sess) {
+		t.Error("send now sent an interrupt that cancels children")
+	}
 	s.h.complete(s.sess)
 	waitUntil(t, "the older one follows", func() bool { return s.sent() == s.ids(1, three, two) })
 	// The priority write is made after the send is observable, so wait for it
