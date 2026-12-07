@@ -21,6 +21,7 @@
 	import type { SessionMessage, LabEvent, LabPermissionRequest, LabQuestionRequest, PermissionAnswer, QuestionReply } from '$lib/api';
 	import { renderMarkdown } from '$lib/markdown';
 	import { createExternalImageLoader } from '$lib/externalImage';
+	import RunStatus from './RunStatus.svelte';
 	import { TOOL_SUMMARY_KIND, toolRunRunning, toolRunText } from '$lib/displayFilter';
 	import { keepUnchanged } from '$lib/keepUnchanged';
 	import { groupRuns, keepSegments, runText, type StreamSegment } from '$lib/streamRuns';
@@ -142,7 +143,7 @@
 	 * After that the person's own toggle rules, so a run that is open stays open as it grows. If focus was in
 	 * one of those rows, which the run replaces, it moves to the run line.
 	 */
-	const seenRuns = new Set<string>();
+	const seenRuns = new Map<string, Set<string>>();
 	$effect.pre(() => {
 		const segs = segments;
 		untrack(() => {
@@ -152,15 +153,17 @@
 			for (const seg of segs) {
 				if (seg.type !== 'run') continue;
 				live.add(seg.key);
-				if (seenRuns.has(seg.key)) continue;
-				seenRuns.add(seg.key);
-				if (seg.items.some((x) => open.has(x.key) || bodies.has(x.key) || inputs.has(x.key) || moreOutput.has(x.key))) openRuns.add(seg.key);
-				if (active && active !== document.body && seg.items.some((x) => document.querySelector(`li[data-key="${CSS.escape(x.key)}"]`)?.contains(active))) {
+				// Members the run gained since the last pass (all of them the first time): a call that was waiting for a person joins a run it follows once it resolves.
+				const before = seenRuns.get(seg.key);
+				seenRuns.set(seg.key, new Set(seg.items.map((x) => x.key)));
+				const added = seg.items.filter((x) => !before?.has(x.key));
+				if (added.some((x) => open.has(x.key) || bodies.has(x.key) || inputs.has(x.key) || moreOutput.has(x.key))) openRuns.add(seg.key);
+				if (active && active !== document.body && added.some((x) => document.querySelector(`li[data-key="${CSS.escape(x.key)}"]`)?.contains(active))) {
 					openRuns.add(seg.key);
 					focusRun = seg.key;
 				}
 			}
-			for (const k of seenRuns) if (!live.has(k)) seenRuns.delete(k);
+			for (const k of [...seenRuns.keys()]) if (!live.has(k)) seenRuns.delete(k);
 			if (focusRun)
 				void tick().then(() => document.querySelector<HTMLElement>(`li[data-testid="stream-run"][data-key="${CSS.escape(focusRun)}"] button.runline`)?.focus());
 		});
@@ -378,7 +381,7 @@
 							{#if seg.running}<span class="spinner" aria-hidden="true" data-testid="run-spinner"></span>{/if}
 							<span class="detail" data-testid="run-text">{runText(seg.tools, seg.thoughts)}</span>
 						</button>
-						<span class="visually-hidden" role="status" data-testid="run-status">{seg.running || seg.tools === 0 ? '' : toolRunText(seg.tools, false)}</span>
+						<RunStatus running={seg.running} tools={seg.tools} />
 					</div>
 				</li>
 				{#if isOpen}
