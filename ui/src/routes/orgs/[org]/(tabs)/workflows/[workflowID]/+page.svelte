@@ -26,22 +26,31 @@
 	 * Workflow Manager holds neither right, so that list is empty and the typed
 	 * name is the way in; a project's own skills resolve at run time.
 	 */
-	async function loadSkills(): Promise<string[]> {
+	async function loadSkills(): Promise<string[] | null> {
 		const tiers = [
 			...(organizationAccess(ctx.me).canManageSkills(ctx.org.id) ? [skillsRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [skillsRegistry({ tier: 'install' })] : [])
 		];
-		const lists = await Promise.all(tiers.map((r) => r.list()));
-		return lists.flat().map((s) => s.name);
+		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())));
+	}
+	/**
+	 * The names from the tiers that answered. No tier to ask (a Workflow Manager
+	 * may write workflows but not read the lists) is null, "unknown", not empty.
+	 * Every tier failing throws, so the field falls back to text.
+	 */
+	function namesOf(results: PromiseSettledResult<{ name: string }[]>[]): string[] | null {
+		if (results.length === 0) return null;
+		const ok = results.filter((r): r is PromiseFulfilledResult<{ name: string }[]> => r.status === 'fulfilled');
+		if (ok.length === 0) throw new Error('lists unavailable');
+		return ok.flatMap((r) => r.value.map((x) => x.name));
 	}
 	/** The names a step's profile picker offers, by the same rule as the skills. */
-	async function loadProfiles(): Promise<string[]> {
+	async function loadProfiles(): Promise<string[] | null> {
 		const tiers = [
 			...(organizationAccess(ctx.me).canManageProfiles(ctx.org.id) ? [profilesRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [profilesRegistry({ tier: 'install' })] : [])
 		];
-		const lists = await Promise.all(tiers.map((r) => r.list()));
-		return lists.flat().map((p) => p.name);
+		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())));
 	}
 	const back = $derived(`${organizationHref(org)}/workflows`);
 

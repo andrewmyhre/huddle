@@ -70,7 +70,7 @@ function stub(over: Partial<WorkflowStepsRegistry> = {}): WorkflowStepsRegistry 
 	return reg;
 }
 
-const mount = (canManage: boolean, loadSkills?: () => Promise<string[]>, loadProfiles?: () => Promise<string[]>) =>
+const mount = (canManage: boolean, loadSkills?: () => Promise<string[] | null>, loadProfiles?: () => Promise<string[] | null>) =>
 	render(WorkflowSteps, { orgID: ORG, workflowID: WF, canManage, ...(loadSkills ? { loadSkills } : {}), ...(loadProfiles ? { loadProfiles } : {}) });
 async function row(name: string): Promise<HTMLElement> {
 	const list = await screen.findByRole('list', { name: 'Workflow steps' });
@@ -242,24 +242,48 @@ describe('the skill and profile pickers', () => {
 		await waitFor(() => expect(reg.create).toHaveBeenCalledWith(expect.objectContaining({ skill: 'a-project-only-skill', profile: 'proj-profile' })));
 	});
 
-	it('keep a name that is no longer listed, marked as missing, and save it unchanged', async () => {
+	it('keep a name that is no longer listed, marked as not in this organization, and save it unchanged', async () => {
 		const reg = stub();
 		mount(true, async () => ['alpha'], async () => ['reviewer']);
 		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
-		await waitFor(() => expect(options('Skill (optional)')).toContain('issue-flow (missing)'));
-		expect(options('Profile (optional)')).toContain('coder (missing)');
+		await waitFor(() => expect(options('Skill (optional)')).toContain('issue-flow (not in this organization)'));
+		expect(options('Profile (optional)')).toContain('coder (not in this organization)');
 		expect(field('Skill (optional)').value).toBe('issue-flow');
 		expect(field('Profile (optional)').value).toBe('coder');
 		await submit();
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ skill: 'issue-flow', profile: 'coder' })));
 	});
 
-	it('show the current value without a missing mark while the lists load', async () => {
+	it('show no mark when the role cannot read the lists (a Workflow Manager), and save the value unchanged', async () => {
+		const reg = stub();
+		mount(true, async () => null, async () => null);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await waitFor(() => expect(options('Skill (optional)')).toEqual(['None', 'issue-flow', 'Other…']));
+		expect(options('Profile (optional)')).toEqual(['None', 'coder', 'Other…']);
+		expect(options('Skill (optional)').join()).not.toContain('not in this organization');
+		expect(field('Skill (optional)').value).toBe('issue-flow');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ skill: 'issue-flow', profile: 'coder' })));
+	});
+
+	it('close Other when another step is edited', async () => {
+		stub({ list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', skill: 'alpha', profile: '', position: 1 })]) });
+		mount(true, async () => ['alpha'], async () => ['coder']);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await waitFor(() => expect(options('Skill (optional)')).toContain('alpha'));
+		await fireEvent.change(field('Skill (optional)'), { target: { value: '__other__' } });
+		expect(screen.getByLabelText('Skill (optional) name')).toBeTruthy();
+		await fireEvent.click(within(await row('Check')).getByRole('button', { name: /Edit/ }));
+		await waitFor(() => expect(field('Skill (optional)').value).toBe('alpha'));
+		expect(screen.queryByLabelText('Skill (optional) name')).toBeNull();
+	});
+
+	it('show the current value without a mark while the lists load', async () => {
 		stub();
 		mount(true, () => new Promise<string[]>(() => {}), () => new Promise<string[]>(() => {}));
 		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
 		expect(field('Skill (optional)').value).toBe('issue-flow');
-		expect(options('Skill (optional)').join()).not.toContain('missing');
+		expect(options('Skill (optional)').join()).not.toContain('not in this organization');
 	});
 
 	it('fall back to the text input with a note when a list cannot be loaded', async () => {

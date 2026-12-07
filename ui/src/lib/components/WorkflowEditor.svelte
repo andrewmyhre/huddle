@@ -12,7 +12,7 @@
 		canManage = false,
 		loadSkills = async () => [],
 		loadProfiles = async () => []
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]>; loadProfiles?: () => Promise<string[]> } = $props();
+	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[] | null>; loadProfiles?: () => Promise<string[] | null> } = $props();
 
 	let view: 'graph' | 'list' = $state('graph');
 </script>
