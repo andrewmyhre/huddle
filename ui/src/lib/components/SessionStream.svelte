@@ -7,7 +7,7 @@
 	import ImageLightbox from './ImageLightbox.svelte';
 	import { messageExtrasOf } from '$lib/messageExtras';
 	import { userDirectory } from '$lib/userDirectory.svelte';
-	import { onDestroy, type Snippet } from 'svelte';
+	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		permissionRequestOf,
@@ -135,6 +135,36 @@
 	const OUTPUT_LINES = 20;
 	const moreOutput = new SvelteSet<string>();
 	const inputs = new SvelteSet<string>();
+
+	/**
+	 * A run starts open when it first appears if anything that joined it was open: a lone row someone was
+	 * reading (its key is in `open` or `bodies`) must not vanish into a closed run when the next event arrives.
+	 * After that the person's own toggle rules, so a run that is open stays open as it grows. If focus was in
+	 * one of those rows, which the run replaces, it moves to the run line.
+	 */
+	const seenRuns = new Set<string>();
+	$effect.pre(() => {
+		const segs = segments;
+		untrack(() => {
+			const active = typeof document === 'undefined' ? null : document.activeElement;
+			let focusRun = '';
+			const live = new Set<string>();
+			for (const seg of segs) {
+				if (seg.type !== 'run') continue;
+				live.add(seg.key);
+				if (seenRuns.has(seg.key)) continue;
+				seenRuns.add(seg.key);
+				if (seg.items.some((x) => open.has(x.key) || bodies.has(x.key) || inputs.has(x.key) || moreOutput.has(x.key))) openRuns.add(seg.key);
+				if (active && active !== document.body && seg.items.some((x) => document.querySelector(`li[data-key="${CSS.escape(x.key)}"]`)?.contains(active))) {
+					openRuns.add(seg.key);
+					focusRun = seg.key;
+				}
+			}
+			for (const k of seenRuns) if (!live.has(k)) seenRuns.delete(k);
+			if (focusRun)
+				void tick().then(() => document.querySelector<HTMLElement>(`li[data-testid="stream-run"][data-key="${CSS.escape(focusRun)}"] button.runline`)?.focus());
+		});
+	});
 	function toggleSet(set: SvelteSet<string>, key: string) {
 		if (set.has(key)) set.delete(key);
 		else set.add(key);
@@ -348,6 +378,7 @@
 							{#if seg.running}<span class="spinner" aria-hidden="true" data-testid="run-spinner"></span>{/if}
 							<span class="detail" data-testid="run-text">{runText(seg.tools, seg.thoughts)}</span>
 						</button>
+						<span class="visually-hidden" role="status" data-testid="run-status">{seg.running || seg.tools === 0 ? '' : toolRunText(seg.tools, false)}</span>
 					</div>
 				</li>
 				{#if isOpen}
