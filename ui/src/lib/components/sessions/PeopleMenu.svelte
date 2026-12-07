@@ -157,7 +157,7 @@
 		background: var(--surface, var(--page));
 		border: 1px solid var(--border);
 		border-radius: 0.5rem;
-		box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+		box-shadow: 0 4px 16px var(--shadow);
 	}
 
 	h3 {
