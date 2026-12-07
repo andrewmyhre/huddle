@@ -567,6 +567,26 @@ func (s *Session) RespondDispatch(ctx context.Context, result *harnessv1.Dispatc
 	})
 }
 
+// RespondAgents answers a ListAgentsRequested, ReadAgentRequested or
+// StopAgentRequested (IMM-3097) with res. Like RespondDispatch it only
+// forwards to the live stream, and refuses an answer with no request id
+// (ErrInvalidDispatch) or no stream (ErrNotConnected). The agents' text is
+// never logged.
+func (s *Session) RespondAgents(ctx context.Context, res *harnessv1.AgentsResult) error {
+	if res == nil || res.GetRequestId() == "" {
+		return ErrInvalidDispatch
+	}
+	st := s.liveStream()
+	if st == nil {
+		return ErrNotConnected
+	}
+	s.log.Info("hub: agents result", zap.String("launch", s.id),
+		zap.String("request_id", res.GetRequestId()), zap.Bool("error", res.GetError() != ""))
+	return st.send(&harnessv1.ToHarness{
+		Msg: &harnessv1.ToHarness_AgentsResult{AgentsResult: res},
+	})
+}
+
 // RespondMCPListTools answers an McpListTools (IMM-2675). Like
 // RespondDispatch it only forwards to the live stream: the request is the
 // harness's own pending tool call. Only the request id and whether it is an
@@ -1376,7 +1396,7 @@ func snapshotRequest(id string) *harnessv1.ToHarness {
 
 func attached(applied map[string]uint64) *harnessv1.ToHarness {
 	return &harnessv1.ToHarness{
-		Msg: &harnessv1.ToHarness_Attached{Attached: &harnessv1.Attached{AppliedSeq: applied}},
+		Msg: &harnessv1.ToHarness_Attached{Attached: &harnessv1.Attached{AppliedSeq: applied, AgentControl: true}},
 	}
 }
 

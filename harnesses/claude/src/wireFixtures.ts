@@ -25,7 +25,12 @@ import {
   CompactionSchema,
   CompactionTrigger,
   CompactContextSchema,
+  AgentInfoSchema,
+  AgentsResultSchema,
   DispatchCancelSchema,
+  ListAgentsRequestedSchema,
+  ReadAgentRequestedSchema,
+  StopAgentRequestedSchema,
   DispatchDetachSchema,
   DispatchRequestedSchema,
   BranchReportSchema,
@@ -563,6 +568,34 @@ export const wireFixtures: Record<string, WireFixture> = {
     value: create(DispatchDetachSchema, { requestId: 'dispatch-1' }),
   }),
 
+  'list-agents-requested': fromHarness({
+    case: 'listAgentsRequested',
+    value: create(ListAgentsRequestedSchema, { requestId: 'agents-1' }),
+  }),
+
+  'read-agent-requested': fromHarness({
+    case: 'readAgentRequested',
+    value: create(ReadAgentRequestedSchema, { requestId: 'agents-2', sessionId: 'c1' }),
+  }),
+
+  'stop-agent-requested': fromHarness({
+    case: 'stopAgentRequested',
+    value: create(StopAgentRequestedSchema, { requestId: 'agents-3', sessionId: 'c1' }),
+  }),
+
+  'agents-result': toHarness({
+    case: 'agentsResult',
+    value: create(AgentsResultSchema, {
+      requestId: 'agents-1',
+      error: 'none',
+      text: 'partial',
+      truncated: true,
+      agents: [
+        create(AgentInfoSchema, { sessionId: 'c1', title: 'reviewer', state: 'finished', startedUnixMs: 1780000000000n, elapsedMs: 4500n, background: true, branch: 'huddle/c1', head: 'abc123', error: 'e' }),
+      ],
+    }),
+  }),
+
   'dispatch-cancel': fromHarness({
     case: 'dispatchCancel',
     value: create(DispatchCancelSchema, { requestId: 'dispatch-1' }),
@@ -751,6 +784,7 @@ export const wireFixtures: Record<string, WireFixture> = {
         'agent-1': 7n,
         'agent-2': 3n,
       },
+      agentControl: true,
     }),
   }),
 

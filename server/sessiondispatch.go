@@ -620,6 +620,7 @@ func (r *sessionRun) startBackground(req *harnessv1.DispatchRequested, release f
 		call.childID, call.bgWatching = child.idStr, true
 	}
 	r.mu.Unlock()
+	r.registerChild(child, title, true)
 	r.watchBackground(child, title)
 }
 
@@ -645,6 +646,7 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 	r.c.wg.Add(1)
 	go func() {
 		defer r.c.wg.Done()
+		defer r.c.agents.clearStopped(child.idStr)
 		select {
 		case <-child.finished:
 		case <-r.ctx.Done():
@@ -653,6 +655,13 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 			return
 		}
 		if r.childrenEnding() {
+			return
+		}
+		if r.c.agents.stoppedByParent(child.idStr) && child.stoppedOutcome() {
+			// The parent stopped this child with stop_agent (IMM-3097): the
+			// stop's own answer was its word on it, so nothing more is sent.
+			// A child that finished on its own as the stop arrived is
+			// delivered.
 			return
 		}
 		res := &harnessv1.DispatchResult{}
@@ -748,6 +757,7 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 		call.childID, call.title = child.idStr, dispatchTitle(req)
 	}
 	r.mu.Unlock()
+	r.registerChild(child, dispatchTitle(req), false)
 	// The wait ends when the child's run does, or when this run is asked to
 	// stop, is cancelled or superseded: a session that is itself a
 	// child answers its own stop here, so its parent's bounded stopChildren
@@ -764,6 +774,7 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 			call.bgWatching = true
 		}
 		r.mu.Unlock()
+		r.markChildBackground(child.idStr)
 		r.watchBackground(child, dispatchTitle(req))
 		return
 	case <-r.dispatchCancelC(req.GetRequestId()):
@@ -940,7 +951,7 @@ func (r *sessionRun) dispatchOutcome(res *harnessv1.DispatchResult) {
 		// has completed, failed or not.
 		res.Error = "the sub-agent's turn failed: " + first.turnError
 	case r.userStopped:
-		res.Error = "the sub-agent was stopped before it finished"
+		res.Error = childStoppedError
 	case len(r.counter.s.Errors) > 0:
 		res.Error = "the sub-agent failed: " + r.counter.s.Errors[0]
 	default:

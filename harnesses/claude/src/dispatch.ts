@@ -34,6 +34,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { create } from '@bufbuild/protobuf';
 import { z } from 'zod/v4';
+import { agentTools, type AgentsBroker } from './agents.js';
 import { DispatchRequestedSchema, type DispatchRequested, type DispatchResult } from './gen/huddle/harness/v1/harness_pb.js';
 
 /** The MCP server's name: the tool is mcp__huddle__dispatch_agent. */
@@ -59,6 +60,7 @@ export const DISPATCH_TOOL_DESCRIPTION =
   'it sees none of this conversation. By default the call returns at once with the sub-agent\'s session id and title and the sub-agent runs in the background: ' +
   'tell the person what you started and end your turn. When the sub-agent finishes, its result arrives as a new message starting "[Sub-agent finished]", which starts a new turn; ' +
   'messages from people are answered in the meantime, and a person\'s message does not stop the sub-agent. ' +
+  'To track background sub-agents use list_agents and read_agent, and stop_agent to stop one. ' +
   'Set background: false to wait for the sub-agent and get its final reply in this call: use it only when you need the result within the same turn and the wait is short. ' +
   'A single-reply session (a sub-agent, or a workflow step session) cannot dispatch in the background, so for it the call waits by default. Several blocking calls in one message run in parallel. ' +
   'It fails with an error result when the sub-agent fails, is stopped or is refused (too many sub-agents running); then do the work yourself or retry later. ' +
@@ -434,10 +436,11 @@ export async function runDispatchTool(
 }
 
 /**
- * The in-process MCP server that offers dispatch_agent. A failed dispatch is
+ * The in-process MCP server that offers dispatch_agent and, given agents,
+ * list_agents, read_agent and stop_agent (IMM-3097, agents.ts). A failed dispatch is
  * an error tool result (isError), never a throw, so the parent carries on.
  */
-export function createDispatchServer(broker: DispatchBroker): McpSdkServerConfigWithInstance {
+export function createDispatchServer(broker: DispatchBroker, agents?: AgentsBroker): McpSdkServerConfigWithInstance {
   const dispatchTool = tool(
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_DESCRIPTION,
@@ -453,5 +456,5 @@ export function createDispatchServer(broker: DispatchBroker): McpSdkServerConfig
     },
     (args, extra) => runDispatchTool(broker, args, extra),
   );
-  return createSdkMcpServer({ name: DISPATCH_SERVER, tools: [dispatchTool], timeout: DISPATCH_TIMEOUT_MS });
+  return createSdkMcpServer({ name: DISPATCH_SERVER, tools: [dispatchTool, ...(agents ? agentTools(agents) : [])], timeout: DISPATCH_TIMEOUT_MS });
 }

@@ -39,6 +39,7 @@ import {
   type McpSender,
 } from './mcp.js';
 import { DENY_REASON, MCP_NOT_CONFIGURED_REASON, MCP_TOOL_NOT_SELECTED_REASON, Runner, type QueryFn, type QueryHandle } from './runner.js';
+import { AGENT_TOOLS } from './agents.js';
 import { DISPATCH_TOOL, DispatchBroker } from './dispatch.js';
 import { mcpHandlers, runnerOptions } from './wiring.js';
 
@@ -454,7 +455,7 @@ describe('the runner and MCP servers (IMM-2676)', () => {
     // Not on the auto-allow list: Hello does not advertise it.
     const { runner } = runnerFromEnv({ ...ASKING });
     expect(runner.allowedTools()).not.toContain('mcp__monarch__list_accounts');
-    expect(runner.allowedTools().some((t) => t.startsWith('mcp__') && t !== DISPATCH_TOOL)).toBe(false);
+    expect(runner.allowedTools().some((t) => t.startsWith('mcp__') && t !== DISPATCH_TOOL && !AGENT_TOOLS.includes(t))).toBe(false);
   });
 
   it('denies an unconfigured mcp__x__y, even where other tools are asked', async () => {
