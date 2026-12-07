@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // holdChild makes the rig's child sessions keep their first turn open until
@@ -121,5 +122,82 @@ func TestChildOpenIsPersisted(t *testing.T) {
 	n, err := rig.db.ClearChildSingleReply(t.Context(), mustUUID(t, rig.parent.ID))
 	if err != nil || n != 0 {
 		t.Errorf("clearing a session with no parent = %d, %v; want 0 rows", n, err)
+	}
+}
+
+// resumedChildRig puts two runs of one parent in flight on a bare runner: a
+// child still owed to it (single-reply) and one resumed after its flag was
+// cleared (IMM-3101).
+func resumedChildRig() (c *sessionRunner, parent, owed, resumed *sessionRun) {
+	c = &sessionRunner{active: map[string]*sessionRun{}, now: time.Now, stopTimeout: 5 * time.Second}
+	mk := func(id, parentID string, single bool) *sessionRun {
+		r := &sessionRun{c: c, idStr: id, projectID: "p", parentID: parentID, singleReply: single,
+			finished: make(chan struct{}), stopReq: make(chan struct{})}
+		c.active[id] = r
+		return r
+	}
+	parent = mk("parent", "", false)
+	owed = mk("owed", "parent", true)
+	resumed = mk("resumed", "parent", false)
+	return
+}
+
+// TestResumedChildHoldsNoCapSlot: a resumed child does not count against its
+// parent's fan-out or the project's sub-agent cap.
+// Kills: counting every run with a parent.
+func TestResumedChildHoldsNoCapSlot(t *testing.T) {
+	t.Parallel()
+	c, parent, _, _ := resumedChildRig()
+	// One owed child is in flight, so a limit of 1 refuses, and a limit of 2
+	// admits though two runs have the parent.
+	c.dispatchLimits = dispatchLimits{fanOut: 1, perProject: 5}
+	if _, err := c.reserveChild(parent, "a"); err == nil || !strings.Contains(err.Error(), "1 sub-agents") {
+		t.Fatalf("fan-out 1 with one owed child: err = %v, want a refusal naming 1", err)
+	}
+	c.dispatchLimits = dispatchLimits{fanOut: 2, perProject: 2}
+	release, err := c.reserveChild(parent, "a")
+	if err != nil {
+		t.Fatalf("a resumed child held a slot: %v", err)
+	}
+	release()
+	c.dispatchLimits = dispatchLimits{fanOut: 5, perProject: 1}
+	if _, err := c.reserveChild(parent, "a"); err == nil {
+		t.Fatal("project cap 1 with one owed child admitted a dispatch")
+	}
+}
+
+// TestResumedChildLaunchesWithoutParentPriority: only a single-reply child
+// jumps the launch line.
+// Kills: priority for every run with a parent.
+func TestResumedChildLaunchesWithoutParentPriority(t *testing.T) {
+	t.Parallel()
+	_, _, owed, resumed := resumedChildRig()
+	if !owed.launchKey().IsZero() {
+		t.Error("an owed child lost its priority")
+	}
+	if resumed.launchKey().IsZero() {
+		t.Error("a resumed child kept the parent's priority")
+	}
+}
+
+// TestParentStopLeavesResumedChild: stopping a parent stops a child still
+// owed to it but not one a person resumed.
+// Kills: stopping every child of the parent.
+func TestParentStopLeavesResumedChild(t *testing.T) {
+	t.Parallel()
+	c, parent, owed, resumed := resumedChildRig()
+	finishOnStop(c, owed)
+	parent.stopChildren()
+	if !stopped(owed) {
+		t.Error("an owed child was not stopped")
+	}
+	if stopped(resumed) {
+		t.Error("a resumed child was stopped by its parent")
+	}
+	c2, parent2, owed2, resumed2 := resumedChildRig()
+	finishOnStop(c2, owed2)
+	parent2.requestStop()
+	if !stopped(owed2) || stopped(resumed2) {
+		t.Errorf("requestStop: owed stopped=%v resumed stopped=%v, want true false", stopped(owed2), stopped(resumed2))
 	}
 }

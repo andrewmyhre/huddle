@@ -49,6 +49,11 @@ func (rig *convRig) mustChildOf(t *testing.T, parent *sessionRun, depth int16) *
 		t.Fatal(err)
 	}
 	rig.hello(t, c)
+	// A dispatched child is owed to its parent (single-reply) until its first
+	// result is handed over (IMM-3101); only such a child is stopped with it.
+	c.mu.Lock()
+	c.singleReply = true
+	c.mu.Unlock()
 	return c
 }
 
@@ -228,7 +233,12 @@ func TestFinishedChildIsLeftAlone(t *testing.T) {
 	rig := newConvRig(t, &sessionPlan{})
 	parent := rig.start(t, "parent task")
 	rig.hello(t, parent)
-	done := rig.mustChildOf(t, parent, 1)
+	// Not owed: it ends idle as an ordinary session does.
+	done, err := rig.startChildOf(parent, 1, "child task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.hello(t, done)
 	live := rig.mustChildOf(t, parent, 1)
 	endBetweenTurns(t, done)
 	finishedWithin(t, "the finished child", done)
@@ -617,7 +627,7 @@ func TestParentEndsWhenAChildNeverFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cctx, cancel := context.WithCancel(context.Background())
-	stuck := &sessionRun{c: rig.runner, id: id, idStr: uuidString(id), parentID: parent.idStr,
+	stuck := &sessionRun{c: rig.runner, id: id, idStr: uuidString(id), parentID: parent.idStr, singleReply: true,
 		cancel: cancel, finished: make(chan struct{}), stopReq: make(chan struct{})}
 	rig.runner.mu.Lock()
 	rig.runner.active[stuck.idStr] = stuck

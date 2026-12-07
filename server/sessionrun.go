@@ -2683,7 +2683,11 @@ func (r *sessionRun) requestStop() bool {
 	if ok {
 		// Asked at once, so a child does not wait for the parent's harness to
 		// finish stopping (IMM-2652); stopChildren, when the run ends, waits.
-		for _, ch := range r.c.activeChildrenOf(r.idStr) {
+		// Only children still owed: a resumed one is a person's now.
+		r.c.mu.Lock()
+		kids := r.c.owedChildrenLocked(r.idStr)
+		r.c.mu.Unlock()
+		for _, ch := range kids {
 			ch.requestStop()
 		}
 	}
@@ -2730,6 +2734,20 @@ func (c *sessionRunner) activeChildrenLocked(parent string) []*sessionRun {
 	return out
 }
 
+// owedChildrenLocked are the runs in flight that session parent started and
+// still owes it a result: single-reply runs. A child whose flag was cleared
+// (IMM-3101) and was resumed is a session a person talks to now: it holds no
+// fan-out or project slot and a stopping parent leaves it be.
+func (c *sessionRunner) owedChildrenLocked(parent string) []*sessionRun {
+	var out []*sessionRun
+	for _, r := range c.activeChildrenLocked(parent) {
+		if r.singleReply {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // stopChildren stops every live child of the run and waits until none is,
 // then closes the run to new children. A child that is not in flight (it
 // finished, was stopped or failed) is not touched. Passes repeat for a child
@@ -2750,7 +2768,9 @@ func (r *sessionRun) stopChildren() {
 	for {
 		r.c.mu.Lock()
 		var kids []*sessionRun
-		for _, ch := range r.c.activeChildrenLocked(r.idStr) {
+		// Only a child still owed to this run: a resumed one (flag cleared)
+		// is driven by a person now and outlives its parent.
+		for _, ch := range r.c.owedChildrenLocked(r.idStr) {
 			if !gaveUp[ch.idStr] {
 				kids = append(kids, ch)
 			}

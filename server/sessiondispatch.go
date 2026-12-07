@@ -157,12 +157,12 @@ func (c *sessionRunner) reserveChild(parent *sessionRun, toolCall string) (relea
 	if int(parent.depth) >= lim.depth {
 		return nil, fmt.Errorf("dispatch refused: this agent is already %d levels below the session's first agent, the deepest a sub-agent may go. Do this work yourself", parent.depth)
 	}
-	if n := len(c.activeChildrenLocked(parent.idStr)) + c.reserved.byParent[parent.idStr]; n >= lim.fanOut {
+	if n := len(c.owedChildrenLocked(parent.idStr)) + c.reserved.byParent[parent.idStr]; n >= lim.fanOut {
 		return nil, fmt.Errorf("dispatch refused: %d sub-agents of this session are already running, the most allowed at once. Wait for one to finish, or do the work yourself", n)
 	}
 	inProject := c.reserved.byProject[parent.projectID]
 	for _, r := range c.active {
-		if r.projectID == parent.projectID && r.parentID != "" {
+		if r.projectID == parent.projectID && r.parentID != "" && r.singleReply {
 			inProject++
 		}
 	}
