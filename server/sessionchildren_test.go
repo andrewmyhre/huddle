@@ -587,12 +587,13 @@ func TestSweepFailsOrphanedChildren(t *testing.T) {
 	}
 }
 
-// TestDeletingAParentStopsItsLiveChild: DELETE of a running parent stops the
-// child's run too, and with the row gone the child's rows go with it (the
-// foreign key, in the SQL: db/conversation_parent_test.go). The delete answers
-// 204 only after the child's harness has stopped. Kills: a delete that stops
-// the parent alone leaves the child's harness up.
-func TestDeletingAParentStopsItsLiveChild(t *testing.T) {
+// TestDeletingAParentWithALiveChildIsRefused (IMM-3101): DELETE of a parent
+// whose child's run is live answers 409 naming the sub-agent, and stops
+// nothing: the child's harness stays up and both rows stay. Once the child
+// has stopped, the delete answers 204 and the child's rows go with the
+// parent's (the foreign key, in the SQL: db/conversation_parent_test.go).
+// Kills: a delete that stops the child and then deletes it under a person.
+func TestDeletingAParentWithALiveChildIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newConvAPIRig(t, &sessionPlan{hang: map[int]bool{1: true}})
 	rig.grantDelete()
@@ -612,22 +613,43 @@ func TestDeletingAParentStopsItsLiveChild(t *testing.T) {
 		secret:  []byte(convSecret),
 		harness: LabHarness{Image: "registry.invalid/harness:1"},
 	}
-	child, err := rig.api.runner.startSession(sqlc.Session{ID: childID, ProjectID: mustUUID(t, rig.project),
-		Status: SessionRunning, Generation: 1, ParentSessionID: parentRun.id, Depth: 1}, p, "child task", nil)
+	childRow := sqlc.Session{ID: childID, ProjectID: mustUUID(t, rig.project), Title: "child",
+		Status: SessionRunning, Generation: 1, ParentSessionID: parentRun.id, Depth: 1}
+	rig.db.mu.Lock()
+	rig.db.convs[childID] = childRow
+	rig.db.mu.Unlock()
+	child, err := rig.api.runner.startSession(childRow, p, "child task", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "child launch", func() bool { return len(rig.launcher.all()) == 2 })
-	if rec := rig.deleteConv(t, rig.project, parent.ID); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete = %d, want 204: %s", rec.Code, rec.Body)
+	rec := rig.deleteConv(t, rig.project, parent.ID)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "child") {
+		t.Fatalf("delete with a live child = %d %s, want 409 naming the sub-agent", rec.Code, rec.Body)
 	}
 	select {
 	case <-child.finished:
+		t.Fatal("the refused delete stopped the child's run")
 	default:
-		t.Fatal("the delete answered while the child's run was still in flight")
 	}
-	if n := rig.launcher.all()[1].stopCount(); n != 1 {
-		t.Errorf("child harness stopped %d times, want 1", n)
+	if n := rig.launcher.all()[1].stopCount(); n != 0 {
+		t.Errorf("child harness stopped %d times by a refused delete, want 0", n)
+	}
+	for _, id := range []string{parent.ID, uuidString(childID)} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=1") {
+			t.Errorf("%s after the refused delete: %s, want it kept", id, left)
+		}
+	}
+	child.requestStop()
+	finishedWithin(t, "the child, once stopped", child)
+	rig.setStatus(childID, SessionStopped)
+	if rec := rig.deleteConv(t, rig.project, parent.ID); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete once the child stopped = %d, want 204: %s", rec.Code, rec.Body)
+	}
+	for _, id := range []string{parent.ID, uuidString(childID)} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=0") {
+			t.Errorf("%s after the delete: %s, want it gone", id, left)
+		}
 	}
 }
 
