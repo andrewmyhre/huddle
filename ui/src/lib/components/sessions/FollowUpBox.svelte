@@ -42,7 +42,7 @@
 		compact = false
 	}: {
 		/**
-		 * A phone (IMM-3104): the status row folds into the composer. Stop takes Send's place while a turn runs, the context
+		 * A phone (IMM-3104): the status row folds into the composer. Stop takes Send's place while a turn runs and the field is empty (with text, Send stays so a message can queue), the context
 		 * fill is a ring on that button, and the model, image, goal, permission mode, filters and context are in the options panel.
 		 */
 		compact?: boolean;
@@ -207,7 +207,7 @@
 		<p class="restarted-note" role="status" data-testid="restarted-note">{RESTARTED_NOTE}</p>
 	{/if}
 	<Composer
-		action={compact && turnRunning ? stopButton : undefined}
+		action={compact && turnRunning && ctrl.followUp.trim() === '' ? stopButton : undefined}
 		inline
 		label="Follow-up"
 		bind:value={ctrl.followUp}

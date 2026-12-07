@@ -456,7 +456,7 @@
 				<div class="bar-tabs" data-testid="bar-tabs">
 					<ProjectTabs glyphs tabs={['chat', 'files']} current={tab} hrefOf={tabHref} />
 				</div>
-				<PeopleMenu people={participants ?? undefined} meID={me?.id} href={tabHref('participants')} />
+				<PeopleMenu current={tab === 'participants'} people={participants ?? undefined} meID={me?.id} href={tabHref('participants')} />
 			</div>
 		{/if}
 	</BarTitle>

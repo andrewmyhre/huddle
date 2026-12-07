@@ -12,8 +12,11 @@
 	let {
 		people,
 		meID,
-		href
+		href,
+		current = false
 	}: {
+		/** The Participants tab is showing: the control reads as the selected tab. */
+		current?: boolean;
 		people?: ParticipantsController;
 		meID?: string;
 		/** The Participants tab's address. */
@@ -26,6 +29,19 @@
 	const joined = $derived((people?.participants ?? []).filter((p) => p.state === 'joined'));
 	let open = $state(false);
 	let button: HTMLButtonElement | undefined = $state();
+	let root: HTMLElement | undefined = $state();
+	let panel: HTMLElement | undefined = $state();
+
+	$effect(() => {
+		if (open) panel?.querySelector<HTMLElement>('a, button')?.focus();
+	});
+	function outside(e: Event) {
+		if (open && root && !root.contains(e.target as Node)) open = false;
+	}
+	function onfocusout(e: FocusEvent) {
+		const to = e.relatedTarget as Node | null;
+		if (open && to && root && !root.contains(to)) open = false;
+	}
 
 	$effect(() => {
 		if (people) userDirectory.want(people.participants.map((p) => p.user_id));
@@ -42,15 +58,18 @@
 	}
 </script>
 
+<svelte:window onpointerdown={outside} />
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="people" data-testid="people-menu" {onkeydown}>
+<div class="people" data-testid="people-menu" bind:this={root} {onkeydown} {onfocusout}>
 	<button
 		type="button"
 		bind:this={button}
 		class="trigger"
 		data-testid="people-menu-button"
-		aria-haspopup="true"
+		class:current
+		aria-current={current ? 'page' : undefined}
 		aria-expanded={open}
+		aria-controls="people-menu-panel"
 		aria-label="Participants: {humans ?? 0} {humans === 1 ? 'person' : 'people'}, {agents} {agents === 1 ? 'agent' : 'agents'} running"
 		title="People and agents"
 		onclick={() => (open = !open)}
@@ -61,7 +80,7 @@
 		<span class="counts" aria-hidden="true">{humans ?? '-'} · {agents}</span>
 	</button>
 	{#if open}
-		<div class="panel" role="group" aria-label="People and agents" data-testid="people-menu-panel">
+		<div class="panel" id="people-menu-panel" bind:this={panel} data-testid="people-menu-panel">
 			<section aria-label="People">
 				<h3>People</h3>
 				<ul>
@@ -105,6 +124,11 @@
 		background: none;
 		color: var(--ink-dim);
 		cursor: pointer;
+	}
+
+	.trigger.current {
+		color: var(--accent);
+		box-shadow: inset 0 -2px 0 var(--accent);
 	}
 
 	svg {
