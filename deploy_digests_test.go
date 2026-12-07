@@ -28,9 +28,15 @@ const (
 	digestU = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	digestH = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	digestT = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-	// typeList is what build-catalog-images leaves for deploy-dev (IMM-3053).
+	// typeList is a type=reference list as deploy-dev records it (IMM-3053).
 	typeList = "coding=registry.example.com:30500/huddle-go-harness-coding@" + digestT + ",ops=registry.example.com:30500/huddle-go-harness-ops@" + digestT
-	commit1  = "0123456789abcdef0123456789abcdef01234567"
+	// devTypeList is what deploy-dev resolves from the fake registry when
+	// every catalog type's :main answers with digestT (IMM-3091).
+	devTypeList = "browser=registry.example.com:30500/huddle-go-harness-browser@" + digestT +
+		",coding=registry.example.com:30500/huddle-go-harness-coding@" + digestT +
+		",media=registry.example.com:30500/huddle-go-harness-media@" + digestT +
+		",ops=registry.example.com:30500/huddle-go-harness-ops@" + digestT
+	commit1 = "0123456789abcdef0123456789abcdef01234567"
 )
 
 // allSteps is every step of .woodpecker.yml, with its environment kept raw so
@@ -214,6 +220,51 @@ func writeFile(t *testing.T, path, body string, mode os.FileMode) {
 	}
 }
 
+// fakeRegistry stages a fake curl on a new PATH directory that answers
+// deploy-dev's manifest requests (IMM-3091) as the registry would: for
+// huddle-go-harness-<type>, the digest FAKE_TYPES gives the type
+// (space-separated type=digest), else 404. FAKE_NO_HEAD_DIGEST=yes makes a
+// HEAD answer 200 with no digest header, so the step must fall back to a
+// GET. Every call is logged to CURL_CALLS as "HEAD|GET <url> <accept>".
+func fakeRegistry(t *testing.T) (bin, calls string) {
+	t.Helper()
+	bin = t.TempDir()
+	calls = filepath.Join(bin, "curl-calls")
+	writeFile(t, filepath.Join(bin, "curl"), `#!/bin/sh
+D=; URL=; M=GET; ACC=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -D) D=$2; shift ;;
+    -H) ACC=$2; shift ;;
+    -I) M=HEAD ;;
+    http://*) URL=$1 ;;
+  esac
+  shift
+done
+echo "$M $URL $ACC" >> "$CURL_CALLS"
+T=${URL#*/v2/huddle-go-harness-}
+T=${T%%/*}
+V=
+for P in $FAKE_TYPES; do
+  case "$P" in "$T="*) V=${P#*=} ;; esac
+done
+if [ -z "$V" ]; then
+  printf 'HTTP/1.1 404 Not Found\r\n\r\n' > "$D"; printf 404; exit 0
+fi
+if [ "$M" = HEAD ] && [ "${FAKE_NO_HEAD_DIGEST:-}" = yes ]; then
+  printf 'HTTP/1.1 200 OK\r\n\r\n' > "$D"; printf 200; exit 0
+fi
+printf 'HTTP/1.1 200 OK\r\ndocker-content-digest: %s\r\n\r\n' "$V" > "$D"
+printf 200
+`, 0o755)
+	return bin, calls
+}
+
+// allTypesAt is FAKE_TYPES with every catalog type at digest d.
+func allTypesAt(d string) string {
+	return "browser=" + d + " coding=" + d + " media=" + d + " ops=" + d
+}
+
 // renderedOut finds the OUT directory a script printed as "OUT=<dir>".
 func renderedOut(out string) string {
 	for _, l := range strings.Split(out, "\n") {
@@ -253,12 +304,14 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 			for _, f := range []string{"api.yaml", "ui.yaml", "ingress.yaml"} {
 				writeFile(t, filepath.Join(work, "deploy/dev", f), mustRead(t, "deploy/dev/"+f), 0o644)
 			}
-			for file, body := range map[string]string{".api-image-digest": c.api, ".ui-image-digest": c.ui, ".harness-image-digest": c.har, ".type-images": typeList} {
+			for file, body := range map[string]string{".api-image-digest": c.api, ".ui-image-digest": c.ui, ".harness-image-digest": c.har} {
 				if body != "-" {
 					writeFile(t, filepath.Join(work, file), body+"\n", 0o644)
 				}
 			}
-			env := append([]string{"PATH=" + os.Getenv("PATH"), "CI_COMMIT_SHA=" + commit1, "REGISTRY=registry.example.com:30500"}, stageRenderer(t, work)...)
+			bin, calls := fakeRegistry(t)
+			env := append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CI_COMMIT_SHA=" + commit1, "REGISTRY=registry.example.com:30500",
+				"CURL_CALLS=" + calls, "FAKE_TYPES=" + allTypesAt(digestT)}, stageRenderer(t, work)...)
 			out, code := runSh(t, work, env, script)
 			if code != c.wantExit || !strings.Contains(out, c.wantErrContain) {
 				t.Fatalf("exit %d, want %d, output containing %q:\n%s", code, c.wantExit, c.wantErrContain, out)
@@ -275,7 +328,7 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 			for _, w := range []string{
 				"image: registry.example.com:30500/huddle-go-api@" + digestA,
 				`"registry.example.com:30500/huddle-go-harness-claude@` + digestH + `"`,
-				`HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "` + typeList + `"`,
+				`HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "` + devTypeList + `"`,
 			} {
 				if !strings.Contains(api, w) {
 					t.Errorf("rendered api.yaml lacks %q", w)
@@ -293,56 +346,78 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 	}
 }
 
-// TestDeployDevRendersTheTypeImages (IMM-3053): deploy-dev renders the
-// type=reference list build-catalog-images left into api.yaml, and stops
-// before anything is applied when it is missing or is not a list of
-// digest-pinned images of this registry's huddle-go-harness- repositories. An
-// empty file (every type failed to build) is fine, and so is a partial list;
-// only a missing file or a malformed list stops the deploy.
+// TestDeployDevRendersTheTypeImages (IMM-3053, IMM-3091): deploy-dev asks
+// the registry for each catalog type's huddle-go-harness-<type>:main, by HEAD
+// on the v2 manifest with the OCI and Docker manifest Accept types, and
+// renders the Docker-Content-Digest it answers as a type=reference list into
+// api.yaml. Any type that does not resolve to sha256 plus 64 hex stops the
+// step before anything is applied.
 func TestDeployDevRendersTheTypeImages(t *testing.T) {
 	script := stepScript(t, "deploy-dev", `TAG="$${CI_COMMIT_SHA}"`, `kubectl -n "$${NAMESPACE}" apply -f "$${OUT}/api.yaml"`) + "\necho OUT=$OUT\n"
-	reg := "registry.example.com:30500/huddle-go-harness-"
+	only := func(drop string) string {
+		var ps []string
+		for _, ty := range []string{"browser", "coding", "media", "ops"} {
+			if ty != drop {
+				ps = append(ps, ty+"="+digestT)
+			}
+		}
+		return strings.Join(ps, " ")
+	}
 	for name, c := range map[string]struct {
-		list string // "-" means the file is absent
-		ok   bool
+		types    string // FAKE_TYPES
+		noHead   bool   // HEAD answers without a digest
+		ok       bool
+		wantFail string // the type named in the failure
 	}{
-		"two types":          {typeList, true},
-		"one type":           {"ops=" + reg + "ops@" + digestT, true},
-		"absent":             {"-", false},
-		"empty":              {"", true},
-		"a tag":              {"ops=" + reg + "ops:latest", false},
-		"another registry":   {"ops=evil.example.com/huddle-go-harness-ops@" + digestT, false},
-		"another repository": {"ops=registry.example.com:30500/other@" + digestT, false},
-		"a short digest":     {"ops=" + reg + "ops@sha256:abc", false},
-		"a trailing comma":   {"ops=" + reg + "ops@" + digestT + ",", false},
-		"an injected line":   {"ops=" + reg + "ops@" + digestT + "\nx=y", false},
-		"an upper-case type": {"Ops=" + reg + "ops@" + digestT, false},
+		"every type resolves":         {types: allTypesAt(digestT), ok: true},
+		"HEAD has no digest, GET has": {types: allTypesAt(digestT), noHead: true, ok: true},
+		"one type is missing":         {types: only("media"), wantFail: "huddle-go-harness-media:main did not resolve"},
+		"no type is pushed":           {types: "", wantFail: "huddle-go-harness-browser:main did not resolve"},
+		"a short digest":              {types: only("ops") + " ops=sha256:abc", wantFail: "huddle-go-harness-ops:main did not resolve"},
+		"upper-case hex":              {types: only("ops") + " ops=sha256:" + strings.Repeat("D", 64), wantFail: "huddle-go-harness-ops:main did not resolve"},
+		"another algorithm":           {types: only("ops") + " ops=sha512:" + strings.Repeat("d", 64), wantFail: "huddle-go-harness-ops:main did not resolve"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := t.TempDir()
 			for _, f := range []string{"api.yaml", "ui.yaml", "ingress.yaml"} {
 				writeFile(t, filepath.Join(work, "deploy/dev", f), mustRead(t, "deploy/dev/"+f), 0o644)
 			}
-			files := map[string]string{".api-image-digest": digestA, ".ui-image-digest": digestU, ".harness-image-digest": digestH}
-			if c.list != "-" {
-				files[".type-images"] = c.list
-			}
-			for file, body := range files {
+			for file, body := range map[string]string{".api-image-digest": digestA, ".ui-image-digest": digestU, ".harness-image-digest": digestH} {
 				writeFile(t, filepath.Join(work, file), body+"\n", 0o644)
 			}
-			env := append([]string{"PATH=" + os.Getenv("PATH"), "CI_COMMIT_SHA=" + commit1, "REGISTRY=registry.example.com:30500"}, stageRenderer(t, work)...)
+			bin, calls := fakeRegistry(t)
+			noHead := ""
+			if c.noHead {
+				noHead = "yes"
+			}
+			env := append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CI_COMMIT_SHA=" + commit1, "REGISTRY=registry.example.com:30500",
+				"CURL_CALLS=" + calls, "FAKE_TYPES=" + c.types, "FAKE_NO_HEAD_DIGEST=" + noHead}, stageRenderer(t, work)...)
 			out, code := runSh(t, work, env, script)
 			if !c.ok {
-				if code != 1 || !strings.Contains(out, "type images: build-catalog-images left") || strings.Contains(out, "OUT=") {
-					t.Fatalf("exit %d, want 1 with the type images message and no apply:\n%s", code, out)
+				if code != 1 || !strings.Contains(out, c.wantFail) || strings.Contains(out, "OUT=") {
+					t.Fatalf("exit %d, want 1 with %q and no apply:\n%s", code, c.wantFail, out)
 				}
 				return
 			}
 			if code != 0 {
 				t.Fatalf("exit %d:\n%s", code, out)
 			}
-			if api := mustRead(t, filepath.Join(renderedOut(out), "api.yaml")); !strings.Contains(api, `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "`+c.list+`"`) || strings.Contains(api, "types-set-by-pipeline") {
+			if api := mustRead(t, filepath.Join(renderedOut(out), "api.yaml")); !strings.Contains(api, `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "`+devTypeList+`"`) || strings.Contains(api, "types-set-by-pipeline") {
 				t.Errorf("rendered api.yaml does not carry the list:\n%s", api)
+			}
+			log := mustRead(t, calls)
+			for _, ty := range []string{"browser", "coding", "media", "ops"} {
+				if !strings.Contains(log, "HEAD http://registry.example.com:30500/v2/huddle-go-harness-"+ty+"/manifests/main ") {
+					t.Errorf("no HEAD of %s:main:\n%s", ty, log)
+				}
+				if got := strings.Contains(log, "GET http://registry.example.com:30500/v2/huddle-go-harness-"+ty+"/manifests/main "); got != c.noHead {
+					t.Errorf("GET of %s:main = %v, want %v (only when HEAD gives no digest):\n%s", ty, got, c.noHead, log)
+				}
+			}
+			for _, a := range []string{"application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"} {
+				if strings.Count(log, a) != strings.Count(log, "\n") {
+					t.Errorf("not every manifest request accepts %s:\n%s", a, log)
+				}
 			}
 		})
 	}

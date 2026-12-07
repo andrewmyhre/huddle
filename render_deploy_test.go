@@ -44,8 +44,8 @@ func fixtureWith(mut func(map[string]string)) map[string]string {
 	return m
 }
 
-// TestEveryDeployFileRendersWithTheFixture: each file under deploy/ and the
-// buildkitd config renders with only the documented variables, and no
+// TestEveryDeployFileRendersWithTheFixture: each file under deploy/
+// renders with only the documented variables, and no
 // placeholder is left. A new ${HUDDLE_X} the script does not know fails
 // here, in the script's own refusal.
 func TestEveryDeployFileRendersWithTheFixture(t *testing.T) {
@@ -53,7 +53,6 @@ func TestEveryDeployFileRendersWithTheFixture(t *testing.T) {
 	if err != nil || len(files) < 30 {
 		t.Fatalf("found %d deploy manifests (%v), expected many", len(files), err)
 	}
-	files = append(files, "docker/buildkitd.toml")
 	placeholders := 0
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
@@ -173,15 +172,15 @@ func TestRenderFillsEachValueWhereItBelongs(t *testing.T) {
 	}
 }
 
-// TestDeployFilesCarryNoRealValue: the manifests, the pipeline, the build
-// script and the Go default hold none of the values IMM-2829 moved to deploy
+// TestDeployFilesCarryNoRealValue: the manifests, the pipeline
+// and the Go default hold none of the values IMM-2829 moved to deploy
 // time. scrub_test.go's rules cover the same values repository-wide; this is
 // the focused pin, with its control below. The values are built from parts so
 // this file does not itself trip the scrub test.
 func TestDeployFilesCarryNoRealValue(t *testing.T) {
 	re := regexp.MustCompile(`192\.168\.0\.[1-9]|` + "1157878" + `\d+|role` + "-up|sleeper" + "-service")
 	files, _ := filepath.Glob("deploy/*/*.yaml")
-	files = append(files, ".woodpecker.yml", ".copier-answers.yml", "docker/build.sh", "docker/buildkitd.toml", "settings/settings.go")
+	files = append(files, ".woodpecker.yml", ".copier-answers.yml", "settings/settings.go")
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {

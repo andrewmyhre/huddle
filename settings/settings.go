@@ -116,10 +116,9 @@ const (
 	// (IMM-2924): http (the default; the local registry is plain HTTP, as
 	// the cluster pulls from it) or https.
 	KubeImageRegistrySchemeKey = "runtime_kubernetes_image_registry_scheme"
-	// KubeTypeImagesKey is the catalog images the deploy built, one per
-	// docker/<type> folder (IMM-3053), as type=reference,type=reference. A
-	// catalog image with a type launches the reference the deploy names for
-	// it, so it follows every deploy. Empty (the default) names none.
+	// KubeTypeImagesKey is the catalog images the deploy resolved, one per
+	// type huddle-containers builds (IMM-3053, IMM-3091), as
+	// type=reference,type=reference. Empty (the default) names none.
 	KubeTypeImagesKey = "runtime_kubernetes_type_images"
 	// KubeHubNamespaceKey, KubeHubPodLabelsKey and KubeHubPortKey say where
 	// the hub runs, for the harness NetworkPolicy: its namespace (empty is
@@ -728,7 +727,7 @@ func parseDuration(s *app.Settings, key string) (time.Duration, error) {
 	return d, nil
 }
 
-// typeNameRE is a build type, a docker/<type> folder name; the catalog's
+// typeNameRE is a build type, a huddle-containers <type> folder name; the catalog's
 // image_type column holds the same shape.
 var typeNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 

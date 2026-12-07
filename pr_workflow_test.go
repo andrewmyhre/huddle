@@ -178,7 +178,7 @@ func TestPRWorkflowJobs(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	lit := []string{"check-coding-image", "cline-scripts", "harness-claude", "lint", "sqlc-drift", "test", "test-db-1", "test-db-2", "test-race", "test-server-1", "test-server-2", "ui-check", "ui-test-1", "ui-test-2"}
+	lit := []string{"harness-claude", "lint", "sqlc-drift", "test", "test-db-1", "test-db-2", "test-race", "test-server-1", "test-server-2", "ui-check", "ui-test-1", "ui-test-2"}
 	if !slices.Equal(got, lit) {
 		t.Errorf("jobs = %v, want %v", got, lit)
 	}
@@ -199,7 +199,6 @@ func TestPRWorkflowCommands(t *testing.T) {
 		"node-version: 22.23.4",
 		"pnpm run test --shard=1/2 --maxWorkers=2",
 		"pnpm run test --shard=2/2 --maxWorkers=2",
-		"push: false",
 	} {
 		if !strings.Contains(raw, c) {
 			t.Errorf("%s no longer contains %q", prWorkflowPath, c)

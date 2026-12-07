@@ -600,12 +600,13 @@ Dev cutover (IMM-2437): `api.yaml` now sets `HUDDLE_VOLUMES_FILES_STORAGE_CLASS=
   `.harness-image-digest`). `deploy-dev` renders
   `huddle-go-api@sha256:<digest>`, `huddle-go-ui@sha256:<digest>` and the API's
   `HUDDLE_LAB_CLAUDE_IMAGE` (`huddle-go-harness-claude@sha256:<digest>`) and,
-  from `build-catalog-images` (`.type-images`, one `type=reference` pair per
-  `docker/<type>`, IMM-3053), `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES`; the
+  from the registry (each `huddle-go-harness-<type>:main` that
+  huddle-containers pushed, resolved to its digest, one `type=reference` pair
+  per type, IMM-3053 and IMM-3091), `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES`; the
   ConfigMap records it as `types` for `deploy-prod`. For this release only the
   API reads it, once, to carry each typed catalog entry's deploy digest into
-  its stored reference (IMM-3109, `docs/harness-images.md`). The step also
-  pushes each `docker/<type>` as the floating `huddle-go-harness-<type>:main`:
+  its stored reference (IMM-3109, `docs/harness-images.md`). huddle-containers
+  pushes each type as the floating `huddle-go-harness-<type>:main`:
   a catalog entry is named for the tag and an Admin moves its digest with
   Update to latest. The
   Deployments name digests, so a re-pushed tag changes nothing. (The runtime
