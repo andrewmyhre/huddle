@@ -71,6 +71,7 @@ func TestListAgentsShowsTheOwnChildren(t *testing.T) {
 	res := ps.waitResult(t, "d2")
 	sendBackground(os, "o1", "elsewhere")
 	os.waitResult(t, "o1")
+	rig.hello(t, rig.child(t, 1)) // "starting" until the harness says Hello
 
 	sendListAgents(ps, "l1")
 	got := ps.waitAgents(t, "l1")
@@ -118,6 +119,7 @@ func TestReadAgentReturnsTheReplyAndCapsIt(t *testing.T) {
 	rig.hangChildren()
 	sendBackground(ps, "d3", "c")
 	c3 := ps.waitResult(t, "d3").GetChildSessionId()
+	rig.hello(t, rig.child(t, 2)) // "starting" until the harness says Hello
 	sendReadAgent(ps, "r3", c3)
 	if r := ps.waitAgents(t, "r3"); r.GetError() != "" || r.GetAgents()[0].GetState() != "running" {
 		t.Fatalf("running read = %+v", r)
@@ -200,6 +202,7 @@ func TestStopAgentStopsTheChildLikeAParentStop(t *testing.T) {
 	sendBackground(ps, "d2", "two")
 	ps.waitResult(t, "d2")
 	c1, c2 := rig.child(t, 0), rig.child(t, 1)
+	rig.hello(t, c2) // the sibling reads "running" only once it has said Hello
 
 	sendStopAgent(ps, "s1", one)
 	r := ps.waitAgents(t, "s1")
@@ -294,6 +297,7 @@ func TestParentBeyondTheOldCapsStillListsAndStopsALiveChild(t *testing.T) {
 	fillRegistry(&rig.runner.agents, 300, parent.idStr, 100)
 	sendBackground(ps, "d1", "work")
 	id := ps.waitResult(t, "d1").GetChildSessionId()
+	rig.hello(t, rig.child(t, 0)) // "starting" until the harness says Hello
 	fillRegistry(&rig.runner.agents, 300, "another-"+parent.idStr, 100)
 
 	sendListAgents(ps, "l1")
