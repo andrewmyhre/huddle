@@ -449,6 +449,7 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 		{name: "a tag in the record", rec: "recorded", digests: "latest " + digestU + " " + digestH, wantExit: 1, wantMsg: "invalid digest"},
 		{name: "a record from before the harness cli image", rec: "recorded", cli: "-", wantMsg: "1 commit(s) behind"},
 		{name: "a tag as the cli digest", rec: "recorded", cli: "latest", wantExit: 1, wantMsg: "invalid digest"},
+		{name: "a valid cli digest followed by a newline and junk", rec: "recorded", cli: digestC + "\njunk", wantExit: 1, wantMsg: "invalid digest"},
 		{name: "image gone from the registry", rec: "recorded", registry: "404", wantExit: 1, wantMsg: "returned 404"},
 		// IMM-3053: the catalog images dev built ride in the record's fifth field.
 		{name: "a record from before catalog images has none", rec: "newer", digests: all, wantMsg: "0 commits behind", wantMarker: true, noTypes: true},

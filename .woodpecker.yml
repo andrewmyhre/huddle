@@ -1330,7 +1330,8 @@ steps:
             exit 1
           fi
         done
-        if [ -n "$${CLI_DIGEST}" ] && ! printf '%s' "$${CLI_DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+        # The whole value, not one line of it: grep -x alone passes a digest followed by a newline and more text.
+        if [ -n "$${CLI_DIGEST}" ] && { [ "$(printf '%s' "$${CLI_DIGEST}" | wc -l)" -ne 0 ] || ! printf '%s' "$${CLI_DIGEST}" | grep -Eqx 'sha256:[0-9a-f]{64}'; }; then
           echo "digests: the recorded set holds an invalid digest ($${CLI_DIGEST})" >&2
           exit 1
         fi
