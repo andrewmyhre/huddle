@@ -311,7 +311,7 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   so the model calls `mcp__huddle__dispatch_agent`. The tool description says
   that a child's `/repos` is private to its pod (IMM-3099): a child that
   changed code there pushes its branch to `origin` before it ends and reports
-  the branch and head, and the parent runs `git fetch`. IMM-3110: `dispatch_agent`, `list_agents` and `read_agent` are registered with `annotations: { readOnlyHint: true }`, because the CLI runs a turn's tool calls together only for a concurrency-safe tool, which for an MCP tool is that hint, so without it three dispatches in one turn ran one at a time; `stop_agent` is registered with `annotations: { destructiveHint: true }` instead. A call sends
+  the branch and head, and the parent runs `git fetch`. IMM-3110: `dispatch_agent`, `list_agents` and `read_agent` are registered with `annotations: { readOnlyHint: true }`, because the CLI runs a turn's tool calls together only for a concurrency-safe tool, which for an MCP tool is that hint, so without it three dispatches in one turn ran one at a time; `stop_agent` has no annotations because it is not read-only. A call sends
   `FromHarness.dispatch_requested` (request id, the CLI's tool use id from
   the call's `_meta["claudecode/toolUseId"]`, else the id the `PreToolUse`
   hook saw for that call, matched by prompt, so the child's

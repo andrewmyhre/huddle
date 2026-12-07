@@ -201,7 +201,6 @@ export function agentTools(broker: AgentsBroker) {
     ),
     tool(STOP_AGENT_TOOL_NAME, STOP_AGENT_DESCRIPTION, { session_id: z.string().describe('The sub-agent\'s session id, from list_agents or the background dispatch result.') }, async (args, extra) =>
       asResult(await broker.stop(args.session_id, signalOf(extra))),
-      { annotations: { destructiveHint: true } },
     ),
   ];
 }
