@@ -212,6 +212,9 @@ type sessionRunner struct {
 	// none. goalOutcome records the agent's outcome (RecordGoalOutcome).
 	loadGoal    func(ctx context.Context, id pgtype.UUID) (*SessionGoal, error)
 	goalOutcome func(ctx context.Context, id pgtype.UUID, expected time.Time, status, text, by string) error
+	// harnessCLI is the harness CLI image a launch of a session injects
+	// (IMM-3087, HarnessInjector.ImageFor): "" for none. Nil injects none.
+	harnessCLI func(ctx context.Context, row sqlc.Session) (string, error)
 	// goalProposal stores a goal the agent proposes (IMM-3060).
 	goalProposal func(ctx context.Context, id pgtype.UUID, objective, criteria, note, by string) error
 	store        sessionStore
@@ -1303,6 +1306,18 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 	}
 	launchDoc := agentdocs.RenderSession(launchFacts)
 	env[SessionContextEnv] = launchDoc
+	harnessCLI := ""
+	if c.harnessCLI != nil {
+		// IMM-3087: the first injected launch records the harness it runs, and
+		// a resume runs that one.
+		hctx, hcancel := context.WithTimeout(base, labWriteTimeout)
+		var herr error
+		harnessCLI, herr = c.harnessCLI(hctx, row)
+		hcancel()
+		if herr != nil {
+			return nil, LabPrompt{}, fmt.Errorf("conversations: %w", herr)
+		}
+	}
 	ctx, cancel := context.WithCancel(base)
 	r := &sessionRun{
 		c: c, id: row.ID, idStr: id, gen: row.Generation, projectID: project, firstBy: row.CreatedBy, starter: row.CreatedBy,
@@ -1314,7 +1329,9 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 			Command:     p.harness.Command,
 			// The image stored on the session (IMM-2483).
 			Image: sessionImage(row, p.harness.Image),
-			Env:   env,
+			// The harness CLI image injected into a toolbox image (IMM-3087).
+			HarnessCLIImage: harnessCLI,
+			Env:             env,
 			// The project's own volumes, never scratch ones.
 			ProjectID: project,
 			Scratch:   false,

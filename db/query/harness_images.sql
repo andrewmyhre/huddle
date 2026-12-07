@@ -1,30 +1,30 @@
 -- name: ListHarnessImages :many
 -- The catalog, the builtin stock image first, then by name.
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
 FROM harness_images
 ORDER BY builtin DESC, name;
 
 -- name: GetHarnessImageForUpdate :one
 -- Locks the row for the rest of the transaction. No rows: none.
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
 FROM harness_images
 WHERE id = sqlc.arg(id)
 FOR UPDATE;
 
 -- name: InsertHarnessImage :one
 -- No rows: the catalog has an image of that name.
-INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type)
-VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type))
+INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
+VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type), sqlc.arg(toolbox))
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type;
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox;
 
 -- name: UpdateHarnessImage :one
 UPDATE harness_images
 SET name = sqlc.arg(name), description = sqlc.arg(description), reference = sqlc.arg(reference),
-    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type),
+    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type), toolbox = sqlc.arg(toolbox),
     updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE id = sqlc.arg(id)
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type;
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox;
 
 -- name: CountHarnessImageProjects :one
 -- How many projects allow the image.
@@ -62,7 +62,7 @@ WHERE pi.project_id = sqlc.arg(project_id)
 ORDER BY pi.is_default DESC, h.name;
 
 -- name: GetHarnessImage :one
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
 FROM harness_images
 WHERE id = sqlc.arg(id);
 
@@ -89,3 +89,11 @@ WHERE project_id = sqlc.arg(project_id) AND is_default;
 -- 0: the project does not allow the image.
 UPDATE project_images SET is_default = true
 WHERE project_id = sqlc.arg(project_id) AND image_id = sqlc.arg(image_id);
+
+-- name: CarryOverHarnessImageType :execrows
+-- IMM-3109: sets a typed row's reference to the digest the deploy built for
+-- its type and forgets the type, once. No rows: the row has no type (already
+-- carried over, or never typed).
+UPDATE harness_images
+SET reference = sqlc.arg(reference), image_type = NULL, updated_by = 'system', updated_at = now()
+WHERE id = sqlc.arg(id) AND image_type IS NOT NULL AND NOT builtin;

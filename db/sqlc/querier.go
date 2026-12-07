@@ -67,6 +67,10 @@ type Querier interface {
 	CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID) (int64, error)
 	// The unfinished executions of a run that was just cancelled.
 	CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error
+	// IMM-3109: sets a typed row's reference to the digest the deploy built for
+	// its type and forgets the type, once. No rows: the row has no type (already
+	// carried over, or never typed).
+	CarryOverHarnessImageType(ctx context.Context, arg CarryOverHarnessImageTypeParams) (int64, error)
 	// Changes the image a session launches with (IMM-2780) and writes the
 	// project's audit row (kind session_image) in the same statement, so the two
 	// cannot part. Fenced as ChangeSessionModel is: on the generation the caller
@@ -650,6 +654,9 @@ type Querier interface {
 	GetSessionGoal(ctx context.Context, sessionID pgtype.UUID) (SessionGoal, error)
 	// IMM-3060: the session's pending proposal. No row: none is pending.
 	GetSessionGoalProposal(ctx context.Context, sessionID pgtype.UUID) (SessionGoalProposal, error)
+	// IMM-3087: the harness CLI image a session's first injected launch ran. No
+	// row: the session never ran an injected launch.
+	GetSessionHarnessCli(ctx context.Context, sessionID pgtype.UUID) (SessionHarnessCli, error)
 	// The stored message a follow-up with this key sent, while the key is kept.
 	GetSessionMessageByIdempotencyKey(ctx context.Context, arg GetSessionMessageByIdempotencyKeyParams) (SessionMessage, error)
 	// Session participants (IMM-2606, migration 000028). user_id is a
@@ -1562,6 +1569,11 @@ type Querier interface {
 	// for the old goal never lands on the new. No row: the session has no active
 	// goal of that version, so a cleared goal is never revived by a late report.
 	RecordSessionGoalOutcome(ctx context.Context, arg RecordSessionGoalOutcomeParams) (SessionGoal, error)
+	// Records the harness CLI image of the session's first injected launch and
+	// returns the recorded row: a session that has one keeps it (the conflict
+	// rewrites it to itself), so a resume, or a launch that raced this one, runs
+	// the image the session started on.
+	RecordSessionHarnessCli(ctx context.Context, arg RecordSessionHarnessCliParams) (SessionHarnessCli, error)
 	// Moves a session to another provider and/or model (IMM-2027): its next
 	// launch (a resume) runs on them. Fenced on the generation the caller read,
 	// so a resume that claimed the row since (or a newer launch) gets no rows,

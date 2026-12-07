@@ -44,6 +44,9 @@
 	<!-- The model and image moved here from the status row (IMM-2586), read-only: they change from the links under the message field (IMM-2790). -->
 	<p class="dim" data-testid="context-model">Model: {sessionProviderLabel(ctrl.subscriptions, s.session)} · {s.session.model}</p>
 	<p class="dim" data-testid="context-image">Image: {image.name}{image.stock && image.name !== 'Stock' ? ' (stock)' : ''}{image.reference ? ` (${image.reference})` : ''}</p>
+	{#if s.session.harness_cli_image}
+		<p class="dim" data-testid="context-harness-cli">Harness: {s.session.harness_cli_image}</p>
+	{/if}
 	{#if launchChangeable(s)}<p class="dim" data-testid="context-change-hint">{reopenable(s) ? 'Change the model or image from the links below, before you resume.' : 'Change the model or image from the model and image links under the message field.'}</p>{/if}
 	{#if mcp}<p class="dim" data-testid="context-mcp">MCP servers: {mcp}</p>{/if}
 	{#if fill && percent !== null}

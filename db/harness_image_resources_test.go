@@ -35,29 +35,68 @@ func TestHarnessImageResources(t *testing.T) {
 	}
 }
 
-// Migration 000102 (IMM-3053), against Postgres: image_type is NULL on every
-// existing row, takes a build type, and refuses a malformed one.
-func TestHarnessImageType(t *testing.T) {
+// Migration 000110 (IMM-3109), against Postgres: the image_type column stays
+// for this release; and running the migration over typed rows renames the
+// oldest entry of each type to <registry>/huddle-go-harness-<type>:main,
+// leaving a name that is taken, a name that is over 64 characters, a second
+// entry of a type, an untyped entry and the stock image alone.
+func TestMigration110RenamesTypedImages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := conversationPool(t)
-	var typ *string
-	if err := pool.QueryRow(ctx, `SELECT image_type FROM harness_images WHERE builtin`).Scan(&typ); err != nil || typ != nil {
-		t.Fatalf("the stock image's type = %v, %v, want NULL", typ, err)
+	cfg := testSchema(t)
+	pool := testPool(t, cfg)
+	migrateUp(t, cfg)
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'harness_images' AND column_name = 'image_type'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("image_type columns = %d, %v, want 1", n, err)
 	}
+
+	// Seed typed rows.
 	digest := "@sha256:" + strings.Repeat("a", 64)
-	if _, err := pool.Exec(ctx, `INSERT INTO harness_images (id, name, reference, created_by, updated_by, image_type)
-		VALUES ('a3500000-0000-4000-8000-0000000000b1', 'typed', 'r/x`+digest+`', 'a', 'a', 'my-ops2')`); err != nil {
+	long := strings.Repeat("h", 50)
+	for _, r := range []struct{ id, name, ref, typ, at string }{
+		{"a3500000-0000-4000-8000-0000000000c1", "Ops", "reg:5000/huddle-go-harness-ops" + digest, "ops", "2026-01-01"},
+		{"a3500000-0000-4000-8000-0000000000c2", "Ops again", "reg:5000/huddle-go-harness-ops" + digest, "ops", "2026-01-02"},
+		{"a3500000-0000-4000-8000-0000000000c3", "Coding", "reg:5000/huddle-go-harness-coding" + digest, "coding", "2026-01-01"},
+		{"a3500000-0000-4000-8000-0000000000c4", "reg:5000/huddle-go-harness-media:main", "reg:5000/huddle-go-harness-media" + digest, "", "2026-01-01"},
+		{"a3500000-0000-4000-8000-0000000000c5", "Media", "reg:5000/huddle-go-harness-media" + digest, "media", "2026-01-01"},
+		{"a3500000-0000-4000-8000-0000000000c6", "Untyped", "reg:5000/huddle-go-harness-py" + digest, "", "2026-01-01"},
+		{"a3500000-0000-4000-8000-0000000000c7", "Long", long + "/huddle-go-harness-long" + digest, "long", "2026-01-01"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO harness_images (id, name, reference, created_by, updated_by, image_type, created_at)
+			VALUES ($1, $2, $3, 'a', 'a', NULLIF($4, ''), $5::timestamptz)`, r.id, r.name, r.ref, r.typ, r.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, migrationSection(t, "000110_retire_harness_image_type.sql", true)); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT image_type FROM harness_images WHERE name = 'typed'`).Scan(&typ); err != nil || typ == nil || *typ != "my-ops2" {
-		t.Errorf("stored type = %v, %v", typ, err)
+	rows, err := pool.Query(ctx, `SELECT id::text, name FROM harness_images WHERE NOT builtin`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i, bad := range []string{"Ops", "a/b", "-x", "x-", "a b", strings.Repeat("a", 33)} {
-		_, err := pool.Exec(ctx, `INSERT INTO harness_images (id, name, reference, created_by, updated_by, image_type)
-			VALUES ($1, $2, 'r/x`+digest+`', 'a', 'a', $3)`, "a3500000-0000-4000-8000-0000000001"+string(rune('0'+i))+"0", "bad"+string(rune('0'+i)), bad)
-		if err == nil || !strings.Contains(err.Error(), "harness_images_type_check") {
-			t.Errorf("type %q: %v, want harness_images_type_check", bad, err)
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = name
+	}
+	want := map[string]string{
+		"a3500000-0000-4000-8000-0000000000c1": "reg:5000/huddle-go-harness-ops:main",
+		"a3500000-0000-4000-8000-0000000000c2": "Ops again",
+		"a3500000-0000-4000-8000-0000000000c3": "reg:5000/huddle-go-harness-coding:main",
+		"a3500000-0000-4000-8000-0000000000c4": "reg:5000/huddle-go-harness-media:main",
+		"a3500000-0000-4000-8000-0000000000c5": "Media",
+		"a3500000-0000-4000-8000-0000000000c6": "Untyped",
+		"a3500000-0000-4000-8000-0000000000c7": "Long",
+	}
+	for id, name := range want {
+		if got[id] != name {
+			t.Errorf("%s is named %q, want %q", id, got[id], name)
 		}
 	}
 }

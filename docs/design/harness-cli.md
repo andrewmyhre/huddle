@@ -1,6 +1,6 @@
 # The harness as a self-contained CLI (IMM-3085)
 
-Spike for epic IMM-3084. Status: measured on one machine (Debian glibc, x64, no Docker), no in-cluster turn was run (the turn below is simulated). Nothing here changes how production builds or runs the harness.
+Spike for epic IMM-3084. Status: measured on one machine (Debian glibc, x64, no Docker), no in-cluster turn was run (the turn below is simulated). Nothing here changes how production builds or runs the harness. **Update (IMM-3087):** the kube driver now injects the harness at launch for toolbox images, see *Injection (IMM-3087)* at the end.
 
 ## Goal
 
@@ -57,14 +57,21 @@ Image layout, all root-owned and not writable by others: `/harness/huddle-harnes
 initContainers:
   - name: harness-cli
     image: <registry>/huddle-go-harness-cli:<tag>   # by digest
-    command: ["cp", "-a", "/harness/.", "/mnt/harness/"]
+    command: ["cp", "-R", "/harness/.", "/mnt/harness/"]
     volumeMounts: [{ name: harness, mountPath: /mnt/harness }]
 volumes: [{ name: harness, emptyDir: {} }]
 containers:
   - volumeMounts: [{ name: harness, mountPath: /harness, readOnly: true }]
 ```
 
-Notes: `cp -a` keeps the executable bits. The copy is 470 MiB per pod start, to node disk (or `medium: Memory`, which would count against the pod's memory limit: do not). The sandbox runs as uid 10001; `cp` as root then leaves files `0755` root-owned, which is fine read-only. The pod admission policies in `deploy/dev/agents-policy.yaml` allow only `emptyDir`, `configMap`, `secret`, `projected` and `downwardAPI` besides claims, and a harness pod's images by repository, so the new init container image's repository and `volumes` need an admission change.
+Notes: `cp -R` keeps the executable bits (`cp -a` would also try to keep root ownership, which busybox refuses as uid 10001). The copy is 470 MiB per pod start, to node disk (or `medium: Memory`, which would count against the pod's memory limit: do not). The sandbox runs as uid 10001; `cp` as root then leaves files `0755` root-owned, which is fine read-only. The pod admission policies in `deploy/dev/agents-policy.yaml` allow only `emptyDir`, `configMap`, `secret`, `projected` and `downwardAPI` besides claims, and a harness pod's images by repository, so the init container needed an admission change. That is done (IMM-3088), in both `agents-policy.yaml` copies, `huddle-go-api-harness-pods`:
+
+- at most one init container, named `harness-cli`, from a catalog image under `variables.prefix` by `@sha256:` digest (a tag is refused), mounting only the `harness` volume;
+- init containers are held to the agent container's security context, cpu and memory limits and env rules (uid not 0, non-root, no privilege, no escalation, read-only root, all capabilities dropped);
+- the `harness` volume must be an `emptyDir`, and every agent container must mount it `readOnly` (only the init container writes it);
+- the agent `command` is allowed only as `/harness/bin/node` (any arguments), and only with the `harness-cli` init container and the read-only `harness` mount at `/harness`. Restricting it is safe: stock pods set no command, the driver is the only caller, and `/harness` is read-only and filled by a digest-pinned image, so the binary cannot be swapped. Any other command, such as a shell, is refused.
+
+Stock pods (no init container, no `harness` volume, no command) are admitted as before. `TestAgentsPolicyInjectedHarness` covers it.
 
 ## What was verified here
 
@@ -117,3 +124,9 @@ Each is a follow-up for the injection issue IMM-3087, either as a toolbox contra
 - `harnesses/claude/scripts/package-cli.sh <bun|sea|tarball> <outdir>`: builds one variant.
 - `harnesses/claude/src/cliPath.ts` (+ test), small edits in `runner.ts`, `loginMain.ts`, `main.ts`.
 - `deploy/harness-cli.Dockerfile`, built by the `build-harness-cli` step (IMM-3086).
+
+## Injection (IMM-3087)
+
+Done: the kube driver injects the harness when the launch carries a harness CLI image (`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE`) and the session's catalog image is marked `toolbox`. The init container is named `harness-cli` (the agent container is `harness`, and names are unique across both kinds), runs `cp -R /harness/. /mnt/harness/` into an emptyDir, and the agent container mounts it read-only at `/harness` and runs the exec form of the recommendation, `/harness/bin/node /harness/lib/main.mjs`, with `HUDDLE_CLAUDE_CLI=/harness/claude`. The launch records the CLI image per session and a resume reuses it. Details: `docs/harness-images.md`, *Toolbox images*.
+
+The init container copies as uid 10001 (the toolbox contract's security context), so it runs `cp -R`, not `cp -a`: `-a` tries to keep root ownership and fails as non-root. Open: the agent docs are not in `/harness` yet. Admission is IMM-3088.

@@ -6,7 +6,7 @@
 #   initContainers:
 #     - name: harness-cli
 #       image: <registry>/huddle-go-harness-cli@sha256:...
-#       command: ["cp", "-a", "/harness/.", "/mnt/harness/"]
+#       command: ["cp", "-R", "/harness/.", "/mnt/harness/"]
 #       volumeMounts: [{name: harness, mountPath: /mnt/harness}]
 #   containers: [{ volumeMounts: [{name: harness, mountPath: /harness, readOnly: true}] }]
 #
@@ -52,7 +52,7 @@ COPY agentdocs/pages/ /harness/agent-docs/
 # and (for the binaries) executable by the toolbox's user, whoever that is.
 RUN chown -R 0:0 /harness && chmod -R go-w,a+rX /harness
 
-# busybox (glibc build) rather than scratch: the init container needs `cp -a`
+# busybox (glibc build) rather than scratch: the init container needs `cp -R`
 # (and sh), which scratch lacks. The glibc variant is a dynamically linked
 # busybox that also ships /bin/cp, about 4 MiB; a static or musl busybox would
 # also work, but this keeps the image to one pinned upstream with no extra build.

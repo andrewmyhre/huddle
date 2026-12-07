@@ -715,7 +715,10 @@ steps:
   # digests go to deploy-dev through the workspace as `type=reference`
   # pairs, which it renders into api.yaml (HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES)
   # and records for deploy-prod; a catalog entry with a type follows them
-  # with no catalog write and no admin credential here. Main only, like
+  # with no catalog write and no admin credential here. Each type is also
+  # pushed as the floating tag huddle-go-harness-<type>:main (IMM-3109): a
+  # catalog entry is named for it and an Admin moves its digest with Update
+  # to latest. Main only, like
   # build-harness-claude; pipeline_test.go pins the filter.
   - name: build-catalog-images
     image: moby/buildkit:v0.28.1
@@ -755,18 +758,21 @@ steps:
         # function, so every command checks itself.
         build_one() {
           IMAGE="$${REGISTRY}/huddle-go-harness-$${1}:$${CI_COMMIT_SHA}"
+          # The floating tag (IMM-3109), pushed in the same build as the
+          # commit tag so both name one digest.
+          FLOATING="$${REGISTRY}/huddle-go-harness-$${1}:main"
           buildctl --addr "$${BUILDKIT_HOST}" build \
             --frontend dockerfile.v0 \
             --local context="docker/$${1}" \
             --local dockerfile="docker/$${1}" \
             --opt build-arg:HARNESS_IMAGE="$${BASE}" \
-            --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
+            --output "type=image,\"name=$${IMAGE},$${FLOATING}\",push=true,registry.insecure=true" \
             --metadata-file /tmp/image.json || return 1
           # The digest buildkit pushed, as in build-harness-claude: deploys
           # name the digest, never the tag.
           DIGEST=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' /tmp/image.json)
           printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$' || return 1
-          echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-harness-$${1}@$${DIGEST}"
+          echo "Pushed $${IMAGE} and $${FLOATING} as $${REGISTRY}/huddle-go-harness-$${1}@$${DIGEST}"
         }
         PAIRS=""
         for DF in docker/*/Dockerfile; do

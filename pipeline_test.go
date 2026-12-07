@@ -1626,6 +1626,8 @@ func TestBuildCatalogImagesStep(t *testing.T) {
 		"--metadata-file /tmp/image.json",
 		`grep -Eq '^sha256:[0-9a-f]{64}$'`,
 		"> .type-images",
+		`FLOATING="$${REGISTRY}/huddle-go-harness-$${1}:main"`,
+		`name=$${IMAGE},$${FLOATING}`,
 	} {
 		if !strings.Contains(cmds, w) {
 			t.Errorf("build-catalog-images commands are missing %q", w)

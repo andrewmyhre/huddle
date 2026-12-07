@@ -2303,3 +2303,120 @@ func TestAgentsPolicyNetworkPolicyUpdate(t *testing.T) {
 		t.Error("netpol policy matched another ServiceAccount on UPDATE")
 	}
 }
+
+// injectedPod is the pod the kube driver builds for an injected launch
+// (IMM-3087): the same Driver.Pod a launch calls, with a toolbox image and
+// spec.HarnessCLIImage set to a digest-pinned catalog image, so the policy is
+// held to what the driver really emits (the init container harness-cli, the
+// harness emptyDir, the read-only /harness mount and the packaged node).
+func injectedPod(t *testing.T) *corev1.Pod {
+	t.Helper()
+	prefix := apiEnv(t, devEnv)["HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX"]
+	spec := celSpec()
+	spec.Image = prefix + "debian@sha256:" + celDigestHex
+	spec.HarnessCLIImage = prefix + "cli@sha256:" + celDigestHex
+	p := celDriver(t).Pod(celLaunch, spec, runtime.DialInfo{Addr: "hub:8080", Token: "t"})
+	if len(p.Spec.InitContainers) != 1 || p.Spec.InitContainers[0].Name != kube.HarnessCLIContainerName {
+		t.Fatalf("the driver built no %s init container: %+v", kube.HarnessCLIContainerName, p.Spec.InitContainers)
+	}
+	return p
+}
+
+// harnessMount is the agent container's mount of the harness volume, and
+// harnessVolume the volume itself, found by name: the driver adds other
+// mounts and volumes after them.
+func harnessMount(t *testing.T, p *corev1.Pod) int {
+	t.Helper()
+	for i, m := range p.Spec.Containers[0].VolumeMounts {
+		if m.Name == kube.HarnessVolume {
+			return i
+		}
+	}
+	t.Fatal("no harness mount in the agent container")
+	return -1
+}
+
+func harnessVolume(t *testing.T, p *corev1.Pod) int {
+	t.Helper()
+	for i, v := range p.Spec.Volumes {
+		if v.Name == kube.HarnessVolume {
+			return i
+		}
+	}
+	t.Fatal("no harness volume")
+	return -1
+}
+
+// TestAgentsPolicyInjectedHarness (IMM-3088): the pod the driver builds is admitted;
+// the init container is held to the agent container's image and security
+// rules, only harness-cli is allowed, and the harness mount is read-only.
+func TestAgentsPolicyInjectedHarness(t *testing.T) {
+	pods := policies(t)["huddle-go-api-harness-pods"]
+	mustAllow(t, "stock pod", pods.eval(t, "CREATE", celAPIUser, celPod(t), nil))
+	mustAllow(t, "injected pod", pods.eval(t, "CREATE", celAPIUser, injectedPod(t), nil))
+	mustAllow(t, "injected pod, server-defaulted", pods.eval(t, "CREATE", celAPIUser, defaulted(injectedPod(t)), nil))
+	prefix := apiEnv(t, devEnv)["HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX"]
+	init := func(p *corev1.Pod) *corev1.Container { return &p.Spec.InitContainers[0] }
+	agent := func(p *corev1.Pod) *corev1.Container { return &p.Spec.Containers[0] }
+	tr := true
+	root := int64(0)
+	for name, mut := range map[string]func(*corev1.Pod){
+		"init tag":              func(p *corev1.Pod) { init(p).Image = prefix + "cli:1" },
+		"init tag and digest":   func(p *corev1.Pod) { init(p).Image = prefix + "cli:1@sha256:" + celDigestHex },
+		"init short digest":     func(p *corev1.Pod) { init(p).Image = prefix + "cli@sha256:abc" },
+		"init foreign prefix":   func(p *corev1.Pod) { init(p).Image = "docker.io/library/busybox@sha256:" + celDigestHex },
+		"init prefix trick":     func(p *corev1.Pod) { init(p).Image = strings.TrimSuffix(prefix, "-") + "x/cli@sha256:" + celDigestHex },
+		"init other name":       func(p *corev1.Pod) { init(p).Name = "setup" },
+		"init named harness":    func(p *corev1.Pod) { init(p).Name = "harness" },
+		"second init container": func(p *corev1.Pod) { p.Spec.InitContainers = append(p.Spec.InitContainers, *init(p).DeepCopy()) },
+		"second init other name": func(p *corev1.Pod) {
+			c := init(p).DeepCopy()
+			c.Name = "extra"
+			p.Spec.InitContainers = append(p.Spec.InitContainers, *c)
+		},
+		"init root":          func(p *corev1.Pod) { init(p).SecurityContext.RunAsUser = &root },
+		"init not nonroot":   func(p *corev1.Pod) { f := false; init(p).SecurityContext.RunAsNonRoot = &f },
+		"init privileged":    func(p *corev1.Pod) { init(p).SecurityContext.Privileged = &tr },
+		"init escalation":    func(p *corev1.Pod) { init(p).SecurityContext.AllowPrivilegeEscalation = &tr },
+		"init writable root": func(p *corev1.Pod) { f := false; init(p).SecurityContext.ReadOnlyRootFilesystem = &f },
+		"init capability add": func(p *corev1.Pod) {
+			init(p).SecurityContext.Capabilities.Add = []corev1.Capability{"NET_ADMIN"}
+		},
+		"init capabilities kept":   func(p *corev1.Pod) { init(p).SecurityContext.Capabilities.Drop = nil },
+		"init no security context": func(p *corev1.Pod) { init(p).SecurityContext = nil },
+		"init no limits":           func(p *corev1.Pod) { init(p).Resources.Limits = nil },
+		"init mounts the project files": func(p *corev1.Pod) {
+			init(p).VolumeMounts = append(init(p).VolumeMounts, corev1.VolumeMount{Name: p.Spec.Volumes[0].Name, MountPath: "/mnt/files"})
+		},
+		"init envFrom a secret": func(p *corev1.Pod) {
+			init(p).EnvFrom = []corev1.EnvFromSource{secretEnvFrom("other")}
+		},
+		"agent writable harness mount": func(p *corev1.Pod) {
+			agent(p).VolumeMounts[harnessMount(t, p)].ReadOnly = false
+		},
+		"agent harness mount readOnly unset second path": func(p *corev1.Pod) {
+			agent(p).VolumeMounts = append(agent(p).VolumeMounts, corev1.VolumeMount{Name: "harness", MountPath: "/also"})
+		},
+		"harness volume is a claim": func(p *corev1.Pod) {
+			v := &p.Spec.Volumes[harnessVolume(t, p)]
+			v.EmptyDir = nil
+			v.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volumes.FilesClaim(celProject)}
+		},
+		"agent command other binary": func(p *corev1.Pod) { agent(p).Command = []string{"/bin/sh", "-c", "id"} },
+		"agent command from tmp":     func(p *corev1.Pod) { agent(p).Command = []string{"/tmp/node"} },
+		"agent command no init": func(p *corev1.Pod) {
+			p.Spec.InitContainers = nil
+		},
+		"agent command without harness mount": func(p *corev1.Pod) {
+			agent(p).VolumeMounts = slices.Delete(agent(p).VolumeMounts, harnessMount(t, p), harnessMount(t, p)+1)
+		},
+	} {
+		p := injectedPod(t)
+		mut(p)
+		mustRefuse(t, name, pods.eval(t, "CREATE", celAPIUser, p, nil))
+	}
+	// A stock pod may not set a command either, except the injected form.
+	p := celPod(t)
+	p.Spec.Containers[0].Command = []string{"/bin/sh"}
+	mustRefuse(t, "stock pod with a command", pods.eval(t, "CREATE", celAPIUser, p, nil))
+}

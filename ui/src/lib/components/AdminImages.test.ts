@@ -9,6 +9,7 @@ import {
 	listHarnessCatalog,
 	patchHarnessImage,
 	setResourceCeiling,
+	updateHarnessImageToLatest,
 	ApiError,
 	type HarnessImage
 } from '$lib/api';
@@ -23,7 +24,8 @@ vi.mock('$lib/api', async (importOriginal) => {
 		listHarnessImageAudit: vi.fn(),
 		deleteHarnessImage: vi.fn(),
 		getResourceCeiling: vi.fn(),
-		setResourceCeiling: vi.fn()
+		setResourceCeiling: vi.fn(),
+		updateHarnessImageToLatest: vi.fn()
 	};
 });
 
@@ -34,6 +36,7 @@ const auditMock = vi.mocked(listHarnessImageAudit);
 const deleteMock = vi.mocked(deleteHarnessImage);
 const getCeilingMock = vi.mocked(getResourceCeiling);
 const setCeilingMock = vi.mocked(setResourceCeiling);
+const updateMock = vi.mocked(updateHarnessImageToLatest);
 
 const custom: HarnessImage = {
 	builtin: false,
@@ -46,15 +49,16 @@ const custom: HarnessImage = {
 	memory_request: '',
 	name: 'Custom Toolbox',
 	reference: 'registry.example/tools@sha256:abc',
-	stored_reference: 'registry.example/tools@sha256:abc',
-	type: '',
+	latest_reference: 'registry.example/tools@sha256:abc',
+	update_available: false,
+	toolbox: false,
 	updated_at: '2026-01-01T00:00:00Z',
 	updated_by: 'u'
 };
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	listMock.mockResolvedValue({ images: [custom], types: ['coding', 'ops'] });
+	listMock.mockResolvedValue({ images: [custom] });
 	createMock.mockResolvedValue(custom);
 	patchMock.mockResolvedValue(custom);
 	auditMock.mockResolvedValue([]);
@@ -98,70 +102,78 @@ describe('deleting an image (IMM-2803: ConfirmDialog)', () => {
 	});
 });
 
-const stock: HarnessImage = { ...custom, id: '00000000-0000-4000-8000-000000000001', name: 'Stock', builtin: true, stored_reference: '' };
-const typed: HarnessImage = {
+const stock: HarnessImage = { ...custom, id: '00000000-0000-4000-8000-000000000001', name: 'Stock', builtin: true, latest_reference: '' };
+const ops: HarnessImage = {
 	...custom,
 	id: '44444444-4444-4444-8444-444444444444',
-	name: 'Ops',
-	type: 'ops',
-	reference: 'registry.example/huddle-go-harness-ops@sha256:new',
-	stored_reference: 'registry.example/huddle-go-harness-ops@sha256:old'
+	name: 'registry.example/huddle-go-harness-ops:main',
+	reference: 'registry.example/huddle-go-harness-ops@sha256:old',
+	latest_reference: 'registry.example/huddle-go-harness-ops@sha256:new',
+	update_available: true
 };
 
-describe('an image follows a build type (IMM-3053)', () => {
-	it('adds an image with the chosen type, and sends none for None', async () => {
+describe('the name is a floating tag and the reference a digest (IMM-3109)', () => {
+	it('has no Type field anywhere, and explains the name and the optional reference', async () => {
+		listMock.mockResolvedValue({ images: [ops] });
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: `Edit ${ops.name}` }));
+		expect(screen.queryByLabelText(/^Type/)).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
+		const form = await screen.findByRole('form', { name: 'Add an image' });
+		expect(within(form).queryByLabelText(/^Type/)).toBeNull();
+		expect(within(form).getByText(/A tag reference/)).toBeTruthy();
+		expect(within(form).getByLabelText('Reference (optional)')).toBeTruthy();
+		expect(within(form).getByText(/Leave it empty to start at the tag/)).toBeTruthy();
+	});
+
+	it('adds an image with a name alone, sending no reference', async () => {
 		render(AdminImages);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
 		const form = await screen.findByRole('form', { name: 'Add an image' });
-		const select = within(form).getByLabelText(/^Type/) as HTMLSelectElement;
-		expect([...select.options].map((o) => o.value)).toEqual(['', 'coding', 'ops']);
-		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'Ops' } });
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'registry.example/huddle-go-harness-ops@sha256:abc' } });
-		await fireEvent.change(select, { target: { value: 'ops' } });
+		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: ops.name } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
 		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
-		expect(createMock.mock.calls[0][1]).toMatchObject({ name: 'Ops', type: 'ops' });
-		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
-		const form2 = await screen.findByRole('form', { name: 'Add an image' });
-		await fireEvent.input(within(form2).getByLabelText('Name'), { target: { value: 'Plain' } });
-		await fireEvent.input(within(form2).getByLabelText('Reference'), { target: { value: 'registry.example/huddle-go-harness-plain@sha256:abc' } });
-		await fireEvent.click(within(form2).getByRole('button', { name: 'Add image' }));
-		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(2));
-		expect(createMock.mock.calls[1][1]).not.toHaveProperty('type');
+		expect(createMock.mock.calls[0][1]).toEqual({ name: ops.name });
 	});
 
-	it('shows the type, that it follows each deploy, and both references', async () => {
-		listMock.mockResolvedValue({ images: [stock, typed, custom], types: ['ops'] });
+	it('shows Newer build available and Update to latest only for an image whose tag moved', async () => {
+		listMock.mockResolvedValue({ images: [stock, ops, custom] });
 		render(AdminImages);
-		await screen.findByText(/Type ops: follows each deploy/);
-		expect(screen.getByText(typed.reference)).toBeTruthy();
-		expect(screen.getByText(typed.stored_reference)).toBeTruthy();
-		expect(screen.getAllByText(/follows each deploy/)).toHaveLength(1);
+		await screen.findByText(/Newer build available/);
+		expect(screen.getAllByText(/Newer build available/)).toHaveLength(1);
+		expect(screen.getByText(ops.latest_reference)).toBeTruthy();
+		expect(screen.getAllByRole('button', { name: /Update .* to latest/ })).toHaveLength(1);
 	});
 
-	it('edits the type, and clearing it sends an empty string', async () => {
-		listMock.mockResolvedValue({ images: [typed], types: ['ops'] });
+	it('Update to latest calls the API for that image and reloads', async () => {
+		listMock.mockResolvedValueOnce({ images: [ops] });
+		listMock.mockResolvedValue({ images: [{ ...ops, reference: ops.latest_reference, update_available: false }] });
+		updateMock.mockResolvedValue({ ...ops, reference: ops.latest_reference, update_available: false });
 		render(AdminImages);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Ops' }));
-		const select = (await screen.findByLabelText('Type')) as HTMLSelectElement;
-		expect(select.value).toBe('ops');
-		// Untouched, the form sends nothing: the resolved digest is not saved over the stored one.
+		await fireEvent.click(await screen.findByRole('button', { name: `Update ${ops.name} to latest` }));
+		await waitFor(() => expect(updateMock).toHaveBeenCalledWith(undefined, ops.id));
+		await screen.findByText(/Updated .* to its latest build/);
+		await waitFor(() => expect(screen.queryByText(/Newer build available/)).toBeNull());
+		expect(screen.queryByRole('button', { name: /to latest/ })).toBeNull();
+	});
+
+	it('shows the server’s reason when the update is refused', async () => {
+		listMock.mockResolvedValue({ images: [ops] });
+		updateMock.mockRejectedValue(new ApiError(503, 'POST x', { type: 'about:blank', detail: 'could not resolve the tag' }));
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: `Update ${ops.name} to latest` }));
+		await screen.findByText(/could not resolve the tag/);
+	});
+
+	it('an edit sends only the changed reference, from the reference the row holds', async () => {
+		listMock.mockResolvedValue({ images: [ops] });
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: `Edit ${ops.name}` }));
 		expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
-		await fireEvent.change(select, { target: { value: '' } });
+		await fireEvent.input(screen.getByLabelText('Reference'), { target: { value: 'registry.example/huddle-go-harness-ops@sha256:other' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await waitFor(() => expect(patchMock).toHaveBeenCalledWith(undefined, typed.id, { type: '' }));
-	});
-
-	it('keeps a type the deploy stopped building selectable, and offers none for the stock image', async () => {
-		listMock.mockResolvedValue({ images: [stock, { ...typed, reference: typed.stored_reference }], types: ['coding'] });
-		render(AdminImages);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Stock' }));
-		expect(screen.queryByLabelText('Type')).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Ops' }));
-		const select = (await screen.findByLabelText('Type')) as HTMLSelectElement;
-		expect([...select.options].map((o) => o.value)).toEqual(['', 'coding', 'ops']);
-		expect(select.value).toBe('ops');
+		await waitFor(() => expect(patchMock).toHaveBeenCalledWith(undefined, ops.id, { reference: 'registry.example/huddle-go-harness-ops@sha256:other' }));
 	});
 });
 
@@ -185,5 +197,34 @@ describe('the profile and step resource ceiling (IMM-3094)', () => {
 		const form = await screen.findByRole('form', { name: 'Profile and step resource ceiling' });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Save ceiling' }));
 		expect(await screen.findByText(/the ceiling’s resources are invalid/)).toBeTruthy();
+	});
+});
+
+describe('a toolbox image (IMM-3087)', () => {
+	it('adds an image as a toolbox only when ticked', async () => {
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
+		const form = await screen.findByRole('form', { name: 'Add an image' });
+		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'Box' } });
+		await fireEvent.input(within(form).getByLabelText(/^Reference/), { target: { value: 'registry.example/huddle-go-harness-box@sha256:abc' } });
+		await fireEvent.click(within(form).getByLabelText(/Toolbox image/));
+		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+		expect(createMock.mock.calls[0][1]).toMatchObject({ name: 'Box', toolbox: true });
+	});
+
+	it('edits the flag, sends only that, and offers none for the stock image', async () => {
+		listMock.mockResolvedValue({ images: [stock, { ...custom, toolbox: true }] });
+		render(AdminImages);
+		await screen.findByText(/Toolbox: the harness is injected/);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Stock' }));
+		expect(screen.queryByLabelText(/Toolbox image/)).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Custom Toolbox' }));
+		const box = (await screen.findByLabelText(/Toolbox image/)) as HTMLInputElement;
+		expect(box.checked).toBe(true);
+		await fireEvent.click(box);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(patchMock).toHaveBeenCalledWith(undefined, custom.id, { toolbox: false }));
 	});
 });
