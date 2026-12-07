@@ -18,6 +18,7 @@
 // session's own id again, so it continues the conversation as it stood before
 // the fresh turn, and each fresh prompt gets a query of its own.
 
+import { packagedCli } from './cliPath.js';
 import { subscriptionDenyRules } from './subscription.js';
 import { READ_DIRS, SESSION_CONTEXT_ENV } from './sessionContext.js';
 import { repoPromptLine, repoUsable, type RepoOutcome } from './repoClone.js';
@@ -2237,6 +2238,8 @@ export class Runner {
       includePartialMessages: true,
       extraArgs: { [REPLAY_USER_MESSAGES_FLAG]: null },
     };
+    const packaged = packagedCli();
+    if (packaged) options.pathToClaudeCodeExecutable = packaged;
     // The default tools this session leaves out are removed from the model's
     // context too (Options.disallowedTools), so the model is not offered a
     // tool only to be denied it, which local models were seen to retry in a
