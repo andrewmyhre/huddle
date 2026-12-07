@@ -88,6 +88,10 @@ spec:
             - { name: HUDDLE_AGENTS_NAMESPACE, value: huddle-go-agents }
             - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO, value: "${HUDDLE_REGISTRY}/huddle-go-harness-claude" }
             - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX, value: "${HUDDLE_REGISTRY}/huddle-go-harness-" }
+            # The harness CLI image (IMM-3086, epic IMM-3084): the /harness tree an init
+            # container copies into a toolbox pod. The pipeline renders this commit's
+            # digest; the server reads it from IMM-3087 on.
+            - { name: HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: "${HUDDLE_REGISTRY}/huddle-go-harness-cli@sha256:set-by-pipeline" }
             # The catalog images (IMM-3053), one per type huddle-containers builds, as
             # type=reference pairs. The pipeline renders them; the API reads them once,
             # to carry each typed catalog entry's digest over (IMM-3109, IMM-3091).

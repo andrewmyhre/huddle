@@ -6418,7 +6418,7 @@
             "type": "string"
           },
           "toolbox": {
-            "description": "Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag.",
+            "description": "Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session that started injected keeps its recorded harness on resume whatever the flag says later.",
             "type": "boolean"
           }
         },

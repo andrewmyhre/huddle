@@ -177,7 +177,7 @@ func TestDeployDevStep(t *testing.T) {
 
 	// IMM-2531: the builds run beside the checks, so deploy-dev is the one
 	// step that waits for both. A red check must still block the deploy.
-	for _, d := range []string{"test", "test-db-1", "test-db-2", "test-server-1", "test-server-2", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "build-api", "build-ui", "build-harness-claude", "build-files"} {
+	for _, d := range []string{"test", "test-db-1", "test-db-2", "test-server-1", "test-server-2", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "build-api", "build-ui", "build-harness-claude", "build-harness-cli", "build-files"} {
 		if !slices.Contains(step.DependsOn, d) {
 			t.Errorf("deploy-dev depends_on = %v, missing %q", step.DependsOn, d)
 		}
@@ -221,6 +221,9 @@ func TestDeployDevStep(t *testing.T) {
 		`API_DIGEST=$(cat .api-image-digest || true)`,
 		`UI_DIGEST=$(cat .ui-image-digest || true)`,
 		`HARNESS_DIGEST=$(cat .harness-image-digest || true)`,
+		`CLI_DIGEST=$(cat .harness-cli-image-digest || true)`,
+		`s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#`,
+		`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"`,
 		`s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#`,
 		`s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#`,
 		`s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#`,
@@ -365,7 +368,7 @@ func TestSharedCICache(t *testing.T) {
 			t.Errorf("step %s GOMODCACHE = %v, want /ci-cache/go-mod", name, got)
 		}
 	}
-	for _, name := range []string{"build-api", "build-ui", "build-harness-claude", "build-files"} {
+	for _, name := range []string{"build-api", "build-ui", "build-harness-claude", "build-harness-cli", "build-files"} {
 		s := pipelineStepNamed(t, name)
 		if slices.Contains(s.Volumes, volume) {
 			t.Errorf("step %s volumes = %v, want no %q (buildctl client only)", name, s.Volumes, volume)
@@ -394,6 +397,79 @@ func TestBuildHarnessClaudeStep(t *testing.T) {
 		if !strings.Contains(cmds, w) {
 			t.Errorf("build-harness-claude commands are missing %q", w)
 		}
+	}
+}
+
+// TestBuildHarnessCLIStep pins the harness CLI image build (IMM-3086): main
+// only, after build-harness-claude, pushed as huddle-go-harness-cli with the
+// commit's tag from deploy/harness-cli.Dockerfile, its digest recorded.
+func TestBuildHarnessCLIStep(t *testing.T) {
+	step := pipelineStepNamed(t, "build-harness-cli")
+	want := []map[string]string{{"event": "push", "branch": "main"}}
+	if !reflect.DeepEqual(step.When, want) {
+		t.Errorf("build-harness-cli when = %v, want exactly %v (push to main only)", step.When, want)
+	}
+	if !reflect.DeepEqual(step.DependsOn, []string{"build-harness-claude"}) {
+		t.Errorf("build-harness-cli depends_on = %v, want [build-harness-claude]", step.DependsOn)
+	}
+	wantDeploySecret(t, "build-harness-cli", step, "REGISTRY", "huddle_go_registry")
+	cmds := strings.Join(step.Commands, "\n")
+	for _, w := range []string{
+		`IMAGE="$${REGISTRY}/huddle-go-harness-cli:$${CI_COMMIT_SHA}"`,
+		"filename=harness-cli.Dockerfile",
+		"push=true",
+		"> .harness-cli-image-digest",
+	} {
+		if !strings.Contains(cmds, w) {
+			t.Errorf("build-harness-cli commands are missing %q", w)
+		}
+	}
+	if strings.Contains(cmds, "--opt target=") {
+		t.Error("build-harness-cli must build the Dockerfile's final stage, not name a target")
+	}
+}
+
+// TestHarnessCLIDockerfile pins deploy/harness-cli.Dockerfile (IMM-3086):
+// every base image by digest, the Bun download checksummed, the /harness
+// layout, root ownership, and no draft marker or credential left in it.
+func TestHarnessCLIDockerfile(t *testing.T) {
+	s := mustRead(t, "deploy/harness-cli.Dockerfile")
+	if strings.Contains(s, "DRAFT") || strings.Contains(s, "TODO") {
+		t.Error("deploy/harness-cli.Dockerfile still carries a DRAFT or TODO marker")
+	}
+	cred := regexp.MustCompile(`(?i)(api_key|token|secret)=`)
+	for i, line := range strings.Split(s, "\n") {
+		if cred.MatchString(line) {
+			t.Errorf("dockerfile line %d looks like a baked-in credential: %q", i+1, line)
+		}
+	}
+	froms := regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(s, -1)
+	if len(froms) != 2 {
+		t.Fatalf("FROM lines = %v, want a build stage and the final stage", froms)
+	}
+	for _, f := range froms {
+		if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(f[1]) {
+			t.Errorf("base image %q is not pinned by digest", f[1])
+		}
+	}
+	if !strings.Contains(froms[1][1], "busybox:1.37-glibc@") {
+		t.Errorf("final stage = %q, want the glibc busybox (the init container needs cp)", froms[1][1])
+	}
+	if !regexp.MustCompile(`ARG BUN_SHA256=[0-9a-f]{64}\n`).MatchString(s) || !strings.Contains(s, "sha256sum -c -") {
+		t.Error("the Bun download is not verified against a pinned sha256")
+	}
+	for _, w := range []string{
+		"scripts/package-cli.sh tarball /harness",
+		"COPY agentdocs/pages/ /harness/agent-docs/",
+		"chown -R 0:0 /harness",
+		"COPY --from=build --chown=0:0 /harness /harness",
+	} {
+		if !strings.Contains(s, w) {
+			t.Errorf("dockerfile is missing %q", w)
+		}
+	}
+	if strings.Contains(s, "USER ") {
+		t.Error("the image must stay root-owned and run nothing: no USER line")
 	}
 }
 
@@ -1553,6 +1629,28 @@ func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 	}
 	if strings.Contains(dev, ".type-images") {
 		t.Error("deploy-dev still reads .type-images: nothing in this pipeline writes it")
+	}
+	// A type whose :main does not resolve falls back to its entry in the
+	// recorded types, with a warning; only no entry fails (IMM-3091).
+	for _, w := range []string{
+		`PREV_TYPES=$(kubectl -n "$${NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.types}'`,
+		`grep -Eq "^$${T}=$${REGISTRY}/huddle-go-harness-$${T}@sha256:[0-9a-f]{64}$"`,
+		"keeping the last recorded",
+	} {
+		if !strings.Contains(dev, w) {
+			t.Errorf("deploy-dev commands are missing the recorded-types fallback %q", w)
+		}
+	}
+	// The catalog images are toolbox images (migration 000112), so they need
+	// the injected harness CLI: deploy-dev waits for build-harness-cli and
+	// holds its digest to sha256 plus 64 hex like the others (IMM-3086,
+	// IMM-3091). TestDeployDevRendersTheBuiltDigests runs that check.
+	deps := pipelineStepNamed(t, "deploy-dev").DependsOn
+	if !slices.Contains(deps, "build-harness-cli") || slices.Contains(deps, "build-catalog-images") {
+		t.Errorf("deploy-dev depends_on = %v, want build-harness-cli and no build-catalog-images", deps)
+	}
+	if !strings.Contains(dev, `for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do`) {
+		t.Error("deploy-dev no longer checks the harness CLI digest with the other digests")
 	}
 	for name, c := range map[string]string{"deploy-dev": dev, "deploy-prod": prod} {
 		for _, w := range []string{"s#types-set-by-pipeline#$${TYPE_IMAGES}#", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value:"} {

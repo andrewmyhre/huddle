@@ -25,8 +25,8 @@ through it.
 | `HUDDLE_PROVIDER_IP` | the private model provider's address | `api.yaml`, `agents-policy.yaml` |
 | `HUDDLE_ADMIN_SUB` | the first Admin's Google account ID | `api.yaml` |
 | `HUDDLE_ATTACHMENT_ORIGINS` | comma list of attachment store origins | `api.yaml` |
-| `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES` | the catalog images this deploy built, `type=reference,type=reference` (IMM-3053); the manifests carry the placeholder `types-set-by-pipeline`, which `deploy-dev` fills by resolving each type's `huddle-go-harness-<type>:main` (pushed by huddle-containers, IMM-3091) to its digest in the registry and `deploy-prod` from the recorded dev build; empty (a record from before) names none | `api.yaml` |
-| `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` | the harness CLI image injected into toolbox catalog images at launch (IMM-3087): `<prefix><name>@sha256:<64 hex>` under `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX`; the API refuses to start with a tag, a short digest or a path outside the prefix. Empty (the default) injects nothing. IMM-3086 adds it to the manifests | `api.yaml` |
+| `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES` | the catalog images this deploy runs, `type=reference,type=reference` (IMM-3053); the manifests carry the placeholder `types-set-by-pipeline`, which `deploy-dev` fills by resolving each type's `huddle-go-harness-<type>:main` (pushed by huddle-containers, IMM-3091) to its digest in the registry, falling back per type to the recorded dev build when a tag does not resolve, and `deploy-prod` from the recorded dev build; empty (a record from before) names none | `api.yaml` |
+| `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` | the harness CLI image injected into toolbox catalog images at launch (IMM-3087): `<prefix><name>@sha256:<64 hex>` under `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX`; the API refuses to start with a tag, a short digest or a path outside the prefix. Empty (the default) injects nothing. deploy-dev renders it from the `build-harness-cli` step and records it for deploy-prod (IMM-3086); deploy-dev fails without a valid digest, since the catalog images are toolbox images that need it (IMM-3091) | `api.yaml` |
 | `HUDDLE_PROJECT_NAMESPACES` | comma list of the existing `proj-*` namespaces | `agents-policy.yaml` (as a CEL list, derived) |
 
 ## Woodpecker repo secrets
@@ -37,7 +37,7 @@ events only, never `pull_request` (a fork's pull request must not see them;
 
 | secret | variable | read by | events |
 |---|---|---|---|
-| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-harness-cli`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_host_ip` | `HUDDLE_HOST_IP` | `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_node_cidrs` | `HUDDLE_NODE_CIDRS` | `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_provider_ip` | `HUDDLE_PROVIDER_IP` | `deploy-dev`, `deploy-prod` | push, manual |
@@ -50,6 +50,21 @@ a manual event. The existing deployer token secrets are unchanged.
 Without them the deploy fails, loudly: a build step stops with
 `REGISTRY is empty or the placeholder unset`, and a deploy step stops in
 `render-deploy.sh` naming the variable, before anything is applied.
+
+## Harness CLI image (IMM-3086)
+
+`build-harness-cli` (after `build-harness-claude`, main push only) builds
+`deploy/harness-cli.Dockerfile` and pushes `huddle-go-harness-cli:<commit>` to the
+same registry, with no new secret. Its digest goes to `.harness-cli-image-digest`;
+`deploy-dev` renders `huddle-go-harness-cli@sha256:...` into
+`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` in `deploy/dev/api.yaml` and records
+it as the `cli` key of the `huddle-go-image-digests` ConfigMap, which `deploy-prod`
+reads for `deploy/prod/api.yaml`. A ConfigMap record from before this step has no
+`cli`, which `deploy-prod` treats as "skip": it does no digest or registry check
+for the cli image and drops the `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` line
+from the rendered `api.yaml` (the server reads an unset setting as empty). A
+non-empty `cli` must be `sha256:<64 hex>` and be present in the registry. The
+server does not read the setting yet (IMM-3087). See `docs/design/harness-cli.md`.
 
 ## One-time admin applies
 

@@ -7969,7 +7969,7 @@ export interface components {
             name?: string;
             /** @description Omit to keep. A digest in the same repository as the name's tag. Refused for the stock image. Projects that allow the image run the new reference from their next launch. */
             reference?: string;
-            /** @description Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag. */
+            /** @description Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session that started injected keeps its recorded harness on resume whatever the flag says later. */
             toolbox?: boolean;
         };
         PatchOrganizationInputBody: {

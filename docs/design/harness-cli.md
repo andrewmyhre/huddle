@@ -47,7 +47,11 @@ Compressed sizes were not measured (no `zstd` here). The 342 MiB native binary i
 
 ## Placement by the init container
 
-`deploy/harness-cli.Dockerfile` (draft) builds `/harness` and ends in `busybox:glibc` so the init container has `cp`. The pod spec:
+`deploy/harness-cli.Dockerfile` builds `/harness` and ends in `busybox:1.37-glibc` (pinned by digest, as is the node build stage) so the init container has `cp` and `sh`. The glibc busybox is a dynamic ~4 MiB image with a real `/bin/cp`; scratch has no copy tool, and a static busybox would only add a second source to pin.
+
+CI builds it (IMM-3086): the `build-harness-cli` step in `.woodpecker.yml` pushes `huddle-go-harness-cli:<commit>`, records its digest in `.harness-cli-image-digest`, and `deploy-dev` renders the digest into `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` in `deploy/dev/api.yaml`, then records it as `cli` in the `huddle-go-image-digests` ConfigMap. `deploy-prod` reads `cli` from that record: a record without it is skipped (no CLI image is rendered or checked), and a present value is validated as a whole digest and checked in the registry, then `deploy/prod/api.yaml` is rendered. The server does not read the setting yet: IMM-3087 consumes it (and adds it to `settings/settings.go`, which is why it is not there now).
+
+Image layout, all root-owned and not writable by others: `/harness/huddle-harness` (entry, an `sh` launcher: `exec /harness/bin/node /harness/lib/main.mjs "$@"` with `HUDDLE_CLAUDE_CLI` defaulting to `/harness/claude`), `/harness/bin/node`, `/harness/lib/main.mjs`, `/harness/claude`, and `/harness/agent-docs/` (`agentdocs/pages`). The kube driver runs `/harness/huddle-harness`. The harness still reads the docs from `/usr/share/huddle/agent-docs` (`sessionContext.ts`, `agentdocs.Dir`), so IMM-3087 must symlink or bind that path to `/harness/agent-docs`, or change those constants. The bundler is Bun 1.4.5 with the release zip checked against a pinned sha256: esbuild is not in the harness lockfile (vitest brings rolldown), so it could not replace it without a new dependency. The image has not been built by a person (no Docker here): the first CI run is its first build. The pod spec:
 
 ```yaml
 initContainers:
@@ -110,7 +114,7 @@ Each is a follow-up for the injection issue IMM-3087, either as a toolbox contra
 
 ## What the dev turn test needs
 
-1. Build the draft image, push it, and add the init container and volume to a dev launch (plus the admission changes above).
+1. Take the image CI built and pushed (`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE`), and add the init container and volume to a dev launch (plus the admission changes above).
 2. Start a sandbox on `debian:bookworm-slim` with `/harness` mounted read-only, command as in the recommendation, the usual launch environment.
 3. Check it Attaches (Hello reaches HarnessHub), complete one turn, then a turn with a tool call, an interrupt, and a clone and a worktree.
 4. Compare the first-turn latency with the current image, including the init copy.
@@ -119,7 +123,7 @@ Each is a follow-up for the injection issue IMM-3087, either as a toolbox contra
 
 - `harnesses/claude/scripts/package-cli.sh <bun|sea|tarball> <outdir>`: builds one variant.
 - `harnesses/claude/src/cliPath.ts` (+ test), small edits in `runner.ts`, `loginMain.ts`, `main.ts`.
-- `deploy/harness-cli.Dockerfile` (draft).
+- `deploy/harness-cli.Dockerfile`, built by the `build-harness-cli` step (IMM-3086).
 
 ## Injection (IMM-3087)
 

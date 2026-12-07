@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# IMM-3085 (spike, draft): package the harness as a self-contained CLI.
+# IMM-3085, built by deploy/harness-cli.Dockerfile (IMM-3086): package the harness as a self-contained CLI.
 #
 #   scripts/package-cli.sh <bun|sea|tarball> <outdir>
 #
