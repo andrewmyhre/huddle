@@ -295,6 +295,11 @@
 		return ((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice?.detail ?? '';
 	}
 
+	/** The first non-blank line of a thought, for its collapsed row (IMM-3106); CSS clips it to one line. */
+	function firstLineOf(s: string): string {
+		return s.split('\n').find((l) => l.trim() !== '')?.trim() ?? '';
+	}
+
 	function oneLineOf(s: string): string {
 		return s.replace(/\s+/g, ' ').trim();
 	}
@@ -478,7 +483,9 @@
 							type="button"
 							class="more"
 							aria-expanded={bodies.has(x.key)}
-							onclick={() => toggleBody(x.key)}>{bodies.has(x.key) ? 'Hide thinking' : 'Thinking'}</button
+							onclick={() => toggleBody(x.key)}
+							title={x.text ? undefined : 'Thinking'}
+							><span class="thoughtline" data-testid="thought-line">{x.text?.trim() ? firstLineOf(x.text) : 'Thinking'}</span></button
 						>
 					{:else if x.tool}
 						<button
@@ -543,6 +550,8 @@
 				{:else if x.type === 'thought' && x.text && bodies.has(x.key)}
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div class="prose thought" onclick={zoomImage} onkeydown={zoomImageKey}>{@html renderMarkdown(x.text, { projectID: projectFiles?.projectID })}</div>
+				{:else if x.type === 'thought' && !x.text?.trim() && bodies.has(x.key)}
+					<p class="prose thought nothought">This model did not share its reasoning.</p>
 				{:else if x.tool && bodies.has(x.key)}
 					{@const fin = x.toolCallID ? finishes.get(x.toolCallID) : undefined}
 					{@const input = x.tool.inputJson || x.tool.input}
@@ -962,6 +971,15 @@
 		background: var(--selected);
 		color: var(--ink);
 		font-weight: 600;
+	}
+
+	.thoughtline {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		font-style: italic;
+		color: var(--ink-dim);
 	}
 
 	.prose.thought {
