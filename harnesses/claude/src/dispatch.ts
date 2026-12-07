@@ -455,6 +455,13 @@ export function createDispatchServer(broker: DispatchBroker, agents?: AgentsBrok
       profile: z.string().optional().describe('The name of a profile for the sub-agent, such as "coder" or "reviewer". The server resolves it to the model, tools and system prompt your project set for that role, and refuses an unknown name with the names available. A profile child gets no MCP servers, no skills and no sub-agents of its own. Omit it for the default launch.'),
     },
     (args, extra) => runDispatchTool(broker, args, extra),
+    // IMM-3110: the CLI runs the tool calls of one turn together only for a tool
+    // whose isConcurrencySafe is true, and for an MCP tool that is
+    // annotations.readOnlyHint (else they run one after another, each waiting for
+    // the one before it to answer). The hint is a scheduling flag here: it does
+    // not skip the permission hook, which allows dispatch_agent by name. Calls
+    // that block for a child's result also overlap, which is the point.
+    { annotations: { readOnlyHint: true } },
   );
   return createSdkMcpServer({ name: DISPATCH_SERVER, tools: [dispatchTool, ...(agents ? agentTools(agents) : [])], timeout: DISPATCH_TIMEOUT_MS });
 }
