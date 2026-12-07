@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import SessionStream from './SessionStream.svelte';
 import { sessionStream } from '$lib/agentEvent';
@@ -909,5 +910,39 @@ describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
 		const done = (seq: number, id: string) => ev(seq, 'tool_finished', { tool_call_id: id, status: 'TOOL_STATUS_SUCCEEDED', output: 'x' });
 		await rerender({ entries: fold([...base, done(3, 'c1'), done(4, 'c2')]) });
 		expect(status().textContent).toBe('Ran 2 tools');
+	});
+
+	it('a call that resolves from pending joins the run before it, which opens and keeps focus on the run line', async () => {
+		const base = [call(1, 'c1', 'ls'), call(2, 'c2', 'pwd'), call(3, 'c3', 'rm x')];
+		const req = ev(4, 'permission_requested', { request_id: 'r1', tool_call_id: 'c3', tool_name: 'Bash', input_json: '{"command":"rm x"}' });
+		const { container, rerender } = render(SessionStream, { entries: fold([...base.slice(0, 2)]) });
+		await rerender({ entries: fold([...base, req]) });
+		const row = container.querySelector<HTMLElement>('li[data-kind="tool_call"][data-state="pending"]')!;
+		expect(row).not.toBeNull();
+		const btn = row.querySelector<HTMLButtonElement>('button.fold')!;
+		await fireEvent.click(btn);
+		btn.focus();
+		const grant = ev(5, 'permission_resolved', { request_id: 'r1', outcome: 'PERMISSION_OUTCOME_ALLOWED', answered_by: 'PERMISSION_ANSWERER_PERSON' });
+		await rerender({ entries: fold([...base, req, grant]) });
+		await waitFor(() => expect(container.querySelector('button.runline')?.getAttribute('aria-expanded')).toBe('true'));
+		await waitFor(() => expect(document.activeElement?.classList.contains('runline') || container.contains(document.activeElement) && document.activeElement !== document.body).toBe(true));
+	});
+
+	it('a closed run that gains an untouched member stays closed', async () => {
+		const base = [call(1, 'c1', 'ls'), call(2, 'c2', 'pwd')];
+		const { container, rerender } = render(SessionStream, { entries: fold(base) });
+		await fireEvent.click(container.querySelector('button.runline')!);
+		await fireEvent.click(container.querySelector('button.runline')!);
+		expect(container.querySelector('button.runline')?.getAttribute('aria-expanded')).toBe('false');
+		await rerender({ entries: fold([...base, call(3, 'c3', 'date')]) });
+		expect(container.querySelector('[data-testid="run-text"]')?.textContent).toBe('3 tools');
+		expect(container.querySelector('button.runline')?.getAttribute('aria-expanded')).toBe('false');
+	});
+
+	it('a run already finished when history loads does not announce', async () => {
+		const done = (seq: number, id: string) => ev(seq, 'tool_finished', { tool_call_id: id, status: 'TOOL_STATUS_SUCCEEDED', output: 'x' });
+		const { container } = render(SessionStream, { entries: fold([call(1, 'c1', 'ls'), call(2, 'c2', 'pwd'), done(3, 'c1'), done(4, 'c2')]) });
+		await tick();
+		expect(container.querySelector('[data-testid="run-status"]')?.textContent).toBe('');
 	});
 });
