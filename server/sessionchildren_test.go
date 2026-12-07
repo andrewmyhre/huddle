@@ -558,17 +558,29 @@ func TestActivityParentLinkFailureIs500(t *testing.T) {
 // TestSweepFailsOrphanedChildren: a restart leaves a running child an orphan,
 // since its parent's run died with the server and no one can resume it: it is
 // failed, where a running root is interrupted (resumable). A child that is
-// idle is untouched. Kills: the sweep treating a child as a root.
+// idle is untouched, and a resumed child (single_reply cleared) is interrupted
+// like a root. Kills: the sweep treating a child as a root, or every child as
+// an orphan.
 func TestSweepFailsOrphanedChildren(t *testing.T) {
 	t.Parallel()
 	rig := newActivityRig(t, nil)
 	root := rig.stored(t, rig.project, SessionRunning, "m", activityT0)
 	orphan := rig.storedChild(t, rig.project, root, SessionRunning, "toolu_1", 1, activityT0)
 	idle := rig.storedChild(t, rig.project, root, SessionIdle, "toolu_2", 1, activityT0)
+	// A resumed child (IMM-3101) has had its first result: single_reply is
+	// clear and it owes its parent nothing, so it is resumable, not failed.
+	resumed := rig.storedChild(t, rig.project, root, SessionRunning, "toolu_3", 1, activityT0)
+	rig.db.mu.Lock()
+	for id, single := range map[string]bool{orphan: true, resumed: false} {
+		c := rig.db.convs[mustUUID(t, id)]
+		c.SingleReply = single
+		rig.db.convs[mustUUID(t, id)] = c
+	}
+	rig.db.mu.Unlock()
 	if err := rig.api.runner.Sweep(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{root: SessionInterrupted, orphan: SessionFailed, idle: SessionIdle} {
+	for id, want := range map[string]string{root: SessionInterrupted, orphan: SessionFailed, idle: SessionIdle, resumed: SessionInterrupted} {
 		if got := rig.storedRow(id).Status; got != want {
 			t.Errorf("%s is %s after the sweep, want %s", id, got, want)
 		}

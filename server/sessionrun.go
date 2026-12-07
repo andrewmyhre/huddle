@@ -3305,7 +3305,7 @@ func (r *sessionRun) startHarnessTurnLocked(ev *harnessv1.AgentEvent, ts *harnes
 		r.harnessTurn = ts.GetTurnId()
 		return
 	}
-	if r.inFlight || r.closing || r.singleReply {
+	if r.inFlight || r.closing || r.endsAfterTurn() {
 		return
 	}
 	r.harnessTurn, r.inFlight = ts.GetTurnId(), true

@@ -39,6 +39,11 @@ func (m *memConvDB) DeleteSession(ctx context.Context, a sqlc.DeleteSessionParam
 	if !ok || c.ProjectID != a.ProjectID || sessionInFlightStatus(c.Status) {
 		return 0, nil
 	}
+	// As the query: a running or queued session below it leaves it alone
+	// (IMM-3101).
+	if len(m.runningBelowLocked(a.ID)) > 0 {
+		return 0, nil
+	}
 	// Its sub-sessions go with it, to any depth (ON DELETE CASCADE on
 	// parent_conversation_id, IMM-2652).
 	gone := map[pgtype.UUID]bool{a.ID: true}
@@ -105,6 +110,12 @@ func (m *memConvDB) ListSessionDescendantIDs(_ context.Context, id pgtype.UUID) 
 func (m *memConvDB) ListRunningSessionDescendantTitles(_ context.Context, id pgtype.UUID) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.runningBelowLocked(id), nil
+}
+
+// runningBelowLocked is the titles below id, to any depth, that are running
+// or queued. m.mu must be held.
+func (m *memConvDB) runningBelowLocked(id pgtype.UUID) []string {
 	below := map[pgtype.UUID]bool{}
 	for grew := true; grew; {
 		grew = false
@@ -120,7 +131,7 @@ func (m *memConvDB) ListRunningSessionDescendantTitles(_ context.Context, id pgt
 			out = append(out, c.Title)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // ListProjectSessionIDsByStatus mirrors the query: oldest first.
@@ -1297,6 +1308,28 @@ func TestSessionDeleteManyRefusedWhileASubAgentRuns(t *testing.T) {
 	for _, id := range []string{parent, child} {
 		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=0") {
 			t.Errorf("%s after the bulk delete: %s, want it gone", id, left)
+		}
+	}
+}
+
+// TestSessionDeleteRefusesAChildResumedAfterTheCheck (IMM-3101): a child
+// resumed after the early read of the running sub-agents, but before the
+// delete, is not removed: the delete itself refuses, and the answer is 409
+// naming it. Kills: a guard that is only a separate read before the delete.
+func TestSessionDeleteRefusesAChildResumedAfterTheCheck(t *testing.T) {
+	t.Parallel()
+	rig := newConvAPIRig(t, nil)
+	rig.grantDelete()
+	parent, child := rig.seedRunningChild(t)
+	rig.setStatus(mustUUID(t, child), SessionStopped)
+	rig.api.beforeDelete = func(string) { rig.setStatus(mustUUID(t, child), SessionRunning) }
+	rec := rig.deleteConv(t, rig.project, parent)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "sub-agent still running") {
+		t.Fatalf("delete with a child resumed after the check = %d %s, want 409 naming the sub-agent", rec.Code, rec.Body)
+	}
+	for _, id := range []string{parent, child} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=1") {
+			t.Errorf("%s after the refused delete: %s, want it kept", id, left)
 		}
 	}
 }

@@ -385,6 +385,9 @@ type Querier interface {
 	// its parent, to any depth). A running or queued session is in
 	// flight on some server and is left alone: 0 rows, as for one that does not
 	// exist or is in another project. The caller stops a run of its own first.
+	// A running or queued session below it, to any depth, leaves it alone too
+	// (IMM-3101): the cascade would remove that session mid-run, and checking
+	// apart from the delete would let a resume slip in between.
 	DeleteSession(ctx context.Context, arg DeleteSessionParams) (int64, error)
 	// Deletes attachments fetched for a message the server then refused
 	// (IMM-2220), among ids, but never one a stored message names: a request
@@ -1487,9 +1490,12 @@ type Querier interface {
 	// with a message still unsent: that one waited in its provider's line and
 	// had no pod yet (IMM-2438), so it is interrupted like the others and the
 	// next server relaunches it in its place. A child
-	// (IMM-2652, a session another one started) fails too: its parent's run died with
-	// the server and takes the child's tool call with it, so a child left
-	// running is an orphan and nothing can resume it. A summary that is
+	// (IMM-2652, a session another one started) fails too while it is still
+	// single-reply (IMM-3101): its parent's run died with the server and takes
+	// the child's tool call with it, so such a child left running is an
+	// orphan and nothing can resume it. A resumed child has had its first
+	// result and owes its parent nothing: it is interrupted like any other
+	// session. A summary that is
 	// not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 	// by one holding only the reason, so no stored value can fail the sweep.
 	MarkRunningSessionsInterrupted(ctx context.Context) (int64, error)

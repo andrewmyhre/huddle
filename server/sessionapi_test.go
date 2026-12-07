@@ -487,12 +487,13 @@ func (m *memConvDB) MarkRunningSessionsInterrupted(context.Context) (int64, erro
 		if c.Status == SessionRunning {
 			// As the query: a single-reply one cannot be resumed (IMM-2222).
 			status := SessionInterrupted
-			if c.SingleReply || c.ParentSessionID.Valid {
-				// A child is an orphan once its parent's run died (IMM-2652).
+			if c.SingleReply {
+				// A child still single-reply is an orphan once its parent's
+				// run died (IMM-2652); a resumed one owes nothing (IMM-3101).
 				status = SessionFailed
 			}
 			c.Status, c.Generation, c.UpdatedAt = status, c.Generation+1, m.tickLocked()
-			if !c.SingleReply && !c.ParentSessionID.Valid {
+			if !c.SingleReply {
 				// As the query: summary.end_reason rollout (IMM-2635).
 				var s map[string]any
 				if len(c.Summary) > 0 {

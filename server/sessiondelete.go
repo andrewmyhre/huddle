@@ -193,6 +193,11 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 			// and it deletes after that.
 			return huma.Error409Conflict(errRunningElsewhere.Error())
 		default:
+			// The delete's own guard may have refused: a sub-agent resumed
+			// since the early read (IMM-3101).
+			if err := a.refuseRunningDescendant(ctx, row.ID); err != nil {
+				return err
+			}
 			return a.internal(ctx, "delete session", fmt.Errorf("no row deleted with status %s", cur.Status))
 		}
 	}
