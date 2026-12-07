@@ -4,6 +4,7 @@
 // LoginUrl and one LoginResult, and exits: 0 when the sign-in (or sign-out)
 // succeeded, 1 otherwise.
 
+import { packagedCli } from './cliPath.js';
 import { createRequire } from 'node:module';
 import { create } from '@bufbuild/protobuf';
 import type { Transport } from '@connectrpc/connect';
@@ -21,6 +22,8 @@ export const ACTION_ENV = 'HUDDLE_LOGIN_ACTION';
  * glibc build).
  */
 export function bundledCli(): string {
+  const packaged = packagedCli();
+  if (packaged) return packaged;
   const sdk = createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk');
   const req = createRequire(sdk);
   const arch = process.arch;

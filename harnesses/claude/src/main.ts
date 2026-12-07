@@ -13,6 +13,7 @@ import { AgentsBroker, type AgentsRequest } from './agents.js';
 import { DispatchBroker } from './dispatch.js';
 import { MCP_SERVERS_ENV, MCP_TOOLS_ENV, brokerFor, type McpSender } from './mcp.js';
 import { HubClient } from './hub.js';
+import { CliPathError } from './cliPath.js';
 import { bundledCli, MODE_ENV, runLoginMode } from './loginMain.js';
 import { claudeConfigDir, loadSkills, SKILLS_ENV, SkillBroker, skillsLoadedMessage } from './skills.js';
 import { applyFilesUmask } from './umask.js';
@@ -342,6 +343,22 @@ async function main(): Promise<number> {
   }
   // The hub gave up (or was closed by a signal, which owns the exit).
   return finish(first);
+}
+
+// A startup check that needs no launch environment: `huddle-harness --version`.
+if (process.argv.includes('--version')) {
+  let cli: string;
+  try {
+    cli = bundledCli();
+  } catch (err) {
+    if (err instanceof CliPathError) {
+      process.stderr.write(`huddle-harness: ${err.message}\n`);
+      process.exit(1);
+    }
+    cli = `unresolved (${err instanceof Error ? err.message : String(err)})`;
+  }
+  process.stdout.write(`huddle-harness sdk ${sdkVersion() || 'unknown'} node ${process.version} cli ${cli}\n`);
+  process.exit(0);
 }
 
 main().then(

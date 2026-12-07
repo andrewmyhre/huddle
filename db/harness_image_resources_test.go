@@ -100,3 +100,79 @@ func TestMigration110RenamesTypedImages(t *testing.T) {
 		}
 	}
 }
+
+// Migration 000112 (IMM-3091), against Postgres: the four catalog images,
+// found by their <registry>/huddle-go-harness-<type>:main name, become toolbox
+// images; any other name, and the stock image even under a matching name, stay
+// as they are. Down puts the matching rows back.
+func TestMigration112CutoverToolboxImages(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg := testSchema(t)
+	pool := testPool(t, cfg)
+	migrateUp(t, cfg)
+
+	// migrateUp ran 000112 over no catalog rows: seed them, then run its Up
+	// again, as a deploy over an existing catalog does.
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	const (
+		typed    = "a3500000-0000-4000-8000-0000000000d1"
+		other    = "a3500000-0000-4000-8000-0000000000d2"
+		otherTag = "a3500000-0000-4000-8000-0000000000d3"
+	)
+	for _, r := range []struct{ id, name string }{
+		{typed, "reg:5000/huddle-go-harness-ops:main"},
+		{other, "reg:5000/huddle-go-harness-py:main"},
+		{otherTag, "reg:5000/huddle-go-harness-coding:v1"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO harness_images (id, name, reference, created_by, updated_by)
+			VALUES ($1, $2, 'reg:5000/x`+digest+`', 'a', 'a')`, r.id, r.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The stock image, under a name the migration would otherwise match.
+	if _, err := pool.Exec(ctx, `UPDATE harness_images SET name = 'reg:5000/huddle-go-harness-coding:main' WHERE builtin`); err != nil {
+		t.Fatal(err)
+	}
+
+	toolbox := func(step string) map[string]bool {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT CASE WHEN builtin THEN 'builtin' ELSE id::text END, toolbox FROM harness_images`)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		defer rows.Close()
+		got := map[string]bool{}
+		for rows.Next() {
+			var id string
+			var tb bool
+			if err := rows.Scan(&id, &tb); err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+			got[id] = tb
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		return got
+	}
+	check := func(step string, want map[string]bool) {
+		t.Helper()
+		got := toolbox(step)
+		for id, w := range want {
+			if tb, ok := got[id]; !ok || tb != w {
+				t.Errorf("%s: %s toolbox = %v (present %v), want %v", step, id, tb, ok, w)
+			}
+		}
+	}
+
+	if _, err := pool.Exec(ctx, migrationSection(t, "000112_cutover_toolbox_images.sql", true)); err != nil {
+		t.Fatalf("up 000112: %v", err)
+	}
+	check("up", map[string]bool{typed: true, other: false, otherTag: false, "builtin": false})
+
+	if _, err := pool.Exec(ctx, migrationSection(t, "000112_cutover_toolbox_images.sql", false)); err != nil {
+		t.Fatalf("down 000112: %v", err)
+	}
+	check("down", map[string]bool{typed: false, other: false, otherTag: false, "builtin": false})
+}
