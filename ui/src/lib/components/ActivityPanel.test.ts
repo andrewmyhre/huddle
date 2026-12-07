@@ -157,6 +157,11 @@ async function unfold(...els: (Element | null | undefined)[]) {
 	}
 }
 
+/** Expand the collapsed runs of consecutive events so each event is a row (IMM-3105). */
+async function expandRuns() {
+	for (const b of document.querySelectorAll<HTMLElement>('button.runline[aria-expanded="false"]')) await fireEvent.click(b);
+}
+
 describe('ActivityPanel', () => {
 	it('names the person who started the session, with the email and id in the tooltip (IMM-2202)', async () => {
 		const ada = { subject: '700000000000000000001', name: 'Ada Example', email: 'ada@example.com' };
@@ -186,10 +191,6 @@ describe('ActivityPanel', () => {
 		expect(vi.mocked(listUsers)).not.toHaveBeenCalled();
 		expect(document.querySelector('.meta .who')?.getAttribute('title')).toBe('Started by token:ci-agent');
 	});
-
-	async function expandRuns() {
-		for (const b of document.querySelectorAll<HTMLElement>('button.runline[aria-expanded="false"]')) await fireEvent.click(b);
-	}
 
 	it("heads the session with its state, project, who started it and time in state, and reads the session's whole stream", async () => {
 		await mount();
@@ -1038,8 +1039,9 @@ describe('a panel left open holds a bounded number of events (IMM-2823)', () => 
 		const messages = d.messages.map((m) => ({ ...m, completed_at: ago(850), success: true }));
 		getMock.mockImplementation(async () => ({ ...d, messages, session: { ...d.session, last_seq: TOTAL } }) as SessionDetail);
 		await mount();
+		await expandRuns();
 		expect(eventsMock.mock.calls[0][3]).toBe(TOTAL - CAP);
-		expect(document.querySelectorAll('.entry')).toHaveLength(CAP);
+		expect(document.querySelectorAll('.entry:not([data-testid="stream-run"])')).toHaveLength(CAP);
 		const note = screen.getByTestId('panel-older');
 		expect(note.textContent).toContain('Earlier events are on the session page.');
 		expect(note.querySelector('a')?.getAttribute('href')).toContain('session=c8');
@@ -1050,12 +1052,14 @@ describe('a panel left open holds a bounded number of events (IMM-2823)', () => 
 	it('drops the oldest past cap + slack as events keep arriving', async () => {
 		served = many(CAP + SLACK);
 		await mount();
-		expect(document.querySelectorAll('.entry')).toHaveLength(CAP + SLACK + 1);
+		await expandRuns();
+		expect(document.querySelectorAll('.entry:not([data-testid="stream-run"])')).toHaveLength(CAP + SLACK + 1);
 		expect(screen.queryByTestId('panel-older')).toBeNull();
 		served.push(toolEvent(CAP + SLACK + 1, 'root', 'one more'));
 		await vi.advanceTimersByTimeAsync(1500);
+		await expandRuns();
 		// The newest CAP events, and the running message (the present, however old).
-		expect(document.querySelectorAll('.entry')).toHaveLength(CAP + 1);
+		expect(document.querySelectorAll('.entry:not([data-testid="stream-run"])')).toHaveLength(CAP + 1);
 		expect(document.querySelector('.stream')?.textContent).toContain('one more');
 		expect(screen.getByTestId('panel-older')).toBeTruthy();
 	});
