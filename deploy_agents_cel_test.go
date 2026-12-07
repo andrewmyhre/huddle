@@ -2304,43 +2304,50 @@ func TestAgentsPolicyNetworkPolicyUpdate(t *testing.T) {
 	}
 }
 
-// injectedPod is a stock driver pod turned into an injected launch the way
-// harness/runtime/kube injectHarness does (IMM-3087, PR 94): an init container
-// harness-cli from a digest-pinned catalog image, the harness emptyDir (1Gi)
-// mounted writable at /mnt/harness there and readOnly at /harness in the agent
-// container, whose command is the packaged node. It is hand-written because
-// the driver on this branch does not have HarnessCLIImage yet; when #94 is
-// merged, build it with spec.HarnessCLIImage instead. The init container
-// takes the agent's security context, as #94 does.
+// injectedPod is the pod the kube driver builds for an injected launch
+// (IMM-3087): the same Driver.Pod a launch calls, with a toolbox image and
+// spec.HarnessCLIImage set to a digest-pinned catalog image, so the policy is
+// held to what the driver really emits (the init container harness-cli, the
+// harness emptyDir, the read-only /harness mount and the packaged node).
 func injectedPod(t *testing.T) *corev1.Pod {
 	t.Helper()
 	prefix := apiEnv(t, devEnv)["HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX"]
 	spec := celSpec()
 	spec.Image = prefix + "debian@sha256:" + celDigestHex
+	spec.HarnessCLIImage = prefix + "cli@sha256:" + celDigestHex
 	p := celDriver(t).Pod(celLaunch, spec, runtime.DialInfo{Addr: "hub:8080", Token: "t"})
-	size := resource.MustParse("1Gi")
-	c := &p.Spec.Containers[0]
-	p.Spec.InitContainers = []corev1.Container{{
-		Name:            "harness-cli",
-		Image:           prefix + "cli@sha256:" + celDigestHex,
-		ImagePullPolicy: corev1.PullIfNotPresent,
-		Command:         []string{"cp", "-a", "/harness/.", "/mnt/harness/"},
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
-		},
-		SecurityContext: c.SecurityContext.DeepCopy(),
-		VolumeMounts:    []corev1.VolumeMount{{Name: "harness", MountPath: "/mnt/harness"}},
-	}}
-	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "harness", VolumeSource: corev1.VolumeSource{
-		EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}})
-	c.Command = []string{"/harness/bin/node", "/harness/lib/main.mjs"}
-	c.Env = append(c.Env, corev1.EnvVar{Name: "HUDDLE_CLAUDE_CLI", Value: "/harness/claude"}, corev1.EnvVar{Name: "NODE_ENV", Value: "production"})
-	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "harness", MountPath: "/harness", ReadOnly: true})
+	if len(p.Spec.InitContainers) != 1 || p.Spec.InitContainers[0].Name != kube.HarnessCLIContainerName {
+		t.Fatalf("the driver built no %s init container: %+v", kube.HarnessCLIContainerName, p.Spec.InitContainers)
+	}
 	return p
 }
 
-// TestAgentsPolicyInjectedHarness (IMM-3088): the pod #94 builds is admitted;
+// harnessMount is the agent container's mount of the harness volume, and
+// harnessVolume the volume itself, found by name: the driver adds other
+// mounts and volumes after them.
+func harnessMount(t *testing.T, p *corev1.Pod) int {
+	t.Helper()
+	for i, m := range p.Spec.Containers[0].VolumeMounts {
+		if m.Name == kube.HarnessVolume {
+			return i
+		}
+	}
+	t.Fatal("no harness mount in the agent container")
+	return -1
+}
+
+func harnessVolume(t *testing.T, p *corev1.Pod) int {
+	t.Helper()
+	for i, v := range p.Spec.Volumes {
+		if v.Name == kube.HarnessVolume {
+			return i
+		}
+	}
+	t.Fatal("no harness volume")
+	return -1
+}
+
+// TestAgentsPolicyInjectedHarness (IMM-3088): the pod the driver builds is admitted;
 // the init container is held to the agent container's image and security
 // rules, only harness-cli is allowed, and the harness mount is read-only.
 func TestAgentsPolicyInjectedHarness(t *testing.T) {
@@ -2385,14 +2392,13 @@ func TestAgentsPolicyInjectedHarness(t *testing.T) {
 			init(p).EnvFrom = []corev1.EnvFromSource{secretEnvFrom("other")}
 		},
 		"agent writable harness mount": func(p *corev1.Pod) {
-			m := agent(p).VolumeMounts
-			m[len(m)-1].ReadOnly = false
+			agent(p).VolumeMounts[harnessMount(t, p)].ReadOnly = false
 		},
 		"agent harness mount readOnly unset second path": func(p *corev1.Pod) {
 			agent(p).VolumeMounts = append(agent(p).VolumeMounts, corev1.VolumeMount{Name: "harness", MountPath: "/also"})
 		},
 		"harness volume is a claim": func(p *corev1.Pod) {
-			v := &p.Spec.Volumes[len(p.Spec.Volumes)-1]
+			v := &p.Spec.Volumes[harnessVolume(t, p)]
 			v.EmptyDir = nil
 			v.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volumes.FilesClaim(celProject)}
 		},
@@ -2402,7 +2408,7 @@ func TestAgentsPolicyInjectedHarness(t *testing.T) {
 			p.Spec.InitContainers = nil
 		},
 		"agent command without harness mount": func(p *corev1.Pod) {
-			agent(p).VolumeMounts = agent(p).VolumeMounts[:len(agent(p).VolumeMounts)-1]
+			agent(p).VolumeMounts = slices.Delete(agent(p).VolumeMounts, harnessMount(t, p), harnessMount(t, p)+1)
 		},
 	} {
 		p := injectedPod(t)

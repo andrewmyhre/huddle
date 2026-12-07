@@ -714,6 +714,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// the session for every resume (IMM-2483).
 	d.sessionAPI.WithImages(d.images.LaunchImage, d.images.InCatalog, d.images.StockReference())
 	d.sessionAPI.WithImageResources(d.images.ImageResources)
+	// IMM-3087: a toolbox image gets the harness injected from this image.
+	d.sessionAPI.WithHarnessInjection(server.NewHarnessInjector(pool, cfg.KubeHarnessCLIImage))
 	// A profile's and a step's pod resources are held to the global Admin's
 	// ceiling at save and at every launch (IMM-3094).
 	d.resourceCeiling = server.NewResourceCeilingAPI(pool, log).WithImageResources(d.images.ImageResources)

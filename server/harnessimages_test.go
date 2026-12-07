@@ -193,7 +193,7 @@ func (t *memImageTx) InsertHarnessImage(_ context.Context, arg sqlc.InsertHarnes
 	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
 	h := sqlc.HarnessImage{ID: arg.ID, Name: arg.Name, Description: arg.Description, Reference: arg.Reference,
 		CreatedBy: arg.CreatedBy, UpdatedBy: arg.CreatedBy, CreatedAt: now, UpdatedAt: now,
-		MemoryLimit: arg.MemoryLimit, MemoryRequest: arg.MemoryRequest, CpuLimit: arg.CpuLimit}
+		MemoryLimit: arg.MemoryLimit, MemoryRequest: arg.MemoryRequest, CpuLimit: arg.CpuLimit, Toolbox: arg.Toolbox}
 	t.s.images = append(t.s.images, h)
 	return h, nil
 }
@@ -208,6 +208,7 @@ func (t *memImageTx) UpdateHarnessImage(_ context.Context, arg sqlc.UpdateHarnes
 		if h.ID == arg.ID {
 			h.Name, h.Description, h.Reference, h.UpdatedBy = arg.Name, arg.Description, arg.Reference, arg.UpdatedBy
 			h.MemoryLimit, h.MemoryRequest, h.CpuLimit = arg.MemoryLimit, arg.MemoryRequest, arg.CpuLimit
+			h.Toolbox = arg.Toolbox
 			h.UpdatedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 			t.s.images[i] = h
 			return h, nil

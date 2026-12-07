@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/andrewmyhre/go-web-base/core/app"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
 // EnvPrefix is the prefix of every environment variable the configuration
@@ -121,6 +122,13 @@ const (
 	// catalog image with a type launches the reference the deploy names for
 	// it, so it follows every deploy. Empty (the default) names none.
 	KubeTypeImagesKey = "runtime_kubernetes_type_images"
+	// KubeHarnessCLIImageKey is the harness CLI image (IMM-3087, epic
+	// IMM-3084): a digest-pinned reference under KubeImagePrefixKey, which an
+	// init container copies /harness out of into a read-only emptyDir the
+	// agent container mounts. A launch of a toolbox catalog image injects it;
+	// every other launch keeps the harness baked into its image. Empty (the
+	// default) injects nothing.
+	KubeHarnessCLIImageKey = "runtime_kubernetes_harness_cli_image"
 	// KubeHubNamespaceKey, KubeHubPodLabelsKey and KubeHubPortKey say where
 	// the hub runs, for the harness NetworkPolicy: its namespace (empty is
 	// the API's own), its pod labels as k=v,k=v and its TCP port.
@@ -279,7 +287,7 @@ var CoreKeys = []string{
 // AppKeys are the settings declared here, in declaration order.
 var AppKeys = []string{
 	SignupKey, CredentialsKeyKey, VolumesEnabledKey, FilesStorageClassKey, SessionsStorageClassKey,
-	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey,
+	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
 	KubeHubNamespaceKey, KubeHubPodLabelsKey, KubeHubPortKey, HubListenAddrKey, HubAdvertiseAddrKey,
 	KubeProviderEgressKey, KubePrivateProviderEgressKey, KubeAPIServerEgressKey, KubeEgressFloorCIDRsKey, KubeStartDeadlineKey, KubeLaunchEgressKey,
 	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, AttachmentOriginsKey,
@@ -383,6 +391,9 @@ type Config struct {
 	// KubeTypeImages is KubeTypeImagesKey as set, type=reference pairs
 	// (read it with ParseTypeImages, which drops a bad entry). Empty names none.
 	KubeTypeImages string
+	// KubeHarnessCLIImage is KubeHarnessCLIImageKey: a digest-pinned image
+	// under KubeImagePrefix, or empty for no injection.
+	KubeHarnessCLIImage string
 	// KubeHubNamespace, KubeHubPodLabels and KubeHubPort locate the hub.
 	KubeHubNamespace string
 	KubeHubPodLabels string
@@ -493,6 +504,7 @@ func (st *Set) Declare(i *app.Installer) error {
 		{KubeImagePrefixKey, d.KubeImagePrefix, "registry path prefix of catalog harness images, admitted as prefix, a name and an @sha256: digest; empty allows none"},
 		{KubeImageRegistrySchemeKey, d.KubeImageRegistryScheme, "http or https, how the API reaches the catalog image registry to check a digest exists; the local registry is plain http"},
 		{KubeTypeImagesKey, "", "the catalog images this deploy built, as type=reference,type=reference; a catalog image with a type launches the reference named for it; empty names none"},
+		{KubeHarnessCLIImageKey, "", "the harness CLI image injected into toolbox catalog images at launch (IMM-3087), prefix, a name and an @sha256: digest under the image prefix; empty injects nothing"},
 		{KubeHubNamespaceKey, d.KubeHubNamespace, "namespace the hub runs in, for the harness NetworkPolicy; empty is the API's own"},
 		{KubeHubPodLabelsKey, d.KubeHubPodLabels, "labels of the hub's pods as k=v,k=v, for the harness NetworkPolicy"},
 		{KubeHubPortKey, strconv.Itoa(d.KubeHubPort), "TCP port of the hub, for the harness NetworkPolicy"},
@@ -576,6 +588,7 @@ func (st *Set) Load() (Config, error) {
 		KubeImagePrefix:           s.String(KubeImagePrefixKey),
 		KubeImageRegistryScheme:   s.String(KubeImageRegistrySchemeKey),
 		KubeTypeImages:            strings.TrimSpace(s.String(KubeTypeImagesKey)),
+		KubeHarnessCLIImage:       strings.TrimSpace(s.String(KubeHarnessCLIImageKey)),
 		KubeHubNamespace:          s.String(KubeHubNamespaceKey),
 		KubeHubPodLabels:          s.String(KubeHubPodLabelsKey),
 		HubListenAddr:             s.String(HubListenAddrKey),
@@ -629,6 +642,13 @@ func (st *Set) Load() (Config, error) {
 // validate applies the cross-field rules and fills the blank mode and driver
 // with their defaults.
 func (cfg *Config) validate() error {
+	if cfg.KubeHarnessCLIImage != "" {
+		// The image is run as root-less init code in every toolbox pod, so it
+		// is pinned by digest and must come from where catalog images may.
+		if err := runtime.CheckCatalogImage(cfg.KubeImagePrefix, cfg.KubeHarnessCLIImage); err != nil {
+			return fmt.Errorf("load config: %s must be a digest-pinned image under %s (%s): %w", Env(KubeHarnessCLIImageKey), Env(KubeImagePrefixKey), cfg.KubeImagePrefix, err)
+		}
+	}
 	if cfg.KubeStartDeadline <= 0 {
 		return fmt.Errorf("load config: %s %s is not positive", Env(KubeStartDeadlineKey), cfg.KubeStartDeadline)
 	}

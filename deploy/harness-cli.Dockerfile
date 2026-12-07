@@ -8,7 +8,7 @@
 #   initContainers:
 #     - name: harness-cli
 #       image: <registry>/huddle-go-harness-cli:<tag>
-#       command: ["cp", "-a", "/harness/.", "/mnt/harness/"]
+#       command: ["cp", "-R", "/harness/.", "/mnt/harness/"]
 #       volumeMounts: [{name: harness, mountPath: /mnt/harness}]
 #   containers: [{ volumeMounts: [{name: harness, mountPath: /harness, readOnly: true}] }]
 #

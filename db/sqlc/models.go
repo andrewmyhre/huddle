@@ -69,6 +69,7 @@ type HarnessImage struct {
 	MemoryRequest pgtype.Text
 	CpuLimit      pgtype.Text
 	ImageType     pgtype.Text
+	Toolbox       bool
 }
 
 type HuddleMailSend struct {
@@ -623,6 +624,12 @@ type SessionGoalProposal struct {
 	Note       string
 	ProposedBy string
 	ProposedAt pgtype.Timestamptz
+}
+
+type SessionHarnessCli struct {
+	SessionID  pgtype.UUID
+	Image      string
+	RecordedAt pgtype.Timestamptz
 }
 
 type SessionMessage struct {
