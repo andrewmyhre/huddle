@@ -6,12 +6,23 @@ import {
   AGENTS_TIMEOUT_REASON,
   AGENTS_UNREACHABLE_REASON,
   AGENTS_UNSUPPORTED_REASON,
+  AGENTS_WAIT_MS,
   AgentsBroker,
   agentTools,
   type AgentsRequest,
 } from './agents.js';
 import { AgentInfoSchema, AgentsResultSchema } from './gen/huddle/harness/v1/harness_pb.js';
 import { createDispatchServer, DispatchBroker } from './dispatch.js';
+
+// IMM-3102: the server answers a stop_agent within 2 x its stop timeout
+// (15s, defaultLabStopTimeout in server/): the harness must wait clearly
+// longer. Mirrors TestAgentsHarnessWaitCoversTheStopBound in
+// server/sessionagents_test.go, which compares the Go constants.
+describe('AGENTS_WAIT_MS', () => {
+  it('covers the server stop_agent bound with margin', () => {
+    expect(AGENTS_WAIT_MS).toBeGreaterThan(2 * 15_000 + 10_000);
+  });
+});
 
 async function peek<T>(p: Promise<T>): Promise<T | 'PENDING'> {
   await new Promise((r) => setImmediate(r));

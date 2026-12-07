@@ -62,6 +62,10 @@ const (
 	agentFinishedFirst   = "the sub-agent finished on its own as the stop arrived, so nothing was stopped. A background sub-agent's result arrives as a [Sub-agent finished] message as usual."
 )
 
+// agentAlreadyStopping answers a stop that found the child already stopping
+// (a person stopped it): the stop is not this call's, so the result is delivered.
+const agentAlreadyStopping = "the sub-agent was already being stopped by someone else, so nothing more was stopped. Its result arrives as a [Sub-agent finished] message as usual."
+
 // stopAgentSent is what the answer to stop_agent says of a child it stopped.
 const stopAgentSent = "the sub-agent was stopped. Its result will not arrive as a [Sub-agent finished] message."
 
@@ -198,6 +202,11 @@ func (g *agentRegistry) dropOldestEnded(owner string) {
 func (g *agentRegistry) list(owner string) []*dispatchedChild {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// An owner with no children is not touched: its entry in active would
+	// never be removed (dropOldestEnded only forgets an owner it emptied).
+	if len(g.byOwner[owner]) == 0 {
+		return nil
+	}
 	g.touchLocked(owner)
 	return append([]*dispatchedChild(nil), g.byOwner[owner]...)
 }
@@ -234,6 +243,36 @@ func (g *agentRegistry) stoppedByParent(id string) bool {
 	return ok
 }
 
+// stoppedChildOutcome reports whether owner's child id carries the stopped
+// mark and its outcome is a stop (or it is still running, the stop pending):
+// the stop_agent answer was its word on it, so its result is not delivered. A
+// child that finished on its own as the stop arrived is delivered.
+func (g *agentRegistry) stoppedChildOutcome(owner, id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, ok := g.stopped[id]; !ok {
+		return false
+	}
+	for _, ch := range g.byOwner[owner] {
+		if ch.id != id {
+			continue
+		}
+		switch {
+		case ch.snap != nil:
+			return ch.snap.info.GetState() == "stopped"
+		case ch.run == nil:
+			return true
+		}
+		select {
+		case <-ch.run.finished:
+			return ch.run.stoppedOutcome()
+		default:
+			return true
+		}
+	}
+	return true
+}
+
 // clearStopped forgets the stopped mark of child id.
 func (g *agentRegistry) clearStopped(id string) {
 	g.mu.Lock()
@@ -262,11 +301,9 @@ func (r *sessionRun) registerChild(child *sessionRun, title string, background b
 		}
 		snap := r.c.snapshotChild(ch)
 		r.c.agents.setSnapshot(r.idStr, ch, snap)
-		if !r.c.agents.isBackground(ch) {
-			// A blocking child's result is the dispatch answer, never a
-			// delivery: nothing will consume a stopped mark.
-			r.c.agents.clearStopped(child.idStr)
-		}
+		// A blocking child's stopped mark is cleared by finishDispatch, once
+		// its dispatch call is gone: a detach that crosses the child's end
+		// still reads it (IMM-3102). A background child's is the watcher's.
 	}()
 }
 
@@ -480,6 +517,7 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 	r.c.agents.mu.Lock()
 	run := ch.run
 	finished := run == nil
+	marked := false
 	if run != nil {
 		select {
 		case <-run.finished:
@@ -488,15 +526,23 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 			if r.c.agents.stopped == nil {
 				r.c.agents.stopped = map[string]struct{}{}
 			}
+			_, already := r.c.agents.stopped[sid]
+			marked = !already
 			r.c.agents.stopped[sid] = struct{}{}
 		}
 	}
 	r.c.agents.mu.Unlock()
 	var note string
+	unclaimed := false
 	if finished {
 		note = agentAlreadyFinished
 	} else {
-		run.requestStop()
+		if !run.requestStop() && marked {
+			// Already stopping (a person stopped it): not this stop's to
+			// claim, so its result is delivered as usual (IMM-3102).
+			r.c.agents.clearStopped(sid)
+			unclaimed = true
+		}
 		t := time.NewTimer(2 * r.c.stopTimeout)
 		select {
 		case <-run.finished:
@@ -511,6 +557,8 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 			// It ended on its own as the stop arrived: its result stands and
 			// is delivered as usual.
 			note = agentFinishedFirst
+		} else if unclaimed {
+			note = agentAlreadyStopping
 		}
 	}
 	info, _, _ := r.c.childInfo(ch)

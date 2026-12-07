@@ -289,6 +289,8 @@ const sentDispatchKept = 16
 type sentDispatch struct {
 	childID, text string
 	delivered     bool
+	// stopped: stop_agent stopped the child, so a detach does not deliver it.
+	stopped bool
 }
 
 // finishDispatch is the end of a request's serving: it removes the request and
@@ -305,6 +307,13 @@ func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*
 	if call == nil {
 		return res, nil
 	}
+	// Read once, under the lock detachDispatch also takes: the stop_agent
+	// mark of the child, which a delivery must respect (IMM-3102). It is
+	// cleared here, when this call is gone, unless the watcher owns the child.
+	stoppedByParent := call.childID != "" && r.c.agents.stoppedChildOutcome(r.idStr, call.childID)
+	if call.childID != "" && !call.bgWatching && !call.background {
+		defer r.c.agents.clearStopped(call.childID)
+	}
 	final := res
 	if call.final != nil {
 		// The child's own outcome, before a slot error replaced it.
@@ -318,7 +327,7 @@ func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*
 		if call.childID != "" && !call.background {
 			// Never a background call: its answer is not the child's result,
 			// and its watcher delivers that.
-			r.rememberSentLocked(id, &sentDispatch{childID: call.childID, text: text})
+			r.rememberSentLocked(id, &sentDispatch{childID: call.childID, text: text, stopped: stoppedByParent})
 		}
 		return res, nil
 	}
@@ -337,6 +346,14 @@ func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*
 		r.log.Warn("session: a detached dispatch request ended with no sub-agent", zap.String("request_id", id), zap.String("error", final.GetError()))
 		ack.Text = "no sub-agent was started: " + final.GetError()
 		return ack, nil
+	case call.abandoned || r.childrenEndingLocked():
+		// The wait ended on a stop, the run's end or a newer launch, or this
+		// run is stopping its children: the watcher returns in these cases
+		// too, so nothing is delivered to a resumed parent (IMM-3102).
+		return ack, nil
+	case stoppedByParent:
+		ack.Text = detachStopAgentText
+		return ack, nil
 	}
 	return ack, &subagentDelivery{childID: call.childID, text: text}
 }
@@ -346,6 +363,8 @@ func (r *sessionRun) finishDispatch(id string, res *harnessv1.DispatchResult) (*
 const (
 	detachKeptText    = "the sub-agent was not stopped; its result will arrive later as a new message"
 	detachStoppedText = "the sub-agent was stopped: this conversation ends with its turn and cannot receive a background result"
+	// detachStopAgentText: stop_agent stopped the child, so no result is sent.
+	detachStopAgentText = "the sub-agent was stopped by stop_agent: its result will not arrive"
 )
 
 func (r *sessionRun) rememberSentLocked(id string, d *sentDispatch) {
@@ -380,6 +399,9 @@ type dispatchCall struct {
 	// child exists; final, the child's own outcome when it ended before the
 	// wait did (a later slot error would replace it in the answer).
 	detached, stopped, bgWatching bool
+	// abandoned is set when the wait ended on a stop, the run's end or a
+	// newer launch: a detach that crossed it delivers nothing.
+	abandoned bool
 	// background is set at registration from the request: a background call is
 	// answered at once and its child belongs to the watcher.
 	background     bool
@@ -449,6 +471,8 @@ func (r *sessionRun) detachDispatch(sess LabSession, id string) bool {
 		sent.delivered = true
 		if r.singleReply {
 			ack.Text = detachStoppedText
+		} else if sent.stopped {
+			ack.Text = detachStopAgentText
 		} else {
 			deliver = &subagentDelivery{childID: sent.childID, text: sent.text}
 		}
@@ -615,13 +639,18 @@ func (r *sessionRun) startBackground(req *harnessv1.DispatchRequested, release f
 		child.worktreeOutcome(res)
 		return
 	}
+	if hook := r.c.afterBackgroundCheck; hook != nil {
+		hook(r, id)
+	}
 	r.mu.Lock()
 	if call := r.dispatching[id]; call != nil {
 		call.childID, call.bgWatching = child.idStr, true
 	}
 	r.mu.Unlock()
 	r.registerChild(child, title, true)
-	r.watchBackground(child, title)
+	// The watcher also reads cancelC: a cancel that lands after the check
+	// above and before the request is removed still stops the child (IMM-3102).
+	r.watchBackground(child, title, cancelC)
 }
 
 // stopCancelledChild stops child as a parent's stop does and waits for it, as
@@ -642,13 +671,17 @@ func (r *sessionRun) stopCancelledChild(child *sessionRun) {
 // delivers its result to this session as a new prompt (IMM-3096). Nothing is
 // delivered when this session is stopping or ended: its children end with it,
 // and a stopped session is not woken.
-func (r *sessionRun) watchBackground(child *sessionRun, title string) {
+func (r *sessionRun) watchBackground(child *sessionRun, title string, cancelC <-chan struct{}) {
 	r.c.wg.Add(1)
 	go func() {
 		defer r.c.wg.Done()
 		defer r.c.agents.clearStopped(child.idStr)
 		select {
 		case <-child.finished:
+		case <-cancelC:
+			// A late dispatch_cancel: stop the child, deliver nothing.
+			r.stopCancelledChild(child)
+			return
 		case <-r.ctx.Done():
 			return
 		case <-r.supersededC:
@@ -677,6 +710,11 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 func (r *sessionRun) childrenEnding() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.childrenEndingLocked()
+}
+
+// childrenEndingLocked is childrenEnding with r.mu held.
+func (r *sessionRun) childrenEndingLocked() bool {
 	return r.userStopped || r.closing || r.childrenStopping || r.ctx.Err() != nil
 }
 
@@ -775,7 +813,7 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 		}
 		r.mu.Unlock()
 		r.markChildBackground(child.idStr)
-		r.watchBackground(child, dispatchTitle(req))
+		r.watchBackground(child, dispatchTitle(req), nil)
 		return
 	case <-r.dispatchCancelC(req.GetRequestId()):
 		// The harness aborted the call (IMM-2659): stop the child as a
@@ -787,12 +825,15 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 		child.worktreeOutcome(res)
 		return
 	case <-r.stopReq:
+		r.abandonDispatch(id)
 		res.Error = "this conversation was stopped before the sub-agent finished"
 		return
 	case <-r.ctx.Done():
+		r.abandonDispatch(id)
 		res.Error = "this conversation ended before the sub-agent finished"
 		return
 	case <-r.supersededC:
+		r.abandonDispatch(id)
 		res.Error = "this conversation was taken over by a newer launch before the sub-agent finished"
 		return
 	}
@@ -806,6 +847,16 @@ func (r *sessionRun) waitForChild(req *harnessv1.DispatchRequested, release func
 		call.final = proto.Clone(res).(*harnessv1.DispatchResult)
 	}
 	r.mu.Unlock()
+}
+
+// abandonDispatch notes that the wait for request id ended on a stop, the
+// run's end or a newer launch (IMM-3102).
+func (r *sessionRun) abandonDispatch(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if call := r.dispatching[id]; call != nil {
+		call.abandoned = true
+	}
 }
 
 // NoticeWorktreeKept is the notice of a dispatched child whose git worktree

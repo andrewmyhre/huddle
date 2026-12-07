@@ -271,6 +271,9 @@ type sessionRunner struct {
 	// caps (zero fields are the defaults) and reserved the children being
 	// created, both read under mu.
 	launchChild childLauncher
+	// afterBackgroundCheck is a test hook: it runs in startBackground after
+	// the late cancel check, before the child is marked as watched. Nil outside tests.
+	afterBackgroundCheck func(r *sessionRun, requestID string)
 	// deliverSubagent hands a finished background child's result to its
 	// parent session as a new prompt (IMM-3096, SessionAPI.deliverSubagentResult);
 	// the API sets it. Nil: nothing is delivered. subagentDeliveryDelay is the
