@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { ApiError, problemText, type LabPermissionRequest, type PermissionAnswer } from '$lib/api';
 	import type { PermissionRequestedJSON, PermissionResolution } from '$lib/agentEvent';
@@ -133,6 +134,23 @@
 	let open = $state(false);
 	// A prompt that resolves while it is shown collapses, even if it was opened before.
 	let stage = $derived(resolution ? 'resolved' : staleWhy ? 'stale' : live?.answered ? 'waiting' : 'pending');
+
+	/**
+	 * Answering swaps the Allow and Deny buttons for the one-row outcome, which would drop focus to the page. If
+	 * focus was in the prompt when it resolves, it moves to the outcome row, so it stays in the stream (IMM-3105).
+	 */
+	let root: HTMLElement | undefined = $state();
+	let wasResolved = false;
+	$effect.pre(() => {
+		const now = resolved;
+		if (now && !wasResolved && root && root.contains(document.activeElement) && document.activeElement !== document.body) {
+			void tick().then(() => {
+				const a = document.activeElement;
+				if (!a || a === document.body) root?.querySelector<HTMLElement>('button.fold')?.focus();
+			});
+		}
+		wasResolved = now;
+	});
 	$effect(() => {
 		void stage;
 		open = false;
@@ -191,7 +209,7 @@
 	}
 </script>
 
-<div class="prompt" data-request={request.request_id} aria-label="Permission prompt">
+<div class="prompt" bind:this={root} data-request={request.request_id} aria-label="Permission prompt">
 	{#if resolved}
 		<button type="button" class="fold" aria-expanded={open} aria-controls="perm-body-{request.request_id}" onclick={() => (open = !open)}>
 			<span class="caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
