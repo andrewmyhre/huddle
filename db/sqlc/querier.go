@@ -67,6 +67,10 @@ type Querier interface {
 	CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID) (int64, error)
 	// The unfinished executions of a run that was just cancelled.
 	CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error
+	// IMM-3109: sets a typed row's reference to the digest the deploy built for
+	// its type and forgets the type, once. No rows: the row has no type (already
+	// carried over, or never typed).
+	CarryOverHarnessImageType(ctx context.Context, arg CarryOverHarnessImageTypeParams) (int64, error)
 	// Changes the image a session launches with (IMM-2780) and writes the
 	// project's audit row (kind session_image) in the same statement, so the two
 	// cannot part. Fenced as ChangeSessionModel is: on the generation the caller
