@@ -435,6 +435,7 @@ func wireFixtures() map[string]proto.Message {
 				"agent-1": 7,
 				"agent-2": 3,
 			},
+			AgentControl: true,
 		}}},
 		"permission-decision": &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_PermissionDecision{
 			PermissionDecision: &harnessv1.PermissionDecision{
@@ -476,6 +477,20 @@ func wireFixtures() map[string]proto.Message {
 		}},
 		"dispatch-cancel": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_DispatchCancel{
 			DispatchCancel: &harnessv1.DispatchCancel{RequestId: "dispatch-1"},
+		}},
+		"list-agents-requested": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_ListAgentsRequested{
+			ListAgentsRequested: &harnessv1.ListAgentsRequested{RequestId: "agents-1"},
+		}},
+		"read-agent-requested": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_ReadAgentRequested{
+			ReadAgentRequested: &harnessv1.ReadAgentRequested{RequestId: "agents-2", SessionId: "c1"},
+		}},
+		"stop-agent-requested": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_StopAgentRequested{
+			StopAgentRequested: &harnessv1.StopAgentRequested{RequestId: "agents-3", SessionId: "c1"},
+		}},
+		"agents-result": &harnessv1.ToHarness{Msg: &harnessv1.ToHarness_AgentsResult{
+			AgentsResult: &harnessv1.AgentsResult{RequestId: "agents-1", Error: "none", Text: "partial", Truncated: true, Agents: []*harnessv1.AgentInfo{
+				{SessionId: "c1", Title: "reviewer", State: "finished", StartedUnixMs: 1780000000000, ElapsedMs: 4500, Background: true, Branch: "huddle/c1", Head: "abc123", Error: "e"},
+			}},
 		}},
 		"branch-report": &harnessv1.FromHarness{Msg: &harnessv1.FromHarness_BranchReport{
 			BranchReport: &harnessv1.BranchReport{Branch: "feat/imm-2952-session-branch"},

@@ -54,6 +54,7 @@ import { patternCheck, relaxPatterns } from './patterns.js';
 import { createMcpServer, createMcpServers, mcpServerOf, mcpToolOf, type McpBroker, type McpServerEntry } from './mcp.js';
 import { profileOf, type Profile } from './profile.js';
 import { createGoalServer, SESSION_GOAL_ENV, goalStopHook, GOAL_SERVER, GOAL_TOOL, GOAL_PROPOSE_TOOL, type GoalEnforcer, type GoalSpec } from './goal.js';
+import { AGENT_TOOLS, LIST_AGENTS_TOOL, READ_AGENT_TOOL, STOP_AGENT_TOOL, type AgentsBroker } from './agents.js';
 import { createDispatchServer, DISPATCH_SERVER, DISPATCH_TOOL, type DispatchBroker } from './dispatch.js';
 import { cdInside, cdTarget, splitCompound, startsWithAssignment } from './bashParts.js';
 
@@ -107,6 +108,9 @@ export const ALLOWED_TOOLS = [
   'Skill',
   'ReportFindings',
   DISPATCH_TOOL,
+  LIST_AGENTS_TOOL,
+  READ_AGENT_TOOL,
+  STOP_AGENT_TOOL,
   'TaskStop',
   'EnterPlanMode',
   'ExitPlanMode',
@@ -629,6 +633,8 @@ export interface RunnerOptions {
    * tool. An unattended session never gets the tool whatever this is.
    */
   dispatch?: DispatchBroker;
+  /** Where list_agents, read_agent and stop_agent calls go (IMM-3097); offered with dispatch_agent. */
+  agents?: AgentsBroker;
   /**
    * The session's goal (IMM-3058, goal.ts): a Stop hook holds the agent to it
    * and the goal_report tool ends the hold. Undefined for none. An unattended
@@ -1416,7 +1422,7 @@ export class Runner {
     const goalOn = opts.goal !== undefined && !opts.unattended && this.profile === undefined;
     this.goal = goalOn ? opts.goal : undefined;
     this.allowed = new Set(
-      [...ALLOWED_TOOLS.filter((t) => requested.has(t) && (profileTools === undefined || profileTools.has(t)) && (!this.profile || t !== DISPATCH_TOOL) && (t !== 'ToolSearch' || usesToolSearch(opts.provider, opts.toolSearchOff))), ...(goalOn ? [GOAL_TOOL, GOAL_PROPOSE_TOOL] : [])],
+      [...ALLOWED_TOOLS.filter((t) => requested.has(t) && (profileTools === undefined || profileTools.has(t)) && (!this.profile || (t !== DISPATCH_TOOL && !AGENT_TOOLS.includes(t))) && (t !== 'ToolSearch' || usesToolSearch(opts.provider, opts.toolSearchOff))), ...(goalOn ? [GOAL_TOOL, GOAL_PROPOSE_TOOL] : [])],
     );
   }
 
@@ -1892,6 +1898,7 @@ export class Runner {
     // A dispatch call dies with its query: its tool result has nowhere to go.
     if (dispatchCancel) this.opts.dispatch?.cancelAll();
     else this.opts.dispatch?.failAll();
+    this.opts.agents?.failAll();
     if (dispatchCancel) this.opts.mcp?.cancelAll();
     else this.opts.mcp?.failAll();
   }
@@ -2245,7 +2252,7 @@ export class Runner {
     // session may run the tool, so an unattended session (below) and a
     // session whose allowlist leaves it out have none.
     if (this.opts.dispatch && this.allowed.has(DISPATCH_TOOL)) {
-      options.mcpServers = { [DISPATCH_SERVER]: createDispatchServer(this.opts.dispatch) };
+      options.mcpServers = { [DISPATCH_SERVER]: createDispatchServer(this.opts.dispatch, this.opts.agents) };
     }
     // The project's MCP servers (IMM-2676): one in-process server per
     // configured name, whose tools are asked like any other tool (the hook

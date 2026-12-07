@@ -9,6 +9,7 @@ import type { AgentEvent, DispatchRequested, SkillFetch } from './gen/huddle/har
 import { readEnv, secretValues } from './env.js';
 import { redactionValues } from './redact-values.js';
 import { once } from './finish.js';
+import { AgentsBroker, type AgentsRequest } from './agents.js';
 import { DispatchBroker } from './dispatch.js';
 import { MCP_SERVERS_ENV, MCP_TOOLS_ENV, brokerFor, type McpSender } from './mcp.js';
 import { HubClient } from './hub.js';
@@ -131,6 +132,9 @@ async function main(): Promise<number> {
     undefined,
     (id) => hubDispatchDetach(id),
   );
+  // list_agents, read_agent and stop_agent (IMM-3097) go out the same way.
+  let hubAgents: (req: AgentsRequest) => boolean = () => false;
+  const agents = new AgentsBroker((req) => hubAgents(req));
   // A dispatched child ends with its turn, so it could never receive a
   // detached sub-agent's result: an interrupt cancels its sub-agents (IMM-3096).
   if (config.worktreeId) dispatch.canDetach = false;
@@ -170,7 +174,7 @@ async function main(): Promise<number> {
   goal?.set(parseGoalEnv(process.env[SESSION_GOAL_ENV]));
   const runner = new Runner(
     mapper,
-    runnerOptions(config, { env: sdkEnv(), onError: report, session, dispatch, mcp, skillsPlugin: () => skillsPluginDir, goal }),
+    runnerOptions(config, { env: sdkEnv(), onError: report, session, dispatch, agents, mcp, skillsPlugin: () => skillsPluginDir, goal }),
     branchWatcher.tap((ev) => hubSend(ev)),
   );
   const onPrompt = promptHandler(runner);
@@ -199,7 +203,7 @@ async function main(): Promise<number> {
       runner.resolveQuestion(a.requestId, answerFromWire(a));
     },
     // A result settles its call (wiring.ts); a stream ending fails none.
-    ...dispatchHandlers(dispatch),
+    ...dispatchHandlers(dispatch, agents),
     ...(mcp ? mcpHandlers(mcp) : {}),
     ...skillHandlers(skillBroker),
     onPermissionRules: (r) => {
@@ -236,6 +240,7 @@ async function main(): Promise<number> {
   hubDispatch = (req) => hub.sendDispatch(req);
   hubDispatchCancel = (id) => hub.sendDispatchCancel(id);
   hubDispatchDetach = (id) => hub.sendDispatchDetach(id);
+  hubAgents = (req) => hub.sendAgents(req);
   hubSkillFetch = (r) => hub.sendSkillFetch(r);
   hubMcp = { list: (r) => hub.sendMcpListTools(r), call: (r) => hub.sendMcpCallTool(r), cancel: (id) => hub.sendMcpCancel(id) };
 
@@ -276,6 +281,7 @@ async function main(): Promise<number> {
       hub.sendWorktreeReport(create(WorktreeReportSchema, { state: 'shared' }));
     }
     dispatch.failAll();
+    agents.failAll();
     mcp?.failAll();
     skillBroker.failAll();
     for (const ev of mapper.finishAll()) hub.send(ev);

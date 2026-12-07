@@ -281,6 +281,9 @@ type sessionRunner struct {
 	// sets it. Nil: nothing changes.
 	openChild             func(ctx context.Context, childID string)
 	subagentDeliveryDelay time.Duration
+	// agents holds the children each session dispatched, for its list_agents,
+	// read_agent and stop_agent tools (IMM-3097, sessionagents.go).
+	agents agentRegistry
 	// mcp answers the harness's MCP requests (IMM-2675, mcpproxy.go); the
 	// API sets it before Start. Nil: every request is refused.
 	mcp *mcpProxy
@@ -1971,6 +1974,11 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 				// goroutine so this loop keeps running while it waits. Not
 				// recorded: the child's session holds the prompt.
 				r.serveDispatch(sess, d)
+				continue
+			}
+			if r.serveAgents(sess, m) {
+				// A list_agents, read_agent or stop_agent request (IMM-3097):
+				// answered from the session's own children. Not stored.
 				continue
 			}
 			if r.serveSkill(sess, m) {

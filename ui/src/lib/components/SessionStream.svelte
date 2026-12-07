@@ -27,6 +27,8 @@
 	import { typed } from '$lib/typewriter';
 	import PermissionPrompt from './PermissionPrompt.svelte';
 	import QuestionCarousel from './QuestionCarousel.svelte';
+	import SubAgentCard from './sessions/SubAgentCard.svelte';
+	import { SUBAGENT_PREFIX, subAgentResult } from '$lib/subagentMessage';
 
 	/**
 	 * A session as one chronological stream (IMM-2111): one line per
@@ -160,7 +162,14 @@
 
 	/** The subject that sent a user message (IMM-2568); empty for anything else. */
 	function senderOf(x: StreamEntry): string {
-		return x.type === 'user' && x.source === 'message' ? ((x.json as SessionMessage).created_by ?? '') : '';
+		const by = x.type === 'user' && x.source === 'message' ? ((x.json as SessionMessage).created_by ?? '') : '';
+		// A finished sub-agent's result is no person's message (IMM-3098): it has no sender to look up or show.
+		return by.startsWith(SUBAGENT_PREFIX) ? '' : by;
+	}
+
+	/** A finished background sub-agent's result message (IMM-3098), rendered as its own card. */
+	function subAgentOf(x: StreamEntry) {
+		return x.type === 'user' && x.source === 'message' ? subAgentResult((x.json as SessionMessage).created_by, x.text) : undefined;
 	}
 
 	// Every user message names its sender, solo sessions included (IMM-1995): the label is never gated on a second person.
@@ -393,6 +402,22 @@
 	{/if}
 {/snippet}
 
+{#snippet turnBadge(x: StreamEntry)}
+	{#if x.turn === 'queued'}
+		<span class="turn">queued</span>
+	{:else if x.turn === 'unsent'}
+		<span class="turn">not sent</span>
+	{:else if x.turn === 'interrupted'}
+		<span class="turn failed">interrupted</span>
+	{:else if x.turn === 'open'}
+		<span class="turn">in flight</span>
+	{:else if x.turn === 'failed'}
+		<span class="turn failed">failed</span>
+	{:else if x.turn === 'cancelled'}
+		<span class="turn" title="A person cancelled this turn">cancelled</span>
+	{/if}
+{/snippet}
+
 {#snippet prompt(x: StreamEntry)}
 					{@const ev = eventOf(x)}
 					{@const req = ev ? permissionRequestOf(ev) : undefined}
@@ -411,6 +436,18 @@
 
 {#snippet item(x: StreamEntry)}
 			{@const expanded = open.has(x.key)}
+			{@const sub = subAgentOf(x)}
+			{#if sub}
+				<li class="entry msg subagent" data-key={x.key} data-type="subagent_finished" data-turn={x.turn ?? undefined}>
+					<SubAgentCard result={sub} {onopenchild}>
+						{#snippet meta()}
+							{@render clock(x.at, true)}
+							{@render turnBadge(x)}
+							{#if lineActions}{@render lineActions(x)}{/if}
+						{/snippet}
+					</SubAgentCard>
+				</li>
+			{:else}
 			<li
 				class="entry {x.source === 'event' ? 'event' : 'msg'}"
 				data-key={x.key}
@@ -475,19 +512,7 @@
 					{#if x.attachments > 0}
 						<span class="attachments">{x.attachments === 1 ? '1 attachment' : `${x.attachments} attachments`}</span>
 					{/if}
-					{#if x.turn === 'queued'}
-						<span class="turn">queued</span>
-					{:else if x.turn === 'unsent'}
-						<span class="turn">not sent</span>
-					{:else if x.turn === 'interrupted'}
-						<span class="turn failed">interrupted</span>
-					{:else if x.turn === 'open'}
-						<span class="turn">in flight</span>
-					{:else if x.turn === 'failed'}
-						<span class="turn failed">failed</span>
-					{:else if x.turn === 'cancelled'}
-						<span class="turn" title="A person cancelled this turn">cancelled</span>
-					{/if}
+					{@render turnBadge(x)}
 					{#if lineActions}{@render lineActions(x)}{/if}
 				</div>
 				{#if x.kind === 'permission_requested'}
@@ -569,6 +594,7 @@
 					</div>
 				{/if}
 			</li>
+			{/if}
 {/snippet}
 
 {#if zoom}

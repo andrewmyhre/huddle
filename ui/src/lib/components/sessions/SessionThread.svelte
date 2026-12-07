@@ -9,6 +9,7 @@
 	import { staleRequests, staleToolCalls } from '$lib/staleRequests';
 	import AgentsDialog from './AgentsDialog.svelte';
 	import AgentTabBar from './AgentTabBar.svelte';
+	import BackgroundAgents from './BackgroundAgents.svelte';
 	import { agentEvents, agentLabel, closeTab, MAIN_TABS, openTab } from './agentTabs';
 	import SessionStream from '$lib/components/SessionStream.svelte';
 	import ParticipantsPanel from './ParticipantsPanel.svelte';
@@ -531,6 +532,9 @@
 		/>
 		<!-- The stream status: what the stream is doing, at the bottom of it (IMM-2854). -->
 		<StreamStatus {s} />
+		{#if projectFiles}
+			<BackgroundAgents {kids} events={s.events} clockOffset={s.clockOffset} projectID={projectFiles.projectID} client={ctrl.apiClient} onopenchild={(id) => switchTabs(openTab(tabs, id, s.view))} />
+		{/if}
 	</div>
 
 	{#if tabs.active !== null && !stickA.pinned && stickA.unseen > 0}
