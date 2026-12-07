@@ -164,8 +164,10 @@ func checkAPIRunsTheKubernetesDriverAndHub(t *testing.T, d deployEnv) {
 		t.Setenv(settings.Env(k), "")
 	}
 	for k, v := range apiEnv(t, d) {
-		// types-set-by-pipeline is a placeholder the pipeline renders (IMM-3053).
-		if strings.HasPrefix(k, settings.EnvPrefix+"_") && !strings.Contains(v, "$(") && v != "types-set-by-pipeline" {
+		// types-set-by-pipeline (IMM-3053) and the harness CLI image's
+		// @sha256:set-by-pipeline (IMM-3086) are placeholders the pipeline
+		// renders; the settings refuse them as they stand.
+		if strings.HasPrefix(k, settings.EnvPrefix+"_") && !strings.Contains(v, "$(") && v != "types-set-by-pipeline" && !strings.HasSuffix(v, "@sha256:set-by-pipeline") {
 			t.Setenv(k, v)
 		}
 	}
