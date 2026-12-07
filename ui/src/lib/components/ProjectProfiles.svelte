@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import { limitsSummary, validateResourceLimits, type ResourceLimits } from '$lib/api/resourceLimits';
 	import {
 		profilesRegistry,
 		profileErrorText,
@@ -73,6 +75,7 @@
 	let toolsMode: ToolsMode = $state('default');
 	let toolsText = $state('');
 	let systemPrompt = $state('');
+	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	let formError: string | null = $state(null);
 	let formEl: HTMLFormElement | undefined = $state();
 
@@ -150,6 +153,7 @@
 		providerID = p?.provider_id ?? '';
 		model = p?.provider_id ? (p.model ?? '') : '';
 		systemPrompt = p?.system_prompt ?? '';
+		limits = { memory_limit: p?.memory_limit ?? '', memory_request: p?.memory_request ?? '', cpu_limit: p?.cpu_limit ?? '' };
 		const tools = p?.allowed_tools ?? null;
 		toolsMode = tools === null ? 'default' : tools.length === 0 ? 'none' : 'custom';
 		toolsText = (tools ?? []).join('\n');
@@ -179,6 +183,11 @@
 			if (tools.length === 0) return 'List at least one tool, or choose No tools or Launch default.';
 			b.allowed_tools = tools;
 		}
+		const problem = validateResourceLimits(limits);
+		if (problem) return problem;
+		if (limits.memory_limit.trim() !== '') b.memory_limit = limits.memory_limit.trim();
+		if (limits.memory_request.trim() !== '') b.memory_request = limits.memory_request.trim();
+		if (limits.cpu_limit.trim() !== '') b.cpu_limit = limits.cpu_limit.trim();
 		return b;
 	}
 
@@ -312,6 +321,7 @@
 					<p class="meta">{modelText(p)}</p>
 					<p class="meta">{toolsSummary(p)}</p>
 					<p class="meta">{p.system_prompt === '' ? 'No system prompt' : 'Has a system prompt'}</p>
+					{#if limitsSummary(p)}<p class="meta">Limits: {limitsSummary(p)}</p>{/if}
 					{#if inherited}
 						<p class="meta">Inherited from the {p.tier}. Manage it in {MANAGED_AT[p.tier] ?? 'its own tier'}.</p>
 					{/if}
@@ -432,6 +442,8 @@
 					<label for="profile-prompt">System prompt</label>
 					<textarea id="profile-prompt" rows="8" bind:value={systemPrompt} disabled={busy}></textarea>
 				</div>
+
+				<ResourceLimitsFields idPrefix="profile" bind:value={limits} disabled={busy} inheritsFrom="the image" />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">

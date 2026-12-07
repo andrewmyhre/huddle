@@ -5,6 +5,8 @@
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
+	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import { validateResourceLimits, type ResourceLimits } from '$lib/api/resourceLimits';
 	import { CARD_W, DROP_R, HEAD_H, BODY_H, OUT_H, START_H, START_ID, START_W, autoLayout, cardHeight, cardRect, clampZoom, defaultStartAt, inputNode, outputNode, outputRow, pathD, pathMid, placeAt, route, startOutput, type Point, type Rect } from '$lib/workflowCanvas';
 
 	/**
@@ -653,18 +655,27 @@
 	let promptText = $state('');
 	let skillText = $state('');
 	let profileText = $state('');
+	let limitsText: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	function openPrompt(s: WorkflowStep) {
 		actionError = null;
 		promptFor = s;
 		promptText = s.prompt ?? '';
 		skillText = s.skill ?? '';
 		profileText = s.profile ?? '';
+		limitsText = { memory_limit: s.memory_limit ?? '', memory_request: s.memory_request ?? '', cpu_limit: s.cpu_limit ?? '' };
 	}
 	async function savePrompt() {
 		const s = promptFor;
 		if (!s) return;
+		const problem = validateResourceLimits(limitsText);
+		if (problem) {
+			actionError = problem;
+			return;
+		}
+		// A field emptied that had a value is cleared with null; one never set is left out.
+		const lim = (k: keyof ResourceLimits) => (limitsText[k].trim() !== '' ? limitsText[k].trim() : s[k] ? null : undefined);
 		await run(async () => {
-			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim() });
+			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
 			promptFor = null;
 			await load(true);
 		});
@@ -984,6 +995,7 @@
 			<div class="field"><label for="graph-skill">Skill (optional)</label><NamePicker id="graph-skill" label="Skill (optional)" bind:value={skillText} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} resetKey={promptFor.id} /></div>
 			<div class="field"><label for="graph-profile">Profile (optional)</label><NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="graph-profile-note" resetKey={promptFor.id} /></div>
 			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>
+			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} />
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}
