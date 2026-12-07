@@ -34,7 +34,7 @@ the Woodpecker step name, because branch protection requires checks by job name.
 | `ui-test-1`, `ui-test-2`, `ui-check` | same names | `ui` and `proto` copied to the runner temp dir first, as Woodpecker does |
 | `harness-claude` | same name | `WIRE_TS_MODE=compare` |
 
-The `cline-scripts` and `check-coding-image` checks left with the catalog images (IMM-3091): they run in [huddle-containers](https://github.com/andrewmyhre/huddle-containers) now. Branch protection must stop requiring them here.
+The `cline-scripts` and `check-coding-image` checks left with the catalog images (IMM-3091): they run in [huddle-containers](https://github.com/andrewmyhre/huddle-containers) now. If branch protection is turned on, it must not require them here.
 
 Differences from Woodpecker, all deliberate:
 
