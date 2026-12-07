@@ -4,7 +4,7 @@
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
-	import NamePicker from './NamePicker.svelte';
+	import NamePicker, { type NameList } from './NamePicker.svelte';
 
 	/**
 	 * A workflow's steps (IMM-2029, epic IMM-1997): the ordered list, and for
@@ -36,16 +36,16 @@
 		orgID,
 		workflowID,
 		canManage = false,
-		loadSkills = async () => [],
-		loadProfiles = async () => []
+		loadSkills = async () => null,
+		loadProfiles = async () => null
 	}: {
 		orgID: string;
 		workflowID: string;
 		canManage?: boolean;
 		/** The names of the organization's and the install's skills, for the picker. */
-		loadSkills?: () => Promise<string[] | null>;
+		loadSkills?: () => Promise<NameList | null>;
 		/** The names of the organization's and the install's profiles, for the picker. */
-		loadProfiles?: () => Promise<string[] | null>;
+		loadProfiles?: () => Promise<NameList | null>;
 	} = $props();
 
 	const reg = $derived(workflowStepsRegistry(orgID, workflowID));
@@ -61,6 +61,8 @@
 	let validation: WorkflowValidation | null = $state(null);
 	let linksError: string | null = $state(null);
 	let skillNames: string[] = $state([]);
+	let skillComplete = $state(false);
+	let profileComplete = $state(false);
 	let skillStatus: 'loading' | 'ready' | 'unknown' | 'error' = $state('loading');
 	let profileNames: string[] = $state([]);
 	let profileStatus: 'loading' | 'ready' | 'unknown' | 'error' = $state('loading');
@@ -151,10 +153,10 @@
 
 	onMount(async () => {
 		void loadSkills()
-			.then((names) => (names ? ((skillNames = [...new Set(names)].sort()), (skillStatus = 'ready')) : (skillStatus = 'unknown')))
+			.then((names) => (names ? ((skillNames = [...new Set(names.names)].sort()), (skillComplete = names.complete), (skillStatus = 'ready')) : (skillStatus = 'unknown')))
 			.catch(() => (skillStatus = 'error'));
 		void loadProfiles()
-			.then((names) => (names ? ((profileNames = [...new Set(names)].sort()), (profileStatus = 'ready')) : (profileStatus = 'unknown')))
+			.then((names) => (names ? ((profileNames = [...new Set(names.names)].sort()), (profileComplete = names.complete), (profileStatus = 'ready')) : (profileStatus = 'unknown')))
 			.catch(() => (profileStatus = 'error'));
 		await load();
 	});
@@ -399,7 +401,7 @@
 
 				<div class="field">
 					<label for="step-skill">Skill (optional)</label>
-					<NamePicker id="step-skill" label="Skill (optional)" bind:value={skill} names={skillNames} status={skillStatus} disabled={busy} describedby="step-skill-note" resetKey={form?.id ?? 'new'} />
+					<NamePicker id="step-skill" label="Skill (optional)" bind:value={skill} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} describedby="step-skill-note" resetKey={form?.id ?? 'new'} />
 					<p class="field-note" id="step-skill-note">
 						Pick an organization or install skill, or choose Other for any skill name. A project’s own skills are looked up when the workflow
 						runs, so a name that is not listed is fine.
@@ -408,7 +410,7 @@
 
 				<div class="field">
 					<label for="step-profile">Profile (optional)</label>
-					<NamePicker id="step-profile" label="Profile (optional)" bind:value={profile} names={profileNames} status={profileStatus} disabled={busy} describedby="step-profile-note" resetKey={form?.id ?? 'new'} />
+					<NamePicker id="step-profile" label="Profile (optional)" bind:value={profile} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="step-profile-note" resetKey={form?.id ?? 'new'} />
 					<p class="field-note" id="step-profile-note">
 						The profile the step runs on. None is the project’s default. A project’s own profiles are looked up when the workflow runs, so choose
 						Other for a name that is not listed.

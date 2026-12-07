@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** The names a loader found, and whether every tier that applies answered. */
+	export type NameList = { names: string[]; complete: boolean };
+</script>
+
 <script lang="ts">
 	import { tick } from 'svelte';
 
@@ -17,6 +22,7 @@
 		value = $bindable(''),
 		names,
 		status,
+		complete = false,
 		disabled = false,
 		describedby,
 		resetKey
@@ -26,6 +32,8 @@
 		value?: string;
 		names: string[];
 		status: 'loading' | 'ready' | 'unknown' | 'error';
+		/** True only when the list holds every tier that applies; else an unlisted value is not marked. */
+		complete?: boolean;
 		disabled?: boolean;
 		describedby?: string;
 		resetKey?: string | null;
@@ -42,7 +50,7 @@
 		seen = true;
 		lastKey = k;
 	});
-	const missing = $derived(status === 'ready' && value !== '' && !names.includes(value));
+	const missing = $derived(!other && status === 'ready' && complete && value !== '' && !names.includes(value));
 	const selected = $derived(other ? OTHER : value);
 
 	function pick(e: Event) {
@@ -64,7 +72,7 @@
 	<select {id} value={selected} onchange={pick} {disabled} aria-describedby={describedby}>
 		<option value="">None</option>
 		{#each names as n (n)}<option value={n}>{n}</option>{/each}
-		{#if (status === 'loading' || status === 'unknown') && value !== '' && !names.includes(value)}<option value={value}>{value}</option>{/if}
+		{#if !other && (status === 'loading' || status === 'unknown' || (status === 'ready' && !complete)) && value !== '' && !names.includes(value)}<option value={value}>{value}</option>{/if}
 		{#if missing}<option value={value}>{value} (not in this organization)</option>{/if}
 		<option value={OTHER}>Other…</option>
 	</select>

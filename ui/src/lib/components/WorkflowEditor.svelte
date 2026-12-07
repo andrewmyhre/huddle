@@ -1,5 +1,6 @@
 <script lang="ts">
 	import WorkflowCanvas from '$lib/components/WorkflowCanvas.svelte';
+	import type { NameList } from '$lib/components/NamePicker.svelte';
 	import WorkflowSteps from '$lib/components/WorkflowSteps.svelte';
 
 	/**
@@ -10,9 +11,9 @@
 		orgID,
 		workflowID,
 		canManage = false,
-		loadSkills = async () => [],
-		loadProfiles = async () => []
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[] | null>; loadProfiles?: () => Promise<string[] | null> } = $props();
+		loadSkills = async () => null,
+		loadProfiles = async () => null
+	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<NameList | null>; loadProfiles?: () => Promise<NameList | null> } = $props();
 
 	let view: 'graph' | 'list' = $state('graph');
 </script>
