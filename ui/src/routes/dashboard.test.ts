@@ -879,7 +879,7 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 		expect(within(tabs).queryByRole('link', { name: /Participants/ })).toBeNull();
 	});
 
-	it('on a phone puts the title in the shell bar beside the menu button, tabs below, with no title row or second tab bar or pip in the thread (IMM-3065)', async () => {
+	it('on a phone puts the title beside the menu button in one bar with the tabs, with no title row or second tab bar or pip in the thread (IMM-3065, IMM-3104)', async () => {
 		viewport(true);
 		await open();
 		const thread = screen.getByRole('region', { name: 'Session' });
@@ -889,15 +889,22 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 		const phoneBar = screen.getByTestId('phone-bar');
 		const title = await within(phoneBar).findByTestId('bar-title');
 		expect(title.querySelector('h2')?.textContent?.trim()).toBe('Conv 33');
-		// One row: the menu button, then the title, in the same bar (not a bar of its own above the title).
+		// One row: the menu button, then the title, then the tabs, all in the same bar (not a bar of its own above the title).
 		const button = within(phoneBar).getByTestId('shell-show-left');
+		const tabs = within(phoneBar).getByTestId('bar-tabs');
 		expect(Array.from(phoneBar.children)[0]).toBe(button);
 		expect(button.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(title.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(phoneBar.querySelector('[data-testid="phone-title"]')?.contains(title)).toBe(true);
+		// The title is not inside the tabs, and the tabs are not inside the title.
+		expect(tabs.contains(title)).toBe(false);
+		expect(title.contains(tabs)).toBe(false);
+		// The title fills the row beside the menu button, so the bar has no spacer (the old `.grow` check, IMM-2551).
+		expect(phoneBar.querySelector('.grow')).toBeNull();
 		// The tabs are in the same bar, and there is no second tab bar or page bar (IMM-3104).
 		expect(document.querySelector('header.topbar')).toBeNull();
 		expect(screen.getAllByTestId('bar-tabs')).toHaveLength(1);
-		expect(phoneBar.contains(within(phoneBar).getByTestId('bar-tabs'))).toBe(true);
+		expect(phoneBar.contains(tabs)).toBe(true);
 		expect(screen.getAllByRole('navigation', { name: 'Project' })).toHaveLength(1);
 	});
 
@@ -1157,13 +1164,15 @@ describe('the Participants tab in the session view (IMM-2607)', () => {
 		await waitFor(() => expect(api.listParticipants).toHaveBeenCalledTimes(2));
 	});
 
-	it('on a phone, the bar carries the people control with its count, leading to the Participants tab (IMM-3104)', async () => {
+	it('on a phone, the bar\'s people control carries the participant count (IMM-2607, IMM-3104)', async () => {
 		viewport(true);
 		await open('&tab=participants');
 		const phoneBar = screen.getByTestId('phone-bar');
 		const button = within(phoneBar).getByTestId('people-menu-button');
 		expect(button.getAttribute('aria-current')).toBe('page');
 		await waitFor(() => expect(button.getAttribute('aria-label')).toMatch(/^Participants: 2 people/));
+		// The visible count is the human count, then the agent count, in the button's text (PeopleMenu renders "humans · agents").
+		await waitFor(() => expect(button.textContent).toContain('2'));
 		await fireEvent.click(button);
 		const manage = await within(phoneBar).findByRole('link', { name: 'Manage people' });
 		expect(manage.getAttribute('href')).toBe(`/?session=${C}&tab=participants`);
