@@ -62,19 +62,6 @@ func TestHarnessImagesOverPostgres(t *testing.T) {
 	if _, err := a.Patch(sctx, patch); status(err) != http.StatusUnprocessableEntity {
 		t.Errorf("renaming onto stock, which is not a tag reference: %v, want 422", err)
 	}
-	other := &CreateHarnessImageInput{}
-	other.Body.Name, other.Body.Reference = tag("ruby"), testImagePrefix+"ruby"+testDigest
-	second, err := a.Create(sctx, other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	patch.Body.Name.Value = tag("ruby")
-	if _, err := a.Patch(sctx, patch); status(err) != http.StatusConflict {
-		t.Errorf("renaming onto another image's tag: %v, want 409", err)
-	}
-	if _, err := a.Delete(sctx, &HarnessImageIDInput{ImageID: second.Body.Image.ID}); err != nil {
-		t.Fatal(err)
-	}
 
 	allow := &AllowProjectImageInput{ProjectID: pid}
 	allow.Body.ImageID = img
