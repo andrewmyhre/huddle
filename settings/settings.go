@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -116,11 +115,6 @@ const (
 	// (IMM-2924): http (the default; the local registry is plain HTTP, as
 	// the cluster pulls from it) or https.
 	KubeImageRegistrySchemeKey = "runtime_kubernetes_image_registry_scheme"
-	// KubeTypeImagesKey is the catalog images the deploy built, one per
-	// docker/<type> folder (IMM-3053), as type=reference,type=reference. A
-	// catalog image with a type launches the reference the deploy names for
-	// it, so it follows every deploy. Empty (the default) names none.
-	KubeTypeImagesKey = "runtime_kubernetes_type_images"
 	// KubeHubNamespaceKey, KubeHubPodLabelsKey and KubeHubPortKey say where
 	// the hub runs, for the harness NetworkPolicy: its namespace (empty is
 	// the API's own), its pod labels as k=v,k=v and its TCP port.
@@ -279,7 +273,7 @@ var CoreKeys = []string{
 // AppKeys are the settings declared here, in declaration order.
 var AppKeys = []string{
 	SignupKey, CredentialsKeyKey, VolumesEnabledKey, FilesStorageClassKey, SessionsStorageClassKey,
-	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey,
+	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey,
 	KubeHubNamespaceKey, KubeHubPodLabelsKey, KubeHubPortKey, HubListenAddrKey, HubAdvertiseAddrKey,
 	KubeProviderEgressKey, KubePrivateProviderEgressKey, KubeAPIServerEgressKey, KubeEgressFloorCIDRsKey, KubeStartDeadlineKey, KubeLaunchEgressKey,
 	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, AttachmentOriginsKey,
@@ -380,9 +374,6 @@ type Config struct {
 	KubeImagePrefix string
 	// KubeImageRegistryScheme is http or https, for the registry check.
 	KubeImageRegistryScheme string
-	// KubeTypeImages is KubeTypeImagesKey as set, type=reference pairs
-	// (read it with ParseTypeImages, which drops a bad entry). Empty names none.
-	KubeTypeImages string
 	// KubeHubNamespace, KubeHubPodLabels and KubeHubPort locate the hub.
 	KubeHubNamespace string
 	KubeHubPodLabels string
@@ -492,7 +483,6 @@ func (st *Set) Declare(i *app.Installer) error {
 		{KubeImageRepoKey, d.KubeImageRepo, "the only image repository the kubernetes driver runs harness images from"},
 		{KubeImagePrefixKey, d.KubeImagePrefix, "registry path prefix of catalog harness images, admitted as prefix, a name and an @sha256: digest; empty allows none"},
 		{KubeImageRegistrySchemeKey, d.KubeImageRegistryScheme, "http or https, how the API reaches the catalog image registry to check a digest exists; the local registry is plain http"},
-		{KubeTypeImagesKey, "", "the catalog images this deploy built, as type=reference,type=reference; a catalog image with a type launches the reference named for it; empty names none"},
 		{KubeHubNamespaceKey, d.KubeHubNamespace, "namespace the hub runs in, for the harness NetworkPolicy; empty is the API's own"},
 		{KubeHubPodLabelsKey, d.KubeHubPodLabels, "labels of the hub's pods as k=v,k=v, for the harness NetworkPolicy"},
 		{KubeHubPortKey, strconv.Itoa(d.KubeHubPort), "TCP port of the hub, for the harness NetworkPolicy"},
@@ -575,7 +565,6 @@ func (st *Set) Load() (Config, error) {
 		KubeImageRepo:             s.String(KubeImageRepoKey),
 		KubeImagePrefix:           s.String(KubeImagePrefixKey),
 		KubeImageRegistryScheme:   s.String(KubeImageRegistrySchemeKey),
-		KubeTypeImages:            strings.TrimSpace(s.String(KubeTypeImagesKey)),
 		KubeHubNamespace:          s.String(KubeHubNamespaceKey),
 		KubeHubPodLabels:          s.String(KubeHubPodLabelsKey),
 		HubListenAddr:             s.String(HubListenAddrKey),
@@ -726,35 +715,4 @@ func parseDuration(s *app.Settings, key string) (time.Duration, error) {
 		return 0, fmt.Errorf("load config: %s %q is not a duration such as 90s or 10m", Env(key), raw)
 	}
 	return d, nil
-}
-
-// typeNameRE is a build type, a docker/<type> folder name; the catalog's
-// image_type column holds the same shape.
-var typeNameRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
-// ParseTypeImages reads type=reference,type=reference (KubeTypeImagesKey).
-// Empty is no types. It never fails: the deploy renders this list, and a bad
-// entry must not stop the API starting, so an entry that is malformed, has a
-// bad type name or repeats a type is left out and named in problems, for the
-// caller to log. The good entries are still returned.
-func ParseTypeImages(v string) (types map[string]string, problems []string) {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return nil, nil
-	}
-	out := map[string]string{}
-	for _, part := range strings.Split(v, ",") {
-		typ, ref, ok := strings.Cut(strings.TrimSpace(part), "=")
-		typ, ref = strings.TrimSpace(typ), strings.TrimSpace(ref)
-		if !ok || ref == "" || len(typ) > 32 || !typeNameRE.MatchString(typ) {
-			problems = append(problems, fmt.Sprintf("%q is not type=reference with a type like coding or ops", part))
-			continue
-		}
-		if _, dup := out[typ]; dup {
-			problems = append(problems, fmt.Sprintf("type %q is named twice, the first entry is kept", typ))
-			continue
-		}
-		out[typ] = ref
-	}
-	return out, problems
 }

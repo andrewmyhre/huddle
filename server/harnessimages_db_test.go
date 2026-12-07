@@ -48,7 +48,7 @@ func TestHarnessImagesOverPostgres(t *testing.T) {
 	}
 
 	in := &CreateHarnessImageInput{}
-	in.Body.Name, in.Body.Reference = "python", testImagePrefix+"python"+testDigest
+	in.Body.Name, in.Body.Reference = tag("python"), testImagePrefix+"python"+testDigest
 	created, err := a.Create(sctx, in)
 	if err != nil {
 		t.Fatal(err)

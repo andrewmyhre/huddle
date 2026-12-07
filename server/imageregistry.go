@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -22,6 +23,12 @@ type RegistryChecker interface {
 	// answered that it is not, and any other error when the check could not
 	// run (unreachable, timed out, or an answer that says neither).
 	Exists(ctx context.Context, reference string) error
+	// ResolveTag is the digest (sha256:<64 hex>) the tag reference
+	// host[:port]/repo:tag names now (IMM-3109). ErrManifestNotFound
+	// (possibly wrapped) when the registry says the tag is not there, and
+	// any other error when the check could not run, or the registry
+	// answered without a Docker-Content-Digest.
+	ResolveTag(ctx context.Context, tagReference string) (string, error)
 }
 
 // ErrManifestNotFound is the registry's definite "not there": a 404 for
@@ -71,23 +78,72 @@ func splitReference(ref string) (host, repo, digest string, err error) {
 	return host, repo, digest, nil
 }
 
+// splitTagReference is the registry host, repository and tag of a
+// host[:port]/repo:tag name.
+func splitTagReference(ref string) (host, repo, tag string, err error) {
+	host, rest, ok := strings.Cut(ref, "/")
+	if !ok || host == "" || rest == "" {
+		return "", "", "", fmt.Errorf("the reference %q has no registry host", ref)
+	}
+	repo, tag, ok = strings.Cut(rest, ":")
+	if !ok || repo == "" || tag == "" {
+		return "", "", "", fmt.Errorf("the reference %q has no tag", ref)
+	}
+	return host, repo, tag, nil
+}
+
+// head asks the registry for the manifest at /v2/<repo>/manifests/<ref>.
+func (h *httpRegistry) head(ctx context.Context, host, repo, ref string) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, h.scheme+"://"+host+"/v2/"+repo+"/manifests/"+ref, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", manifestAccept)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the registry at %s did not answer: %w", host, err)
+	}
+	resp.Body.Close()
+	return resp, nil
+}
+
+func (h *httpRegistry) ResolveTag(ctx context.Context, tagReference string) (string, error) {
+	host, repo, tag, err := splitTagReference(tagReference)
+	if err != nil {
+		return "", err
+	}
+	resp, err := h.head(ctx, host, repo, tag)
+	if err != nil {
+		return "", err
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		d := resp.Header.Get("Docker-Content-Digest")
+		if !digestRE.MatchString(d) {
+			return "", fmt.Errorf("the registry at %s answered without a usable Docker-Content-Digest for %s", host, tagReference)
+		}
+		return d, nil
+	case http.StatusNotFound:
+		return "", ErrManifestNotFound
+	default:
+		return "", fmt.Errorf("the registry at %s answered %d, which says neither found nor not found", host, resp.StatusCode)
+	}
+}
+
+// digestRE is a manifest digest as the registry reports it.
+var digestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 func (h *httpRegistry) Exists(ctx context.Context, reference string) error {
 	host, repo, digest, err := splitReference(reference)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, h.timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, h.scheme+"://"+host+"/v2/"+repo+"/manifests/"+digest, nil)
+	resp, err := h.head(ctx, host, repo, digest)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Accept", manifestAccept)
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("the registry at %s did not answer: %w", host, err)
-	}
-	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		// The registry echoes the digest of the manifest it served; a

@@ -91,7 +91,6 @@ spec:
             # The catalog images this deploy built (IMM-3053), one per docker/<type>, as
             # type=reference pairs. The pipeline renders them; a catalog image with a
             # type launches the reference named for it, so it follows every deploy.
-            - { name: HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "types-set-by-pipeline" }
             # The registry the prefix names is plain HTTP (the cluster pulls from it that way); the API HEADs the manifest before saving a catalog image (IMM-2924).
             - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REGISTRY_SCHEME, value: "http" }
             # The hub is this pod: the harness NetworkPolicy lets a harness
