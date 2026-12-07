@@ -47,6 +47,7 @@ const custom: HarnessImage = {
 	name: 'Custom Toolbox',
 	reference: 'registry.example/tools@sha256:abc',
 	stored_reference: 'registry.example/tools@sha256:abc',
+	toolbox: false,
 	type: '',
 	updated_at: '2026-01-01T00:00:00Z',
 	updated_by: 'u'
@@ -185,5 +186,34 @@ describe('the profile and step resource ceiling (IMM-3094)', () => {
 		const form = await screen.findByRole('form', { name: 'Profile and step resource ceiling' });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Save ceiling' }));
 		expect(await screen.findByText(/the ceiling’s resources are invalid/)).toBeTruthy();
+	});
+});
+
+describe('a toolbox image (IMM-3087)', () => {
+	it('adds an image as a toolbox only when ticked', async () => {
+		render(AdminImages);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
+		const form = await screen.findByRole('form', { name: 'Add an image' });
+		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'Box' } });
+		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'registry.example/huddle-go-harness-box@sha256:abc' } });
+		await fireEvent.click(within(form).getByLabelText(/Toolbox image/));
+		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+		expect(createMock.mock.calls[0][1]).toMatchObject({ name: 'Box', toolbox: true });
+	});
+
+	it('edits the flag, sends only that, and offers none for the stock image', async () => {
+		listMock.mockResolvedValue({ images: [stock, { ...custom, toolbox: true }], types: [] });
+		render(AdminImages);
+		await screen.findByText(/Toolbox: the harness is injected/);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Stock' }));
+		expect(screen.queryByLabelText(/Toolbox image/)).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Custom Toolbox' }));
+		const box = (await screen.findByLabelText(/Toolbox image/)) as HTMLInputElement;
+		expect(box.checked).toBe(true);
+		await fireEvent.click(box);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(patchMock).toHaveBeenCalledWith(undefined, custom.id, { toolbox: false }));
 	});
 });

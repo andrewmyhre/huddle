@@ -1230,6 +1230,10 @@
             "description": "The harness kind.",
             "type": "string"
           },
+          "harness_cli_image": {
+            "description": "The harness CLI image the session's first launch injected into its toolbox image (IMM-3087, digest-pinned); every resume injects the same one. Absent for a session whose image carries its own harness. On the session read only.",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1940,6 +1944,10 @@
             "maxLength": 255,
             "minLength": 1,
             "type": "string"
+          },
+          "toolbox": {
+            "description": "Optional (IMM-3087): the image is a toolbox with no harness in it, which a launch injects from the harness CLI image. Default false.",
+            "type": "boolean"
           },
           "type": {
             "description": "Optional build type (a docker/\u003ctype\u003e folder such as coding or ops) the image follows: it then launches the digest the deploy built for that type. 422 for a type this deploy does not build. The reference stays required, as the fallback.",
@@ -3623,6 +3631,10 @@
             "description": "The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image.",
             "type": "string"
           },
+          "toolbox": {
+            "description": "True for a toolbox image (IMM-3087): it holds no harness, and a launch injects one from the harness CLI image (HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE) with an init container. False keeps the harness baked into the image, as the stock image has it.",
+            "type": "boolean"
+          },
           "type": {
             "description": "The build type (a docker/\u003ctype\u003e folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build.",
             "type": "string"
@@ -3643,6 +3655,7 @@
           "type",
           "stored_reference",
           "builtin",
+          "toolbox",
           "memory_limit",
           "memory_request",
           "cpu_limit",
@@ -6417,6 +6430,10 @@
             "description": "Omit to keep. Refused for the stock image. Projects that allow the image run the new reference from their next launch.",
             "maxLength": 255,
             "type": "string"
+          },
+          "toolbox": {
+            "description": "Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag.",
+            "type": "boolean"
           },
           "type": {
             "description": "Omit to keep. Null or an empty string returns the image to its own pinned digest. A build type this deploy builds makes it follow the deploy; 422 for any other.",

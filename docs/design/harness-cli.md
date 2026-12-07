@@ -1,6 +1,6 @@
 # The harness as a self-contained CLI (IMM-3085)
 
-Spike for epic IMM-3084. Status: measured on one machine (Debian glibc, x64, no Docker), no in-cluster turn was run (the turn below is simulated). Nothing here changes how production builds or runs the harness.
+Spike for epic IMM-3084. Status: measured on one machine (Debian glibc, x64, no Docker), no in-cluster turn was run (the turn below is simulated). Nothing here changes how production builds or runs the harness. **Update (IMM-3087):** the kube driver now injects the harness at launch for toolbox images, see *Injection (IMM-3087)* at the end.
 
 ## Goal
 
@@ -113,3 +113,9 @@ Each is a follow-up for the injection issue IMM-3087, either as a toolbox contra
 - `harnesses/claude/scripts/package-cli.sh <bun|sea|tarball> <outdir>`: builds one variant.
 - `harnesses/claude/src/cliPath.ts` (+ test), small edits in `runner.ts`, `loginMain.ts`, `main.ts`.
 - `deploy/harness-cli.Dockerfile` (draft).
+
+## Injection (IMM-3087)
+
+Done: the kube driver injects the harness when the launch carries a harness CLI image (`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE`) and the session's catalog image is marked `toolbox`. The init container is named `harness-cli` (the agent container is `harness`, and names are unique across both kinds), runs `cp -a /harness/. /mnt/harness/` into an emptyDir, and the agent container mounts it read-only at `/harness` and runs the exec form of the recommendation, `/harness/bin/node /harness/lib/main.mjs`, with `HUDDLE_CLAUDE_CLI=/harness/claude`. The launch records the CLI image per session and a resume reuses it. Details: `docs/harness-images.md`, *Toolbox images*.
+
+Open: the init container copies as uid 10001 (the toolbox contract's security context), so `cp -a` cannot keep root ownership and busybox may report that; if it fails, change `harnessCopyCommand` (for example `cp -R`, which keeps the mode bits). The agent docs are not in `/harness` yet. Admission is IMM-3088.

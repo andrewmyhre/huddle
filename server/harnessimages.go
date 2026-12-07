@@ -103,6 +103,7 @@ type HarnessImage struct {
 	Type            string    `json:"type" doc:"The build type (a docker/<type> folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build."`
 	StoredReference string    `json:"stored_reference" doc:"The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image."`
 	Builtin         bool      `json:"builtin" doc:"True for the stock image: it cannot be deleted and its reference cannot be set."`
+	Toolbox         bool      `json:"toolbox" doc:"True for a toolbox image (IMM-3087): it holds no harness, and a launch injects one from the harness CLI image (HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE) with an init container. False keeps the harness baked into the image, as the stock image has it."`
 	MemoryLimit     string    `json:"memory_limit" doc:"The memory limit of a pod running this image, a Kubernetes quantity such as 4Gi. Empty is the driver's default, 4Gi."`
 	MemoryRequest   string    `json:"memory_request" doc:"The memory request of a pod running this image. Empty is the driver's default, 512Mi."`
 	CPULimit        string    `json:"cpu_limit" doc:"The cpu limit of a pod running this image, such as 2 or 1500m. Empty is the driver's default, 2."`
@@ -163,6 +164,7 @@ type CreateHarnessImageInput struct {
 		MemoryLimit   string `json:"memory_limit,omitempty" maxLength:"32" doc:"Optional memory limit of a pod running this image, a Kubernetes quantity at most 8Gi (IMM-2619). Empty is the driver's default."`
 		MemoryRequest string `json:"memory_request,omitempty" maxLength:"32" doc:"Optional memory request, at most the memory limit (the default limit, 4Gi, when none is set)."`
 		CPULimit      string `json:"cpu_limit,omitempty" maxLength:"32" doc:"Optional cpu limit, a Kubernetes quantity at most 4."`
+		Toolbox       bool   `json:"toolbox,omitempty" doc:"Optional (IMM-3087): the image is a toolbox with no harness in it, which a launch injects from the harness CLI image. Default false."`
 	}
 }
 
@@ -191,6 +193,7 @@ type PatchHarnessImageInput struct {
 		MemoryLimit   Omittable[string] `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the driver's default (4Gi). A Kubernetes quantity at most 8Gi. It applies from each conversation's next launch."`
 		MemoryRequest Omittable[string] `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the default (512Mi)."`
 		CPULimit      Omittable[string] `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the default (2). A Kubernetes quantity at most 4."`
+		Toolbox       *bool             `json:"toolbox,omitempty" required:"false" doc:"Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag."`
 	}
 }
 
@@ -379,6 +382,7 @@ func (a *HarnessImageAPI) imageAnswer(r sqlc.HarnessImage) HarnessImage {
 	return HarnessImage{ID: uuidString(r.ID), Name: r.Name, Description: r.Description, Reference: a.reference(r.Builtin, r.ImageType, r.Reference),
 		Type: r.ImageType.String, StoredReference: storedReference(r),
 		Builtin: r.Builtin, CreatedBy: r.CreatedBy, UpdatedBy: r.UpdatedBy, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
+		Toolbox:     r.Toolbox,
 		MemoryLimit: r.MemoryLimit.String, MemoryRequest: r.MemoryRequest.String, CPULimit: r.CpuLimit.String}
 }
 
@@ -578,7 +582,7 @@ func (a *HarnessImageAPI) Create(ctx context.Context, in *CreateHarnessImageInpu
 		}
 		row, err = tx.InsertHarnessImage(ctx, sqlc.InsertHarnessImageParams{ID: id, Name: b.Name, Description: b.Description,
 			Reference: b.Reference, CreatedBy: s.UserID,
-			MemoryLimit: textOrNull(res.MemoryLimit), MemoryRequest: textOrNull(res.MemoryRequest), CpuLimit: textOrNull(res.CPULimit), ImageType: textOrNull(typ)})
+			MemoryLimit: textOrNull(res.MemoryLimit), MemoryRequest: textOrNull(res.MemoryRequest), CpuLimit: textOrNull(res.CPULimit), ImageType: textOrNull(typ), Toolbox: b.Toolbox})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return huma.Error409Conflict("the catalog already has an image named " + b.Name)
 		} else if err != nil {
@@ -587,6 +591,9 @@ func (a *HarnessImageAPI) Create(ctx context.Context, in *CreateHarnessImageInpu
 		detail := "reference " + row.Reference
 		if typ != "" {
 			detail += "; type " + typ
+		}
+		if b.Toolbox {
+			detail += "; toolbox"
 		}
 		if !res.IsZero() {
 			detail += "; memory limit " + res.MemoryLimit + ", memory request " + res.MemoryRequest + ", cpu limit " + res.CPULimit + " (empty is the default)"
@@ -699,6 +706,14 @@ func (a *HarnessImageAPI) Patch(ctx context.Context, in *PatchHarnessImageInput)
 				next.ImageType = textOrNull(want)
 				changes = append(changes, "type "+typeText(old.ImageType.String)+" -> "+typeText(want))
 			}
+		}
+		next.Toolbox = old.Toolbox
+		if b.Toolbox != nil && *b.Toolbox != old.Toolbox {
+			if old.Builtin {
+				return huma.Error422UnprocessableEntity("the stock image carries its own harness and cannot be a toolbox")
+			}
+			next.Toolbox = *b.Toolbox
+			changes = append(changes, fmt.Sprintf("toolbox %t -> %t", old.Toolbox, next.Toolbox))
 		}
 		// The resources, merged with what the row has, are checked whole: a
 		// request is no more than the limit it ends up beside.

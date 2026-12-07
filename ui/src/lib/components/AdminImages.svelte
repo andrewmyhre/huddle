@@ -42,6 +42,8 @@
 	// The build types the deploy builds (IMM-3053); '' is None, the image's own digest.
 	let types = $state<string[]>([]);
 	let addType = $state('');
+	// A toolbox image has no harness in it; a launch injects one (IMM-3087).
+	let addToolbox = $state(false);
 	// Optional pod resources (IMM-2619): empty is the driver's default.
 	let memoryLimit = $state('');
 	let memoryRequest = $state('');
@@ -53,6 +55,7 @@
 	let editDescription = $state('');
 	let editReference = $state('');
 	let editType = $state('');
+	let editToolbox = $state(false);
 	let editMemoryLimit = $state('');
 	let editMemoryRequest = $state('');
 	let editCpuLimit = $state('');
@@ -157,6 +160,7 @@
 				name: name.trim(),
 				reference: reference.trim(),
 				...(addType !== '' ? { type: addType } : {}),
+				...(addToolbox ? { toolbox: true } : {}),
 				...(description.trim() !== '' ? { description: description.trim() } : {}),
 				...(memoryLimit.trim() !== '' ? { memory_limit: memoryLimit.trim() } : {}),
 				...(memoryRequest.trim() !== '' ? { memory_request: memoryRequest.trim() } : {}),
@@ -167,6 +171,7 @@
 			description = '';
 			reference = '';
 			addType = '';
+			addToolbox = false;
 			memoryLimit = '';
 			memoryRequest = '';
 			cpuLimit = '';
@@ -185,6 +190,7 @@
 		editDescription = img.description;
 		editReference = img.stored_reference;
 		editType = img.type;
+		editToolbox = img.toolbox;
 		editMemoryLimit = img.memory_limit;
 		editMemoryRequest = img.memory_request;
 		editCpuLimit = img.cpu_limit;
@@ -202,6 +208,7 @@
 		if (!editing.builtin && editReference.trim() !== editing.stored_reference) p.reference = editReference.trim();
 		// An empty type returns the image to its own digest, which the API reads from an empty string.
 		if (!editing.builtin && editType !== editing.type) p.type = editType;
+		if (!editing.builtin && editToolbox !== editing.toolbox) p.toolbox = editToolbox;
 		// An empty field returns to the default, which the API reads from an empty string.
 		if (editMemoryLimit.trim() !== editing.memory_limit) p.memory_limit = editMemoryLimit.trim();
 		if (editMemoryRequest.trim() !== editing.memory_request) p.memory_request = editMemoryRequest.trim();
@@ -321,6 +328,12 @@
 									<small class="meta" id="image-edit-type-hint">A type follows each deploy: it runs the digest CI built for it. The reference above is the fallback.</small>
 								</div>
 							{/if}
+							{#if !img.builtin}
+								<div class="field">
+									<label><input id="image-edit-toolbox" type="checkbox" bind:checked={editToolbox} disabled={busy} aria-describedby="image-edit-toolbox-hint" /> Toolbox image</label>
+									<small class="meta" id="image-edit-toolbox-hint">The image holds no harness: each launch injects it from the harness CLI image. Leave off for an image built FROM the stock harness.</small>
+								</div>
+							{/if}
 							<div class="field resources">
 								<span>Pod resources (optional; empty is the default)</span>
 								<label class="sub">Memory limit<input type="text" bind:value={editMemoryLimit} disabled={busy} placeholder="2Gi" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
@@ -341,6 +354,7 @@
 							{#if img.builtin}<span class="badge">Stock</span>{/if}
 							{#if img.description}<span class="meta wide">{img.description}</span>{/if}
 							<code class="ref">{img.reference}</code>
+							{#if img.toolbox}<span class="meta wide">Toolbox: the harness is injected at each launch.</span>{/if}
 							{#if img.type !== ''}
 								<span class="meta wide">Type {img.type}: follows each deploy.{img.reference !== img.stored_reference ? ' Stored digest:' : ' The deploy builds nothing for it now, so it runs its stored digest.'}</span>
 								{#if img.reference !== img.stored_reference}<code class="ref">{img.stored_reference}</code>{/if}
@@ -398,6 +412,10 @@
 						<small class="meta">A type follows each deploy: it runs the digest CI built for it. The reference is the fallback.</small>
 					</div>
 				{/if}
+				<div class="field">
+					<label><input id="image-add-toolbox" type="checkbox" bind:checked={addToolbox} disabled={busy} aria-describedby="image-add-toolbox-hint" /> Toolbox image</label>
+					<small class="meta" id="image-add-toolbox-hint">The image holds no harness: each launch injects it from the harness CLI image. Leave off for an image built FROM the stock harness.</small>
+				</div>
 				<div class="field resources">
 					<span>Pod resources (optional; empty is the default)</span>
 					<label class="sub">Memory limit<input type="text" bind:value={memoryLimit} disabled={busy} placeholder="2Gi" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>

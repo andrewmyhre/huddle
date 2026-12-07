@@ -1427,3 +1427,162 @@ func TestFloorGrantEgress(t *testing.T) {
 		t.Errorf("Start refused a floor grant: %v", err)
 	}
 }
+
+// injectedDriver is a driver whose prefix admits a toolbox image and the
+// harness CLI image (IMM-3087).
+func injectedDriver(t *testing.T) (*Driver, runtime.Spec) {
+	t.Helper()
+	const prefix = "192.168.77.10:30500/huddle-go-harness-"
+	d, err := New(Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, ImagePrefix: prefix, Hub: hub(), PollInterval: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := spec()
+	s.Image = prefix + "debian@sha256:" + strings.Repeat("c", 64)
+	s.HarnessCLIImage = prefix + "cli@sha256:" + strings.Repeat("d", 64)
+	return d, s
+}
+
+// TestInjectedPod (IMM-3087): a launch with a harness CLI image gets an init
+// container that copies /harness into an emptyDir, which the agent container
+// mounts read-only and starts the harness from; both containers keep the
+// toolbox contract's security context.
+func TestInjectedPod(t *testing.T) {
+	d, s := injectedDriver(t)
+	pod := d.Pod(launch, s, dial())
+	ps := pod.Spec
+	if len(ps.InitContainers) != 1 || len(ps.Containers) != 1 {
+		t.Fatalf("init %d containers %d, want one each", len(ps.InitContainers), len(ps.Containers))
+	}
+	init, c := ps.InitContainers[0], ps.Containers[0]
+	if init.Name != "harness-cli" || init.Name == c.Name {
+		t.Errorf("init container name %q (agent %q)", init.Name, c.Name)
+	}
+	if init.Image != s.HarnessCLIImage || c.Image != s.Image {
+		t.Errorf("images: init %q agent %q", init.Image, c.Image)
+	}
+	if want := []string{"cp", "-a", "/harness/.", "/mnt/harness/"}; !reflect.DeepEqual(init.Command, want) {
+		t.Errorf("init command = %v, want %v", init.Command, want)
+	}
+	if len(init.EnvFrom) != 0 || len(init.Env) != 0 {
+		t.Errorf("init container has env %v / %v, want none (no Secret)", init.Env, init.EnvFrom)
+	}
+	if len(init.VolumeMounts) != 1 || init.VolumeMounts[0].Name != "harness" || init.VolumeMounts[0].MountPath != "/mnt/harness" || init.VolumeMounts[0].ReadOnly {
+		t.Errorf("init mounts = %+v, want the harness emptyDir, writable, at /mnt/harness", init.VolumeMounts)
+	}
+	var vol *corev1.Volume
+	for i := range ps.Volumes {
+		if ps.Volumes[i].Name == "harness" {
+			vol = &ps.Volumes[i]
+		}
+	}
+	if vol == nil || vol.EmptyDir == nil || vol.EmptyDir.Medium != "" || vol.EmptyDir.SizeLimit == nil {
+		t.Fatalf("harness volume = %+v, want a bounded disk emptyDir", vol)
+	}
+	var mount *corev1.VolumeMount
+	for i := range c.VolumeMounts {
+		if c.VolumeMounts[i].Name == "harness" {
+			mount = &c.VolumeMounts[i]
+		}
+	}
+	if mount == nil || mount.MountPath != "/harness" || !mount.ReadOnly {
+		t.Errorf("agent harness mount = %+v, want /harness readOnly", mount)
+	}
+	if want := []string{"/harness/bin/node", "/harness/lib/main.mjs"}; !reflect.DeepEqual(c.Command, want) {
+		t.Errorf("agent command = %v, want %v", c.Command, want)
+	}
+	env := map[string]string{}
+	for _, e := range c.Env {
+		env[e.Name] = e.Value
+	}
+	if env["HUDDLE_CLAUDE_CLI"] != "/harness/claude" || env["CLAUDE_CONFIG_DIR"] != "/sessions" || env["NODE_ENV"] != "production" || env["HOME"] != "/sessions/home" {
+		t.Errorf("agent env = %v", env)
+	}
+	for name, ctr := range map[string]corev1.Container{"init": init, "agent": c} {
+		sc := ctr.SecurityContext
+		if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot || sc.RunAsUser == nil || *sc.RunAsUser != 10001 || sc.RunAsGroup == nil || *sc.RunAsGroup != 10001 ||
+			sc.Privileged == nil || *sc.Privileged || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
+			sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
+			sc.Capabilities == nil || !reflect.DeepEqual(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(sc.Capabilities.Add) != 0 ||
+			sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+			t.Errorf("%s securityContext = %+v", name, sc)
+		}
+	}
+	for _, r := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		if q := init.Resources.Requests[r]; q.IsZero() {
+			t.Errorf("init has no %s request", r)
+		}
+		if q := init.Resources.Limits[r]; q.IsZero() {
+			t.Errorf("init has no %s limit", r)
+		}
+	}
+	if lim := init.Resources.Limits[corev1.ResourceMemory]; lim.Cmp(resource.MustParse("256Mi")) > 0 {
+		t.Errorf("init memory limit %s is not small", lim.String())
+	}
+	// The writable paths of the agent container are still only these.
+	writable := map[string]bool{}
+	for _, m := range c.VolumeMounts {
+		if !m.ReadOnly {
+			writable[m.MountPath] = true
+		}
+	}
+	for _, p := range []string{"/workspace", "/sessions", "/tmp"} {
+		if !writable[p] {
+			t.Errorf("%s is not writable", p)
+		}
+	}
+	for p := range writable {
+		if p != "/workspace" && p != "/sessions" && p != "/tmp" && p != TokenMountPath {
+			t.Errorf("agent container has an extra writable mount %s", p)
+		}
+	}
+	// A project env cannot redirect the CLI path.
+	s.Env["HUDDLE_CLAUDE_CLI"] = "/tmp/evil"
+	if v, ok := d.Secret(launch, s, dial()).Data["HUDDLE_CLAUDE_CLI"]; ok {
+		t.Errorf("the Secret carries HUDDLE_CLAUDE_CLI = %q", v)
+	}
+}
+
+// TestStockPodIsNotInjected: no harness CLI image, no init container, no
+// harness volume and no command, so the stock path is unchanged.
+func TestStockPodIsNotInjected(t *testing.T) {
+	d, _, _ := newDriver(t)
+	pod := d.Pod(launch, spec(), dial())
+	if len(pod.Spec.InitContainers) != 0 || len(pod.Spec.Containers[0].Command) != 0 {
+		t.Errorf("init %d, command %v", len(pod.Spec.InitContainers), pod.Spec.Containers[0].Command)
+	}
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == "harness" {
+			t.Error("a stock pod has a harness volume")
+		}
+	}
+	for _, e := range pod.Spec.Containers[0].Env {
+		if e.Name == "HUDDLE_CLAUDE_CLI" || e.Name == "NODE_ENV" {
+			t.Errorf("a stock pod sets %s", e.Name)
+		}
+	}
+}
+
+// TestInjectedLaunchRefusals: the harness CLI image must be a catalog image
+// (digest-pinned under the prefix), and a launch refused for it makes no API
+// call.
+func TestInjectedLaunchRefusals(t *testing.T) {
+	d, s := injectedDriver(t)
+	for name, img := range map[string]string{
+		"a tag":           "192.168.77.10:30500/huddle-go-harness-cli:latest",
+		"another prefix":  "evil.example/cli@sha256:" + strings.Repeat("d", 64),
+		"a short digest":  "192.168.77.10:30500/huddle-go-harness-cli@sha256:abc",
+		"the stock image": image,
+	} {
+		bad := s
+		bad.HarnessCLIImage = img
+		if _, err := d.Start(context.Background(), launch, bad, dial()); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// No prefix at all: nothing is a catalog image.
+	d2, _, _ := newDriver(t)
+	if _, err := d2.Start(context.Background(), launch, s, dial()); err == nil {
+		t.Error("an injected launch ran with no ImagePrefix set")
+	}
+}

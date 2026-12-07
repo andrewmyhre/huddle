@@ -5988,6 +5988,8 @@ export interface components {
             dispatched_children?: components["schemas"]["DispatchedChild"][];
             /** @description The harness kind. */
             harness: string;
+            /** @description The harness CLI image the session's first launch injected into its toolbox image (IMM-3087, digest-pinned); every resume injects the same one. Absent for a session whose image carries its own harness. On the session read only. */
+            harness_cli_image?: string;
             /** Format: uuid */
             id: string;
             /**
@@ -6330,6 +6332,8 @@ export interface components {
             name: string;
             /** @description The allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold the digest (422 if not, 503 when it cannot be asked). */
             reference: string;
+            /** @description Optional (IMM-3087): the image is a toolbox with no harness in it, which a launch injects from the harness CLI image. Default false. */
+            toolbox?: boolean;
             /** @description Optional build type (a docker/<type> folder such as coding or ops) the image follows: it then launches the digest the deploy built for that type. 422 for a type this deploy does not build. The reference stays required, as the fallback. */
             type?: string;
         };
@@ -7015,6 +7019,8 @@ export interface components {
             reference: string;
             /** @description The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image. */
             stored_reference: string;
+            /** @description True for a toolbox image (IMM-3087): it holds no harness, and a launch injects one from the harness CLI image (HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE) with an init container. False keeps the harness baked into the image, as the stock image has it. */
+            toolbox: boolean;
             /** @description The build type (a docker/<type> folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build. */
             type: string;
             /** Format: date-time */
@@ -7946,6 +7952,8 @@ export interface components {
             name?: string;
             /** @description Omit to keep. Refused for the stock image. Projects that allow the image run the new reference from their next launch. */
             reference?: string;
+            /** @description Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag. */
+            toolbox?: boolean;
             /** @description Omit to keep. Null or an empty string returns the image to its own pinned digest. A build type this deploy builds makes it follow the deploy; 422 for any other. */
             type?: string;
         };
