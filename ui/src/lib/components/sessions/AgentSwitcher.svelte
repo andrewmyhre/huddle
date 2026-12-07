@@ -166,7 +166,7 @@
 
 	.pip.running,
 	.pip.queued {
-		background: var(--green);
+		background: var(--tone-green);
 	}
 
 	.pip.failed {
