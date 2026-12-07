@@ -45,14 +45,14 @@ describe('SessionStream readable rows (IMM-2400)', () => {
 		for (const a of container.querySelectorAll('a')) expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
 	});
 
-	it('hides a thought until asked', async () => {
+	it('shows a thought\'s first line and its full text when asked', async () => {
 		const { container } = render(SessionStream, { entries: stream([], [ev(1, 'thought', { text: 'secret *plan*' })]) });
-		expect(container.textContent).not.toContain('secret');
-		const btn = screen.getByRole('button', { name: 'Thinking' });
+		const btn = screen.getByRole('button', { name: 'secret *plan*' });
+		expect(container.querySelector('.thought')).toBeNull();
 		expect(btn.getAttribute('aria-expanded')).toBe('false');
 		await fireEvent.click(btn);
 		expect(container.querySelector('.thought em')?.textContent).toBe('plan');
-		await fireEvent.click(screen.getByRole('button', { name: 'Hide thinking' }));
+		await fireEvent.click(btn);
 		expect(container.querySelector('.thought')).toBeNull();
 	});
 
