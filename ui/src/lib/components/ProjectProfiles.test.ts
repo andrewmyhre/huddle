@@ -20,6 +20,7 @@ vi.mock('$lib/api', async (importOriginal) => {
 		listOrganizationProviders: vi.fn(),
 		listInheritedProviders: vi.fn(),
 		listInstallProviders: vi.fn(),
+		getMe: vi.fn().mockResolvedValue(null),
 		getResourceCeiling: vi.fn().mockRejectedValue(new Error('not the Admin'))
 	};
 });
