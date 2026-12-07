@@ -218,7 +218,7 @@ func newNoticeFix(t *testing.T, script func(step string, n int) StepResult) *not
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &noticeFix{t: t, store: newMemEngineStore(), sess: newNoticeSessions(script), ctx: ctx}
 	f.eng = &WorkflowEngine{
-		q: f.store, steps: f.sess, log: zap.NewNop(), base: ctx, active: map[pgtype.UUID]context.CancelCauseFunc{},
+		q: f.store, steps: f.sess, log: zap.NewNop(), base: ctx, active: map[pgtype.UUID]context.CancelCauseFunc{}, noticed: map[pgtype.UUID]struct{}{},
 		may: func(context.Context, string, pgtype.UUID, Permission) bool { return true },
 	}
 	t.Cleanup(func() { cancel(); f.eng.Wait() })
@@ -443,5 +443,35 @@ func TestWorkflowNoticesCancelLostRaceStillNotices(t *testing.T) {
 	a := f.session(id, 0)
 	if w := f.last(a); w == nil || w.Outcome != "cancelled" {
 		t.Fatalf("last notice = %+v, codes %v", w, f.sess.codes(a))
+	}
+}
+
+// Production order: the API cancels the row, the walk ends (Finish changes no
+// row) and the run is no longer active, and only then does Cancel arrive. The
+// run has exactly one cancelled notice.
+func TestWorkflowNoticesCancelAfterWalkEndedNoticesOnce(t *testing.T) {
+	t.Parallel()
+	var f *noticeFix
+	var id pgtype.UUID
+	f = newNoticeFix(t, func(step string, n int) StepResult {
+		f.store.CancelWorkflowRunByEngine(context.Background(), id)
+		return answerWith("Ok")
+	})
+	id, _ = f.insertRun(flowSpec{names: []string{"A"}, answers: map[string][]string{"A": {"Ok"}}}, nil, RunPending)
+	f.run(id)
+	if err := f.eng.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range f.sess.codes(f.session(id, 0)) {
+		if c == "run_finished" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d end notices, codes %v", n, f.sess.codes(f.session(id, 0)))
+	}
+	if w := f.last(f.session(id, 0)); w == nil || w.Outcome != "cancelled" {
+		t.Fatalf("last notice = %+v", w)
 	}
 }
