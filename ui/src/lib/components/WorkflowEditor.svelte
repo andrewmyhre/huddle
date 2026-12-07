@@ -10,8 +10,9 @@
 		orgID,
 		workflowID,
 		canManage = false,
-		loadSkills = async () => []
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]> } = $props();
+		loadSkills = async () => [],
+		loadProfiles = async () => []
+	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]>; loadProfiles?: () => Promise<string[]> } = $props();
 
 	let view: 'graph' | 'list' = $state('graph');
 </script>
@@ -26,9 +27,9 @@
 		</button>
 	</div>
 	{#if view === 'graph'}
-		<WorkflowCanvas {orgID} {workflowID} {canManage} {loadSkills} />
+		<WorkflowCanvas {orgID} {workflowID} {canManage} {loadSkills} {loadProfiles} />
 	{:else}
-		<div class="list"><WorkflowSteps {orgID} {workflowID} {canManage} {loadSkills} /></div>
+		<div class="list"><WorkflowSteps {orgID} {workflowID} {canManage} {loadSkills} {loadProfiles} /></div>
 	{/if}
 </div>
 

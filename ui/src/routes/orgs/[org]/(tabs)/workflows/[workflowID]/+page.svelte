@@ -6,6 +6,7 @@
 	import { organizationHref } from '$lib/routing';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
+	import { profilesRegistry } from '$lib/api/profiles';
 	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
 	import WorkflowEditor from '$lib/components/WorkflowEditor.svelte';
 
@@ -30,8 +31,17 @@
 			...(organizationAccess(ctx.me).canManageSkills(ctx.org.id) ? [skillsRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [skillsRegistry({ tier: 'install' })] : [])
 		];
-		const lists = await Promise.all(tiers.map((r) => r.list().catch(() => [])));
+		const lists = await Promise.all(tiers.map((r) => r.list()));
 		return lists.flat().map((s) => s.name);
+	}
+	/** The names a step's profile picker offers, by the same rule as the skills. */
+	async function loadProfiles(): Promise<string[]> {
+		const tiers = [
+			...(organizationAccess(ctx.me).canManageProfiles(ctx.org.id) ? [profilesRegistry({ tier: 'organization', id: ctx.org.id })] : []),
+			...(globalAdmin ? [profilesRegistry({ tier: 'install' })] : [])
+		];
+		const lists = await Promise.all(tiers.map((r) => r.list()));
+		return lists.flat().map((p) => p.name);
 	}
 	const back = $derived(`${organizationHref(org)}/workflows`);
 
@@ -73,7 +83,7 @@
 
 		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
 			<h3 id="workflow-steps-heading">Steps</h3>
-			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} />
+			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} {loadProfiles} />
 		</section>
 	</div>
 {/if}
