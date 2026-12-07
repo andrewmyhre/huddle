@@ -11,7 +11,8 @@ import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLin
 // The ceiling read (IMM-3094) is the Admin's: anyone else gets no hint, and a test must not reach the network.
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, getResourceCeiling: vi.fn().mockRejectedValue(new Error('not the Admin')) };
+	return { ...actual, getMe: vi.fn().mockResolvedValue(null),
+		getResourceCeiling: vi.fn().mockRejectedValue(new Error('not the Admin')) };
 });
 vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;

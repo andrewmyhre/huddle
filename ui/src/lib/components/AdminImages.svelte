@@ -103,7 +103,6 @@
 			types = [];
 			listError = reason(e, 'Could not load the image catalog.');
 		}
-		await loadCeiling();
 		await loadAudit();
 		loading = false;
 	}
@@ -139,7 +138,11 @@
 		}
 	}
 
-	onMount(load);
+	// The ceiling loads on its own, so a slow or failed read never delays or hides the catalog forms.
+	onMount(() => {
+		void loadCeiling();
+		void load();
+	});
 
 	const canAdd = $derived(name.trim() !== '' && reference.trim() !== '' && !busy);
 
