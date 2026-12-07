@@ -27,6 +27,7 @@ const (
 	digestA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	digestU = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	digestH = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	digestC = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 	digestT = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	// typeList is what build-catalog-images leaves for deploy-dev (IMM-3053).
 	typeList = "coding=registry.example.com:30500/huddle-go-harness-coding@" + digestT + ",ops=registry.example.com:30500/huddle-go-harness-ops@" + digestT
@@ -136,6 +137,7 @@ func TestBuildStepsRecordTheirDigests(t *testing.T) {
 		"build-api":            ".api-image-digest",
 		"build-ui":             ".ui-image-digest",
 		"build-harness-claude": ".harness-image-digest",
+		"build-harness-cli":    ".harness-cli-image-digest",
 	} {
 		s := pipelineStepNamed(t, step)
 		cmds := strings.Join(s.Commands, "\n")
@@ -234,15 +236,19 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 	type sc struct {
 		name           string
 		api, ui, har   string // file bodies; "-" means the file is absent
+		cli            string // the harness CLI digest file body (IMM-3086), same convention
 		wantExit       int
 		wantErrContain string
 	}
-	good := func(n string, a, u, h string, exit int, msg string) sc { return sc{n, a, u, h, exit, msg} }
+	good := func(n string, a, u, h string, exit int, msg string) sc { return sc{n, a, u, h, digestC, exit, msg} }
 	for _, c := range []sc{
 		good("all three present", digestA, digestU, digestH, 0, ""),
 		good("api digest missing", "-", digestU, digestH, 1, "build step left no valid image digest"),
 		good("ui digest missing", digestA, "-", digestH, 1, "build step left no valid image digest"),
 		good("harness digest missing", digestA, digestU, "-", 1, "build step left no valid image digest"),
+		{"cli digest missing", digestA, digestU, digestH, "-", 1, "build step left no valid image digest"},
+		{"cli digest a tag", digestA, digestU, digestH, "latest", 1, "build step left no valid image digest"},
+		{"cli digest an injected line", digestA, digestU, digestH, digestC + "\n" + digestC, 1, "build step left no valid image digest"},
 		good("a tag, not a digest", "latest", digestU, digestH, 1, "build step left no valid image digest"),
 		good("a short digest", "sha256:abc", digestU, digestH, 1, "build step left no valid image digest"),
 		good("uppercase hex", "sha256:"+strings.Repeat("A", 64), digestU, digestH, 1, "build step left no valid image digest"),
@@ -253,7 +259,7 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 			for _, f := range []string{"api.yaml", "ui.yaml", "ingress.yaml"} {
 				writeFile(t, filepath.Join(work, "deploy/dev", f), mustRead(t, "deploy/dev/"+f), 0o644)
 			}
-			for file, body := range map[string]string{".api-image-digest": c.api, ".ui-image-digest": c.ui, ".harness-image-digest": c.har, ".type-images": typeList} {
+			for file, body := range map[string]string{".api-image-digest": c.api, ".ui-image-digest": c.ui, ".harness-image-digest": c.har, ".harness-cli-image-digest": c.cli, ".type-images": typeList} {
 				if body != "-" {
 					writeFile(t, filepath.Join(work, file), body+"\n", 0o644)
 				}
@@ -275,6 +281,7 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 			for _, w := range []string{
 				"image: registry.example.com:30500/huddle-go-api@" + digestA,
 				`"registry.example.com:30500/huddle-go-harness-claude@` + digestH + `"`,
+				`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: "registry.example.com:30500/huddle-go-harness-cli@` + digestC + `"`,
 				`HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "` + typeList + `"`,
 			} {
 				if !strings.Contains(api, w) {
@@ -323,7 +330,7 @@ func TestDeployDevRendersTheTypeImages(t *testing.T) {
 			for _, f := range []string{"api.yaml", "ui.yaml", "ingress.yaml"} {
 				writeFile(t, filepath.Join(work, "deploy/dev", f), mustRead(t, "deploy/dev/"+f), 0o644)
 			}
-			files := map[string]string{".api-image-digest": digestA, ".ui-image-digest": digestU, ".harness-image-digest": digestH}
+			files := map[string]string{".api-image-digest": digestA, ".ui-image-digest": digestU, ".harness-image-digest": digestH, ".harness-cli-image-digest": digestC}
 			if c.list != "-" {
 				files[".type-images"] = c.list
 			}
@@ -363,7 +370,7 @@ func TestDeployDevRecordsTheDigests(t *testing.T) {
 	writeFile(t, filepath.Join(bin, "kubectl"), "#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done > \"$CALLS\"\n", 0o755)
 	out, code := runSh(t, t.TempDir(), []string{
 		"PATH=" + bin + ":" + os.Getenv("PATH"), "CALLS=" + calls, "NAMESPACE=huddle-go-dev", "TAG=" + commit1,
-		"API_DIGEST=" + digestA, "UI_DIGEST=" + digestU, "HARNESS_DIGEST=" + digestH, "TYPE_IMAGES=" + typeList,
+		"API_DIGEST=" + digestA, "UI_DIGEST=" + digestU, "HARNESS_DIGEST=" + digestH, "CLI_DIGEST=" + digestC, "TYPE_IMAGES=" + typeList,
 	}, script)
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -379,7 +386,7 @@ func TestDeployDevRecordsTheDigests(t *testing.T) {
 	if err := json.Unmarshal([]byte(args[len(want)]), &patch); err != nil {
 		t.Fatalf("the patch is not JSON: %v\n%s", err, args[len(want)])
 	}
-	if w := map[string]string{"commit": commit1, "api": digestA, "ui": digestU, "harness": digestH, "types": typeList}; !reflect.DeepEqual(patch.Data, w) {
+	if w := map[string]string{"commit": commit1, "api": digestA, "ui": digestU, "harness": digestH, "cli": digestC, "types": typeList}; !reflect.DeepEqual(patch.Data, w) {
 		t.Errorf("patch data = %v, want %v", patch.Data, w)
 	}
 }
@@ -409,8 +416,9 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 		shallow    bool   // run in a depth-1 clone of the repository
 		wantExit   int
 		wantMsg    string
-		wantMarker bool // the rendered ui.yaml is the run's commit's, not an older one
-		noTypes    bool // the record is the four old fields: no catalog images
+		wantMarker bool   // the rendered ui.yaml is the run's commit's, not an older one
+		noTypes    bool   // the record is the four old fields: no catalog images
+		cli        string // the record's cli field (IMM-3086): the valid digest when empty, "-" for none
 	}
 	all := digestA + " " + digestU + " " + digestH
 	prodList := "ops=registry.example.com:30500/huddle-go-harness-ops@" + digestT
@@ -439,6 +447,8 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 		{name: "the record names a tag", rec: "latest", wantExit: 1, wantMsg: "not a full commit id"},
 		{name: "a missing digest", rec: "recorded", digests: digestA + " " + digestU, wantExit: 1, wantMsg: "invalid digest"},
 		{name: "a tag in the record", rec: "recorded", digests: "latest " + digestU + " " + digestH, wantExit: 1, wantMsg: "invalid digest"},
+		{name: "a record from before the harness cli image", rec: "recorded", cli: "-", wantExit: 1, wantMsg: "invalid digest"},
+		{name: "a tag as the cli digest", rec: "recorded", cli: "latest", wantExit: 1, wantMsg: "invalid digest"},
 		{name: "image gone from the registry", rec: "recorded", registry: "404", wantExit: 1, wantMsg: "returned 404"},
 		// IMM-3053: the catalog images dev built ride in the record's fifth field.
 		{name: "a record from before catalog images has none", rec: "newer", digests: all, wantMsg: "0 commits behind", wantMarker: true, noTypes: true},
@@ -494,6 +504,12 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 			if digests == "" {
 				digests = all + " " + prodList
 			}
+			cli := c.cli
+			if cli == "" {
+				cli = digestC
+			} else if cli == "-" {
+				cli = ""
+			}
 			deployed := c.deployed
 			if sha, ok := commits[deployed]; ok {
 				deployed = sha
@@ -510,6 +526,7 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 			writeFile(t, filepath.Join(bin, "kubectl"), `#!/bin/sh
 echo "kubectl $*" >> "$CALLS"
 case "$*" in
+  *"get configmap huddle-go-image-digests -o jsonpath={.data.cli}"*) [ -n "$CM_FAILS" ] && exit 1; printf '%s' "$CLI" ;;
   *"get configmap huddle-go-image-digests"*) [ -n "$CM_FAILS" ] && exit 1; printf '%s' "$CM" ;;
   *"-n huddle-go-prod get deployment huddle-go-api -o jsonpath={.metadata.annotations.huddle-go/commit}"*)
     case "$DEPLOYED" in
@@ -532,7 +549,7 @@ esac
 			}
 			env := []string{
 				"PATH=" + bin + ":" + os.Getenv("PATH"), "CALLS=" + calls, "CI_COMMIT_SHA=" + trigger, "REGISTRY=registry.example.com:30500",
-				"NAMESPACE=huddle-go-prod", "DIGESTS_NAMESPACE=huddle-go-dev", "CM=" + rec + " " + digests, "CM_FAILS=" + cmFails, "REGISTRY_CODE=" + reg,
+				"NAMESPACE=huddle-go-prod", "DIGESTS_NAMESPACE=huddle-go-dev", "CM=" + rec + " " + digests, "CM_FAILS=" + cmFails, "CLI=" + cli, "REGISTRY_CODE=" + reg,
 				"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "DEPLOYED=" + deployed,
 			}
 			env = append(env, stageRenderer(t, t.TempDir())...)
@@ -571,7 +588,7 @@ esac
 					t.Errorf("rendered api.yaml does not carry the recorded catalog images:\n%s", api)
 				}
 			}
-			for _, w := range []string{"/v2/huddle-go-api/manifests/" + digestA, "/v2/huddle-go-ui/manifests/" + digestU, "/v2/huddle-go-harness-claude/manifests/" + digestH} {
+			for _, w := range []string{"/v2/huddle-go-api/manifests/" + digestA, "/v2/huddle-go-ui/manifests/" + digestU, "/v2/huddle-go-harness-claude/manifests/" + digestH, "/v2/huddle-go-harness-cli/manifests/" + digestC} {
 				if !strings.Contains(curls, w) {
 					t.Errorf("the registry was not asked about %s:\n%s", w, curls)
 				}
@@ -581,7 +598,7 @@ esac
 			}
 			dir := renderedOut(out)
 			api, ui := mustRead(t, filepath.Join(dir, "api.yaml")), mustRead(t, filepath.Join(dir, "ui.yaml"))
-			if !strings.Contains(api, "huddle-go-api@"+digestA) || !strings.Contains(api, "huddle-go-harness-claude@"+digestH) || !strings.Contains(ui, "huddle-go-ui@"+digestU) {
+			if !strings.Contains(api, "huddle-go-api@"+digestA) || !strings.Contains(api, "huddle-go-harness-claude@"+digestH) || !strings.Contains(api, "huddle-go-harness-cli@"+digestC) || !strings.Contains(ui, "huddle-go-ui@"+digestU) {
 				t.Errorf("rendered manifests do not name the recorded digests:\n%s\n%s", api, ui)
 			}
 			if strings.Contains(api+ui, "set-by-pipeline") {

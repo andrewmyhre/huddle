@@ -36,7 +36,7 @@ events only, never `pull_request` (a fork's pull request must not see them;
 
 | secret | variable | read by | events |
 |---|---|---|---|
-| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-catalog-images`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
+| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-harness-cli`, `build-catalog-images`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_host_ip` | `HUDDLE_HOST_IP` | `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_node_cidrs` | `HUDDLE_NODE_CIDRS` | `deploy-dev`, `deploy-prod` | push, manual |
 | `huddle_go_provider_ip` | `HUDDLE_PROVIDER_IP` | `deploy-dev`, `deploy-prod` | push, manual |
@@ -49,6 +49,18 @@ a manual event. The existing deployer token secrets are unchanged.
 Without them the deploy fails, loudly: a build step stops with
 `REGISTRY is empty or the placeholder unset`, and a deploy step stops in
 `render-deploy.sh` naming the variable, before anything is applied.
+
+## Harness CLI image (IMM-3086)
+
+`build-harness-cli` (after `build-harness-claude`, main push only) builds
+`deploy/harness-cli.Dockerfile` and pushes `huddle-go-harness-cli:<commit>` to the
+same registry, with no new secret. Its digest goes to `.harness-cli-image-digest`;
+`deploy-dev` renders `huddle-go-harness-cli@sha256:...` into
+`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` in `deploy/dev/api.yaml` and records
+it as the `cli` key of the `huddle-go-image-digests` ConfigMap, which `deploy-prod`
+reads for `deploy/prod/api.yaml`. A ConfigMap record from before this step has no
+`cli`, so `deploy-prod` refuses it until a dev deploy records a new one. The
+server does not read the setting yet (IMM-3087). See `docs/design/harness-cli.md`.
 
 ## One-time admin applies
 

@@ -498,7 +498,7 @@ func TestDeployProdStep(t *testing.T) {
 		"kubectl auth whoami",
 		`if [ "$${WHO}" != "$${DEPLOYER}" ]; then`,
 		`TRIGGER="$${CI_COMMIT_SHA}"`,
-		"for IMG in huddle-go-api huddle-go-ui huddle-go-harness-claude; do",
+		"for IMG in huddle-go-api huddle-go-ui huddle-go-harness-claude huddle-go-harness-cli; do",
 		`"http://$${REGISTRY}/v2/$${IMG}/manifests/$${D}"`,
 		`get configmap huddle-go-image-digests`,
 		// IMM-2827: the latest build that reached dev, its commit checked
