@@ -17,6 +17,13 @@ const (
 // maxNoticeInputValue is the longest input value a run-start notice carries.
 const maxNoticeInputValue = 500
 
+// maxNoticeAnswer is the longest answer a step notice carries; maxNoticeReason
+// the longest failure reason.
+const (
+	maxNoticeAnswer = 500
+	maxNoticeReason = 500
+)
+
 // WorkflowNoticeInput is one input a run started with.
 type WorkflowNoticeInput struct {
 	Label string `json:"label"`
@@ -35,6 +42,8 @@ type WorkflowNotice struct {
 	Inputs     []WorkflowNoticeInput `json:"inputs,omitempty"`
 	Outcome    string                `json:"outcome,omitempty"`
 	StepsRun   int                   `json:"steps_run,omitempty"`
+	// Reason is why a run ended failed or cancelled.
+	Reason string `json:"reason,omitempty"`
 }
 
 func stepStartNotices(snap WorkflowRunSnapshot, inputs map[string]string, step *RunSnapshotStep, first bool) []SessionNotice {
@@ -64,6 +73,7 @@ func stepAnsweredNotice(snap WorkflowRunSnapshot, step *RunSnapshotStep, answer 
 	if answer == "" {
 		answer = "Any"
 	}
+	answer = cutRunes(answer, maxNoticeAnswer)
 	w := &WorkflowNotice{Workflow: snap.Name, Step: step.Name, Answer: answer}
 	text := "Answer: " + answer
 	if next != nil {
@@ -75,9 +85,41 @@ func stepAnsweredNotice(snap WorkflowRunSnapshot, step *RunSnapshotStep, answer 
 	return SessionNotice{Code: NoticeWorkflowStepAnswered, Text: text, Workflow: w}
 }
 
-func runFinishedNotice(snap WorkflowRunSnapshot, stepsRun int) SessionNotice {
-	return SessionNotice{
-		Code: NoticeWorkflowRunFinished, Text: "Workflow run finished: " + snap.Name,
-		Workflow: &WorkflowNotice{Workflow: snap.Name, Outcome: "finished", StepsRun: stepsRun},
+// runFinishedNotice: status is the run's final status (finished, failed or
+// cancelled); the reason is kept for the last two.
+func runFinishedNotice(name, status, reason string, stepsRun int) SessionNotice {
+	outcome := status
+	text := "Workflow run " + outcome + ": " + name
+	if outcome == RunFinished {
+		reason = ""
+	} else if reason = cutRunes(reason, maxNoticeReason); reason != "" {
+		text += " (" + reason + ")"
 	}
+	return SessionNotice{
+		Code: NoticeWorkflowRunFinished, Text: text,
+		Workflow: &WorkflowNotice{Workflow: name, Outcome: outcome, StepsRun: stepsRun, Reason: reason},
+	}
+}
+
+// scrubbed is n with every text of it passed through scrub, the secret
+// scrubbing a session's stored events get: a notice carries run inputs, a
+// step's answer and a failure reason, any of which can hold a secret.
+func (n SessionNotice) scrubbed(scrub labScrubber) SessionNotice {
+	n.Text = scrub.text(n.Text)
+	if n.Workflow == nil {
+		return n
+	}
+	w := *n.Workflow
+	for _, p := range []*string{&w.Workflow, &w.Step, &w.Answer, &w.NextStep, &w.Reason} {
+		*p = scrub.text(*p)
+	}
+	if w.Inputs != nil {
+		in := make([]WorkflowNoticeInput, len(w.Inputs))
+		for i, x := range w.Inputs {
+			in[i] = WorkflowNoticeInput{Label: scrub.text(x.Label), Value: scrub.text(x.Value)}
+		}
+		w.Inputs = in
+	}
+	n.Workflow = &w
+	return n
 }

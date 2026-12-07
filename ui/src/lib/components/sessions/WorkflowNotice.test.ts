@@ -45,6 +45,20 @@ describe('WorkflowNotice elements (IMM-3093)', () => {
 		expect(getByTestId('workflow-run-end').textContent).toContain('Workflow run finished: Ship');
 		expect(getByTestId('workflow-outcome').textContent).toBe('Outcome: finished, 3 steps run');
 	});
+
+	it('renders a failed or cancelled completion with its reason', () => {
+		const a = render(WorkflowNotice, { notice: view('workflow_run_finished', 'x', { workflow: 'Ship', outcome: 'failed', steps_run: 2, reason: 'step "Build" failed: boom' }) });
+		expect(a.getByTestId('workflow-run-end').textContent).toContain('Workflow run failed: Ship');
+		expect(a.getByTestId('workflow-outcome').textContent).toBe('Outcome: failed, 2 steps run');
+		expect(a.getByTestId('workflow-reason').textContent).toBe('Reason: step "Build" failed: boom');
+		cleanup();
+		const b = render(WorkflowNotice, { notice: view('workflow_run_finished', 'x', { workflow: 'Ship', outcome: 'cancelled', steps_run: 1, reason: 'cancelled' }) });
+		expect(b.getByTestId('workflow-run-end').textContent).toContain('Workflow run cancelled: Ship');
+		expect(b.getByTestId('workflow-outcome').textContent).toContain('Outcome: cancelled');
+		cleanup();
+		const c = render(WorkflowNotice, { notice: view('workflow_run_finished', 'x', { workflow: 'Ship', outcome: 'finished', steps_run: 1 }) });
+		expect(c.queryByTestId('workflow-reason')).toBeNull();
+	});
 });
 
 describe('workflow notices in SessionStream', () => {

@@ -152,8 +152,9 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 	}
 	a.inheritDefaultPermissionMode(ctx, row.ID, project.ID, l.StartedBy)
 	// No run of the session is live yet, so these are stored straight.
+	scrub := newLabScrubber(append([][]byte{p.secret}, secretValues(p.projectEnv)...)...)
 	for _, n := range l.Notices {
-		a.storedNotice(ctx, row, n)
+		a.storedNotice(ctx, row, n.scrubbed(scrub))
 	}
 	if _, _, err := a.runner.launchSession(row, p, l.Prompt, schema, nil, false, nil); err != nil {
 		if _, serr := a.q.SetSessionStatus(context.WithoutCancel(ctx), sqlc.SetSessionStatusParams{ID: row.ID, Generation: row.Generation, Status: SessionFailed}); serr != nil {
@@ -210,10 +211,25 @@ func (s *SessionStepRunner) NoticeStep(ctx context.Context, session pgtype.UUID,
 		return
 	}
 	if r := s.api.runner.activeSession(uuidString(session)); r != nil {
-		r.notice(n)
+		r.notice(n.scrubbed(r.scrub))
 		return
 	}
-	s.api.storedNotice(ctx, row, n)
+	var scrub labScrubber
+	if s.api.projectSecrets != nil {
+		if env, err := s.api.projectSecrets(ctx, row.ProjectID); err == nil {
+			scrub = newLabScrubber(secretValues(env)...)
+		}
+	}
+	s.api.storedNotice(ctx, row, n.scrubbed(scrub))
+}
+
+// secretValues are the values of a project's secrets.
+func secretValues(env map[string]string) [][]byte {
+	out := make([][]byte, 0, len(env))
+	for _, v := range env {
+		out = append(out, []byte(v))
+	}
+	return out
 }
 
 // completed is the result of the session's first message when its turn has
