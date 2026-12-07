@@ -37,6 +37,10 @@ A project resolves its profiles with `GET /api/v1/projects/{projectID}/effective
 
 Every change writes an audit event of kind `profile` (the profile's name as subject, `old -> new` for a rename, never the prompt).
 
+## Pod resource limits (IMM-3094)
+
+A profile may carry `memory_limit`, `memory_request` and `cpu_limit` (Kubernetes quantities; empty is unset), columns of `profiles` (migration 000108), so a `coder` profile can get more memory than the image's default. They are part of the `PUT` body, returned on every read (including the effective list), and checked with `runtime.Resources.Check` (422; see `docs/harness-images.md`, "Pod resources per image"). Precedence, per field: **a workflow step's value, then the profile's, then the image's (or the driver's default)**. A dispatched child and a workflow step session get the merge at launch (`resolveResources`); what the profile and step set is stored with the session in `session_resources`, so an interrupted session relaunched gets the same pod and does not re-resolve a later edit. The kube driver re-checks the merged values and refuses a launch that fails `Check`.
+
 ## UI (IMM-2894)
 
 A Profiles tab beside Skills: in project settings (the effective list with tier badges, a switch-off for inherited rows, add, edit and delete for a Project Manager), in the organization page (an Organization Admin) and on the Admin page (the install tier). The provider and model pickers offer only what the tier lists; allowed tools has three states in the form (launch default, only these tools, no tools). A 422 or 409 from the server is shown as worded.

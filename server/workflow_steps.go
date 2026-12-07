@@ -16,6 +16,7 @@ import (
 	"github.com/andrewmyhre/go-web-base/core/logging"
 	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/skills"
 )
 
@@ -95,12 +96,15 @@ type stepRow struct {
 type createStepIn struct {
 	ID, Organization, Workflow          pgtype.UUID
 	Name, Prompt, Skill, Profile, Actor string
-	Answers                             []answerIn
+	// Resources are the step's pod limits (IMM-3094), empty fields unset.
+	Resources runtime.Resources
+	Answers   []answerIn
 }
 
 type changeStepIn struct {
 	ID, Organization, Workflow          pgtype.UUID
 	Name, Prompt, Skill, Profile, Actor string
+	Resources                           runtime.Resources
 	// SetAnswers replaces the answers with Answers; false keeps them.
 	SetAnswers bool
 	Answers    []answerIn
@@ -250,8 +254,9 @@ func moveOrder(ids []pgtype.UUID, id pgtype.UUID, to int) ([]pgtype.UUID, error)
 func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepRow, error) {
 	var out stepRow
 	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
+		ml, mr, cl := resourceText(in.Resources)
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, CreatedBy: in.Actor})
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -318,8 +323,9 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 				return err
 			}
 		}
+		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, UpdatedBy: in.Actor}); err != nil {
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if in.SetAnswers {
@@ -449,20 +455,23 @@ func NewWorkflowStepAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowStepAPI {
 
 // WorkflowStep is a step as the API shows it.
 type WorkflowStep struct {
-	ID         string       `json:"id" format:"uuid"`
-	WorkflowID string       `json:"workflow_id" format:"uuid" doc:"The workflow the step belongs to."`
-	Name       string       `json:"name" doc:"The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case."`
-	Prompt     string       `json:"prompt" doc:"The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft."`
-	Answers    []StepAnswer `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
-	Skill      string       `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
-	Profile    string       `json:"profile" doc:"The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists."`
-	Position   int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
-	CanvasX    *float64     `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
-	CanvasY    *float64     `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
-	CreatedBy  string       `json:"created_by" doc:"The OIDC subject of the person who created it."`
-	UpdatedBy  string       `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
-	CreatedAt  time.Time    `json:"created_at"`
-	UpdatedAt  time.Time    `json:"updated_at"`
+	ID            string       `json:"id" format:"uuid"`
+	WorkflowID    string       `json:"workflow_id" format:"uuid" doc:"The workflow the step belongs to."`
+	Name          string       `json:"name" doc:"The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case."`
+	Prompt        string       `json:"prompt" doc:"The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft."`
+	Answers       []StepAnswer `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
+	Skill         string       `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
+	Profile       string       `json:"profile" doc:"The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists."`
+	MemoryLimit   string       `json:"memory_limit" doc:"The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default)."`
+	MemoryRequest string       `json:"memory_request" doc:"The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default)."`
+	CPULimit      string       `json:"cpu_limit" doc:"The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default)."`
+	Position      int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
+	CanvasX       *float64     `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
+	CanvasY       *float64     `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
+	CreatedBy     string       `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy     string       `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 // StepAnswer is one declared answer. Its id is stable: a rename keeps it, and
@@ -492,7 +501,7 @@ func workflowStepOut(s stepRow) WorkflowStep {
 	return WorkflowStep{
 		CanvasX: cx, CanvasY: cy,
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
-		Skill: s.SkillName, Profile: s.ProfileName, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
+		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
 	}
 }
@@ -530,11 +539,14 @@ type CreateWorkflowStepInput struct {
 	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
 	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
 	Body       struct {
-		Name    string        `json:"name" doc:"The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case."`
-		Prompt  string        `json:"prompt,omitempty" required:"false" doc:"At most 20000 characters. Omitted is empty."`
-		Answers []AnswerInput `json:"answers,omitempty" required:"false" doc:"The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none."`
-		Skill   string        `json:"skill,omitempty" required:"false" doc:"The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none."`
-		Profile string        `json:"profile,omitempty" required:"false" doc:"The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default."`
+		Name          string        `json:"name" doc:"The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case."`
+		Prompt        string        `json:"prompt,omitempty" required:"false" doc:"At most 20000 characters. Omitted is empty."`
+		Answers       []AnswerInput `json:"answers,omitempty" required:"false" doc:"The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none."`
+		Skill         string        `json:"skill,omitempty" required:"false" doc:"The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none."`
+		Profile       string        `json:"profile,omitempty" required:"false" doc:"The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default."`
+		MemoryLimit   string        `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those."`
+		MemoryRequest string        `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Optional memory request of the step's pod, a Kubernetes quantity no more than the memory limit (the driver's default, 2Gi, when none is set on the step)."`
+		CPULimit      string        `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Optional cpu limit of the step's pod, a Kubernetes quantity at most 4."`
 	}
 }
 
@@ -544,12 +556,15 @@ type PatchWorkflowStepInput struct {
 	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
 	StepID     string `path:"stepID" format:"uuid" doc:"The step's id."`
 	Body       struct {
-		Name     Omittable[string]         `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
-		Prompt   OmittableNullable[string] `json:"prompt,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Answers  Omittable[[]AnswerInput]  `json:"answers,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create."`
-		Skill    OmittableNullable[string] `json:"skill,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Profile  OmittableNullable[string] `json:"profile,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it (the project default)."`
-		Position Omittable[int]            `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
+		Name          Omittable[string]         `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
+		Prompt        OmittableNullable[string] `json:"prompt,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Answers       Omittable[[]AnswerInput]  `json:"answers,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create."`
+		Skill         OmittableNullable[string] `json:"skill,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Profile       OmittableNullable[string] `json:"profile,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it (the project default)."`
+		MemoryLimit   OmittableNullable[string] `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards."`
+		MemoryRequest OmittableNullable[string] `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
+		CPULimit      OmittableNullable[string] `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
+		Position      Omittable[int]            `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 	}
 }
 
@@ -789,7 +804,11 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err != nil {
 		return nil, err
 	}
-	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Answers: answers, Actor: actor})
+	res, err := cleanResources("the step's", in.Body.MemoryLimit, in.Body.MemoryRequest, in.Body.CPULimit)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, Actor: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "store workflow step", err)
 	}
@@ -826,7 +845,8 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, a.storeErr(ctx, "read workflow step", err)
 	}
-	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor}
+	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor,
+		Resources: resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit)}
 	if in.Body.Name.Sent {
 		if c.Name, err = cleanStepName(in.Body.Name.Value); err != nil {
 			return nil, err
@@ -862,6 +882,22 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 			v = ""
 		}
 		if c.Profile, err = cleanStepProfile(v); err != nil {
+			return nil, err
+		}
+	}
+	for _, f := range []struct {
+		in  OmittableNullable[string]
+		dst *string
+	}{{in.Body.MemoryLimit, &c.Resources.MemoryLimit}, {in.Body.MemoryRequest, &c.Resources.MemoryRequest}, {in.Body.CPULimit, &c.Resources.CPULimit}} {
+		if f.in.Sent {
+			*f.dst = ""
+			if !f.in.Null {
+				*f.dst = f.in.Value
+			}
+		}
+	}
+	if in.Body.MemoryLimit.Sent || in.Body.MemoryRequest.Sent || in.Body.CPULimit.Sent {
+		if c.Resources, err = cleanResources("the step's", c.Resources.MemoryLimit, c.Resources.MemoryRequest, c.Resources.CPULimit); err != nil {
 			return nil, err
 		}
 	}

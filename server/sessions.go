@@ -50,6 +50,9 @@ type sessionQueries interface {
 	// IMM-2883, resume: the launch profile CreateChildSession stored for a dispatched child,
 	// as resolved at its dispatch (IMM-2892).
 	GetSessionProfile(ctx context.Context, sessionID pgtype.UUID) (sqlc.SessionProfile, error)
+	// IMM-3094, sessionprofile.go: the pod limits a profiled or step session was launched with.
+	GetSessionResources(ctx context.Context, sessionID pgtype.UUID) (sqlc.SessionResource, error)
+	PutSessionResources(ctx context.Context, arg sqlc.PutSessionResourcesParams) error
 	// IMM-2892, sessionprofile.go: a project's effective profiles, to resolve the name a dispatch asked for.
 	ListEffectiveProfiles(ctx context.Context, projectID pgtype.UUID) ([]sqlc.ListEffectiveProfilesRow, error)
 	// IMM-2610, sessionrename.go.
@@ -2315,6 +2318,12 @@ func (a *SessionAPI) resume(ctx context.Context, row sqlc.Session, text, by stri
 	if p.profile, err = a.storedProfile(ctx, row.ID); err != nil {
 		return LabPrompt{}, nil, err
 	}
+	// And the pod limits it was launched with (IMM-3094), over its image's.
+	stored, err := a.storedResources(ctx, row.ID)
+	if err != nil {
+		return LabPrompt{}, nil, err
+	}
+	p.resources = overlayResources(p.resources, stored)
 	p.projectName = project.Name
 	p.projectSlug = project.Slug
 	if p.orgSlug, err = a.organizationSlug(ctx, project.OrganizationID); err != nil {

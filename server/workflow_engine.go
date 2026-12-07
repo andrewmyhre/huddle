@@ -18,6 +18,7 @@ import (
 
 	"github.com/andrewmyhre/go-web-base/core/logging"
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
 // The workflow run engine (IMM-3035, epic IMM-3032; docs/workflows.md, "The
@@ -60,7 +61,10 @@ type StepLaunch struct {
 	// is the project default and no skill.
 	Profile string
 	Skill   string
-	Prompt  string
+	// Resources are the step's own pod limits (IMM-3094), empty fields unset;
+	// they override the profile's, which override the image's.
+	Resources runtime.Resources
+	Prompt    string
 	// Schema is the JSON Schema the final reply must match.
 	Schema json.RawMessage
 }
@@ -463,7 +467,8 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 		SessionID: exec.SessionID, Project: run.ProjectID, StartedBy: run.StartedBy,
 		Title:   snap.Name + ": " + step.Name,
 		Profile: step.Profile, Skill: step.Skill,
-		Prompt: buildStepPrompt(step, inputs, declaredInputs(snap), prior), Schema: schema,
+		Resources: runtime.Resources{MemoryLimit: step.MemoryLimit, MemoryRequest: step.MemoryRequest, CPULimit: step.CPULimit},
+		Prompt:    buildStepPrompt(step, inputs, declaredInputs(snap), prior), Schema: schema,
 	}
 	if err := e.steps.StartStep(ctx, launch); err != nil {
 		return fail("could not start its session: " + err.Error())

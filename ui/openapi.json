@@ -2541,6 +2541,21 @@
               "null"
             ]
           },
+          "cpu_limit": {
+            "description": "Optional cpu limit of the step's pod, a Kubernetes quantity at most 4.",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those.",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "Optional memory request of the step's pod, a Kubernetes quantity no more than the memory limit (the driver's default, 2Gi, when none is set on the step).",
+            "maxLength": 32,
+            "type": "string"
+          },
           "name": {
             "description": "The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case.",
             "type": "string"
@@ -3117,6 +3132,10 @@
               "null"
             ]
           },
+          "cpu_limit": {
+            "description": "The cpu limit of the sub-agent's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the image's (or the driver's default).",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -3131,6 +3150,14 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "The memory limit of the sub-agent's pod, a Kubernetes quantity such as 6Gi. Empty means the image's (or the driver's default). A workflow step's own value overrides it.",
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "The memory request of the sub-agent's pod. Empty means the image's (or the driver's default).",
             "type": "string"
           },
           "model": {
@@ -3188,6 +3215,9 @@
           "model",
           "allowed_tools",
           "system_prompt",
+          "memory_limit",
+          "memory_request",
+          "cpu_limit",
           "created_by",
           "updated_by",
           "created_at",
@@ -6678,6 +6708,30 @@
               "null"
             ]
           },
+          "cpu_limit": {
+            "description": "Omit to keep. Null or an empty string clears it.",
+            "maxLength": 32,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory_limit": {
+            "description": "Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards.",
+            "maxLength": 32,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory_request": {
+            "description": "Omit to keep. Null or an empty string clears it.",
+            "maxLength": 32,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "description": "Omit to keep. Not null; the same rules as on create.",
             "type": "string"
@@ -6869,6 +6923,10 @@
               "null"
             ]
           },
+          "cpu_limit": {
+            "description": "The cpu limit of the sub-agent's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the image's (or the driver's default).",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -6883,6 +6941,14 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "The memory limit of the sub-agent's pod, a Kubernetes quantity such as 6Gi. Empty means the image's (or the driver's default). A workflow step's own value overrides it.",
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "The memory request of the sub-agent's pod. Empty means the image's (or the driver's default).",
             "type": "string"
           },
           "model": {
@@ -6935,6 +7001,9 @@
           "model",
           "allowed_tools",
           "system_prompt",
+          "memory_limit",
+          "memory_request",
+          "cpu_limit",
           "created_by",
           "updated_by",
           "created_at",
@@ -6953,9 +7022,24 @@
             "maxItems": 64,
             "type": "array"
           },
+          "cpu_limit": {
+            "description": "Optional cpu limit of the sub-agent's pod, a Kubernetes quantity at most 4.",
+            "maxLength": 32,
+            "type": "string"
+          },
           "description": {
             "description": "What the profile is for.",
             "maxLength": 1024,
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "Optional memory limit of the sub-agent's pod, a Kubernetes quantity at most 8Gi (IMM-3094). Empty keeps the image's (or the driver's default). A workflow step's own value overrides it. 422 if invalid.",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "Optional memory request of the sub-agent's pod, a Kubernetes quantity no more than the memory limit (the driver's default limit, 2Gi, when none is set here).",
+            "maxLength": 32,
             "type": "string"
           },
           "model": {
@@ -9039,8 +9123,17 @@
               "null"
             ]
           },
+          "cpu_limit": {
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "memory_limit": {
+            "type": "string"
+          },
+          "memory_request": {
             "type": "string"
           },
           "name": {
@@ -11156,6 +11249,10 @@
               "null"
             ]
           },
+          "cpu_limit": {
+            "description": "The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default).",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -11166,6 +11263,14 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default).",
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default).",
             "type": "string"
           },
           "name": {
@@ -11211,6 +11316,9 @@
           "answers",
           "skill",
           "profile",
+          "memory_limit",
+          "memory_request",
+          "cpu_limit",
           "position",
           "canvas_x",
           "canvas_y",

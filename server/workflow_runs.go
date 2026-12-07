@@ -85,13 +85,17 @@ var (
 
 // RunSnapshotStep is a step as it was when the run started.
 type RunSnapshotStep struct {
-	ID       string       `json:"id" format:"uuid"`
-	Name     string       `json:"name"`
-	Prompt   string       `json:"prompt" doc:"With its {{name}} placeholders unsubstituted."`
-	Skill    string       `json:"skill"`
-	Profile  string       `json:"profile"`
-	Position int          `json:"position"`
-	Answers  []StepAnswer `json:"answers"`
+	ID      string `json:"id" format:"uuid"`
+	Name    string `json:"name"`
+	Prompt  string `json:"prompt" doc:"With its {{name}} placeholders unsubstituted."`
+	Skill   string `json:"skill"`
+	Profile string `json:"profile"`
+	// The step's pod limits (IMM-3094), empty when unset.
+	MemoryLimit   string       `json:"memory_limit,omitempty"`
+	MemoryRequest string       `json:"memory_request,omitempty"`
+	CPULimit      string       `json:"cpu_limit,omitempty"`
+	Position      int          `json:"position"`
+	Answers       []StepAnswer `json:"answers"`
 }
 
 // RunSnapshotLink is a link as it was when the run started. AnswerID absent is
@@ -229,7 +233,7 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 	for _, s := range g.Steps {
 		out := workflowStepOut(s)
 		snap.Steps = append(snap.Steps, RunSnapshotStep{
-			ID: out.ID, Name: out.Name, Prompt: out.Prompt, Skill: out.Skill, Profile: out.Profile, Position: out.Position, Answers: out.Answers,
+			ID: out.ID, Name: out.Name, Prompt: out.Prompt, Skill: out.Skill, Profile: out.Profile, MemoryLimit: out.MemoryLimit, MemoryRequest: out.MemoryRequest, CPULimit: out.CPULimit, Position: out.Position, Answers: out.Answers,
 		})
 	}
 	for _, l := range g.Links {

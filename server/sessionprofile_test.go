@@ -61,6 +61,15 @@ func (m *memConvDB) GetSessionProfile(_ context.Context, id pgtype.UUID) (sqlc.S
 	return p, nil
 }
 
+// The pod limits (IMM-3094) are not recorded by this fake: no session here has any.
+func (m *memConvDB) GetSessionResources(context.Context, pgtype.UUID) (sqlc.SessionResource, error) {
+	return sqlc.SessionResource{}, pgx.ErrNoRows
+}
+
+func (m *memConvDB) PutSessionResources(context.Context, sqlc.PutSessionResourcesParams) error {
+	return nil
+}
+
 // storedOf is the profile stored for the one child of the rig's parent.
 func (rig *dispatchAPIRig) storedOf(t *testing.T, tool string) (sqlc.SessionProfile, bool) {
 	t.Helper()

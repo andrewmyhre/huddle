@@ -33,6 +33,7 @@ func effectiveProfileOut(e sqlc.ListEffectiveProfilesRow) EffectiveProfile {
 		Profile: Profile{
 			ID: uuidString(e.ID), Name: e.Name, Description: e.Description, Tier: e.Tier,
 			ProviderID: optUUID(e.ProviderID), Model: optText(e.Model), AllowedTools: optTools(e.AllowedTools), SystemPrompt: e.SystemPrompt,
+			MemoryLimit: e.MemoryLimit.String, MemoryRequest: e.MemoryRequest.String, CPULimit: e.CpuLimit.String,
 			CreatedBy: e.CreatedBy, UpdatedBy: e.UpdatedBy, CreatedAt: e.CreatedAt.Time, UpdatedAt: e.UpdatedAt.Time,
 		},
 		SwitchedOff: e.SwitchedOff,

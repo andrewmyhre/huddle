@@ -21,9 +21,10 @@ WHERE id = sqlc.arg(id)
 
 -- name: InsertProfile :one
 -- A second profile of the same name in the realm is a unique violation.
-INSERT INTO profiles (id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by)
+INSERT INTO profiles (id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, memory_limit, memory_request, cpu_limit, created_by, updated_by)
 VALUES (sqlc.arg(id), sqlc.narg(project_id), sqlc.narg(organization_id), sqlc.arg(name), sqlc.arg(description),
-        sqlc.narg(provider_id), sqlc.narg(model), sqlc.narg(allowed_tools), sqlc.arg(system_prompt), sqlc.arg(created_by), sqlc.arg(created_by))
+        sqlc.narg(provider_id), sqlc.narg(model), sqlc.narg(allowed_tools), sqlc.arg(system_prompt),
+        sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.arg(created_by), sqlc.arg(created_by))
 RETURNING *;
 
 -- name: UpdateProfileInRealm :one
@@ -32,6 +33,7 @@ RETURNING *;
 -- profile in the realm.
 UPDATE profiles SET name = sqlc.arg(name), description = sqlc.arg(description), provider_id = sqlc.narg(provider_id),
     model = sqlc.narg(model), allowed_tools = sqlc.narg(allowed_tools), system_prompt = sqlc.arg(system_prompt),
+    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit),
     updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE id = sqlc.arg(id)
   AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)
@@ -55,6 +57,7 @@ RETURNING id;
 -- winner. An unknown project has no rows.
 SELECT DISTINCT ON (p.name)
     p.id, p.name, p.description, p.provider_id, p.model, p.allowed_tools, p.system_prompt,
+    p.memory_limit, p.memory_request, p.cpu_limit,
     p.project_id, p.organization_id, p.created_by, p.updated_by, p.created_at, p.updated_at,
     (CASE WHEN p.project_id IS NOT NULL THEN 'project'
           WHEN p.organization_id IS NOT NULL THEN 'organization'

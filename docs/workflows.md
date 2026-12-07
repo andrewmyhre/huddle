@@ -215,6 +215,10 @@ Each input is `{name, label, required, description}`:
 
 A step may choose the **profile** it runs on (owner decision, 2026-12-04), such as `coder` or `reviewer`; empty is the project default. It is stored **by name** in `workflow_steps.profile_name`, exactly like `skill`: the name rule is the same (`skills.ValidateName`: lowercase letters, digits and single hyphens, at most 64), there is no foreign key, and the name is resolved when the run executes the step, through the running project's profile tiers (project, then organization, then install, as dispatch does). The server does not check that it exists. The step routes take and return `profile` as they do `skill` (omit to keep on `PATCH`, null or empty clears), and the step editor has a *Profile (optional)* field.
 
+## Step resource limits (IMM-3094)
+
+A step may set the pod limits of its session: `memory_limit`, `memory_request` and `cpu_limit`, Kubernetes quantities (`6Gi`, `1500m`) stored as nullable text in `workflow_steps` (migration 000108). They are checked with `runtime.Resources.Check` as an image's are (422: a quantity above zero, memory at most 8Gi, cpu at most 4, a request no more than the limit, the driver's 2Gi default standing in when the step sets no limit). The step routes take and return them as they do `profile` (omit to keep on `PATCH`, null or empty clears; on create, omitted is unset), and a run's snapshot carries them. The value applies to runs started after the edit. Precedence, resolved per field by `resolveResources`: **the step's value, then its profile's, then the image's (or the driver's default)**, so a step that sets only `memory_limit` still gets its profile's `cpu_limit`. The resolved profile-and-step limits are stored with the session (`session_resources`) so a resume gets the same pod. See `docs/profiles.md` for the profile's own limits.
+
 ## Runs (IMM-3034)
 
 A run is one execution of an organization's workflow **in a project**. The routes are **project routes**, because a project runs its organization's workflows:

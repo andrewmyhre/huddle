@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
 // Launch profiles (IMM-2883, IMM-2892, part of epic IMM-2889). A dispatch may
@@ -56,6 +57,9 @@ type launchProfile struct {
 	AllowedTools []string
 	// SystemPrompt empty is the default prompt.
 	SystemPrompt string
+	// Resources are the profile's pod limits (IMM-3094), empty fields unset.
+	// A resume reads what the launch stored (session_resources), not this.
+	Resources runtime.Resources
 }
 
 // set is whether the launch runs under a profile at all.
@@ -95,7 +99,33 @@ func (a *SessionAPI) resolveProfile(ctx context.Context, project pgtype.UUID, na
 
 // profileLaunch is what a resolved profile launches a child with.
 func profileLaunch(r sqlc.ListEffectiveProfilesRow) launchProfile {
-	return launchProfile{Name: r.Name, Tier: r.Tier, AllowedTools: r.AllowedTools, SystemPrompt: r.SystemPrompt}
+	return launchProfile{Name: r.Name, Tier: r.Tier, AllowedTools: r.AllowedTools, SystemPrompt: r.SystemPrompt,
+		Resources: resourcesOf(r.MemoryLimit, r.MemoryRequest, r.CpuLimit)}
+}
+
+// storedResources is the pod limits recorded for session id at its launch
+// (IMM-3094): its profile's, overridden by its step's. The zero Resources for
+// a session with none; an unreadable row refuses the resume, as an unreadable
+// profile does, rather than launching a smaller pod than the first one.
+func (a *SessionAPI) storedResources(ctx context.Context, id pgtype.UUID) (runtime.Resources, error) {
+	row, err := a.q.GetSessionResources(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return runtime.Resources{}, nil
+	}
+	if err != nil {
+		return runtime.Resources{}, huma.Error503ServiceUnavailable("could not read the conversation's pod limits, so it cannot be resumed: " + err.Error())
+	}
+	return resourcesOf(row.MemoryLimit, row.MemoryRequest, row.CpuLimit), nil
+}
+
+// storeResources records res, the profile's and step's limits a session was
+// launched with, so a resume gets the same pod. Nothing is written for none.
+func (a *SessionAPI) storeResources(ctx context.Context, id pgtype.UUID, res runtime.Resources) error {
+	if res.IsZero() {
+		return nil
+	}
+	ml, mr, cl := resourceText(res)
+	return a.q.PutSessionResources(ctx, sqlc.PutSessionResourcesParams{SessionID: id, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl})
 }
 
 // storedProfile is the launch profile recorded for session id at its

@@ -51,7 +51,7 @@ func (q *Queries) DeleteProfileOverride(ctx context.Context, arg DeleteProfileOv
 }
 
 const getProfileInRealm = `-- name: GetProfileInRealm :one
-SELECT id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at FROM profiles
+SELECT id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit FROM profiles
 WHERE id = $1
   AND project_id IS NOT DISTINCT FROM $2
   AND organization_id IS NOT DISTINCT FROM $3
@@ -80,15 +80,19 @@ func (q *Queries) GetProfileInRealm(ctx context.Context, arg GetProfileInRealmPa
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MemoryLimit,
+		&i.MemoryRequest,
+		&i.CpuLimit,
 	)
 	return i, err
 }
 
 const insertProfile = `-- name: InsertProfile :one
-INSERT INTO profiles (id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by)
+INSERT INTO profiles (id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, memory_limit, memory_request, cpu_limit, created_by, updated_by)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9, $10, $10)
-RETURNING id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at
+        $6, $7, $8, $9,
+        $10, $11, $12, $13, $13)
+RETURNING id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
 `
 
 type InsertProfileParams struct {
@@ -101,6 +105,9 @@ type InsertProfileParams struct {
 	Model          pgtype.Text
 	AllowedTools   []string
 	SystemPrompt   string
+	MemoryLimit    pgtype.Text
+	MemoryRequest  pgtype.Text
+	CpuLimit       pgtype.Text
 	CreatedBy      string
 }
 
@@ -116,6 +123,9 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) (P
 		arg.Model,
 		arg.AllowedTools,
 		arg.SystemPrompt,
+		arg.MemoryLimit,
+		arg.MemoryRequest,
+		arg.CpuLimit,
 		arg.CreatedBy,
 	)
 	var i Profile
@@ -133,6 +143,9 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) (P
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MemoryLimit,
+		&i.MemoryRequest,
+		&i.CpuLimit,
 	)
 	return i, err
 }
@@ -140,6 +153,7 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) (P
 const listEffectiveProfiles = `-- name: ListEffectiveProfiles :many
 SELECT DISTINCT ON (p.name)
     p.id, p.name, p.description, p.provider_id, p.model, p.allowed_tools, p.system_prompt,
+    p.memory_limit, p.memory_request, p.cpu_limit,
     p.project_id, p.organization_id, p.created_by, p.updated_by, p.created_at, p.updated_at,
     (CASE WHEN p.project_id IS NOT NULL THEN 'project'
           WHEN p.organization_id IS NOT NULL THEN 'organization'
@@ -163,6 +177,9 @@ type ListEffectiveProfilesRow struct {
 	Model          pgtype.Text
 	AllowedTools   []string
 	SystemPrompt   string
+	MemoryLimit    pgtype.Text
+	MemoryRequest  pgtype.Text
+	CpuLimit       pgtype.Text
 	ProjectID      pgtype.UUID
 	OrganizationID pgtype.UUID
 	CreatedBy      string
@@ -196,6 +213,9 @@ func (q *Queries) ListEffectiveProfiles(ctx context.Context, projectID pgtype.UU
 			&i.Model,
 			&i.AllowedTools,
 			&i.SystemPrompt,
+			&i.MemoryLimit,
+			&i.MemoryRequest,
+			&i.CpuLimit,
 			&i.ProjectID,
 			&i.OrganizationID,
 			&i.CreatedBy,
@@ -217,7 +237,7 @@ func (q *Queries) ListEffectiveProfiles(ctx context.Context, projectID pgtype.UU
 
 const listProfilesInRealm = `-- name: ListProfilesInRealm :many
 
-SELECT id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at FROM profiles
+SELECT id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit FROM profiles
 WHERE project_id IS NOT DISTINCT FROM $1
   AND organization_id IS NOT DISTINCT FROM $2
 ORDER BY name
@@ -259,6 +279,9 @@ func (q *Queries) ListProfilesInRealm(ctx context.Context, arg ListProfilesInRea
 			&i.UpdatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MemoryLimit,
+			&i.MemoryRequest,
+			&i.CpuLimit,
 		); err != nil {
 			return nil, err
 		}
@@ -295,11 +318,12 @@ func (q *Queries) PutProfileOverride(ctx context.Context, arg PutProfileOverride
 const updateProfileInRealm = `-- name: UpdateProfileInRealm :one
 UPDATE profiles SET name = $1, description = $2, provider_id = $3,
     model = $4, allowed_tools = $5, system_prompt = $6,
-    updated_by = $7, updated_at = now()
-WHERE id = $8
-  AND project_id IS NOT DISTINCT FROM $9
-  AND organization_id IS NOT DISTINCT FROM $10
-RETURNING id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at
+    memory_limit = $7, memory_request = $8, cpu_limit = $9,
+    updated_by = $10, updated_at = now()
+WHERE id = $11
+  AND project_id IS NOT DISTINCT FROM $12
+  AND organization_id IS NOT DISTINCT FROM $13
+RETURNING id, project_id, organization_id, name, description, provider_id, model, allowed_tools, system_prompt, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
 `
 
 type UpdateProfileInRealmParams struct {
@@ -309,6 +333,9 @@ type UpdateProfileInRealmParams struct {
 	Model          pgtype.Text
 	AllowedTools   []string
 	SystemPrompt   string
+	MemoryLimit    pgtype.Text
+	MemoryRequest  pgtype.Text
+	CpuLimit       pgtype.Text
 	UpdatedBy      string
 	ID             pgtype.UUID
 	ProjectID      pgtype.UUID
@@ -326,6 +353,9 @@ func (q *Queries) UpdateProfileInRealm(ctx context.Context, arg UpdateProfileInR
 		arg.Model,
 		arg.AllowedTools,
 		arg.SystemPrompt,
+		arg.MemoryLimit,
+		arg.MemoryRequest,
+		arg.CpuLimit,
 		arg.UpdatedBy,
 		arg.ID,
 		arg.ProjectID,
@@ -346,6 +376,9 @@ func (q *Queries) UpdateProfileInRealm(ctx context.Context, arg UpdateProfileInR
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MemoryLimit,
+		&i.MemoryRequest,
+		&i.CpuLimit,
 	)
 	return i, err
 }

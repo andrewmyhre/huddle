@@ -247,18 +247,21 @@ func NewProfileAPI(pool *pgxpool.Pool, log *zap.Logger) *ProfileAPI {
 
 // Profile is a profile as the API shows it.
 type Profile struct {
-	ID           string    `json:"id" format:"uuid"`
-	Name         string    `json:"name" doc:"1 to 64 lowercase letters, digits and single hyphens. Unique in its tier (a project, an organization or the installation). A skill asks for a sub-agent by this name."`
-	Description  string    `json:"description" doc:"What the profile is for."`
-	Tier         string    `json:"tier" enum:"install,organization,project" doc:"Whose profile it is: the project's, an organization's (every project of the organization inherits it) or the installation's."`
-	ProviderID   *string   `json:"provider_id" format:"uuid" doc:"The provider the sub-agent runs on; null means the dispatching session's own. Null with a model set means the provider was deleted."`
-	Model        *string   `json:"model" doc:"The model the sub-agent runs; null means the dispatching session's own."`
-	AllowedTools *[]string `json:"allowed_tools" doc:"The tools the sub-agent may use. null means the launch default; an empty list means no tools."`
-	SystemPrompt string    `json:"system_prompt" doc:"The sub-agent's system prompt. Empty means none."`
-	CreatedBy    string    `json:"created_by" doc:"The OIDC subject of the person who created it."`
-	UpdatedBy    string    `json:"updated_by" doc:"The OIDC subject of the person who last saved it."`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID            string    `json:"id" format:"uuid"`
+	Name          string    `json:"name" doc:"1 to 64 lowercase letters, digits and single hyphens. Unique in its tier (a project, an organization or the installation). A skill asks for a sub-agent by this name."`
+	Description   string    `json:"description" doc:"What the profile is for."`
+	Tier          string    `json:"tier" enum:"install,organization,project" doc:"Whose profile it is: the project's, an organization's (every project of the organization inherits it) or the installation's."`
+	ProviderID    *string   `json:"provider_id" format:"uuid" doc:"The provider the sub-agent runs on; null means the dispatching session's own. Null with a model set means the provider was deleted."`
+	Model         *string   `json:"model" doc:"The model the sub-agent runs; null means the dispatching session's own."`
+	AllowedTools  *[]string `json:"allowed_tools" doc:"The tools the sub-agent may use. null means the launch default; an empty list means no tools."`
+	SystemPrompt  string    `json:"system_prompt" doc:"The sub-agent's system prompt. Empty means none."`
+	MemoryLimit   string    `json:"memory_limit" doc:"The memory limit of the sub-agent's pod, a Kubernetes quantity such as 6Gi. Empty means the image's (or the driver's default). A workflow step's own value overrides it."`
+	MemoryRequest string    `json:"memory_request" doc:"The memory request of the sub-agent's pod. Empty means the image's (or the driver's default)."`
+	CPULimit      string    `json:"cpu_limit" doc:"The cpu limit of the sub-agent's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the image's (or the driver's default)."`
+	CreatedBy     string    `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy     string    `json:"updated_by" doc:"The OIDC subject of the person who last saved it."`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func profileTier(project, org pgtype.UUID) string {
@@ -297,6 +300,7 @@ func profileOut(p sqlc.Profile) Profile {
 	return Profile{
 		ID: uuidString(p.ID), Name: p.Name, Description: p.Description, Tier: profileTier(p.ProjectID, p.OrganizationID),
 		ProviderID: optUUID(p.ProviderID), Model: optText(p.Model), AllowedTools: optTools(p.AllowedTools), SystemPrompt: p.SystemPrompt,
+		MemoryLimit: p.MemoryLimit.String, MemoryRequest: p.MemoryRequest.String, CPULimit: p.CpuLimit.String,
 		CreatedBy: p.CreatedBy, UpdatedBy: p.UpdatedBy, CreatedAt: p.CreatedAt.Time, UpdatedAt: p.UpdatedAt.Time,
 	}
 }
@@ -304,12 +308,15 @@ func profileOut(p sqlc.Profile) Profile {
 // ProfileBody is a profile's editable fields. A PUT replaces every one, so an
 // omitted optional field is cleared.
 type ProfileBody struct {
-	Name         string    `json:"name" pattern:"^[a-z0-9]+(-[a-z0-9]+)*$" maxLength:"64" doc:"1 to 64 lowercase letters, digits and single hyphens. Unique in the tier; 409 if taken."`
-	Description  string    `json:"description,omitempty" required:"false" maxLength:"1024" doc:"What the profile is for."`
-	ProviderID   *string   `json:"provider_id,omitempty" required:"false" nullable:"false" format:"uuid" doc:"The provider's id. Omit it, with model, for the dispatching session's own. Needs model. It must be a provider this tier may use: the project's (and not outside its allowed_providers), the organization's or the install's for a project or organization profile, and an install provider for an install profile."`
-	Model        *string   `json:"model,omitempty" required:"false" nullable:"false" minLength:"1" maxLength:"200" doc:"Trimmed. Needs provider_id. It must be allowed by the provider and, for a project profile, by the project's allowed_providers; 422 otherwise."`
-	AllowedTools *[]string `json:"allowed_tools,omitempty" required:"false" nullable:"false" maxItems:"64" doc:"The tools the sub-agent may use, by name: a built-in tool's own name (letters, digits and _) or an exact MCP tool, mcp__<server>__<tool>. Omit for the launch default; an empty list means no tools."`
-	SystemPrompt string    `json:"system_prompt,omitempty" required:"false" maxLength:"32768" doc:"The sub-agent's system prompt."`
+	Name          string    `json:"name" pattern:"^[a-z0-9]+(-[a-z0-9]+)*$" maxLength:"64" doc:"1 to 64 lowercase letters, digits and single hyphens. Unique in the tier; 409 if taken."`
+	Description   string    `json:"description,omitempty" required:"false" maxLength:"1024" doc:"What the profile is for."`
+	ProviderID    *string   `json:"provider_id,omitempty" required:"false" nullable:"false" format:"uuid" doc:"The provider's id. Omit it, with model, for the dispatching session's own. Needs model. It must be a provider this tier may use: the project's (and not outside its allowed_providers), the organization's or the install's for a project or organization profile, and an install provider for an install profile."`
+	Model         *string   `json:"model,omitempty" required:"false" nullable:"false" minLength:"1" maxLength:"200" doc:"Trimmed. Needs provider_id. It must be allowed by the provider and, for a project profile, by the project's allowed_providers; 422 otherwise."`
+	AllowedTools  *[]string `json:"allowed_tools,omitempty" required:"false" nullable:"false" maxItems:"64" doc:"The tools the sub-agent may use, by name: a built-in tool's own name (letters, digits and _) or an exact MCP tool, mcp__<server>__<tool>. Omit for the launch default; an empty list means no tools."`
+	SystemPrompt  string    `json:"system_prompt,omitempty" required:"false" maxLength:"32768" doc:"The sub-agent's system prompt."`
+	MemoryLimit   string    `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Optional memory limit of the sub-agent's pod, a Kubernetes quantity at most 8Gi (IMM-3094). Empty keeps the image's (or the driver's default). A workflow step's own value overrides it. 422 if invalid."`
+	MemoryRequest string    `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Optional memory request of the sub-agent's pod, a Kubernetes quantity no more than the memory limit (the driver's default limit, 2Gi, when none is set here)."`
+	CPULimit      string    `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Optional cpu limit of the sub-agent's pod, a Kubernetes quantity at most 4."`
 }
 
 // ProfileOutput is one profile.
@@ -601,6 +608,10 @@ func (a *ProfileAPI) create(ctx context.Context, r profileRealm, b ProfileBody) 
 	if err != nil {
 		return nil, err
 	}
+	res, err := cleanResources("the profile's", b.MemoryLimit, b.MemoryRequest, b.CPULimit)
+	if err != nil {
+		return nil, err
+	}
 	if err := a.checkProfileModel(ctx, r, b.ProviderID, model); err != nil {
 		return nil, err
 	}
@@ -609,10 +620,12 @@ func (a *ProfileAPI) create(ctx context.Context, r profileRealm, b ProfileBody) 
 		return nil, a.internal(ctx, "mint profile id", err)
 	}
 	prov, _ := optionalUUID(b.ProviderID)
+	ml, mr, cl := resourceText(res)
 	p, err := a.store.Create(ctx, sqlc.InsertProfileParams{
 		ID: id, ProjectID: r.project, OrganizationID: r.org, Name: b.Name, Description: b.Description,
 		ProviderID: prov, Model: pgtype.Text{String: model, Valid: model != ""}, AllowedTools: derefTools(b.AllowedTools),
 		SystemPrompt: b.SystemPrompt, CreatedBy: actor,
+		MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
 	}, r.audit(actor, "create"))
 	if err != nil {
 		return nil, a.storeErr(ctx, "store profile", err)
@@ -651,14 +664,20 @@ func (a *ProfileAPI) replace(ctx context.Context, r profileRealm, rawID string, 
 	if err != nil {
 		return nil, err
 	}
+	res, err := cleanResources("the profile's", b.MemoryLimit, b.MemoryRequest, b.CPULimit)
+	if err != nil {
+		return nil, err
+	}
 	if err := a.checkProfileModel(ctx, r, b.ProviderID, model); err != nil {
 		return nil, err
 	}
 	prov, _ := optionalUUID(b.ProviderID)
+	ml, mr, cl := resourceText(res)
 	p, err := a.store.Update(ctx, sqlc.UpdateProfileInRealmParams{
 		ID: id, ProjectID: r.project, OrganizationID: r.org, Name: b.Name, Description: b.Description,
 		ProviderID: prov, Model: pgtype.Text{String: model, Valid: model != ""}, AllowedTools: derefTools(b.AllowedTools),
 		SystemPrompt: b.SystemPrompt, UpdatedBy: actor,
+		MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
 	}, r.audit(actor, "replace"))
 	if err != nil {
 		return nil, a.storeErr(ctx, "replace profile", err)

@@ -6517,6 +6517,12 @@ export interface components {
         CreateWorkflowStepInputBody: {
             /** @description The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none. */
             answers?: components["schemas"]["AnswerInput"][] | null;
+            /** @description Optional cpu limit of the step's pod, a Kubernetes quantity at most 4. */
+            cpu_limit?: string;
+            /** @description Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those. */
+            memory_limit?: string;
+            /** @description Optional memory request of the step's pod, a Kubernetes quantity no more than the memory limit (the driver's default, 2Gi, when none is set on the step). */
+            memory_request?: string;
             /** @description The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case. */
             name: string;
             /** @description The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default. */
@@ -6763,6 +6769,8 @@ export interface components {
         EffectiveProfile: {
             /** @description The tools the sub-agent may use. null means the launch default; an empty list means no tools. */
             allowed_tools: string[] | null;
+            /** @description The cpu limit of the sub-agent's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the image's (or the driver's default). */
+            cpu_limit: string;
             /** Format: date-time */
             created_at: string;
             /** @description The OIDC subject of the person who created it. */
@@ -6771,6 +6779,10 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            /** @description The memory limit of the sub-agent's pod, a Kubernetes quantity such as 6Gi. Empty means the image's (or the driver's default). A workflow step's own value overrides it. */
+            memory_limit: string;
+            /** @description The memory request of the sub-agent's pod. Empty means the image's (or the driver's default). */
+            memory_request: string;
             /** @description The model the sub-agent runs; null means the dispatching session's own. */
             model: string | null;
             /** @description 1 to 64 lowercase letters, digits and single hyphens. Unique in its tier (a project, an organization or the installation). A skill asks for a sub-agent by this name. */
@@ -8017,6 +8029,12 @@ export interface components {
         PatchWorkflowStepInputBody: {
             /** @description Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create. */
             answers?: components["schemas"]["AnswerInput"][] | null;
+            /** @description Omit to keep. Null or an empty string clears it. */
+            cpu_limit?: string | null;
+            /** @description Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards. */
+            memory_limit?: string | null;
+            /** @description Omit to keep. Null or an empty string clears it. */
+            memory_request?: string | null;
             /** @description Omit to keep. Not null; the same rules as on create. */
             name?: string;
             /**
@@ -8093,6 +8111,8 @@ export interface components {
         Profile: {
             /** @description The tools the sub-agent may use. null means the launch default; an empty list means no tools. */
             allowed_tools: string[] | null;
+            /** @description The cpu limit of the sub-agent's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the image's (or the driver's default). */
+            cpu_limit: string;
             /** Format: date-time */
             created_at: string;
             /** @description The OIDC subject of the person who created it. */
@@ -8101,6 +8121,10 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            /** @description The memory limit of the sub-agent's pod, a Kubernetes quantity such as 6Gi. Empty means the image's (or the driver's default). A workflow step's own value overrides it. */
+            memory_limit: string;
+            /** @description The memory request of the sub-agent's pod. Empty means the image's (or the driver's default). */
+            memory_request: string;
             /** @description The model the sub-agent runs; null means the dispatching session's own. */
             model: string | null;
             /** @description 1 to 64 lowercase letters, digits and single hyphens. Unique in its tier (a project, an organization or the installation). A skill asks for a sub-agent by this name. */
@@ -8125,8 +8149,14 @@ export interface components {
         ProfileBody: {
             /** @description The tools the sub-agent may use, by name: a built-in tool's own name (letters, digits and _) or an exact MCP tool, mcp__<server>__<tool>. Omit for the launch default; an empty list means no tools. */
             allowed_tools?: string[];
+            /** @description Optional cpu limit of the sub-agent's pod, a Kubernetes quantity at most 4. */
+            cpu_limit?: string;
             /** @description What the profile is for. */
             description?: string;
+            /** @description Optional memory limit of the sub-agent's pod, a Kubernetes quantity at most 8Gi (IMM-3094). Empty keeps the image's (or the driver's default). A workflow step's own value overrides it. 422 if invalid. */
+            memory_limit?: string;
+            /** @description Optional memory request of the sub-agent's pod, a Kubernetes quantity no more than the memory limit (the driver's default limit, 2Gi, when none is set here). */
+            memory_request?: string;
             /** @description Trimmed. Needs provider_id. It must be allowed by the provider and, for a project profile, by the project's allowed_providers; 422 otherwise. */
             model?: string;
             /** @description 1 to 64 lowercase letters, digits and single hyphens. Unique in the tier; 409 if taken. */
@@ -8896,8 +8926,11 @@ export interface components {
         };
         RunSnapshotStep: {
             answers: components["schemas"]["StepAnswer"][] | null;
+            cpu_limit?: string;
             /** Format: uuid */
             id: string;
+            memory_limit?: string;
+            memory_request?: string;
             name: string;
             /** Format: int64 */
             position: number;
@@ -9731,12 +9764,18 @@ export interface components {
              * @description The step card's y on the canvas; null exactly when canvas_x is.
              */
             canvas_y: number | null;
+            /** @description The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default). */
+            cpu_limit: string;
             /** Format: date-time */
             created_at: string;
             /** @description The OIDC subject of the person who created it. */
             created_by: string;
             /** Format: uuid */
             id: string;
+            /** @description The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default). */
+            memory_limit: string;
+            /** @description The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default). */
+            memory_request: string;
             /** @description The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case. */
             name: string;
             /**
