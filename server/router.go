@@ -241,6 +241,9 @@ const (
 	AdminImagesPath           = APIPrefix + "/admin/images"
 	AdminImagePath            = AdminImagesPath + "/{imageID}"
 	AdminImageAuditEventsPath = AdminImagesPath + "/audit-events"
+	// AdminImageUpdateToLatestPath moves one image to its tag's current
+	// digest (IMM-3109).
+	AdminImageUpdateToLatestPath = AdminImagePath + "/update-to-latest"
 	// AdminProvidersPath lists and adds the install-wide providers,
 	// AdminProviderPath edits and deletes one and AdminProviderModelsPath
 	// lists its models (IMM-2727). Global routes, outside /orgs/{orgID}.

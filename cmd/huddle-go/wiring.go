@@ -706,7 +706,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	for _, p := range problems {
 		log.Warn("type image entry dropped", zap.String("setting", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES"), zap.String("problem", p))
 	}
-	d.images.WithTypeImages(typeImages)
+	// IMM-3109, release 1 of retiring the image type: a typed entry's stored
+	// reference takes the digest this deploy built for its type, once, and
+	// the type is cleared. Launches read the stored reference only.
+	d.images.CarryOverTypeImages(ctx, typeImages)
 	// A create runs the image it chose or the project's default, stored on
 	// the session for every resume (IMM-2483).
 	d.sessionAPI.WithImages(d.images.LaunchImage, d.images.InCatalog, d.images.StockReference())

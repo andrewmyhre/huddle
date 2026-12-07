@@ -1461,7 +1461,7 @@ func TestInjectedPod(t *testing.T) {
 	if init.Image != s.HarnessCLIImage || c.Image != s.Image {
 		t.Errorf("images: init %q agent %q", init.Image, c.Image)
 	}
-	if want := []string{"cp", "-a", "/harness/.", "/mnt/harness/"}; !reflect.DeepEqual(init.Command, want) {
+	if want := []string{"cp", "-R", "/harness/.", "/mnt/harness/"}; !reflect.DeepEqual(init.Command, want) {
 		t.Errorf("init command = %v, want %v", init.Command, want)
 	}
 	if len(init.EnvFrom) != 0 || len(init.Env) != 0 {

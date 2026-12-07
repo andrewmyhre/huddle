@@ -210,7 +210,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/projects/{projectID}/kube-access": true,
 		"/api/v1/projects/{projectID}/kubernetes":  true,
 		// The harness image catalog and a project's images (IMM-2482).
-		"/api/v1/admin/images": true, "/api/v1/admin/images/{imageID}": true, "/api/v1/admin/images/audit-events": true,
+		"/api/v1/admin/images": true, "/api/v1/admin/images/{imageID}": true, "/api/v1/admin/images/{imageID}/update-to-latest": true,
+		"/api/v1/admin/images/audit-events":   true,
 		"/api/v1/projects/{projectID}/images": true, "/api/v1/projects/{projectID}/images/{imageID}": true,
 		"/api/v1/projects/{projectID}/images/catalog": true, "/api/v1/projects/{projectID}/images/default": true,
 		// The install-wide providers (IMM-2727).

@@ -12,7 +12,8 @@
 		setResourceCeiling,
 		type HarnessImage,
 		type InstanceAuditEvent,
-		type PatchHarnessImageInput
+		type PatchHarnessImageInput,
+		updateHarnessImageToLatest
 	} from '$lib/api';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 
@@ -39,9 +40,6 @@
 	let name = $state('');
 	let description = $state('');
 	let reference = $state('');
-	// The build types the deploy builds (IMM-3053); '' is None, the image's own digest.
-	let types = $state<string[]>([]);
-	let addType = $state('');
 	// A toolbox image has no harness in it; a launch injects one (IMM-3087).
 	let addToolbox = $state(false);
 	// Optional pod resources (IMM-2619): empty is the driver's default.
@@ -54,7 +52,6 @@
 	let editName = $state('');
 	let editDescription = $state('');
 	let editReference = $state('');
-	let editType = $state('');
 	let editToolbox = $state(false);
 	let editMemoryLimit = $state('');
 	let editMemoryRequest = $state('');
@@ -99,11 +96,9 @@
 		try {
 			const catalog = await listHarnessCatalog();
 			images = catalog.images;
-			types = catalog.types;
 			listError = null;
 		} catch (e) {
 			images = [];
-			types = [];
 			listError = reason(e, 'Could not load the image catalog.');
 		}
 		await loadAudit();
@@ -147,7 +142,7 @@
 		void load();
 	});
 
-	const canAdd = $derived(name.trim() !== '' && reference.trim() !== '' && !busy);
+	const canAdd = $derived(name.trim() !== '' && !busy);
 
 	async function add(e: SubmitEvent) {
 		e.preventDefault();
@@ -158,8 +153,7 @@
 		try {
 			const img = await createHarnessImage(undefined, {
 				name: name.trim(),
-				reference: reference.trim(),
-				...(addType !== '' ? { type: addType } : {}),
+				...(reference.trim() !== '' ? { reference: reference.trim() } : {}),
 				...(addToolbox ? { toolbox: true } : {}),
 				...(description.trim() !== '' ? { description: description.trim() } : {}),
 				...(memoryLimit.trim() !== '' ? { memory_limit: memoryLimit.trim() } : {}),
@@ -170,7 +164,6 @@
 			name = '';
 			description = '';
 			reference = '';
-			addType = '';
 			addToolbox = false;
 			memoryLimit = '';
 			memoryRequest = '';
@@ -188,8 +181,7 @@
 		editing = img;
 		editName = img.name;
 		editDescription = img.description;
-		editReference = img.stored_reference;
-		editType = img.type;
+		editReference = img.reference;
 		editToolbox = img.toolbox;
 		editMemoryLimit = img.memory_limit;
 		editMemoryRequest = img.memory_request;
@@ -204,10 +196,7 @@
 		if (!editing) return p;
 		if (editName.trim() !== editing.name) p.name = editName.trim();
 		if (editDescription.trim() !== editing.description) p.description = editDescription.trim();
-		// The stored digest is what the reference field holds: the resolved one would be saved over it.
-		if (!editing.builtin && editReference.trim() !== editing.stored_reference) p.reference = editReference.trim();
-		// An empty type returns the image to its own digest, which the API reads from an empty string.
-		if (!editing.builtin && editType !== editing.type) p.type = editType;
+		if (!editing.builtin && editReference.trim() !== editing.reference) p.reference = editReference.trim();
 		if (!editing.builtin && editToolbox !== editing.toolbox) p.toolbox = editToolbox;
 		// An empty field returns to the default, which the API reads from an empty string.
 		if (editMemoryLimit.trim() !== editing.memory_limit) p.memory_limit = editMemoryLimit.trim();
@@ -215,11 +204,6 @@
 		if (editCpuLimit.trim() !== editing.cpu_limit) p.cpu_limit = editCpuLimit.trim();
 		return p;
 	});
-
-	/** The types an image may take: the deploy's, plus its own when the deploy stopped building it. */
-	function typeChoices(current: string): string[] {
-		return current !== '' && !types.includes(current) ? [...types, current] : types;
-	}
 
 	/** The resources an image overrides, for its row; null when it keeps every default. */
 	function resourcesOf(img: HarnessImage): string | null {
@@ -245,6 +229,23 @@
 			await load();
 		} catch (err) {
 			await fail(reason(err, `${target.name} was not saved.`));
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** Move the image to its tag's current digest (IMM-3109). Nothing else follows a tag. */
+	async function updateToLatest(img: HarnessImage) {
+		if (busy) return;
+		busy = true;
+		actionError = null;
+		notice = null;
+		try {
+			const next = await updateHarnessImageToLatest(undefined, img.id);
+			notice = `Updated ${next.name} to its latest build. Each project’s next launch with it runs the new reference; running sessions keep theirs.`;
+			await load();
+		} catch (err) {
+			await fail(reason(err, `${img.name} was not updated.`));
 		} finally {
 			busy = false;
 		}
@@ -288,8 +289,8 @@
 
 <div class="images">
 	<p class="lede">
-		The agent images projects may choose from. A reference must be digest-pinned (<code>@sha256:</code>) and under the
-		registry prefix this server allows. Each project’s managers choose which of these it allows.
+		The agent images projects may choose from. An image’s name is a tag reference under the registry prefix this server
+		allows; its reference is a digest (<code>@sha256:</code>) that only Update to latest or an edit moves. Each project’s managers choose which of these it allows.
 	</p>
 
 	{#if notice}<p class="notice" role="status" tabindex="-1" bind:this={noticeBox}>{notice}</p>{/if}
@@ -318,16 +319,6 @@
 								<input id="image-edit-reference" type="text" bind:value={editReference} disabled={busy || img.builtin} autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby={img.builtin ? 'image-edit-reference-hint' : undefined} />
 								{#if img.builtin}<small class="meta" id="image-edit-reference-hint">The stock image runs the deploy’s harness; its reference cannot be changed here.</small>{/if}
 							</div>
-							{#if !img.builtin && (types.length > 0 || img.type !== '')}
-								<div class="field">
-									<label for="image-edit-type">Type</label>
-									<select id="image-edit-type" value={editType} onchange={(e) => (editType = e.currentTarget.value)} disabled={busy} aria-describedby="image-edit-type-hint">
-										<option value="">None (stay on this digest)</option>
-										{#each typeChoices(img.type) as t (t)}<option value={t}>{t}</option>{/each}
-									</select>
-									<small class="meta" id="image-edit-type-hint">A type follows each deploy: it runs the digest CI built for it. The reference above is the fallback.</small>
-								</div>
-							{/if}
 							{#if !img.builtin}
 								<div class="field">
 									<label><input id="image-edit-toolbox" type="checkbox" bind:checked={editToolbox} disabled={busy} aria-describedby="image-edit-toolbox-hint" /> Toolbox image</label>
@@ -355,13 +346,15 @@
 							{#if img.description}<span class="meta wide">{img.description}</span>{/if}
 							<code class="ref">{img.reference}</code>
 							{#if img.toolbox}<span class="meta wide">Toolbox: the harness is injected at each launch.</span>{/if}
-							{#if img.type !== ''}
-								<span class="meta wide">Type {img.type}: follows each deploy.{img.reference !== img.stored_reference ? ' Stored digest:' : ' The deploy builds nothing for it now, so it runs its stored digest.'}</span>
-								{#if img.reference !== img.stored_reference}<code class="ref">{img.stored_reference}</code>{/if}
+							{#if img.update_available}
+								<span class="meta wide update">Newer build available: <code class="ref">{img.latest_reference}</code></span>
 							{/if}
 							{#if resourcesOf(img)}<span class="meta wide">Pod resources: {resourcesOf(img)}</span>{/if}
 						</div>
 						<div class="actions">
+							{#if img.update_available}
+								<button type="button" class="button primary" onclick={() => updateToLatest(img)} disabled={busy} aria-label="Update {img.name} to latest">Update to latest</button>
+							{/if}
 							<button type="button" class="button" onclick={() => startEdit(img)} disabled={busy} aria-label="Edit {img.name}">Edit</button>
 							{#if !img.builtin}
 								<button type="button" class="button danger" onclick={() => askDelete(img)} disabled={busy} aria-label="Delete {img.name}">Delete</button>
@@ -389,29 +382,20 @@
 		{#if adding}
 			<form class="form box" onsubmit={add} aria-label="Add an image">
 				<h3>Add an image</h3>
-				<label class="field">
-					<span>Name</span>
-					<input type="text" bind:value={name} maxlength="64" disabled={busy} autocomplete="off" />
-				</label>
+				<div class="field">
+					<label for="image-add-name">Name</label>
+					<input id="image-add-name" type="text" bind:value={name} maxlength="64" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="registry/huddle-go-harness-name:main" aria-describedby="image-add-name-hint" />
+					<small class="meta" id="image-add-name-hint">A tag reference, such as <code>registry/huddle-go-harness-ops:main</code>. The tag must exist in the registry. Launches always use the reference below, so the image stays on its digest until you press Update to latest.</small>
+				</div>
 				<label class="field">
 					<span>Description (optional)</span>
 					<textarea bind:value={description} maxlength="500" rows="2" disabled={busy}></textarea>
 				</label>
 				<div class="field">
-					<label for="image-add-reference">Reference</label>
-					<input id="image-add-reference" type="text" bind:value={reference} disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="registry/huddle-go-harness-name@sha256:…" aria-describedby="image-add-reference-hint" />
-					<small class="meta" id="image-add-reference-hint">Digest-pinned: what <code>docker/build.sh</code> prints as the catalog reference.</small>
+					<label for="image-add-reference">Reference (optional)</label>
+					<input id="image-add-reference" type="text" bind:value={reference} disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="empty: the tag’s current digest" aria-describedby="image-add-reference-hint" />
+					<small class="meta" id="image-add-reference-hint">Digest-pinned, in the same repository as the name’s tag. Leave it empty to start at the tag’s current digest.</small>
 				</div>
-				{#if types.length > 0}
-					<div class="field">
-						<label for="image-add-type">Type (optional)</label>
-						<select id="image-add-type" value={addType} onchange={(e) => (addType = e.currentTarget.value)} disabled={busy}>
-							<option value="">None (stay on this digest)</option>
-							{#each types as t (t)}<option value={t}>{t}</option>{/each}
-						</select>
-						<small class="meta">A type follows each deploy: it runs the digest CI built for it. The reference is the fallback.</small>
-					</div>
-				{/if}
 				<div class="field">
 					<label><input id="image-add-toolbox" type="checkbox" bind:checked={addToolbox} disabled={busy} aria-describedby="image-add-toolbox-hint" /> Toolbox image</label>
 					<small class="meta" id="image-add-toolbox-hint">The image holds no harness: each launch injects it from the harness CLI image. Leave off for an image built FROM the stock harness.</small>
@@ -614,7 +598,6 @@
 	}
 
 	input[type='text'],
-	select,
 	textarea {
 		font: inherit;
 		color: inherit;
@@ -624,7 +607,6 @@
 	}
 
 	input:focus-visible,
-	select:focus-visible,
 	textarea:focus-visible,
 	[tabindex='-1']:focus-visible {
 		outline: 2px solid var(--tone-blue);
@@ -634,7 +616,6 @@
 	/* A phone: fields at 16px so iOS does not zoom on focus; rows stack. */
 	@media (max-width: 640px) {
 		input[type='text'],
-		select,
 		textarea {
 			font-size: 1rem;
 		}

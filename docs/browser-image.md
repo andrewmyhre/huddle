@@ -10,7 +10,7 @@ The image is the stock harness plus the browser tools. See `docker/README.md` fo
 
 ## 2. How a project uses it
 
-1. **The Admin adds the image to the catalog** with `POST /api/v1/admin/images`, `HarnessImages: Create`. Set `memory_limit` to about `3Gi`: Chromium is larger than the default 2Gi pod limit. The reference is the digest that `docker/build.sh browser` prints, of the form `192.168.77.10:30500/huddle-go-harness-browser@sha256:<64 hex>`. See `docs/harness-images.md`.
+1. **The Admin adds the image to the catalog** with `POST /api/v1/admin/images`, `HarnessImages: Create`. Set `memory_limit` to about `3Gi`: Chromium is larger than the default 2Gi pod limit. The name is the tag `192.168.77.10:30500/huddle-go-harness-browser:main` (IMM-3109); leave the reference out to start at its current digest, or give the digest that `docker/build.sh browser` prints (`192.168.77.10:30500/huddle-go-harness-browser@sha256:<64 hex>`). See `docs/harness-images.md`.
 2. **The project allows the image** with `POST /api/v1/projects/{projectID}/images` (`ProjectImages: Create`), then picks it as the default if sessions should use it.
 3. **The project turns its internet switch on** with `POST /api/v1/projects/{projectID}/egress/internet` (`ProjectEgress: Create`), or on the Network tab. Without it the browser cannot reach any site. See `docs/roles.md` and `docs/harness-runtime-kubernetes.md`.
 

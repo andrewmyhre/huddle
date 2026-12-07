@@ -3123,6 +3123,7 @@ export const STOCK_IMAGE_ID = '00000000-0000-4000-8000-000000000001';
 
 export const ADMIN_IMAGES_PATH = '/api/v1/admin/images' satisfies keyof paths;
 export const ADMIN_IMAGE_PATH = '/api/v1/admin/images/{imageID}' satisfies keyof paths;
+export const ADMIN_IMAGE_UPDATE_TO_LATEST_PATH = '/api/v1/admin/images/{imageID}/update-to-latest' satisfies keyof paths;
 export const ADMIN_IMAGES_AUDIT_PATH = '/api/v1/admin/images/audit-events' satisfies keyof paths;
 export const PROJECT_IMAGES_PATH = '/api/v1/projects/{projectID}/images' satisfies keyof paths;
 export const PROJECT_IMAGES_CATALOG_PATH = '/api/v1/projects/{projectID}/images/catalog' satisfies keyof paths;
@@ -3211,11 +3212,11 @@ export const PROJECT_WORKFLOW_RUN_ROLES = ['Contributor', 'Project Manager', 'Or
 /** Every user role with WorkflowRuns: Read (IMM-3036). A test pins it to the role table. */
 export const PROJECT_WORKFLOW_RUNS_READ_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
 
-/** The catalog and the build types this deploy builds (IMM-3053): GET /api/v1/admin/images. A type is what an image may follow. */
-export async function listHarnessCatalog(client: ApiClient = createApiClient()): Promise<{ images: HarnessImage[]; types: string[] }> {
+/** The catalog: GET /api/v1/admin/images. Each image says whether its tag has a newer build (update_available, IMM-3109). */
+export async function listHarnessCatalog(client: ApiClient = createApiClient()): Promise<{ images: HarnessImage[] }> {
 	const { data, error, response } = await client.GET(ADMIN_IMAGES_PATH);
 	if (!response.ok || !data) throw new ApiError(response.status, `GET ${ADMIN_IMAGES_PATH}`, asProblem(error));
-	return { images: data.images, types: data.types };
+	return { images: data.images };
 }
 
 /** Add a catalog image: POST /api/v1/admin/images. 422 for a bad shape, 409 for a duplicate name, 503 with no prefix. */
@@ -3233,6 +3234,13 @@ export async function patchHarnessImage(
 ): Promise<HarnessImage> {
 	const { data, error, response } = await client.PATCH(ADMIN_IMAGE_PATH, { params: { path: { imageID } }, body: input });
 	if (!response.ok || !data) throw new ApiError(response.status, `PATCH ${ADMIN_IMAGES_PATH}/${encodeURIComponent(imageID)}`, asProblem(error));
+	return data.image;
+}
+
+/** Move a catalog image to its tag's current digest: POST /api/v1/admin/images/{imageID}/update-to-latest (HarnessImages: Patch). 422 for the stock image or a name that is not a tag, 503 when the registry cannot be asked. */
+export async function updateHarnessImageToLatest(client: ApiClient = createApiClient(), imageID: string): Promise<HarnessImage> {
+	const { data, error, response } = await client.POST(ADMIN_IMAGE_UPDATE_TO_LATEST_PATH, { params: { path: { imageID } } });
+	if (!response.ok || !data) throw new ApiError(response.status, `POST ${ADMIN_IMAGES_PATH}/${encodeURIComponent(imageID)}/update-to-latest`, asProblem(error));
 	return data.image;
 }
 

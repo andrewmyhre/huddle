@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const carryOverHarnessImageType = `-- name: CarryOverHarnessImageType :execrows
+UPDATE harness_images
+SET reference = $1, image_type = NULL, updated_by = 'system', updated_at = now()
+WHERE id = $2 AND image_type IS NOT NULL AND NOT builtin
+`
+
+type CarryOverHarnessImageTypeParams struct {
+	Reference string
+	ID        pgtype.UUID
+}
+
+// IMM-3109: sets a typed row's reference to the digest the deploy built for
+// its type and forgets the type, once. No rows: the row has no type (already
+// carried over, or never typed).
+func (q *Queries) CarryOverHarnessImageType(ctx context.Context, arg CarryOverHarnessImageTypeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, carryOverHarnessImageType, arg.Reference, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearProjectDefaultImage = `-- name: ClearProjectDefaultImage :exec
 UPDATE project_images SET is_default = false
 WHERE project_id = $1 AND is_default

@@ -89,3 +89,11 @@ WHERE project_id = sqlc.arg(project_id) AND is_default;
 -- 0: the project does not allow the image.
 UPDATE project_images SET is_default = true
 WHERE project_id = sqlc.arg(project_id) AND image_id = sqlc.arg(image_id);
+
+-- name: CarryOverHarnessImageType :execrows
+-- IMM-3109: sets a typed row's reference to the digest the deploy built for
+-- its type and forgets the type, once. No rows: the row has no type (already
+-- carried over, or never typed).
+UPDATE harness_images
+SET reference = sqlc.arg(reference), image_type = NULL, updated_by = 'system', updated_at = now()
+WHERE id = sqlc.arg(id) AND image_type IS NOT NULL AND NOT builtin;

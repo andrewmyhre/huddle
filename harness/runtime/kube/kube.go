@@ -120,8 +120,10 @@ var HarnessCommand = []string{HarnessDir + "/bin/node", HarnessDir + "/lib/main.
 
 // harnessCopyCommand is the init container's command: copy the CLI image's
 // /harness into the emptyDir. The one place that names the copy tool the CLI
-// image provides (IMM-3086), so it is easy to change.
-var harnessCopyCommand = []string{"cp", "-a", HarnessDir + "/.", harnessCopyDir + "/"}
+// image provides (IMM-3086), so it is easy to change. -R, not -a: the CLI
+// image's cp is busybox and the copy runs as uid 10001, so -a, which also
+// tries to keep the root ownership, fails; -R keeps the mode bits.
+var harnessCopyCommand = []string{"cp", "-R", HarnessDir + "/.", harnessCopyDir + "/"}
 
 // Defaults for Options left zero.
 const (

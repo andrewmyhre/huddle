@@ -53,14 +53,14 @@ Compressed sizes were not measured (no `zstd` here). The 342 MiB native binary i
 initContainers:
   - name: harness-cli
     image: <registry>/huddle-go-harness-cli:<tag>   # by digest
-    command: ["cp", "-a", "/harness/.", "/mnt/harness/"]
+    command: ["cp", "-R", "/harness/.", "/mnt/harness/"]
     volumeMounts: [{ name: harness, mountPath: /mnt/harness }]
 volumes: [{ name: harness, emptyDir: {} }]
 containers:
   - volumeMounts: [{ name: harness, mountPath: /harness, readOnly: true }]
 ```
 
-Notes: `cp -a` keeps the executable bits. The copy is 470 MiB per pod start, to node disk (or `medium: Memory`, which would count against the pod's memory limit: do not). The sandbox runs as uid 10001; `cp` as root then leaves files `0755` root-owned, which is fine read-only. The pod admission policies in `deploy/dev/agents-policy.yaml` allow only `emptyDir`, `configMap`, `secret`, `projected` and `downwardAPI` besides claims, and a harness pod's images by repository, so the init container needed an admission change. That is done (IMM-3088), in both `agents-policy.yaml` copies, `huddle-go-api-harness-pods`:
+Notes: `cp -R` keeps the executable bits (`cp -a` would also try to keep root ownership, which busybox refuses as uid 10001). The copy is 470 MiB per pod start, to node disk (or `medium: Memory`, which would count against the pod's memory limit: do not). The sandbox runs as uid 10001; `cp` as root then leaves files `0755` root-owned, which is fine read-only. The pod admission policies in `deploy/dev/agents-policy.yaml` allow only `emptyDir`, `configMap`, `secret`, `projected` and `downwardAPI` besides claims, and a harness pod's images by repository, so the init container needed an admission change. That is done (IMM-3088), in both `agents-policy.yaml` copies, `huddle-go-api-harness-pods`:
 
 - at most one init container, named `harness-cli`, from a catalog image under `variables.prefix` by `@sha256:` digest (a tag is refused), mounting only the `harness` volume;
 - init containers are held to the agent container's security context, cpu and memory limits and env rules (uid not 0, non-root, no privilege, no escalation, read-only root, all capabilities dropped);
@@ -123,6 +123,6 @@ Each is a follow-up for the injection issue IMM-3087, either as a toolbox contra
 
 ## Injection (IMM-3087)
 
-Done: the kube driver injects the harness when the launch carries a harness CLI image (`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE`) and the session's catalog image is marked `toolbox`. The init container is named `harness-cli` (the agent container is `harness`, and names are unique across both kinds), runs `cp -a /harness/. /mnt/harness/` into an emptyDir, and the agent container mounts it read-only at `/harness` and runs the exec form of the recommendation, `/harness/bin/node /harness/lib/main.mjs`, with `HUDDLE_CLAUDE_CLI=/harness/claude`. The launch records the CLI image per session and a resume reuses it. Details: `docs/harness-images.md`, *Toolbox images*.
+Done: the kube driver injects the harness when the launch carries a harness CLI image (`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE`) and the session's catalog image is marked `toolbox`. The init container is named `harness-cli` (the agent container is `harness`, and names are unique across both kinds), runs `cp -R /harness/. /mnt/harness/` into an emptyDir, and the agent container mounts it read-only at `/harness` and runs the exec form of the recommendation, `/harness/bin/node /harness/lib/main.mjs`, with `HUDDLE_CLAUDE_CLI=/harness/claude`. The launch records the CLI image per session and a resume reuses it. Details: `docs/harness-images.md`, *Toolbox images*.
 
-Open: the init container copies as uid 10001 (the toolbox contract's security context), so `cp -a` cannot keep root ownership and busybox may report that; if it fails, change `harnessCopyCommand` (for example `cp -R`, which keeps the mode bits). The agent docs are not in `/harness` yet. Admission is IMM-3088.
+The init container copies as uid 10001 (the toolbox contract's security context), so it runs `cp -R`, not `cp -a`: `-a` tries to keep root ownership and fails as non-root. Open: the agent docs are not in `/harness` yet. Admission is IMM-3088.
