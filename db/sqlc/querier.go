@@ -659,6 +659,10 @@ type Querier interface {
 	// The launch profile a child was dispatched under, as it was resolved then
 	// (IMM-2892). No rows: the session runs the default launch.
 	GetSessionProfile(ctx context.Context, sessionID pgtype.UUID) (SessionProfile, error)
+	// The pod limits a session was launched with, as they were resolved then
+	// (IMM-3094): its profile's, overridden by its step's. No rows: the session
+	// has none of its own and runs its image's.
+	GetSessionResources(ctx context.Context, sessionID pgtype.UUID) (SessionResource, error)
 	// IMM-2958: whether the session's owner has opted other participants in to
 	// spend the session's subscription. No row: not shared.
 	GetSessionSubscriptionShare(ctx context.Context, sessionID pgtype.UUID) (SessionSubscriptionShare, error)
@@ -1534,6 +1538,9 @@ type Querier interface {
 	// Switch an inherited profile off for a project. Idempotent. The table's
 	// trigger refuses a project's own profile and another organization's.
 	PutProfileOverride(ctx context.Context, arg PutProfileOverrideParams) (int64, error)
+	// Idempotent: a step session that is created again (two servers overlapping)
+	// keeps one row.
+	PutSessionResources(ctx context.Context, arg PutSessionResourcesParams) error
 	PutSkillBundle(ctx context.Context, arg PutSkillBundleParams) error
 	// Switch an inherited skill off for a project. Idempotent. The table's
 	// trigger refuses a project's own skill and another organization's.

@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
 // SessionStepRunner is the engine's session layer (StepSessions) on the real
@@ -109,6 +110,12 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 	if title == "" {
 		title = defaultSessionTitle(project.Name)
 	}
+	// The pod limits (IMM-3094): the step's over its profile's over the image's.
+	var profRes runtime.Resources
+	if prof != nil {
+		profRes = resourcesOf(prof.MemoryLimit, prof.MemoryRequest, prof.CpuLimit)
+	}
+	p.resources = resolveResources(p.resources, profRes, l.Resources)
 	var row sqlc.Session
 	if prof != nil {
 		p.profile = profileLaunch(*prof)
@@ -134,6 +141,12 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 		return fmt.Errorf("create the session: %w", err)
 	}
 	defer a.listingChanged(project.ID, l.StartedBy)
+	if err := a.storeResources(ctx, row.ID, overlayResources(profRes, l.Resources)); err != nil {
+		if _, serr := a.q.SetSessionStatus(context.WithoutCancel(ctx), sqlc.SetSessionStatusParams{ID: row.ID, Generation: row.Generation, Status: SessionFailed}); serr != nil {
+			a.log.Warn("workflow step: mark an unstarted session failed", zap.Error(serr))
+		}
+		return fmt.Errorf("store the session's pod limits: %w", err)
+	}
 	a.inheritDefaultPermissionMode(ctx, row.ID, project.ID, l.StartedBy)
 	if _, _, err := a.runner.launchSession(row, p, l.Prompt, schema, nil, false, nil); err != nil {
 		if _, serr := a.q.SetSessionStatus(context.WithoutCancel(ctx), sqlc.SetSessionStatusParams{ID: row.ID, Generation: row.Generation, Status: SessionFailed}); serr != nil {

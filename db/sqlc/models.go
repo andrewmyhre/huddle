@@ -293,6 +293,9 @@ type Profile struct {
 	UpdatedBy      string
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
+	MemoryLimit    pgtype.Text
+	MemoryRequest  pgtype.Text
+	CpuLimit       pgtype.Text
 }
 
 type ProfileOverride struct {
@@ -703,6 +706,13 @@ type SessionReadCutoff struct {
 	Cutoff  pgtype.Timestamptz
 }
 
+type SessionResource struct {
+	SessionID     pgtype.UUID
+	MemoryLimit   pgtype.Text
+	MemoryRequest pgtype.Text
+	CpuLimit      pgtype.Text
+}
+
 type SessionSubscriptionShare struct {
 	SessionID pgtype.UUID
 	SharedBy  string
@@ -836,19 +846,22 @@ type WorkflowRunStep struct {
 }
 
 type WorkflowStep struct {
-	ID          pgtype.UUID
-	WorkflowID  pgtype.UUID
-	Name        string
-	Prompt      string
-	SkillName   string
-	Position    int32
-	CreatedBy   string
-	UpdatedBy   string
-	CreatedAt   pgtype.Timestamptz
-	UpdatedAt   pgtype.Timestamptz
-	CanvasX     pgtype.Float8
-	CanvasY     pgtype.Float8
-	ProfileName string
+	ID            pgtype.UUID
+	WorkflowID    pgtype.UUID
+	Name          string
+	Prompt        string
+	SkillName     string
+	Position      int32
+	CreatedBy     string
+	UpdatedBy     string
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+	CanvasX       pgtype.Float8
+	CanvasY       pgtype.Float8
+	ProfileName   string
+	MemoryLimit   pgtype.Text
+	MemoryRequest pgtype.Text
+	CpuLimit      pgtype.Text
 }
 
 type WorkflowStepAnswer struct {

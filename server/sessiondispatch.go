@@ -17,6 +17,7 @@ import (
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
+	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
 // Dispatch (IMM-2653, child B of IMM-2650; design docs/design/subagent-pods.md):
@@ -1181,6 +1182,8 @@ func (a *SessionAPI) dispatchChild(ctx context.Context, parent *sessionRun, req 
 	// IMM-2892).
 	if prof != nil {
 		p.profile = profileLaunch(*prof)
+		// Its pod limits (IMM-3094): the profile's over the image's.
+		p.resources = resolveResources(p.resources, p.profile.Resources, runtime.Resources{})
 	}
 	// Its personal-server calls act for whoever asked for the parent's turn
 	// that dispatched it, and the child's own message changes nothing
@@ -1216,6 +1219,12 @@ func (a *SessionAPI) dispatchChild(ctx context.Context, parent *sessionRun, req 
 		return nil, fmt.Errorf("create the sub-agent's conversation: %w", err)
 	}
 	row := sqlc.Session(created)
+	if err := a.storeResources(ctx, row.ID, p.profile.Resources); err != nil {
+		if _, serr := a.q.SetSessionStatus(context.WithoutCancel(ctx), sqlc.SetSessionStatusParams{ID: row.ID, Generation: row.Generation, Status: SessionFailed}); serr != nil {
+			a.log.Warn("session: mark an unstarted sub-agent failed", zap.Error(serr))
+		}
+		return nil, fmt.Errorf("store the sub-agent's pod limits: %w", err)
+	}
 	if mode != PermissionModeAsk {
 		// The parent's mode, never wider: copied from the parent, not read
 		// from the project's default.
