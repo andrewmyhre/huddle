@@ -73,6 +73,7 @@ type harnessImageTx interface {
 	UpdateHarnessImage(ctx context.Context, arg sqlc.UpdateHarnessImageParams) (sqlc.HarnessImage, error)
 	CountHarnessImageProjects(ctx context.Context, imageID pgtype.UUID) (int64, error)
 	DeleteHarnessImage(ctx context.Context, id pgtype.UUID) (int64, error)
+	CarryOverHarnessImageType(ctx context.Context, arg sqlc.CarryOverHarnessImageTypeParams) (int64, error)
 	InsertInstanceAuditEvent(ctx context.Context, arg sqlc.InsertInstanceAuditEventParams) error
 	LockProjectForImages(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	ListProjectImages(ctx context.Context, projectID pgtype.UUID) ([]sqlc.ListProjectImagesRow, error)

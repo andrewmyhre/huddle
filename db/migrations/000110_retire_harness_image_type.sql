@@ -1,6 +1,6 @@
 -- +goose Up
 
--- IMM-3109: the image type is retired. A catalog image's name is now a
+-- IMM-3109: the image type is retired (in two releases; this is the first). A catalog image's name is now a
 -- floating tag reference (<registry>/huddle-go-harness-<type>:main), the
 -- reference stays a digest, and an Admin moves it with Update to latest.
 --
@@ -24,13 +24,13 @@ FROM (
 WHERE h.id = c.id AND c.rn = 1 AND char_length(c.cand) <= 64
   AND NOT EXISTS (SELECT 1 FROM harness_images o WHERE o.name = c.cand AND o.id <> h.id);
 
-ALTER TABLE harness_images DROP CONSTRAINT harness_images_type_check;
-ALTER TABLE harness_images DROP COLUMN image_type;
+-- The image_type column stays for this release (IMM-3109): the API's startup
+-- carries each typed entry's deploy-built digest into its reference, then
+-- clears the type. A later migration drops the column once every environment
+-- has booted this release.
 
 -- +goose Down
 
--- The type column returns empty and the renamed names stay: the type is not
--- recoverable, and a name is only a label.
-ALTER TABLE harness_images ADD COLUMN image_type text;
-ALTER TABLE harness_images ADD CONSTRAINT harness_images_type_check
-    CHECK (image_type IS NULL OR image_type ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND char_length(image_type) <= 32);
+-- The renamed names stay: a name is only a label, and the old one is not
+-- recorded.
+SELECT 1;

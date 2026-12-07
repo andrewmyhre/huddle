@@ -239,6 +239,16 @@ func (t *memImageTx) DeleteHarnessImage(ctx context.Context, id pgtype.UUID) (in
 	return 0, nil
 }
 
+func (t *memImageTx) CarryOverHarnessImageType(_ context.Context, arg sqlc.CarryOverHarnessImageTypeParams) (int64, error) {
+	for i, h := range t.s.images {
+		if h.ID == arg.ID && h.ImageType.Valid && !h.Builtin {
+			t.s.images[i].Reference, t.s.images[i].ImageType, t.s.images[i].UpdatedBy = arg.Reference, pgtype.Text{}, "system"
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
 func (t *memImageTx) InsertInstanceAuditEvent(_ context.Context, arg sqlc.InsertInstanceAuditEventParams) error {
 	if t.m.failAudit {
 		return errors.New("audit write failed")
