@@ -70,7 +70,7 @@ function stub(over: Partial<WorkflowStepsRegistry> = {}): WorkflowStepsRegistry 
 	return reg;
 }
 
-const mount = (canManage: boolean, loadSkills?: () => Promise<string[] | null>, loadProfiles?: () => Promise<string[] | null>) =>
+const mount = (canManage: boolean, loadSkills?: () => Promise<{ names: string[]; complete: boolean } | null>, loadProfiles?: () => Promise<{ names: string[]; complete: boolean } | null>) =>
 	render(WorkflowSteps, { orgID: ORG, workflowID: WF, canManage, ...(loadSkills ? { loadSkills } : {}), ...(loadProfiles ? { loadProfiles } : {}) });
 async function row(name: string): Promise<HTMLElement> {
 	const list = await screen.findByRole('list', { name: 'Workflow steps' });
@@ -139,7 +139,7 @@ describe('the step list', () => {
 describe('adding a step', () => {
 	it('sends the trimmed name, the prompt, the non-blank answers and the skill, then reloads and says so', async () => {
 		const reg = stub();
-		mount(true, async () => ['code-review'], async () => ['reviewer']);
+		mount(true, async () => ({ names: ['code-review'], complete: true }), async () => ({ names: ['reviewer'], complete: true }));
 		await row('Code');
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		await fireEvent.input(field('Name'), { target: { value: '  Review ' } });
@@ -217,7 +217,7 @@ const options = (label: string) => [...field(label).querySelectorAll('option')].
 describe('the skill and profile pickers', () => {
 	it('are selects with None first and the loaded names, sorted and without repeats', async () => {
 		stub();
-		mount(true, async () => ['zeta', 'alpha', 'zeta'], async () => ['reviewer', 'coder']);
+		mount(true, async () => ({ names: ['zeta', 'alpha', 'zeta'], complete: true }), async () => ({ names: ['reviewer', 'coder'], complete: true }));
 		await row('Code');
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		await waitFor(() => expect(options('Skill (optional)')).toEqual(['None', 'alpha', 'zeta', 'Other…']));
@@ -229,7 +229,7 @@ describe('the skill and profile pickers', () => {
 
 	it('take a name that is not listed through Other, for a project’s own skill or profile', async () => {
 		const reg = stub();
-		mount(true, async () => ['alpha'], async () => ['coder']);
+		mount(true, async () => ({ names: ['alpha'], complete: true }), async () => ({ names: ['coder'], complete: true }));
 		await row('Code');
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		await waitFor(() => expect(options('Skill (optional)')).toContain('alpha'));
@@ -244,7 +244,7 @@ describe('the skill and profile pickers', () => {
 
 	it('keep a name that is no longer listed, marked as not in this organization, and save it unchanged', async () => {
 		const reg = stub();
-		mount(true, async () => ['alpha'], async () => ['reviewer']);
+		mount(true, async () => ({ names: ['alpha'], complete: true }), async () => ({ names: ['reviewer'], complete: true }));
 		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
 		await waitFor(() => expect(options('Skill (optional)')).toContain('issue-flow (not in this organization)'));
 		expect(options('Profile (optional)')).toContain('coder (not in this organization)');
@@ -268,7 +268,7 @@ describe('the skill and profile pickers', () => {
 
 	it('close Other when another step is edited', async () => {
 		stub({ list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', skill: 'alpha', profile: '', position: 1 })]) });
-		mount(true, async () => ['alpha'], async () => ['coder']);
+		mount(true, async () => ({ names: ['alpha'], complete: true }), async () => ({ names: ['coder'], complete: true }));
 		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
 		await waitFor(() => expect(options('Skill (optional)')).toContain('alpha'));
 		await fireEvent.change(field('Skill (optional)'), { target: { value: '__other__' } });
@@ -280,7 +280,7 @@ describe('the skill and profile pickers', () => {
 
 	it('show the current value without a mark while the lists load', async () => {
 		stub();
-		mount(true, () => new Promise<string[]>(() => {}), () => new Promise<string[]>(() => {}));
+		mount(true, () => new Promise<never>(() => {}), () => new Promise<never>(() => {}));
 		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
 		expect(field('Skill (optional)').value).toBe('issue-flow');
 		expect(options('Skill (optional)').join()).not.toContain('not in this organization');
@@ -598,5 +598,32 @@ describe('linking steps', () => {
 		mount(true);
 		await row('Code');
 		expect(document.querySelectorAll('select.target').length).toBe(4);
+	});
+
+	it('show no mark when only one tier was read (an Organization Admin who is not a global Admin)', async () => {
+		stub();
+		mount(true, async () => ({ names: ['alpha'], complete: false }), async () => ({ names: ['reviewer'], complete: false }));
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await waitFor(() => expect(options('Skill (optional)')).toContain('alpha'));
+		expect(options('Skill (optional)')).toEqual(['None', 'alpha', 'issue-flow', 'Other…']);
+		expect(options('Profile (optional)')).toEqual(['None', 'reviewer', 'coder', 'Other…']);
+		expect(field('Skill (optional)').value).toBe('issue-flow');
+	});
+
+	it('mark an unknown value when both tiers were read', async () => {
+		stub();
+		mount(true, async () => ({ names: ['alpha', 'beta'], complete: true }), async () => ({ names: ['reviewer'], complete: true }));
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await waitFor(() => expect(options('Skill (optional)')).toContain('issue-flow (not in this organization)'));
+	});
+
+	it('do not list a partial name typed in Other as an option', async () => {
+		stub();
+		mount(true, async () => ({ names: ['alpha'], complete: true }), async () => ({ names: ['coder'], complete: true }));
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await waitFor(() => expect(options('Skill (optional)')).toContain('alpha'));
+		await fireEvent.change(field('Skill (optional)'), { target: { value: '__other__' } });
+		await fireEvent.input(screen.getByLabelText('Skill (optional) name'), { target: { value: 'par' } });
+		expect(options('Skill (optional)').join()).not.toContain('par');
 	});
 });

@@ -26,31 +26,33 @@
 	 * Workflow Manager holds neither right, so that list is empty and the typed
 	 * name is the way in; a project's own skills resolve at run time.
 	 */
-	async function loadSkills(): Promise<string[] | null> {
+	async function loadSkills(): Promise<{ names: string[]; complete: boolean } | null> {
 		const tiers = [
 			...(organizationAccess(ctx.me).canManageSkills(ctx.org.id) ? [skillsRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [skillsRegistry({ tier: 'install' })] : [])
 		];
-		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())));
+		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())), tiers.length === 2);
 	}
 	/**
 	 * The names from the tiers that answered. No tier to ask (a Workflow Manager
 	 * may write workflows but not read the lists) is null, "unknown", not empty.
-	 * Every tier failing throws, so the field falls back to text.
+	 * Complete means both the organization and install tiers were asked and
+	 * answered; install names apply in every organization, so a partial list
+	 * cannot say a name is missing. Every tier failing throws, so the field falls back to text.
 	 */
-	function namesOf(results: PromiseSettledResult<{ name: string }[]>[]): string[] | null {
+	function namesOf(results: PromiseSettledResult<{ name: string }[]>[], both: boolean): { names: string[]; complete: boolean } | null {
 		if (results.length === 0) return null;
 		const ok = results.filter((r): r is PromiseFulfilledResult<{ name: string }[]> => r.status === 'fulfilled');
 		if (ok.length === 0) throw new Error('lists unavailable');
-		return ok.flatMap((r) => r.value.map((x) => x.name));
+		return { names: ok.flatMap((r) => r.value.map((x) => x.name)), complete: both && ok.length === results.length };
 	}
 	/** The names a step's profile picker offers, by the same rule as the skills. */
-	async function loadProfiles(): Promise<string[] | null> {
+	async function loadProfiles(): Promise<{ names: string[]; complete: boolean } | null> {
 		const tiers = [
 			...(organizationAccess(ctx.me).canManageProfiles(ctx.org.id) ? [profilesRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [profilesRegistry({ tier: 'install' })] : [])
 		];
-		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())));
+		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())), tiers.length === 2);
 	}
 	const back = $derived(`${organizationHref(org)}/workflows`);
 
