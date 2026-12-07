@@ -52,7 +52,7 @@ func stepStartNotices(snap WorkflowRunSnapshot, inputs map[string]string, step *
 		var in []WorkflowNoticeInput
 		for _, d := range snap.Inputs {
 			if v, ok := inputs[d.Name]; ok && v != "" {
-				in = append(in, WorkflowNoticeInput{Label: d.Label, Value: cutRunes(v, maxNoticeInputValue)})
+				in = append(in, WorkflowNoticeInput{Label: d.Label, Value: v})
 			}
 		}
 		out = append(out, SessionNotice{
@@ -73,37 +73,46 @@ func stepAnsweredNotice(snap WorkflowRunSnapshot, step *RunSnapshotStep, answer 
 	if answer == "" {
 		answer = "Any"
 	}
-	answer = cutRunes(answer, maxNoticeAnswer)
 	w := &WorkflowNotice{Workflow: snap.Name, Step: step.Name, Answer: answer}
-	text := "Answer: " + answer
 	if next != nil {
 		w.NextStep = next.Name
-		text += ", next: " + next.Name
-	} else {
-		text += ", the run ends"
 	}
-	return SessionNotice{Code: NoticeWorkflowStepAnswered, Text: text, Workflow: w}
+	return SessionNotice{Code: NoticeWorkflowStepAnswered, Text: answeredText(w), Workflow: w}
+}
+
+// answeredText is the text of an answered notice, from its fields.
+func answeredText(w *WorkflowNotice) string {
+	if w.NextStep != "" {
+		return "Answer: " + w.Answer + ", next: " + w.NextStep
+	}
+	return "Answer: " + w.Answer + ", the run ends"
+}
+
+// finishedText is the text of a run-finished notice, from its fields.
+func finishedText(w *WorkflowNotice) string {
+	text := "Workflow run " + w.Outcome + ": " + w.Workflow
+	if w.Reason != "" {
+		text += " (" + w.Reason + ")"
+	}
+	return text
 }
 
 // runFinishedNotice: status is the run's final status (finished, failed or
 // cancelled); the reason is kept for the last two.
 func runFinishedNotice(name, status, reason string, stepsRun int) SessionNotice {
-	outcome := status
-	text := "Workflow run " + outcome + ": " + name
-	if outcome == RunFinished {
+	if status == RunFinished {
 		reason = ""
-	} else if reason = cutRunes(reason, maxNoticeReason); reason != "" {
-		text += " (" + reason + ")"
 	}
-	return SessionNotice{
-		Code: NoticeWorkflowRunFinished, Text: text,
-		Workflow: &WorkflowNotice{Workflow: name, Outcome: outcome, StepsRun: stepsRun, Reason: reason},
-	}
+	w := &WorkflowNotice{Workflow: name, Outcome: status, StepsRun: stepsRun, Reason: reason}
+	return SessionNotice{Code: NoticeWorkflowRunFinished, Text: finishedText(w), Workflow: w}
 }
 
 // scrubbed is n with every text of it passed through scrub, the secret
 // scrubbing a session's stored events get: a notice carries run inputs, a
-// step's answer and a failure reason, any of which can hold a secret.
+// step's answer and a failure reason, any of which can hold a secret. The
+// caps apply after the redaction, so a secret that straddles a cap is
+// redacted whole first; the text of an answered or finished notice is then
+// rebuilt from the capped fields.
 func (n SessionNotice) scrubbed(scrub labScrubber) SessionNotice {
 	n.Text = scrub.text(n.Text)
 	if n.Workflow == nil {
@@ -116,9 +125,17 @@ func (n SessionNotice) scrubbed(scrub labScrubber) SessionNotice {
 	if w.Inputs != nil {
 		in := make([]WorkflowNoticeInput, len(w.Inputs))
 		for i, x := range w.Inputs {
-			in[i] = WorkflowNoticeInput{Label: scrub.text(x.Label), Value: scrub.text(x.Value)}
+			in[i] = WorkflowNoticeInput{Label: scrub.text(x.Label), Value: cutRunes(scrub.text(x.Value), maxNoticeInputValue)}
 		}
 		w.Inputs = in
+	}
+	switch n.Code {
+	case NoticeWorkflowStepAnswered:
+		w.Answer = cutRunes(w.Answer, maxNoticeAnswer)
+		n.Text = answeredText(&w)
+	case NoticeWorkflowRunFinished:
+		w.Reason = cutRunes(w.Reason, maxNoticeReason)
+		n.Text = finishedText(&w)
 	}
 	n.Workflow = &w
 	return n
