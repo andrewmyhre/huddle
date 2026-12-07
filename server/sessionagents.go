@@ -78,6 +78,10 @@ const agentAlreadyStopping = "the sub-agent was already being stopped by someone
 // arrived; nothing was stopped and its result is delivered as usual.
 const agentAlreadyEnding = "the sub-agent was already ending, so nothing more was stopped. Its result arrives as a [Sub-agent finished] message as usual."
 
+// agentCancelledAfterWait answers a stop of a child someone else was already
+// ending or stopping, when it had not ended after the wait and was cancelled.
+const agentCancelledAfterWait = "the sub-agent was already ending or being stopped by someone else, but it had not ended in time, so it was cancelled."
+
 // stopAgentSent is what the answer to stop_agent says of a child it stopped.
 const stopAgentSent = "the sub-agent was stopped. Its result will not arrive as a [Sub-agent finished] message."
 
@@ -543,8 +547,10 @@ func (r *sessionRun) readAgent(sid string) *harnessv1.AgentsResult {
 
 // stopAgent stops the caller's child sid the way a parent's stop stops its
 // children (requestStop, cascading to the child's own children) and waits, as
-// far as the stop bound allows, for its run to end. The child is marked first,
-// so its result is not delivered to the parent as a new message.
+// far as the stop bound allows, for its run to end. The stop is accepted and
+// the child marked in one step under the child's lock (requestStopMarked), so
+// a stopped child's result is not delivered to the parent as a new message,
+// and a child a person already stopped is not marked.
 func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 	ch := r.c.agents.find(r.idStr, sid)
 	if ch == nil {
@@ -554,6 +560,7 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 	run := ch.run
 	r.c.agents.mu.Unlock()
 	var note string
+	cancelled := false
 	verdict := stopFinished
 	if run != nil {
 		// The stop is accepted and the mark set in one step under the
@@ -570,6 +577,7 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 			note = stopAgentSent
 		case <-t.C:
 			run.cancel()
+			cancelled = true
 			r.log.Error("session: a sub-agent did not stop in time", zap.String("child_id", sid))
 			note = "the stop was requested but the sub-agent had not ended in time; it was cancelled. " + stopAgentSent
 		}
@@ -578,12 +586,18 @@ func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 		case verdict == stopAlreadyEnding:
 			// Closing normally when the stop arrived: nothing was stopped.
 			note = agentAlreadyEnding
+			if cancelled {
+				note = agentCancelledAfterWait
+			}
 		case !run.stoppedOutcome():
 			// It ended on its own as the stop arrived: its result stands and
 			// is delivered as usual.
 			note = agentFinishedFirst
 		case verdict == stopAlreadyStopping:
 			note = agentAlreadyStopping
+			if cancelled {
+				note = agentCancelledAfterWait
+			}
 		}
 	}
 	info, _, _ := r.c.childInfo(ch)

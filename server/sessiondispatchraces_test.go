@@ -290,6 +290,12 @@ func TestStopAgentOfAClosingChildSaysItIsEnding(t *testing.T) {
 	child.mu.Lock()
 	child.closing = true
 	child.mu.Unlock()
+	// The closing child ends within the wait, so stop_agent is not timed out
+	// into a cancel.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		child.cancel()
+	}()
 	res := parent.stopAgent(id)
 	if res.GetText() != agentAlreadyEnding {
 		t.Fatalf("note = %q", res.GetText())
@@ -299,11 +305,11 @@ func TestStopAgentOfAClosingChildSaysItIsEnding(t *testing.T) {
 	}
 }
 
-// TestNestedStopAgentAndGrandchildFinishDoNotDeadlock: the parent stops its
-// child with stop_agent while the child's dispatch of a grandchild finishes.
-// Kills: agentRegistry.mu held while a run's mu is taken (the two orders
-// deadlock; the timeout fails the test).
-func TestNestedStopAgentAndGrandchildFinishDoNotDeadlock(t *testing.T) {
+// TestNestedStopAgentAndGrandchildFinishComplete: the parent stops its child
+// with stop_agent while the child's dispatch of a grandchild finishes. A smoke
+// test of the nested flow only (timing based, no lock cycle in either order);
+// the lock rule is pinned by TestStoppedChildOutcomeHoldsNoRegistryLockOnRunLock.
+func TestNestedStopAgentAndGrandchildFinishComplete(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchRig(t)
 	rig.recordDeliveries()
@@ -337,5 +343,65 @@ func TestNestedStopAgentAndGrandchildFinishDoNotDeadlock(t *testing.T) {
 	case <-done:
 	case <-time.After(loadFactor * 20 * time.Second):
 		t.Fatal("deadlock: stop_agent and the grandchild's finish did not complete")
+	}
+}
+
+// TestStoppedChildOutcomeHoldsNoRegistryLockOnRunLock: while
+// stoppedChildOutcome waits for a finished child run's mu, agentRegistry.mu is
+// free (the lock rule at the top of sessionagents.go).
+// Kills: agentRegistry.mu held across run.stoppedOutcome().
+func TestStoppedChildOutcomeHoldsNoRegistryLockOnRunLock(t *testing.T) {
+	t.Parallel()
+	g := &agentRegistry{}
+	run := &sessionRun{finished: make(chan struct{})}
+	close(run.finished)
+	g.add("parent", &dispatchedChild{id: "child", run: run})
+	g.markStopped("child")
+
+	run.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			run.mu.Unlock()
+		}
+	}()
+	result := make(chan bool, 1)
+	go func() { result <- g.stoppedChildOutcome("parent", "child") }()
+
+	// The goroutine is blocked on run.mu once it has not returned and the
+	// registry lock has been released; poll the registry lock for that.
+	deadline := time.Now().Add(loadFactor * 5 * time.Second)
+	for {
+		if g.mu.TryLock() {
+			g.mu.Unlock()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agentRegistry.mu is held while stoppedChildOutcome waits for the run's mu")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Let the goroutine reach run.mu, then check again: it must still be
+	// blocked and the registry free.
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-result:
+		t.Fatal("stoppedChildOutcome returned without the run's mu")
+	default:
+	}
+	if !g.mu.TryLock() {
+		t.Fatal("agentRegistry.mu is held while stoppedChildOutcome waits for the run's mu")
+	}
+	g.mu.Unlock()
+
+	run.mu.Unlock()
+	locked = false
+	select {
+	case stopped := <-result:
+		if stopped {
+			t.Error("a finished child with no stop is not a stopped outcome")
+		}
+	case <-time.After(loadFactor * 5 * time.Second):
+		t.Fatal("stoppedChildOutcome did not finish after the run's mu was released")
 	}
 }
