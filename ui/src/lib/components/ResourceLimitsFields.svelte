@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { getResourceCeiling } from '$lib/api';
+	import { getMe, getResourceCeiling, isGlobalAdmin } from '$lib/api';
 	import { ceilingHint, type ResourceLimits } from '$lib/api/resourceLimits';
 
 	/**
@@ -21,6 +21,8 @@
 	// server's 422 explains a value that is too high; a failed read is not an error here.
 	onMount(async () => {
 		try {
+			// Only the global Admin may read the ceiling; asking as anyone else is a 403 on every mount.
+			if (!isGlobalAdmin(await getMe())) return;
 			ceiling = await getResourceCeiling();
 		} catch {
 			ceiling = null;

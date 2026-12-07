@@ -29,11 +29,7 @@ type GetInstallResourceCeilingRow struct {
 func (q *Queries) GetInstallResourceCeiling(ctx context.Context) (GetInstallResourceCeilingRow, error) {
 	row := q.db.QueryRow(ctx, getInstallResourceCeiling)
 	var i GetInstallResourceCeilingRow
-	err := row.Scan(
-		&i.MemoryLimit,
-		&i.MemoryRequest,
-		&i.CpuLimit,
-	)
+	err := row.Scan(&i.MemoryLimit, &i.MemoryRequest, &i.CpuLimit)
 	return i, err
 }
 
@@ -56,10 +52,6 @@ type SetInstallResourceCeilingParams struct {
 // NULL clears a field's ceiling. Writes only the ceiling columns, so the
 // install default provider and permission mode (the same row) are kept.
 func (q *Queries) SetInstallResourceCeiling(ctx context.Context, arg SetInstallResourceCeilingParams) error {
-	_, err := q.db.Exec(ctx, setInstallResourceCeiling,
-		arg.MemoryLimit,
-		arg.MemoryRequest,
-		arg.CpuLimit,
-	)
+	_, err := q.db.Exec(ctx, setInstallResourceCeiling, arg.MemoryLimit, arg.MemoryRequest, arg.CpuLimit)
 	return err
 }

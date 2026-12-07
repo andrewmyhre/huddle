@@ -19,6 +19,7 @@ import {
 	listInstallProviders,
 	getInstallDefault,
 	listHarnessImageAudit,
+	getResourceCeiling,
 	createHarnessImage,
 	patchHarnessImage,
 	deleteHarnessImage,
@@ -56,6 +57,8 @@ vi.mock('$lib/api', async (importOriginal) => {
 		listInstallProviders: vi.fn(),
 		getInstallDefault: vi.fn(),
 		listHarnessImageAudit: vi.fn(),
+		getResourceCeiling: vi.fn(),
+		setResourceCeiling: vi.fn(),
 		createHarnessImage: vi.fn(),
 		patchHarnessImage: vi.fn(),
 		deleteHarnessImage: vi.fn(),
@@ -570,6 +573,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 	const deleteMock = vi.mocked(deleteHarnessImage);
 
 	beforeEach(() => {
+		vi.mocked(getResourceCeiling).mockResolvedValue({ memory_limit: '', memory_request: '', cpu_limit: '' });
 		listMock.mockResolvedValue([stock, coding]);
 		auditMock.mockResolvedValue([
 			{ id: 'a1', kind: 'image', action: 'create', subject: `coding (img-coding)`, detail: coding.reference, actor: 'admin-sub', at: '2026-11-19T10:00:00Z' }
