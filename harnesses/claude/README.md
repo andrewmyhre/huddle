@@ -308,7 +308,7 @@ project's `.claude/settings.json` (`apiKeyHelper`, `env`) is never loaded.
   would share this pod's one memory limit. In their place each query gets an
   in-process MCP server `huddle` (`src/dispatch.ts`, `createSdkMcpServer`)
   with one tool, `dispatch_agent(prompt, agent_type?, description?, image?, model?, provider?, profile?, background?)`,
-  so the model calls `mcp__huddle__dispatch_agent`. The tool description says
+  so the model calls `mcp__huddle__dispatch_agent`. The tool description says `dispatch_agent` is registered with `annotations: { readOnlyHint: true }` (IMM-3110): the CLI runs a turn's tool calls together only for a concurrency-safe tool, which for an MCP tool is that hint, so without it three dispatches in one turn ran one at a time.
   that a child's `/repos` is private to its pod (IMM-3099): a child that
   changed code there pushes its branch to `origin` before it ends and reports
   the branch and head, and the parent runs `git fetch`. A call sends

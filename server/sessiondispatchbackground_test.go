@@ -705,3 +705,37 @@ func TestUnsetCallInterruptedBeforeItsAnswerDeliversOnce(t *testing.T) {
 }
 
 var trueV = true
+
+// TestParallelThreeBackgroundDispatchesLaunchTogether (IMM-3110): three
+// background requests of one turn, sent back to back, each reach the launcher
+// while the others' launches are still held, and every one is answered with
+// its own child once the launches go. Nothing in the server serializes them,
+// so one dispatch cannot wait for another's launch.
+func TestParallelThreeBackgroundDispatchesLaunchTogether(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	rig.gate = make(chan struct{})
+	rig.releaseGateOnCleanup(t)
+	parent, ps := rig.parentRun(t)
+
+	ids := []string{"d1", "d2", "d3"}
+	for _, id := range ids {
+		sendBackground(ps, id, "work "+id)
+	}
+	waitUntil(t, "all three launches in flight at once", func() bool { return rig.requestCount() == 3 })
+	for _, id := range ids {
+		if ps.dispatchResult(id) != nil {
+			t.Fatalf("%s answered while its launch was held", id)
+		}
+	}
+	rig.openGate()
+	seen := map[string]bool{}
+	for _, id := range ids {
+		res := ps.waitResult(t, id)
+		if res.GetError() != "" || res.GetChildSessionId() == "" || seen[res.GetChildSessionId()] {
+			t.Fatalf("result %s = %+v, want its own child and no error", id, res)
+		}
+		seen[res.GetChildSessionId()] = true
+	}
+	rig.reservationsClear(t, parent)
+}

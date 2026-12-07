@@ -156,6 +156,17 @@ describe('the agent tools', () => {
     expect(names(createDispatchServer(d))).toEqual(['dispatch_agent']);
   });
 
+  it('dispatch_agent is annotated readOnlyHint so the CLI runs a turn\'s dispatch calls concurrently (IMM-3110)', () => {
+    // The CLI runs a tool's calls in one turn together only when isConcurrencySafe
+    // is true, which for an MCP tool is annotations.readOnlyHint. Without it three
+    // dispatch_agent calls of one turn run one after another.
+    const { broker } = rig();
+    const reg = (createDispatchServer(new DispatchBroker(() => true), broker).instance as unknown as { _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }> })._registeredTools;
+    expect(reg['dispatch_agent']?.annotations?.readOnlyHint).toBe(true);
+    // stop_agent changes state and is not marked.
+    expect(reg['stop_agent']?.annotations?.readOnlyHint).not.toBe(true);
+  });
+
   it('an error outcome is an isError tool result and an ok one is not', async () => {
     const { broker } = rig();
     const [list, read] = agentTools(broker) as unknown as Array<{ handler: (a: unknown, e: unknown) => Promise<unknown> }>;
