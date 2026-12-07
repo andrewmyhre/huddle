@@ -78,23 +78,24 @@ describe('the phone thread is the stream and one composer (IMM-3104)', () => {
 });
 
 describe('the agent switcher (IMM-3104)', () => {
-	it('names the showing agent, badges the running ones, and opens a menu of Main and each child with its status', async () => {
+	it('names the showing agent, badges the running ones, and discloses a list of Main and each child with its status', async () => {
 		narrow.current = true;
 		const ctrl = session({ dispatched_children: kids });
 		thread(ctrl);
 		render(AgentSwitcher);
 		const button = screen.getByRole('button', { name: 'Agent: Main, 1 running' });
-		expect(button.getAttribute('aria-haspopup')).toBe('menu');
+		expect(button.getAttribute('aria-controls')).toBe('agent-switcher-list');
 		expect(screen.getByTestId('agent-switcher-badge').textContent).toBe('1');
 		await fireEvent.click(button);
-		const menu = screen.getByRole('menu', { name: 'Agents' });
-		expect(within(menu).getByRole('menuitemradio', { name: 'Main' }).getAttribute('aria-checked')).toBe('true');
-		expect(within(menu).getByRole('menuitemradio', { name: /^coder\s*, running$/  })).toBeTruthy();
-		expect(within(menu).getByRole('menuitemradio', { name: /^reviewer\s*, idle$/  })).toBeTruthy();
-		await fireEvent.click(within(menu).getByRole('menuitemradio', { name: /^coder\s*, running$/  }));
+		const menu = screen.getByRole('list', { name: 'Agents' });
+		expect(screen.getByRole('button', { name: /^Agent: / }).getAttribute('aria-expanded')).toBe('true');
+		expect(within(menu).getByRole('button', { name: 'Main' }).getAttribute('aria-current')).toBe('true');
+		expect(within(menu).getByRole('button', { name: /^coder\s*, running$/  })).toBeTruthy();
+		expect(within(menu).getByRole('button', { name: /^reviewer\s*, idle$/  })).toBeTruthy();
+		await fireEvent.click(within(menu).getByRole('button', { name: /^coder\s*, running$/  }));
 		expect(screen.getByTestId('agent-panel')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Agent: coder, 1 running' })).toBeTruthy();
-		expect(screen.queryByRole('menu')).toBeNull();
+		expect(screen.queryByRole('list', { name: 'Agents' })).toBeNull();
 		ctrl.destroy();
 	});
 
@@ -112,15 +113,28 @@ describe('the agent switcher (IMM-3104)', () => {
 });
 
 describe('the toolbar folds into the composer (IMM-3104)', () => {
-	it('puts Stop in Send\'s place while a turn runs, with the context as a ring on it', () => {
+	it('shows Stop in the ringed action slot while a turn runs and the field is empty', () => {
 		const ctrl = session();
 		ctrl.session!.messages = [running];
 		render(FollowUpBox, { ctrl, s: ctrl.session!, compact: true });
 		const slot = screen.getByTestId('composer-action');
 		expect(within(slot).getByRole('button', { name: 'Stop turn' })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
 		expect(slot.classList.contains('ringed')).toBe(true);
 		expect(slot.style.getPropertyValue('--ring')).toBe('180deg');
+		ctrl.destroy();
+	});
+
+	it('shows Send, still ringed, once text is typed during a turn, and it queues', async () => {
+		const ctrl = session();
+		ctrl.session!.messages = [running];
+		const send = vi.spyOn(ctrl, 'sendFollowUp').mockResolvedValue(undefined as never);
+		ctrl.followUp = 'and then this';
+		render(FollowUpBox, { ctrl, s: ctrl.session!, compact: true });
+		const slot = screen.getByTestId('composer-action');
+		expect(slot.classList.contains('ringed')).toBe(true);
+		expect(within(slot).queryByRole('button', { name: 'Stop turn' })).toBeNull();
+		await fireEvent.click(within(slot).getByRole('button', { name: 'Send' }));
+		expect(send).toHaveBeenCalledOnce();
 		ctrl.destroy();
 	});
 
@@ -183,6 +197,30 @@ describe('one participants control (IMM-3104)', () => {
 		expect(within(agents).getByText('coder')).toBeTruthy();
 		expect(within(panel).getByRole('link', { name: 'Manage people' }).getAttribute('href')).toBe('/?session=c-1&tab=participants');
 		expect(within(agents).getByRole('button', { name: 'Show agent tree' })).toBeTruthy();
+		ctrl.destroy();
+		people.destroy();
+	});
+});
+
+describe('the menus close on their own (IMM-3104)', () => {
+	it('closes the agent list on a press outside, and the people panel on focus leaving', async () => {
+		narrow.current = true;
+		const ctrl = session({ dispatched_children: kids });
+		thread(ctrl);
+		render(AgentSwitcher);
+		await fireEvent.click(screen.getByTestId('agent-switcher-button'));
+		expect(screen.getByTestId('agent-switcher-menu')).toBeTruthy();
+		await fireEvent.pointerDown(document.body);
+		expect(screen.queryByTestId('agent-switcher-menu')).toBeNull();
+		cleanup();
+		const people = new ParticipantsController('p', 'c-1', {} as never);
+		render(PeopleMenu, { people, href: '/x', current: true });
+		const button = screen.getByTestId('people-menu-button');
+		expect(button.getAttribute('aria-current')).toBe('page');
+		await fireEvent.click(button);
+		expect(screen.getByTestId('people-menu-panel')).toBeTruthy();
+		await fireEvent.focusOut(screen.getByTestId('people-menu'), { relatedTarget: document.body });
+		expect(screen.queryByTestId('people-menu-panel')).toBeNull();
 		ctrl.destroy();
 		people.destroy();
 	});

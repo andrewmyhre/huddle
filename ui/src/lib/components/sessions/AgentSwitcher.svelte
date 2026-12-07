@@ -4,11 +4,25 @@
 	/**
 	 * The agent switcher on a phone's session name (IMM-3104): "Main ▾" opens a menu of Main and each sub-agent session
 	 * with its status, in place of the agent tabs row. A badge counts the background agents running. It is a button
-	 * that opens a menu of buttons, so the keyboard needs only Tab and Escape.
+	 * that discloses a list of buttons (the showing agent has aria-current), so the keyboard needs only Tab and Escape. It closes on
+	 * Escape, a press outside and focus moving out, and focus goes into the list when it opens.
 	 */
 	const chrome = $derived(sessionChrome.current);
 	let open = $state(false);
 	let button: HTMLButtonElement | undefined = $state();
+	let root: HTMLElement | undefined = $state();
+	let list: HTMLElement | undefined = $state();
+
+	$effect(() => {
+		if (open) list?.querySelector<HTMLElement>('[aria-current="true"], button')?.focus();
+	});
+	function outside(e: Event) {
+		if (open && root && !root.contains(e.target as Node)) open = false;
+	}
+	function onfocusout(e: FocusEvent) {
+		const to = e.relatedTarget as Node | null;
+		if (open && to && root && !root.contains(to)) open = false;
+	}
 
 	function pick(id: string | null) {
 		chrome?.select(id);
@@ -24,16 +38,17 @@
 	}
 </script>
 
+<svelte:window onpointerdown={outside} />
 {#if chrome}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="switcher" data-testid="agent-switcher" {onkeydown}>
+	<div class="switcher" data-testid="agent-switcher" bind:this={root} {onkeydown} {onfocusout}>
 		<button
 			type="button"
 			bind:this={button}
 			class="trigger"
 			data-testid="agent-switcher-button"
-			aria-haspopup="menu"
 			aria-expanded={open}
+			aria-controls="agent-switcher-list"
 			aria-label="Agent: {chrome.activeLabel}{chrome.running > 0 ? `, ${chrome.running} running` : ''}"
 			onclick={() => (open = !open)}
 		>
@@ -42,15 +57,15 @@
 			{#if chrome.running > 0}<span class="badge" data-testid="agent-switcher-badge" aria-hidden="true">{chrome.running}</span>{/if}
 		</button>
 		{#if open}
-			<ul class="menu" role="menu" aria-label="Agents" data-testid="agent-switcher-menu">
-				<li role="none">
-					<button type="button" role="menuitemradio" aria-checked={chrome.active === null} onclick={() => pick(null)}>
+			<ul class="menu" id="agent-switcher-list" bind:this={list} aria-label="Agents" data-testid="agent-switcher-menu">
+				<li>
+					<button type="button" aria-current={chrome.active === null ? 'true' : undefined} onclick={() => pick(null)}>
 						<span class="pip" aria-hidden="true"></span>Main
 					</button>
 				</li>
 				{#each chrome.agents as a (a.id)}
-					<li role="none">
-						<button type="button" role="menuitemradio" aria-checked={chrome.active === a.id} data-agent-id={a.id} onclick={() => pick(a.id)}>
+					<li>
+						<button type="button" aria-current={chrome.active === a.id ? 'true' : undefined} data-agent-id={a.id} onclick={() => pick(a.id)}>
 							<span class="pip {a.status}" aria-hidden="true"></span>{a.label}<span class="visually-hidden">{`, ${a.status}`}</span>
 						</button>
 					</li>
@@ -136,7 +151,7 @@
 		cursor: pointer;
 	}
 
-	.menu button[aria-checked='true'] {
+	.menu button[aria-current='true'] {
 		font-weight: 600;
 		background: color-mix(in srgb, var(--accent) 14%, transparent);
 	}
