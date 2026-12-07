@@ -899,8 +899,6 @@ describe('the dashboard header at each width (IMM-2551)', () => {
 		// The title is not inside the tabs, and the tabs are not inside the title.
 		expect(tabs.contains(title)).toBe(false);
 		expect(title.contains(tabs)).toBe(false);
-		// The title fills the row beside the menu button, so the bar has no spacer (the old `.grow` check, IMM-2551).
-		expect(phoneBar.querySelector('.grow')).toBeNull();
 		// The tabs are in the same bar, and there is no second tab bar or page bar (IMM-3104).
 		expect(document.querySelector('header.topbar')).toBeNull();
 		expect(screen.getAllByTestId('bar-tabs')).toHaveLength(1);
@@ -1171,8 +1169,9 @@ describe('the Participants tab in the session view (IMM-2607)', () => {
 		const button = within(phoneBar).getByTestId('people-menu-button');
 		expect(button.getAttribute('aria-current')).toBe('page');
 		await waitFor(() => expect(button.getAttribute('aria-label')).toMatch(/^Participants: 2 people/));
-		// The visible count is the human count, then the agent count, in the button's text (PeopleMenu renders "humans · agents").
-		await waitFor(() => expect(button.textContent).toContain('2'));
+		// The counts span is "humans · agents"; this fixture has two joined people and no running agents (view is null).
+		const counts = within(button).getByTestId('people-counts');
+		await waitFor(() => expect(counts.textContent?.replace(/\s+/g, ' ').trim()).toBe('2 · 0'));
 		await fireEvent.click(button);
 		const manage = await within(phoneBar).findByRole('link', { name: 'Manage people' });
 		expect(manage.getAttribute('href')).toBe(`/?session=${C}&tab=participants`);

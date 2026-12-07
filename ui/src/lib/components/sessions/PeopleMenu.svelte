@@ -77,7 +77,7 @@
 		<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"
 			><circle cx="9" cy="8" r="3.2" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" /><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.4c1.8.9 3 2.9 3 5.6" /></svg
 		>
-		<span class="counts" aria-hidden="true">{humans ?? '-'} · {agents}</span>
+		<span class="counts" data-testid="people-counts" aria-hidden="true">{humans ?? '-'} · {agents}</span>
 	</button>
 	{#if open}
 		<div class="panel" id="people-menu-panel" bind:this={panel} data-testid="people-menu-panel">
