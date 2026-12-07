@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -352,5 +353,47 @@ func TestCreateChildSessionStoresItsProfileWithTheRow(t *testing.T) {
 	id.Valid = true
 	if _, err := f.q.GetSessionProfile(ctx, id); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("a refused create left a profile row: err = %v", err)
+	}
+}
+
+// TestMigration107RestoresSingleReplyOnChildren: a child IMM-3101 reopened
+// (single_reply false) goes back to single-reply, a root and a child already
+// single-reply are untouched, and running it again changes nothing.
+func TestMigration107RestoresSingleReplyOnChildren(t *testing.T) {
+	t.Parallel()
+	f := newActivityFixture(t)
+	ctx := context.Background()
+	root := f.add(t, 1, f.pa1, "idle", "m", 1)
+	reopened, err := f.child(t, 2, f.pa1, root, "stopped", "toolu_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := f.child(t, 3, f.pa1, root, "stopped", "toolu_2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET single_reply = false WHERE id = ANY ($1)`, []pgtype.UUID{reopened.ID, kept.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET single_reply = true WHERE id = $1`, kept.ID); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile("migrations/000107_children_single_reply.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := strings.SplitN(strings.SplitN(string(body), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
+	for i := 0; i < 2; i++ {
+		if _, err := f.pool.Exec(ctx, up); err != nil {
+			t.Fatalf("run %d: %v", i+1, err)
+		}
+		for name, id := range map[string]pgtype.UUID{"reopened child": reopened.ID, "kept child": kept.ID} {
+			if c, err := f.q.GetSession(ctx, id); err != nil || !c.SingleReply {
+				t.Errorf("run %d: %s single_reply = %v (%v), want true", i+1, name, c.SingleReply, err)
+			}
+		}
+		if c, err := f.q.GetSession(ctx, root); err != nil || c.SingleReply {
+			t.Errorf("run %d: root single_reply = %v (%v), want false", i+1, c.SingleReply, err)
+		}
 	}
 }

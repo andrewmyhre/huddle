@@ -86,3 +86,32 @@ func TestDispatchedChildStaysFinished(t *testing.T) {
 		t.Errorf("the parent's harness got %d prompts, want 2 (its task and the one result)", n)
 	}
 }
+
+// TestBlockingDispatchedChildStaysFinished (IMM-3108): on the blocking
+// dispatch_agent path the parent gets the result as the call's answer, and the
+// child stays stopped and single_reply; resume and send are refused with 409.
+// Kills: clearing single_reply when a blocking result is handed over.
+func TestBlockingDispatchedChildStaysFinished(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchAPIRig(t, nil)
+	sendDispatch(rig.ps, "d1", "work")
+	if res := rig.ps.waitResult(t, "d1"); res.GetError() != "" {
+		t.Fatalf("blocking dispatch error: %s", res.GetError())
+	}
+	cid := uuidString(rig.child(t).ID)
+	waitUntil(t, "the child's run to end", func() bool { return rig.api.runner.activeSession(cid) == nil })
+	waitUntil(t, "the child stopped", func() bool { return rig.child(t).Status == SessionStopped })
+	if !rig.child(t).SingleReply {
+		t.Error("the finished child is no longer single-reply")
+	}
+	launched := len(rig.launcher.all())
+	if rec := rig.resumeConv(t, cid); rec.Code != http.StatusConflict {
+		t.Errorf("resume of a finished child = %d: %s, want 409", rec.Code, rec.Body)
+	}
+	if rec := rig.send(t, cid, "more"); rec.Code != http.StatusConflict {
+		t.Errorf("send to a finished child = %d: %s, want 409", rec.Code, rec.Body)
+	}
+	if n := len(rig.launcher.all()); n != launched {
+		t.Errorf("a refused resume or send launched %d harnesses", n-launched)
+	}
+}
