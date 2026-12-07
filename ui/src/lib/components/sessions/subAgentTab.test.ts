@@ -245,6 +245,31 @@ describe('the follow-up box under a sub-agent tab', () => {
 		expect(vi.mocked(sendSessionMessage)).not.toHaveBeenCalled();
 	});
 
+	it('says the reply is being delivered for a stopped sub-agent whose first turn completed but is still single-reply', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'stopped', summary: { turns: 1 } } as never;
+		await openKid(kid);
+		const note = screen.getByTestId('single-reply-note');
+		expect(note.textContent).toContain('being delivered');
+		expect(note.textContent).not.toContain('ended before it replied');
+		expect(screen.queryByLabelText('Follow-up')).toBeNull();
+	});
+
+	it('says it ended before it replied for a stopped sub-agent with no completed turn', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'stopped', summary: { turns: 0 } } as never;
+		await openKid(kid);
+		expect(screen.getByTestId('single-reply-note').textContent).toContain('ended before it replied');
+	});
+
+	it('shows the composer for an opened sub-agent that is idle after its reply', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, parent_session_id: 'c-1', status: 'idle', summary: { turns: 1 } } as never;
+		await openKid(kid);
+		expect(screen.queryByTestId('single-reply-note')).toBeNull();
+		expect(screen.getByLabelText('Follow-up')).toBeTruthy();
+	});
+
 	it('shows the composer once the sub-agent has replied, and Resume when it is stopped', async () => {
 		const kid = childOf([ev(1, 'child-main', 'child words')]);
 		kid.session!.session = { ...kid.session!.session, parent_session_id: 'c-1', status: 'stopped' } as never;

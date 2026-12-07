@@ -130,6 +130,9 @@
 			<p class="failed-note" data-testid="single-reply-note">This conversation takes one message.</p>
 		{:else if s.session.status === 'running' || s.session.status === 'queued'}
 			<p class="failed-note" data-testid="single-reply-note">This sub-agent is working on its task. You can message it once it has replied.</p>
+		{:else if (s.session.summary?.turns ?? 0) > 0}
+			<!-- Its first turn completed but the result is still on its way to the parent: it opens to messages once delivered, so this is a wait, not an ending. -->
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent has replied and its reply is being delivered. You can message it once that is done.</p>
 		{:else}
 			<p class="failed-note" data-testid="single-reply-note">This sub-agent ended before it replied, so it takes no messages.</p>
 		{/if}

@@ -1292,5 +1292,11 @@ func (a *SessionAPI) openChild(ctx context.Context, childID string) {
 	defer cancel()
 	if _, err := a.q.ClearChildSingleReply(ctx, id); err != nil {
 		a.log.Warn("session: a finished sub-agent could not be opened to messages", zap.String("child_id", childID), zap.Error(err))
+		return
+	}
+	// Wake the open streams of the child and of its parent so the composer appears without waiting for the poll.
+	a.wakeStream(childID)
+	if row, err := a.q.GetSession(ctx, id); err == nil && row.ParentSessionID.Valid {
+		a.wakeStream(uuidString(row.ParentSessionID))
 	}
 }
