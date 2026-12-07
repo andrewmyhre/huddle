@@ -1487,9 +1487,9 @@ type Querier interface {
 	// (IMM-2652, a session another one started) fails too while it is still
 	// single-reply (IMM-3101): its parent's run died with the server and takes
 	// the child's tool call with it, so such a child left running is an
-	// orphan and nothing can resume it. A resumed child has had its first
-	// result and owes its parent nothing: it is interrupted like any other
-	// session. A summary that is
+	// orphan and nothing can resume it. A child that is no longer
+	// single-reply (one IMM-3101 reopened, migration 000107 restores them)
+	// is interrupted like any other session. A summary that is
 	// not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 	// by one holding only the reason, so no stored value can fail the sweep.
 	MarkRunningSessionsInterrupted(ctx context.Context) (int64, error)
