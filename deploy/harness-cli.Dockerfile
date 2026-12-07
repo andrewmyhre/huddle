@@ -21,6 +21,9 @@
 FROM node:22.23.4-bookworm AS build
 ARG VARIANT=tarball
 ARG BUN_VERSION=1.4.5
+# TODO(DRAFT): the Bun download below is not checksum-verified. Bun is only the
+# bundler here (the tarball variant ships Node), so replace it with esbuild, or
+# add a pinned sha256 and `sha256sum -c`, before this is built for real.
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable \
  && curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" \
@@ -36,6 +39,8 @@ COPY harnesses/claude/ ./
 RUN scripts/package-cli.sh "$VARIANT" /harness
 
 # busybox (glibc build) rather than scratch: the init container needs `cp`.
-# TODO: pin by digest like the other images.
+# TODO(DRAFT, MUST FIX BEFORE ANY REAL USE): pin busybox by digest
+# (busybox:1.37-glibc@sha256:...) like the other images. A tag is mutable and
+# this image's contents run in every sandbox.
 FROM busybox:1.37-glibc
 COPY --from=build /harness /harness

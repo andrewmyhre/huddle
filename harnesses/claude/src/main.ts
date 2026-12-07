@@ -13,6 +13,7 @@ import { AgentsBroker, type AgentsRequest } from './agents.js';
 import { DispatchBroker } from './dispatch.js';
 import { MCP_SERVERS_ENV, MCP_TOOLS_ENV, brokerFor, type McpSender } from './mcp.js';
 import { HubClient } from './hub.js';
+import { CliPathError } from './cliPath.js';
 import { bundledCli, MODE_ENV, runLoginMode } from './loginMain.js';
 import { claudeConfigDir, loadSkills, SKILLS_ENV, SkillBroker, skillsLoadedMessage } from './skills.js';
 import { applyFilesUmask } from './umask.js';
@@ -350,6 +351,10 @@ if (process.argv.includes('--version')) {
   try {
     cli = bundledCli();
   } catch (err) {
+    if (err instanceof CliPathError) {
+      process.stderr.write(`huddle-harness: ${err.message}\n`);
+      process.exit(1);
+    }
     cli = `unresolved (${err instanceof Error ? err.message : String(err)})`;
   }
   process.stdout.write(`huddle-harness sdk ${sdkVersion() || 'unknown'} node ${process.version} cli ${cli}\n`);
