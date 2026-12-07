@@ -392,9 +392,10 @@ func TestSessionKubeNeverCarriesATokenValue(t *testing.T) {
 	}
 }
 
-// The page's claims agree with the code and the images: kubectl is in the
-// three images it names and not in the stock harness image, and the
-// ServiceAccount token path and one-hour life are the driver's.
+// The page's claims agree with the code and the images: kubectl is not in
+// the stock harness image, and the ServiceAccount token path and one-hour
+// life are the driver's. The catalog images that carry kubectl are built in
+// huddle-containers (IMM-3091), which pins their contents.
 func TestKubernetesPageAgreesWithItsSources(t *testing.T) {
 	page := pageFiles(t)["kubernetes.md"]
 	read := func(p string) string {
@@ -403,11 +404,6 @@ func TestKubernetesPageAgreesWithItsSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		return string(b)
-	}
-	for _, img := range []string{"coding", "ops", "media"} {
-		if !strings.Contains(read("../docker/"+img+"/Dockerfile"), "kubectl") {
-			t.Errorf("docker/%s/Dockerfile has no kubectl but the page says it does", img)
-		}
 	}
 	if strings.Contains(strings.ToLower(read("../deploy/harness-claude.Dockerfile")), "kubectl") {
 		t.Error("the stock harness image now has kubectl: update the page's No kubectl line")

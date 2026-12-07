@@ -457,7 +457,7 @@ func TestSessionSaysWhenItsImageDoesNotCloneRepositories(t *testing.T) {
 	if n := strings.Count(all, NoticeRepoClonesUnsupported); n != 1 {
 		t.Errorf("%d notices after the first run, want 1", n)
 	}
-	for _, want := range []string{"acme/api, acme/web was not cloned", "docker/build.sh"} {
+	for _, want := range []string{"acme/api, acme/web was not cloned", "huddle-containers"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("notice text lacks %q", want)
 		}

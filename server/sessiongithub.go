@@ -276,7 +276,7 @@ func repoClonesUnsupportedNotice(clones []RepoClone, h *harnessv1.Hello) *Sessio
 		}
 		names = append(names, c.Repository)
 	}
-	return &SessionNotice{Code: NoticeRepoClonesUnsupported, Text: "This session's image does not clone repositories: " + strings.Join(names, ", ") + " was not cloned. Rebuild the image on the current harness (docker/build.sh)."}
+	return &SessionNotice{Code: NoticeRepoClonesUnsupported, Text: "This session's image does not clone repositories: " + strings.Join(names, ", ") + " was not cloned. Rebuild the image on the current harness (huddle-containers)."}
 }
 
 // WithGitHubAccess has every session launch and resume ask m for the

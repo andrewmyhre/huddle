@@ -19,7 +19,7 @@ plus a dedicated agent, is written on the homelab branch
 
 ## The workflow
 
-`.github/workflows/pr.yml` holds the 14 pull request checks, carried over from
+`.github/workflows/pr.yml` holds the 12 pull request checks, carried over from
 the Woodpecker `pull_request` steps that IMM-2984 removed, with the same
 commands, shards and tool versions (Go from `go.mod`, Node 22.23.4,
 pnpm through corepack at each lockfile's `packageManager`). The job name equals
@@ -33,8 +33,8 @@ the Woodpecker step name, because branch protection requires checks by job name.
 | `lint`, `sqlc-drift` | same names | sqlc binary built into the runner temp dir |
 | `ui-test-1`, `ui-test-2`, `ui-check` | same names | `ui` and `proto` copied to the runner temp dir first, as Woodpecker does |
 | `harness-claude` | same name | `WIRE_TS_MODE=compare` |
-| `cline-scripts` | same name | `bash docker/coding/cline-check.sh` |
-| `check-coding-image` | same name | `docker/build-push-action` with `push: false`, target `cline-tools`, no registry and no buildkitd |
+
+The `cline-scripts` and `check-coding-image` checks left with the catalog images (IMM-3091): they run in [huddle-containers](https://github.com/andrewmyhre/huddle-containers) now. If branch protection is turned on, it must not require them here.
 
 Differences from Woodpecker, all deliberate:
 

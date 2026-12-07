@@ -699,8 +699,8 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 		}
 	}
 	d.images = server.NewHarnessImageAPI(pool, cfg.LabClaudeImage, cfg.KubeImagePrefix, cfg.KubeImageRegistryScheme, log)
-	// The catalog images this deploy built, one per docker/<type>: a catalog
-	// image with a type follows them (IMM-3053).
+	// The catalog images this deploy resolved, one per type huddle-containers
+	// builds (IMM-3053, IMM-3091).
 	// A bad entry is logged and dropped, never fatal.
 	typeImages, problems := settings.ParseTypeImages(cfg.KubeTypeImages)
 	for _, p := range problems {

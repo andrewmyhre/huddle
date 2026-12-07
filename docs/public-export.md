@@ -126,7 +126,7 @@ floor lists and in `egress/internet.go`. Nothing else, and no file is exempt:
 `scrub_test.go` and this file build their patterns from fragments. The
 registry, the node and provider addresses, the admin subject, the attachment
 origin and the project namespaces are `${HUDDLE_...}` placeholders in
-`deploy/*/*.yaml` and `docker/buildkitd.toml`, filled at deploy time by
+`deploy/*/*.yaml`, filled at deploy time by
 `scripts/render-deploy.sh` from Woodpecker repo secrets
 (`docs/deploy-config.md`); the deploy tests read the manifests through that
 script with made-up fixture values. A match anywhere else stops the export.

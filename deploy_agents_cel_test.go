@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1971,32 +1972,26 @@ func TestAgentsPolicyAdmitsCatalogImages(t *testing.T) {
 	})
 }
 
-// TestAgentImageTypesAreCatalogNames (IMM-2482): every agent image type in
-// docker/ (docker/build.sh pushes it as huddle-go-harness-<type> and prints
-// its @sha256: reference) gives a reference the catalog, the driver and
-// admission accept, so a new folder whose name breaks the rule fails here
-// rather than at the Admin's POST.
+// TestAgentImageTypesAreCatalogNames (IMM-2482): every agent image type
+// deploy-dev resolves (CATALOG_TYPES; huddle-containers pushes each as
+// huddle-go-harness-<type>, IMM-3091) gives a reference the catalog, the
+// driver and admission accept, so a new type whose name breaks the rule
+// fails here rather than at the Admin's POST.
 func TestAgentImageTypesAreCatalogNames(t *testing.T) {
-	entries, err := os.ReadDir("docker")
-	if err != nil {
-		t.Fatal(err)
+	cmds := strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n")
+	m := regexp.MustCompile(`(?m)^\s*CATALOG_TYPES="([^"]*)"$`).FindStringSubmatch(cmds)
+	if m == nil {
+		t.Fatal("deploy-dev sets no CATALOG_TYPES; the control is broken")
 	}
 	prefix := apiEnv(t, devEnv)["HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX"]
-	n := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if _, err := os.Stat("docker/" + e.Name() + "/Dockerfile"); err != nil {
-			continue
-		}
-		n++
-		if err := runtime.CheckCatalogImage(prefix, prefix+e.Name()+"@sha256:"+celDigestHex); err != nil {
-			t.Errorf("docker/%s: %v", e.Name(), err)
-		}
+	types := strings.Fields(m[1])
+	if len(types) == 0 {
+		t.Fatal("CATALOG_TYPES is empty; the control is broken")
 	}
-	if n == 0 {
-		t.Fatal("no agent image types under docker/; the control is broken")
+	for _, ty := range types {
+		if err := runtime.CheckCatalogImage(prefix, prefix+ty+"@sha256:"+celDigestHex); err != nil {
+			t.Errorf("catalog type %s: %v", ty, err)
+		}
 	}
 }
 

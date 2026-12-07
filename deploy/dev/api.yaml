@@ -92,9 +92,9 @@ spec:
             # container copies into a toolbox pod. The pipeline renders this commit's
             # digest; the server reads it from IMM-3087 on.
             - { name: HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: "${HUDDLE_REGISTRY}/huddle-go-harness-cli@sha256:set-by-pipeline" }
-            # The catalog images this deploy built (IMM-3053), one per docker/<type>, as
-            # type=reference pairs. The pipeline renders them; a catalog image with a
-            # type launches the reference named for it, so it follows every deploy.
+            # The catalog images (IMM-3053), one per type huddle-containers builds, as
+            # type=reference pairs. The pipeline renders them; the API reads them once,
+            # to carry each typed catalog entry's digest over (IMM-3109, IMM-3091).
             - { name: HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "types-set-by-pipeline" }
             # The registry the prefix names is plain HTTP (the cluster pulls from it that way); the API HEADs the manifest before saving a catalog image (IMM-2924).
             - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REGISTRY_SCHEME, value: "http" }

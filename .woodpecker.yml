@@ -456,62 +456,6 @@ steps:
       - pnpm run test --maxWorkers=2
       - pnpm build
 
-  # IMM-2856: the Cline delegation scripts baked into the coding image.
-  # cline-scripts runs docker/coding/cline-check.sh (bash -n, py_compile,
-  # node --check, no host path or secret in the scripts, every model run
-  # scrubs the project credentials, the provider config generator and its
-  # guards, the Dockerfile's pins). No model, no network, no secret.
-  - name: cline-scripts
-    image: node:22.23.4-bookworm
-    depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
-    when:
-      - event: push
-    backend_options:
-      kubernetes:
-        resources:
-          requests:
-            cpu: "50m"
-            memory: 128Mi
-          limits:
-            cpu: "500m"
-            memory: 512Mi
-    commands:
-      - bash docker/coding/cline-check.sh
-
-  # check-coding-image builds the cline-tools stage of docker/coding/Dockerfile
-  # on a stand-in base (the stock harness image is the same node bookworm-slim)
-  # and discards the result: it proves the pinned cline installs, the scripts
-  # are copied and on PATH, and the build-time smoke checks pass. It pushes
-  # nothing (and its name does not start with build-: pipeline_test.go keeps
-  # those off the check steps). The full coding image is built by hand with
-  # docker/build.sh, as before.
-  - name: check-coding-image
-    image: moby/buildkit:v0.28.1
-    backend_options:
-      kubernetes:
-        resources:
-          requests:
-            cpu: "100m"
-            memory: 64Mi
-          limits:
-            cpu: "500m"
-            memory: 256Mi
-    depends_on: []
-    when:
-      - event: push
-    environment:
-      BUILDKIT_HOST: tcp://buildkitd.buildkit.svc.cluster.local:1234
-    commands:
-      - |
-        set -eu
-        buildctl --addr "$${BUILDKIT_HOST}" build \
-          --frontend dockerfile.v0 \
-          --local context=docker/coding \
-          --local dockerfile=docker/coding \
-          --opt target=cline-tools \
-          --opt build-arg:HARNESS_IMAGE=docker.io/library/node:22.23.4-bookworm-slim
-
   - name: build-api
     image: moby/buildkit:v0.28.1
     backend_options:
@@ -706,97 +650,6 @@ steps:
         printf '%s\n' "$${DIGEST}" > .harness-cli-image-digest
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-harness-cli@$${DIGEST}"
 
-  # build-catalog-images (IMM-3053) rebuilds every catalog image (each
-  # docker/<type> folder with a Dockerfile) FROM this commit's stock harness,
-  # so a catalog image never misses a harness change. It waits for
-  # build-harness-claude (the stock digest is its base, read from the shared
-  # workspace) and builds the types one after another in this one step, so
-  # a push never has more than one of them on the shared buildkitd. The
-  # digests go to deploy-dev through the workspace as `type=reference`
-  # pairs, which it renders into api.yaml (HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES)
-  # and records for deploy-prod; a catalog entry with a type follows them
-  # with no catalog write and no admin credential here. Each type is also
-  # pushed as the floating tag huddle-go-harness-<type>:main (IMM-3109): a
-  # catalog entry is named for it and an Admin moves its digest with Update
-  # to latest. Main only, like
-  # build-harness-claude; pipeline_test.go pins the filter.
-  - name: build-catalog-images
-    image: moby/buildkit:v0.28.1
-    backend_options:
-      kubernetes:
-        resources:
-          requests:
-            cpu: "100m"
-            memory: 64Mi
-          limits:
-            cpu: "500m"
-            memory: 256Mi
-    depends_on: [build-harness-claude]
-    when:
-      - event: push
-        branch: main
-    environment:
-      REGISTRY:
-        from_secret: huddle_go_registry
-      BUILDKIT_HOST: tcp://buildkitd.buildkit.svc.cluster.local:1234
-    commands:
-      - |
-        set -eu
-        case "$${REGISTRY:-}" in
-          ""|unset) echo "build-catalog-images: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
-        esac
-        HARNESS_DIGEST=$(cat .harness-image-digest || true)
-        if ! printf '%s' "$${HARNESS_DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
-          echo "build-catalog-images: build-harness-claude left no valid digest ($${HARNESS_DIGEST:-empty})" >&2
-          exit 1
-        fi
-        BASE="$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}"
-        # One type failing must not block the deploy (IMM-3053): build_one
-        # returns 1 on any failure, the loop says so loudly and leaves that
-        # type out of .type-images, and its catalog entries keep running
-        # their stored digest. `if !` switches set -e off inside the
-        # function, so every command checks itself.
-        build_one() {
-          IMAGE="$${REGISTRY}/huddle-go-harness-$${1}:$${CI_COMMIT_SHA}"
-          # The floating tag (IMM-3109), pushed in the same build as the
-          # commit tag so both name one digest.
-          FLOATING="$${REGISTRY}/huddle-go-harness-$${1}:main"
-          buildctl --addr "$${BUILDKIT_HOST}" build \
-            --frontend dockerfile.v0 \
-            --local context="docker/$${1}" \
-            --local dockerfile="docker/$${1}" \
-            --opt build-arg:HARNESS_IMAGE="$${BASE}" \
-            --output "type=image,\"name=$${IMAGE},$${FLOATING}\",push=true,registry.insecure=true" \
-            --metadata-file /tmp/image.json || return 1
-          # The digest buildkit pushed, as in build-harness-claude: deploys
-          # name the digest, never the tag.
-          DIGEST=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' /tmp/image.json)
-          printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$' || return 1
-          echo "Pushed $${IMAGE} and $${FLOATING} as $${REGISTRY}/huddle-go-harness-$${1}@$${DIGEST}"
-        }
-        PAIRS=""
-        for DF in docker/*/Dockerfile; do
-          TYPE=$(basename "$(dirname "$${DF}")")
-          if ! printf '%s' "$${TYPE}" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
-            echo "build-catalog-images: docker/$${TYPE} is not a lowercase type name, skipped" >&2
-            continue
-          fi
-          # claude is the stock harness repository (huddle-go-harness-claude):
-          # a docker/claude folder would push over it.
-          if [ "$${TYPE}" = "claude" ]; then
-            echo "build-catalog-images: docker/claude would overwrite the stock image repository huddle-go-harness-claude, refused" >&2
-            continue
-          fi
-          DIGEST=""
-          if ! build_one "$${TYPE}"; then
-            echo "build-catalog-images: $${TYPE}: catalog image build failed, its entries stay on their stored digest" >&2
-            continue
-          fi
-          PAIRS="$${PAIRS:+$${PAIRS},}$${TYPE}=$${REGISTRY}/huddle-go-harness-$${TYPE}@$${DIGEST}"
-        done
-        # Empty when every type failed: deploy-dev accepts that.
-        printf '%s' "$${PAIRS}" > .type-images
-
   # build-files (IMM-2421) pushes the cmd/huddle-files broker image, tagged
   # with the commit like the other images, from deploy/files.Dockerfile. Like
   # the other build-* steps (IMM-2531) it has `depends_on: []` and runs beside
@@ -899,7 +752,7 @@ steps:
     image: alpine/k8s:1.37.1
     # Every check and every build, so a red test still blocks the deploy
     # now that the builds start beside the checks (IMM-2531).
-    depends_on: [test, test-db-1, test-db-2, test-server-1, test-server-2, test-race, lint, sqlc-drift, ui-test-1, ui-test-2, ui-check, harness-claude, build-api, build-ui, build-harness-claude, build-harness-cli, build-catalog-images, build-files]
+    depends_on: [test, test-db-1, test-db-2, test-server-1, test-server-2, test-race, lint, sqlc-drift, ui-test-1, ui-test-2, ui-check, harness-claude, build-api, build-ui, build-harness-claude, build-harness-cli, build-files]
     when:
       - event: push
         branch: main
@@ -979,21 +832,66 @@ steps:
         UI_DIGEST=$(cat .ui-image-digest || true)
         HARNESS_DIGEST=$(cat .harness-image-digest || true)
         CLI_DIGEST=$(cat .harness-cli-image-digest || true)
-        # The catalog images build-catalog-images pushed on this commit's
-        # stock harness: type=reference pairs for api.yaml (IMM-3053).
-        # The file must exist (the step ran); its content may be empty or
-        # partial, when some or all of the types failed to build.
-        if [ ! -f .type-images ]; then
-          echo "type images: build-catalog-images left no .type-images file" >&2
-          exit 1
+        # The catalog images (IMM-3091): huddle-containers builds them and
+        # pushes each type as the floating tag huddle-go-harness-<type>:main.
+        # This step asks the registry what each :main is now and renders the
+        # digest, never the tag, as type=reference pairs for api.yaml
+        # (HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES) and the record prod reads.
+        # A type whose :main does not resolve keeps its entry from the last
+        # recorded dev deploy (the `types` value of ConfigMap
+        # huddle-go-image-digests, which deploy-prod reads too), with a
+        # warning; only a type with no recorded entry either fails the deploy.
+        # A new type in huddle-containers must be added to CATALOG_TYPES
+        # (docs/harness-images.md).
+        CATALOG_TYPES="browser coding media ops"
+        PREV_TYPES=""
+        PERR=$(mktemp)
+        if ! PREV_TYPES=$(kubectl -n "$${NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.types}' 2>"$${PERR}"); then
+          echo "type images: warning: could not read the recorded types from configmap huddle-go-image-digests ($(cat "$${PERR}")); no fallback" >&2
+          PREV_TYPES=""
         fi
-        TYPE_IMAGES=$(cat .type-images)
+        rm -f "$${PERR}"
+        MACCEPT='Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+        HDRS=$(mktemp)
+        TYPE_IMAGES=""
+        for T in $${CATALOG_TYPES}; do
+          URL="http://$${REGISTRY}/v2/huddle-go-harness-$${T}/manifests/main"
+          # HEAD first; a registry that gives no digest on HEAD gets a GET.
+          TD=""
+          for M in -I -G; do
+            : > "$${HDRS}"
+            CODE=$(curl -sS $${M} -o /dev/null -D "$${HDRS}" -w '%{http_code}' --max-time 10 --retry 3 --retry-delay 2 -H "$${MACCEPT}" "$${URL}" || true)
+            TD=$(tr -d '\r' < "$${HDRS}" | sed -n 's/^[Dd][Oo][Cc][Kk][Ee][Rr]-[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Dd][Ii][Gg][Ee][Ss][Tt]:[[:space:]]*//p' | tail -n 1)
+            if [ "$${CODE}" = 200 ] && [ -n "$${TD}" ]; then
+              break
+            fi
+          done
+          # grep matches per line, so the length closes a second line.
+          if [ "$${CODE}" = 200 ] && printf '%s' "$${TD}" | grep -Eq '^sha256:[0-9a-f]{64}$' && [ "$${#TD}" -eq 71 ]; then
+            echo "type images: huddle-go-harness-$${T}:main is $${TD}"
+            ENTRY="$${T}=$${REGISTRY}/huddle-go-harness-$${T}@$${TD}"
+          else
+            # The last recorded entry for this type, held to the same
+            # digest format as a resolved one.
+            ENTRY=$(printf '%s\n' "$${PREV_TYPES}" | tr ',' '\n' | grep -E "^$${T}=" | tail -n 1 || true)
+            if ! printf '%s' "$${ENTRY}" | grep -Eq "^$${T}=$${REGISTRY}/huddle-go-harness-$${T}@sha256:[0-9a-f]{64}$"; then
+              echo "type images: $${REGISTRY}/huddle-go-harness-$${T}:main did not resolve to a digest (HTTP $${CODE:-nothing}, digest $${TD:-none}) and the last dev deploy recorded no valid entry for $${T} ($${ENTRY:-none}); huddle-containers must have pushed it (docs/harness-images.md)" >&2
+              exit 1
+            fi
+            echo "type images: warning: $${REGISTRY}/huddle-go-harness-$${T}:main did not resolve to a digest (HTTP $${CODE:-nothing}, digest $${TD:-none}); keeping the last recorded $${ENTRY}" >&2
+          fi
+          TYPE_IMAGES="$${TYPE_IMAGES:+$${TYPE_IMAGES},}$${ENTRY}"
+        done
+        rm -f "$${HDRS}"
         TYPE_RE="[a-z0-9]+(-[a-z0-9]+)*=$${REGISTRY}/huddle-go-harness-[a-z0-9]+(-[a-z0-9]+)*@sha256:[0-9a-f]{64}"
         # grep matches per line, so a second line would pass behind a good first.
-        if [ -n "$${TYPE_IMAGES}" ] && { ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$" || [ "$(printf '%s' "$${TYPE_IMAGES}" | wc -l)" -ne 0 ]; }; then
-          echo "type images: build-catalog-images left a malformed type=reference list ($${TYPE_IMAGES})" >&2
+        if ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$" || [ "$(printf '%s' "$${TYPE_IMAGES}" | wc -l)" -ne 0 ]; then
+          echo "type images: the resolved type=reference list is malformed ($${TYPE_IMAGES})" >&2
           exit 1
         fi
+        # The CLI digest is required, not optional (IMM-3091): the catalog
+        # images are toolbox images (migration 000112) and run only with the
+        # harness CLI injected, so this check is their guard too.
         for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do
           # grep matches per line, so a value with an extra line would pass
           # it alone: the length (sha256: plus 64 hex) closes that.
