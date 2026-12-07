@@ -68,6 +68,14 @@
 		return o.rule_content === '' && (o.rules ?? []).length === 0;
 	}
 
+	/**
+	 * Called before `sending` disables the buttons: a browser moves focus from a button that becomes disabled to the
+	 * page, so by the time the answer lands focus is no longer in the prompt. Remember where the person acted.
+	 */
+	function noteFocus() {
+		actedFromPrompt = !!root && root.contains(document.activeElement) && document.activeElement !== document.body;
+	}
+
 	function startAlwaysAllow() {
 		ruleChoice = options[0]?.suggestion_id ?? '';
 		choosing = true;
@@ -76,6 +84,7 @@
 	async function confirmAlwaysAllow() {
 		const id = request.request_id;
 		if (!alwaysAllow || !id || !chosen || sending) return;
+		noteFocus();
 		sending = true;
 		error = null;
 		try {
@@ -86,6 +95,7 @@
 			else if (e instanceof ApiError && e.status === 409) error = 'This prompt can no longer be answered.';
 			else if (e instanceof ApiError) error = problemText(e.problem) || e.message;
 			else error = 'Could not send the answer. Please try again.';
+			actedFromPrompt = false;
 		} finally {
 			sending = false;
 		}
@@ -99,6 +109,7 @@
 	async function decide(allow: boolean) {
 		const id = request.request_id;
 		if (!answer || !id || sending) return;
+		noteFocus();
 		sending = true;
 		error = null;
 		const body: PermissionAnswer = { allow };
@@ -111,6 +122,7 @@
 			else if (e instanceof ApiError && (e.status === 409 || e.status === 404)) error = 'This prompt can no longer be answered.';
 			else if (e instanceof ApiError) error = problemText(e.problem) || e.message;
 			else error = 'Could not send the answer. Please try again.';
+			actedFromPrompt = false;
 		} finally {
 			sending = false;
 		}
@@ -140,10 +152,12 @@
 	 * focus was in the prompt when it resolves, it moves to the outcome row, so it stays in the stream (IMM-3105).
 	 */
 	let root: HTMLElement | undefined = $state();
+	let actedFromPrompt = false;
 	let wasResolved = false;
 	$effect.pre(() => {
 		const now = resolved;
-		if (now && !wasResolved && root && root.contains(document.activeElement) && document.activeElement !== document.body) {
+		if (now && !wasResolved && root && (actedFromPrompt || (root.contains(document.activeElement) && document.activeElement !== document.body))) {
+			actedFromPrompt = false;
 			void tick().then(() => {
 				const a = document.activeElement;
 				if (!a || a === document.body) root?.querySelector<HTMLElement>('button.fold')?.focus();

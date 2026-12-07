@@ -929,21 +929,38 @@ describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
 	});
 
 	// A person clicks Allow without expanding the row: the buttons go away when the answer is sent.
-	async function answerPending(composer: boolean) {
+	async function answerPending(composer: boolean, slow = false) {
 		const base = [call(1, 'c1', 'ls'), call(2, 'c2', 'pwd'), call(3, 'c3', 'rm x')];
 		const req = ev(4, 'permission_requested', { request_id: 'r1', tool_call_id: 'c3', tool_name: 'Bash', input_json: '{"command":"rm x"}' });
 		const held = { request_id: 'r1', tool_call_id: 'c3', tool_name: 'Bash', input_json: '{}', input_truncated: false, answered: false, suggestions: [], always_allow: [] };
-		const answer = vi.fn(async () => {});
+		let release = () => {};
+		const answer = vi.fn(() => (slow ? new Promise<void>((r) => (release = r)) : Promise.resolve()));
 		const props = { answer, pending: new Map([['r1', held]]) };
 		const { container, rerender } = render(SessionStream, { entries: fold(base.slice(0, 2)), ...props });
 		await rerender({ entries: fold([...base, req]), ...props });
-		const allow = await screen.findByRole('button', { name: 'Allow' });
-		await fireEvent.click(allow);
+		const allow = (await screen.findByRole('button', { name: 'Allow' })) as HTMLButtonElement;
 		allow.focus();
+		await fireEvent.click(allow);
+		let other: HTMLInputElement | undefined;
+		if (slow) {
+			// A browser moves focus to the page when the focused button is disabled, before the answer lands.
+			await waitFor(() => expect(allow.disabled).toBe(true));
+			// jsdom does not blur a disabled button, so move focus to the body by hand, as the browser does.
+			document.body.tabIndex = -1;
+			document.body.focus();
+			document.body.removeAttribute('tabindex');
+			expect(document.activeElement).toBe(document.body);
+			if (composer) {
+				other = document.createElement('input');
+				document.body.appendChild(other);
+				other.focus();
+			}
+			release();
+			await tick();
+		} else allow.focus();
 		await rerender({ entries: fold([...base, req]), answer, pending: new Map([['r1', { ...held, answered: true }]]) });
 		await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull());
-		let other: HTMLInputElement | undefined;
-		if (composer) {
+		if (composer && !slow) {
 			other = document.createElement('input');
 			document.body.appendChild(other);
 			other.focus();
@@ -962,6 +979,21 @@ describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
 
 	it('does not take focus back from something outside the stream after the answer', async () => {
 		const { container, other } = await answerPending(true);
+		await tick();
+		await tick();
+		expect(document.activeElement).toBe(other);
+		expect(container.contains(document.activeElement)).toBe(false);
+		other!.remove();
+	});
+
+	it('focus ends on the run line when focus fell to the page while the answer was in flight', async () => {
+		const { container } = await answerPending(false, true);
+		await waitFor(() => expect(container.querySelector('button.runline')?.getAttribute('aria-expanded')).toBe('true'));
+		await waitFor(() => expect(document.activeElement).toBe(container.querySelector('button.runline')));
+	});
+
+	it('does not take focus from the composer when the answer was in flight', async () => {
+		const { container, other } = await answerPending(true, true);
 		await tick();
 		await tick();
 		expect(document.activeElement).toBe(other);
