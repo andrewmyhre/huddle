@@ -62,7 +62,7 @@ function stub(over: Partial<WorkflowStepsRegistry> = {}, linkOver: Partial<Workf
 	return { reg, links };
 }
 
-const mount = (canManage: boolean) => render(WorkflowCanvas, { orgID: ORG, workflowID: WF, canManage });
+const mount = (canManage: boolean, extra: Record<string, unknown> = {}) => render(WorkflowCanvas, { orgID: ORG, workflowID: WF, canManage, ...extra });
 const ready = async () => await screen.findByTestId('graph');
 const node = (selector: string) => {
 	const el = document.querySelector(selector) as HTMLElement;
@@ -313,7 +313,8 @@ describe('steps', () => {
 		const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement;
 		expect(box.maxLength).toBe(20000);
 		await fireEvent.input(box, { target: { value: 'new prompt' } });
-		await fireEvent.input(screen.getByLabelText(/^Profile/), { target: { value: ' reviewer ' } });
+		await fireEvent.change(screen.getByLabelText(/^Profile/), { target: { value: '__other__' } });
+		await fireEvent.input(screen.getByLabelText('Profile (optional) name'), { target: { value: ' reviewer ' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { prompt: 'new prompt', skill: '', profile: 'reviewer' }));
 	});
@@ -1233,5 +1234,17 @@ describe('canvas drags: review fixes (IMM-3050)', () => {
 		expect(document.activeElement).toBe(title);
 		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
 		expect(document.activeElement).not.toBe(title);
+	});
+
+	it('shows the current profile without a mark when the lists are unknown', async () => {
+		const { reg } = stub();
+		mount(true, { loadSkills: async () => null, loadProfiles: async () => null });
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[0]);
+		const sel = screen.getByLabelText(/^Profile/) as HTMLSelectElement;
+		const opts = [...sel.options].map((o) => o.textContent);
+		expect(opts.join()).not.toContain('not in this organization');
+		expect(opts[0]).toBe('None');
+		expect(reg.patch).not.toHaveBeenCalled();
 	});
 });

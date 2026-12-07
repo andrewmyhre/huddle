@@ -5,6 +5,7 @@ import { ApiError } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { skillsRegistry } from '$lib/api/skills';
+import { profilesRegistry } from '$lib/api/profiles';
 import { acme, acmeOwner, contributor, renderTab, user } from '$lib/testing/orgFixtures';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
@@ -24,9 +25,15 @@ vi.mock('$lib/api/skills', async (importOriginal) => {
 	return { ...actual, skillsRegistry: vi.fn() };
 });
 
+vi.mock('$lib/api/profiles', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, profilesRegistry: vi.fn() };
+});
+
 const registryMock = vi.mocked(workflowsRegistry);
 const stepsMock = vi.mocked(workflowStepsRegistry);
 const skillsMock = vi.mocked(skillsRegistry);
+const profilesMock = vi.mocked(profilesRegistry);
 
 const acmeManager = user([{ domain: `org:${acme.id}`, role: 'Organization Manager' }]);
 const workflowManager = user([{ domain: `org:${acme.id}`, role: 'Workflow Manager' }]);
@@ -91,6 +98,8 @@ describe('one workflow (IMM-2028)', () => {
 	it('offers the organization’s skills to someone who may read them and the install’s to a global Admin, and nothing to a Workflow Manager', async () => {
 		const lists: Record<string, string[]> = { organization: ['org-skill'], install: ['install-skill'] };
 		skillsMock.mockImplementation(((scope: { tier: string }) => ({ list: vi.fn(async () => lists[scope.tier].map((name) => ({ name }))) })) as never);
+		const plists: Record<string, string[]> = { organization: ['org-profile'], install: ['install-profile'] };
+		profilesMock.mockImplementation(((scope: { tier: string }) => ({ list: vi.fn(async () => plists[scope.tier].map((name) => ({ name }))) })) as never);
 		stub(async () => flow);
 		const names = async (me: ReturnType<typeof user>) => {
 			skillsMock.mockClear();
@@ -100,15 +109,83 @@ describe('one workflow (IMM-2028)', () => {
 			await within(steps).findByText('Code', { selector: '.name' });
 			await fireEvent.click(within(steps).getByRole('button', { name: 'Add a step' }));
 			await new Promise((res) => setTimeout(res, 20));
-			const out = [...document.querySelectorAll('#step-skill-options option')].map((o) => o.getAttribute('value'));
+			const out = [...document.querySelectorAll('#step-skill option, #step-profile option')].map((o) => o.getAttribute('value')).filter((v) => v && v !== '__other__');
 			r.unmount();
 			return out;
 		};
-		expect(await names(acmeOwner)).toEqual(['org-skill']);
+		expect(await names(acmeOwner)).toEqual(['org-skill', 'org-profile']);
 		expect(skillsMock).toHaveBeenCalledWith({ tier: 'organization', id: acme.id });
-		expect(await names(admin)).toEqual(['install-skill']);
+		expect(await names(admin)).toEqual(['install-skill', 'install-profile']);
 		expect(await names(workflowManager)).toEqual([]);
 		expect(skillsMock).not.toHaveBeenCalled();
+		expect(profilesMock).toHaveBeenCalledWith({ tier: 'organization', id: acme.id });
+	});
+
+	async function openAdd(me: ReturnType<typeof user>) {
+		const r = renderTab(Page, { me });
+		const steps = await screen.findByRole('region', { name: 'Steps' });
+		await fireEvent.click(within(steps).getByRole('button', { name: 'List' }));
+		await within(steps).findByText('Code', { selector: '.name' });
+		await fireEvent.click(within(steps).getByRole('button', { name: 'Add a step' }));
+		await new Promise((res) => setTimeout(res, 20));
+		return r;
+	}
+	const skillOptions = () => [...document.querySelectorAll('#step-skill option')].map((o) => o.textContent);
+
+	it('does not ask the install tier of an Organization Admin who is not a global Admin, and marks no install-level value', async () => {
+		skillsMock.mockImplementation(((scope: { tier: string }) => ({ list: vi.fn(async () => (scope.tier === 'organization' ? [{ name: 'org-skill' }] : [{ name: 'coder' }])) })) as never);
+		profilesMock.mockImplementation((() => ({ list: vi.fn(async () => []) })) as never);
+		stepsMock.mockReturnValue({ list: vi.fn(async () => [{ ...oneStep, skill: 'coder' }]), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowStepsRegistry);
+		stub(async () => flow);
+		const r = renderTab(Page, { me: acmeOwner });
+		const steps = await screen.findByRole('region', { name: 'Steps' });
+		await fireEvent.click(within(steps).getByRole('button', { name: 'List' }));
+		await within(steps).findByText('Code', { selector: '.name' });
+		await fireEvent.click(within(steps).getByRole('button', { name: /Edit/ }));
+		await new Promise((res) => setTimeout(res, 20));
+		expect(skillsMock).not.toHaveBeenCalledWith({ tier: 'install' });
+		expect(skillOptions()).toContain('coder');
+		expect(skillOptions().join()).not.toContain('not in this organization');
+		r.unmount();
+	});
+
+	it('shows the names of the tier that answered, unmarked, when the other is rejected', async () => {
+		skillsMock.mockImplementation(((scope: { tier: string }) => ({ list: vi.fn(async () => (scope.tier === 'organization' ? Promise.reject(new Error('403')) : [{ name: 'install-skill' }])) })) as never);
+		profilesMock.mockImplementation((() => ({ list: vi.fn(async () => []) })) as never);
+		stepsMock.mockReturnValue({ list: vi.fn(async () => [{ ...oneStep, skill: 'mine' }]), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowStepsRegistry);
+		stub(async () => flow);
+		const both = user([
+			{ domain: 'global', role: 'Admin' },
+			{ domain: `org:${acme.id}`, role: 'Organization Owner' }
+		]);
+		const r = renderTab(Page, { me: both });
+		const steps = await screen.findByRole('region', { name: 'Steps' });
+		await fireEvent.click(within(steps).getByRole('button', { name: 'List' }));
+		await within(steps).findByText('Code', { selector: '.name' });
+		await fireEvent.click(within(steps).getByRole('button', { name: /Edit/ }));
+		await new Promise((res) => setTimeout(res, 20));
+		expect(skillOptions()).toContain('install-skill');
+		expect(skillOptions().join()).not.toContain('not in this organization');
+		r.unmount();
+	});
+
+	it('marks an unknown value when both tiers are read', async () => {
+		skillsMock.mockImplementation(((scope: { tier: string }) => ({ list: vi.fn(async () => [{ name: scope.tier }]) })) as never);
+		profilesMock.mockImplementation((() => ({ list: vi.fn(async () => []) })) as never);
+		stepsMock.mockReturnValue({ list: vi.fn(async () => [{ ...oneStep, skill: 'mine' }]), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowStepsRegistry);
+		stub(async () => flow);
+		const both = user([
+			{ domain: 'global', role: 'Admin' },
+			{ domain: `org:${acme.id}`, role: 'Organization Owner' }
+		]);
+		const r = renderTab(Page, { me: both });
+		const steps = await screen.findByRole('region', { name: 'Steps' });
+		await fireEvent.click(within(steps).getByRole('button', { name: 'List' }));
+		await within(steps).findByText('Code', { selector: '.name' });
+		await fireEvent.click(within(steps).getByRole('button', { name: /Edit/ }));
+		await new Promise((res) => setTimeout(res, 20));
+		expect(skillOptions()).toContain('mine (not in this organization)');
+		r.unmount();
 	});
 
 	it('shows no description line for a workflow without one', async () => {

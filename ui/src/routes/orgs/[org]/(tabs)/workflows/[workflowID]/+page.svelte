@@ -6,6 +6,7 @@
 	import { organizationHref } from '$lib/routing';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
+	import { profilesRegistry } from '$lib/api/profiles';
 	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
 	import WorkflowEditor from '$lib/components/WorkflowEditor.svelte';
 
@@ -25,13 +26,33 @@
 	 * Workflow Manager holds neither right, so that list is empty and the typed
 	 * name is the way in; a project's own skills resolve at run time.
 	 */
-	async function loadSkills(): Promise<string[]> {
+	async function loadSkills(): Promise<{ names: string[]; complete: boolean } | null> {
 		const tiers = [
 			...(organizationAccess(ctx.me).canManageSkills(ctx.org.id) ? [skillsRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [skillsRegistry({ tier: 'install' })] : [])
 		];
-		const lists = await Promise.all(tiers.map((r) => r.list().catch(() => [])));
-		return lists.flat().map((s) => s.name);
+		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())), tiers.length === 2);
+	}
+	/**
+	 * The names from the tiers that answered. No tier to ask (a Workflow Manager
+	 * may write workflows but not read the lists) is null, "unknown", not empty.
+	 * Complete means both the organization and install tiers were asked and
+	 * answered; install names apply in every organization, so a partial list
+	 * cannot say a name is missing. Every tier failing throws, so the field falls back to text.
+	 */
+	function namesOf(results: PromiseSettledResult<{ name: string }[]>[], both: boolean): { names: string[]; complete: boolean } | null {
+		if (results.length === 0) return null;
+		const ok = results.filter((r): r is PromiseFulfilledResult<{ name: string }[]> => r.status === 'fulfilled');
+		if (ok.length === 0) throw new Error('lists unavailable');
+		return { names: ok.flatMap((r) => r.value.map((x) => x.name)), complete: both && ok.length === results.length };
+	}
+	/** The names a step's profile picker offers, by the same rule as the skills. */
+	async function loadProfiles(): Promise<{ names: string[]; complete: boolean } | null> {
+		const tiers = [
+			...(organizationAccess(ctx.me).canManageProfiles(ctx.org.id) ? [profilesRegistry({ tier: 'organization', id: ctx.org.id })] : []),
+			...(globalAdmin ? [profilesRegistry({ tier: 'install' })] : [])
+		];
+		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())), tiers.length === 2);
 	}
 	const back = $derived(`${organizationHref(org)}/workflows`);
 
@@ -73,7 +94,7 @@
 
 		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
 			<h3 id="workflow-steps-heading">Steps</h3>
-			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} />
+			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} {loadProfiles} />
 		</section>
 	</div>
 {/if}

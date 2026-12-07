@@ -271,6 +271,9 @@ type sessionRunner struct {
 	// caps (zero fields are the defaults) and reserved the children being
 	// created, both read under mu.
 	launchChild childLauncher
+	// afterBackgroundCheck is a test hook: it runs in startBackground after
+	// the late cancel check, before the child is marked as watched. Nil outside tests.
+	afterBackgroundCheck func(r *sessionRun, requestID string)
 	// deliverSubagent hands a finished background child's result to its
 	// parent session as a new prompt (IMM-3096, SessionAPI.deliverSubagentResult);
 	// the API sets it. Nil: nothing is delivered. subagentDeliveryDelay is the
@@ -2690,24 +2693,58 @@ func (r *sessionRun) slotGranted() {
 // requestStop asks the session to stop. It reports false when it is
 // already ending.
 func (r *sessionRun) requestStop() bool {
+	return r.requestStopMarked(nil) == stopAccepted
+}
+
+// stopVerdict is what a stop request came to.
+type stopVerdict int
+
+const (
+	stopAccepted        stopVerdict = iota // the stop was accepted
+	stopFinished                           // the run had already ended
+	stopAlreadyStopping                    // a person's stop is under way
+	stopAlreadyEnding                      // the run is closing normally
+)
+
+// requestStopMarked is requestStop that calls mark, when the stop is
+// accepted, under the run's own lock: the mark and the decision are one step
+// (IMM-3102). mark may take the agent registry's lock, a leaf (sessionagents.go).
+func (r *sessionRun) requestStopMarked(mark func()) stopVerdict {
 	r.mu.Lock()
-	ok := r.requestStopLocked()
-	if ok {
-		r.childrenStopping = true
-	}
-	r.mu.Unlock()
-	if ok {
-		// Asked at once, so a child does not wait for the parent's harness to
-		// finish stopping (IMM-2652); stopChildren, when the run ends, waits.
-		// Only children still owed: a resumed one is a person's now.
-		r.c.mu.Lock()
-		kids := r.c.owedChildrenLocked(r.idStr)
-		r.c.mu.Unlock()
-		for _, ch := range kids {
-			ch.requestStop()
+	if mark != nil {
+		// A run that ended is not stopped or marked: its result stands.
+		select {
+		case <-r.finished:
+			r.mu.Unlock()
+			return stopFinished
+		default:
 		}
 	}
-	return ok
+	ok := r.requestStopLocked()
+	if !ok {
+		v := stopAlreadyEnding
+		if r.userStopped {
+			v = stopAlreadyStopping
+		}
+		r.mu.Unlock()
+		return v
+	}
+	r.childrenStopping = true
+	if mark != nil {
+		mark()
+	}
+	r.mu.Unlock()
+	// Asked at once, so a child does not wait for the parent's harness to
+	// finish stopping (IMM-2652); stopChildren, when the run ends, waits.
+	// Only children still owed: a resumed one is a person's now (IMM-3101).
+	// The registry lock is taken after r.mu is released, so the order holds.
+	r.c.mu.Lock()
+	kids := r.c.owedChildrenLocked(r.idStr)
+	r.c.mu.Unlock()
+	for _, ch := range kids {
+		ch.requestStop()
+	}
+	return stopAccepted
 }
 
 // activeChildrenOf are the runs in flight here that session parent

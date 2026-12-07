@@ -4,6 +4,7 @@
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
+	import NamePicker, { type NameList } from './NamePicker.svelte';
 
 	/**
 	 * A workflow's steps (IMM-2029, epic IMM-1997): the ordered list, and for
@@ -35,13 +36,16 @@
 		orgID,
 		workflowID,
 		canManage = false,
-		loadSkills = async () => []
+		loadSkills = async () => null,
+		loadProfiles = async () => null
 	}: {
 		orgID: string;
 		workflowID: string;
 		canManage?: boolean;
 		/** The names of the organization's and the install's skills, for the picker. */
-		loadSkills?: () => Promise<string[]>;
+		loadSkills?: () => Promise<NameList | null>;
+		/** The names of the organization's and the install's profiles, for the picker. */
+		loadProfiles?: () => Promise<NameList | null>;
 	} = $props();
 
 	const reg = $derived(workflowStepsRegistry(orgID, workflowID));
@@ -57,6 +61,11 @@
 	let validation: WorkflowValidation | null = $state(null);
 	let linksError: string | null = $state(null);
 	let skillNames: string[] = $state([]);
+	let skillComplete = $state(false);
+	let profileComplete = $state(false);
+	let skillStatus: 'loading' | 'ready' | 'unknown' | 'error' = $state('loading');
+	let profileNames: string[] = $state([]);
+	let profileStatus: 'loading' | 'ready' | 'unknown' | 'error' = $state('loading');
 	let loading = $state(true);
 	let listError: string | null = $state(null);
 	let actionError: string | null = $state(null);
@@ -144,8 +153,11 @@
 
 	onMount(async () => {
 		void loadSkills()
-			.then((names) => (skillNames = [...new Set(names)].sort()))
-			.catch(() => (skillNames = []));
+			.then((names) => (names ? ((skillNames = [...new Set(names.names)].sort()), (skillComplete = names.complete), (skillStatus = 'ready')) : (skillStatus = 'unknown')))
+			.catch(() => (skillStatus = 'error'));
+		void loadProfiles()
+			.then((names) => (names ? ((profileNames = [...new Set(names.names)].sort()), (profileComplete = names.complete), (profileStatus = 'ready')) : (profileStatus = 'unknown')))
+			.catch(() => (profileStatus = 'error'));
 		await load();
 	});
 
@@ -389,43 +401,19 @@
 
 				<div class="field">
 					<label for="step-skill">Skill (optional)</label>
-					<input
-						id="step-skill"
-						type="text"
-						list="step-skill-options"
-						bind:value={skill}
-						disabled={busy}
-						maxlength="64"
-						autocomplete="off"
-						autocapitalize="none"
-						spellcheck="false"
-						aria-describedby="step-skill-note"
-					/>
-					<datalist id="step-skill-options">
-						{#each skillNames as n (n)}<option value={n}></option>{/each}
-					</datalist>
+					<NamePicker id="step-skill" label="Skill (optional)" bind:value={skill} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} describedby="step-skill-note" resetKey={form?.id ?? 'new'} />
 					<p class="field-note" id="step-skill-note">
-						Pick an organization or install skill, or type any skill name. A project’s own skills are looked up when the workflow runs, so a
-						name that is not listed is fine.
+						Pick an organization or install skill, or choose Other for any skill name. A project’s own skills are looked up when the workflow
+						runs, so a name that is not listed is fine.
 					</p>
 				</div>
 
 				<div class="field">
 					<label for="step-profile">Profile (optional)</label>
-					<input
-						id="step-profile"
-						type="text"
-						bind:value={profile}
-						disabled={busy}
-						maxlength="64"
-						autocomplete="off"
-						autocapitalize="none"
-						spellcheck="false"
-						aria-describedby="step-profile-note"
-					/>
+					<NamePicker id="step-profile" label="Profile (optional)" bind:value={profile} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="step-profile-note" resetKey={form?.id ?? 'new'} />
 					<p class="field-note" id="step-profile-note">
-						The name of the profile the step runs on, such as coder or reviewer. Leave it empty for the project’s default. The name is looked
-						up in the running project when the workflow runs, so it is not checked here.
+						The profile the step runs on. None is the project’s default. A project’s own profiles are looked up when the workflow runs, so choose
+						Other for a name that is not listed.
 					</p>
 				</div>
 

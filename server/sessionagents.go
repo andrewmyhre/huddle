@@ -14,6 +14,14 @@ import (
 	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 )
 
+// Lock rule (IMM-3102): agentRegistry.mu is a leaf. Code holding it never
+// takes a run's mu, calls into a run, or takes any other lock, so it copies
+// what it needs (a run pointer, a flag) and unlocks first. A run's mu may be
+// held while taking agentRegistry.mu (finishDispatch, requestStopMarked), and
+// a parent's mu may be held while taking a child's (stoppedOutcome), never
+// the reverse: the order is ancestor mu, then descendant mu, then
+// agentRegistry.mu.
+
 // The harness's list_agents, read_agent and stop_agent tools (IMM-3097): a
 // parent that dispatched background children (IMM-3096) holds no pending call
 // for each, so it asks the server about them by request and response, as
@@ -61,6 +69,18 @@ const (
 	agentAlreadyFinished = "the sub-agent had already finished, so nothing was stopped. A background sub-agent's result arrives as a [Sub-agent finished] message as usual."
 	agentFinishedFirst   = "the sub-agent finished on its own as the stop arrived, so nothing was stopped. A background sub-agent's result arrives as a [Sub-agent finished] message as usual."
 )
+
+// agentAlreadyStopping answers a stop that found the child already stopping
+// (a person stopped it): the stop is not this call's, so the result is delivered.
+const agentAlreadyStopping = "the sub-agent was already being stopped by someone else, so nothing more was stopped. Its result arrives as a [Sub-agent finished] message as usual."
+
+// agentAlreadyEnding: the child was ending normally (closing) when stop_agent
+// arrived; nothing was stopped and its result is delivered as usual.
+const agentAlreadyEnding = "the sub-agent was already ending, so nothing more was stopped. Its result arrives as a [Sub-agent finished] message as usual."
+
+// agentCancelledAfterWait answers a stop of a child someone else was already
+// ending or stopping, when it had not ended after the wait and was cancelled.
+const agentCancelledAfterWait = "the sub-agent was already ending or being stopped by someone else, but it had not ended in time, so it was cancelled."
 
 // stopAgentSent is what the answer to stop_agent says of a child it stopped.
 const stopAgentSent = "the sub-agent was stopped. Its result will not arrive as a [Sub-agent finished] message."
@@ -198,6 +218,11 @@ func (g *agentRegistry) dropOldestEnded(owner string) {
 func (g *agentRegistry) list(owner string) []*dispatchedChild {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// An owner with no children is not touched: its entry in active would
+	// never be removed (dropOldestEnded only forgets an owner it emptied).
+	if len(g.byOwner[owner]) == 0 {
+		return nil
+	}
 	g.touchLocked(owner)
 	return append([]*dispatchedChild(nil), g.byOwner[owner]...)
 }
@@ -234,6 +259,57 @@ func (g *agentRegistry) stoppedByParent(id string) bool {
 	return ok
 }
 
+// stoppedChildOutcome reports whether owner's child id carries the stopped
+// mark and its outcome is a stop (or it is still running, the stop pending):
+// the stop_agent answer was its word on it, so its result is not delivered. A
+// child that finished on its own as the stop arrived is delivered.
+func (g *agentRegistry) stoppedChildOutcome(owner, id string) bool {
+	g.mu.Lock()
+	if _, ok := g.stopped[id]; !ok {
+		g.mu.Unlock()
+		return false
+	}
+	var run *sessionRun
+	for _, ch := range g.byOwner[owner] {
+		if ch.id != id {
+			continue
+		}
+		switch {
+		case ch.snap != nil:
+			stopped := ch.snap.info.GetState() == "stopped"
+			g.mu.Unlock()
+			return stopped
+		case ch.run == nil:
+			g.mu.Unlock()
+			return true
+		}
+		run = ch.run
+		break
+	}
+	g.mu.Unlock()
+	if run == nil {
+		return true
+	}
+	// The run's own lock is taken with the registry's released (see the lock
+	// rule at the top of this file).
+	select {
+	case <-run.finished:
+		return run.stoppedOutcome()
+	default:
+		return true
+	}
+}
+
+// markStopped records that stop_agent stopped child id.
+func (g *agentRegistry) markStopped(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped == nil {
+		g.stopped = map[string]struct{}{}
+	}
+	g.stopped[id] = struct{}{}
+}
+
 // clearStopped forgets the stopped mark of child id.
 func (g *agentRegistry) clearStopped(id string) {
 	g.mu.Lock()
@@ -262,9 +338,12 @@ func (r *sessionRun) registerChild(child *sessionRun, title string, background b
 		}
 		snap := r.c.snapshotChild(ch)
 		r.c.agents.setSnapshot(r.idStr, ch, snap)
-		if !r.c.agents.isBackground(ch) {
-			// A blocking child's result is the dispatch answer, never a
-			// delivery: nothing will consume a stopped mark.
+		// A blocking child's stopped mark is cleared by finishDispatch, once
+		// its dispatch call is gone: a detach that crosses the child's end
+		// still reads it (IMM-3102). A background child's is the watcher's.
+		// A blocking call that ended abandoned, its child still running, is
+		// past finishDispatch: the mark made later is cleared here.
+		if !r.c.agents.isBackground(ch) && !r.hasDispatchFor(child.idStr) {
 			r.c.agents.clearStopped(child.idStr)
 		}
 	}()
@@ -468,49 +547,57 @@ func (r *sessionRun) readAgent(sid string) *harnessv1.AgentsResult {
 
 // stopAgent stops the caller's child sid the way a parent's stop stops its
 // children (requestStop, cascading to the child's own children) and waits, as
-// far as the stop bound allows, for its run to end. The child is marked first,
-// so its result is not delivered to the parent as a new message.
+// far as the stop bound allows, for its run to end. The stop is accepted and
+// the child marked in one step under the child's lock (requestStopMarked), so
+// a stopped child's result is not delivered to the parent as a new message,
+// and a child a person already stopped is not marked.
 func (r *sessionRun) stopAgent(sid string) *harnessv1.AgentsResult {
 	ch := r.c.agents.find(r.idStr, sid)
 	if ch == nil {
 		return agentRefusal(sid)
 	}
-	// The finished check and the stopped mark are one step under the
-	// registry lock, which the delivery check reads.
 	r.c.agents.mu.Lock()
 	run := ch.run
-	finished := run == nil
-	if run != nil {
-		select {
-		case <-run.finished:
-			finished = true
-		default:
-			if r.c.agents.stopped == nil {
-				r.c.agents.stopped = map[string]struct{}{}
-			}
-			r.c.agents.stopped[sid] = struct{}{}
-		}
-	}
 	r.c.agents.mu.Unlock()
 	var note string
-	if finished {
+	cancelled := false
+	verdict := stopFinished
+	if run != nil {
+		// The stop is accepted and the mark set in one step under the
+		// child's lock, so a child a person already stopped is never marked
+		// and its result is delivered (IMM-3102).
+		verdict = run.requestStopMarked(func() { r.c.agents.markStopped(sid) })
+	}
+	if verdict == stopFinished {
 		note = agentAlreadyFinished
 	} else {
-		run.requestStop()
 		t := time.NewTimer(2 * r.c.stopTimeout)
 		select {
 		case <-run.finished:
 			note = stopAgentSent
 		case <-t.C:
 			run.cancel()
+			cancelled = true
 			r.log.Error("session: a sub-agent did not stop in time", zap.String("child_id", sid))
 			note = "the stop was requested but the sub-agent had not ended in time; it was cancelled. " + stopAgentSent
 		}
 		t.Stop()
-		if !run.stoppedOutcome() {
+		switch {
+		case verdict == stopAlreadyEnding:
+			// Closing normally when the stop arrived: nothing was stopped.
+			note = agentAlreadyEnding
+			if cancelled {
+				note = agentCancelledAfterWait
+			}
+		case !run.stoppedOutcome():
 			// It ended on its own as the stop arrived: its result stands and
 			// is delivered as usual.
 			note = agentFinishedFirst
+		case verdict == stopAlreadyStopping:
+			note = agentAlreadyStopping
+			if cancelled {
+				note = agentCancelledAfterWait
+			}
 		}
 	}
 	info, _, _ := r.c.childInfo(ch)
@@ -529,4 +616,17 @@ func (r *sessionRun) stoppedOutcome() bool {
 		}
 	}
 	return r.endReason != SessionEndOutOfMemory && r.userStopped
+}
+
+// hasDispatchFor reports whether a dispatch request of r is still serving
+// child id (finishDispatch then owns its stopped mark).
+func (r *sessionRun) hasDispatchFor(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, call := range r.dispatching {
+		if call.childID == id {
+			return true
+		}
+	}
+	return false
 }

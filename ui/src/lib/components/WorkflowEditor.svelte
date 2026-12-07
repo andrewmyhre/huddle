@@ -1,5 +1,6 @@
 <script lang="ts">
 	import WorkflowCanvas from '$lib/components/WorkflowCanvas.svelte';
+	import type { NameList } from '$lib/components/NamePicker.svelte';
 	import WorkflowSteps from '$lib/components/WorkflowSteps.svelte';
 
 	/**
@@ -10,8 +11,9 @@
 		orgID,
 		workflowID,
 		canManage = false,
-		loadSkills = async () => []
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]> } = $props();
+		loadSkills = async () => null,
+		loadProfiles = async () => null
+	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<NameList | null>; loadProfiles?: () => Promise<NameList | null> } = $props();
 
 	let view: 'graph' | 'list' = $state('graph');
 </script>
@@ -26,9 +28,9 @@
 		</button>
 	</div>
 	{#if view === 'graph'}
-		<WorkflowCanvas {orgID} {workflowID} {canManage} {loadSkills} />
+		<WorkflowCanvas {orgID} {workflowID} {canManage} {loadSkills} {loadProfiles} />
 	{:else}
-		<div class="list"><WorkflowSteps {orgID} {workflowID} {canManage} {loadSkills} /></div>
+		<div class="list"><WorkflowSteps {orgID} {workflowID} {canManage} {loadSkills} {loadProfiles} /></div>
 	{/if}
 </div>
 
