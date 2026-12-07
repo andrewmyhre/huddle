@@ -35,12 +35,12 @@ func TestHarnessImageResources(t *testing.T) {
 	}
 }
 
-// Migration 000110 (IMM-3109), against Postgres: the image_type column is
-// gone; and running the migration over typed rows renames the oldest entry of
-// each type to <registry>/huddle-go-harness-<type>:main, leaving a name that
-// is taken, a second entry of a type, an untyped entry and the stock image
-// alone.
-func TestRetireHarnessImageType(t *testing.T) {
+// Migration 000110 (IMM-3109), against Postgres: the image_type column stays
+// for this release; and running the migration over typed rows renames the
+// oldest entry of each type to <registry>/huddle-go-harness-<type>:main,
+// leaving a name that is taken, a name that is over 64 characters, a second
+// entry of a type, an untyped entry and the stock image alone.
+func TestMigration110RenamesTypedImages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	cfg := testSchema(t)
@@ -48,15 +48,13 @@ func TestRetireHarnessImageType(t *testing.T) {
 	migrateUp(t, cfg)
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name = 'harness_images' AND column_name = 'image_type'`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("image_type columns = %d, %v, want none", n, err)
+		WHERE table_schema = current_schema() AND table_name = 'harness_images' AND column_name = 'image_type'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("image_type columns = %d, %v, want 1", n, err)
 	}
 
-	// Put the column back, as the down migration does, and seed typed rows.
-	if _, err := pool.Exec(ctx, migrationSection(t, "000110_retire_harness_image_type.sql", false)); err != nil {
-		t.Fatal(err)
-	}
+	// Seed typed rows.
 	digest := "@sha256:" + strings.Repeat("a", 64)
+	long := strings.Repeat("h", 50)
 	for _, r := range []struct{ id, name, ref, typ, at string }{
 		{"a3500000-0000-4000-8000-0000000000c1", "Ops", "reg:5000/huddle-go-harness-ops" + digest, "ops", "2026-01-01"},
 		{"a3500000-0000-4000-8000-0000000000c2", "Ops again", "reg:5000/huddle-go-harness-ops" + digest, "ops", "2026-01-02"},
@@ -64,6 +62,7 @@ func TestRetireHarnessImageType(t *testing.T) {
 		{"a3500000-0000-4000-8000-0000000000c4", "reg:5000/huddle-go-harness-media:main", "reg:5000/huddle-go-harness-media" + digest, "", "2026-01-01"},
 		{"a3500000-0000-4000-8000-0000000000c5", "Media", "reg:5000/huddle-go-harness-media" + digest, "media", "2026-01-01"},
 		{"a3500000-0000-4000-8000-0000000000c6", "Untyped", "reg:5000/huddle-go-harness-py" + digest, "", "2026-01-01"},
+		{"a3500000-0000-4000-8000-0000000000c7", "Long", long + "/huddle-go-harness-long" + digest, "long", "2026-01-01"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO harness_images (id, name, reference, created_by, updated_by, image_type, created_at)
 			VALUES ($1, $2, $3, 'a', 'a', NULLIF($4, ''), $5::timestamptz)`, r.id, r.name, r.ref, r.typ, r.at); err != nil {
@@ -93,6 +92,7 @@ func TestRetireHarnessImageType(t *testing.T) {
 		"a3500000-0000-4000-8000-0000000000c4": "reg:5000/huddle-go-harness-media:main",
 		"a3500000-0000-4000-8000-0000000000c5": "Media",
 		"a3500000-0000-4000-8000-0000000000c6": "Untyped",
+		"a3500000-0000-4000-8000-0000000000c7": "Long",
 	}
 	for id, name := range want {
 		if got[id] != name {
