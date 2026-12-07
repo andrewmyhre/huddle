@@ -1106,10 +1106,10 @@ WITH RECURSIVE below AS (
     UNION
     SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
 )
-DELETE FROM sessions
-WHERE id = sqlc.arg(id)
-  AND project_id = sqlc.arg(project_id)
-  AND status NOT IN ('running', 'queued')
+DELETE FROM sessions AS d
+WHERE d.id = sqlc.arg(id)
+  AND d.project_id = sqlc.arg(project_id)
+  AND d.status NOT IN ('running', 'queued')
   AND NOT EXISTS (
     SELECT 1 FROM sessions s JOIN below b ON b.id = s.id
     WHERE s.status IN ('running', 'queued')
