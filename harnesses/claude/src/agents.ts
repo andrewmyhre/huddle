@@ -193,12 +193,15 @@ export const STOP_AGENT_DESCRIPTION =
 /** The three tools, for createDispatchServer to put beside dispatch_agent. */
 export function agentTools(broker: AgentsBroker) {
   return [
-    tool(LIST_AGENTS_TOOL_NAME, LIST_AGENTS_DESCRIPTION, {}, async (_args, extra) => asResult(await broker.list(signalOf(extra)))),
+    // IMM-3110: read-only, so the CLI runs them concurrently with dispatch_agent.
+    tool(LIST_AGENTS_TOOL_NAME, LIST_AGENTS_DESCRIPTION, {}, async (_args, extra) => asResult(await broker.list(signalOf(extra))), { annotations: { readOnlyHint: true } }),
     tool(READ_AGENT_TOOL_NAME, READ_AGENT_DESCRIPTION, { session_id: z.string().describe('The sub-agent\'s session id, from list_agents or the background dispatch result.') }, async (args, extra) =>
       asResult(await broker.read(args.session_id, signalOf(extra))),
+      { annotations: { readOnlyHint: true } },
     ),
     tool(STOP_AGENT_TOOL_NAME, STOP_AGENT_DESCRIPTION, { session_id: z.string().describe('The sub-agent\'s session id, from list_agents or the background dispatch result.') }, async (args, extra) =>
       asResult(await broker.stop(args.session_id, signalOf(extra))),
+      { annotations: { destructiveHint: true } },
     ),
   ];
 }
