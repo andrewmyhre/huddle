@@ -41,6 +41,10 @@ export interface StepFields {
 	skill: string;
 	/** The profile the step runs on, by name; empty is the project default. */
 	profile: string;
+	/** Optional pod limits (IMM-3094), Kubernetes quantities. On create omit to inherit; on patch omit keeps, null or empty clears. */
+	memory_limit: string | null;
+	memory_request: string | null;
+	cpu_limit: string | null;
 }
 
 export interface WorkflowStepsRegistry {

@@ -38,6 +38,9 @@ const own = (over: Partial<Profile> = {}): Profile => ({
 	model: null,
 	allowed_tools: null,
 	system_prompt: '',
+	memory_limit: '',
+	memory_request: '',
+	cpu_limit: '',
 	created_by: 'u1',
 	updated_by: 'u1',
 	created_at: '2026-11-28T00:00:00Z',
@@ -428,5 +431,46 @@ describe('delete', () => {
 		await fireEvent.click(within(await row('coder')).getByRole('button', { name: /Delete/ }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 		expect((await screen.findByRole('alert')).textContent).toBe('You do not have permission to delete this organization’s profiles.');
+	});
+});
+
+describe('the Advanced limits (IMM-3094)', () => {
+	const openAdvanced = () => fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
+
+	it('sends the three fields, and shows them on the row', async () => {
+		const reg = stub({ effective: vi.fn(async () => [eff({ id: 'p1', name: 'mine', tier: 'project', memory_limit: '4Gi', cpu_limit: '2' })]) });
+		render(ProjectProfiles, { projectID: PROJECT, canManage: true });
+		expect(within(await row('mine')).getByText('Limits: 4Gi / 2 CPU')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a profile' }));
+		const toggle = screen.getByRole('button', { name: /Advanced/ });
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'big' } });
+		await openAdvanced();
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		await fireEvent.input(screen.getByLabelText('Memory limit (optional)'), { target: { value: '6Gi' } });
+		await fireEvent.input(screen.getByLabelText('Memory request (optional)'), { target: { value: '1Gi' } });
+		await fireEvent.input(screen.getByLabelText('CPU limit (optional)'), { target: { value: '1500m' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalled());
+		expect(vi.mocked(reg.create).mock.calls[0][0]).toMatchObject({ memory_limit: '6Gi', memory_request: '1Gi', cpu_limit: '1500m' });
+	});
+
+	it('refuses 9Gi and abc, and shows a 422 from the server', async () => {
+		const reg = stub({ create: vi.fn(async () => Promise.reject(problem(422, 'cpu limit is over the most'))) });
+		render(ProjectProfiles, { projectID: PROJECT, canManage: true });
+		await row('mine');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a profile' }));
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'big' } });
+		await openAdvanced();
+		await fireEvent.input(screen.getByLabelText('Memory limit (optional)'), { target: { value: '9Gi' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toMatch(/over the most allowed, 8Gi/);
+		await fireEvent.input(screen.getByLabelText('Memory limit (optional)'), { target: { value: 'abc' } });
+		await submit();
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/not a Kubernetes quantity/));
+		expect(reg.create).not.toHaveBeenCalled();
+		await fireEvent.input(screen.getByLabelText('Memory limit (optional)'), { target: { value: '4Gi' } });
+		await submit();
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('cpu limit is over the most'));
 	});
 });

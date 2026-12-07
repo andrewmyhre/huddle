@@ -36,6 +36,9 @@ const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
 		],
 		skill: 'issue-flow',
 		profile: 'coder',
+		memory_limit: '',
+		memory_request: '',
+		cpu_limit: '',
 		position: 0,
 		created_by: 'u1',
 		updated_by: 'u1',
@@ -627,3 +630,84 @@ describe('linking steps', () => {
 		expect(options('Skill (optional)').join()).not.toContain('par');
 	});
 });
+
+describe('the Advanced limits (IMM-3094)', () => {
+	const openAdvanced = () => fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
+
+	it('is collapsed, with aria-expanded, and has a labelled field for each limit', async () => {
+		stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		const toggle = screen.getByRole('button', { name: /Advanced/ });
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		await openAdvanced();
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		expect(field('Memory limit (optional)').placeholder).toBe('e.g. 4Gi');
+		expect(field('Memory request (optional)')).toBeTruthy();
+		expect(field('CPU limit (optional)')).toBeTruthy();
+		expect(screen.getByText(/inherits from the profile, then the image/i)).toBeTruthy();
+	});
+
+	it('sends the three fields on create, leaving empty ones out', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.input(field('Name'), { target: { value: 'Build' } });
+		await openAdvanced();
+		await fireEvent.input(field('Memory limit (optional)'), { target: { value: '4Gi' } });
+		await fireEvent.input(field('CPU limit (optional)'), { target: { value: '2' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalled());
+		const body = vi.mocked(reg.create).mock.calls[0][0];
+		expect(body.memory_limit).toBe('4Gi');
+		expect(body.cpu_limit).toBe('2');
+		expect(body.memory_request).toBeUndefined();
+	});
+
+	it('clearing a field on a step sends null', async () => {
+		const reg = stub({ list: vi.fn(async () => [step({ memory_limit: '4Gi', cpu_limit: '2' })]) });
+		mount(true);
+		const code = await row('Code');
+		expect(within(code).getByText('Limits: 4Gi / 2 CPU')).toBeTruthy();
+		await fireEvent.click(within(code).getByRole('button', { name: /^Edit/ }));
+		await openAdvanced();
+		expect(field('Memory limit (optional)').value).toBe('4Gi');
+		await fireEvent.input(field('Memory limit (optional)'), { target: { value: '' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalled());
+		const body = vi.mocked(reg.patch).mock.calls[0][1];
+		expect(body.memory_limit).toBeNull();
+		expect(body.cpu_limit).toBe('2');
+	});
+
+	it('refuses 9Gi and abc before calling the server', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.input(field('Name'), { target: { value: 'Build' } });
+		await openAdvanced();
+		await fireEvent.input(field('Memory limit (optional)'), { target: { value: '9Gi' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toMatch(/over the most allowed, 8Gi/);
+		await fireEvent.input(field('Memory limit (optional)'), { target: { value: 'abc' } });
+		await submit();
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/not a Kubernetes quantity/));
+		expect(reg.create).not.toHaveBeenCalled();
+	});
+
+	it('shows the server’s 422 message', async () => {
+		stub({ create: vi.fn(async () => Promise.reject(problem(422, 'memory request is over the memory limit'))) });
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.input(field('Name'), { target: { value: 'Build' } });
+		await openAdvanced();
+		await fireEvent.input(field('Memory limit (optional)'), { target: { value: '4Gi' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toContain('memory request is over the memory limit');
+	});
+});
+

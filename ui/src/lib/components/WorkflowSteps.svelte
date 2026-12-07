@@ -5,6 +5,8 @@
 	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
+	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import { limitsSummary, validateResourceLimits, type ResourceLimits } from '$lib/api/resourceLimits';
 
 	/**
 	 * A workflow's steps (IMM-2029, epic IMM-1997): the ordered list, and for
@@ -81,6 +83,7 @@
 	let answers: { id?: string; label: string; condition: string }[] = $state([]);
 	let skill = $state('');
 	let profile = $state('');
+	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	let formError: string | null = $state(null);
 	let formEl: HTMLFormElement | undefined = $state();
 
@@ -174,6 +177,7 @@
 		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label, condition: a.condition ?? '' }));
 		skill = s?.skill ?? '';
 		profile = s?.profile ?? '';
+		limits = { memory_limit: s?.memory_limit ?? '', memory_request: s?.memory_request ?? '', cpu_limit: s?.cpu_limit ?? '' };
 		form = { id: s?.id ?? null };
 		await tick();
 		formEl?.scrollIntoView?.({ block: 'nearest' });
@@ -198,10 +202,19 @@
 		}
 		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
 		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
+		const limitsProblem = validateResourceLimits(limits);
+		if (limitsProblem) {
+			formError = limitsProblem;
+			return;
+		}
 		const id = form.id;
+		// A field emptied on an edit that had a value is cleared with null; one never set is left out.
+		const was = steps.find((x) => x.id === id);
+		const lim = (k: keyof ResourceLimits) => (limits[k].trim() !== '' ? limits[k].trim() : was?.[k] ? null : undefined);
+		const withLimits = { ...body, ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) };
 		busy = true;
 		try {
-			const saved = id === null ? await reg.create(body) : await reg.patch(id, body);
+			const saved = id === null ? await reg.create(withLimits) : await reg.patch(id, withLimits);
 			form = null;
 			notice = id === null ? `${saved.name} added.` : `${saved.name} saved.`;
 			await load();
@@ -301,6 +314,7 @@
 						<span class="name">{s.name}</span>
 						{#if s.skill}<span class="skill">Skill: {s.skill}</span>{/if}
 						{#if s.profile}<span class="skill">Profile: {s.profile}</span>{/if}
+						{#if limitsSummary(s)}<span class="skill">Limits: {limitsSummary(s)}</span>{/if}
 					</div>
 					{#if s.prompt}<p class="prompt">{s.prompt}</p>{/if}
 					<ul class="answers" aria-label="Answers of {s.name}">
@@ -416,6 +430,8 @@
 						Other for a name that is not listed.
 					</p>
 				</div>
+
+				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">
