@@ -38,6 +38,15 @@ type Spec struct {
 	// it and refuses one outside its configured repository; the local
 	// driver ignores it.
 	Image string
+	// HarnessCLIImage, when set, is the harness CLI image to inject
+	// (IMM-3087, epic IMM-3084): a digest-pinned catalog image holding the
+	// harness under /harness. The Kubernetes driver then runs Image as a
+	// toolbox, with an init container that copies /harness out of this image
+	// into a read-only emptyDir the agent container mounts, and starts the
+	// harness from there. Empty runs Image as it is, with the harness baked in.
+	// The driver refuses one that is not a catalog image; the local driver
+	// ignores it.
+	HarnessCLIImage string
 	// Scratch marks a launch with no project, such as a one-off harness run:
 	// its workspace and sessions are throwaway. The Kubernetes driver
 	// provisions no claims and mounts size-limited emptyDirs instead, still

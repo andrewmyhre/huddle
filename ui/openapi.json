@@ -1230,6 +1230,10 @@
             "description": "The harness kind.",
             "type": "string"
           },
+          "harness_cli_image": {
+            "description": "The harness CLI image the session's first launch injected into its toolbox image (IMM-3087, digest-pinned); every resume injects the same one. Absent for a session whose image carries its own harness. On the session read only.",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1939,6 +1943,10 @@
             "description": "Optional. A digest in the same repository as the name's tag: the allowed registry path prefix, one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold it (422 if not, 503 when it cannot be asked). Omit it to start at the tag's current digest.",
             "maxLength": 255,
             "type": "string"
+          },
+          "toolbox": {
+            "description": "Optional (IMM-3087): the image is a toolbox with no harness in it, which a launch injects from the harness CLI image. Default false.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3617,6 +3625,10 @@
             "description": "The image a launch runs: a digest, which only Update to latest or an edit moves. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none.",
             "type": "string"
           },
+          "toolbox": {
+            "description": "True for a toolbox image (IMM-3087): it holds no harness, and a launch injects one from the harness CLI image (HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE) with an init container. False keeps the harness baked into the image, as the stock image has it.",
+            "type": "boolean"
+          },
           "update_available": {
             "description": "True when latest_reference is set and differs from reference: the tag has moved on, and Update to latest would change the reference.",
             "type": "boolean"
@@ -3637,6 +3649,7 @@
           "latest_reference",
           "update_available",
           "builtin",
+          "toolbox",
           "memory_limit",
           "memory_request",
           "cpu_limit",
@@ -6403,6 +6416,10 @@
             "description": "Omit to keep. A digest in the same repository as the name's tag. Refused for the stock image. Projects that allow the image run the new reference from their next launch.",
             "maxLength": 255,
             "type": "string"
+          },
+          "toolbox": {
+            "description": "Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag.",
+            "type": "boolean"
           }
         },
         "type": "object"

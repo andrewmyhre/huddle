@@ -86,6 +86,26 @@ const (
 	ContainerName       = "harness"
 	// TmpSize bounds the in-memory /tmp.
 	TmpSize = "256Mi"
+	// HarnessCLIContainerName is the init container of an injected launch
+	// (IMM-3087). Not "harness": a pod's container names are unique across its
+	// init and regular containers, and ContainerName is that.
+	HarnessCLIContainerName = "harness-cli"
+	// HarnessVolume is the emptyDir the init container fills and the agent
+	// container mounts, read-only, at HarnessDir.
+	HarnessVolume = "harness"
+	// HarnessDir is where the agent container sees the injected harness, and
+	// where the CLI image holds it (docs/design/harness-cli.md).
+	HarnessDir = "/harness"
+	// harnessCopyDir is where the init container mounts the emptyDir.
+	harnessCopyDir = "/mnt/harness"
+	// HarnessCLIPath is the Claude Code binary inside HarnessDir
+	// (HUDDLE_CLAUDE_CLI, which the harness requires to be under /harness/).
+	HarnessCLIPath = HarnessDir + "/claude"
+	// HarnessCLIEnv names the variable that carries HarnessCLIPath.
+	HarnessCLIEnv = "HUDDLE_CLAUDE_CLI"
+	// HarnessVolumeSize bounds the harness emptyDir; the packaged harness is
+	// about 470MiB (docs/design/harness-cli.md).
+	HarnessVolumeSize = "1Gi"
 	// ScratchFilesSize and ScratchSessionsSize bound a scratch launch's
 	// /workspace and /sessions emptyDirs.
 	ScratchFilesSize    = "1Gi"
@@ -93,6 +113,17 @@ const (
 	// gracePeriod is how long a stopped harness gets to exit.
 	gracePeriod int64 = 5
 )
+
+// HarnessCommand is the agent container's command in an injected launch: the
+// packaged node and bundle, exec form with no shell (docs/design/harness-cli.md).
+var HarnessCommand = []string{HarnessDir + "/bin/node", HarnessDir + "/lib/main.mjs"}
+
+// harnessCopyCommand is the init container's command: copy the CLI image's
+// /harness into the emptyDir. The one place that names the copy tool the CLI
+// image provides (IMM-3086), so it is easy to change. -R, not -a: the CLI
+// image's cp is busybox and the copy runs as uid 10001, so -a, which also
+// tries to keep the root ownership, fails; -R keeps the mode bits.
+var harnessCopyCommand = []string{"cp", "-R", HarnessDir + "/.", harnessCopyDir + "/"}
 
 // Defaults for Options left zero.
 const (
@@ -445,6 +476,9 @@ func (d *Driver) imageAllowed(image string) bool {
 var reserved = map[string]bool{
 	"HUDDLE_HUB_ADDR": true, "HUDDLE_HUB_TOKEN": true, "HUDDLE_LAUNCH_ID": true,
 	"CLAUDE_CONFIG_DIR": true, "HOME": true,
+	// The packaged harness's Claude Code binary (IMM-3087): only the driver
+	// sets it, for an injected launch.
+	HarnessCLIEnv: true,
 	// The CLI's secure storage (IMM-2961): only the driver points it at a
 	// subscription's auth volume, so a project's env cannot redirect a
 	// session's credential store.
@@ -486,6 +520,11 @@ func (d *Driver) validate(launchID string, spec runtime.Spec) error {
 			return fmt.Errorf("kube: image %q is not in %s, nor a catalog image %s<name>@sha256:<digest>", spec.Image, d.repo, d.prefix)
 		}
 		return fmt.Errorf("kube: image %q is not in %s", spec.Image, d.repo)
+	}
+	if spec.HarnessCLIImage != "" {
+		if err := runtime.CheckCatalogImage(d.prefix, spec.HarnessCLIImage); err != nil {
+			return fmt.Errorf("kube: harness CLI image: %w", err)
+		}
 	}
 	for k := range spec.Env {
 		if !envName.MatchString(k) {
@@ -1062,11 +1101,52 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: RepoWorkspaceVolume, VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volumes.SessionReposClaim(spec.SessionID)}}})
 	}
+	if spec.HarnessCLIImage != "" {
+		injectHarness(pod, spec.HarnessCLIImage)
+	}
 	// Every pod runs as its project's ServiceAccount with the driver's own
 	// token volume (IMM-2763). The account holds no permission until the owner
 	// binds a role to it.
 	kubeAccessPod(pod, spec.ProjectID)
 	return pod
+}
+
+// harnessInitResources are the init container's fixed requests and limits: it
+// only copies files. The limit covers the page cache the copy fills.
+func harnessInitResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
+}
+
+// injectHarness turns pod, built for a stock launch, into an injected one
+// (IMM-3087): the image runs as a toolbox. An init container runs the CLI
+// image, digest-pinned, and copies its /harness into an emptyDir; the agent
+// container mounts that read-only at /harness and starts the harness from it.
+// Both containers keep the pod's security contexts (uid 10001, read-only root
+// filesystem, no capabilities); the init container gets no Secret and no
+// project volume.
+func injectHarness(pod *corev1.Pod, cliImage string) {
+	size := resource.MustParse(HarnessVolumeSize)
+	c := &pod.Spec.Containers[0]
+	pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{
+		Name:            HarnessCLIContainerName,
+		Image:           cliImage,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         append([]string(nil), harnessCopyCommand...),
+		Resources:       harnessInitResources(),
+		SecurityContext: c.SecurityContext.DeepCopy(),
+		VolumeMounts:    []corev1.VolumeMount{{Name: HarnessVolume, MountPath: harnessCopyDir}},
+	})
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: HarnessVolume, VolumeSource: corev1.VolumeSource{
+		EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}})
+	c.Command = append([]string(nil), HarnessCommand...)
+	c.Env = append(c.Env,
+		corev1.EnvVar{Name: HarnessCLIEnv, Value: HarnessCLIPath},
+		corev1.EnvVar{Name: "NODE_ENV", Value: "production"},
+	)
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: HarnessVolume, MountPath: HarnessDir, ReadOnly: true})
 }
 
 // Secret builds the launch's Secret: spec.Env minus the reserved names,

@@ -256,6 +256,9 @@ type SessionAPI struct {
 	// (HarnessImageAPI.LaunchImage, IMM-2483); nil runs the stock image and
 	// refuses a create that names one.
 	launchImage func(ctx context.Context, project pgtype.UUID, imageID string) (LaunchedImage, error)
+	// harnessCLI chooses the harness CLI image a launch injects and reads the
+	// one a session recorded (IMM-3087); nil injects none.
+	harnessCLI *HarnessInjector
 	// imageInCatalog reports whether a catalog image still exists
 	// (HarnessImageAPI.InCatalog), read before every resume of a
 	// session on a catalog image; nil checks nothing.
@@ -1146,6 +1149,15 @@ func (a *SessionAPI) WithImageResources(read func(ctx context.Context, imageID s
 	return a
 }
 
+// WithHarnessInjection has every launch of a session on a toolbox image inject
+// the harness CLI image h chooses and records (IMM-3087), and the session read
+// show the one it recorded.
+func (a *SessionAPI) WithHarnessInjection(h *HarnessInjector) *SessionAPI {
+	a.harnessCLI = h
+	a.runner.harnessCLI = h.ImageFor
+	return a
+}
+
 // WithResourceCeiling has every launch clamp a profile's and a step's pod
 // resources to the larger of its image's and the ceiling read with read
 // (ResourceCeilingAPI.Ceiling, IMM-3094).
@@ -1878,6 +1890,12 @@ func (a *SessionAPI) detailMessages(ctx context.Context, row sqlc.Session, since
 	}
 	out.Body.Conversation.Dismissed = dismissed[out.Body.Conversation.ID]
 	out.Body.Conversation.MCPServers = a.sessionMCPServers(ctx, row, r)
+	if rec, err := a.harnessCLI.Recorded(ctx, row.ID); err != nil {
+		// A display field: the read goes on without it.
+		a.log.Warn("session: read the harness CLI image failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("session_id", uuidString(row.ID)), zap.Error(err))
+	} else {
+		out.Body.Conversation.HarnessCLIImage = rec
+	}
 	if row.Status == SessionIdle {
 		// IMM-2867: an idle session whose last turn failed says so.
 		t, err := a.q.LastEndedSessionTurn(ctx, row.ID)
@@ -3175,6 +3193,8 @@ type Conversation struct {
 	// IMM-2483.
 	ImageID        *string `json:"image_id,omitempty" required:"false" format:"uuid" doc:"The catalog image the session runs (IMM-2483), as its create chose it or the project's default. Absent on a session started before images could be chosen, which runs the stock image. Kept after the image is removed from the project or the catalog."`
 	ImageReference string  `json:"image_reference,omitempty" required:"false" doc:"The image reference the session runs (IMM-2483): for a catalog image, the reference its first launch ran, which every resume runs again; for the stock image, the stock image's current reference (the deploy's), which is what each launch runs, so it changes with a deploy. Absent when image_id is."`
+	// IMM-3087.
+	HarnessCLIImage string `json:"harness_cli_image,omitempty" required:"false" doc:"The harness CLI image the session's first launch injected into its toolbox image (IMM-3087, digest-pinned); every resume injects the same one. Absent for a session whose image carries its own harness. On the session read only."`
 	// IMM-2928.
 	PermissionModeCapped bool   `json:"permission_mode_capped,omitempty" required:"false" doc:"Absent unless true, on the session read only (IMM-2928). The session started in ask because the default that applied to it (auto or accept_edits) is more than its creator may hold (PermissionRules: Create), not because the default was ask. Cleared by any later change of the mode."`
 	PermissionModeLocked bool   `json:"permission_mode_locked,omitempty" required:"false" doc:"Absent unless true, on the session read only (IMM-2928). The caller lacks PermissionRules: Create in the project, so a switch to auto or accept_edits would be refused: a client offers only ask. Advisory; the API decides."`

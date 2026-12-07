@@ -26,6 +26,7 @@ through it.
 | `HUDDLE_ADMIN_SUB` | the first Admin's Google account ID | `api.yaml` |
 | `HUDDLE_ATTACHMENT_ORIGINS` | comma list of attachment store origins | `api.yaml` |
 | `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES` | the catalog images this deploy built, `type=reference,type=reference` (IMM-3053); the manifests carry the placeholder `types-set-by-pipeline`, which `deploy-dev` fills by resolving each type's `huddle-go-harness-<type>:main` (pushed by huddle-containers, IMM-3091) to its digest in the registry and `deploy-prod` from the recorded dev build; empty (a record from before) names none | `api.yaml` |
+| `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` | the harness CLI image injected into toolbox catalog images at launch (IMM-3087): `<prefix><name>@sha256:<64 hex>` under `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX`; the API refuses to start with a tag, a short digest or a path outside the prefix. Empty (the default) injects nothing. IMM-3086 adds it to the manifests | `api.yaml` |
 | `HUDDLE_PROJECT_NAMESPACES` | comma list of the existing `proj-*` namespaces | `agents-policy.yaml` (as a CEL list, derived) |
 
 ## Woodpecker repo secrets

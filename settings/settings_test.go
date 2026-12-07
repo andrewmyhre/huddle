@@ -92,8 +92,8 @@ func TestEveryKeyIsDeclaredOnce(t *testing.T) {
 	}
 	// 34 settings before the files access mode (IMM-2422); a new key is a
 	// deliberate change here and in the deploy manifests' checks.
-	if len(want) != 53 {
-		t.Errorf("%d keys, want the 53 settings (35, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
+	if len(want) != 54 {
+		t.Errorf("%d keys, want the 54 settings (35, runtime_kubernetes_harness_cli_image, IMM-3087, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
 	}
 	for k := range want {
 		flag := strings.ReplaceAll(k, "_", "-")
@@ -619,5 +619,39 @@ func TestTypeImagesConfig(t *testing.T) {
 		if strings.HasPrefix(bad, "ops=r/x") && kept["ops"] != "r/x" {
 			t.Errorf("%q kept %v, want the good ops entry", bad, kept)
 		}
+	}
+}
+
+// TestHarnessCLIImageConfig (IMM-3087): the harness CLI image is empty by
+// default, and a set one must be digest-pinned under the image prefix.
+func TestHarnessCLIImageConfig(t *testing.T) {
+	clearEnv(t, AppKeys...)
+	if got := mustLoad(t).KubeHarnessCLIImage; got != "" {
+		t.Errorf("default = %q, want none", got)
+	}
+	const prefix = "192.168.77.10:30500/huddle-go-harness-"
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX", prefix)
+	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE", " "+prefix+"cli"+digest+" ")
+	if got := mustLoad(t).KubeHarnessCLIImage; got != prefix+"cli"+digest {
+		t.Errorf("KubeHarnessCLIImage = %q", got)
+	}
+	for _, bad := range []string{
+		prefix + "cli:latest",
+		prefix + "cli",
+		prefix + "cli@sha256:abc",
+		"other.example/huddle-go-harness-cli" + digest,
+		prefix + "a/b" + digest,
+	} {
+		t.Setenv("HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE", bad)
+		if _, err := load(t); err == nil {
+			t.Errorf("Load with %q succeeded, want a refusal", bad)
+		}
+	}
+	// With no prefix there is nothing to be under.
+	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX", "")
+	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE", prefix+"cli"+digest)
+	if _, err := load(t); err == nil {
+		t.Error("Load with no image prefix succeeded, want a refusal")
 	}
 }

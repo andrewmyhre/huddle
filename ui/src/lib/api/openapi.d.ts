@@ -6008,6 +6008,8 @@ export interface components {
             dispatched_children?: components["schemas"]["DispatchedChild"][];
             /** @description The harness kind. */
             harness: string;
+            /** @description The harness CLI image the session's first launch injected into its toolbox image (IMM-3087, digest-pinned); every resume injects the same one. Absent for a session whose image carries its own harness. On the session read only. */
+            harness_cli_image?: string;
             /** Format: uuid */
             id: string;
             /**
@@ -6350,6 +6352,8 @@ export interface components {
             name: string;
             /** @description Optional. A digest in the same repository as the name's tag: the allowed registry path prefix, one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold it (422 if not, 503 when it cannot be asked). Omit it to start at the tag's current digest. */
             reference?: string;
+            /** @description Optional (IMM-3087): the image is a toolbox with no harness in it, which a launch injects from the harness CLI image. Default false. */
+            toolbox?: boolean;
         };
         CreateInstallTokenInputBody: {
             /**
@@ -7034,6 +7038,8 @@ export interface components {
             name: string;
             /** @description The image a launch runs: a digest, which only Update to latest or an edit moves. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. */
             reference: string;
+            /** @description True for a toolbox image (IMM-3087): it holds no harness, and a launch injects one from the harness CLI image (HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE) with an init container. False keeps the harness baked into the image, as the stock image has it. */
+            toolbox: boolean;
             /** @description True when latest_reference is set and differs from reference: the tag has moved on, and Update to latest would change the reference. */
             update_available: boolean;
             /** Format: date-time */
@@ -7963,6 +7969,8 @@ export interface components {
             name?: string;
             /** @description Omit to keep. A digest in the same repository as the name's tag. Refused for the stock image. Projects that allow the image run the new reference from their next launch. */
             reference?: string;
+            /** @description Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag. */
+            toolbox?: boolean;
         };
         PatchOrganizationInputBody: {
             /** @description Omit to keep. Not null. */
