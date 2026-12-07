@@ -8,13 +8,19 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/andrewmyhre/huddle/egress"
 	"github.com/andrewmyhre/huddle/harness/runtime"
@@ -342,6 +348,45 @@ func editLoginPod(t *testing.T, cs *fake.Clientset, f func(*corev1.Pod)) {
 	}
 }
 
+// realisticUIDs makes cs honour what the API server does and the fake does
+// not: it gives every created object a uid, and refuses a delete whose
+// uid precondition names another object (Conflict). Without it, an old
+// login's handle, whose watch deletes its pod, Secret and NetworkPolicy by
+// uid some poll after the pod ended, can delete the new login's same-named
+// objects, since the fake ignores the precondition (a flake of the
+// reclaim test, not a race in the driver).
+func realisticUIDs(cs *fake.Clientset) {
+	var mu sync.Mutex
+	cs.PrependReactor("create", "*", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if c, ok := a.(k8stesting.CreateAction); ok {
+			if m, err := meta.Accessor(c.GetObject()); err == nil && m.GetUID() == "" {
+				m.SetUID(uuid.NewUUID())
+			}
+		}
+		return false, nil, nil
+	})
+	cs.PrependReactor("delete", "*", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		d, ok := a.(k8stesting.DeleteAction)
+		if !ok || d.GetDeleteOptions().Preconditions == nil || d.GetDeleteOptions().Preconditions.UID == nil {
+			return false, nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		obj, err := cs.Tracker().Get(d.GetResource(), d.GetNamespace(), d.GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		m, err := meta.Accessor(obj)
+		if err != nil {
+			return true, nil, err
+		}
+		if want := *d.GetDeleteOptions().Preconditions.UID; m.GetUID() != types.UID(want) {
+			return true, nil, apierrors.NewConflict(d.GetResource().GroupResource(), d.GetName(), errors.New("uid precondition failed"))
+		}
+		return true, nil, cs.Tracker().Delete(d.GetResource(), d.GetNamespace(), d.GetName())
+	})
+}
+
 // An orphaned login pod does not lock its subscription out (IMM-2961
 // review): a pod another process left (the API crashed mid-login), one that
 // ended, and one past LoginTimeout are deleted and the start retried once,
@@ -363,6 +408,8 @@ func TestLoginReclaimsAnOrphanedPod(t *testing.T) {
 	}
 	t.Run("another process's pod", func(t *testing.T) {
 		old, cs, _ := newDriver(t)
+		realisticUIDs(cs)
+		realisticUIDs(cs)
 		if _, err := old.Start(context.Background(), launch, loginSpec(runtime.LoginActionLogin), dial()); err != nil {
 			t.Fatal(err)
 		}
@@ -370,6 +417,7 @@ func TestLoginReclaimsAnOrphanedPod(t *testing.T) {
 	})
 	t.Run("this process's pod that ended", func(t *testing.T) {
 		d, cs, _ := newDriver(t)
+		realisticUIDs(cs)
 		old, err := d.Start(context.Background(), launch, loginSpec(runtime.LoginActionLogin), dial())
 		if err != nil {
 			t.Fatal(err)
@@ -387,6 +435,7 @@ func TestLoginReclaimsAnOrphanedPod(t *testing.T) {
 	})
 	t.Run("this process's pod past the cap", func(t *testing.T) {
 		d, cs, _ := newDriver(t)
+		realisticUIDs(cs)
 		if _, err := d.Start(context.Background(), launch, loginSpec(runtime.LoginActionLogin), dial()); err != nil {
 			t.Fatal(err)
 		}
@@ -397,6 +446,8 @@ func TestLoginReclaimsAnOrphanedPod(t *testing.T) {
 	})
 	t.Run("a policy and secret garbage collection has not removed yet", func(t *testing.T) {
 		old, cs, _ := newDriver(t)
+		realisticUIDs(cs)
+		realisticUIDs(cs)
 		if _, err := old.Start(context.Background(), launch, loginSpec(runtime.LoginActionLogin), dial()); err != nil {
 			t.Fatal(err)
 		}
@@ -412,6 +463,8 @@ func TestLoginReclaimsAnOrphanedPod(t *testing.T) {
 	})
 	t.Run("a pod being deleted stays busy", func(t *testing.T) {
 		old, cs, _ := newDriver(t)
+		realisticUIDs(cs)
+		realisticUIDs(cs)
 		if _, err := old.Start(context.Background(), launch, loginSpec(runtime.LoginActionLogin), dial()); err != nil {
 			t.Fatal(err)
 		}
