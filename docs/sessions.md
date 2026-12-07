@@ -2486,6 +2486,8 @@ by a test (CI has no plan check); the queries are written so that they can.
 
 **Folded tool calls** (IMM-2571) interact with partial history: a call whose start arrives with an older stretch folds into a row under a new key, so the scroll bookkeeping treats a fold holding the old first entry as that entry's place (`prependedCount`), and an entry's seq is the oldest of a fold's parts (`entrySeq`), so an older fold is history, not news.
 
+**Runs and thoughts** (IMM-3105). Two or more consecutive tool calls in the stream collapse into one expandable run line ("4 tools", with a spinner while a call runs); the count is tool calls only (`groupRuns`, `isRunMember`, `runText` in `streamRuns.ts`). A message, a thought, a question, a notice or a call waiting for a person ends a run. A thought is never folded: its full text always shows in the stream, rendered as markdown like an assistant message, in italic muted text under a "thought" label, with no first-line clip and no expand button, and it shows as it streams in. A thought with no readable text shows a short "Thinking" line and "This model did not share its reasoning." The Thoughts display switch still hides thoughts.
+
 **The page.** `sessionController.svelte.ts` reads the newest stretch once on open
 (`before_seq = last_seq + 1` from the session read, `HISTORY_WINDOW_SECONDS` 7200,
 `HISTORY_STRETCH_CAP` 1000, both in `sessionState.ts`), sets the forward cursor and the stream to
