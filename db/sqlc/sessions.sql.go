@@ -897,16 +897,16 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const deleteSession = `-- name: DeleteSession :execrows
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
 DELETE FROM sessions
 WHERE id = $1
   AND project_id = $2
   AND status NOT IN ('running', 'queued')
   AND NOT EXISTS (
-    WITH RECURSIVE below AS (
-        SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
-        UNION
-        SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
-    )
     SELECT 1 FROM sessions s JOIN below b ON b.id = s.id
     WHERE s.status IN ('running', 'queued')
   )

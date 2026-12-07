@@ -1101,16 +1101,16 @@ ORDER BY s.created_at;
 -- A running or queued session below it, to any depth, leaves it alone too
 -- (IMM-3101): the cascade would remove that session mid-run, and checking
 -- apart from the delete would let a resume slip in between.
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = sqlc.arg(id)
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
 DELETE FROM sessions
 WHERE id = sqlc.arg(id)
   AND project_id = sqlc.arg(project_id)
   AND status NOT IN ('running', 'queued')
   AND NOT EXISTS (
-    WITH RECURSIVE below AS (
-        SELECT c.id FROM sessions c WHERE c.parent_session_id = sqlc.arg(id)
-        UNION
-        SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
-    )
     SELECT 1 FROM sessions s JOIN below b ON b.id = s.id
     WHERE s.status IN ('running', 'queued')
   );
