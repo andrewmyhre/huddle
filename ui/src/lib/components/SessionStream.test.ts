@@ -925,7 +925,48 @@ describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
 		const grant = ev(5, 'permission_resolved', { request_id: 'r1', outcome: 'PERMISSION_OUTCOME_ALLOWED', answered_by: 'PERMISSION_ANSWERER_PERSON' });
 		await rerender({ entries: fold([...base, req, grant]) });
 		await waitFor(() => expect(container.querySelector('button.runline')?.getAttribute('aria-expanded')).toBe('true'));
-		await waitFor(() => expect(document.activeElement?.classList.contains('runline') || container.contains(document.activeElement) && document.activeElement !== document.body).toBe(true));
+		await waitFor(() => expect(document.activeElement).toBe(container.querySelector('button.runline')));
+	});
+
+	// A person clicks Allow without expanding the row: the buttons go away when the answer is sent.
+	async function answerPending(composer: boolean) {
+		const base = [call(1, 'c1', 'ls'), call(2, 'c2', 'pwd'), call(3, 'c3', 'rm x')];
+		const req = ev(4, 'permission_requested', { request_id: 'r1', tool_call_id: 'c3', tool_name: 'Bash', input_json: '{"command":"rm x"}' });
+		const held = { request_id: 'r1', tool_call_id: 'c3', tool_name: 'Bash', input_json: '{}', input_truncated: false, answered: false, suggestions: [], always_allow: [] };
+		const answer = vi.fn(async () => {});
+		const props = { answer, pending: new Map([['r1', held]]) };
+		const { container, rerender } = render(SessionStream, { entries: fold(base.slice(0, 2)), ...props });
+		await rerender({ entries: fold([...base, req]), ...props });
+		const allow = await screen.findByRole('button', { name: 'Allow' });
+		await fireEvent.click(allow);
+		allow.focus();
+		await rerender({ entries: fold([...base, req]), answer, pending: new Map([['r1', { ...held, answered: true }]]) });
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull());
+		let other: HTMLInputElement | undefined;
+		if (composer) {
+			other = document.createElement('input');
+			document.body.appendChild(other);
+			other.focus();
+		}
+		const grant = ev(5, 'permission_resolved', { request_id: 'r1', outcome: 'PERMISSION_OUTCOME_ALLOWED', answered_by: 'PERMISSION_ANSWERER_PERSON' });
+		await rerender({ entries: fold([...base, req, grant]), answer, pending: new Map() });
+		await waitFor(() => expect(container.querySelector('[data-testid="stream-run"]')).not.toBeNull());
+		return { container, other };
+	}
+
+	it('focus stays in the stream when a person answers a pending call and it joins the run before it', async () => {
+		const { container } = await answerPending(false);
+		await waitFor(() => expect(container.querySelector('button.runline')?.getAttribute('aria-expanded')).toBe('true'));
+		await waitFor(() => expect(document.activeElement).toBe(container.querySelector('button.runline')));
+	});
+
+	it('does not take focus back from something outside the stream after the answer', async () => {
+		const { container, other } = await answerPending(true);
+		await tick();
+		await tick();
+		expect(document.activeElement).toBe(other);
+		expect(container.contains(document.activeElement)).toBe(false);
+		other!.remove();
 	});
 
 	it('a closed run that gains an untouched member stays closed', async () => {
