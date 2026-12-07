@@ -852,3 +852,62 @@ describe('SessionStream repository clone audit (IMM-3041)', () => {
 		expect(rows[1].querySelector('.detail')?.classList.contains('wrap')).toBe(true);
 	});
 });
+
+describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
+	const call = (seq: number, id: string, cmd: string) => ev(seq, 'tool_started', { tool_call_id: id, name: 'Bash', input_summary: cmd });
+	const fold = (events: LabEvent[]) => foldToolCalls(sessionStream([], events, false));
+
+	it('an open lone running call stays open and focused when a thought arrives and it becomes a run', async () => {
+		const first = [call(1, 'c1', 'sleep 9')];
+		const { container, rerender } = render(SessionStream, { entries: fold(first) });
+		const btn = container.querySelector<HTMLButtonElement>('li[data-kind="tool_call"] button.fold')!;
+		await fireEvent.click(btn);
+		btn.focus();
+		expect(container.querySelector('.toolbody')).not.toBeNull();
+		await rerender({ entries: fold([...first, ev(2, 'thought', { text: 'hmm' })]) });
+		await waitFor(() => expect(container.querySelector('[data-testid="stream-run"]')).not.toBeNull());
+		expect(container.querySelector('li[data-kind="tool_call"] .toolbody')).not.toBeNull();
+		await waitFor(() => expect(document.activeElement?.closest('[data-testid="stream-run"]')).not.toBeNull());
+	});
+
+	it('a run nobody had open stays closed when it forms', async () => {
+		const first = [call(1, 'c1', 'ls')];
+		const { container, rerender } = render(SessionStream, { entries: fold(first) });
+		await rerender({ entries: fold([...first, ev(2, 'thought', { text: 'hmm' })]) });
+		expect(container.querySelector('[data-testid="stream-run"]')).not.toBeNull();
+		expect(container.querySelector('li[data-kind="tool_call"]')).toBeNull();
+	});
+
+	it('rows already rendered inside an open run are not rendered again when a new entry arrives (IMM-2823)', async () => {
+		const thoughts = (n: number) => Array.from({ length: n }, (_, i) => ev(i + 1, 'thought', { text: `idea ${i + 1}` }));
+		const { container, rerender } = render(SessionStream, { entries: stream([], thoughts(30)), times: true });
+		await fireEvent.click(container.querySelector('button.runline')!);
+		expect(container.querySelectorAll('li.thoughtrow, li[data-key]:not([data-testid])').length).toBeGreaterThanOrEqual(30);
+		const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+		await rerender({ entries: stream([], thoughts(31)) });
+		expect(container.querySelector('[data-testid="run-text"]')?.textContent).toBe('31 thoughts');
+		expect(spy.mock.calls.length).toBeLessThanOrEqual(3);
+		spy.mockRestore();
+	});
+
+	it('a call in a collapsed run that moves to pending breaks out so it is visible', async () => {
+		const base = [call(1, 'c1', 'ls'), call(2, 'c2', 'rm x')];
+		const { container, rerender } = render(SessionStream, { entries: fold(base) });
+		expect(container.querySelector('[data-testid="stream-run"]')).not.toBeNull();
+		expect(container.querySelector('li[data-kind="tool_call"]')).toBeNull();
+		const req = ev(3, 'permission_requested', { request_id: 'r1', tool_call_id: 'c2', tool_name: 'Bash', input_json: '{"command":"rm x"}' });
+		await rerender({ entries: fold([...base, req]) });
+		expect(container.querySelector('li[data-kind="tool_call"][data-state="pending"]')).not.toBeNull();
+	});
+
+	it('the run line has its own polite status that reads Ran N tools when the run ends', async () => {
+		const base = [call(1, 'c1', 'ls'), call(2, 'c2', 'pwd')];
+		const { container, rerender } = render(SessionStream, { entries: fold(base) });
+		const status = () => container.querySelector('[data-testid="run-status"]')!;
+		expect(status().getAttribute('role')).toBe('status');
+		expect(status().textContent).toBe('');
+		const done = (seq: number, id: string) => ev(seq, 'tool_finished', { tool_call_id: id, status: 'TOOL_STATUS_SUCCEEDED', output: 'x' });
+		await rerender({ entries: fold([...base, done(3, 'c1'), done(4, 'c2')]) });
+		expect(status().textContent).toBe('Ran 2 tools');
+	});
+});
