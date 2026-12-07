@@ -161,10 +161,14 @@ describe('the agent tools', () => {
     // is true, which for an MCP tool is annotations.readOnlyHint. Without it three
     // dispatch_agent calls of one turn run one after another.
     const { broker } = rig();
-    const reg = (createDispatchServer(new DispatchBroker(() => true), broker).instance as unknown as { _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }> })._registeredTools;
+    const reg = (createDispatchServer(new DispatchBroker(() => true), broker).instance as unknown as { _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }> })._registeredTools;
     expect(reg['dispatch_agent']?.annotations?.readOnlyHint).toBe(true);
-    // stop_agent changes state and is not marked.
-    expect(reg['stop_agent']?.annotations?.readOnlyHint).not.toBe(true);
+    // list_agents and read_agent only read, so they are marked too.
+    expect(reg['list_agents']?.annotations?.readOnlyHint).toBe(true);
+    expect(reg['read_agent']?.annotations?.readOnlyHint).toBe(true);
+    // stop_agent changes state: not read-only, and marked destructive.
+    expect(reg['stop_agent']?.annotations?.readOnlyHint).toBeUndefined();
+    expect(reg['stop_agent']?.annotations?.destructiveHint).toBe(true);
   });
 
   it('an error outcome is an isError tool result and an ok one is not', async () => {
