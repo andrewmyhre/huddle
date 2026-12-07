@@ -199,7 +199,7 @@ describe('a direct link to a sub-agent session', () => {
 describe('the follow-up box under a sub-agent tab', () => {
 	async function open() {
 		const kid = childOf([ev(1, 'child-main', 'child words')]);
-		// A child that has replied takes messages (IMM-3101).
+		// The routing is under test, so the child is one that takes messages.
 		kid.session!.session = { ...kid.session!.session, status: 'idle' } as never;
 		const ctrl = await mount([], kid);
 		await fireEvent.click(screen.getByRole('button', { name: /agents? running|agents/i }));
@@ -233,49 +233,36 @@ describe('the follow-up box under a sub-agent tab', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: 'Open name-kid' }));
 	};
 
-	it('shows a neutral wait note, with no box, before the sub-agent has replied', async () => {
+	it('shows a neutral note, with no box, while the sub-agent works on its task', async () => {
 		const kid = childOf([ev(1, 'child-main', 'child words')]);
 		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'running' } as never;
 		await openKid(kid);
 		const note = screen.getByTestId('single-reply-note');
 		expect(note.textContent).toContain('working on its task');
-		expect(note.textContent).toContain('once it has replied');
+		expect(note.textContent).not.toContain('once it has replied');
 		expect(note.getAttribute('role')).toBeNull();
 		expect(screen.queryByLabelText('Follow-up')).toBeNull();
 		expect(vi.mocked(sendSessionMessage)).not.toHaveBeenCalled();
 	});
 
-	it('says the reply is being delivered for a stopped sub-agent whose first turn completed but is still single-reply', async () => {
+	it('shows the finished note, with no composer and no Resume, for a stopped sub-agent', async () => {
 		const kid = childOf([ev(1, 'child-main', 'child words')]);
 		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'stopped', summary: { turns: 1 } } as never;
 		await openKid(kid);
 		const note = screen.getByTestId('single-reply-note');
-		expect(note.textContent).toContain('being delivered');
-		expect(note.textContent).not.toContain('ended before it replied');
+		expect(note.textContent).toBe("This sub-agent has finished and can't be resumed. To follow up, message its parent session, T.");
+		expect(note.textContent).not.toContain('being delivered');
 		expect(screen.queryByLabelText('Follow-up')).toBeNull();
+		expect(screen.queryByTestId('resume-button')).toBeNull();
+		expect(vi.mocked(sendSessionMessage)).not.toHaveBeenCalled();
 	});
 
-	it('says it ended before it replied for a stopped sub-agent with no completed turn', async () => {
+	it('shows the same finished note for a sub-agent that ended before a turn completed', async () => {
 		const kid = childOf([ev(1, 'child-main', 'child words')]);
 		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'stopped', summary: { turns: 0 } } as never;
 		await openKid(kid);
-		expect(screen.getByTestId('single-reply-note').textContent).toContain('ended before it replied');
-	});
-
-	it('shows the composer for an opened sub-agent that is idle after its reply', async () => {
-		const kid = childOf([ev(1, 'child-main', 'child words')]);
-		kid.session!.session = { ...kid.session!.session, parent_session_id: 'c-1', status: 'idle', summary: { turns: 1 } } as never;
-		await openKid(kid);
-		expect(screen.queryByTestId('single-reply-note')).toBeNull();
-		expect(screen.getByLabelText('Follow-up')).toBeTruthy();
-	});
-
-	it('shows the composer once the sub-agent has replied, and Resume when it is stopped', async () => {
-		const kid = childOf([ev(1, 'child-main', 'child words')]);
-		kid.session!.session = { ...kid.session!.session, parent_session_id: 'c-1', status: 'stopped' } as never;
-		await openKid(kid);
-		expect(screen.queryByTestId('single-reply-note')).toBeNull();
-		expect(screen.getByTestId('resume-button')).toBeTruthy();
+		expect(screen.getByTestId('single-reply-note').textContent).toContain("has finished and can't be resumed");
+		expect(screen.queryByTestId('resume-button')).toBeNull();
 	});
 
 	it('shows a plain one-message note on a single-reply session no parent started', async () => {

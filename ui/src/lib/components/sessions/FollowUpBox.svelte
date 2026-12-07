@@ -35,7 +35,8 @@
 		optionsOpen = $bindable(false),
 		people,
 		meID,
-		goal
+		goal,
+		parentTitle = ''
 	}: {
 		ctrl: SessionController;
 		s: Conv;
@@ -125,16 +126,13 @@
 			This session failed and cannot take more messages. Its stream is above; start a new session to continue the work.
 		</p>
 	{:else if s.session.single_reply}
-		<!-- The server refuses a message to a single-reply session (409): say so rather than offer a box that sends nowhere. A dispatched sub-agent takes messages once its first result is with its parent (IMM-3101), so until then this is a wait, not a refusal. Static text: no role="status". -->
+		<!-- The server refuses a message to a single-reply session (409): say so rather than offer a box that sends nowhere. A dispatched sub-agent never resumes (IMM-3108): its parent is the one to message. Static text: no role="status". -->
 		{#if !s.session.parent_session_id}
 			<p class="failed-note" data-testid="single-reply-note">This conversation takes one message.</p>
 		{:else if s.session.status === 'running' || s.session.status === 'queued'}
-			<p class="failed-note" data-testid="single-reply-note">This sub-agent is working on its task. You can message it once it has replied.</p>
-		{:else if (s.session.summary?.turns ?? 0) > 0}
-			<!-- Its first turn completed but the result is still on its way to the parent: it opens to messages once delivered, so this is a wait, not an ending. -->
-			<p class="failed-note" data-testid="single-reply-note">This sub-agent has replied and its reply is being delivered. You can message it once that is done.</p>
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent is working on its task.</p>
 		{:else}
-			<p class="failed-note" data-testid="single-reply-note">This sub-agent ended before it replied, so it takes no messages.</p>
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent has finished and can't be resumed. To follow up, message its parent session{parentTitle ? `, ${parentTitle}` : ''}.</p>
 		{/if}
 	{:else if reopenable(s)}
 		<!-- A stopped session takes no message (the server answers 409): Resume reopens it from here (IMM-2641). -->

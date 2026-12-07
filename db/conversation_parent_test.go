@@ -173,10 +173,9 @@ func TestDeletingAParentDeletesItsChildren(t *testing.T) {
 // running conversations fails a running or queued child (its parent died with
 // the server and nothing can resume it) while it is single-reply, as a
 // dispatched child is, keeps its summary, and still takes the next
-// generation; a resumed child (not single-reply) is interrupted with the
-// rollout reason, as is a running root; a child that already ended is left
-// as it is. Kills: a sweep that treats a child as a root interrupts it, and
-// one that fails a resumed child.
+// generation; a running root is interrupted with the rollout reason; a child
+// that already ended is left as it is. Kills: a sweep that treats a child as
+// a root interrupts it.
 func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	t.Parallel()
 	f := newActivityFixture(t)
@@ -194,12 +193,7 @@ func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := f.child(t, 5, f.pa1, root, "running", "toolu_4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A dispatched child is single-reply (CreateChildSession); the resumed
-	// one has had its first result and is not.
+	// A dispatched child is single-reply (CreateChildSession).
 	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET single_reply = true WHERE id = ANY ($1)`, []pgtype.UUID{running.ID, queued.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +204,8 @@ func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET single_reply = true WHERE id = $1`, single); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := f.q.MarkRunningSessionsInterrupted(ctx); err != nil || n != 5 {
-		t.Fatalf("sweep = %d, %v; want 5 rows (the root, the single-reply root, the running child, the queued one and the resumed one)", n, err)
+	if n, err := f.q.MarkRunningSessionsInterrupted(ctx); err != nil || n != 4 {
+		t.Fatalf("sweep = %d, %v; want 5 rows (the root, the single-reply root, the running child and the queued one)", n, err)
 	}
 	read := func(id pgtype.UUID) sqlc.Session {
 		c, err := f.q.GetSession(ctx, id)
@@ -233,9 +227,6 @@ func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	}
 	if c := read(running.ID); string(c.Summary) != `{"messages": 2}` {
 		t.Errorf("failed child's summary = %s, want it kept (no rollout reason: it cannot be resumed)", c.Summary)
-	}
-	if c := read(resumed.ID); c.Status != "interrupted" || c.Generation != 2 || !strings.Contains(string(c.Summary), `"end_reason": "rollout"`) {
-		t.Errorf("resumed child = %s at generation %d summary %s, want interrupted at 2 with end_reason rollout", c.Status, c.Generation, c.Summary)
 	}
 	if c := read(idle.ID); c.Status != "idle" || c.Generation != 1 {
 		t.Errorf("idle child = %s at generation %d, want untouched", c.Status, c.Generation)

@@ -562,7 +562,7 @@
 	{:else if tabs.active !== null && !tabConv && sessionIDOfTab(s.view, tabs.active, kids)}
 		<!-- The child failed to load: its error is shown above, and no box could send to it. -->
 	{:else}
-	<FollowUpBox ctrl={tabCtrl ?? ctrl} s={tabConv ?? s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} />
+	<FollowUpBox ctrl={tabCtrl ?? ctrl} s={tabConv ?? s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} parentTitle={tabConv ? s.session.title : parentTitle} />
 	{/if}
 	</div>
 	{#snippet goal()}

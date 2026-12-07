@@ -398,9 +398,6 @@ func TestMCPChangeReachesChildSessions(t *testing.T) {
 		harness: LabHarness{Image: "registry.invalid/harness:1", Command: []string{"node", "main.js"}}, mcpServers: []string{"docs"},
 		mcpLaunch: mcpLaunch{starter: alice},
 	}
-	// The child's turn stays open: a child that is not owed to its parent ends
-	// after its turn (IMM-3101), and the push is to a live run.
-	rig.launcher.onPrompt = func(*fakeLabSession, string) {}
 	child, err := rig.api.runner.startSession(row, p, "go", nil)
 	if err != nil {
 		t.Fatal(err)

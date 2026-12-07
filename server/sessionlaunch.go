@@ -56,10 +56,8 @@ var errLaunchAborted = errors.New("the conversation ended before its harness was
 // message that is still unsent was accepted, so a run rebuilt after a
 // restart takes the place it had. A dispatched child has none (zero): its
 // parent holds a pod and waits on it, so it is served ahead of the tickets.
-// Only while it is still single-reply: a resumed child (IMM-3101) queues like
-// any session.
 func (r *sessionRun) launchKey() time.Time {
-	if r.parentID != "" && r.singleReply {
+	if r.parentID != "" {
 		return time.Time{}
 	}
 	r.mu.Lock()
