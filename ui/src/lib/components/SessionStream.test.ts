@@ -526,6 +526,8 @@ describe('SessionStream Copy buttons (IMM-2683)', () => {
 			ev(4, 'tool_finished', { tool_call_id: 'c2', status: 'TOOL_STATUS_SUCCEEDED', output: 'a' })
 		];
 		const { container } = render(SessionStream, { entries: foldToolCalls(sessionStream([], two, false)) });
+		// Two calls fold into one run line (IMM-3105): open it first.
+		await fireEvent.click(screen.getByRole('button', { name: '2 tools' }));
 		for (const b of container.querySelectorAll('li[data-kind="tool_call"] button.fold')) await fireEvent.click(b);
 		expect(screen.getByRole('button', { name: 'Copy output of Ran go test' })).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Copy output of Ran ls' })).toBeTruthy();
@@ -603,12 +605,13 @@ describe('SessionStream raw provider error (IMM-2751)', () => {
 
 describe('an arrival re-renders only new rows (IMM-2823)', () => {
 	it('rows equal to the ones shown are not rendered again when the thread is derived again', async () => {
-		const events = Array.from({ length: 40 }, (_, i) => ev(i + 1, 'thought', { text: `step ${i + 1}` }));
+		// Messages, not thoughts: consecutive thoughts fold into one run line (IMM-3105).
+		const events = Array.from({ length: 40 }, (_, i) => ev(i + 1, 'message', { text: `step ${i + 1}` }));
 		const { rerender, container } = render(SessionStream, { entries: stream([], events), times: true });
 		expect(container.querySelectorAll('li.entry')).toHaveLength(40);
 		const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
 		// The whole thread is derived again, as it is when an event arrives: every row is a new object.
-		await rerender({ entries: stream([], [...events, ev(41, 'thought', { text: 'step 41' })]) });
+		await rerender({ entries: stream([], [...events, ev(41, 'message', { text: 'step 41' })]) });
 		expect(container.querySelectorAll('li.entry')).toHaveLength(41);
 		// The new row formats its time (short, full and its title); the 40 shown are not touched.
 		expect(spy.mock.calls.length).toBeLessThanOrEqual(3);
@@ -658,6 +661,7 @@ describe('SessionStream expanding a tool use summary (IMM-2896)', () => {
 		expect(rows.map((r) => r.querySelector('.target')?.textContent)).toEqual(['ls -la', 'pwd']);
 		// Same markup as the filter-on stream renders for those calls.
 		const on = render(SessionStream, { entries: entriesOf(events, ON) });
+		await fireEvent.click(on.getByRole('button', { name: '2 tools, running' }));
 		const onRows = [...on.container.querySelectorAll('li[data-type="tool_call"]')];
 		expect(rows.map((r) => r.querySelector('button.fold')!.getAttribute('aria-label'))).toEqual(onRows.map((r) => r.querySelector('button.fold')!.getAttribute('aria-label')));
 		// A call's own expand works inside the summary.
