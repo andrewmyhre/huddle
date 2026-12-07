@@ -84,6 +84,8 @@
 	let skill = $state('');
 	let profile = $state('');
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
+	// The install's ceiling, read by the fields when this person may (IMM-3094).
+	let limitsCeiling: ResourceLimits | null = $state(null);
 	let formError: string | null = $state(null);
 	let formEl: HTMLFormElement | undefined = $state();
 
@@ -202,7 +204,7 @@
 		}
 		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
 		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
-		const limitsProblem = validateResourceLimits(limits);
+		const limitsProblem = validateResourceLimits(limits, limitsCeiling);
 		if (limitsProblem) {
 			formError = limitsProblem;
 			return;
@@ -431,7 +433,7 @@
 					</p>
 				</div>
 
-				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} />
+				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} bind:ceiling={limitsCeiling} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">

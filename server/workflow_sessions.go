@@ -115,7 +115,10 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 	if prof != nil {
 		profRes = resourcesOf(prof.MemoryLimit, prof.MemoryRequest, prof.CpuLimit)
 	}
-	p.resources = resolveResources(p.resources, profRes, l.Resources)
+	// held to the install ceiling, whatever the profile or step saved.
+	if p.resources, err = a.launchResources(ctx, l.SessionID, p.resources, profRes, l.Resources); err != nil {
+		return err
+	}
 	var row sqlc.Session
 	if prof != nil {
 		p.profile = profileLaunch(*prof)

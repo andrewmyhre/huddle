@@ -517,6 +517,10 @@ type Querier interface {
 	// install_settings has no row.
 	GetInstallPermissionMode(ctx context.Context) (pgtype.Text, error)
 	GetInstallPermissionRule(ctx context.Context, id pgtype.UUID) (InstallPermissionRule, error)
+	// The most a profile or step may raise a pod's resources to (IMM-3094); each
+	// column is NULL when that field has no ceiling, and no rows when
+	// install_settings has no row.
+	GetInstallResourceCeiling(ctx context.Context) (GetInstallResourceCeilingRow, error)
 	// The install-wide default; no row is no default.
 	GetInstallSettings(ctx context.Context) (GetInstallSettingsRow, error)
 	// One install token, revoked or not, without its hash: a revoke reads it to
@@ -1658,6 +1662,9 @@ type Querier interface {
 	// NULL goes back to inherit (the built-in ask). Writes only the mode column,
 	// so the install default provider (the same row) is kept.
 	SetInstallPermissionMode(ctx context.Context, mode pgtype.Text) error
+	// NULL clears a field's ceiling. Writes only the ceiling columns, so the
+	// install default provider and permission mode (the same row) are kept.
+	SetInstallResourceCeiling(ctx context.Context, arg SetInstallResourceCeilingParams) error
 	// Records the outcome of the email send for an invitation (IMM-2690).
 	SetInvitationEmailStatus(ctx context.Context, arg SetInvitationEmailStatusParams) (int64, error)
 	// Both null clears it. The caller checks the pair and that the provider is

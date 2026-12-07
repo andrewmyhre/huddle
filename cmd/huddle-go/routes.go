@@ -189,6 +189,9 @@ type deps struct {
 	// images is the harness image catalog and each project's allowed
 	// images (IMM-2482). Registered like projects.
 	images *server.HarnessImageAPI
+	// resourceCeiling is the install's ceiling on a profile's and a step's pod
+	// resources (IMM-3094), the global Admin's like the catalog.
+	resourceCeiling *server.ResourceCeilingAPI
 	// userSettings is the signed-in user's own settings (Postgres,
 	// IMM-2014). Registered like projects.
 	userSettings *server.UserSettingsAPI
@@ -306,6 +309,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.projectIntegrations != nil, func() error { return registerProjectIntegrations(router, d.projectIntegrations) }},
 		{d.userIntegrations != nil, func() error { return registerUserIntegrations(router, d.userIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
+		{d.resourceCeiling != nil, func() error { return registerResourceCeiling(router, d.resourceCeiling) }},
 		{d.projectFiles != nil, func() error { return registerProjectFilesRead(router, d.projectFiles, d.sessions) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileView(router, d.projectFiles) }},

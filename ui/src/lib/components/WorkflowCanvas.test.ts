@@ -8,6 +8,11 @@ import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLin
 // The canvas graph editor (IMM-3038). The registries are replaced; a viewport has no size under happy-dom, so
 // the view stays at pan 0, zoom 1 and a client point is a world point. Node places are read from data-cx/data-cy.
 
+// The ceiling read (IMM-3094) is the Admin's: anyone else gets no hint, and a test must not reach the network.
+vi.mock('$lib/api', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, getResourceCeiling: vi.fn().mockRejectedValue(new Error('not the Admin')) };
+});
 vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowStepsRegistry: vi.fn() };

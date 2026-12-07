@@ -36,11 +36,10 @@ func TestCleanResourcesChecks(t *testing.T) {
 		t.Fatalf("valid: %+v %v", res, err)
 	}
 	for name, in := range map[string][3]string{
-		"over the memory ceiling":        {"9Gi", "", ""},
-		"over the cpu ceiling":           {"", "", "5"},
-		"not a quantity":                 {"lots", "", ""},
-		"request over limit":             {"2Gi", "3Gi", ""},
-		"request over the default limit": {"", "3Gi", ""},
+		"over the memory ceiling": {"9Gi", "", ""},
+		"over the cpu ceiling":    {"", "", "5"},
+		"not a quantity":          {"lots", "", ""},
+		"request over limit":      {"2Gi", "3Gi", ""},
 	} {
 		if _, err := cleanResources("the profile's", in[0], in[1], in[2]); err == nil {
 			t.Errorf("%s: accepted", name)

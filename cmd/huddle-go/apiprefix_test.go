@@ -216,8 +216,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		// The install-wide providers (IMM-2727).
 		"/api/v1/admin/providers": true, "/api/v1/admin/providers/{providerID}": true, "/api/v1/admin/providers/{providerID}/models": true,
 		// The install default provider and model (IMM-2728).
-		"/api/v1/admin/provider-default": true,
-		"/api/v1/users":                  true, "/api/v1/admin/organizations": true,
+		"/api/v1/admin/provider-default": true, "/api/v1/admin/resource-ceiling": true,
+		"/api/v1/users": true, "/api/v1/admin/organizations": true,
 		"/api/v1/admin/users": true, "/api/v1/admin/users/{subject}/block": true,
 		// An organization's project limit, read by its members and set by the Admin (IMM-2849).
 		"/api/v1/orgs/{orgID}/project-limit": true, "/api/v1/admin/organizations/{organizationID}/project-limit": true,

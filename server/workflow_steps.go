@@ -438,6 +438,16 @@ func (s pgWorkflowStepStore) Delete(ctx context.Context, org, workflow, id pgtyp
 type WorkflowStepAPI struct {
 	store workflowStepStore
 	log   *zap.Logger
+	// bounds is what a save's pod limits are held to (IMM-3094); nil holds
+	// them to the driver's defaults.
+	bounds ResourceBounds
+}
+
+// WithResourceBounds holds the pod limits a step sets to the image's and the
+// install ceiling (ResourceCeilingAPI.Bounds).
+func (a *WorkflowStepAPI) WithResourceBounds(b ResourceBounds) *WorkflowStepAPI {
+	a.bounds = b
+	return a
 }
 
 // NewWorkflowStepAPI returns the handlers. pool is used only when a handler
@@ -804,7 +814,7 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err != nil {
 		return nil, err
 	}
-	res, err := cleanResources("the step's", in.Body.MemoryLimit, in.Body.MemoryRequest, in.Body.CPULimit)
+	res, err := checkResources(ctx, a.bounds, "the step's", in.Body.MemoryLimit, in.Body.MemoryRequest, in.Body.CPULimit)
 	if err != nil {
 		return nil, err
 	}
@@ -897,7 +907,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 		}
 	}
 	if in.Body.MemoryLimit.Sent || in.Body.MemoryRequest.Sent || in.Body.CPULimit.Sent {
-		if c.Resources, err = cleanResources("the step's", c.Resources.MemoryLimit, c.Resources.MemoryRequest, c.Resources.CPULimit); err != nil {
+		if c.Resources, err = checkResources(ctx, a.bounds, "the step's", c.Resources.MemoryLimit, c.Resources.MemoryRequest, c.Resources.CPULimit); err != nil {
 			return nil, err
 		}
 	}
