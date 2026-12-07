@@ -2681,20 +2681,53 @@ func (r *sessionRun) slotGranted() {
 // requestStop asks the session to stop. It reports false when it is
 // already ending.
 func (r *sessionRun) requestStop() bool {
+	return r.requestStopMarked(nil) == stopAccepted
+}
+
+// stopVerdict is what a stop request came to.
+type stopVerdict int
+
+const (
+	stopAccepted        stopVerdict = iota // the stop was accepted
+	stopFinished                           // the run had already ended
+	stopAlreadyStopping                    // a person's stop is under way
+	stopAlreadyEnding                      // the run is closing normally
+)
+
+// requestStopMarked is requestStop that calls mark, when the stop is
+// accepted, under the run's own lock: the mark and the decision are one step
+// (IMM-3102). mark may take the agent registry's lock, a leaf (sessionagents.go).
+func (r *sessionRun) requestStopMarked(mark func()) stopVerdict {
 	r.mu.Lock()
-	ok := r.requestStopLocked()
-	if ok {
-		r.childrenStopping = true
-	}
-	r.mu.Unlock()
-	if ok {
-		// Asked at once, so a child does not wait for the parent's harness to
-		// finish stopping (IMM-2652); stopChildren, when the run ends, waits.
-		for _, ch := range r.c.activeChildrenOf(r.idStr) {
-			ch.requestStop()
+	if mark != nil {
+		// A run that ended is not stopped or marked: its result stands.
+		select {
+		case <-r.finished:
+			r.mu.Unlock()
+			return stopFinished
+		default:
 		}
 	}
-	return ok
+	ok := r.requestStopLocked()
+	if !ok {
+		v := stopAlreadyEnding
+		if r.userStopped {
+			v = stopAlreadyStopping
+		}
+		r.mu.Unlock()
+		return v
+	}
+	r.childrenStopping = true
+	if mark != nil {
+		mark()
+	}
+	r.mu.Unlock()
+	// Asked at once, so a child does not wait for the parent's harness to
+	// finish stopping (IMM-2652); stopChildren, when the run ends, waits.
+	for _, ch := range r.c.activeChildrenOf(r.idStr) {
+		ch.requestStop()
+	}
+	return stopAccepted
 }
 
 // activeChildrenOf are the runs in flight here that session parent

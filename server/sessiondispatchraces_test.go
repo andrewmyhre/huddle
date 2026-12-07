@@ -2,6 +2,7 @@ package server
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,15 +12,7 @@ import (
 // Narrow races of the background dispatch and the agents registry (IMM-3102),
 // each forced to one interleaving.
 
-// markStopped sets the stop_agent mark of child id, as stopAgent does.
-func (g *agentRegistry) markStoppedForTest(id string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.stopped == nil {
-		g.stopped = map[string]struct{}{}
-	}
-	g.stopped[id] = struct{}{}
-}
+func (g *agentRegistry) markStoppedForTest(id string) { g.markStopped(id) }
 
 // stoppedBackgroundChild dispatches a background child, stops it (marked, so
 // its watcher delivers nothing), waits until it is snapshotted and its mark
@@ -138,6 +131,9 @@ func TestStoppedMarkSurvivesAChildEndingBeforeItsCallIsGone(t *testing.T) {
 	parent, ps := rig.parentRun(t)
 	child := rig.stoppedBackgroundChild(t, parent, ps)
 	rig.runner.agents.markStoppedForTest(child.idStr)
+	parent.mu.Lock()
+	parent.dispatching = map[string]*dispatchCall{"d1": {childID: child.idStr}}
+	parent.mu.Unlock()
 	parent.registerChild(child, "t", false)
 	waitUntil(t, "the second snapshot", func() bool {
 		kids := rig.runner.agents.list(parent.idStr)
@@ -254,4 +250,92 @@ func TestStopAgentDoesNotMarkAChildAPersonIsStopping(t *testing.T) {
 	close(hold)
 	finishedWithin(t, "the stopped child", child)
 	waitDelivered(t, got, 1)
+}
+
+// TestAbandonedBlockingChildsMarkIsClearedWhenItEnds: a blocking call ended
+// abandoned while its child still ran; stop_agent marks the child later, and
+// the child's end clears the mark (nothing leaks).
+// Kills: registerChild's goroutine never clearing the mark of a child with no
+// call in flight (the mark stays for good).
+func TestAbandonedBlockingChildsMarkIsClearedWhenItEnds(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	rig.recordDeliveries()
+	rig.hangChildren()
+	parent, ps := rig.parentRun(t)
+	sendBackground(ps, "bg", "work")
+	id := ps.waitResult(t, "bg").GetChildSessionId()
+	child := rig.child(t, 0)
+	// A second, blocking registration of the same run: no call in flight.
+	parent.registerChild(child, "t", false)
+	sendStopAgent(ps, "s1", id)
+	ps.waitAgents(t, "s1")
+	finishedWithin(t, "the stopped child", child)
+	waitUntil(t, "the mark to be cleared", func() bool { return !rig.runner.agents.stoppedByParent(id) })
+}
+
+// TestStopAgentOfAClosingChildSaysItIsEnding: a child closing normally
+// refuses the stop; the answer says it was already ending, not that someone
+// else stops it, and nothing is marked.
+// Kills: one note for both refusals.
+func TestStopAgentOfAClosingChildSaysItIsEnding(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	rig.recordDeliveries()
+	rig.hangChildren()
+	parent, ps := rig.parentRun(t)
+	sendBackground(ps, "bg", "work")
+	id := ps.waitResult(t, "bg").GetChildSessionId()
+	child := rig.child(t, 0)
+	child.mu.Lock()
+	child.closing = true
+	child.mu.Unlock()
+	res := parent.stopAgent(id)
+	if res.GetText() != agentAlreadyEnding {
+		t.Fatalf("note = %q", res.GetText())
+	}
+	if rig.runner.agents.stoppedByParent(id) {
+		t.Error("a refused stop marked the child")
+	}
+}
+
+// TestNestedStopAgentAndGrandchildFinishDoNotDeadlock: the parent stops its
+// child with stop_agent while the child's dispatch of a grandchild finishes.
+// Kills: agentRegistry.mu held while a run's mu is taken (the two orders
+// deadlock; the timeout fails the test).
+func TestNestedStopAgentAndGrandchildFinishDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchRig(t)
+	rig.recordDeliveries()
+	rig.hangChildren()
+	_, ps := rig.parentRun(t)
+	sendBackground(ps, "bg", "work")
+	cid := ps.waitResult(t, "bg").GetChildSessionId()
+	child := rig.child(t, 0)
+	rig.hello(t, child)
+	cs := rig.sessionOf(t, child)
+	sendDispatch(cs, "g1", "deeper")
+	waitUntil(t, "the grandchild", func() bool { return rig.requestCount() >= 2 })
+	grand := rig.child(t, 1)
+	gid := grand.idStr
+	rig.runner.agents.markStoppedForTest(gid)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); sendStopAgent(ps, "s1", cid); ps.waitAgents(t, "s1") }()
+		go func() {
+			defer wg.Done()
+			grand.requestStop()
+			finishedWithin(t, "the grandchild", grand)
+		}()
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(loadFactor * 20 * time.Second):
+		t.Fatal("deadlock: stop_agent and the grandchild's finish did not complete")
+	}
 }
