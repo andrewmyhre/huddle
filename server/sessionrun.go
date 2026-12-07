@@ -278,7 +278,11 @@ type sessionRunner struct {
 	// parent session as a new prompt (IMM-3096, SessionAPI.deliverSubagentResult);
 	// the API sets it. Nil: nothing is delivered. subagentDeliveryDelay is the
 	// wait between attempts (zero: the default).
-	deliverSubagent       func(ctx context.Context, parentID, childID, text string) error
+	deliverSubagent func(ctx context.Context, parentID, childID, text string) error
+	// openChild makes a dispatched child an ordinary session once its first
+	// result is handed to its parent (IMM-3101, SessionAPI.openChild); the API
+	// sets it. Nil: nothing changes.
+	openChild             func(ctx context.Context, childID string)
 	subagentDeliveryDelay time.Duration
 	// agents holds the children each session dispatched, for its list_agents,
 	// read_agent and stop_agent tools (IMM-3097, sessionagents.go).
@@ -1070,6 +1074,14 @@ type sessionRun struct {
 	// ends idle or interrupted, only stopped or failed
 	// (singleReplyEndLocked).
 	singleReply bool
+}
+
+// endsAfterTurn is whether the run stops once the turn that is open settles
+// and no other message waits: a single-reply run (IMM-2222), and any run of a
+// dispatched child, resumed after its result went to its parent (IMM-3101).
+// parentID and singleReply never change after the run is built.
+func (r *sessionRun) endsAfterTurn() bool {
+	return r.singleReply || r.parentID != ""
 }
 
 // turnReplies follows the reply text of a run's turns (IMM-2212): the text
@@ -2724,7 +2736,12 @@ func (r *sessionRun) requestStopMarked(mark func()) stopVerdict {
 	r.mu.Unlock()
 	// Asked at once, so a child does not wait for the parent's harness to
 	// finish stopping (IMM-2652); stopChildren, when the run ends, waits.
-	for _, ch := range r.c.activeChildrenOf(r.idStr) {
+	// Only children still owed: a resumed one is a person's now (IMM-3101).
+	// The registry lock is taken after r.mu is released, so the order holds.
+	r.c.mu.Lock()
+	kids := r.c.owedChildrenLocked(r.idStr)
+	r.c.mu.Unlock()
+	for _, ch := range kids {
 		ch.requestStop()
 	}
 	return stopAccepted
@@ -2770,6 +2787,20 @@ func (c *sessionRunner) activeChildrenLocked(parent string) []*sessionRun {
 	return out
 }
 
+// owedChildrenLocked are the runs in flight that session parent started and
+// still owes it a result: single-reply runs. A child whose flag was cleared
+// (IMM-3101) and was resumed is a session a person talks to now: it holds no
+// fan-out or project slot and a stopping parent leaves it be.
+func (c *sessionRunner) owedChildrenLocked(parent string) []*sessionRun {
+	var out []*sessionRun
+	for _, r := range c.activeChildrenLocked(parent) {
+		if r.singleReply {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // stopChildren stops every live child of the run and waits until none is,
 // then closes the run to new children. A child that is not in flight (it
 // finished, was stopped or failed) is not touched. Passes repeat for a child
@@ -2790,7 +2821,9 @@ func (r *sessionRun) stopChildren() {
 	for {
 		r.c.mu.Lock()
 		var kids []*sessionRun
-		for _, ch := range r.c.activeChildrenLocked(r.idStr) {
+		// Only a child still owed to this run: a resumed one (flag cleared)
+		// is driven by a person now and outlives its parent.
+		for _, ch := range r.c.owedChildrenLocked(r.idStr) {
 			if !gaveUp[ch.idStr] {
 				kids = append(kids, ch)
 			}
@@ -3276,9 +3309,10 @@ func (r *sessionRun) followTurnLocked(ev *harnessv1.AgentEvent, now time.Time, s
 		return false
 	}
 	r.inFlight = false
-	if r.singleReply {
-		// Its one turn is done (IMM-2222): stop as a user's stop does, so it
-		// ends stopped. The turn_completed event (pending since record) and
+	if r.endsAfterTurn() {
+		// Its turn is done (IMM-2222): stop as a user's stop does, so it
+		// ends stopped. A resumed child (IMM-3101) ends like this too, so it
+		// never idles holding a pod; it delivers nothing to its parent. The turn_completed event (pending since record) and
 		// the completion above are stored by the writer's last flush, which
 		// runs before finish writes the final status, so a reader sees the
 		// reply no later than the stop. No idle write: it never waits.
@@ -3308,7 +3342,7 @@ func (r *sessionRun) startHarnessTurnLocked(ev *harnessv1.AgentEvent, ts *harnes
 		r.harnessTurn = ts.GetTurnId()
 		return
 	}
-	if r.inFlight || r.closing || r.singleReply {
+	if r.inFlight || r.closing || r.endsAfterTurn() {
 		return
 	}
 	r.harnessTurn, r.inFlight = ts.GetTurnId(), true

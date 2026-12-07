@@ -136,11 +136,14 @@ func TestDispatchChildCarriesTheParentsRights(t *testing.T) {
 		got.CreatedBy != par.CreatedBy || got.ImageID != par.ImageID || got.ImageReference != par.ImageReference || got.ProviderName != par.ProviderName {
 		t.Errorf("child = %+v, want the parent's project, provider, model, author and image (%+v)", got, par)
 	}
-	if !got.SingleReply || !got.Unattended {
-		t.Errorf("child single_reply %v unattended %v, want true and the parent's true", got.SingleReply, got.Unattended)
+	// single_reply is set at creation and cleared once the child's result is
+	// handed over (IMM-3101), which may already have happened here: see
+	// TestDispatchedChildTakesMessagesOnceItsResultIsHandedOver.
+	if !got.Unattended {
+		t.Errorf("child unattended %v, want the parent's true", got.Unattended)
 	}
-	if got.Depth != 1 || got.ParentToolCallID.String != "tool-d1" || got.Title != "researcher" {
-		t.Errorf("child depth %d, tool call %q, title %q; want 1, tool-d1, researcher", got.Depth, got.ParentToolCallID.String, got.Title)
+	if got.Depth != 1 || got.ParentToolCallID.String != "tool-d1" || got.Title != "researcher: check the tests" {
+		t.Errorf("child depth %d, tool call %q, title %q; want 1, tool-d1, researcher: check the tests", got.Depth, got.ParentToolCallID.String, got.Title)
 	}
 	// The child's pod carries the project's secrets and the credential of
 	// the parent's provider, as the parent's does.
@@ -159,8 +162,8 @@ func TestDispatchChildTitleFallsBackToThePrompt(t *testing.T) {
 		t.Errorf("title = %q, want the first line", got)
 	}
 	req.AgentType = " reviewer "
-	if got := dispatchTitle(req); got != "reviewer" {
-		t.Errorf("title = %q, want the agent type", got)
+	if got := dispatchTitle(req); got != "reviewer: check the tests" {
+		t.Errorf("title = %q, want the agent type and the first line", got)
 	}
 }
 

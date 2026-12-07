@@ -338,6 +338,27 @@ func (q *Queries) ChangeSessionModel(ctx context.Context, arg ChangeSessionModel
 	return i, err
 }
 
+const clearChildSingleReply = `-- name: ClearChildSingleReply :execrows
+UPDATE sessions
+SET single_reply = false
+WHERE id = $1
+  AND single_reply
+  AND parent_session_id IS NOT NULL
+`
+
+// A dispatched child's first result has been handed to its parent (IMM-3101):
+// it is an ordinary session from here, so it takes messages and resumes like
+// one. Only a child (a session with a parent) and only while the flag is
+// set: 0 rows otherwise, so a repeat is harmless. The generation is left
+// alone: no run is superseded by this.
+func (q *Queries) ClearChildSingleReply(ctx context.Context, sessionID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, clearChildSingleReply, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeSessionMessage = `-- name: CompleteSessionMessage :execrows
 WITH fence AS (
     SELECT c.id
@@ -876,10 +897,19 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const deleteSession = `-- name: DeleteSession :execrows
-DELETE FROM sessions
-WHERE id = $1
-  AND project_id = $2
-  AND status NOT IN ('running', 'queued')
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+DELETE FROM sessions AS d
+WHERE d.id = $1
+  AND d.project_id = $2
+  AND d.status NOT IN ('running', 'queued')
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions s JOIN below b ON b.id = s.id
+    WHERE s.status IN ('running', 'queued')
+  )
 `
 
 type DeleteSessionParams struct {
@@ -896,6 +926,9 @@ type DeleteSessionParams struct {
 // its parent, to any depth). A running or queued session is in
 // flight on some server and is left alone: 0 rows, as for one that does not
 // exist or is in another project. The caller stops a run of its own first.
+// A running or queued session below it, to any depth, leaves it alone too
+// (IMM-3101): the cascade would remove that session mid-run, and checking
+// apart from the delete would let a resume slip in between.
 func (q *Queries) DeleteSession(ctx context.Context, arg DeleteSessionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSession, arg.ID, arg.ProjectID)
 	if err != nil {
@@ -2124,6 +2157,41 @@ func (q *Queries) ListRunningActivity(ctx context.Context, arg ListRunningActivi
 	return items, nil
 }
 
+const listRunningSessionDescendantTitles = `-- name: ListRunningSessionDescendantTitles :many
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT s.title FROM sessions s JOIN below b ON b.id = s.id
+WHERE s.status IN ('running', 'queued')
+ORDER BY s.created_at
+`
+
+// The titles of the sessions below id, to any depth, that are running or
+// queued (IMM-3101): a delete of id would remove them mid-run, so it is
+// refused while there is one. Read from the store, so a run on another
+// server counts.
+func (q *Queries) ListRunningSessionDescendantTitles(ctx context.Context, id pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRunningSessionDescendantTitles, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			return nil, err
+		}
+		items = append(items, title)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionAttachments = `-- name: ListSessionAttachments :many
 SELECT id, media_type, data
 FROM session_attachments
@@ -2766,10 +2834,10 @@ func (q *Queries) ListSessionsWithQueuedMessages(ctx context.Context) ([]pgtype.
 
 const markRunningSessionsInterrupted = `-- name: MarkRunningSessionsInterrupted :execrows
 UPDATE sessions c
-SET status = CASE WHEN c.parent_session_id IS NOT NULL OR (c.single_reply AND NOT (
+SET status = CASE WHEN c.single_reply AND (c.parent_session_id IS NOT NULL OR NOT (
                        c.status = 'queued' AND EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id = c.id AND m.queued)))
                   THEN 'failed' ELSE 'interrupted' END,
-    summary = CASE WHEN c.parent_session_id IS NOT NULL OR (c.single_reply AND NOT (
+    summary = CASE WHEN c.single_reply AND (c.parent_session_id IS NOT NULL OR NOT (
                          c.status = 'queued' AND EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id = c.id AND m.queued)))
                    THEN c.summary
                    ELSE jsonb_set(CASE WHEN jsonb_typeof(c.summary) = 'object' THEN c.summary ELSE '{}'::jsonb END,
@@ -2791,9 +2859,12 @@ WHERE c.status IN ('running', 'queued')
 // with a message still unsent: that one waited in its provider's line and
 // had no pod yet (IMM-2438), so it is interrupted like the others and the
 // next server relaunches it in its place. A child
-// (IMM-2652, a session another one started) fails too: its parent's run died with
-// the server and takes the child's tool call with it, so a child left
-// running is an orphan and nothing can resume it. A summary that is
+// (IMM-2652, a session another one started) fails too while it is still
+// single-reply (IMM-3101): its parent's run died with the server and takes
+// the child's tool call with it, so such a child left running is an
+// orphan and nothing can resume it. A resumed child has had its first
+// result and owes its parent nothing: it is interrupted like any other
+// session. A summary that is
 // not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 // by one holding only the reason, so no stored value can fail the sweep.
 func (q *Queries) MarkRunningSessionsInterrupted(ctx context.Context) (int64, error) {

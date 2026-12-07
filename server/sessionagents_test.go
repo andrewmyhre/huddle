@@ -78,7 +78,7 @@ func TestListAgentsShowsTheOwnChildren(t *testing.T) {
 		t.Fatalf("list = %+v, want the two own children", got)
 	}
 	a, b := got.GetAgents()[0], got.GetAgents()[1]
-	if a.GetSessionId() != done.idStr || a.GetState() != "finished" || a.GetBackground() || a.GetTitle() != "researcher" || a.GetStartedUnixMs() == 0 {
+	if a.GetSessionId() != done.idStr || a.GetState() != "finished" || a.GetBackground() || a.GetTitle() != "researcher: quick" || a.GetStartedUnixMs() == 0 {
 		t.Errorf("first = %+v, want the finished blocking child", a)
 	}
 	if b.GetSessionId() != res.GetChildSessionId() || b.GetState() != "running" || !b.GetBackground() {

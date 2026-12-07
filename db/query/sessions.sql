@@ -170,16 +170,19 @@ WHERE id = sqlc.arg(id)
 -- with a message still unsent: that one waited in its provider's line and
 -- had no pod yet (IMM-2438), so it is interrupted like the others and the
 -- next server relaunches it in its place. A child
--- (IMM-2652, a session another one started) fails too: its parent's run died with
--- the server and takes the child's tool call with it, so a child left
--- running is an orphan and nothing can resume it. A summary that is
+-- (IMM-2652, a session another one started) fails too while it is still
+-- single-reply (IMM-3101): its parent's run died with the server and takes
+-- the child's tool call with it, so such a child left running is an
+-- orphan and nothing can resume it. A resumed child has had its first
+-- result and owes its parent nothing: it is interrupted like any other
+-- session. A summary that is
 -- not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 -- by one holding only the reason, so no stored value can fail the sweep.
 UPDATE sessions c
-SET status = CASE WHEN c.parent_session_id IS NOT NULL OR (c.single_reply AND NOT (
+SET status = CASE WHEN c.single_reply AND (c.parent_session_id IS NOT NULL OR NOT (
                        c.status = 'queued' AND EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id = c.id AND m.queued)))
                   THEN 'failed' ELSE 'interrupted' END,
-    summary = CASE WHEN c.parent_session_id IS NOT NULL OR (c.single_reply AND NOT (
+    summary = CASE WHEN c.single_reply AND (c.parent_session_id IS NOT NULL OR NOT (
                          c.status = 'queued' AND EXISTS (SELECT 1 FROM session_messages m WHERE m.session_id = c.id AND m.queued)))
                    THEN c.summary
                    ELSE jsonb_set(CASE WHEN jsonb_typeof(c.summary) = 'object' THEN c.summary ELSE '{}'::jsonb END,
@@ -1071,6 +1074,20 @@ WITH RECURSIVE below AS (
 )
 SELECT id FROM below;
 
+-- name: ListRunningSessionDescendantTitles :many
+-- The titles of the sessions below id, to any depth, that are running or
+-- queued (IMM-3101): a delete of id would remove them mid-run, so it is
+-- refused while there is one. Read from the store, so a run on another
+-- server counts.
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = sqlc.arg(id)
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT s.title FROM sessions s JOIN below b ON b.id = s.id
+WHERE s.status IN ('running', 'queued')
+ORDER BY s.created_at;
+
 -- name: DeleteSession :execrows
 -- Deletes a session of the project that no run owns (IMM-2449): its
 -- messages, events and attachment records go with it in the same statement,
@@ -1081,10 +1098,22 @@ SELECT id FROM below;
 -- its parent, to any depth). A running or queued session is in
 -- flight on some server and is left alone: 0 rows, as for one that does not
 -- exist or is in another project. The caller stops a run of its own first.
-DELETE FROM sessions
-WHERE id = sqlc.arg(id)
-  AND project_id = sqlc.arg(project_id)
-  AND status NOT IN ('running', 'queued');
+-- A running or queued session below it, to any depth, leaves it alone too
+-- (IMM-3101): the cascade would remove that session mid-run, and checking
+-- apart from the delete would let a resume slip in between.
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = sqlc.arg(id)
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+DELETE FROM sessions AS d
+WHERE d.id = sqlc.arg(id)
+  AND d.project_id = sqlc.arg(project_id)
+  AND d.status NOT IN ('running', 'queued')
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions s JOIN below b ON b.id = s.id
+    WHERE s.status IN ('running', 'queued')
+  );
 
 -- name: StopDormantSession :one
 -- Stops a session no run owns (IMM-2466): one left idle or interrupted
@@ -1303,6 +1332,18 @@ WITH up AS (
     FROM up
 )
 SELECT up.id, up.project_id, up.created_by, up.title, up.harness_kind, up.provider_id, up.provider_name, up.model, up.status, up.summary, up.created_at, up.updated_at, up.generation, up.single_reply, up.unattended, up.idempotency_key, up.request_hash, up.image_id, up.image_reference, up.parent_session_id, up.parent_tool_call_id, up.depth, up.subscription_id FROM up;
+
+-- name: ClearChildSingleReply :execrows
+-- A dispatched child's first result has been handed to its parent (IMM-3101):
+-- it is an ordinary session from here, so it takes messages and resumes like
+-- one. Only a child (a session with a parent) and only while the flag is
+-- set: 0 rows otherwise, so a repeat is harmless. The generation is left
+-- alone: no run is superseded by this.
+UPDATE sessions
+SET single_reply = false
+WHERE id = sqlc.arg(session_id)
+  AND single_reply
+  AND parent_session_id IS NOT NULL;
 
 -- name: SetSessionBranch :execrows
 -- The branch a session's harness reports (IMM-2952), fenced like

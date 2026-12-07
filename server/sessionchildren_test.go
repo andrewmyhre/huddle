@@ -29,6 +29,15 @@ func (rig *convRig) startChildOf(parent *sessionRun, depth int16, first string) 
 	if err != nil {
 		return nil, err
 	}
+	if first == "child task" {
+		inner := rig.launcher.onPrompt
+		rig.launcher.onPrompt = func(s *fakeLabSession, promptID string) {
+			if l := s.promptList(); len(l) == 1 && strings.Contains(l[0], "child task") {
+				return
+			}
+			inner(s, promptID)
+		}
+	}
 	p := labPlan{
 		cfg:     LabConfig{Harness: LabHarnessClaude, Model: "claude-test"},
 		env:     map[string]string{"ANTHROPIC_API_KEY": convSecret, "HUDDLE_MODEL": "claude-test"},
@@ -49,6 +58,11 @@ func (rig *convRig) mustChildOf(t *testing.T, parent *sessionRun, depth int16) *
 		t.Fatal(err)
 	}
 	rig.hello(t, c)
+	// A dispatched child is owed to its parent (single-reply) until its first
+	// result is handed over (IMM-3101); only such a child is stopped with it.
+	c.mu.Lock()
+	c.singleReply = true
+	c.mu.Unlock()
 	return c
 }
 
@@ -216,7 +230,7 @@ func TestParentStopStopsGrandchildren(t *testing.T) {
 	}
 }
 
-// TestFinishedChildIsLeftAlone: a child that already ended (idle, its
+// TestFinishedChildIsLeftAlone: a child that already ended (stopped, its
 // harness gone) is not in flight, so its parent's stop neither stops it
 // again nor rewrites its status; a live sibling is stopped. Kills: the
 // cascade selecting by parent without regard to the run being live would
@@ -228,18 +242,22 @@ func TestFinishedChildIsLeftAlone(t *testing.T) {
 	rig := newConvRig(t, &sessionPlan{})
 	parent := rig.start(t, "parent task")
 	rig.hello(t, parent)
-	done := rig.mustChildOf(t, parent, 1)
-	live := rig.mustChildOf(t, parent, 1)
-	endBetweenTurns(t, done)
+	// Not owed: it ends after its turn, stopped, as a resumed child does
+	// (IMM-3101).
+	done, err := rig.startChildOf(parent, 1, "done task")
+	if err != nil {
+		t.Fatal(err)
+	}
 	finishedWithin(t, "the finished child", done)
+	live := rig.mustChildOf(t, parent, 1)
 	before := rig.sessionOf(t, done).stopCount()
 	writes := len(rig.storedStatuses(done))
 
 	parent.requestStop()
 	finishedWithin(t, "the live child", live)
 	finishedWithin(t, "the parent", parent)
-	if got := rig.storedStatuses(done); lastOf(got) != SessionIdle || len(got) != writes {
-		t.Errorf("finished child statuses = %v, want its own, ending idle, and no write since its parent's stop (%d)", got, writes)
+	if got := rig.storedStatuses(done); lastOf(got) != SessionStopped || len(got) != writes {
+		t.Errorf("finished child statuses = %v, want its own, ending stopped, and no write since its parent's stop (%d)", got, writes)
 	}
 	if got := rig.storedStatuses(live); lastOf(got) != SessionStopped {
 		t.Errorf("live child statuses = %v, want last [stopped]", got)
@@ -540,29 +558,42 @@ func TestActivityParentLinkFailureIs500(t *testing.T) {
 // TestSweepFailsOrphanedChildren: a restart leaves a running child an orphan,
 // since its parent's run died with the server and no one can resume it: it is
 // failed, where a running root is interrupted (resumable). A child that is
-// idle is untouched. Kills: the sweep treating a child as a root.
+// idle is untouched, and a resumed child (single_reply cleared) is interrupted
+// like a root. Kills: the sweep treating a child as a root, or every child as
+// an orphan.
 func TestSweepFailsOrphanedChildren(t *testing.T) {
 	t.Parallel()
 	rig := newActivityRig(t, nil)
 	root := rig.stored(t, rig.project, SessionRunning, "m", activityT0)
 	orphan := rig.storedChild(t, rig.project, root, SessionRunning, "toolu_1", 1, activityT0)
 	idle := rig.storedChild(t, rig.project, root, SessionIdle, "toolu_2", 1, activityT0)
+	// A resumed child (IMM-3101) has had its first result: single_reply is
+	// clear and it owes its parent nothing, so it is resumable, not failed.
+	resumed := rig.storedChild(t, rig.project, root, SessionRunning, "toolu_3", 1, activityT0)
+	rig.db.mu.Lock()
+	for id, single := range map[string]bool{orphan: true, resumed: false} {
+		c := rig.db.convs[mustUUID(t, id)]
+		c.SingleReply = single
+		rig.db.convs[mustUUID(t, id)] = c
+	}
+	rig.db.mu.Unlock()
 	if err := rig.api.runner.Sweep(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{root: SessionInterrupted, orphan: SessionFailed, idle: SessionIdle} {
+	for id, want := range map[string]string{root: SessionInterrupted, orphan: SessionFailed, idle: SessionIdle, resumed: SessionInterrupted} {
 		if got := rig.storedRow(id).Status; got != want {
 			t.Errorf("%s is %s after the sweep, want %s", id, got, want)
 		}
 	}
 }
 
-// TestDeletingAParentStopsItsLiveChild: DELETE of a running parent stops the
-// child's run too, and with the row gone the child's rows go with it (the
-// foreign key, in the SQL: db/conversation_parent_test.go). The delete answers
-// 204 only after the child's harness has stopped. Kills: a delete that stops
-// the parent alone leaves the child's harness up.
-func TestDeletingAParentStopsItsLiveChild(t *testing.T) {
+// TestDeletingAParentWithALiveChildIsRefused (IMM-3101): DELETE of a parent
+// whose child's run is live answers 409 naming the sub-agent, and stops
+// nothing: the child's harness stays up and both rows stay. Once the child
+// has stopped, the delete answers 204 and the child's rows go with the
+// parent's (the foreign key, in the SQL: db/conversation_parent_test.go).
+// Kills: a delete that stops the child and then deletes it under a person.
+func TestDeletingAParentWithALiveChildIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newConvAPIRig(t, &sessionPlan{hang: map[int]bool{1: true}})
 	rig.grantDelete()
@@ -582,22 +613,43 @@ func TestDeletingAParentStopsItsLiveChild(t *testing.T) {
 		secret:  []byte(convSecret),
 		harness: LabHarness{Image: "registry.invalid/harness:1"},
 	}
-	child, err := rig.api.runner.startSession(sqlc.Session{ID: childID, ProjectID: mustUUID(t, rig.project),
-		Status: SessionRunning, Generation: 1, ParentSessionID: parentRun.id, Depth: 1}, p, "child task", nil)
+	childRow := sqlc.Session{ID: childID, ProjectID: mustUUID(t, rig.project), Title: "child",
+		Status: SessionRunning, Generation: 1, ParentSessionID: parentRun.id, Depth: 1}
+	rig.db.mu.Lock()
+	rig.db.convs[childID] = childRow
+	rig.db.mu.Unlock()
+	child, err := rig.api.runner.startSession(childRow, p, "child task", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "child launch", func() bool { return len(rig.launcher.all()) == 2 })
-	if rec := rig.deleteConv(t, rig.project, parent.ID); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete = %d, want 204: %s", rec.Code, rec.Body)
+	rec := rig.deleteConv(t, rig.project, parent.ID)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "child") {
+		t.Fatalf("delete with a live child = %d %s, want 409 naming the sub-agent", rec.Code, rec.Body)
 	}
 	select {
 	case <-child.finished:
+		t.Fatal("the refused delete stopped the child's run")
 	default:
-		t.Fatal("the delete answered while the child's run was still in flight")
 	}
-	if n := rig.launcher.all()[1].stopCount(); n != 1 {
-		t.Errorf("child harness stopped %d times, want 1", n)
+	if n := rig.launcher.all()[1].stopCount(); n != 0 {
+		t.Errorf("child harness stopped %d times by a refused delete, want 0", n)
+	}
+	for _, id := range []string{parent.ID, uuidString(childID)} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=1") {
+			t.Errorf("%s after the refused delete: %s, want it kept", id, left)
+		}
+	}
+	child.requestStop()
+	finishedWithin(t, "the child, once stopped", child)
+	rig.setStatus(childID, SessionStopped)
+	if rec := rig.deleteConv(t, rig.project, parent.ID); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete once the child stopped = %d, want 204: %s", rec.Code, rec.Body)
+	}
+	for _, id := range []string{parent.ID, uuidString(childID)} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=0") {
+			t.Errorf("%s after the delete: %s, want it gone", id, left)
+		}
 	}
 }
 
@@ -617,7 +669,7 @@ func TestParentEndsWhenAChildNeverFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cctx, cancel := context.WithCancel(context.Background())
-	stuck := &sessionRun{c: rig.runner, id: id, idStr: uuidString(id), parentID: parent.idStr,
+	stuck := &sessionRun{c: rig.runner, id: id, idStr: uuidString(id), parentID: parent.idStr, singleReply: true,
 		cancel: cancel, finished: make(chan struct{}), stopReq: make(chan struct{})}
 	rig.runner.mu.Lock()
 	rig.runner.active[stuck.idStr] = stuck

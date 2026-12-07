@@ -62,6 +62,8 @@
 		meID?: string;
 		/** The session goal's button (IMM-3068), passed on to the status row. */
 		goal?: Snippet;
+		/** The title of the session this one is a sub-agent of (IMM-3101), for the note a sub-agent shows in place of the box. */
+		parentTitle?: string;
 	} = $props();
 
 	const nameOf = (id: string) => {
@@ -122,6 +124,18 @@
 		<p class="failed-note" role="status" data-testid="failed-note">
 			This session failed and cannot take more messages. Its stream is above; start a new session to continue the work.
 		</p>
+	{:else if s.session.single_reply}
+		<!-- The server refuses a message to a single-reply session (409): say so rather than offer a box that sends nowhere. A dispatched sub-agent takes messages once its first result is with its parent (IMM-3101), so until then this is a wait, not a refusal. Static text: no role="status". -->
+		{#if !s.session.parent_session_id}
+			<p class="failed-note" data-testid="single-reply-note">This conversation takes one message.</p>
+		{:else if s.session.status === 'running' || s.session.status === 'queued'}
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent is working on its task. You can message it once it has replied.</p>
+		{:else if (s.session.summary?.turns ?? 0) > 0}
+			<!-- Its first turn completed but the result is still on its way to the parent: it opens to messages once delivered, so this is a wait, not an ending. -->
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent has replied and its reply is being delivered. You can message it once that is done.</p>
+		{:else}
+			<p class="failed-note" data-testid="single-reply-note">This sub-agent ended before it replied, so it takes no messages.</p>
+		{/if}
 	{:else if reopenable(s)}
 		<!-- A stopped session takes no message (the server answers 409): Resume reopens it from here (IMM-2641). -->
 		<p class="resume-note" data-testid="resume-note">

@@ -171,10 +171,12 @@ func TestDeletingAParentDeletesItsChildren(t *testing.T) {
 
 // TestRestartSweepFailsOrphanedChildren: the sweep of the previous server's
 // running conversations fails a running or queued child (its parent died with
-// the server and nothing can resume it), keeps its summary, and still takes
-// the next generation; a running root is interrupted as before, with the
-// rollout reason; a child that already ended is left as it is. Kills: a
-// sweep that treats a child as a root interrupts it.
+// the server and nothing can resume it) while it is single-reply, as a
+// dispatched child is, keeps its summary, and still takes the next
+// generation; a resumed child (not single-reply) is interrupted with the
+// rollout reason, as is a running root; a child that already ended is left
+// as it is. Kills: a sweep that treats a child as a root interrupts it, and
+// one that fails a resumed child.
 func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	t.Parallel()
 	f := newActivityFixture(t)
@@ -192,6 +194,15 @@ func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resumed, err := f.child(t, 5, f.pa1, root, "running", "toolu_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A dispatched child is single-reply (CreateChildSession); the resumed
+	// one has had its first result and is not.
+	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET single_reply = true WHERE id = ANY ($1)`, []pgtype.UUID{running.ID, queued.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET summary = '{"messages":2}' WHERE id = $1`, running.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +210,8 @@ func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET single_reply = true WHERE id = $1`, single); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := f.q.MarkRunningSessionsInterrupted(ctx); err != nil || n != 4 {
-		t.Fatalf("sweep = %d, %v; want 4 rows (the root, the single-reply root, the running child and the queued one)", n, err)
+	if n, err := f.q.MarkRunningSessionsInterrupted(ctx); err != nil || n != 5 {
+		t.Fatalf("sweep = %d, %v; want 5 rows (the root, the single-reply root, the running child, the queued one and the resumed one)", n, err)
 	}
 	read := func(id pgtype.UUID) sqlc.Session {
 		c, err := f.q.GetSession(ctx, id)
@@ -223,8 +234,46 @@ func TestRestartSweepFailsOrphanedChildren(t *testing.T) {
 	if c := read(running.ID); string(c.Summary) != `{"messages": 2}` {
 		t.Errorf("failed child's summary = %s, want it kept (no rollout reason: it cannot be resumed)", c.Summary)
 	}
+	if c := read(resumed.ID); c.Status != "interrupted" || c.Generation != 2 || !strings.Contains(string(c.Summary), `"end_reason": "rollout"`) {
+		t.Errorf("resumed child = %s at generation %d summary %s, want interrupted at 2 with end_reason rollout", c.Status, c.Generation, c.Summary)
+	}
 	if c := read(idle.ID); c.Status != "idle" || c.Generation != 1 {
 		t.Errorf("idle child = %s at generation %d, want untouched", c.Status, c.Generation)
+	}
+}
+
+// TestDeleteSessionRefusedWhileADescendantRuns: the delete guard of
+// IMM-3101. A parent with a running child, at any depth, deletes 0 rows and
+// keeps the whole tree; once the child has stopped the delete removes it.
+func TestDeleteSessionRefusedWhileADescendantRuns(t *testing.T) {
+	t.Parallel()
+	f := newActivityFixture(t)
+	ctx := context.Background()
+	root := f.add(t, 1, f.pa1, "idle", "m", 1)
+	c, err := f.child(t, 2, f.pa1, root, "stopped", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.child(t, 3, f.pa1, c.ID, "running", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.q.DeleteSession(ctx, sqlc.DeleteSessionParams{ID: root, ProjectID: f.pa1}); err != nil || n != 0 {
+		t.Fatalf("delete with a running grandchild = %d, %v; want 0 rows", n, err)
+	}
+	for name, id := range map[string]pgtype.UUID{"parent": root, "child": c.ID, "grandchild": g.ID} {
+		if _, err := f.q.GetSession(ctx, id); err != nil {
+			t.Errorf("%s after the refused delete: %v, want kept", name, err)
+		}
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET status = 'stopped' WHERE id = $1`, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.q.DeleteSession(ctx, sqlc.DeleteSessionParams{ID: root, ProjectID: f.pa1}); err != nil || n != 1 {
+		t.Fatalf("delete once the grandchild stopped = %d, %v; want 1 row", n, err)
+	}
+	if _, err := f.q.GetSession(ctx, g.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("grandchild after the delete = %v, want gone", err)
 	}
 }
 

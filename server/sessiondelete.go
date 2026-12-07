@@ -108,6 +108,10 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 		return err
 	}
 	defer done()
+	// Refused before anything is stopped: the sessions below go with it.
+	if err := a.refuseRunningDescendant(ctx, row.ID); err != nil {
+		return err
+	}
 	// The store work, and the harness listing, once the delete is decided.
 	storeParent := context.WithoutCancel(ctx)
 	if bulk != nil {
@@ -189,6 +193,11 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 			// and it deletes after that.
 			return huma.Error409Conflict(errRunningElsewhere.Error())
 		default:
+			// The delete's own guard may have refused: a sub-agent resumed
+			// since the early read (IMM-3101).
+			if err := a.refuseRunningDescendant(ctx, row.ID); err != nil {
+				return err
+			}
 			return a.internal(ctx, "delete session", fmt.Errorf("no row deleted with status %s", cur.Status))
 		}
 	}
@@ -208,6 +217,24 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 		zap.String("status", row.Status),
 		zap.String("by", by))
 	return nil
+}
+
+// refuseRunningDescendant is a 409 naming a sub-agent below session id that
+// is running or queued (IMM-3101), nil when none is. Deleting id deletes the
+// sessions below it by the foreign key's cascade, which a person who resumed a
+// finished sub-agent would see as their live conversation vanishing. The store
+// is asked, so a run on another server counts.
+func (a *SessionAPI) refuseRunningDescendant(ctx context.Context, id pgtype.UUID) error {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteStoreTimeout)
+	defer cancel()
+	titles, err := a.q.ListRunningSessionDescendantTitles(sctx, id)
+	if err != nil {
+		return a.internal(ctx, "list running sub-sessions", err)
+	}
+	if len(titles) == 0 {
+		return nil
+	}
+	return huma.Error409Conflict(fmt.Sprintf("the conversation has a sub-agent still running (%s); stop it or wait for it to finish, then delete", titles[0]))
 }
 
 // liveFor names session id's live harnesses: from the bulk call's one
@@ -330,6 +357,10 @@ func (a *SessionAPI) DeleteMany(ctx context.Context, in *DeleteSessionsInput) (*
 	bulk.ranHere = asked
 	for _, id := range ids {
 		sid := uuidString(id)
+		if a.refuseRunningDescendant(work, id) != nil {
+			// Not stopped: its delete is refused below, with the reason.
+			continue
+		}
 		if r := a.runner.activeSession(sid); r != nil {
 			r.requestStop()
 			asked[sid] = true

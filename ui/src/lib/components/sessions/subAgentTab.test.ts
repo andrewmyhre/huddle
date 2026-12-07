@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { getSession, listSessionEvents, listSessionPage, listRequests, type Session, type LabAgent } from '$lib/api';
+import { getSession, listSessionEvents, listSessionPage, listRequests, sendSessionMessage, type Session, type LabAgent } from '$lib/api';
 import { SessionController } from './sessionController.svelte';
 import SessionThread from './SessionThread.svelte';
 import { newConv } from './sessionState';
+import { typeMarkdown } from './editorTestKit';
 
 vi.mock('$lib/api', async (importOriginal) => {
 	const original = await importOriginal<typeof import('$lib/api')>();
-	return { ...original, listSessionPage: vi.fn(), listProjectProviders: vi.fn(), getSession: vi.fn(), listSessionEvents: vi.fn(), listRequests: vi.fn() };
+	return { ...original, listSessionPage: vi.fn(), listProjectProviders: vi.fn(), getSession: vi.fn(), listSessionEvents: vi.fn(), listRequests: vi.fn(), sendSessionMessage: vi.fn() };
 });
 
 // IMM-2899: a sub-agent dispatched into a session of its own, as a tab backed by that session.
@@ -191,5 +192,110 @@ describe('a direct link to a sub-agent session', () => {
 	it('shows nothing for a session no parent started', async () => {
 		await mount([], null);
 		expect(screen.queryByTestId('sub-agent-of')).toBeNull();
+	});
+});
+
+// IMM-3101: the box under a sub-agent's tab belongs to that session, never to the parent.
+describe('the follow-up box under a sub-agent tab', () => {
+	async function open() {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		// A child that has replied takes messages (IMM-3101).
+		kid.session!.session = { ...kid.session!.session, status: 'idle' } as never;
+		const ctrl = await mount([], kid);
+		await fireEvent.click(screen.getByRole('button', { name: /agents? running|agents/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Open name-kid' }));
+		return { kid, ctrl };
+	}
+
+	it('sends a message composed under the child tab to the child, not the parent', async () => {
+		vi.mocked(sendSessionMessage).mockResolvedValue({ n: 1, prompt_id: 'p1', message: 'x', sent_at: '2026-01-01T00:00:01Z' } as never);
+		await open();
+		await typeMarkdown(screen.getByLabelText('Follow-up'), 'hello child');
+		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(sendSessionMessage)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(sendSessionMessage).mock.calls[0][2]).toBe('kid');
+		expect(vi.mocked(sendSessionMessage).mock.calls[0][3]).toContain('hello child');
+	});
+
+	it('sends from Main to the parent', async () => {
+		vi.mocked(sendSessionMessage).mockResolvedValue({ n: 1, prompt_id: 'p1', message: 'x', sent_at: '2026-01-01T00:00:01Z' } as never);
+		await mount([], childOf([]));
+		await typeMarkdown(screen.getByLabelText('Follow-up'), 'hello parent');
+		await fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(sendSessionMessage).mock.calls[0][2]).toBe('c-1');
+	});
+
+	const openKid = async (kid: SessionController) => {
+		await mount([], kid);
+		await fireEvent.click(screen.getByRole('button', { name: /agents? running|agents/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Open name-kid' }));
+	};
+
+	it('shows a neutral wait note, with no box, before the sub-agent has replied', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'running' } as never;
+		await openKid(kid);
+		const note = screen.getByTestId('single-reply-note');
+		expect(note.textContent).toContain('working on its task');
+		expect(note.textContent).toContain('once it has replied');
+		expect(note.getAttribute('role')).toBeNull();
+		expect(screen.queryByLabelText('Follow-up')).toBeNull();
+		expect(vi.mocked(sendSessionMessage)).not.toHaveBeenCalled();
+	});
+
+	it('says the reply is being delivered for a stopped sub-agent whose first turn completed but is still single-reply', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'stopped', summary: { turns: 1 } } as never;
+		await openKid(kid);
+		const note = screen.getByTestId('single-reply-note');
+		expect(note.textContent).toContain('being delivered');
+		expect(note.textContent).not.toContain('ended before it replied');
+		expect(screen.queryByLabelText('Follow-up')).toBeNull();
+	});
+
+	it('says it ended before it replied for a stopped sub-agent with no completed turn', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, single_reply: true, parent_session_id: 'c-1', status: 'stopped', summary: { turns: 0 } } as never;
+		await openKid(kid);
+		expect(screen.getByTestId('single-reply-note').textContent).toContain('ended before it replied');
+	});
+
+	it('shows the composer for an opened sub-agent that is idle after its reply', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, parent_session_id: 'c-1', status: 'idle', summary: { turns: 1 } } as never;
+		await openKid(kid);
+		expect(screen.queryByTestId('single-reply-note')).toBeNull();
+		expect(screen.getByLabelText('Follow-up')).toBeTruthy();
+	});
+
+	it('shows the composer once the sub-agent has replied, and Resume when it is stopped', async () => {
+		const kid = childOf([ev(1, 'child-main', 'child words')]);
+		kid.session!.session = { ...kid.session!.session, parent_session_id: 'c-1', status: 'stopped' } as never;
+		await openKid(kid);
+		expect(screen.queryByTestId('single-reply-note')).toBeNull();
+		expect(screen.getByTestId('resume-button')).toBeTruthy();
+	});
+
+	it('shows a plain one-message note on a single-reply session no parent started', async () => {
+		const ctrl = new SessionController('p');
+		ctrl.session = newConv({ ...conv, id: 'solo', single_reply: true, status: 'running' } as never);
+		render(SessionThread, { ctrl, s: ctrl.session!, projectFiles: { projectID: 'p', slug: 'p' } });
+		await vi.advanceTimersByTimeAsync(0);
+		const note = screen.getByTestId('single-reply-note');
+		expect(note.textContent).toBe('This conversation takes one message.');
+		expect(note.textContent).not.toMatch(/sub-agent|parent/i);
+	});
+
+	it('stops saying it is loading when the sub-agent could not be read', async () => {
+		const kid = new SessionController('p');
+		kid.sync = vi.fn().mockResolvedValue(undefined) as never;
+		kid.openError = { id: 'kid', notFound: true, message: 'This session was not found, or you do not have access to it.' };
+		await mount([], kid);
+		await fireEvent.click(screen.getByRole('button', { name: /agents? running|agents/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Open name-kid' }));
+		expect(screen.getByTestId('sub-agent-error')).toBeTruthy();
+		expect(screen.queryByTestId('sub-agent-loading')).toBeNull();
 	});
 });

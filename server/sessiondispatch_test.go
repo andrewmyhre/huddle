@@ -970,7 +970,10 @@ func TestDispatchChildTakesItsOwnReservation(t *testing.T) {
 func TestDispatchTitleIsClean(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ agent, prompt, want string }{
-		{"re\x00vie\twer\r\n", "x", "re vie wer"},
+		{"re\x00vie\twer\r\n", "x", "re vie wer: x"},
+		{"coder", "IMM-3097 parent tools\nmore detail", "coder: IMM-3097 parent tools"},
+		{"coder", "  \n", "coder"},
+		{"coder", strings.Repeat("b", 300), "coder: " + strings.Repeat("b", 70) + "..."},
 		{"", "do\x1b[31m this\nsecond", "do [31m this"},
 		{"\x00\x01", "\x02", "Sub-agent"},
 		{strings.Repeat("a", 300), "", strings.Repeat("a", 77) + "..."},

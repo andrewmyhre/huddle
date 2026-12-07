@@ -109,6 +109,12 @@ type Querier interface {
 	// is unexpired, and stamps the attempt in the same statement, so two resends
 	// at once send one email (IMM-2690).
 	ClaimInvitationResend(ctx context.Context, arg ClaimInvitationResendParams) (pgtype.UUID, error)
+	// A dispatched child's first result has been handed to its parent (IMM-3101):
+	// it is an ordinary session from here, so it takes messages and resumes like
+	// one. Only a child (a session with a parent) and only while the flag is
+	// set: 0 rows otherwise, so a repeat is harmless. The generation is left
+	// alone: no run is superseded by this.
+	ClearChildSingleReply(ctx context.Context, sessionID pgtype.UUID) (int64, error)
 	// Run before SetClaudeSubscriptionDefault, so the partial unique index never sees two.
 	ClearClaudeSubscriptionDefault(ctx context.Context, ownerUserID string) (int64, error)
 	// The GitHub App installation an organization holds, changed by GitHub's own
@@ -379,6 +385,9 @@ type Querier interface {
 	// its parent, to any depth). A running or queued session is in
 	// flight on some server and is left alone: 0 rows, as for one that does not
 	// exist or is in another project. The caller stops a run of its own first.
+	// A running or queued session below it, to any depth, leaves it alone too
+	// (IMM-3101): the cascade would remove that session mid-run, and checking
+	// apart from the delete would let a resume slip in between.
 	DeleteSession(ctx context.Context, arg DeleteSessionParams) (int64, error)
 	// Deletes attachments fetched for a message the server then refused
 	// (IMM-2220), among ids, but never one a stored message names: a request
@@ -1204,6 +1213,11 @@ type Querier interface {
 	// custom plan does. TestListActivityUsesTheStatusIndex pins both plans.
 	// Keep it in step with ListActivity: TestListRunningActivityMatchesListActivity.
 	ListRunningActivity(ctx context.Context, arg ListRunningActivityParams) ([]ListRunningActivityRow, error)
+	// The titles of the sessions below id, to any depth, that are running or
+	// queued (IMM-3101): a delete of id would remove them mid-run, so it is
+	// refused while there is one. Read from the store, so a run on another
+	// server counts.
+	ListRunningSessionDescendantTitles(ctx context.Context, id pgtype.UUID) ([]string, error)
 	// The kept attachments of one session among ids (IMM-2220): a resume sends
 	// the ones its queued messages name.
 	ListSessionAttachments(ctx context.Context, arg ListSessionAttachmentsParams) ([]ListSessionAttachmentsRow, error)
@@ -1476,9 +1490,12 @@ type Querier interface {
 	// with a message still unsent: that one waited in its provider's line and
 	// had no pod yet (IMM-2438), so it is interrupted like the others and the
 	// next server relaunches it in its place. A child
-	// (IMM-2652, a session another one started) fails too: its parent's run died with
-	// the server and takes the child's tool call with it, so a child left
-	// running is an orphan and nothing can resume it. A summary that is
+	// (IMM-2652, a session another one started) fails too while it is still
+	// single-reply (IMM-3101): its parent's run died with the server and takes
+	// the child's tool call with it, so such a child left running is an
+	// orphan and nothing can resume it. A resumed child has had its first
+	// result and owes its parent nothing: it is interrupted like any other
+	// session. A summary that is
 	// not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 	// by one holding only the reason, so no stored value can fail the sweep.
 	MarkRunningSessionsInterrupted(ctx context.Context) (int64, error)
