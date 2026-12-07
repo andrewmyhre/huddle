@@ -447,7 +447,7 @@ func TestDeployProdReadsTheRecordedDigests(t *testing.T) {
 		{name: "the record names a tag", rec: "latest", wantExit: 1, wantMsg: "not a full commit id"},
 		{name: "a missing digest", rec: "recorded", digests: digestA + " " + digestU, wantExit: 1, wantMsg: "invalid digest"},
 		{name: "a tag in the record", rec: "recorded", digests: "latest " + digestU + " " + digestH, wantExit: 1, wantMsg: "invalid digest"},
-		{name: "a record from before the harness cli image", rec: "recorded", cli: "-", wantExit: 1, wantMsg: "invalid digest"},
+		{name: "a record from before the harness cli image", rec: "recorded", cli: "-", wantMsg: "1 commit(s) behind"},
 		{name: "a tag as the cli digest", rec: "recorded", cli: "latest", wantExit: 1, wantMsg: "invalid digest"},
 		{name: "image gone from the registry", rec: "recorded", registry: "404", wantExit: 1, wantMsg: "returned 404"},
 		// IMM-3053: the catalog images dev built ride in the record's fifth field.
@@ -588,21 +588,32 @@ esac
 					t.Errorf("rendered api.yaml does not carry the recorded catalog images:\n%s", api)
 				}
 			}
-			for _, w := range []string{"/v2/huddle-go-api/manifests/" + digestA, "/v2/huddle-go-ui/manifests/" + digestU, "/v2/huddle-go-harness-claude/manifests/" + digestH, "/v2/huddle-go-harness-cli/manifests/" + digestC} {
+			noCLI := c.cli == "-"
+			wantImgs := []string{"/v2/huddle-go-api/manifests/" + digestA, "/v2/huddle-go-ui/manifests/" + digestU, "/v2/huddle-go-harness-claude/manifests/" + digestH}
+			if !noCLI {
+				wantImgs = append(wantImgs, "/v2/huddle-go-harness-cli/manifests/"+digestC)
+			}
+			for _, w := range wantImgs {
 				if !strings.Contains(curls, w) {
 					t.Errorf("the registry was not asked about %s:\n%s", w, curls)
 				}
+			}
+			if noCLI && strings.Contains(curls, "huddle-go-harness-cli") {
+				t.Errorf("a record with no cli image must not ask the registry about it:\n%s", curls)
 			}
 			if strings.Contains(curls, rec) || strings.Contains(curls, trigger) {
 				t.Errorf("the registry was asked about a commit tag:\n%s", curls)
 			}
 			dir := renderedOut(out)
 			api, ui := mustRead(t, filepath.Join(dir, "api.yaml")), mustRead(t, filepath.Join(dir, "ui.yaml"))
-			if !strings.Contains(api, "huddle-go-api@"+digestA) || !strings.Contains(api, "huddle-go-harness-claude@"+digestH) || !strings.Contains(api, "huddle-go-harness-cli@"+digestC) || !strings.Contains(ui, "huddle-go-ui@"+digestU) {
+			if !strings.Contains(api, "huddle-go-api@"+digestA) || !strings.Contains(api, "huddle-go-harness-claude@"+digestH) || (!noCLI && !strings.Contains(api, "huddle-go-harness-cli@"+digestC)) || !strings.Contains(ui, "huddle-go-ui@"+digestU) {
 				t.Errorf("rendered manifests do not name the recorded digests:\n%s\n%s", api, ui)
 			}
 			if strings.Contains(api+ui, "set-by-pipeline") {
 				t.Error("a placeholder survived the render")
+			}
+			if noCLI && strings.Contains(api, "HARNESS_CLI_IMAGE") {
+				t.Errorf("a record with no cli image must render no cli setting:\n%s", api)
 			}
 			if got := strings.Contains(ui, "newer-commit-marker"); got != c.wantMarker {
 				t.Errorf("rendered ui.yaml has the run's commit's marker = %v, want %v: the manifests must come from the recorded commit", got, c.wantMarker)

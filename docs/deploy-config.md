@@ -59,7 +59,10 @@ same registry, with no new secret. Its digest goes to `.harness-cli-image-digest
 `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` in `deploy/dev/api.yaml` and records
 it as the `cli` key of the `huddle-go-image-digests` ConfigMap, which `deploy-prod`
 reads for `deploy/prod/api.yaml`. A ConfigMap record from before this step has no
-`cli`, so `deploy-prod` refuses it until a dev deploy records a new one. The
+`cli`, which `deploy-prod` treats as "skip": it does no digest or registry check
+for the cli image and drops the `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` line
+from the rendered `api.yaml` (the server reads an unset setting as empty). A
+non-empty `cli` must be `sha256:<64 hex>` and be present in the registry. The
 server does not read the setting yet (IMM-3087). See `docs/design/harness-cli.md`.
 
 ## One-time admin applies

@@ -1295,7 +1295,9 @@ steps:
         TYPE_IMAGES="$${5:-}"
         # The harness CLI image digest (IMM-3086) is read on its own: the
         # positional list above collapses when types is empty. Empty for a
-        # record from before it was built, which the digest check below refuses.
+        # record from before it was built: nothing consumes the image yet, so
+        # empty means skip (no digest check, no registry check, no env line
+        # rendered), the same as TYPE_IMAGES above.
         CLI_DIGEST=$(kubectl -n "$${DIGESTS_NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.cli}')
         # The clone may belong to another uid; trust it for these git calls.
         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$${PWD}"
@@ -1322,15 +1324,23 @@ steps:
           exit 1
         fi
         TAG="$${REC_COMMIT}"
-        for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do
+        for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}"; do
           if ! printf '%s' "$${D}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
             echo "digests: the recorded set holds an invalid digest ($${D:-empty})" >&2
             exit 1
           fi
         done
+        if [ -n "$${CLI_DIGEST}" ] && ! printf '%s' "$${CLI_DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+          echo "digests: the recorded set holds an invalid digest ($${CLI_DIGEST})" >&2
+          exit 1
+        fi
         # A manual run builds nothing, so every image must already be in the
         # registry (HEAD on the v2 manifest answers 200, or 404 if missing).
         for IMG in huddle-go-api huddle-go-ui huddle-go-harness-claude huddle-go-harness-cli; do
+          if [ "$${IMG}" = huddle-go-harness-cli ] && [ -z "$${CLI_DIGEST}" ]; then
+            echo "registry: no harness cli image recorded, skipping"
+            continue
+          fi
           case "$${IMG}" in
             huddle-go-api) D="$${API_DIGEST}" ;;
             huddle-go-ui) D="$${UI_DIGEST}" ;;
@@ -1373,9 +1383,16 @@ steps:
         for F in api ui ingress; do
           sh "$${KDIR}/render-deploy.sh" "deploy/prod/$${F}.yaml" "$${SRCD}/$${F}.yaml"
         done
+        # No cli digest recorded: drop the env line, so the server sees the
+        # setting unset rather than a half-built reference.
+        if [ -n "$${CLI_DIGEST}" ]; then
+          CLI_SED="s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#"
+        else
+          CLI_SED="/HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE/d"
+        fi
         sed -e "s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#" \
             -e "s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#" \
-            -e "s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#" \
+            -e "$${CLI_SED}" \
             -e "s#types-set-by-pipeline#$${TYPE_IMAGES}#" \
             "$${SRCD}/api.yaml" > "$${OUT}/api.yaml"
         sed "s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#" "$${SRCD}/ui.yaml" > "$${OUT}/ui.yaml"
@@ -1384,7 +1401,9 @@ steps:
         grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}" "$${OUT}/api.yaml"
         grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}" "$${OUT}/ui.yaml"
         grep -q "\"$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}\"" "$${OUT}/api.yaml"
-        grep -q "HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"" "$${OUT}/api.yaml"
+        if [ -n "$${CLI_DIGEST}" ]; then
+          grep -q "HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"" "$${OUT}/api.yaml"
+        fi
         grep -q "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: \"$${TYPE_IMAGES}\"" "$${OUT}/api.yaml"
         if grep -q set-by-pipeline "$${OUT}"/*.yaml; then
           echo "render: a set-by-pipeline placeholder survived" >&2
