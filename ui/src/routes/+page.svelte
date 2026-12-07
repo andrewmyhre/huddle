@@ -24,6 +24,8 @@
 	import OrganizationForm from '$lib/components/OrganizationForm.svelte';
 	import ProjectTabs from '$lib/components/ProjectTabs.svelte';
 	import BarTitle from '$lib/components/BarTitle.svelte';
+	import AgentSwitcher from '$lib/components/sessions/AgentSwitcher.svelte';
+	import PeopleMenu from '$lib/components/sessions/PeopleMenu.svelte';
 	import SessionTitle from '$lib/components/sessions/SessionTitle.svelte';
 	import Breadcrumb, { type Crumb } from '$lib/components/Breadcrumb.svelte';
 	import type { SessionController } from '$lib/components/sessions/sessionController.svelte';
@@ -31,7 +33,7 @@
 	import { acquireSessions, newSessionAsk, releaseSessions } from '$lib/sessionsStore.svelte';
 	import { tabActivity, tabTitle } from '$lib/tabTitle';
 	import { invitationsIn } from '$lib/invitations';
-	import { isMultiOrg, organizationHref, projectEditHref, projectFilesHref, projectPageHref } from '$lib/routing';
+	import { isMultiOrg, organizationHref, projectEditHref, projectFilesHref, projectPageHref, type ProjectPage } from '$lib/routing';
 	import { forgetLastSession, readLastSession, writeLastSession } from '$lib/lastSession';
 	import { legacyFilesLink, newSessionHref, NEW_PARAM, PROJECT_PARAM, selectedSessionID, selectedTab, sessionHref, sessionTabHref } from '$lib/sessions';
 	import { userDirectory } from '$lib/userDirectory.svelte';
@@ -319,6 +321,11 @@
 		{ label: (ctrl?.session?.session.id === t.id ? ctrl.session.session.title : '')?.trim() || 'Session' }
 	];
 	const barTarget = $derived(selectedID ? targetOf(selectedID) : null);
+	// A phone's one top row (IMM-3104): the shell's bar holds the menu button, the name with its agent switcher, and the
+	// tabs, so the page draws no bar of its own once the session is open.
+	const ctrlNow = (): SessionController | null => ctrl;
+	const merged = $derived(phone && !!barTarget && ctrlNow()?.session?.id === selectedID);
+	const tabHref = (t: ProjectPage) => (t === 'files' ? projectFilesHref({ slug: barTarget!.projectSlug, organization_slug: barTarget!.organization }) : withFilterParams(sessionTabHref(selectedID, t === 'participants' ? 'participants' : 'chat'), page.url.searchParams));
 
 	// The tab title says whether the open session is working or waiting (IMM-2577), from its row in the list.
 	const title = $derived(tabTitle(tabActivity(selectedID ? sessions.rowOf(selectedID) : null), undefined, invitationsIn(sessions.invitations, orgSelection.selectedID).length));
@@ -348,16 +355,18 @@
 		// The phone layout only (IMM-2667): the shell's bar exists only on a phone (components/AppShell.svelte), and the
 		// left pane is `position: sticky` and 100dvh tall beside the page above it, so only the bar is a stacked row.
 		const stacked = phone;
+		void merged;
 		if (!dash || typeof ResizeObserver !== 'function') return;
 		const menu = document.querySelector<HTMLElement>('.phone-bar');
+		// With the phone's merged top row there is no page bar: the shell's bar is the only sticky row (IMM-3104).
 		const bar = document.querySelector<HTMLElement>('header.topbar');
 		// The main pane holds the custom properties: it contains the bar, the page and (on a phone) the shell's bar.
-		const shell = bar?.closest<HTMLElement>('[data-testid="main-pane"]');
-		if (!bar || !shell) return;
+		const shell = (bar ?? menu)?.closest<HTMLElement>('[data-testid="main-pane"]');
+		if (!shell || (!bar && !menu)) return;
 		// --stuck-h is everything sticky above the stream (the menu bar on a phone, then the page bar). The stream's
 		// tabs and scroll targets stop below it (IMM-2866), so they are never left under the bar.
 		const apply = () => {
-			const barH = bar.getBoundingClientRect().height;
+			const barH = bar ? bar.getBoundingClientRect().height : 0;
 			shell.style.setProperty('--page-bar', `${barH}px`);
 			if (!stacked || !menu || getComputedStyle(menu).position !== 'sticky') {
 				// Not the phone layout: the left pane is a side column and nothing is stacked.
@@ -372,7 +381,7 @@
 		apply();
 		const ro = new ResizeObserver(apply);
 		if (menu) ro.observe(menu);
-		ro.observe(bar);
+		if (bar) ro.observe(bar);
 		return () => {
 			ro.disconnect();
 			shell.style.removeProperty('--menu-bar');
@@ -428,41 +437,46 @@
 	</a>
 {/snippet}
 
-{#if view.kind === 'signed-in'}
+{#if view.kind === 'signed-in' && merged && barTarget && ctrl?.session}
+	<!-- The one row above a phone's stream (IMM-3104): menu button (the shell's), name with its agent switcher, Edit project,
+	     New session, Chat and Files, and the people and agents control. The snippet is drawn by the shell and can outlive this branch by a tick, so it checks again. -->
+	<BarTitle>
+		{#if barTarget && ctrl?.session}
+			<div class="bar-row" data-testid="session-bar">
+				<div class="bar-title" data-testid="bar-title">
+					<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
+				</div>
+				<AgentSwitcher />
+				{#if canEditProject(barTarget.projectID)}
+					{@render editLink(barTarget.projectID)}
+				{/if}
+				<a class="bar-edit" href={newSessionHref(barTarget.projectID)} aria-label="New session" title="New session" data-testid="bar-new-session">
+					<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+				</a>
+				<div class="bar-tabs" data-testid="bar-tabs">
+					<ProjectTabs glyphs tabs={['chat', 'files']} current={tab} hrefOf={tabHref} />
+				</div>
+				<PeopleMenu people={participants ?? undefined} meID={me?.id} href={tabHref('participants')} />
+			</div>
+		{/if}
+	</BarTitle>
+{:else if view.kind === 'signed-in'}
 	<header class="topbar">
 		{#if barTarget}
 			<!-- The open session's title on the left, then its Chat, Files and Participants tabs, then the avatar, at every width
 			     (IMM-2551, IMM-2667, IMM-2668). A phone's tabs are glyphs; wider, a glyph and its label. -->
 			{#if ctrl?.session && ctrl.session.id === selectedID}
-				{#if phone}
-					<!-- A phone's title sits in the shell's bar beside the menu button (IMM-3065), so this row is the tabs alone. -->
-					<!-- The snippet is drawn by the shell and can outlive this branch by a tick, so it checks again. -->
-					<BarTitle>
-						{#if barTarget && ctrl?.session}
-							<div class="bar-row">
-								<div class="bar-title" data-testid="bar-title">
-									<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
-								</div>
-								{#if canEditProject(barTarget.projectID)}
-									{@render editLink(barTarget.projectID)}
-								{/if}
-							</div>
-						{/if}
-					</BarTitle>
-				{:else}
-					<div class="bar-title" data-testid="bar-title">
-						<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
-					</div>
-				{/if}
+				<div class="bar-title" data-testid="bar-title">
+					<SessionTitle title={ctrl.session.session.title} projectName={barTarget.projectName} canRename={canRenameAnyIn(barTarget.projectID) || (!!me?.id && ctrl.session.session.created_by === me.id)} save={ctrl.rename} />
+				</div>
 			{:else}
 				<span class="grow"></span>
 			{/if}
-			<!-- On a phone with the session open the button sits in the shell's bar beside the name (IMM-3067), not here. -->
-			{#if canEditProject(barTarget.projectID) && !(phone && ctrl?.session && ctrl.session.id === selectedID)}
+			{#if canEditProject(barTarget.projectID)}
 				{@render editLink(barTarget.projectID)}
 			{/if}
 			<div class="bar-tabs" data-testid="bar-tabs">
-				<ProjectTabs glyphs={phone} tabs={['chat', 'files', 'participants']} current={tab} hrefOf={(t) => (t === 'files' ? projectFilesHref({ slug: barTarget.projectSlug, organization_slug: barTarget.organization }) : withFilterParams(sessionTabHref(selectedID, t === 'participants' ? 'participants' : 'chat'), page.url.searchParams))} counts={participants?.loaded ? { participants: participants.count } : {}} />
+				<ProjectTabs glyphs={phone} tabs={['chat', 'files', 'participants']} current={tab} hrefOf={tabHref} counts={participants?.loaded ? { participants: participants.count } : {}} />
 			</div>
 		{:else}
 			<span class="grow"></span>

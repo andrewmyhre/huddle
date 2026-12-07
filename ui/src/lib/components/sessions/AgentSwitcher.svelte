@@ -1,0 +1,160 @@
+<script lang="ts">
+	import { sessionChrome } from './sessionChrome.svelte';
+
+	/**
+	 * The agent switcher on a phone's session name (IMM-3104): "Main ▾" opens a menu of Main and each sub-agent session
+	 * with its status, in place of the agent tabs row. A badge counts the background agents running. It is a button
+	 * that opens a menu of buttons, so the keyboard needs only Tab and Escape.
+	 */
+	const chrome = $derived(sessionChrome.current);
+	let open = $state(false);
+	let button: HTMLButtonElement | undefined = $state();
+
+	function pick(id: string | null) {
+		chrome?.select(id);
+		open = false;
+		button?.focus();
+	}
+	function onkeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && open) {
+			e.stopPropagation();
+			open = false;
+			button?.focus();
+		}
+	}
+</script>
+
+{#if chrome}
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="switcher" data-testid="agent-switcher" {onkeydown}>
+		<button
+			type="button"
+			bind:this={button}
+			class="trigger"
+			data-testid="agent-switcher-button"
+			aria-haspopup="menu"
+			aria-expanded={open}
+			aria-label="Agent: {chrome.activeLabel}{chrome.running > 0 ? `, ${chrome.running} running` : ''}"
+			onclick={() => (open = !open)}
+		>
+			<span class="name">{chrome.activeLabel}</span>
+			<span class="caret" aria-hidden="true">▾</span>
+			{#if chrome.running > 0}<span class="badge" data-testid="agent-switcher-badge" aria-hidden="true">{chrome.running}</span>{/if}
+		</button>
+		{#if open}
+			<ul class="menu" role="menu" aria-label="Agents" data-testid="agent-switcher-menu">
+				<li role="none">
+					<button type="button" role="menuitemradio" aria-checked={chrome.active === null} onclick={() => pick(null)}>
+						<span class="pip" aria-hidden="true"></span>Main
+					</button>
+				</li>
+				{#each chrome.agents as a (a.id)}
+					<li role="none">
+						<button type="button" role="menuitemradio" aria-checked={chrome.active === a.id} data-agent-id={a.id} onclick={() => pick(a.id)}>
+							<span class="pip {a.status}" aria-hidden="true"></span>{a.label}<span class="visually-hidden">{`, ${a.status}`}</span>
+						</button>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</div>
+{/if}
+
+<style>
+	.switcher {
+		position: relative;
+		flex: none;
+		min-width: 0;
+	}
+
+	.trigger {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.2rem;
+		max-width: 7rem;
+		min-height: var(--touch, 44px);
+		padding: 0 0.4rem;
+		font: inherit;
+		border: none;
+		background: none;
+		color: var(--ink-dim);
+		cursor: pointer;
+	}
+
+	.name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.badge {
+		position: absolute;
+		top: 0.2rem;
+		right: -0.1rem;
+		min-width: 1rem;
+		height: 1rem;
+		border-radius: 999px;
+		background: var(--accent);
+		color: var(--text-on-accent, #fff);
+		font-size: 0.7rem;
+		font-weight: 700;
+		line-height: 1rem;
+		text-align: center;
+	}
+
+	.menu {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		z-index: 20;
+		display: grid;
+		min-width: 12rem;
+		max-width: 80vw;
+		margin: 0;
+		padding: 0.25rem;
+		list-style: none;
+		background: var(--surface, var(--page));
+		border: 1px solid var(--border);
+		border-radius: 0.5rem;
+		box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+	}
+
+	.menu button {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		width: 100%;
+		min-height: var(--touch, 44px);
+		padding: 0 0.6rem;
+		font: inherit;
+		text-align: left;
+		border: none;
+		border-radius: 0.35rem;
+		background: none;
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.menu button[aria-checked='true'] {
+		font-weight: 600;
+		background: color-mix(in srgb, var(--accent) 14%, transparent);
+	}
+
+	.pip {
+		flex: none;
+		width: 0.55rem;
+		height: 0.55rem;
+		border-radius: 50%;
+		background: var(--ink-dim);
+	}
+
+	.pip.running,
+	.pip.queued {
+		background: var(--green, #2a9d4a);
+	}
+
+	.pip.failed {
+		background: var(--red);
+	}
+</style>

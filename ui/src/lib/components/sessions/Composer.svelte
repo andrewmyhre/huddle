@@ -29,6 +29,9 @@
 		optionsInvalid = false,
 		optionsOpen = $bindable(false),
 		options,
+		action,
+		ring,
+		optionsLabel = 'Options',
 		tray,
 		inputSupport,
 		attachLocked = false,
@@ -53,6 +56,12 @@
 		/** An option field is invalid: the panel opens so the message is not hidden behind the cog. */
 		optionsInvalid?: boolean;
 		options?: Snippet;
+		/** Takes Send's place (IMM-3104: Stop while the agent works). The button is the snippet's own. */
+		action?: Snippet;
+		/** A fraction 0 to 1 drawn as a thin ring around the action button (IMM-3104: how full the context is). Drawing only: the figure is in the options. */
+		ring?: number | null;
+		/** The cog's accessible name. */
+		optionsLabel?: string;
 		/** Whether the options panel is open; bindable so the page can open it (IMM-2781). */
 		optionsOpen?: boolean;
 		/** The pending attachments (IMM-2433): when given, the field has a paperclip and the thumbnails show above it. */
@@ -342,7 +351,7 @@
 				<button
 					type="button"
 					class="cog"
-					aria-label="Options"
+					aria-label={optionsLabel}
 					aria-expanded={optionsOpen}
 					aria-controls={panelId}
 					onclick={() => (optionsOpen = !optionsOpen)}
@@ -360,13 +369,23 @@
 				</button>
 			{/if}
 		</div>
-		<!-- IMM-2574: on a phone a Send is an icon; its name stays the accessible name (aria-label) and the visible text is hidden. -->
-		<button type="button" class="button primary send" class:iconic={actionLabel === 'Send' || actionLabel === 'Sending…'} aria-label={actionName ?? actionLabel} onclick={onaction} disabled={actionDisabled}>
-			<svg class="send-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"
-				><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12 20 4l-4 16-4-7z" /></svg
-			>
-			<span class="send-text">{actionLabel}</span>
-		</button>
+		{#snippet sendButton()}
+			<!-- IMM-2574: on a phone a Send is an icon; its name stays the accessible name (aria-label) and the visible text is hidden. -->
+			<button type="button" class="button primary send" class:iconic={actionLabel === 'Send' || actionLabel === 'Sending…'} aria-label={actionName ?? actionLabel} onclick={onaction} disabled={actionDisabled}>
+				<svg class="send-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"
+					><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12 20 4l-4 16-4-7z" /></svg
+				>
+				<span class="send-text">{actionLabel}</span>
+			</button>
+		{/snippet}
+		{#if action || (ring !== null && ring !== undefined)}
+			<!-- The action's own box (IMM-3104): Stop in Send's place, and the context ring around either. -->
+			<span class="act" class:ringed={ring !== null && ring !== undefined} style:--ring="{Math.round(Math.min(Math.max(ring ?? 0, 0), 1) * 360)}deg" data-testid="composer-action">
+				{#if action}{@render action()}{:else}{@render sendButton()}{/if}
+			</span>
+		{:else}
+			{@render sendButton()}
+		{/if}
 	</div>
 	{#if tray?.hold}<p class="hold" data-testid="attach-hold">{tray.hold}</p>{/if}
 	{#if showOptions && options}
@@ -377,6 +396,18 @@
 </div>
 
 <style>
+	/* The action button's wrapper (IMM-3104): plain, unless a ring marks the context's fill around it. */
+	.act {
+		display: inline-flex;
+		flex: none;
+		border-radius: 0.6rem;
+	}
+
+	.act.ringed {
+		padding: 2px;
+		background: conic-gradient(var(--accent) var(--ring), var(--divider) 0);
+	}
+
 	.composer {
 		position: relative;
 		display: grid;
