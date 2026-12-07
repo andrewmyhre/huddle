@@ -659,11 +659,12 @@ steps:
   # so a catalog image never misses a harness change. It waits for
   # build-harness-claude (the stock digest is its base, read from the shared
   # workspace) and builds the types one after another in this one step, so
-  # a push never has more than one of them on the shared buildkitd. The
-  # digests go to deploy-dev through the workspace as `type=reference`
-  # pairs, which it renders into api.yaml (HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES)
-  # and records for deploy-prod; a catalog entry with a type follows them
-  # with no catalog write and no admin credential here. Main only, like
+  # a push never has more than one of them on the shared buildkitd. Each is
+  # pushed as huddle-go-harness-<type>:<commit> and as the floating tag
+  # huddle-go-harness-<type>:main (IMM-3109): a catalog entry is named for
+  # that tag and the Admin moves its pinned digest to it with Update to
+  # latest. Nothing is deployed from here and no environment follows the tag;
+  # the step holds only the registry secret. Main only, like
   # build-harness-claude; pipeline_test.go pins the filter.
   - name: build-catalog-images
     image: moby/buildkit:v0.28.1
@@ -697,26 +698,27 @@ steps:
         fi
         BASE="$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}"
         # One type failing must not block the deploy (IMM-3053): build_one
-        # returns 1 on any failure, the loop says so loudly and leaves that
-        # type out of .type-images, and its catalog entries keep running
-        # their stored digest. `if !` switches set -e off inside the
-        # function, so every command checks itself.
+        # returns 1 on any failure, the loop says so loudly and goes on, and
+        # that type's :main tag stays where it was. `if !` switches set -e
+        # off inside the function, so every command checks itself.
         build_one() {
           IMAGE="$${REGISTRY}/huddle-go-harness-$${1}:$${CI_COMMIT_SHA}"
+          # The floating tag (IMM-3109), pushed in the same build as the
+          # commit tag so both name one digest.
+          FLOATING="$${REGISTRY}/huddle-go-harness-$${1}:main"
           buildctl --addr "$${BUILDKIT_HOST}" build \
             --frontend dockerfile.v0 \
             --local context="docker/$${1}" \
             --local dockerfile="docker/$${1}" \
             --opt build-arg:HARNESS_IMAGE="$${BASE}" \
-            --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
+            --output "type=image,\"name=$${IMAGE},$${FLOATING}\",push=true,registry.insecure=true" \
             --metadata-file /tmp/image.json || return 1
           # The digest buildkit pushed, as in build-harness-claude: deploys
           # name the digest, never the tag.
           DIGEST=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' /tmp/image.json)
           printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$' || return 1
-          echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-harness-$${1}@$${DIGEST}"
+          echo "Pushed $${IMAGE} and $${FLOATING} as $${REGISTRY}/huddle-go-harness-$${1}@$${DIGEST}"
         }
-        PAIRS=""
         for DF in docker/*/Dockerfile; do
           TYPE=$(basename "$(dirname "$${DF}")")
           if ! printf '%s' "$${TYPE}" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
@@ -729,15 +731,11 @@ steps:
             echo "build-catalog-images: docker/claude would overwrite the stock image repository huddle-go-harness-claude, refused" >&2
             continue
           fi
-          DIGEST=""
           if ! build_one "$${TYPE}"; then
-            echo "build-catalog-images: $${TYPE}: catalog image build failed, its entries stay on their stored digest" >&2
+            echo "build-catalog-images: $${TYPE}: catalog image build failed, its :main tag stays on the previous build" >&2
             continue
           fi
-          PAIRS="$${PAIRS:+$${PAIRS},}$${TYPE}=$${REGISTRY}/huddle-go-harness-$${TYPE}@$${DIGEST}"
         done
-        # Empty when every type failed: deploy-dev accepts that.
-        printf '%s' "$${PAIRS}" > .type-images
 
   # build-files (IMM-2421) pushes the cmd/huddle-files broker image, tagged
   # with the commit like the other images, from deploy/files.Dockerfile. Like
@@ -920,21 +918,6 @@ steps:
         API_DIGEST=$(cat .api-image-digest || true)
         UI_DIGEST=$(cat .ui-image-digest || true)
         HARNESS_DIGEST=$(cat .harness-image-digest || true)
-        # The catalog images build-catalog-images pushed on this commit's
-        # stock harness: type=reference pairs for api.yaml (IMM-3053).
-        # The file must exist (the step ran); its content may be empty or
-        # partial, when some or all of the types failed to build.
-        if [ ! -f .type-images ]; then
-          echo "type images: build-catalog-images left no .type-images file" >&2
-          exit 1
-        fi
-        TYPE_IMAGES=$(cat .type-images)
-        TYPE_RE="[a-z0-9]+(-[a-z0-9]+)*=$${REGISTRY}/huddle-go-harness-[a-z0-9]+(-[a-z0-9]+)*@sha256:[0-9a-f]{64}"
-        # grep matches per line, so a second line would pass behind a good first.
-        if [ -n "$${TYPE_IMAGES}" ] && { ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$" || [ "$(printf '%s' "$${TYPE_IMAGES}" | wc -l)" -ne 0 ]; }; then
-          echo "type images: build-catalog-images left a malformed type=reference list ($${TYPE_IMAGES})" >&2
-          exit 1
-        fi
         for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}"; do
           # grep matches per line, so a value with an extra line would pass
           # it alone: the length (sha256: plus 64 hex) closes that.
@@ -956,7 +939,6 @@ steps:
         done
         sed -e "s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#" \
             -e "s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#" \
-            -e "s#types-set-by-pipeline#$${TYPE_IMAGES}#" \
             "$${SRCD}/api.yaml" > "$${OUT}/api.yaml"
         sed "s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#" "$${SRCD}/ui.yaml" > "$${OUT}/ui.yaml"
         cp "$${SRCD}/ingress.yaml" "$${OUT}/ingress.yaml"
@@ -964,7 +946,6 @@ steps:
         grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}" "$${OUT}/api.yaml"
         grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}" "$${OUT}/ui.yaml"
         grep -q "\"$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}\"" "$${OUT}/api.yaml"
-        grep -q "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: \"$${TYPE_IMAGES}\"" "$${OUT}/api.yaml"
         if grep -q set-by-pipeline "$${OUT}"/*.yaml; then
           echo "render: a set-by-pipeline placeholder survived" >&2
           exit 1
@@ -998,7 +979,7 @@ steps:
         # push-only token, can write it; the values are hex, so the JSON is
         # safe to build by hand.
         kubectl -n "$${NAMESPACE}" patch configmap huddle-go-image-digests --type merge \
-          -p "{\"data\":{\"commit\":\"$${TAG}\",\"api\":\"$${API_DIGEST}\",\"ui\":\"$${UI_DIGEST}\",\"harness\":\"$${HARNESS_DIGEST}\",\"types\":\"$${TYPE_IMAGES}\"}}"
+          -p "{\"data\":{\"commit\":\"$${TAG}\",\"api\":\"$${API_DIGEST}\",\"ui\":\"$${UI_DIGEST}\",\"harness\":\"$${HARNESS_DIGEST}\"}}"
         echo "digests: recorded $${TAG} in configmap huddle-go-image-digests"
         # The files broker (IMM-2423), with its own identity and
         # by digest. Three things differ from the app apply above:
@@ -1228,16 +1209,12 @@ steps:
         # run's commit, whose own build may still be running or red; prod
         # gets the record. scripts/prod-select-build.sh refuses no record and
         # a record that is not an ancestor of this run's commit.
-        DIGESTS=$(kubectl -n "$${DIGESTS_NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.commit} {.data.api} {.data.ui} {.data.harness} {.data.types}')
+        DIGESTS=$(kubectl -n "$${DIGESTS_NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.commit} {.data.api} {.data.ui} {.data.harness}')
         set -- $${DIGESTS}
         REC_COMMIT="$${1:-}"
         API_DIGEST="$${2:-}"
         UI_DIGEST="$${3:-}"
         HARNESS_DIGEST="$${4:-}"
-        # The catalog images dev built with that commit (IMM-3053), empty
-        # for a record from before they were built: catalog images with a
-        # type then run their stored digest until the next dev deploy.
-        TYPE_IMAGES="$${5:-}"
         # The clone may belong to another uid; trust it for these git calls.
         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$${PWD}"
         # What prod runs now: the huddle-go/commit annotation this step writes
@@ -1286,26 +1263,6 @@ steps:
           fi
           echo "registry: $${IMG}@$${D} present"
         done
-        # The catalog images dev built (IMM-3053), recorded with the commit:
-        # each must be in the registry too, or a typed image would launch a
-        # digest that is gone. A record from before they were built has none.
-        TYPE_RE="[a-z0-9]+(-[a-z0-9]+)*=$${REGISTRY}/huddle-go-harness-[a-z0-9]+(-[a-z0-9]+)*@sha256:[0-9a-f]{64}"
-        if [ -n "$${TYPE_IMAGES}" ] && ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$"; then
-          echo "type images: the recorded list is malformed ($${TYPE_IMAGES})" >&2
-          exit 1
-        fi
-        for PAIR in $(printf '%s' "$${TYPE_IMAGES}" | tr ',' ' '); do
-          NAME_DIGEST="$${PAIR#*=}"
-          NAME_DIGEST="$${NAME_DIGEST#*/}"
-          CODE=$(curl -sS -o /dev/null -I -w '%{http_code}' --max-time 10 \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "http://$${REGISTRY}/v2/$${NAME_DIGEST%@*}/manifests/$${NAME_DIGEST#*@}" || true)
-          if [ "$${CODE}" != "200" ]; then
-            echo "registry: catalog image $${PAIR} returned $${CODE:-nothing}, want 200; the recorded build $${TAG} is gone from the registry, so push to main to record a new one" >&2
-            exit 1
-          fi
-          echo "registry: catalog image $${PAIR} present"
-        done
         OUT=$(mktemp -d)
         # The deploy-time values, as in deploy-dev (IMM-2829).
         export HUDDLE_REGISTRY="$${REGISTRY}"
@@ -1315,7 +1272,6 @@ steps:
         done
         sed -e "s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#" \
             -e "s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#" \
-            -e "s#types-set-by-pipeline#$${TYPE_IMAGES}#" \
             "$${SRCD}/api.yaml" > "$${OUT}/api.yaml"
         sed "s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#" "$${SRCD}/ui.yaml" > "$${OUT}/ui.yaml"
         cp "$${SRCD}/ingress.yaml" "$${OUT}/ingress.yaml"
@@ -1323,7 +1279,6 @@ steps:
         grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}" "$${OUT}/api.yaml"
         grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}" "$${OUT}/ui.yaml"
         grep -q "\"$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}\"" "$${OUT}/api.yaml"
-        grep -q "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: \"$${TYPE_IMAGES}\"" "$${OUT}/api.yaml"
         if grep -q set-by-pipeline "$${OUT}"/*.yaml; then
           echo "render: a set-by-pipeline placeholder survived" >&2
           exit 1

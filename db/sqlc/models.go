@@ -68,7 +68,6 @@ type HarnessImage struct {
 	MemoryLimit   pgtype.Text
 	MemoryRequest pgtype.Text
 	CpuLimit      pgtype.Text
-	ImageType     pgtype.Text
 }
 
 type HuddleMailSend struct {

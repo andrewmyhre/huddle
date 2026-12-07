@@ -591,33 +591,3 @@ func TestInviteEmailConfig(t *testing.T) {
 		}
 	}
 }
-
-// TestTypeImagesConfig (IMM-3053): none by default, type=reference pairs
-// parsed with spaces trimmed, and a malformed or repeated entry dropped and
-// named, never refused: a bad deploy value must not stop startup.
-func TestTypeImagesConfig(t *testing.T) {
-	clearEnv(t, AppKeys...)
-	if got := mustLoad(t).KubeTypeImages; got != "" {
-		t.Errorf("default types = %q, want none", got)
-	}
-	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES", " coding=r/huddle-go-harness-coding@sha256:aa , ops=r/huddle-go-harness-ops@sha256:bb ")
-	got, problems := ParseTypeImages(mustLoad(t).KubeTypeImages)
-	if len(problems) != 0 || len(got) != 2 || got["coding"] != "r/huddle-go-harness-coding@sha256:aa" || got["ops"] != "r/huddle-go-harness-ops@sha256:bb" {
-		t.Errorf("types = %v, problems %v", got, problems)
-	}
-	for _, bad := range []string{"coding", "coding=", "Coding=r/x", "a/b=r/x", "ops=r/x,ops=r/y", "ops=r/x,,media=r/y"} {
-		t.Setenv("HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES", bad)
-		cfg, err := load(t)
-		if err != nil {
-			t.Errorf("Load with %q = %v, want startup to go on", bad, err)
-			continue
-		}
-		kept, problems := ParseTypeImages(cfg.KubeTypeImages)
-		if len(problems) == 0 {
-			t.Errorf("%q reported no problem", bad)
-		}
-		if strings.HasPrefix(bad, "ops=r/x") && kept["ops"] != "r/x" {
-			t.Errorf("%q kept %v, want the good ops entry", bad, kept)
-		}
-	}
-}

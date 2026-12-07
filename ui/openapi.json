@@ -1930,26 +1930,19 @@
             "type": "string"
           },
           "name": {
-            "description": "Unique in the catalog.",
+            "description": "A floating tag reference under the allowed registry prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), such as \u003cregistry\u003e/huddle-go-harness-ops:main. The tag must exist in the registry (422 if not, 503 when it cannot be asked). Unique in the catalog.",
             "maxLength": 64,
             "minLength": 1,
             "type": "string"
           },
           "reference": {
-            "description": "The allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold the digest (422 if not, 503 when it cannot be asked).",
+            "description": "Optional. A digest in the same repository as the name's tag: the allowed registry path prefix, one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold it (422 if not, 503 when it cannot be asked). Omit it to start at the tag's current digest.",
             "maxLength": 255,
-            "minLength": 1,
-            "type": "string"
-          },
-          "type": {
-            "description": "Optional build type (a docker/\u003ctype\u003e folder such as coding or ops) the image follows: it then launches the digest the deploy built for that type. 422 for a type this deploy does not build. The reference stays required, as the fallback.",
-            "maxLength": 32,
             "type": "string"
           }
         },
         "required": [
-          "name",
-          "reference"
+          "name"
         ],
         "type": "object"
       },
@@ -3604,6 +3597,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "latest_reference": {
+            "description": "The digest the name (a floating tag reference) resolves to in the registry now (IMM-3109), as a full reference. Empty for the stock image, for a name that is not a tag reference, and when the registry cannot be read. Cached for a short time.",
+            "type": "string"
+          },
           "memory_limit": {
             "description": "The memory limit of a pod running this image, a Kubernetes quantity such as 4Gi. Empty is the driver's default, 4Gi.",
             "type": "string"
@@ -3613,19 +3610,16 @@
             "type": "string"
           },
           "name": {
+            "description": "A floating tag reference under the allowed registry prefix, such as \u003cregistry\u003e/huddle-go-harness-ops:main (IMM-3109). The stock image's name is a label.",
             "type": "string"
           },
           "reference": {
-            "description": "The image a launch runs. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. For an image with a type the deploy builds, the digest the deploy built for that type (IMM-3053).",
+            "description": "The image a launch runs: a digest, which only Update to latest or an edit moves. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none.",
             "type": "string"
           },
-          "stored_reference": {
-            "description": "The digest the catalog row holds: what a typed image launches when the deploy builds nothing for its type, and what an untyped image always launches. Empty for the stock image.",
-            "type": "string"
-          },
-          "type": {
-            "description": "The build type (a docker/\u003ctype\u003e folder) this image follows, or empty for an image pinned to its own digest. A typed image launches the digest the deploy built for the type, so it follows every deploy; stored_reference is the fallback for a type the deploy does not build.",
-            "type": "string"
+          "update_available": {
+            "description": "True when latest_reference is set and differs from reference: the tag has moved on, and Update to latest would change the reference.",
+            "type": "boolean"
           },
           "updated_at": {
             "format": "date-time",
@@ -3640,8 +3634,8 @@
           "name",
           "description",
           "reference",
-          "type",
-          "stored_reference",
+          "latest_reference",
+          "update_available",
           "builtin",
           "memory_limit",
           "memory_request",
@@ -5001,18 +4995,10 @@
               "$ref": "#/components/schemas/HarnessImage"
             },
             "type": "array"
-          },
-          "types": {
-            "description": "The build types this deploy builds (IMM-3053), sorted: what an image's type may be. Empty when the deploy builds none.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           }
         },
         "required": [
-          "images",
-          "types"
+          "images"
         ],
         "type": "object"
       },
@@ -6414,13 +6400,8 @@
             "type": "string"
           },
           "reference": {
-            "description": "Omit to keep. Refused for the stock image. Projects that allow the image run the new reference from their next launch.",
+            "description": "Omit to keep. A digest in the same repository as the name's tag. Refused for the stock image. Projects that allow the image run the new reference from their next launch.",
             "maxLength": 255,
-            "type": "string"
-          },
-          "type": {
-            "description": "Omit to keep. Null or an empty string returns the image to its own pinned digest. A build type this deploy builds makes it follow the deploy; 422 for any other.",
-            "maxLength": 32,
             "type": "string"
           }
         },
@@ -12222,7 +12203,7 @@
     },
     "/api/v1/admin/images": {
       "get": {
-        "description": "Every image of the instance's catalog, the builtin stock image first (its reference is the image the deploy sets, HUDDLE_LAB_CLAUDE_IMAGE), then by name. Global Admin only (HarnessImages: Read), and an install token holding it; a project token and an organization token are refused.",
+        "description": "Every image of the instance's catalog, the builtin stock image first (its reference is the image the deploy sets, HUDDLE_LAB_CLAUDE_IMAGE), then by name. Each carries latest_reference (the digest its tag names now, cached for 30 seconds, empty when the registry cannot be read) and update_available. Global Admin only (HarnessImages: Read), and an install token holding it; a project token and an organization token are refused.",
         "operationId": "list-harness-images",
         "responses": {
           "200": {
@@ -12253,7 +12234,7 @@
         ]
       },
       "post": {
-        "description": "The reference must be digest-pinned and under the allowed registry path prefix: HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX, then one lowercase repository name component, then @sha256: and 64 hex digits; never a tag. The kubernetes driver and the agents admission policy admit the same shape. The image must keep the harness contract (built FROM the stock harness image, entrypoint unchanged, runnable as uid 10001); nothing checks that here. Before it saves, the API asks the registry (HEAD of the manifest, no retry, a few seconds) whether the digest exists. No project allows it until a Project Manager does. 422 for a malformed name, description or reference or a digest the registry does not have, 409 for a name the catalog has, 503 while no prefix is set or when the registry could not be asked. Global Admin only (HarnessImages: Create). Writes an instance audit event (kind image, action create).",
+        "description": "The name is a floating tag reference under the allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX, then one lowercase repository name component, a colon and a tag, such as \u003cregistry\u003e/huddle-go-harness-ops:main); the tag must exist in the registry. The reference is optional: omitted, it starts at the tag's current digest. A given reference must be digest-pinned in the same repository as the tag: the prefix, one lowercase repository name component, then @sha256: and 64 hex digits; never a tag, so launches never follow a tag. The kubernetes driver and the agents admission policy admit the same shape. The image must keep the harness contract (built FROM the stock harness image, entrypoint unchanged, runnable as uid 10001); nothing checks that here. Before it saves, the API asks the registry (HEAD of the tag's and the digest's manifest, no retry, a few seconds). No project allows it until a Project Manager does. 422 for a name that is not a tag reference under the prefix, a tag or digest the registry does not have, or a malformed description or reference, 409 for a name the catalog has, 503 while no prefix is set or when the registry could not be asked. Global Admin only (HarnessImages: Create). Writes an instance audit event (kind image, action create).",
         "operationId": "create-harness-image",
         "requestBody": {
           "content": {
@@ -12366,7 +12347,7 @@
         ]
       },
       "patch": {
-        "description": "Name, description and reference, each omitted to keep it. A new reference follows the create rules, including the registry check (422 for a digest the registry does not have, 503 when it could not be asked), and applies from each project's next launch with the image. The stock image's reference is the deploy's and cannot be set (422). 404 for no such image, 409 for a name the catalog has. Global Admin only (HarnessImages: Patch). Writes an instance audit event (kind image, action patch) when anything changed.",
+        "description": "Name, description, reference and pod resources, each omitted to keep it. A new name follows the create rules (a tag reference whose tag exists, in the repository of the reference); a new reference follows them too, including the registry check (422 for a digest the registry does not have, 503 when it could not be asked), and applies from each project's next launch with the image. The stock image's reference is the deploy's and cannot be set (422). 404 for no such image, 409 for a name the catalog has. Global Admin only (HarnessImages: Patch). Writes an instance audit event (kind image, action patch) when anything changed.",
         "operationId": "patch-harness-image",
         "parameters": [
           {
@@ -12414,6 +12395,52 @@
           }
         },
         "summary": "Edit a catalog image",
+        "tags": [
+          "admin",
+          "harness-images"
+        ]
+      }
+    },
+    "/api/v1/admin/images/{imageID}/update-to-latest": {
+      "post": {
+        "description": "Resolves the image's name (a tag reference) in the registry now and sets the reference to the digest it names, audited as reference A -\u003e B (instance audit event, kind image, action patch). Nothing else follows a tag: an image stays pinned to its digest until this is called. A launch runs the new reference from each project's next launch; a running session keeps its image. The answer is the image; nothing changes when the reference is already current. 422 for the stock image (it follows the deploy), for a name that is not a tag reference, and for a tag the registry does not have; 503 when the registry could not be asked. Global Admin only (HarnessImages: Patch).",
+        "operationId": "update-harness-image-to-latest",
+        "parameters": [
+          {
+            "description": "The catalog image's id.",
+            "in": "path",
+            "name": "imageID",
+            "required": true,
+            "schema": {
+              "description": "The catalog image's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessImageOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Move a catalog image to its tag's current digest",
         "tags": [
           "admin",
           "harness-images"

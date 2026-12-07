@@ -139,11 +139,11 @@ func TestChangeImageRestartsARunningSessionWithItsHistory(t *testing.T) {
 	}
 
 	audits := rig.imageAudits()
-	if len(audits) != 1 || !strings.HasPrefix(audits[0], testSub+"|set|session "+c.ID+": ") || !strings.HasSuffix(audits[0], ": python to ruby") {
+	if len(audits) != 1 || !strings.HasPrefix(audits[0], testSub+"|set|session "+c.ID+": ") || !strings.HasSuffix(audits[0], ": "+tag("python")+" to "+tag("ruby")) {
 		t.Fatalf("audit rows = %v", audits)
 	}
 	notices := rig.imageNotices(t, c.ID)
-	if len(notices) != 1 || notices[0] != "Image changed from python to ruby" {
+	if len(notices) != 1 || notices[0] != "Image changed from "+tag("python")+" to "+tag("ruby") {
 		t.Errorf("notice = %q", notices[0])
 	}
 }
@@ -186,10 +186,10 @@ func TestChangeImageOfAStoppedSessionOnlyStoresIt(t *testing.T) {
 	if second.spec.Env[SessionIDEnv] != first.spec.Env[SessionIDEnv] || second.spec.SessionID != c.ID {
 		t.Errorf("resume session ids %q / %q, want the first launch's %q", second.spec.Env[SessionIDEnv], second.spec.SessionID, first.spec.Env[SessionIDEnv])
 	}
-	if a := rig.imageAudits(); len(a) != 1 || !strings.HasSuffix(a[0], ": stock to python") {
+	if a := rig.imageAudits(); len(a) != 1 || !strings.HasSuffix(a[0], ": stock to "+tag("python")) {
 		t.Errorf("audit rows = %v, want one stock to python", a)
 	}
-	if n := rig.imageNotices(t, c.ID); len(n) != 1 || n[0] != "Image changed from stock to python" {
+	if n := rig.imageNotices(t, c.ID); len(n) != 1 || n[0] != "Image changed from stock to "+tag("python") {
 		t.Errorf("notices = %v", n)
 	}
 }
@@ -220,7 +220,7 @@ func TestChangeImageToTheStockImageFollowsTheDeploy(t *testing.T) {
 	if got := rig.launcher.all()[1].spec.Image; got != stockPlanImage {
 		t.Errorf("relaunch image %q, want the deploy's %q", got, stockPlanImage)
 	}
-	if n := rig.imageNotices(t, c.ID); len(n) != 1 || n[0] != "Image changed from python to stock" {
+	if n := rig.imageNotices(t, c.ID); len(n) != 1 || n[0] != "Image changed from "+tag("python")+" to stock" {
 		t.Errorf("notices = %v", n)
 	}
 }

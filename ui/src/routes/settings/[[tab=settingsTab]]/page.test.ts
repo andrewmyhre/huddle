@@ -545,8 +545,8 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		name,
 		description: '',
 		reference: `192.168.77.10:30500/huddle-go-harness-${name}@sha256:${'a'.repeat(64)}`,
-		stored_reference: `192.168.77.10:30500/huddle-go-harness-${name}@sha256:${'a'.repeat(64)}`,
-		type: '',
+		latest_reference: '',
+		update_available: false,
 		builtin: false,
 		memory_limit: '',
 		memory_request: '',
@@ -560,8 +560,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 	const stock = image(STOCK, 'Stock harness', { builtin: true, reference: '192.168.77.10:30500/huddle-go-harness-claude:abc' });
 	const coding = image('img-coding', 'coding', { description: 'Go and Node' });
 	const catalogMock = vi.mocked(listHarnessCatalog);
-	// The tests give the images; the deploy's types are fixed here.
-	const withTypes = (images: HarnessImage[]) => ({ images, types: ['coding'] });
+	const withTypes = (images: HarnessImage[]) => ({ images });
 	const listMock = {
 		mockResolvedValue: (i: HarnessImage[]) => catalogMock.mockResolvedValue(withTypes(i)),
 		mockResolvedValueOnce: (i: HarnessImage[]) => catalogMock.mockResolvedValueOnce(withTypes(i)),
@@ -618,9 +617,10 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		const add = within(form).getByRole('button', { name: 'Add image' }) as HTMLButtonElement;
 		expect(add.disabled).toBe(true);
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: ' media ' } });
-		expect(add.disabled).toBe(true);
+		// The reference is optional (IMM-3109): a name is enough.
+		expect(add.disabled).toBe(false);
 		const ref = `192.168.77.10:30500/huddle-go-harness-media@sha256:${'b'.repeat(64)}`;
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: ref } });
+		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: ref } });
 		await fireEvent.input(within(form).getByLabelText('Description (optional)'), { target: { value: 'ffmpeg' } });
 		expect(add.disabled).toBe(false);
 		await fireEvent.click(add);
@@ -636,7 +636,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Add an image' }));
 		const form = screen.getByRole('form', { name: 'Add an image' });
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'media' } });
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'x@sha256:1' } });
+		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: 'x@sha256:1' } });
 		await fireEvent.input(within(form).getByLabelText('Memory limit'), { target: { value: ' 4Gi ' } });
 		await fireEvent.input(within(form).getByLabelText('CPU limit'), { target: { value: '3' } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
@@ -670,7 +670,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		await openImages();
 		fireEvent.click(screen.getByRole('button', { name: 'Add an image' }));
 		const form = screen.getByRole('form', { name: 'Add an image' });
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'x@sha256:1' } });
+		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: 'x@sha256:1' } });
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: '   ' } });
 		expect((within(form).getByRole('button', { name: 'Add image' }) as HTMLButtonElement).disabled).toBe(true);
 	});
@@ -681,7 +681,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Add an image' }));
 		const form = screen.getByRole('form', { name: 'Add an image' });
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'media' } });
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'x@sha256:1' } });
+		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: 'x@sha256:1' } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
 		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { name: 'media', reference: 'x@sha256:1' }));
 	});
@@ -693,13 +693,13 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Add an image' }));
 		const form = screen.getByRole('form', { name: 'Add an image' });
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'media' } });
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'reg/huddle-go-harness-media:latest' } });
+		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: 'reg/huddle-go-harness-media:latest' } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toBe('The image was not added. not digest-pinned; a catalog image must be digest-pinned and under the allowed prefix');
 		expect(document.activeElement).toBe(alert);
 		// The form keeps what was typed.
-		expect((within(form).getByLabelText('Reference') as HTMLInputElement).value).toBe('reg/huddle-go-harness-media:latest');
+		expect((within(form).getByLabelText('Reference (optional)') as HTMLInputElement).value).toBe('reg/huddle-go-harness-media:latest');
 	});
 
 	it('shows the registry check\'s 503 when an add cannot be checked (IMM-2924)', async () => {
@@ -710,7 +710,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Add an image' }));
 		const form = screen.getByRole('form', { name: 'Add an image' });
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'media' } });
-		await fireEvent.input(within(form).getByLabelText('Reference'), { target: { value: 'x@sha256:1' } });
+		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: 'x@sha256:1' } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
 		expect((await screen.findByRole('alert')).textContent).toBe(`The image was not added. ${detail}`);
 	});
