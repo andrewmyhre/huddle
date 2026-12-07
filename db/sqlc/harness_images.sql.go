@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const carryOverHarnessImageType = `-- name: CarryOverHarnessImageType :execrows
+UPDATE harness_images
+SET reference = $1, image_type = NULL, updated_by = 'system', updated_at = now()
+WHERE id = $2 AND image_type IS NOT NULL AND NOT builtin
+`
+
+type CarryOverHarnessImageTypeParams struct {
+	Reference string
+	ID        pgtype.UUID
+}
+
+// IMM-3109: sets a typed row's reference to the digest the deploy built for
+// its type and forgets the type, once. No rows: the row has no type (already
+// carried over, or never typed).
+func (q *Queries) CarryOverHarnessImageType(ctx context.Context, arg CarryOverHarnessImageTypeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, carryOverHarnessImageType, arg.Reference, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearProjectDefaultImage = `-- name: ClearProjectDefaultImage :exec
 UPDATE project_images SET is_default = false
 WHERE project_id = $1 AND is_default
@@ -74,7 +96,7 @@ func (q *Queries) DeleteProjectImage(ctx context.Context, arg DeleteProjectImage
 }
 
 const getHarnessImage = `-- name: GetHarnessImage :one
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
 FROM harness_images
 WHERE id = $1
 `
@@ -95,12 +117,13 @@ func (q *Queries) GetHarnessImage(ctx context.Context, id pgtype.UUID) (HarnessI
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.ImageType,
 	)
 	return i, err
 }
 
 const getHarnessImageForUpdate = `-- name: GetHarnessImageForUpdate :one
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
 FROM harness_images
 WHERE id = $1
 FOR UPDATE
@@ -123,15 +146,16 @@ func (q *Queries) GetHarnessImageForUpdate(ctx context.Context, id pgtype.UUID) 
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.ImageType,
 	)
 	return i, err
 }
 
 const insertHarnessImage = `-- name: InsertHarnessImage :one
-INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit)
-VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)
+INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type)
+VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9)
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
 `
 
 type InsertHarnessImageParams struct {
@@ -143,6 +167,7 @@ type InsertHarnessImageParams struct {
 	MemoryLimit   pgtype.Text
 	MemoryRequest pgtype.Text
 	CpuLimit      pgtype.Text
+	ImageType     pgtype.Text
 }
 
 // No rows: the catalog has an image of that name.
@@ -156,6 +181,7 @@ func (q *Queries) InsertHarnessImage(ctx context.Context, arg InsertHarnessImage
 		arg.MemoryLimit,
 		arg.MemoryRequest,
 		arg.CpuLimit,
+		arg.ImageType,
 	)
 	var i HarnessImage
 	err := row.Scan(
@@ -171,6 +197,7 @@ func (q *Queries) InsertHarnessImage(ctx context.Context, arg InsertHarnessImage
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.ImageType,
 	)
 	return i, err
 }
@@ -229,7 +256,7 @@ func (q *Queries) InsertProjectImage(ctx context.Context, arg InsertProjectImage
 }
 
 const listHarnessImages = `-- name: ListHarnessImages :many
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
 FROM harness_images
 ORDER BY builtin DESC, name
 `
@@ -257,6 +284,7 @@ func (q *Queries) ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
 			&i.MemoryLimit,
 			&i.MemoryRequest,
 			&i.CpuLimit,
+			&i.ImageType,
 		); err != nil {
 			return nil, err
 		}
@@ -311,7 +339,7 @@ func (q *Queries) ListInstanceAuditEvents(ctx context.Context, arg ListInstanceA
 }
 
 const listProjectImages = `-- name: ListProjectImages :many
-SELECT h.id, h.name, h.description, h.reference, h.builtin, pi.is_default, pi.created_by AS allowed_by, pi.created_at AS allowed_at
+SELECT h.id, h.name, h.description, h.reference, h.builtin, h.image_type, pi.is_default, pi.created_by AS allowed_by, pi.created_at AS allowed_at
 FROM project_images pi
 JOIN harness_images h ON h.id = pi.image_id
 WHERE pi.project_id = $1
@@ -324,6 +352,7 @@ type ListProjectImagesRow struct {
 	Description string
 	Reference   string
 	Builtin     bool
+	ImageType   pgtype.Text
 	IsDefault   bool
 	AllowedBy   string
 	AllowedAt   pgtype.Timestamptz
@@ -346,6 +375,7 @@ func (q *Queries) ListProjectImages(ctx context.Context, projectID pgtype.UUID) 
 			&i.Description,
 			&i.Reference,
 			&i.Builtin,
+			&i.ImageType,
 			&i.IsDefault,
 			&i.AllowedBy,
 			&i.AllowedAt,
@@ -396,10 +426,10 @@ func (q *Queries) SetProjectDefaultImage(ctx context.Context, arg SetProjectDefa
 const updateHarnessImage = `-- name: UpdateHarnessImage :one
 UPDATE harness_images
 SET name = $1, description = $2, reference = $3,
-    memory_limit = $4, memory_request = $5, cpu_limit = $6,
-    updated_by = $7, updated_at = now()
-WHERE id = $8
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit
+    memory_limit = $4, memory_request = $5, cpu_limit = $6, image_type = $7,
+    updated_by = $8, updated_at = now()
+WHERE id = $9
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type
 `
 
 type UpdateHarnessImageParams struct {
@@ -409,6 +439,7 @@ type UpdateHarnessImageParams struct {
 	MemoryLimit   pgtype.Text
 	MemoryRequest pgtype.Text
 	CpuLimit      pgtype.Text
+	ImageType     pgtype.Text
 	UpdatedBy     string
 	ID            pgtype.UUID
 }
@@ -421,6 +452,7 @@ func (q *Queries) UpdateHarnessImage(ctx context.Context, arg UpdateHarnessImage
 		arg.MemoryLimit,
 		arg.MemoryRequest,
 		arg.CpuLimit,
+		arg.ImageType,
 		arg.UpdatedBy,
 		arg.ID,
 	)
@@ -438,6 +470,7 @@ func (q *Queries) UpdateHarnessImage(ctx context.Context, arg UpdateHarnessImage
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.ImageType,
 	)
 	return i, err
 }
