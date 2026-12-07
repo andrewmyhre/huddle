@@ -60,7 +60,14 @@ containers:
   - volumeMounts: [{ name: harness, mountPath: /harness, readOnly: true }]
 ```
 
-Notes: `cp -a` keeps the executable bits. The copy is 470 MiB per pod start, to node disk (or `medium: Memory`, which would count against the pod's memory limit: do not). The sandbox runs as uid 10001; `cp` as root then leaves files `0755` root-owned, which is fine read-only. The pod admission policies in `deploy/dev/agents-policy.yaml` allow only `emptyDir`, `configMap`, `secret`, `projected` and `downwardAPI` besides claims, and a harness pod's images by repository, so the new init container image's repository and `volumes` need an admission change.
+Notes: `cp -a` keeps the executable bits. The copy is 470 MiB per pod start, to node disk (or `medium: Memory`, which would count against the pod's memory limit: do not). The sandbox runs as uid 10001; `cp` as root then leaves files `0755` root-owned, which is fine read-only. The pod admission policies in `deploy/dev/agents-policy.yaml` allow only `emptyDir`, `configMap`, `secret`, `projected` and `downwardAPI` besides claims, and a harness pod's images by repository, so the init container needed an admission change. That is done (IMM-3088), in both `agents-policy.yaml` copies, `huddle-go-api-harness-pods`:
+
+- at most one init container, named `harness-cli`, from a catalog image under `variables.prefix` by `@sha256:` digest (a tag is refused), mounting only the `harness` volume;
+- init containers are held to the agent container's security context, cpu and memory limits and env rules (uid not 0, non-root, no privilege, no escalation, read-only root, all capabilities dropped);
+- the `harness` volume must be an `emptyDir`, and every agent container must mount it `readOnly` (only the init container writes it);
+- the agent `command` is allowed only as `/harness/bin/node` (any arguments), and only with the `harness-cli` init container and the read-only `harness` mount at `/harness`. Restricting it is safe: stock pods set no command, the driver is the only caller, and `/harness` is read-only and filled by a digest-pinned image, so the binary cannot be swapped. Any other command, such as a shell, is refused.
+
+Stock pods (no init container, no `harness` volume, no command) are admitted as before. `TestAgentsPolicyInjectedHarness` covers it.
 
 ## What was verified here
 

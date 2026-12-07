@@ -17,7 +17,7 @@
 # non-root and not uid 0, seccomp RuntimeDefault, no automounted token (it runs
 # as its own proj-<uuid> ServiceAccount with one explicit one-hour token volume, IMM-2763; the old
 # default-account shape is also admitted for one release),
-# no host namespaces, no init containers, every container unprivileged,
+# no host namespaces, at most one init container (harness-cli, IMM-3088), every container unprivileged,
 # without privilege escalation, read-only root, every capability dropped
 # and with cpu and memory limits. It may not pick its node, priority,
 # runtime class or scheduler, nor tolerate any taint beyond the two
@@ -123,6 +123,11 @@ spec:
     # HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX (TestAgentsImagePrefixIsTheAPIs).
     - name: prefix
       expression: "'${HUDDLE_REGISTRY}/huddle-go-harness-'"
+    # Every container, init containers included (IMM-3088), for the security
+    # context, limits and env rules.
+    - name: ctrs
+      expression: |-
+        object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])
     - name: project
       expression: |-
         has(object.metadata.labels) && 'huddle-go/project' in object.metadata.labels ?
@@ -162,8 +167,44 @@ spec:
             c.image.substring(size(variables.prefix)).matches('^[a-z0-9]+([._-][a-z0-9]+)*@sha256:[a-f0-9]{64}$')))
       message: a harness image must be an allowed harness repository plus :tag or @sha256:digest, or a catalog image under the allowed prefix by @sha256:digest
       reason: Forbidden
-    - expression: "!has(object.spec.initContainers) || size(object.spec.initContainers) == 0"
-      message: a harness pod may not have init containers
+    # The one init container of an injected launch (IMM-3088): at most one,
+    # named harness-cli, from a catalog image under variables.prefix by
+    # @sha256:digest (never a tag, never an SDK repository), mounting only the
+    # harness emptyDir. Its security context, limits and env are checked by the
+    # every-container rules below (variables.ctrs).
+    - expression: |-
+        !has(object.spec.initContainers) ||
+        (size(object.spec.initContainers) == 1 &&
+         object.spec.initContainers.all(c,
+           c.name == 'harness-cli' &&
+           c.image.startsWith(variables.prefix) &&
+           c.image.substring(size(variables.prefix)).matches('^[a-z0-9]+([._-][a-z0-9]+)*@sha256:[a-f0-9]{64}$') &&
+           (!has(c.volumeMounts) || c.volumeMounts.all(m, m.name == 'harness')) &&
+           (!has(c.ports) || size(c.ports) == 0)))
+      message: a harness pod may have at most one init container, named harness-cli, from a catalog image under the allowed prefix by @sha256:digest (a tag is refused), mounting only the harness volume
+      reason: Forbidden
+    # The harness emptyDir (IMM-3088): only the init container may write it.
+    # An agent container mounts it readOnly, and a volume named harness is an
+    # emptyDir.
+    - expression: |-
+        object.spec.containers.all(c,
+          !has(c.volumeMounts) || c.volumeMounts.all(m,
+            m.name != 'harness' || (has(m.readOnly) && m.readOnly == true))) &&
+        (!has(object.spec.volumes) || object.spec.volumes.all(v, v.name != 'harness' || has(v.emptyDir)))
+      message: the harness volume must be an emptyDir, mounted readOnly in every agent container
+      reason: Forbidden
+    # The agent container's command (IMM-3088): stock pods set none. An injected
+    # pod sets the packaged node, which must come from the read-only harness
+    # mount that the harness-cli init container filled.
+    - expression: |-
+        object.spec.containers.all(c,
+          !has(c.command) || size(c.command) == 0 ||
+          (c.command[0] == '/harness/bin/node' &&
+           has(object.spec.initContainers) && size(object.spec.initContainers) == 1 &&
+           has(c.volumeMounts) &&
+           c.volumeMounts.exists(m, m.name == 'harness' && m.mountPath == '/harness' &&
+             has(m.readOnly) && m.readOnly == true)))
+      message: a harness container may set a command only as /harness/bin/node, with the harness-cli init container and the read-only harness volume mounted at /harness
       reason: Forbidden
     - expression: |-
         has(object.spec.securityContext) &&
@@ -246,7 +287,7 @@ spec:
       message: a harness pod may only mount its own project's claims (project-<uuid>-files, -sessions or -vol-<name>, uuid from its huddle-go/project label), its own session's repository workspace (session-<uuid>-repos, uuid from its huddle-go/session label), its own subscription's auth claim (claude-auth-<uuid>, uuid from its huddle-go/subscription label), emptyDirs and, with its own proj-<uuid> ServiceAccount, the one kube-api-access token volume
       reason: Forbidden
     - expression: |-
-        object.spec.containers.all(c,
+        variables.ctrs.all(c,
           has(c.securityContext) &&
           (!has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
           has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false &&
@@ -260,7 +301,7 @@ spec:
       message: every harness container must be unprivileged, without privilege escalation, non-root, seccomp RuntimeDefault if set, with a read-only root filesystem and all capabilities dropped
       reason: Forbidden
     - expression: |-
-        object.spec.containers.all(c,
+        variables.ctrs.all(c,
           has(c.resources) && has(c.resources.limits) &&
           'cpu' in c.resources.limits && 'memory' in c.resources.limits)
       message: every harness container must set cpu and memory limits
@@ -286,7 +327,7 @@ spec:
       message: a harness pod must be named harness-<launch hash>, matching its huddle-go/launch label
       reason: Forbidden
     - expression: |-
-        object.spec.containers.all(c,
+        variables.ctrs.all(c,
           !has(c.envFrom) || c.envFrom.all(e,
             has(e.secretRef) && !has(e.configMapRef) &&
             e.secretRef.name == object.metadata.name &&
@@ -294,7 +335,7 @@ spec:
       message: a harness container may load env only from its own launch's Secret (envFrom secretRef named as the pod), with no ConfigMap and no prefix
       reason: Forbidden
     - expression: |-
-        object.spec.containers.all(c,
+        variables.ctrs.all(c,
           !has(c.env) || c.env.all(e, !has(e.valueFrom)))
       message: a harness container's env vars must be literal values (no valueFrom, so no secretKeyRef or configMapKeyRef)
       reason: Forbidden
