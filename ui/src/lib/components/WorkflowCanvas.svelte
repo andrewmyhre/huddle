@@ -4,6 +4,7 @@
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepAnswer, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
+	import NamePicker from './NamePicker.svelte';
 	import { CARD_W, DROP_R, HEAD_H, BODY_H, OUT_H, START_H, START_ID, START_W, autoLayout, cardHeight, cardRect, clampZoom, defaultStartAt, inputNode, outputNode, outputRow, pathD, pathMid, placeAt, route, startOutput, type Point, type Rect } from '$lib/workflowCanvas';
 
 	/**
@@ -23,8 +24,9 @@
 		orgID,
 		workflowID,
 		canManage = false,
-		loadSkills = async () => []
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]> } = $props();
+		loadSkills = async () => [],
+		loadProfiles = async () => []
+	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<string[]>; loadProfiles?: () => Promise<string[]> } = $props();
 
 	/** How long a drag must be quiet before its places are saved. */
 	const SAVE_MS = 400;
@@ -37,6 +39,9 @@
 	let links: WorkflowStepLink[] = $state([]);
 	let validation: WorkflowValidation | null = $state(null);
 	let skillNames: string[] = $state([]);
+	let skillStatus: 'loading' | 'ready' | 'error' = $state('loading');
+	let profileNames: string[] = $state([]);
+	let profileStatus: 'loading' | 'ready' | 'error' = $state('loading');
 	let loading = $state(true);
 	let listError: string | null = $state(null);
 	let actionError: string | null = $state(null);
@@ -117,8 +122,11 @@
 	onMount(async () => {
 		loadStart();
 		void loadSkills()
-			.then((n) => (skillNames = [...new Set(n)].sort()))
-			.catch(() => (skillNames = []));
+			.then((n) => ((skillNames = [...new Set(n)].sort()), (skillStatus = 'ready')))
+			.catch(() => (skillStatus = 'error'));
+		void loadProfiles()
+			.then((n) => ((profileNames = [...new Set(n)].sort()), (profileStatus = 'ready')))
+			.catch(() => (profileStatus = 'error'));
 		await load();
 		fit();
 	});
@@ -971,11 +979,10 @@
 	{#if promptFor}
 		<ConfirmDialog title="Prompt of {promptFor.name}" confirmLabel="Save prompt" busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
 			<label class="field">Prompt<textarea rows="12" maxlength="20000" bind:value={promptText}></textarea></label>
-			<label class="field">Skill (optional)<input type="text" list="graph-skill-options" bind:value={skillText} /></label>
-			<label class="field">Profile (optional)<input type="text" bind:value={profileText} maxlength="64" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="graph-profile-note" /></label>
-			<p class="field-note" id="graph-profile-note">The profile the step runs on, such as coder or reviewer. Empty is the project’s default.</p>
+			<label class="field">Skill (optional)<NamePicker id="graph-skill" label="Skill (optional)" bind:value={skillText} names={skillNames} status={skillStatus} /></label>
+			<label class="field">Profile (optional)<NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} describedby="graph-profile-note" /></label>
+			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
-			<datalist id="graph-skill-options">{#each skillNames as n (n)}<option value={n}></option>{/each}</datalist>
 		</ConfirmDialog>
 	{/if}
 
