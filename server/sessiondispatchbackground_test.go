@@ -440,12 +440,20 @@ func TestBackgroundRequestDetachedWhileLaunchingDeliversOnce(t *testing.T) {
 		got := rig.recordDeliveries()
 		_, ps := rig.parentRun(t)
 		rig.setBehavior(rig.reply("done"))
+		// Hold the launch until the request is in it, so the detach lands
+		// while it launches.
+		rig.mu.Lock()
+		rig.gate = make(chan struct{})
+		rig.mu.Unlock()
+		rig.releaseGateOnCleanup(t)
 		sendBackground(ps, "d1", "work")
+		waitUntil(t, "the launch to be held", func() bool { return rig.requestCount() == 1 })
 		sendDispatchDetach(ps, "d1")
 		ps.waitResult(t, "d1")
-		d := waitDelivered(t, got, 1)
+		rig.openGate()
+		waitDelivered(t, got, 1)
 		time.Sleep(20 * time.Millisecond)
-		d = got()
+		d := got()
 		if len(d) != 1 || d[0].childID == "" || d[0].text == "" {
 			t.Fatalf("run %d: deliveries = %+v, want exactly one non-empty", i, d)
 		}
