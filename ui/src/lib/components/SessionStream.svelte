@@ -23,6 +23,7 @@
 	import { createExternalImageLoader } from '$lib/externalImage';
 	import { TOOL_SUMMARY_KIND, toolRunRunning, toolRunText } from '$lib/displayFilter';
 	import { keepUnchanged } from '$lib/keepUnchanged';
+	import { groupRuns, keepSegments, runText, type StreamSegment } from '$lib/streamRuns';
 	import { markMentions } from '$lib/mentions';
 	import { typed } from '$lib/typewriter';
 	import PermissionPrompt from './PermissionPrompt.svelte';
@@ -114,6 +115,11 @@
 		const shown = new Set(entries.flatMap((x) => (x.source === 'event' && !x.fold ? [questionAskedOf(x.json as LabEvent)?.request_id] : [])));
 		return [...pendingQuestions.values()].filter((q) => !q.answered && !shown.has(q.request_id));
 	});
+
+	/** Runs of tool calls and thoughts folded into one line (IMM-3105), and which of them are open. */
+	const shownSegments = new Map<string, StreamSegment>();
+	const segments = $derived(keepSegments(shownSegments, groupRuns(rows)));
+	const openRuns = new SvelteSet<string>();
 
 	const open = new SvelteSet<string>();
 
@@ -326,11 +332,37 @@
 	<p class="dim">Nothing yet.</p>
 {:else}
 	<ol class="stream" aria-label="Stream">
-		{#each rows as x (x.key)}
-			{#if x.fold}
-				{@render foldRow(x)}
+		{#each segments as seg (seg.type === 'run' ? seg.key : seg.x.key)}
+			{#if seg.type === 'run'}
+				{@const isOpen = openRuns.has(seg.key)}
+				<li class="entry event run" data-testid="stream-run" data-key={seg.key} data-tone="tool" data-running={seg.running || undefined}>
+					<div class="line">
+						<button
+							type="button"
+							class="more runline"
+							aria-expanded={isOpen}
+							aria-label="{runText(seg.tools, seg.thoughts)}{seg.running ? ', running' : ''}"
+							onclick={() => toggleSet(openRuns, seg.key)}
+						>
+							<span class="arrow" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+							{#if seg.running}<span class="spinner" aria-hidden="true" data-testid="run-spinner"></span>{/if}
+							<span class="detail" data-testid="run-text">{runText(seg.tools, seg.thoughts)}</span>
+						</button>
+					</div>
+				</li>
+				{#if isOpen}
+					{#each seg.items as x (x.key)}
+						{#if x.fold}
+							{@render foldRow(x)}
+						{:else}
+							{@render item(x)}
+						{/if}
+					{/each}
+				{/if}
+			{:else if seg.x.fold}
+				{@render foldRow(seg.x)}
 			{:else}
-				{@render item(x)}
+				{@render item(seg.x)}
 			{/if}
 		{/each}
 	</ol>
@@ -834,6 +866,11 @@
 		align-items: center;
 		gap: 0.3rem;
 		color: var(--ink-dim);
+	}
+
+	.runline {
+		align-items: center;
+		min-height: var(--touch, 44px);
 	}
 
 	.toolrun {
