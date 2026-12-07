@@ -111,7 +111,7 @@
 		height: 1rem;
 		border-radius: 999px;
 		background: var(--accent);
-		color: var(--text-on-accent, #fff);
+		color: var(--text-on-accent);
 		font-size: 0.7rem;
 		font-weight: 700;
 		line-height: 1rem;
@@ -132,7 +132,7 @@
 		background: var(--surface, var(--page));
 		border: 1px solid var(--border);
 		border-radius: 0.5rem;
-		box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+		box-shadow: 0 4px 16px var(--shadow);
 	}
 
 	.menu button {
@@ -166,7 +166,7 @@
 
 	.pip.running,
 	.pip.queued {
-		background: var(--green, #2a9d4a);
+		background: var(--green);
 	}
 
 	.pip.failed {
