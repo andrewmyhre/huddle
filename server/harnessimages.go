@@ -191,7 +191,7 @@ type PatchHarnessImageInput struct {
 		MemoryLimit   Omittable[string] `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the driver's default (4Gi). A Kubernetes quantity at most 8Gi. It applies from each conversation's next launch."`
 		MemoryRequest Omittable[string] `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the default (512Mi)."`
 		CPULimit      Omittable[string] `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string returns to the default (2). A Kubernetes quantity at most 4."`
-		Toolbox       *bool             `json:"toolbox,omitempty" required:"false" doc:"Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session's resume follows the flag."`
+		Toolbox       *bool             `json:"toolbox,omitempty" required:"false" doc:"Omit to keep. true marks the image a toolbox (IMM-3087); false returns it to carrying its own harness. Refused for the stock image. A session that started injected keeps its recorded harness on resume whatever the flag says later."`
 	}
 }
 

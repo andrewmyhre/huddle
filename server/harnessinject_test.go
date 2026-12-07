@@ -89,6 +89,21 @@ func TestToolboxInjection(t *testing.T) {
 		t.Errorf("session read harness_cli_image = %q, want %q", got, cliA)
 	}
 
+	// Un-marking the image does not strand the session without a harness:
+	// its next launch still injects the recorded one.
+	off := false
+	unmark := &PatchHarnessImageInput{ImageID: toolbox}
+	unmark.Body.Toolbox = &off
+	if _, err := rig.img.api.Patch(rig.sctx, unmark); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := inj.ImageFor(context.Background(), sqlc.Session{ID: mustUUID(t, c.ID), ImageID: mustUUID(t, toolbox)}); err != nil || got != cliA {
+		t.Errorf("after un-marking, ImageFor = %q, %v; want the recorded %q", got, err, cliA)
+	}
+	if _, err := rig.img.api.Patch(rig.sctx, patch); err != nil {
+		t.Fatal(err)
+	}
+
 	// A new session starts on the new one.
 	code, c2, body := rig.createWith(t, map[string]any{"image_id": toolbox})
 	if *code != http.StatusCreated {
