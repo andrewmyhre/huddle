@@ -14,7 +14,9 @@
 	import RestartSession from './RestartSession.svelte';
 	import type { ParticipantsController } from './participants.svelte';
 	import { userDirectory } from '$lib/userDirectory.svelte';
-	import { composerPlaceholder, reopenable, launchChangeable, restarted, RESTARTED_NOTE, restartable, runningTurnID, type Conv } from './sessionState';
+	import PermissionModeControl from './PermissionModeControl.svelte';
+	import { hasRunStatus } from '$lib/projectSessions';
+	import { composerState, contextPercent, composerPlaceholder, reopenable, launchChangeable, restarted, RESTARTED_NOTE, restartable, runningTurnID, type Conv } from './sessionState';
 
 	/**
 	 * The comms area under an open session's stream (IMM-2399): one line (IMM-2586) of status text and Stop on the
@@ -36,8 +38,14 @@
 		people,
 		meID,
 		goal,
-		parentTitle = ''
+		parentTitle = '',
+		compact = false
 	}: {
+		/**
+		 * A phone (IMM-3104): the status row folds into the composer. Stop takes Send's place while a turn runs, the context
+		 * fill is a ring on that button, and the model, image, goal, permission mode, filters and context are in the options panel.
+		 */
+		compact?: boolean;
 		ctrl: SessionController;
 		s: Conv;
 		/** Whether the filter dialog is open. */
@@ -81,6 +89,13 @@
 		if (people) userDirectory.want([...people.participants.map((p) => p.user_id), ...people.members]);
 	});
 
+	const fill = $derived(s.session.context);
+	const percent = $derived(fill ? contextPercent(fill.used_tokens, fill.window_tokens) : null);
+	const composerWord = $derived(composerState(s, ctrl.stopping));
+	const changeable = $derived(s.session.status !== 'failed' && launchChangeable(s));
+	const composerShown = $derived(!(s.session.status === 'failed' || s.session.single_reply || reopenable(s)));
+	let toolsOpen = $state(false);
+
 	// Measured, not assumed: Cancel, an error line or a taller box all change it (IMM-2491 review).
 	let box: HTMLElement | undefined = $state();
 	$effect(() => {
@@ -94,7 +109,51 @@
 	});
 </script>
 
-<div class="follow" bind:this={box}>
+{#snippet stopButton()}
+	<StopTurn {ctrl} {s} />
+{/snippet}
+{#snippet tools()}
+	<!-- The status row's controls, folded into the options panel on a phone (IMM-3104): each keeps its own name. -->
+	<div class="tools" data-testid="composer-tools">
+		{#if composerWord}<p class="tool-state" data-testid="composer-state">{composerWord}</p>{/if}
+		<div class="tool-row">
+			{#if changeable}
+				<div class="links" data-testid={reopenable(s) ? 'stopped-change' : 'session-links'}>
+					<ChangeModel {ctrl} {s} {meID} />
+					<ChangeImage {ctrl} {s} />
+				</div>
+			{/if}
+		</div>
+		<div class="tool-row">
+			{@render goal?.()}
+			<PermissionModeControl
+				mode={s.session.permission_mode}
+				locked={s.session.permission_mode_locked ?? false}
+				capped={s.session.permission_mode_capped ?? false}
+				title={s.session.title}
+				toggle={hasRunStatus(s.session.status)}
+				onset={ctrl.setPermissionMode} />
+			{#if oncontext}
+				<button type="button" class="tool" data-testid="context-button" aria-haspopup="dialog" aria-expanded={contextOpen} onclick={(e) => oncontext(e.currentTarget)}>
+					{#if percent !== null}<span data-testid="context-fill"><span class="visually-hidden">Context used: </span>{percent}%{s.session.compacting ? ', compacting…' : ''}</span>{:else}Context{/if}
+				</button>
+			{/if}
+			{#if onfilters}
+				<button
+					type="button"
+					class="tool"
+					aria-label={filtersFailed ? 'Filters (your display settings could not be loaded)' : 'Filters'}
+					aria-haspopup="dialog"
+					aria-expanded={filtersOpen}
+					onclick={(e) => onfilters(e.currentTarget)}
+					>Filters{#if filtersFailed}<span data-testid="filters-failed"> !</span>{/if}</button
+				>
+			{/if}
+		</div>
+	</div>
+{/snippet}
+<div class="follow" bind:this={box} class:compact>
+	{#if !compact}
 	<StatusRow {ctrl} {s} {filtersOpen} {filtersFailed} {onfilters} {agentsOpen} {onagents} {contextOpen} {oncontext} {goal}>
 		{#snippet lead()}
 			{#if turnRunning}<StopTurn {ctrl} {s} />{/if}
@@ -109,6 +168,7 @@
 			{/if}
 		{/snippet}
 	</StatusRow>
+	{/if}
 	<WaitingBar {ctrl} {s} />
 	<!-- Allow all (IMM-2582): with more than one prompt waiting, under the waiting bar that names them. -->
 	<AllowAll pending={pendingToAllow(heldPermissions(s.view))} title={s.session.title} answer={ctrl.answerPrompt} />
@@ -147,6 +207,7 @@
 		<p class="restarted-note" role="status" data-testid="restarted-note">{RESTARTED_NOTE}</p>
 	{/if}
 	<Composer
+		action={compact && turnRunning ? stopButton : undefined}
 		inline
 		label="Follow-up"
 		bind:value={ctrl.followUp}
@@ -159,7 +220,8 @@
 		actionLabel={ctrl.sending ? 'Sending…' : 'Send'}
 		onaction={ctrl.sendFollowUp}
 		actionDisabled={!ctrl.canFollowUp}
-		showOptions={ctrl.followOpen}
+		showOptions={ctrl.followOpen || compact}
+		ring={compact ? (percent === null ? null : Math.min(percent, 100) / 100) : undefined}
 		mentionCandidates={candidates}
 		mentionError={people?.membersError ? "Couldn't load project members" : ''}
 		bind:mentioned={ctrl.followMentions}
@@ -168,6 +230,8 @@
 		optionsInvalid={!!(ctrl.followOptionErrors.temperature || ctrl.followOptionErrors.output_schema)}
 	>
 		{#snippet options()}
+			{#if compact}{@render tools()}{/if}
+			{#if ctrl.followOpen}
 			<div class="optbody">
 				<label class="field">
 					<span>Temperature (optional)</span>
@@ -182,8 +246,16 @@
 					<small class="dim">A JSON Schema object the reply must match. Leave empty for an ordinary reply.</small>
 				</label>
 			</div>
+			{/if}
 		{/snippet}
 	</Composer>
+	{/if}
+	{#if compact && !composerShown}
+		<!-- Nothing to type into (stopped, failed, one reply), so the controls have no composer to fold into: one button opens them here. -->
+		<div class="fallback">
+			<button type="button" class="tool" aria-expanded={toolsOpen} aria-controls="follow-tools" aria-label="Session controls" onclick={() => (toolsOpen = !toolsOpen)}>Controls</button>
+			<div id="follow-tools" hidden={!toolsOpen}>{@render tools()}</div>
+		</div>
 	{/if}
 	{#if ctrl.followError}<p class="error" role="alert">{ctrl.followError}</p>{/if}
 </div>
@@ -267,6 +339,39 @@
 	   links are items of the row and clip with their ellipsis, and a confirmation can take a line below it. */
 	.links {
 		display: contents;
+	}
+
+	.tools {
+		display: grid;
+		gap: 0.5rem;
+		padding-bottom: 0.5rem;
+	}
+
+	.tool-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
+	}
+
+	.tool-row:empty {
+		display: none;
+	}
+
+	.tool-state {
+		margin: 0;
+		font-weight: 600;
+	}
+
+	.tool {
+		min-height: var(--touch, 44px);
+		padding: 0 0.75rem;
+		font: inherit;
+		border: var(--edge-control) solid var(--border);
+		border-radius: 0.35rem;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
 	}
 
 	.optbody {

@@ -11,12 +11,14 @@
 	import AgentTabBar from './AgentTabBar.svelte';
 	import BackgroundAgents from './BackgroundAgents.svelte';
 	import { agentEvents, agentLabel, closeTab, MAIN_TABS, openTab } from './agentTabs';
+	import { sessionChrome } from './sessionChrome.svelte';
+	import { narrow } from '$lib/narrow.svelte';
 	import SessionStream from '$lib/components/SessionStream.svelte';
 	import ParticipantsPanel from './ParticipantsPanel.svelte';
 	import type { ParticipantsController } from './participants.svelte';
 	import { sessionHref, shownTitle, type SessionTab } from '$lib/sessions';
 	import type { SessionController } from './sessionController.svelte';
-	import { HISTORY_AUTO_PAGES, isOlderHistory, live, shownMessages, waitingFor, type Conv } from './sessionState';
+	import { HISTORY_AUTO_PAGES, isOlderHistory, live, runningAgents, shownMessages, waitingFor, type Conv } from './sessionState';
 	import ContextDialog from './ContextDialog.svelte';
 	import FollowUpBox from './FollowUpBox.svelte';
 	import GoalPanel from './GoalPanel.svelte';
@@ -134,6 +136,30 @@
 				}
 			}
 		});
+	});
+	// On a phone the agent tabs row is the switcher on the page's top row (IMM-3104): hand it what it shows.
+	const phone = $derived(narrow.current);
+	const agentList = $derived([
+		...kids.map((k) => ({ id: k.id, label: k.name || agentLabel(s.view, s.events, k.id), status: k.status as string })),
+		...tabs.ids.filter((id) => !kids.some((k) => k.id === id)).map((id) => ({ id, label: agentLabel(s.view, s.events, id), status: '' }))
+	]);
+	$effect(() => {
+		const active = tabs.active;
+		const agents = agentList;
+		const activeLabel = active === null ? 'Main' : (agents.find((a) => a.id === active)?.label ?? active);
+		const running = kids.filter((k) => k.status === 'running' || k.status === 'queued').length;
+		const liveAgents = runningAgents(s.view);
+		return untrack(() =>
+			sessionChrome.register({
+				active,
+				activeLabel,
+				agents,
+				running,
+				liveAgents,
+				select: (id) => switchTabs(id === null ? { ...tabs, active: null } : openTab(tabs, id, s.view)),
+				showAgents: openAgents
+			})
+		);
 	});
 	onDestroy(() => {
 		for (const c of Object.values(childCtrls)) c.destroy();
@@ -460,7 +486,7 @@
 	{/if}
 	<div class="chat" hidden={onParticipants} data-testid="session-chat">
 	<!-- The stream's own box, so its growth can be watched (IMM-2569). -->
-	{#if tabs.ids.length > 0}
+	{#if tabs.ids.length > 0 && !phone}
 		<AgentTabBar
 			tabs={tabs.ids}
 			active={tabs.active}
@@ -562,7 +588,7 @@
 	{:else if tabs.active !== null && !tabConv && sessionIDOfTab(s.view, tabs.active, kids)}
 		<!-- The child failed to load: its error is shown above, and no box could send to it. -->
 	{:else}
-	<FollowUpBox ctrl={tabCtrl ?? ctrl} s={tabConv ?? s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} parentTitle={tabConv ? s.session.title : parentTitle} />
+	<FollowUpBox compact={phone} ctrl={tabCtrl ?? ctrl} s={tabConv ?? s} {filtersOpen} {filtersFailed} onfilters={openFilters} {agentsOpen} onagents={openAgents} {contextOpen} oncontext={openContext} bind:height={followHeight} people={participants} {meID} {goal} parentTitle={tabConv ? s.session.title : parentTitle} />
 	{/if}
 	</div>
 	{#snippet goal()}
