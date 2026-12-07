@@ -151,6 +151,10 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 		return fmt.Errorf("store the session's pod limits: %w", err)
 	}
 	a.inheritDefaultPermissionMode(ctx, row.ID, project.ID, l.StartedBy)
+	// No run of the session is live yet, so these are stored straight.
+	for _, n := range l.Notices {
+		a.storedNotice(ctx, row, n)
+	}
 	if _, _, err := a.runner.launchSession(row, p, l.Prompt, schema, nil, false, nil); err != nil {
 		if _, serr := a.q.SetSessionStatus(context.WithoutCancel(ctx), sqlc.SetSessionStatusParams{ID: row.ID, Generation: row.Generation, Status: SessionFailed}); serr != nil {
 			a.log.Warn("workflow step: mark an unstarted session failed", zap.Error(serr))
@@ -196,6 +200,20 @@ func (s *SessionStepRunner) AwaitStep(ctx context.Context, session pgtype.UUID) 
 		case <-time.After(s.poll):
 		}
 	}
+}
+
+// NoticeStep implements StepNoticer: a session with a live run takes the
+// notice through the run, which numbers its own events (as goalNotice does).
+func (s *SessionStepRunner) NoticeStep(ctx context.Context, session pgtype.UUID, n SessionNotice) {
+	row, err := s.q.GetSession(ctx, session)
+	if err != nil {
+		return
+	}
+	if r := s.api.runner.activeSession(uuidString(session)); r != nil {
+		r.notice(n)
+		return
+	}
+	s.api.storedNotice(ctx, row, n)
 }
 
 // completed is the result of the session's first message when its turn has

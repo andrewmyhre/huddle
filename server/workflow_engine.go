@@ -67,6 +67,9 @@ type StepLaunch struct {
 	Prompt    string
 	// Schema is the JSON Schema the final reply must match.
 	Schema json.RawMessage
+	// Notices are stored in the new session's stream before it starts
+	// (IMM-3093): the run's start and the step's start.
+	Notices []SessionNotice
 }
 
 // StepResult is how a step's session ended.
@@ -92,6 +95,12 @@ type StepSessions interface {
 	AwaitStep(ctx context.Context, session pgtype.UUID) (StepResult, error)
 	// StopStep stops the session; stopping one that is over is no error.
 	StopStep(ctx context.Context, session pgtype.UUID) error
+}
+
+// StepNoticer is the optional part of StepSessions that stores a notice in a
+// step's session (IMM-3093); a layer without it shows no workflow progress.
+type StepNoticer interface {
+	NoticeStep(ctx context.Context, session pgtype.UUID, n SessionNotice)
 }
 
 // PermissionCheck says whether sub holds p in project.
@@ -375,12 +384,22 @@ func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
 		execs[len(execs)-1].Output = exec.Output
 		execs[len(execs)-1].Answer = exec.Answer
 		to := nextStepID(snap, cur.ID, uuidString(answerID))
+		next := stepOf(to)
+		e.notice(ctx, exec.SessionID, stepAnsweredNotice(snap, cur, exec.Answer, next))
 		if to == "" {
+			e.notice(ctx, exec.SessionID, runFinishedNotice(snap, len(execs)))
 			return nil
 		}
-		if cur = stepOf(to); cur == nil {
+		if cur = next; cur == nil {
 			return stepFailure{"a link leads to a step that is not in the run's snapshot"}
 		}
+	}
+}
+
+// notice stores n in the step's session when the session layer can.
+func (e *WorkflowEngine) notice(ctx context.Context, session pgtype.UUID, n SessionNotice) {
+	if nt, ok := e.steps.(StepNoticer); ok {
+		nt.NoticeStep(ctx, session, n)
 	}
 }
 
@@ -469,6 +488,7 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 		Profile: step.Profile, Skill: step.Skill,
 		Resources: runtime.Resources{MemoryLimit: step.MemoryLimit, MemoryRequest: step.MemoryRequest, CPULimit: step.CPULimit},
 		Prompt:    buildStepPrompt(step, inputs, declaredInputs(snap), prior), Schema: schema,
+		Notices: stepStartNotices(snap, inputs, step, exec.Seq == 0),
 	}
 	if err := e.steps.StartStep(ctx, launch); err != nil {
 		return fail("could not start its session: " + err.Error())

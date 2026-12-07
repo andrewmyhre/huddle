@@ -16,10 +16,23 @@ import { backgroundWaitText } from '$lib/sessions';
  * stream reads a one-line detail for each kind from it. Enums arrive as
  * their names (AGENT_STATE_WORKING) and default values are left out.
  */
+/** The structured part of a workflow notice (IMM-3093); each code sets the fields it needs. */
+export type WorkflowNoticeJSON = {
+	workflow?: string;
+	step?: string;
+	step_number?: number;
+	step_count?: number;
+	answer?: string;
+	next_step?: string;
+	inputs?: { label: string; value: string }[];
+	outcome?: string;
+	steps_run?: number;
+};
+
 export type AgentEventJSON = {
 	hello?: { harness_kind?: string; harness_version?: string };
 	/** A server notice (IMM-2464): something about the launch, such as egress it could not apply. */
-	notice?: { code?: string; text?: string; action?: string; actor?: string; detail?: string };
+	notice?: { code?: string; text?: string; action?: string; actor?: string; detail?: string; workflow?: WorkflowNoticeJSON };
 	/** What became of one linked repository's clone at launch (IMM-3041). */
 	repo_clone?: { repository?: string; path?: string; status?: string; reason?: string };
 	agent_event?: {
