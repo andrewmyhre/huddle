@@ -187,6 +187,10 @@ describe('ActivityPanel', () => {
 		expect(document.querySelector('.meta .who')?.getAttribute('title')).toBe('Started by token:ci-agent');
 	});
 
+	async function expandRuns() {
+		for (const b of document.querySelectorAll<HTMLElement>('button.runline[aria-expanded="false"]')) await fireEvent.click(b);
+	}
+
 	it("heads the session with its state, project, who started it and time in state, and reads the session's whole stream", async () => {
 		await mount();
 		const panel = screen.getByRole('complementary', { name: 'Selected session' });
@@ -197,7 +201,10 @@ describe('ActivityPanel', () => {
 		expect(meta).toEqual(['donk', 'claude-opus-5-5', 'started by token:ci-agent', '12m in this state']);
 		expect(getMock).toHaveBeenCalledWith(undefined, 'p-donk', 'c8', expect.objectContaining({ signal: expect.any(AbortSignal) }));
 		// The message and every agent's events.
-		expect([...panel.querySelectorAll('.entry')].map((e) => e.getAttribute('data-key'))).toEqual(['m1', 'e1', 'e2', 'e3']);
+		// Consecutive tool calls collapse into one run line (IMM-3105); expand it to read the members.
+		expect([...panel.querySelectorAll('.entry')].map((e) => e.getAttribute('data-key'))).toEqual(['m1', 'run:e1']);
+		await expandRuns();
+		expect([...panel.querySelectorAll('.entry:not([data-testid="stream-run"])')].map((e) => e.getAttribute('data-key'))).toEqual(['m1', 'e1', 'e2', 'e3']);
 		expect(panel.querySelector('.crumb')).toBeNull();
 	});
 
@@ -292,7 +299,8 @@ describe('ActivityPanel', () => {
 		served.push(toolEvent(4, 'root', 'go vet ./...'));
 		await vi.advanceTimersByTimeAsync(1500);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(document.querySelectorAll('.entry')).toHaveLength(5);
+		await expandRuns();
+		expect(document.querySelectorAll('.entry:not([data-testid="stream-run"])')).toHaveLength(5);
 		expect(sc.scrollTop).toBe(1200);
 		expect(screen.queryByRole('button', { name: /New events/ })).toBeNull();
 	});
@@ -658,7 +666,8 @@ describe('ActivityPanel', () => {
 		await mount();
 		expect(eventsMock).toHaveBeenCalledTimes(2);
 		expect(eventsMock.mock.calls.map((c) => c[3])).toEqual([0, panelLimits.page]);
-		expect(document.querySelectorAll('.entry')).toHaveLength(panelLimits.page + 2);
+		await expandRuns();
+		expect(document.querySelectorAll('.entry:not([data-testid="stream-run"])')).toHaveLength(panelLimits.page + 2);
 	});
 
 	it('starts reading again when the listing shows an ended session running (a resume)', async () => {
