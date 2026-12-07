@@ -46,15 +46,10 @@ describe('SessionStream readable rows (IMM-2400)', () => {
 		for (const a of container.querySelectorAll('a')) expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
 	});
 
-	it('shows a thought\'s first line and its full text when asked', async () => {
+	it('shows a thought\'s full text without a click, rendered like a message', () => {
 		const { container } = render(SessionStream, { entries: stream([], [ev(1, 'thought', { text: 'secret *plan*' })]) });
-		const btn = screen.getByRole('button', { name: 'secret *plan*' });
-		expect(container.querySelector('.thought')).toBeNull();
-		expect(btn.getAttribute('aria-expanded')).toBe('false');
-		await fireEvent.click(btn);
 		expect(container.querySelector('.thought em')?.textContent).toBe('plan');
-		await fireEvent.click(btn);
-		expect(container.querySelector('.thought')).toBeNull();
+		expect(container.querySelector('[data-type="thought"] button.more')).toBeNull();
 	});
 
 	const tools = () =>
@@ -606,7 +601,6 @@ describe('SessionStream raw provider error (IMM-2751)', () => {
 
 describe('an arrival re-renders only new rows (IMM-2823)', () => {
 	it('rows equal to the ones shown are not rendered again when the thread is derived again', async () => {
-		// Messages, not thoughts: consecutive thoughts fold into one run line (IMM-3105).
 		const events = Array.from({ length: 40 }, (_, i) => ev(i + 1, 'message', { text: `step ${i + 1}` }));
 		const { rerender, container } = render(SessionStream, { entries: stream([], events), times: true });
 		expect(container.querySelectorAll('li.entry')).toHaveLength(40);
@@ -854,18 +848,18 @@ describe('SessionStream repository clone audit (IMM-3041)', () => {
 	});
 });
 
-describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
+describe('runs of tool calls keep what is open (IMM-3105)', () => {
 	const call = (seq: number, id: string, cmd: string) => ev(seq, 'tool_started', { tool_call_id: id, name: 'Bash', input_summary: cmd });
 	const fold = (events: LabEvent[]) => foldToolCalls(sessionStream([], events, false));
 
-	it('an open lone running call stays open and focused when a thought arrives and it becomes a run', async () => {
+	it('an open lone running call stays open and focused when a second call arrives and it becomes a run', async () => {
 		const first = [call(1, 'c1', 'sleep 9')];
 		const { container, rerender } = render(SessionStream, { entries: fold(first) });
 		const btn = container.querySelector<HTMLButtonElement>('li[data-kind="tool_call"] button.fold')!;
 		await fireEvent.click(btn);
 		btn.focus();
 		expect(container.querySelector('.toolbody')).not.toBeNull();
-		await rerender({ entries: fold([...first, ev(2, 'thought', { text: 'hmm' })]) });
+		await rerender({ entries: fold([...first, call(2, 'c2', 'ls')]) });
 		await waitFor(() => expect(container.querySelector('[data-testid="stream-run"]')).not.toBeNull());
 		expect(container.querySelector('li[data-kind="tool_call"] .toolbody')).not.toBeNull();
 		await waitFor(() => expect(document.activeElement?.closest('[data-testid="stream-run"]')).not.toBeNull());
@@ -874,19 +868,19 @@ describe('runs of tool calls and thoughts keep what is open (IMM-3105)', () => {
 	it('a run nobody had open stays closed when it forms', async () => {
 		const first = [call(1, 'c1', 'ls')];
 		const { container, rerender } = render(SessionStream, { entries: fold(first) });
-		await rerender({ entries: fold([...first, ev(2, 'thought', { text: 'hmm' })]) });
+		await rerender({ entries: fold([...first, call(2, 'c2', 'ls')]) });
 		expect(container.querySelector('[data-testid="stream-run"]')).not.toBeNull();
 		expect(container.querySelector('li[data-kind="tool_call"]')).toBeNull();
 	});
 
 	it('rows already rendered inside an open run are not rendered again when a new entry arrives (IMM-2823)', async () => {
-		const thoughts = (n: number) => Array.from({ length: n }, (_, i) => ev(i + 1, 'thought', { text: `idea ${i + 1}` }));
-		const { container, rerender } = render(SessionStream, { entries: stream([], thoughts(30)), times: true });
+		const calls = (n: number) => Array.from({ length: n }, (_, i) => call(i + 1, `c${i + 1}`, `echo ${i + 1}`));
+		const { container, rerender } = render(SessionStream, { entries: fold(calls(30)), times: true });
 		await fireEvent.click(container.querySelector('button.runline')!);
-		expect(container.querySelectorAll('li.thoughtrow, li[data-key]:not([data-testid])').length).toBeGreaterThanOrEqual(30);
+		expect(container.querySelectorAll('li.folded').length).toBe(30);
 		const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
-		await rerender({ entries: stream([], thoughts(31)) });
-		expect(container.querySelector('[data-testid="run-text"]')?.textContent).toBe('31 thoughts');
+		await rerender({ entries: fold(calls(31)) });
+		expect(container.querySelector('[data-testid="run-text"]')?.textContent).toBe('31 tools');
 		expect(spy.mock.calls.length).toBeLessThanOrEqual(3);
 		spy.mockRestore();
 	});

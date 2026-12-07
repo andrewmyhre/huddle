@@ -117,7 +117,7 @@
 		return [...pendingQuestions.values()].filter((q) => !q.answered && !shown.has(q.request_id));
 	});
 
-	/** Runs of tool calls and thoughts folded into one line (IMM-3105), and which of them are open. */
+	/** Runs of tool calls folded into one line (IMM-3105), and which of them are open. */
 	const shownSegments = new Map<string, StreamSegment>();
 	const segments = $derived(keepSegments(shownSegments, groupRuns(rows)));
 	const openRuns = new SvelteSet<string>();
@@ -129,7 +129,7 @@
 		else open.add(key);
 	}
 
-	/** Entries whose body is open: a tool's input and result, a thought's text. Keyed like `open`. */
+	/** Entries whose body is open: a tool's input and result. Keyed like `open`. */
 	const bodies = new SvelteSet<string>();
 
 	/** A tool call's output shows this many lines before "Show more" (IMM-2681). */
@@ -334,11 +334,6 @@
 		return ((x.json as LabEvent).event as AgentEventJSON | undefined)?.notice?.detail ?? '';
 	}
 
-	/** The first non-blank line of a thought, for its collapsed row (IMM-3106); CSS clips it to one line. */
-	function firstLineOf(s: string): string {
-		return s.split('\n').find((l) => l.trim() !== '')?.trim() ?? '';
-	}
-
 	function oneLineOf(s: string): string {
 		return s.replace(/\s+/g, ' ').trim();
 	}
@@ -374,12 +369,12 @@
 							type="button"
 							class="more runline"
 							aria-expanded={isOpen}
-							aria-label="{runText(seg.tools, seg.thoughts)}{seg.running ? ', running' : ''}"
+							aria-label="{runText(seg.tools)}{seg.running ? ', running' : ''}"
 							onclick={() => toggleSet(openRuns, seg.key)}
 						>
 							<span class="arrow" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
 							{#if seg.running}<span class="spinner" aria-hidden="true" data-testid="run-spinner"></span>{/if}
-							<span class="detail" data-testid="run-text">{runText(seg.tools, seg.thoughts)}</span>
+							<span class="detail" data-testid="run-text">{runText(seg.tools)}</span>
 						</button>
 						<RunStatus running={seg.running} tools={seg.tools} />
 					</div>
@@ -545,14 +540,7 @@
 					{#if isProse(x)}
 						<!-- The text is the body below, in full. -->
 					{:else if x.type === 'thought' && x.text !== undefined}
-						<button
-							type="button"
-							class="more"
-							aria-expanded={bodies.has(x.key)}
-							onclick={() => toggleBody(x.key)}
-							title={x.text ? undefined : 'Thinking'}
-							><span class="thoughtline" data-testid="thought-line">{x.text?.trim() ? firstLineOf(x.text) : 'Thinking'}</span></button
-						>
+						{#if !x.text.trim()}<span class="thoughtline" data-testid="thought-line">Thinking</span>{/if}
 					{:else if x.tool}
 						<button
 							type="button"
@@ -613,10 +601,10 @@
 					<!-- renderMarkdown sanitises: no raw HTML from the model reaches the DOM. -->
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div class="prose detail" onclick={zoomImage} onkeydown={zoomImageKey} use:typed={{ on: typing === x.key, done: () => typingDone?.(x.key) }}>{@html mentionHTML(x)}</div>
-				{:else if x.type === 'thought' && x.text && bodies.has(x.key)}
+				{:else if x.type === 'thought' && x.text?.trim()}
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div class="prose thought" onclick={zoomImage} onkeydown={zoomImageKey}>{@html renderMarkdown(x.text, { projectID: projectFiles?.projectID })}</div>
-				{:else if x.type === 'thought' && !x.text?.trim() && bodies.has(x.key)}
+				{:else if x.type === 'thought' && x.text !== undefined}
 					<p class="prose thought nothought">This model did not share its reasoning.</p>
 				{:else if x.tool && bodies.has(x.key)}
 					{@const fin = x.toolCallID ? finishes.get(x.toolCallID) : undefined}
