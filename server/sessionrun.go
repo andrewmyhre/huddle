@@ -1073,6 +1073,14 @@ type sessionRun struct {
 	singleReply bool
 }
 
+// endsAfterTurn is whether the run stops once the turn that is open settles
+// and no other message waits: a single-reply run (IMM-2222), and any run of a
+// dispatched child, resumed after its result went to its parent (IMM-3101).
+// parentID and singleReply never change after the run is built.
+func (r *sessionRun) endsAfterTurn() bool {
+	return r.singleReply || r.parentID != ""
+}
+
 // turnReplies follows the reply text of a run's turns (IMM-2212): the text
 // of the root agent's last Message in each turn. A Message carries no turn
 // id, so it goes to the turn most recently started and not yet completed.
@@ -3264,9 +3272,10 @@ func (r *sessionRun) followTurnLocked(ev *harnessv1.AgentEvent, now time.Time, s
 		return false
 	}
 	r.inFlight = false
-	if r.singleReply {
-		// Its one turn is done (IMM-2222): stop as a user's stop does, so it
-		// ends stopped. The turn_completed event (pending since record) and
+	if r.endsAfterTurn() {
+		// Its turn is done (IMM-2222): stop as a user's stop does, so it
+		// ends stopped. A resumed child (IMM-3101) ends like this too, so it
+		// never idles holding a pod; it delivers nothing to its parent. The turn_completed event (pending since record) and
 		// the completion above are stored by the writer's last flush, which
 		// runs before finish writes the final status, so a reader sees the
 		// reply no later than the stop. No idle write: it never waits.

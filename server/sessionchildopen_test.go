@@ -92,6 +92,10 @@ func TestDispatchedChildTakesMessagesOnceItsResultIsHandedOver(t *testing.T) {
 		}
 		return false
 	})
+	// It ends after its turn, as a single-reply run does: no idle harness
+	// holds a pod, and the session is stopped (IMM-3101).
+	waitUntil(t, "the resumed child's run to end", func() bool { return rig.api.runner.activeSession(cid) == nil })
+	waitUntil(t, "the resumed child stopped", func() bool { return rig.child(t).Status == SessionStopped })
 	if n := rig.finishedMessages(t); n != 1 {
 		t.Errorf("the parent holds %d [Sub-agent finished] messages, want 1", n)
 	}
@@ -199,5 +203,63 @@ func TestParentStopLeavesResumedChild(t *testing.T) {
 	parent2.requestStop()
 	if !stopped(owed2) || stopped(resumed2) {
 		t.Errorf("requestStop: owed stopped=%v resumed stopped=%v, want true false", stopped(owed2), stopped(resumed2))
+	}
+}
+
+// TestResumedChildHandlesAQueuedMessageBeforeItEnds (IMM-3101): a message sent
+// while the resumed child's turn is open is handled too, then the run ends and
+// the session is stopped. Nothing more reaches the parent.
+// Kills: ending the run on the first turn with another message waiting.
+func TestResumedChildHandlesAQueuedMessageBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	rig := newDispatchAPIRig(t, nil)
+	sendBackground(rig.ps, "d1", "work")
+	rig.ps.waitResult(t, "d1")
+	cid := uuidString(rig.child(t).ID)
+	waitUntil(t, "the child opened", func() bool { return !rig.child(t).SingleReply })
+	waitUntil(t, "the child's run to end", func() bool { return rig.api.runner.activeSession(cid) == nil })
+	if rec := rig.resumeConv(t, cid); rec.Code != http.StatusOK {
+		t.Fatalf("resume = %d: %s", rec.Code, rec.Body)
+	}
+	// The first follow-up's turn is held open while the second is sent, so
+	// the second is waiting when the first completes.
+	var mu sync.Mutex
+	var finish func()
+	inner := rig.launcher.onPrompt
+	rig.launcher.onPrompt = func(s *fakeLabSession, promptID string) {
+		if l := s.promptList(); len(l) == 1 && strings.Contains(l[0], "first follow-up") {
+			mu.Lock()
+			finish = func() { inner(s, promptID) }
+			mu.Unlock()
+			return
+		}
+		inner(s, promptID)
+	}
+	if rec := rig.send(t, cid, "first follow-up"); rec.Code != http.StatusAccepted {
+		t.Fatalf("first send = %d: %s, want 202", rec.Code, rec.Body)
+	}
+	waitUntil(t, "the first turn open", func() bool { mu.Lock(); defer mu.Unlock(); return finish != nil })
+	if rec := rig.send(t, cid, "second follow-up"); rec.Code != http.StatusAccepted {
+		t.Fatalf("second send = %d: %s, want 202", rec.Code, rec.Body)
+	}
+	mu.Lock()
+	finish()
+	mu.Unlock()
+	waitUntil(t, "both follow-ups answered", func() bool {
+		done := 0
+		for _, m := range rig.messages(t, cid) {
+			if (m.Message == "first follow-up" || m.Message == "second follow-up") && m.CompletedAt != nil {
+				done++
+			}
+		}
+		return done == 2
+	})
+	waitUntil(t, "the resumed child's run to end", func() bool { return rig.api.runner.activeSession(cid) == nil })
+	waitUntil(t, "the resumed child stopped", func() bool { return rig.child(t).Status == SessionStopped })
+	if n := rig.finishedMessages(t); n != 1 {
+		t.Errorf("the parent holds %d [Sub-agent finished] messages, want 1", n)
+	}
+	if n := len(rig.ps.promptList()); n != 2 {
+		t.Errorf("the parent's harness got %d prompts, want 2", n)
 	}
 }

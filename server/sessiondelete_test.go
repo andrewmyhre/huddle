@@ -100,6 +100,29 @@ func (m *memConvDB) ListSessionDescendantIDs(_ context.Context, id pgtype.UUID) 
 	return out, nil
 }
 
+// ListRunningSessionDescendantTitles is the query's: the titles below id, to
+// any depth, that are running or queued.
+func (m *memConvDB) ListRunningSessionDescendantTitles(_ context.Context, id pgtype.UUID) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	below := map[pgtype.UUID]bool{}
+	for grew := true; grew; {
+		grew = false
+		for cid, ch := range m.convs {
+			if !below[cid] && ch.ParentSessionID.Valid && (ch.ParentSessionID == id || below[ch.ParentSessionID]) {
+				below[cid], grew = true, true
+			}
+		}
+	}
+	var out []string
+	for cid := range below {
+		if c := m.convs[cid]; c.Status == SessionRunning || c.Status == SessionQueued {
+			out = append(out, c.Title)
+		}
+	}
+	return out, nil
+}
+
 // ListProjectSessionIDsByStatus mirrors the query: oldest first.
 func (m *memConvDB) ListProjectSessionIDsByStatus(_ context.Context, a sqlc.ListProjectSessionIDsByStatusParams) ([]pgtype.UUID, error) {
 	m.mu.Lock()
@@ -1207,5 +1230,73 @@ func TestSessionDeleteQueuedWithNoHarness(t *testing.T) {
 	}
 	if left := rig.leftOf(holder.ID); !strings.HasPrefix(left, "row=1") {
 		t.Errorf("the holder after the deletes: %s, want it kept", left)
+	}
+}
+
+// seedRunningChild seeds a stopped parent and, below it, a child stored
+// running (a resumed sub-agent, IMM-3101), and returns their ids.
+func (rig *convAPIRig) seedRunningChild(t *testing.T) (parent, child string) {
+	t.Helper()
+	parent = rig.seedStatus(t, SessionStopped)
+	child = rig.seedStatus(t, SessionRunning)
+	rig.db.mu.Lock()
+	c := rig.db.convs[mustUUID(t, child)]
+	c.ParentSessionID = mustUUID(t, parent)
+	rig.db.convs[mustUUID(t, child)] = c
+	rig.db.mu.Unlock()
+	return parent, child
+}
+
+// TestSessionDeleteRefusedWhileASubAgentRuns (IMM-3101): deleting a parent
+// removes the sessions below it, so it is refused (409, naming the running
+// sub-agent) while one is running or queued, and works once it has stopped.
+// Kills: deleting a parent under a resumed child that a person is using.
+func TestSessionDeleteRefusedWhileASubAgentRuns(t *testing.T) {
+	t.Parallel()
+	rig := newConvAPIRig(t, nil)
+	rig.grantDelete()
+	parent, child := rig.seedRunningChild(t)
+	rec := rig.deleteConv(t, rig.project, parent)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "sub-agent still running") {
+		t.Fatalf("delete of a parent with a running child = %d %s, want 409 naming the sub-agent", rec.Code, rec.Body)
+	}
+	for _, id := range []string{parent, child} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=1") {
+			t.Errorf("%s after the refused delete: %s, want it kept", id, left)
+		}
+	}
+	rig.setStatus(mustUUID(t, child), SessionStopped)
+	if rec := rig.deleteConv(t, rig.project, parent); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete once the child stopped = %d %s, want 204", rec.Code, rec.Body)
+	}
+	for _, id := range []string{parent, child} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=0") {
+			t.Errorf("%s after the delete: %s, want it gone", id, left)
+		}
+	}
+}
+
+// TestSessionDeleteManyRefusedWhileASubAgentRuns (IMM-3101): a bulk delete
+// skips a parent with a running child and deletes it once the child stopped.
+func TestSessionDeleteManyRefusedWhileASubAgentRuns(t *testing.T) {
+	t.Parallel()
+	rig := newConvAPIRig(t, nil)
+	rig.grantDelete()
+	parent, child := rig.seedRunningChild(t)
+	out := rig.bulk(t, "stopped")
+	if out.Body.Deleted != 0 || out.Body.Skipped != 1 {
+		t.Errorf("bulk with a running child = %+v, want 0 deleted, 1 skipped", out.Body)
+	}
+	for _, id := range []string{parent, child} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=1") {
+			t.Errorf("%s after the refused bulk delete: %s, want it kept", id, left)
+		}
+	}
+	rig.setStatus(mustUUID(t, child), SessionStopped)
+	rig.bulk(t, "stopped")
+	for _, id := range []string{parent, child} {
+		if left := rig.leftOf(id); !strings.HasPrefix(left, "row=0") {
+			t.Errorf("%s after the bulk delete: %s, want it gone", id, left)
+		}
 	}
 }

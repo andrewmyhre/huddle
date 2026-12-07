@@ -29,6 +29,15 @@ func (rig *convRig) startChildOf(parent *sessionRun, depth int16, first string) 
 	if err != nil {
 		return nil, err
 	}
+	if first == "child task" {
+		inner := rig.launcher.onPrompt
+		rig.launcher.onPrompt = func(s *fakeLabSession, promptID string) {
+			if l := s.promptList(); len(l) == 1 && strings.Contains(l[0], "child task") {
+				return
+			}
+			inner(s, promptID)
+		}
+	}
 	p := labPlan{
 		cfg:     LabConfig{Harness: LabHarnessClaude, Model: "claude-test"},
 		env:     map[string]string{"ANTHROPIC_API_KEY": convSecret, "HUDDLE_MODEL": "claude-test"},
@@ -221,7 +230,7 @@ func TestParentStopStopsGrandchildren(t *testing.T) {
 	}
 }
 
-// TestFinishedChildIsLeftAlone: a child that already ended (idle, its
+// TestFinishedChildIsLeftAlone: a child that already ended (stopped, its
 // harness gone) is not in flight, so its parent's stop neither stops it
 // again nor rewrites its status; a live sibling is stopped. Kills: the
 // cascade selecting by parent without regard to the run being live would
@@ -233,23 +242,22 @@ func TestFinishedChildIsLeftAlone(t *testing.T) {
 	rig := newConvRig(t, &sessionPlan{})
 	parent := rig.start(t, "parent task")
 	rig.hello(t, parent)
-	// Not owed: it ends idle as an ordinary session does.
-	done, err := rig.startChildOf(parent, 1, "child task")
+	// Not owed: it ends after its turn, stopped, as a resumed child does
+	// (IMM-3101).
+	done, err := rig.startChildOf(parent, 1, "done task")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.hello(t, done)
-	live := rig.mustChildOf(t, parent, 1)
-	endBetweenTurns(t, done)
 	finishedWithin(t, "the finished child", done)
+	live := rig.mustChildOf(t, parent, 1)
 	before := rig.sessionOf(t, done).stopCount()
 	writes := len(rig.storedStatuses(done))
 
 	parent.requestStop()
 	finishedWithin(t, "the live child", live)
 	finishedWithin(t, "the parent", parent)
-	if got := rig.storedStatuses(done); lastOf(got) != SessionIdle || len(got) != writes {
-		t.Errorf("finished child statuses = %v, want its own, ending idle, and no write since its parent's stop (%d)", got, writes)
+	if got := rig.storedStatuses(done); lastOf(got) != SessionStopped || len(got) != writes {
+		t.Errorf("finished child statuses = %v, want its own, ending stopped, and no write since its parent's stop (%d)", got, writes)
 	}
 	if got := rig.storedStatuses(live); lastOf(got) != SessionStopped {
 		t.Errorf("live child statuses = %v, want last [stopped]", got)

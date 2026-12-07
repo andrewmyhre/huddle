@@ -663,6 +663,9 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 		select {
 		case <-child.finished:
 		case <-r.ctx.Done():
+			// Not opened: the child may still be running, owed to a parent
+			// that is ending, and its stop is what finishes it. A finished
+			// child stays marked until a person's next visit finds it so.
 			return
 		case <-r.supersededC:
 			return
@@ -677,7 +680,8 @@ func (r *sessionRun) watchBackground(child *sessionRun, title string) {
 			// The parent stopped this child with stop_agent (IMM-3097): the
 			// stop's own answer was its word on it, so nothing more is sent.
 			// A child that finished on its own as the stop arrived is
-			// delivered.
+			// delivered. Its first turn is over all the same, so it is opened.
+			r.c.openChildSession(r, child.idStr)
 			return
 		}
 		res := &harnessv1.DispatchResult{}

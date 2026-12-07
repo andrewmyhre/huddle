@@ -1210,6 +1210,11 @@ type Querier interface {
 	// custom plan does. TestListActivityUsesTheStatusIndex pins both plans.
 	// Keep it in step with ListActivity: TestListRunningActivityMatchesListActivity.
 	ListRunningActivity(ctx context.Context, arg ListRunningActivityParams) ([]ListRunningActivityRow, error)
+	// The titles of the sessions below id, to any depth, that are running or
+	// queued (IMM-3101): a delete of id would remove them mid-run, so it is
+	// refused while there is one. Read from the store, so a run on another
+	// server counts.
+	ListRunningSessionDescendantTitles(ctx context.Context, id pgtype.UUID) ([]string, error)
 	// The kept attachments of one session among ids (IMM-2220): a resume sends
 	// the ones its queued messages name.
 	ListSessionAttachments(ctx context.Context, arg ListSessionAttachmentsParams) ([]ListSessionAttachmentsRow, error)

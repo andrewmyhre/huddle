@@ -2145,6 +2145,41 @@ func (q *Queries) ListRunningActivity(ctx context.Context, arg ListRunningActivi
 	return items, nil
 }
 
+const listRunningSessionDescendantTitles = `-- name: ListRunningSessionDescendantTitles :many
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT s.title FROM sessions s JOIN below b ON b.id = s.id
+WHERE s.status IN ('running', 'queued')
+ORDER BY s.created_at
+`
+
+// The titles of the sessions below id, to any depth, that are running or
+// queued (IMM-3101): a delete of id would remove them mid-run, so it is
+// refused while there is one. Read from the store, so a run on another
+// server counts.
+func (q *Queries) ListRunningSessionDescendantTitles(ctx context.Context, id pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRunningSessionDescendantTitles, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			return nil, err
+		}
+		items = append(items, title)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionAttachments = `-- name: ListSessionAttachments :many
 SELECT id, media_type, data
 FROM session_attachments

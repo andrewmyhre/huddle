@@ -137,6 +137,7 @@ type sessionQueries interface {
 	// IMM-2652: sub-sessions a delete removes with its session.
 	CountSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
 	ListSessionDescendantIDs(ctx context.Context, id pgtype.UUID) ([]pgtype.UUID, error)
+	ListRunningSessionDescendantTitles(ctx context.Context, id pgtype.UUID) ([]string, error)
 	ListProjectSessionIDsByStatus(ctx context.Context, arg sqlc.ListProjectSessionIDsByStatusParams) ([]pgtype.UUID, error)
 	CountProjectSessionsByStatus(ctx context.Context, arg sqlc.CountProjectSessionsByStatusParams) (int64, error)
 	// IMM-2466.
