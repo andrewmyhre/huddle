@@ -344,6 +344,18 @@ async function main(): Promise<number> {
   return finish(first);
 }
 
+// A startup check that needs no launch environment: `huddle-harness --version`.
+if (process.argv.includes('--version')) {
+  let cli: string;
+  try {
+    cli = bundledCli();
+  } catch (err) {
+    cli = `unresolved (${err instanceof Error ? err.message : String(err)})`;
+  }
+  process.stdout.write(`huddle-harness sdk ${sdkVersion() || 'unknown'} node ${process.version} cli ${cli}\n`);
+  process.exit(0);
+}
+
 main().then(
   (code) => process.exit(code),
   (err: unknown) => {
