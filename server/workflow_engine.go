@@ -150,7 +150,12 @@ type WorkflowEngine struct {
 	mu     sync.Mutex
 	base   context.Context
 	active map[pgtype.UUID]context.CancelCauseFunc
-	wg     sync.WaitGroup
+	// noticed holds the runs whose end notice this process has claimed, so a
+	// run gets one end notice however execute and Cancel race. The API writes
+	// the cancelled row before it calls Cancel, so the row cannot say who owns
+	// the notice. In memory: one replica works a run (see Start).
+	noticed map[pgtype.UUID]struct{}
+	wg      sync.WaitGroup
 }
 
 // NewWorkflowEngine returns an engine that is not running until Begin.
@@ -160,8 +165,9 @@ func NewWorkflowEngine(pool *pgxpool.Pool, steps StepSessions, may PermissionChe
 	}
 	return &WorkflowEngine{
 		q: sqlc.New(pool), steps: steps, may: may,
-		log:    log.With(zap.String("scope", logging.ScopeAPI), zap.String("component", "workflow-engine")),
-		active: map[pgtype.UUID]context.CancelCauseFunc{},
+		log:     log.With(zap.String("scope", logging.ScopeAPI), zap.String("component", "workflow-engine")),
+		active:  map[pgtype.UUID]context.CancelCauseFunc{},
+		noticed: map[pgtype.UUID]struct{}{},
 	}
 }
 
@@ -437,6 +443,13 @@ func (e *WorkflowEngine) notice(ctx context.Context, session pgtype.UUID, n Sess
 // run with no step session, a cancel before any step began, has no notice.
 func (e *WorkflowEngine) runEndNotice(ctx context.Context, run pgtype.UUID, status, reason string) {
 	if _, ok := e.steps.(StepNoticer); !ok {
+		return
+	}
+	e.mu.Lock()
+	_, done := e.noticed[run]
+	e.noticed[run] = struct{}{}
+	e.mu.Unlock()
+	if done {
 		return
 	}
 	execs, err := e.q.ListWorkflowRunStepsForEngine(ctx, run)
