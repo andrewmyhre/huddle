@@ -124,9 +124,25 @@ type stepFailure struct{ reason string }
 
 func (f stepFailure) Error() string { return f.reason }
 
+// engineStore is the part of the database the engine uses. *sqlc.Queries is
+// the real one; the notice tests give it an in-memory one, so the walk can be
+// driven without Postgres (IMM-3093).
+type engineStore interface {
+	ListOpenWorkflowRuns(ctx context.Context) ([]sqlc.WorkflowRun, error)
+	CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID) (int64, error)
+	ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtype.UUID) ([]sqlc.WorkflowRunStep, error)
+	CancelOpenWorkflowRunSteps(ctx context.Context, runID pgtype.UUID) error
+	FinishWorkflowRun(ctx context.Context, arg sqlc.FinishWorkflowRunParams) (int64, error)
+	GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (sqlc.WorkflowRun, error)
+	MarkWorkflowRunRunning(ctx context.Context, id pgtype.UUID) (int64, error)
+	InsertWorkflowRunStep(ctx context.Context, arg sqlc.InsertWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
+	FinishWorkflowRunStep(ctx context.Context, arg sqlc.FinishWorkflowRunStepParams) (int64, error)
+	WorkflowOutputSize(ctx context.Context, output []byte) (int32, error)
+}
+
 // WorkflowEngine runs workflow runs.
 type WorkflowEngine struct {
-	q     *sqlc.Queries
+	q     engineStore
 	steps StepSessions
 	may   PermissionCheck
 	log   *zap.Logger
@@ -236,6 +252,7 @@ func (e *WorkflowEngine) cancelled(run pgtype.UUID) {
 			}
 		}
 	}
+	e.runEndNotice(ctx, run, RunCancelled, "cancelled")
 	if err := e.q.CancelOpenWorkflowRunSteps(ctx, run); err != nil {
 		e.log.Warn("workflow run: cancel the open steps failed", zap.String("run", uuidString(run)), zap.Error(err))
 	}
@@ -277,9 +294,15 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 	// may have just ended.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if _, err := e.q.FinishWorkflowRun(wctx, sqlc.FinishWorkflowRunParams{ID: id, Status: status, Error: reason}); err != nil {
+	n, err := e.q.FinishWorkflowRun(wctx, sqlc.FinishWorkflowRunParams{ID: id, Status: status, Error: reason})
+	if err != nil {
 		e.log.Error("workflow run: record the end failed", zap.String("run", uuidString(id)), zap.Error(err))
 		return
+	}
+	// Only the engine that ended the run says so: 0 rows is a run already
+	// final (a cancel), which has its own notice.
+	if n > 0 {
+		e.runEndNotice(wctx, id, status, reason)
 	}
 	e.log.Info("workflow run ended", zap.String("run", uuidString(id)), zap.String("status", status), zap.String("reason", reason))
 }
@@ -387,7 +410,6 @@ func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
 		next := stepOf(to)
 		e.notice(ctx, exec.SessionID, stepAnsweredNotice(snap, cur, exec.Answer, next))
 		if to == "" {
-			e.notice(ctx, exec.SessionID, runFinishedNotice(snap, len(execs)))
 			return nil
 		}
 		if cur = next; cur == nil {
@@ -396,11 +418,39 @@ func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
 	}
 }
 
-// notice stores n in the step's session when the session layer can.
+// notice stores n in the step's session when the session layer can. It never
+// takes ctx's cancellation: a notice about a stop or an end is stored while
+// ctx is being cancelled.
 func (e *WorkflowEngine) notice(ctx context.Context, session pgtype.UUID, n SessionNotice) {
 	if nt, ok := e.steps.(StepNoticer); ok {
-		nt.NoticeStep(ctx, session, n)
+		nt.NoticeStep(context.WithoutCancel(ctx), session, n)
 	}
+}
+
+// runEndNotice stores the run's end (outcome finished, failed or cancelled,
+// with a reason for the last two) in the session of the last step the run
+// began: the step that failed or was cancelled, or the one that ended it. A
+// run with no step session, a cancel before any step began, has no notice.
+func (e *WorkflowEngine) runEndNotice(ctx context.Context, run pgtype.UUID, status, reason string) {
+	if _, ok := e.steps.(StepNoticer); !ok {
+		return
+	}
+	execs, err := e.q.ListWorkflowRunStepsForEngine(ctx, run)
+	if err != nil {
+		e.log.Warn("workflow run: read the steps for the end notice failed", zap.String("run", uuidString(run)), zap.Error(err))
+		return
+	}
+	if len(execs) == 0 || !execs[len(execs)-1].SessionID.Valid {
+		return
+	}
+	var name string
+	if r, err := e.q.GetWorkflowRunForEngine(ctx, run); err == nil {
+		var snap WorkflowRunSnapshot
+		if json.Unmarshal(r.Snapshot, &snap) == nil {
+			name = snap.Name
+		}
+	}
+	e.notice(ctx, execs[len(execs)-1].SessionID, runFinishedNotice(name, status, reason, len(execs)))
 }
 
 // missingPermission is the first permission the run's starter no longer holds.

@@ -27,6 +27,7 @@ export type WorkflowNoticeJSON = {
 	inputs?: { label: string; value: string }[];
 	outcome?: string;
 	steps_run?: number;
+	reason?: string;
 };
 
 export type AgentEventJSON = {

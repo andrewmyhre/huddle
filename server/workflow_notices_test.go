@@ -1,6 +1,10 @@
 package server
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func TestWorkflowNoticesBuilders(t *testing.T) {
 	snap := WorkflowRunSnapshot{Name: "Ship", Inputs: []WorkflowDeclaredInput{{Name: "repo", Label: "Repository"}, {Name: "opt", Label: "Optional"}},
@@ -25,7 +29,20 @@ func TestWorkflowNoticesBuilders(t *testing.T) {
 	if e := stepAnsweredNotice(snap, &snap.Steps[1], "", nil); e.Workflow.Answer != "Any" || e.Workflow.NextStep != "" {
 		t.Fatalf("ending answer = %+v", e)
 	}
-	if f := runFinishedNotice(snap, 2); f.Code != NoticeWorkflowRunFinished || f.Workflow.Outcome != "finished" || f.Workflow.StepsRun != 2 {
+	if f := runFinishedNotice("Ship", RunFinished, "ignored", 2); f.Code != NoticeWorkflowRunFinished || f.Workflow.Outcome != "finished" || f.Workflow.StepsRun != 2 || f.Workflow.Reason != "" {
 		t.Fatalf("finished = %+v", f)
+	}
+	if f := runFinishedNotice("Ship", RunFailed, "step \"Build\" failed: boom", 2); f.Workflow.Outcome != "failed" || f.Workflow.Reason != "step \"Build\" failed: boom" {
+		t.Fatalf("failed = %+v", f)
+	}
+	long := strings.Repeat("é", 600)
+	if a := stepAnsweredNotice(snap, &snap.Steps[0], long, nil); utf8.RuneCountInString(a.Workflow.Answer) != maxNoticeAnswer+3 {
+		t.Fatalf("answer not capped: %d runes", utf8.RuneCountInString(a.Workflow.Answer))
+	}
+	sc := newLabScrubber([]byte("hunter2-secret-value"))
+	n := SessionNotice{Text: "Answer: hunter2-secret-value", Workflow: &WorkflowNotice{Answer: "hunter2-secret-value", Reason: "hunter2-secret-value",
+		Inputs: []WorkflowNoticeInput{{Label: "k", Value: "x hunter2-secret-value"}}}}.scrubbed(sc)
+	if strings.Contains(n.Text+n.Workflow.Answer+n.Workflow.Reason+n.Workflow.Inputs[0].Value, "hunter2") {
+		t.Fatalf("not scrubbed: %+v", n)
 	}
 }

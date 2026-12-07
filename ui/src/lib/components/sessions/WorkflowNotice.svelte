@@ -16,7 +16,7 @@
 	</p>
 {:else}
 	<section class="wfcard" data-testid={notice.code === 'workflow_run_started' ? 'workflow-run-start' : 'workflow-run-end'} data-workflow-notice={notice.code}>
-		<h3>{notice.code === 'workflow_run_started' ? 'Workflow run started' : 'Workflow run finished'}{#if d.workflow}: {d.workflow}{/if}</h3>
+		<h3>{notice.code === 'workflow_run_started' ? 'Workflow run started' : d.outcome === 'failed' ? 'Workflow run failed' : d.outcome === 'cancelled' ? 'Workflow run cancelled' : 'Workflow run finished'}{#if d.workflow}: {d.workflow}{/if}</h3>
 		{#if notice.code === 'workflow_run_started'}
 			{#if d.inputs?.length}
 				<dl class="wfinputs" data-testid="workflow-inputs">
@@ -30,6 +30,7 @@
 			{/if}
 		{:else}
 			<p data-testid="workflow-outcome">Outcome: {d.outcome ?? 'finished'}{#if d.steps_run}, {d.steps_run} {d.steps_run === 1 ? 'step' : 'steps'} run{/if}</p>
+			{#if d.reason}<p data-testid="workflow-reason">Reason: {d.reason}</p>{/if}
 		{/if}
 	</section>
 {/if}

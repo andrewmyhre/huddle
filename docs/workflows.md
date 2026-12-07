@@ -305,10 +305,18 @@ A run has no session of its own: each step is its own session (see *One step, on
 | code | stored in | when | `workflow` fields |
 |---|---|---|---|
 | `workflow_run_started` | the first step's session | before the session starts | `workflow`, `inputs` (`{label, value}`, only those given, each value cut to 500 characters) |
-| `workflow_step_started` | the step's session | before it starts | `step`, `step_number` (position + 1), `step_count` |
-| `workflow_step_answered` | the step's session | when its answer is chosen | `step`, `answer` (`Any` when none), `next_step` (absent when the run ends) |
-| `workflow_run_finished` | the last step's session | when the walk ends without failure | `workflow`, `outcome` (`finished`), `steps_run` |
+| `workflow_step_started` | the step's session | before it starts | `step`, `step_number` (the step's position in the definition + 1), `step_count` |
+| `workflow_step_answered` | the step's session | when its answer is chosen | `step`, `answer` (`Any` when none, cut to 500 characters), `next_step` (absent when the run ends) |
+| `workflow_run_finished` | the session of the last step the run began (the step that failed or was cancelled, or the one that ended the run) | after the run's end is recorded | `workflow`, `outcome` (`finished`, `failed` or `cancelled`), `steps_run`, `reason` (failed and cancelled only, cut to 500 characters) |
 
-The two start notices go in `StepLaunch.Notices` and are stored by `StartStep` after the session row exists and before its run launches, so a restart that finds the session does not store them twice. The other two go through the optional `StepNoticer` interface (`SessionStepRunner.NoticeStep`), which uses the live run when there is one, as goal notices do. A failed or cancelled run stores no completion notice: the failed step's session shows its own error.
+The two start notices go in `StepLaunch.Notices` and are stored by `StartStep` after the session row exists and before its run launches, so a restart that finds the session does not store them twice. The other two go through the optional `StepNoticer` interface (`SessionStepRunner.NoticeStep`), which uses the live run when there is one, as goal notices do. Every notice is stored with a context that survives cancellation (`context.WithoutCancel`), so a cancel or a shutdown still stores its own.
+
+The completion notice is written after the engine has recorded the run's end, and only by the engine whose record took effect (a run already cancelled is not overwritten). A failed run says why in `reason`; a cancelled run says `cancelled`. A run that ended before any step began (a cancel before the first step, or a snapshot that cannot be read) has no step session, so it has no completion notice.
+
+"Step N of M" is the step's position in the definition, not a count of executions: a loop that re-enters step 2 of 5 shows "Step 2 of 5" again, in the new execution's session.
+
+Notices are best effort and are not part of the run's own transaction. A crash between a step finishing (or the run ending) and its notice write can lose that notice; it cannot duplicate one, because a restart finds the finished step or the closed run and does not write it again.
+
+Notice text, run inputs, answers and reasons pass through the session's secret scrubbing (the provider credential and the project's secrets) before they are stored.
 
 The UI (`ui/src/lib/components/sessions/WorkflowNotice.svelte`, picked by `workflowNoticeOf` in `SessionStream`) renders them as a step header ("Step 2 of 5: Build"), a branch line ("Answer: Looks fine, next: Build") and a run card for start (with the inputs) and for completion. They are notices, not tool calls, so `streamRuns` never folds them. Ordinary sessions have no such notice and render as before.
