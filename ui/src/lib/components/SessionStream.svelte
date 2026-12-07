@@ -30,6 +30,8 @@
 	import PermissionPrompt from './PermissionPrompt.svelte';
 	import QuestionCarousel from './QuestionCarousel.svelte';
 	import SubAgentCard from './sessions/SubAgentCard.svelte';
+	import WorkflowNotice from './sessions/WorkflowNotice.svelte';
+	import { workflowNoticeOf } from '$lib/workflowNotice';
 	import { SUBAGENT_PREFIX, subAgentResult } from '$lib/subagentMessage';
 
 	/**
@@ -503,7 +505,13 @@
 {#snippet item(x: StreamEntry)}
 			{@const expanded = open.has(x.key)}
 			{@const sub = subAgentOf(x)}
-			{#if sub}
+			{@const wf = workflowNoticeOf(x)}
+			{#if wf}
+				<!-- IMM-3093: workflow progress, its own element, never a member of a tool run. -->
+				<li class="entry msg workflow" data-key={x.key} data-type="notice" data-turn={x.turn ?? undefined}>
+					<WorkflowNotice notice={wf} />
+				</li>
+			{:else if sub}
 				<li class="entry msg subagent" data-key={x.key} data-type="subagent_finished" data-turn={x.turn ?? undefined}>
 					<SubAgentCard result={sub} {onopenchild}>
 						{#snippet meta()}

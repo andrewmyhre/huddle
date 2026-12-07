@@ -531,6 +531,8 @@ type SessionNotice struct {
 	Action string `json:"action,omitempty"`
 	Actor  string `json:"actor,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// Workflow is set by the workflow notices (IMM-3093) only.
+	Workflow *WorkflowNotice `json:"workflow,omitempty"`
 }
 
 // The notice codes of a launch's egress.

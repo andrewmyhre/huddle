@@ -297,3 +297,18 @@ These are the facts the engine inherits from this story:
 Overlapping servers (a rolling update overlaps even at one replica) can both resume a run: a `StartStep` whose create loses to the other server's on the session's primary key counts as started and is awaited, and `AwaitStep` re-reads the messages once before calling a stopped session unanswered, since a single-reply session stops right after its turn completes. Two engines can still both walk one run, writing the same rows idempotently; a real lease (`claimed_by` plus a heartbeat on the run) is a follow-up. The recheck before each step also needs `AgentConversations: Create`, and the earlier outputs in a prompt are capped at 64 KB (oldest dropped with a marker) and fenced with more backticks than the content holds.
 
 Not done: no wall-clock limit on a step, no per-install cap on concurrent runs, and a crash between choosing a session id and creating the session leaves no orphan (the id is reused).
+
+## Progress in the session stream (IMM-3093)
+
+A run has no session of its own: each step is its own session (see *One step, one session*), so a person watching a run watches the step sessions, and the run view links to each. The engine stores structured **notices** in those sessions' streams (`server/workflow_notices.go`), through the same `notice` event kind goal notices use (`SessionNotice`, with an optional `workflow` object), so no new event kind, route or OpenAPI schema was needed:
+
+| code | stored in | when | `workflow` fields |
+|---|---|---|---|
+| `workflow_run_started` | the first step's session | before the session starts | `workflow`, `inputs` (`{label, value}`, only those given, each value cut to 500 characters) |
+| `workflow_step_started` | the step's session | before it starts | `step`, `step_number` (position + 1), `step_count` |
+| `workflow_step_answered` | the step's session | when its answer is chosen | `step`, `answer` (`Any` when none), `next_step` (absent when the run ends) |
+| `workflow_run_finished` | the last step's session | when the walk ends without failure | `workflow`, `outcome` (`finished`), `steps_run` |
+
+The two start notices go in `StepLaunch.Notices` and are stored by `StartStep` after the session row exists and before its run launches, so a restart that finds the session does not store them twice. The other two go through the optional `StepNoticer` interface (`SessionStepRunner.NoticeStep`), which uses the live run when there is one, as goal notices do. A failed or cancelled run stores no completion notice: the failed step's session shows its own error.
+
+The UI (`ui/src/lib/components/sessions/WorkflowNotice.svelte`, picked by `workflowNoticeOf` in `SessionStream`) renders them as a step header ("Step 2 of 5: Build"), a branch line ("Answer: Looks fine, next: Build") and a run card for start (with the inputs) and for completion. They are notices, not tool calls, so `streamRuns` never folds them. Ordinary sessions have no such notice and render as before.
