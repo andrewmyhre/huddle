@@ -303,6 +303,10 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 	// final (a cancel), which has its own notice.
 	if n > 0 {
 		e.runEndNotice(wctx, id, status, reason)
+	} else if r, err := e.q.GetWorkflowRunForEngine(wctx, id); err == nil && r.Status == RunCancelled {
+		// The API cancelled the run just before this walk ended, and the
+		// cancel signal came too late to reach cancelled(): say so here.
+		e.runEndNotice(wctx, id, RunCancelled, "cancelled")
 	}
 	e.log.Info("workflow run ended", zap.String("run", uuidString(id)), zap.String("status", status), zap.String("reason", reason))
 }

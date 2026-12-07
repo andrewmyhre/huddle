@@ -39,6 +39,13 @@ type SessionStepRunner struct {
 	// betweenReads, when set, runs in AwaitStep between reading the messages
 	// and reading the session row (a test seam for the race below).
 	betweenReads func()
+	// providerSecret, when set, is the session's provider secret for its
+	// notices' scrubbing (a test seam; the provider is resolved otherwise).
+	providerSecret func(context.Context, sqlc.Session) ([]byte, error)
+	// getSession and storeNotice, when set, replace the session read and the
+	// notice store in NoticeStep (test seams).
+	getSession  func(context.Context, pgtype.UUID) (sqlc.Session, error)
+	storeNotice func(context.Context, sqlc.Session, SessionNotice)
 }
 
 // NewSessionStepRunner returns the runner over api.
@@ -205,8 +212,14 @@ func (s *SessionStepRunner) AwaitStep(ctx context.Context, session pgtype.UUID) 
 
 // NoticeStep implements StepNoticer: a session with a live run takes the
 // notice through the run, which numbers its own events (as goalNotice does).
+// A notice is stored scrubbed or not at all: if the secrets to scrub with
+// cannot be read, it is dropped with a warning.
 func (s *SessionStepRunner) NoticeStep(ctx context.Context, session pgtype.UUID, n SessionNotice) {
-	row, err := s.q.GetSession(ctx, session)
+	read := func(ctx context.Context, id pgtype.UUID) (sqlc.Session, error) { return s.q.GetSession(ctx, id) }
+	if s.getSession != nil {
+		read = s.getSession
+	}
+	row, err := read(ctx, session)
 	if err != nil {
 		return
 	}
@@ -214,13 +227,51 @@ func (s *SessionStepRunner) NoticeStep(ctx context.Context, session pgtype.UUID,
 		r.notice(n.scrubbed(r.scrub))
 		return
 	}
-	var scrub labScrubber
-	if s.api.projectSecrets != nil {
-		if env, err := s.api.projectSecrets(ctx, row.ProjectID); err == nil {
-			scrub = newLabScrubber(secretValues(env)...)
+	scrub, err := s.noticeScrubber(ctx, row)
+	if err != nil {
+		s.api.log.Warn("workflow step: a notice was not stored, its secrets could not be read",
+			zap.String("session_id", uuidString(session)), zap.String("notice", n.Code), zap.Error(err))
+		return
+	}
+	n = n.scrubbed(scrub)
+	if s.storeNotice != nil {
+		s.storeNotice(ctx, row, n)
+		return
+	}
+	s.api.storedNotice(ctx, row, n)
+}
+
+// noticeScrubber is the scrubber for a step session's stored notices: the
+// session's provider secret and the project's secrets, the ones StartStep
+// scrubs with. An error means one of them could not be read.
+func (s *SessionStepRunner) noticeScrubber(ctx context.Context, row sqlc.Session) (labScrubber, error) {
+	var plan func(context.Context, sqlc.Session) ([]byte, error)
+	if s.providerSecret != nil {
+		plan = s.providerSecret
+	} else {
+		plan = func(ctx context.Context, row sqlc.Session) ([]byte, error) {
+			project, err := s.api.q.GetProject(ctx, row.ProjectID)
+			if err != nil {
+				return nil, fmt.Errorf("read the project: %w", err)
+			}
+			p, err := s.api.resumePlan(ctx, project, row)
+			if err != nil {
+				return nil, fmt.Errorf("resolve the provider: %w", err)
+			}
+			return p.secret, nil
 		}
 	}
-	s.api.storedNotice(ctx, row, n.scrubbed(scrub))
+	secret, err := plan(ctx, row)
+	if err != nil {
+		return labScrubber{}, err
+	}
+	var env map[string]string
+	if open := s.api.projectSecrets; open != nil {
+		if env, err = open(ctx, row.ProjectID); err != nil {
+			return labScrubber{}, fmt.Errorf("read the project's secrets: %w", err)
+		}
+	}
+	return newLabScrubber(append([][]byte{secret}, secretValues(env)...)...), nil
 }
 
 // secretValues are the values of a project's secrets.

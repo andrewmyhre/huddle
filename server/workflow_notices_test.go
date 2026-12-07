@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -36,13 +37,33 @@ func TestWorkflowNoticesBuilders(t *testing.T) {
 		t.Fatalf("failed = %+v", f)
 	}
 	long := strings.Repeat("é", 600)
-	if a := stepAnsweredNotice(snap, &snap.Steps[0], long, nil); utf8.RuneCountInString(a.Workflow.Answer) != maxNoticeAnswer+3 {
-		t.Fatalf("answer not capped: %d runes", utf8.RuneCountInString(a.Workflow.Answer))
+	if a := stepAnsweredNotice(snap, &snap.Steps[0], long, nil); utf8.RuneCountInString(a.scrubbed(labScrubber{}).Workflow.Answer) != maxNoticeAnswer+3 {
+		t.Fatalf("answer not capped: %d runes", utf8.RuneCountInString(a.scrubbed(labScrubber{}).Workflow.Answer))
 	}
 	sc := newLabScrubber([]byte("hunter2-secret-value"))
 	n := SessionNotice{Text: "Answer: hunter2-secret-value", Workflow: &WorkflowNotice{Answer: "hunter2-secret-value", Reason: "hunter2-secret-value",
 		Inputs: []WorkflowNoticeInput{{Label: "k", Value: "x hunter2-secret-value"}}}}.scrubbed(sc)
 	if strings.Contains(n.Text+n.Workflow.Answer+n.Workflow.Reason+n.Workflow.Inputs[0].Value, "hunter2") {
 		t.Fatalf("not scrubbed: %+v", n)
+	}
+}
+
+// A secret that straddles a cap is redacted whole before the cut, so no
+// prefix of it is left.
+func TestWorkflowNoticesScrubBeforeCap(t *testing.T) {
+	secret := "sk-straddle-0123456789-abcdef"
+	sc := newLabScrubber([]byte(secret))
+	ans := strings.Repeat("a", maxNoticeAnswer-10) + secret + " tail"
+	for name, n := range map[string]SessionNotice{
+		"answered": stepAnsweredNotice(WorkflowRunSnapshot{Name: "W"}, &RunSnapshotStep{Name: "S"}, ans, nil),
+		"finished": runFinishedNotice("W", RunFailed, ans, 1),
+		"started": {Code: NoticeWorkflowRunStarted, Workflow: &WorkflowNotice{
+			Inputs: []WorkflowNoticeInput{{Label: "k", Value: strings.Repeat("a", maxNoticeInputValue-10) + secret}}}},
+	} {
+		got := n.scrubbed(sc)
+		b, _ := json.Marshal(got)
+		if strings.Contains(string(b), "sk-str") || strings.Contains(string(b), secret[:8]) {
+			t.Errorf("%s: a secret prefix survived: %s", name, b)
+		}
 	}
 }

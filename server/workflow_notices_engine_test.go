@@ -374,6 +374,10 @@ func TestWorkflowNoticesCancelled(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	// The API cancels the run's row first, then tells the engine.
+	if _, err := f.store.CancelWorkflowRunByEngine(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.eng.Cancel(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -421,4 +425,23 @@ func TestWorkflowNoticesResumeDoesNotRepeatStart(t *testing.T) {
 	}
 	f.want(sid, "run_started", "step_started", "step_answered")
 	f.want(f.session(id, 1), "step_started", "step_answered", "run_finished")
+}
+
+// The API cancelled the row and the walk ended before the engine's cancel
+// signal: FinishWorkflowRun changes no row, and the cancelled notice is still
+// stored.
+func TestWorkflowNoticesCancelLostRaceStillNotices(t *testing.T) {
+	t.Parallel()
+	var f *noticeFix
+	var id pgtype.UUID
+	f = newNoticeFix(t, func(step string, n int) StepResult {
+		f.store.CancelWorkflowRunByEngine(context.Background(), id)
+		return answerWith("Ok")
+	})
+	id, _ = f.insertRun(flowSpec{names: []string{"A"}, answers: map[string][]string{"A": {"Ok"}}}, nil, RunPending)
+	f.run(id)
+	a := f.session(id, 0)
+	if w := f.last(a); w == nil || w.Outcome != "cancelled" {
+		t.Fatalf("last notice = %+v, codes %v", w, f.sess.codes(a))
+	}
 }
