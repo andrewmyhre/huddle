@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Session } from '$lib/api';
 import type { SessionMessage } from '$lib/api';
-import { compactable, composerPlaceholder, composerState, contextPercent, mcpServersLabel, sessionImage, live, newConv, resumable, runningAgents, statusLabel, stoppable, takesMessages, time } from './sessionState';
+import { compactable, composerPlaceholder, reopenable, composerState, contextPercent, mcpServersLabel, sessionImage, live, newConv, resumable, runningAgents, statusLabel, stoppable, takesMessages, time } from './sessionState';
 
 function conv(status: string): Session {
 	return { id: 'c1', title: 't', status, provider_name: 'P', model: 'm', updated_at: '2026-01-01T00:00:00Z' } as unknown as Session;
@@ -188,5 +188,12 @@ describe('mcpServersLabel (IMM-2678)', () => {
 				{ name: 'e', status: 'unknown' }
 			])
 		).toBe('a, b (needs reconnecting in project settings), c (its last call failed), d (turned off or removed since this session started), e');
+	});
+
+	it('offers Resume for a stopped session, but not a finished sub-agent (IMM-3108)', () => {
+		const stopped = newConv(conv('stopped'));
+		expect(reopenable(stopped)).toBe(true);
+		const child = newConv({ ...conv('stopped'), single_reply: true, parent_session_id: 'p1' } as never);
+		expect(reopenable(child)).toBe(false);
 	});
 });

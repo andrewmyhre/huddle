@@ -29,15 +29,6 @@ func (rig *convRig) startChildOf(parent *sessionRun, depth int16, first string) 
 	if err != nil {
 		return nil, err
 	}
-	if first == "child task" {
-		inner := rig.launcher.onPrompt
-		rig.launcher.onPrompt = func(s *fakeLabSession, promptID string) {
-			if l := s.promptList(); len(l) == 1 && strings.Contains(l[0], "child task") {
-				return
-			}
-			inner(s, promptID)
-		}
-	}
 	p := labPlan{
 		cfg:     LabConfig{Harness: LabHarnessClaude, Model: "claude-test"},
 		env:     map[string]string{"ANTHROPIC_API_KEY": convSecret, "HUDDLE_MODEL": "claude-test"},
@@ -58,11 +49,6 @@ func (rig *convRig) mustChildOf(t *testing.T, parent *sessionRun, depth int16) *
 		t.Fatal(err)
 	}
 	rig.hello(t, c)
-	// A dispatched child is owed to its parent (single-reply) until its first
-	// result is handed over (IMM-3101); only such a child is stopped with it.
-	c.mu.Lock()
-	c.singleReply = true
-	c.mu.Unlock()
 	return c
 }
 
@@ -230,7 +216,7 @@ func TestParentStopStopsGrandchildren(t *testing.T) {
 	}
 }
 
-// TestFinishedChildIsLeftAlone: a child that already ended (stopped, its
+// TestFinishedChildIsLeftAlone: a child that already ended (idle, its
 // harness gone) is not in flight, so its parent's stop neither stops it
 // again nor rewrites its status; a live sibling is stopped. Kills: the
 // cascade selecting by parent without regard to the run being live would
@@ -242,22 +228,18 @@ func TestFinishedChildIsLeftAlone(t *testing.T) {
 	rig := newConvRig(t, &sessionPlan{})
 	parent := rig.start(t, "parent task")
 	rig.hello(t, parent)
-	// Not owed: it ends after its turn, stopped, as a resumed child does
-	// (IMM-3101).
-	done, err := rig.startChildOf(parent, 1, "done task")
-	if err != nil {
-		t.Fatal(err)
-	}
-	finishedWithin(t, "the finished child", done)
+	done := rig.mustChildOf(t, parent, 1)
 	live := rig.mustChildOf(t, parent, 1)
+	endBetweenTurns(t, done)
+	finishedWithin(t, "the finished child", done)
 	before := rig.sessionOf(t, done).stopCount()
 	writes := len(rig.storedStatuses(done))
 
 	parent.requestStop()
 	finishedWithin(t, "the live child", live)
 	finishedWithin(t, "the parent", parent)
-	if got := rig.storedStatuses(done); lastOf(got) != SessionStopped || len(got) != writes {
-		t.Errorf("finished child statuses = %v, want its own, ending stopped, and no write since its parent's stop (%d)", got, writes)
+	if got := rig.storedStatuses(done); lastOf(got) != SessionIdle || len(got) != writes {
+		t.Errorf("finished child statuses = %v, want its own, ending idle, and no write since its parent's stop (%d)", got, writes)
 	}
 	if got := rig.storedStatuses(live); lastOf(got) != SessionStopped {
 		t.Errorf("live child statuses = %v, want last [stopped]", got)
@@ -558,29 +540,23 @@ func TestActivityParentLinkFailureIs500(t *testing.T) {
 // TestSweepFailsOrphanedChildren: a restart leaves a running child an orphan,
 // since its parent's run died with the server and no one can resume it: it is
 // failed, where a running root is interrupted (resumable). A child that is
-// idle is untouched, and a resumed child (single_reply cleared) is interrupted
-// like a root. Kills: the sweep treating a child as a root, or every child as
-// an orphan.
+// idle is untouched. Kills: the sweep treating a child as a root.
 func TestSweepFailsOrphanedChildren(t *testing.T) {
 	t.Parallel()
 	rig := newActivityRig(t, nil)
 	root := rig.stored(t, rig.project, SessionRunning, "m", activityT0)
 	orphan := rig.storedChild(t, rig.project, root, SessionRunning, "toolu_1", 1, activityT0)
 	idle := rig.storedChild(t, rig.project, root, SessionIdle, "toolu_2", 1, activityT0)
-	// A resumed child (IMM-3101) has had its first result: single_reply is
-	// clear and it owes its parent nothing, so it is resumable, not failed.
-	resumed := rig.storedChild(t, rig.project, root, SessionRunning, "toolu_3", 1, activityT0)
+	// A dispatched child is single-reply, which is what the sweep fails.
 	rig.db.mu.Lock()
-	for id, single := range map[string]bool{orphan: true, resumed: false} {
-		c := rig.db.convs[mustUUID(t, id)]
-		c.SingleReply = single
-		rig.db.convs[mustUUID(t, id)] = c
-	}
+	c := rig.db.convs[mustUUID(t, orphan)]
+	c.SingleReply = true
+	rig.db.convs[mustUUID(t, orphan)] = c
 	rig.db.mu.Unlock()
 	if err := rig.api.runner.Sweep(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{root: SessionInterrupted, orphan: SessionFailed, idle: SessionIdle, resumed: SessionInterrupted} {
+	for id, want := range map[string]string{root: SessionInterrupted, orphan: SessionFailed, idle: SessionIdle} {
 		if got := rig.storedRow(id).Status; got != want {
 			t.Errorf("%s is %s after the sweep, want %s", id, got, want)
 		}
@@ -669,7 +645,7 @@ func TestParentEndsWhenAChildNeverFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cctx, cancel := context.WithCancel(context.Background())
-	stuck := &sessionRun{c: rig.runner, id: id, idStr: uuidString(id), parentID: parent.idStr, singleReply: true,
+	stuck := &sessionRun{c: rig.runner, id: id, idStr: uuidString(id), parentID: parent.idStr,
 		cancel: cancel, finished: make(chan struct{}), stopReq: make(chan struct{})}
 	rig.runner.mu.Lock()
 	rig.runner.active[stuck.idStr] = stuck
