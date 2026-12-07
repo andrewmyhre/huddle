@@ -788,6 +788,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/resource-ceiling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the ceiling on profile and step resources
+         * @description The most memory limit, memory request and cpu limit a profile or a workflow step may set; an empty field has no ceiling, and then an override may not go above the launch image's own value. A launch clamps an override above its ceiling and a save refuses it (422). Global Admin only (HarnessImages: Read), and an install token holding it; a project token and an organization token are refused.
+         */
+        get: operations["get-resource-ceiling"];
+        /**
+         * Set the ceiling on profile and step resources
+         * @description Replaces all three fields; an omitted or empty one clears its ceiling. Kubernetes quantities, at most 8Gi of memory and 4 cpu, and a memory request no more than the memory limit when both are set. Applies to profiles and steps saved afterwards and to every launch from now on. Global Admin only (HarnessImages: Patch).
+         */
+        put: operations["set-resource-ceiling"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/skills": {
         parameters: {
             query?: never;
@@ -8905,6 +8929,14 @@ export interface components {
             /** @description True when can_send_now is true and sending the request now would stop the turn running in its conversation. False when send now is only process next. Send now acts on the first press either way, with no confirmation step. */
             will_interrupt: boolean;
         };
+        ResourceCeilingBody: {
+            /** @description The most cpu limit a profile or step may set, a Kubernetes quantity such as 2 or 1500m, at most 4. Empty: no ceiling, so it may not go above the image's own. */
+            cpu_limit: string;
+            /** @description The most memory limit a profile or step may set, a Kubernetes quantity such as 6Gi, at most 8Gi. Empty: no ceiling, so it may not go above the image's own. */
+            memory_limit: string;
+            /** @description The most memory request a profile or step may set. Empty: no ceiling, so it may not go above the image's own. */
+            memory_request: string;
+        };
         RoleBinding: {
             /**
              * Format: uuid
@@ -9290,6 +9322,14 @@ export interface components {
             created: boolean;
             /** @description The secret as stored. Never its value. */
             secret: components["schemas"]["ProjectSecret"];
+        };
+        SetResourceCeilingInputBody: {
+            /** @description Omitted or empty clears the ceiling for cpu limit. */
+            cpu_limit?: string;
+            /** @description Omitted or empty clears the ceiling for memory limit. */
+            memory_limit?: string;
+            /** @description Omitted or empty clears the ceiling for memory request. */
+            memory_request?: string;
         };
         SetUserIntegrationConfigInputBody: {
             /** @description The public properties of the kind's user-level schema, by name. Replaces the stored config, except the properties the server sets (readOnly). */
@@ -11583,6 +11623,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListProviderModelsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-resource-ceiling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceCeilingBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "set-resource-ceiling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetResourceCeilingInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceCeilingBody"];
                 };
             };
             /** @description Error */

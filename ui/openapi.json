@@ -9063,6 +9063,29 @@
         ],
         "type": "object"
       },
+      "ResourceCeilingBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu_limit": {
+            "description": "The most cpu limit a profile or step may set, a Kubernetes quantity such as 2 or 1500m, at most 4. Empty: no ceiling, so it may not go above the image's own.",
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "The most memory limit a profile or step may set, a Kubernetes quantity such as 6Gi, at most 8Gi. Empty: no ceiling, so it may not go above the image's own.",
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "The most memory request a profile or step may set. Empty: no ceiling, so it may not go above the image's own.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "memory_limit",
+          "memory_request",
+          "cpu_limit"
+        ],
+        "type": "object"
+      },
       "RoleBinding": {
         "additionalProperties": false,
         "properties": {
@@ -10075,6 +10098,27 @@
           "secret",
           "created"
         ],
+        "type": "object"
+      },
+      "SetResourceCeilingInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu_limit": {
+            "description": "Omitted or empty clears the ceiling for cpu limit.",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "memory_limit": {
+            "description": "Omitted or empty clears the ceiling for memory limit.",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "memory_request": {
+            "description": "Omitted or empty clears the ceiling for memory request.",
+            "maxLength": 32,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "SetUserIntegrationConfigInputBody": {
@@ -14042,6 +14086,80 @@
         "tags": [
           "admin",
           "providers"
+        ]
+      }
+    },
+    "/api/v1/admin/resource-ceiling": {
+      "get": {
+        "description": "The most memory limit, memory request and cpu limit a profile or a workflow step may set; an empty field has no ceiling, and then an override may not go above the launch image's own value. A launch clamps an override above its ceiling and a save refuses it (422). Global Admin only (HarnessImages: Read), and an install token holding it; a project token and an organization token are refused.",
+        "operationId": "get-resource-ceiling",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceCeilingBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read the ceiling on profile and step resources",
+        "tags": [
+          "admin",
+          "harness-images"
+        ]
+      },
+      "put": {
+        "description": "Replaces all three fields; an omitted or empty one clears its ceiling. Kubernetes quantities, at most 8Gi of memory and 4 cpu, and a memory request no more than the memory limit when both are set. Applies to profiles and steps saved afterwards and to every launch from now on. Global Admin only (HarnessImages: Patch).",
+        "operationId": "set-resource-ceiling",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetResourceCeilingInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceCeilingBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set the ceiling on profile and step resources",
+        "tags": [
+          "admin",
+          "harness-images"
         ]
       }
     },

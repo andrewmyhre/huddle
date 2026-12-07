@@ -122,6 +122,7 @@ func (m *memProfileStore) Create(ctx context.Context, a sqlc.InsertProfileParams
 	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
 	p := sqlc.Profile{ID: a.ID, ProjectID: a.ProjectID, OrganizationID: a.OrganizationID, Name: a.Name, Description: a.Description,
 		ProviderID: a.ProviderID, Model: a.Model, AllowedTools: a.AllowedTools, SystemPrompt: a.SystemPrompt,
+		MemoryLimit: a.MemoryLimit, MemoryRequest: a.MemoryRequest, CpuLimit: a.CpuLimit,
 		CreatedBy: a.CreatedBy, UpdatedBy: a.CreatedBy, CreatedAt: now, UpdatedAt: now}
 	if err := after(ctx, memProfileAudit{m}, p, sqlc.Profile{}); err != nil {
 		return sqlc.Profile{}, err
@@ -142,6 +143,7 @@ func (m *memProfileStore) Update(ctx context.Context, a sqlc.UpdateProfileInReal
 		}
 		prev := p
 		p.Name, p.Description, p.ProviderID, p.Model, p.AllowedTools, p.SystemPrompt, p.UpdatedBy = a.Name, a.Description, a.ProviderID, a.Model, a.AllowedTools, a.SystemPrompt, a.UpdatedBy
+		p.MemoryLimit, p.MemoryRequest, p.CpuLimit = a.MemoryLimit, a.MemoryRequest, a.CpuLimit
 		if err := after(ctx, memProfileAudit{m}, p, prev); err != nil {
 			return sqlc.Profile{}, err
 		}

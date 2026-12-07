@@ -3242,6 +3242,24 @@ export async function deleteHarnessImage(client: ApiClient = createApiClient(), 
 	if (!response.ok) throw new ApiError(response.status, `DELETE ${ADMIN_IMAGES_PATH}/${encodeURIComponent(imageID)}`, asProblem(error));
 }
 
+/** The install's ceiling on a profile's and a step's pod resources (IMM-3094); an empty field has no ceiling. */
+export type ResourceCeiling = components['schemas']['ResourceCeilingBody'];
+export const ADMIN_RESOURCE_CEILING_PATH = '/api/v1/admin/resource-ceiling' satisfies keyof paths;
+
+/** Read the ceiling: GET /api/v1/admin/resource-ceiling (HarnessImages: Read, the global Admin; 403 for anyone else). */
+export async function getResourceCeiling(client: ApiClient = createApiClient()): Promise<ResourceCeiling> {
+	const { data, error, response } = await client.GET(ADMIN_RESOURCE_CEILING_PATH);
+	if (!response.ok || !data) throw new ApiError(response.status, `GET ${ADMIN_RESOURCE_CEILING_PATH}`, asProblem(error));
+	return { memory_limit: data.memory_limit, memory_request: data.memory_request, cpu_limit: data.cpu_limit };
+}
+
+/** Set the ceiling: PUT /api/v1/admin/resource-ceiling. Replaces all three fields; an empty one clears its ceiling. 422 for a bad quantity. */
+export async function setResourceCeiling(client: ApiClient = createApiClient(), input: ResourceCeiling): Promise<ResourceCeiling> {
+	const { data, error, response } = await client.PUT(ADMIN_RESOURCE_CEILING_PATH, { body: input });
+	if (!response.ok || !data) throw new ApiError(response.status, `PUT ${ADMIN_RESOURCE_CEILING_PATH}`, asProblem(error));
+	return { memory_limit: data.memory_limit, memory_request: data.memory_request, cpu_limit: data.cpu_limit };
+}
+
 /** The catalog's changes, newest first, at most 100: GET /api/v1/admin/images/audit-events. */
 export async function listHarnessImageAudit(client: ApiClient = createApiClient()): Promise<InstanceAuditEvent[]> {
 	const { data, error, response } = await client.GET(ADMIN_IMAGES_AUDIT_PATH);

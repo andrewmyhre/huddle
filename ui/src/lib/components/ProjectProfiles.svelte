@@ -76,6 +76,8 @@
 	let toolsText = $state('');
 	let systemPrompt = $state('');
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
+	// The install's ceiling, read by the fields when this person may (IMM-3094).
+	let limitsCeiling: ResourceLimits | null = $state(null);
 	let formError: string | null = $state(null);
 	let formEl: HTMLFormElement | undefined = $state();
 
@@ -183,7 +185,7 @@
 			if (tools.length === 0) return 'List at least one tool, or choose No tools or Launch default.';
 			b.allowed_tools = tools;
 		}
-		const problem = validateResourceLimits(limits);
+		const problem = validateResourceLimits(limits, limitsCeiling);
 		if (problem) return problem;
 		if (limits.memory_limit.trim() !== '') b.memory_limit = limits.memory_limit.trim();
 		if (limits.memory_request.trim() !== '') b.memory_request = limits.memory_request.trim();
@@ -443,7 +445,7 @@
 					<textarea id="profile-prompt" rows="8" bind:value={systemPrompt} disabled={busy}></textarea>
 				</div>
 
-				<ResourceLimitsFields idPrefix="profile" bind:value={limits} disabled={busy} inheritsFrom="the image" />
+				<ResourceLimitsFields idPrefix="profile" bind:value={limits} disabled={busy} inheritsFrom="the image" bind:ceiling={limitsCeiling} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">

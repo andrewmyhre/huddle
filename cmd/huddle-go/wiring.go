@@ -238,6 +238,7 @@ func specDeps(cd app.Deps) deps {
 		projectIntegrations:      server.NewProjectIntegrationsAPI(nil, nil, nil, nil),
 		userIntegrations:         server.NewUserIntegrationsAPI(nil, nil, nil, nil),
 		images:                   server.NewHarnessImageAPI(nil, "", "", "", nil),
+		resourceCeiling:          server.NewResourceCeilingAPI(nil, nil),
 		userSettings:             server.NewUserSettingsAPI(nil, nil),
 		projectFiles:             server.NewProjectFilesAPI(nil, nil),
 		users:                    server.NewUserAPI(nil, nil, nil, nil),
@@ -710,6 +711,12 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// the session for every resume (IMM-2483).
 	d.sessionAPI.WithImages(d.images.LaunchImage, d.images.InCatalog, d.images.StockReference())
 	d.sessionAPI.WithImageResources(d.images.ImageResources)
+	// A profile's and a step's pod resources are held to the global Admin's
+	// ceiling at save and at every launch (IMM-3094).
+	d.resourceCeiling = server.NewResourceCeilingAPI(pool, log).WithImageResources(d.images.ImageResources)
+	d.sessionAPI.WithResourceCeiling(d.resourceCeiling.Ceiling)
+	d.profiles.WithResourceBounds(d.resourceCeiling.Bounds)
+	d.workflowSteps.WithResourceBounds(d.resourceCeiling.Bounds)
 	// The Claude subscription login relay (IMM-2961), over the subscription
 	// registry (IMM-2956).
 	d.claudeLogin = server.NewClaudeLoginAPI(server.ClaudeSubscriptionLogins{A: d.subscriptions}, cfg.LabClaudeImage, log)

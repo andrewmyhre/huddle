@@ -96,3 +96,24 @@ func registerHarnessImages(router *server.Router, a *server.HarnessImageAPI) err
 	}
 	return nil
 }
+
+// registerResourceCeiling registers the install's resource ceiling routes
+// (IMM-3094): the most a profile or workflow step may raise a pod's resources
+// to. The global Admin's, under the catalog's rights.
+func registerResourceCeiling(router *server.Router, a *server.ResourceCeilingAPI) error {
+	tags := []string{"admin", "harness-images"}
+	if err := server.Register(router, server.Operation{
+		OperationID: "get-resource-ceiling", Method: http.MethodGet, Path: server.AdminResourceCeilingPath, Tags: tags,
+		Summary:     "Read the ceiling on profile and step resources",
+		Description: "The most memory limit, memory request and cpu limit a profile or a workflow step may set; an empty field has no ceiling, and then an override may not go above the launch image's own value. A launch clamps an override above its ceiling and a save refuses it (422). Global Admin only (HarnessImages: Read), and an install token holding it; a project token and an organization token are refused.",
+		Permission:  harnessImagesRead,
+	}, a.Get); err != nil {
+		return err
+	}
+	return server.Register(router, server.Operation{
+		OperationID: "set-resource-ceiling", Method: http.MethodPut, Path: server.AdminResourceCeilingPath, Tags: tags,
+		Summary:     "Set the ceiling on profile and step resources",
+		Description: "Replaces all three fields; an omitted or empty one clears its ceiling. Kubernetes quantities, at most 8Gi of memory and 4 cpu, and a memory request no more than the memory limit when both are set. Applies to profiles and steps saved afterwards and to every launch from now on. Global Admin only (HarnessImages: Patch).",
+		Permission:  harnessImagesPatch,
+	}, a.Set)
+}

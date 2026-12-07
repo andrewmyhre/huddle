@@ -656,6 +656,8 @@
 	let skillText = $state('');
 	let profileText = $state('');
 	let limitsText: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
+	// The install's ceiling, read by the fields when this person may (IMM-3094).
+	let limitsCeiling: ResourceLimits | null = $state(null);
 	function openPrompt(s: WorkflowStep) {
 		actionError = null;
 		promptFor = s;
@@ -667,7 +669,7 @@
 	async function savePrompt() {
 		const s = promptFor;
 		if (!s) return;
-		const problem = validateResourceLimits(limitsText);
+		const problem = validateResourceLimits(limitsText, limitsCeiling);
 		if (problem) {
 			actionError = problem;
 			return;
@@ -995,7 +997,7 @@
 			<div class="field"><label for="graph-skill">Skill (optional)</label><NamePicker id="graph-skill" label="Skill (optional)" bind:value={skillText} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} resetKey={promptFor.id} /></div>
 			<div class="field"><label for="graph-profile">Profile (optional)</label><NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="graph-profile-note" resetKey={promptFor.id} /></div>
 			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>
-			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} />
+			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} bind:ceiling={limitsCeiling} />
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}

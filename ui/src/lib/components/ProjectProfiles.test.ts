@@ -19,7 +19,8 @@ vi.mock('$lib/api', async (importOriginal) => {
 		listProjectProviders: vi.fn(),
 		listOrganizationProviders: vi.fn(),
 		listInheritedProviders: vi.fn(),
-		listInstallProviders: vi.fn()
+		listInstallProviders: vi.fn(),
+		getResourceCeiling: vi.fn().mockRejectedValue(new Error('not the Admin'))
 	};
 });
 Element.prototype.scrollIntoView = vi.fn();

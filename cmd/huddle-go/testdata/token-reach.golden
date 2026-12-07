@@ -349,7 +349,7 @@ GET /api/v1/activity
 GET /api/v1/orgs
 GET /api/v1/projects
 
-## install (the six operator reads) (10)
+## install (the six operator reads) (11)
 GET /api/v1/activity/counts
 GET /api/v1/admin/images
 GET /api/v1/admin/images/audit-events
@@ -359,6 +359,7 @@ GET /api/v1/admin/organizations
 GET /api/v1/admin/provider-default
 GET /api/v1/admin/providers
 GET /api/v1/admin/providers/{providerID}/models
+GET /api/v1/admin/resource-ceiling
 GET /api/v1/admin/users
 
 ## personal read_sessions (15)

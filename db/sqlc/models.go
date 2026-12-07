@@ -111,12 +111,15 @@ type InstallPermissionRuleOverride struct {
 }
 
 type InstallSetting struct {
-	Singleton              bool
-	DefaultProviderID      pgtype.UUID
-	DefaultModel           pgtype.Text
-	ProviderOrganizationID pgtype.UUID
-	UpdatedAt              pgtype.Timestamptz
-	DefaultPermissionMode  pgtype.Text
+	Singleton                    bool
+	DefaultProviderID            pgtype.UUID
+	DefaultModel                 pgtype.Text
+	ProviderOrganizationID       pgtype.UUID
+	UpdatedAt                    pgtype.Timestamptz
+	DefaultPermissionMode        pgtype.Text
+	ResourceCeilingMemoryLimit   pgtype.Text
+	ResourceCeilingMemoryRequest pgtype.Text
+	ResourceCeilingCpuLimit      pgtype.Text
 }
 
 type InstanceAuditEvent struct {

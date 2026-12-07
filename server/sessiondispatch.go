@@ -1182,8 +1182,11 @@ func (a *SessionAPI) dispatchChild(ctx context.Context, parent *sessionRun, req 
 	// IMM-2892).
 	if prof != nil {
 		p.profile = profileLaunch(*prof)
-		// Its pod limits (IMM-3094): the profile's over the image's.
-		p.resources = resolveResources(p.resources, p.profile.Resources, runtime.Resources{})
+		// Its pod limits (IMM-3094): the profile's over the image's, held to
+		// the install ceiling.
+		if p.resources, err = a.launchResources(ctx, pgtype.UUID{}, p.resources, p.profile.Resources, runtime.Resources{}); err != nil {
+			return nil, err
+		}
 	}
 	// Its personal-server calls act for whoever asked for the parent's turn
 	// that dispatched it, and the child's own message changes nothing

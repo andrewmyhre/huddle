@@ -4,10 +4,12 @@
 		ApiError,
 		createHarnessImage,
 		deleteHarnessImage,
+		getResourceCeiling,
 		listHarnessImageAudit,
 		listHarnessCatalog,
 		patchHarnessImage,
 		problemText,
+		setResourceCeiling,
 		type HarnessImage,
 		type InstanceAuditEvent,
 		type PatchHarnessImageInput
@@ -55,6 +57,13 @@
 	let editMemoryRequest = $state('');
 	let editCpuLimit = $state('');
 
+	// The ceiling on what a profile or a step may raise a pod's resources to (IMM-3094). Empty: no ceiling, and then an
+	// override may not go above the image's own.
+	let ceilingLimit = $state('');
+	let ceilingRequest = $state('');
+	let ceilingCpu = $state('');
+	let ceilingError = $state<string | null>(null);
+
 	let toDelete = $state<HarnessImage | null>(null);
 	let alertBox: HTMLElement | undefined = $state();
 	let noticeBox: HTMLElement | undefined = $state();
@@ -94,8 +103,40 @@
 			types = [];
 			listError = reason(e, 'Could not load the image catalog.');
 		}
+		await loadCeiling();
 		await loadAudit();
 		loading = false;
+	}
+
+	async function loadCeiling() {
+		try {
+			const c = await getResourceCeiling();
+			ceilingLimit = c.memory_limit;
+			ceilingRequest = c.memory_request;
+			ceilingCpu = c.cpu_limit;
+			ceilingError = null;
+		} catch (e) {
+			ceilingError = reason(e, 'Could not load the resource ceiling.');
+		}
+	}
+
+	async function saveCeiling(e: SubmitEvent) {
+		e.preventDefault();
+		if (busy) return;
+		busy = true;
+		actionError = null;
+		notice = null;
+		try {
+			const c = await setResourceCeiling(undefined, { memory_limit: ceilingLimit.trim(), memory_request: ceilingRequest.trim(), cpu_limit: ceilingCpu.trim() });
+			ceilingLimit = c.memory_limit;
+			ceilingRequest = c.memory_request;
+			ceilingCpu = c.cpu_limit;
+			notice = 'Saved the profile and step resource ceiling. It applies to every launch from now on.';
+		} catch (err) {
+			await fail(reason(err, 'The ceiling was not saved.'));
+		} finally {
+			busy = false;
+		}
 	}
 
 	onMount(load);
@@ -368,6 +409,26 @@
 			</form>
 		{:else}
 			<div><button type="button" class="button" onclick={() => (adding = true)} disabled={busy}>Add an image</button></div>
+		{/if}
+
+		<h3>Profile and step resource ceiling</h3>
+		{#if ceilingError}
+			<p class="error" role="alert">{ceilingError}</p>
+		{:else}
+			<form class="form" onsubmit={saveCeiling} aria-label="Profile and step resource ceiling">
+				<p class="meta">
+					The most a profile or a workflow step may raise a pod’s resources to. Project Managers, Org Admins and Workflow Managers set profiles and steps, and anyone who can dispatch or run a workflow launches them, so this keeps one tenant from taking the shared quota. Empty means no ceiling: a profile or step may lower a field but not go above the image’s own. A launch clamps anything above it.
+				</p>
+				<div class="field resources">
+					<label class="sub">Memory limit<input type="text" bind:value={ceilingLimit} disabled={busy} placeholder="no ceiling" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+					<label class="sub">Memory request<input type="text" bind:value={ceilingRequest} disabled={busy} placeholder="no ceiling" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+					<label class="sub">CPU limit<input type="text" bind:value={ceilingCpu} disabled={busy} placeholder="no ceiling" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+					<small class="meta">At most 8Gi memory and 4 CPU.</small>
+				</div>
+				<div class="actions">
+					<button type="submit" class="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save ceiling'}</button>
+				</div>
+			</form>
 		{/if}
 
 		<h3>Changes</h3>

@@ -9,6 +9,11 @@ import { profilesRegistry } from '$lib/api/profiles';
 import { acme, acmeOwner, contributor, renderTab, user } from '$lib/testing/orgFixtures';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
+// The ceiling read (IMM-3094) is the Admin's: anyone else gets no hint, and a test must not reach the network.
+vi.mock('$lib/api', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, getResourceCeiling: vi.fn().mockRejectedValue(new Error('not the Admin')) };
+});
 vi.mock('$app/state', () => route);
 
 vi.mock('$lib/api/workflows', async (importOriginal) => {

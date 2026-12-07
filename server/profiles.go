@@ -230,6 +230,16 @@ func (s pgProfileStore) SwitchOn(ctx context.Context, project, profile pgtype.UU
 type ProfileAPI struct {
 	store profileStore
 	log   *zap.Logger
+	// bounds is what a save's pod limits are held to (IMM-3094); nil holds
+	// them to the driver's defaults.
+	bounds ResourceBounds
+}
+
+// WithResourceBounds holds the pod limits a profile sets to the image's and
+// the install ceiling (ResourceCeilingAPI.Bounds).
+func (a *ProfileAPI) WithResourceBounds(b ResourceBounds) *ProfileAPI {
+	a.bounds = b
+	return a
 }
 
 // NewProfileAPI returns the handlers. pool is used only when a handler runs,
@@ -608,7 +618,7 @@ func (a *ProfileAPI) create(ctx context.Context, r profileRealm, b ProfileBody) 
 	if err != nil {
 		return nil, err
 	}
-	res, err := cleanResources("the profile's", b.MemoryLimit, b.MemoryRequest, b.CPULimit)
+	res, err := checkResources(ctx, a.bounds, "the profile's", b.MemoryLimit, b.MemoryRequest, b.CPULimit)
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +674,7 @@ func (a *ProfileAPI) replace(ctx context.Context, r profileRealm, rawID string, 
 	if err != nil {
 		return nil, err
 	}
-	res, err := cleanResources("the profile's", b.MemoryLimit, b.MemoryRequest, b.CPULimit)
+	res, err := checkResources(ctx, a.bounds, "the profile's", b.MemoryLimit, b.MemoryRequest, b.CPULimit)
 	if err != nil {
 		return nil, err
 	}

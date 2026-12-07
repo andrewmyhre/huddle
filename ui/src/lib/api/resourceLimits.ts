@@ -48,10 +48,17 @@ function check(name: string, raw: string, max: number, maxText: string): string 
 	return null;
 }
 
-/** The first problem with the three fields, in words, or null when they are fine. An empty field is not a problem. */
-export function validateResourceLimits(l: ResourceLimits): string | null {
+/**
+ * The first problem with the three fields, in words, or null when they are fine. An empty field is not a problem.
+ * `ceiling` is the install's ceiling when the person may read it (the global Admin): a value above a field's ceiling is
+ * a problem here as it is a 422 on the server. Without one, or with an empty field, the server decides (it holds the
+ * value to the image's own).
+ */
+export function validateResourceLimits(l: ResourceLimits, ceiling?: ResourceLimits | null): string | null {
 	const err = check('Memory limit', l.memory_limit, MAX_MEMORY_BYTES, '8Gi') ?? check('Memory request', l.memory_request, MAX_MEMORY_BYTES, '8Gi') ?? check('CPU limit', l.cpu_limit, MAX_CPU, '4');
 	if (err) return err;
+	const over = ceiling ? overCeiling(l, ceiling) : null;
+	if (over) return over;
 	if (l.memory_request.trim() !== '') {
 		const limit = l.memory_limit.trim() !== '' ? parseQuantity(l.memory_limit)! : DEFAULT_MEMORY_LIMIT_BYTES;
 		if (parseQuantity(l.memory_request)! > limit) {
@@ -59,6 +66,25 @@ export function validateResourceLimits(l: ResourceLimits): string | null {
 		}
 	}
 	return null;
+}
+
+function overCeiling(l: ResourceLimits, c: ResourceLimits): string | null {
+	for (const [key, name] of [['memory_limit', 'Memory limit'], ['memory_request', 'Memory request'], ['cpu_limit', 'CPU limit']] as const) {
+		const v = l[key].trim();
+		const max = c[key].trim();
+		if (v === '' || max === '') continue;
+		const q = parseQuantity(v);
+		const m = parseQuantity(max);
+		if (q !== null && m !== null && q > m) return `${name} “${v}” is over the ceiling the Admin set, ${max}. A global Admin can raise it in Settings > Images.`;
+	}
+	return null;
+}
+
+/** The ceiling as a sentence for a form's hint, or '' when no field has one. */
+export function ceilingHint(c: ResourceLimits | null | undefined): string {
+	if (!c) return '';
+	const parts = [c.memory_limit && `memory limit ${c.memory_limit}`, c.memory_request && `memory request ${c.memory_request}`, c.cpu_limit && `${c.cpu_limit} CPU`].filter((x) => !!x);
+	return parts.length > 0 ? `Most the Admin allows here: ${parts.join(', ')}.` : '';
 }
 
 /** A compact summary of the limits that are set, such as "4Gi / 2 CPU", or '' when none is. */

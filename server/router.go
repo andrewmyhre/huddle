@@ -250,6 +250,9 @@ const (
 	// provider and model (IMM-2728).
 	AdminProviderDefaultPath = APIPrefix + "/admin/provider-default"
 	AdminProviderModelsPath  = AdminProviderPath + "/models"
+	// AdminResourceCeilingPath reads and sets the most a profile or workflow
+	// step may raise a pod's resources to (IMM-3094).
+	AdminResourceCeilingPath = APIPrefix + "/admin/resource-ceiling"
 	// ProjectAuditEventsPath lists the changes to a project's secrets and
 	// egress (IMM-2461).
 	ProjectAuditEventsPath = ProjectPath + "/audit-events"

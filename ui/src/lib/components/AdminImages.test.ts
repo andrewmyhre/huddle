@@ -4,9 +4,12 @@ import AdminImages from './AdminImages.svelte';
 import {
 	createHarnessImage,
 	deleteHarnessImage,
+	getResourceCeiling,
 	listHarnessImageAudit,
 	listHarnessCatalog,
 	patchHarnessImage,
+	setResourceCeiling,
+	ApiError,
 	type HarnessImage
 } from '$lib/api';
 
@@ -18,7 +21,9 @@ vi.mock('$lib/api', async (importOriginal) => {
 		createHarnessImage: vi.fn(),
 		patchHarnessImage: vi.fn(),
 		listHarnessImageAudit: vi.fn(),
-		deleteHarnessImage: vi.fn()
+		deleteHarnessImage: vi.fn(),
+		getResourceCeiling: vi.fn(),
+		setResourceCeiling: vi.fn()
 	};
 });
 
@@ -27,6 +32,8 @@ const createMock = vi.mocked(createHarnessImage);
 const patchMock = vi.mocked(patchHarnessImage);
 const auditMock = vi.mocked(listHarnessImageAudit);
 const deleteMock = vi.mocked(deleteHarnessImage);
+const getCeilingMock = vi.mocked(getResourceCeiling);
+const setCeilingMock = vi.mocked(setResourceCeiling);
 
 const custom: HarnessImage = {
 	builtin: false,
@@ -51,6 +58,7 @@ beforeEach(() => {
 	createMock.mockResolvedValue(custom);
 	patchMock.mockResolvedValue(custom);
 	auditMock.mockResolvedValue([]);
+	getCeilingMock.mockResolvedValue({ memory_limit: '4Gi', memory_request: '', cpu_limit: '' });
 	deleteMock.mockResolvedValue(undefined);
 });
 
@@ -154,5 +162,28 @@ describe('an image follows a build type (IMM-3053)', () => {
 		const select = (await screen.findByLabelText('Type')) as HTMLSelectElement;
 		expect([...select.options].map((o) => o.value)).toEqual(['', 'coding', 'ops']);
 		expect(select.value).toBe('ops');
+	});
+});
+
+describe('the profile and step resource ceiling (IMM-3094)', () => {
+	it('shows the ceiling and saves a change to it', async () => {
+		setCeilingMock.mockResolvedValue({ memory_limit: '6Gi', memory_request: '', cpu_limit: '3' });
+		render(AdminImages);
+		const form = await screen.findByRole('form', { name: 'Profile and step resource ceiling' });
+		const limit = within(form).getByLabelText('Memory limit') as HTMLInputElement;
+		expect(limit.value).toBe('4Gi');
+		await fireEvent.input(limit, { target: { value: '6Gi' } });
+		await fireEvent.input(within(form).getByLabelText('CPU limit'), { target: { value: '3' } });
+		await fireEvent.click(within(form).getByRole('button', { name: 'Save ceiling' }));
+		await waitFor(() => expect(setCeilingMock).toHaveBeenCalledWith(undefined, { memory_limit: '6Gi', memory_request: '', cpu_limit: '3' }));
+		expect(await screen.findByText(/Saved the profile and step resource ceiling/)).toBeTruthy();
+	});
+
+	it('shows the server’s reason when the ceiling is refused', async () => {
+		setCeilingMock.mockRejectedValue(new ApiError(422, 'PUT /api/v1/admin/resource-ceiling', { type: 'about:blank', detail: 'the ceiling’s resources are invalid' }));
+		render(AdminImages);
+		const form = await screen.findByRole('form', { name: 'Profile and step resource ceiling' });
+		await fireEvent.click(within(form).getByRole('button', { name: 'Save ceiling' }));
+		expect(await screen.findByText(/the ceiling’s resources are invalid/)).toBeTruthy();
 	});
 });

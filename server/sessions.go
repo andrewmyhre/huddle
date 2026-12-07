@@ -264,6 +264,9 @@ type SessionAPI struct {
 	// (HarnessImageAPI.ImageResources, IMM-2619); nil launches with the
 	// driver's defaults.
 	imageResources func(ctx context.Context, imageID string) (runtime.Resources, error)
+	// resourceCeiling reads the install's ceiling on a profile's and a step's
+	// pod resources (ResourceCeilingAPI.Ceiling, IMM-3094); nil is no ceiling.
+	resourceCeiling func(ctx context.Context) (runtime.Resources, error)
 	// stockImage is the stock image's current reference (the deploy's
 	// HUDDLE_LAB_CLAUDE_IMAGE), what a stock session reports as its
 	// image_reference, since it is what its next launch runs.
@@ -1141,6 +1144,42 @@ func (a *SessionAPI) WithImages(launch func(ctx context.Context, project pgtype.
 func (a *SessionAPI) WithImageResources(read func(ctx context.Context, imageID string) (runtime.Resources, error)) *SessionAPI {
 	a.imageResources = read
 	return a
+}
+
+// WithResourceCeiling has every launch clamp a profile's and a step's pod
+// resources to the larger of its image's and the ceiling read with read
+// (ResourceCeilingAPI.Ceiling, IMM-3094).
+func (a *SessionAPI) WithResourceCeiling(read func(ctx context.Context) (runtime.Resources, error)) *SessionAPI {
+	a.resourceCeiling = read
+	return a
+}
+
+// launchResources is the pod resources of a launch: image's, overridden by
+// the profile's and the step's, held to the install ceiling and made valid
+// (resolveLaunchResources). It is authoritative whatever was saved. A change
+// it makes is logged for session; a ceiling that cannot be read refuses the
+// launch (503), as an unreadable image does.
+func (a *SessionAPI) launchResources(ctx context.Context, session pgtype.UUID, image, profile, step runtime.Resources) (runtime.Resources, error) {
+	if profile.IsZero() && step.IsZero() {
+		return image, nil
+	}
+	var ceiling runtime.Resources
+	if a.resourceCeiling != nil {
+		var err error
+		if ceiling, err = a.resourceCeiling(ctx); err != nil {
+			a.log.Warn("session: read the resource ceiling failed", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+			return runtime.Resources{}, huma.Error503ServiceUnavailable("the resource ceiling could not be read, so the conversation was not started; try again")
+		}
+	}
+	res, clamped, err := resolveLaunchResources(image, profile, step, ceiling)
+	if len(clamped) > 0 {
+		a.log.Warn("session: pod resources held to the ceiling", zap.String("request_id", RequestIDFromContext(ctx)),
+			zap.String("session_id", uuidString(session)), zap.Strings("changed", clamped))
+	}
+	if err != nil {
+		return runtime.Resources{}, huma.Error422UnprocessableEntity("the pod resources are invalid, so the conversation was not started: " + err.Error())
+	}
+	return res, nil
 }
 
 // withImageResources is p with the resources of the catalog image imageID
@@ -2323,7 +2362,9 @@ func (a *SessionAPI) resume(ctx context.Context, row sqlc.Session, text, by stri
 	if err != nil {
 		return LabPrompt{}, nil, err
 	}
-	p.resources = overlayResources(p.resources, stored)
+	if p.resources, err = a.launchResources(ctx, row.ID, p.resources, stored, runtime.Resources{}); err != nil {
+		return LabPrompt{}, nil, err
+	}
 	p.projectName = project.Name
 	p.projectSlug = project.Slug
 	if p.orgSlug, err = a.organizationSlug(ctx, project.OrganizationID); err != nil {

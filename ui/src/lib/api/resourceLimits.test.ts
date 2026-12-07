@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { limitsSummary, parseQuantity, validateResourceLimits } from './resourceLimits';
+import { ceilingHint, limitsSummary, parseQuantity, validateResourceLimits } from './resourceLimits';
 
 const l = (memory_limit = '', memory_request = '', cpu_limit = '') => ({ memory_limit, memory_request, cpu_limit });
 
@@ -31,5 +31,22 @@ describe('parseQuantity and limitsSummary', () => {
 	it('summarises what is set', () => {
 		expect(limitsSummary({ memory_limit: '4Gi', memory_request: '', cpu_limit: '2' })).toBe('4Gi / 2 CPU');
 		expect(limitsSummary({ memory_limit: '', memory_request: '', cpu_limit: '' })).toBe('');
+	});
+});
+
+describe('against the install ceiling (IMM-3094)', () => {
+	const ceiling = { memory_limit: '4Gi', memory_request: '', cpu_limit: '3' };
+	it('refuses a value above a field that has a ceiling, saying the Admin can raise it', () => {
+		expect(validateResourceLimits({ memory_limit: '5Gi', memory_request: '', cpu_limit: '' }, ceiling)).toMatch(/over the ceiling the Admin set, 4Gi.*global Admin can raise/);
+		expect(validateResourceLimits({ memory_limit: '', memory_request: '', cpu_limit: '4' }, ceiling)).toMatch(/CPU limit .* 3/);
+	});
+	it('lets a value at or under the ceiling through, and leaves a field with none to the server', () => {
+		expect(validateResourceLimits({ memory_limit: '4Gi', memory_request: '3Gi', cpu_limit: '1' }, ceiling)).toBeNull();
+		expect(validateResourceLimits({ memory_limit: '', memory_request: '', cpu_limit: '' }, null)).toBeNull();
+	});
+	it('words the ceiling as a hint', () => {
+		expect(ceilingHint(ceiling)).toBe('Most the Admin allows here: memory limit 4Gi, 3 CPU.');
+		expect(ceilingHint({ memory_limit: '', memory_request: '', cpu_limit: '' })).toBe('');
+		expect(ceilingHint(null)).toBe('');
 	});
 });
