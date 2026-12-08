@@ -11,8 +11,8 @@
 # commit out and renders the prod manifests by those digests. A pull request's pipeline cannot write it: only
 # the dev deployer's token can, and that token is limited to the push event.
 #
-# The ConfigMap is created empty here, once, by an admin (README.md, "Deploy
-# by digest"); the deployer may only get and patch it, never create or
+# The ConfigMap is created empty by a cluster admin by hand (README.md,
+# "Deploy by digest"), since neither chart renders it; the deployer may only get and patch it, never create or
 # delete it. The prod deployer (a ServiceAccount in huddle-go-prod) may only
 # get it, through the second Role. Its data is written by the pipeline and
 # not committed, so this file carries none.

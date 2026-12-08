@@ -57,7 +57,9 @@
 # values. The storage totals live in the one `harness` quota, because the
 # pinning test reads one ResourceQuota per manifest.
 #
-# Applied once by an admin (README.md); deploy-prod cannot apply it.
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand).
 apiVersion: v1
 kind: Namespace
 metadata:

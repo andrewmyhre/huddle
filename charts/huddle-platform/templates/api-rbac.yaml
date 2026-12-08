@@ -10,11 +10,11 @@
 # {{ .Values.appNamespace }}, Postgres's included. api-pvc-policy.yaml narrows it to
 # project claims; apply it right after this file.
 #
-# deploy-prod cannot apply this file (its deployer may not create
-# ServiceAccounts or RBAC), so an admin applies it once, and it must exist
-# before an api.yaml naming the ServiceAccount is rolled out: without the
-# ServiceAccount the new pod is never created and the rollout times out
-# (README.md, one-time setup).
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand). It must exist before an api.yaml naming
+# the ServiceAccount is rolled out: without the ServiceAccount the new pod is
+# never created and the rollout times out.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

@@ -1,5 +1,5 @@
 # The token Secret (huddle-files-deployer-token) that deploy/*/files-broker-rbac.yaml also holds is NOT in this chart: like deployer-token.yaml it is
-# a Secret, which stays out of both charts (IMM-3116). An admin applies it.
+# a Secret, which stays out of both charts (IMM-3116). A cluster admin applies it by hand, since no chart renders it.
 # What deploy-prod may do to the files broker (IMM-2423): get and patch the
 # one Deployment huddle-files in the agents namespace, and nothing else, as
 # its own identity: ServiceAccount huddle-files-deployer in {{ .Values.agentsNamespace }}.
@@ -28,7 +28,9 @@
 # (build-files) or a digest committed to git (deploy/prod/files-broker.digest),
 # never a tag.
 #
-# Applied once by an admin (README.md); deploy-prod cannot apply it.
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand).
 apiVersion: v1
 kind: ServiceAccount
 metadata:

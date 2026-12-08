@@ -17,8 +17,9 @@
 # Organization Admin puts on its allow-list (IMM-2464), and admission
 # (agents-policy.yaml) refuses the hard floor whatever the API sends.
 #
-# Cluster-scoped, so deploy-prod cannot apply it: an admin applies it once
-# (README.md, "Egress discovery"), then turns
+# Cluster-scoped. Rendered by the huddle-platform chart: a cluster admin
+# applies it with `helm upgrade huddle-platform`, or Sync on the
+# huddle-platform Argo Application (syncs only by hand), then turns
 # HUDDLE_RUNTIME_KUBERNETES_EGRESS_DISCOVERY on in api.yaml. Applying it with
 # the setting off changes nothing.
 apiVersion: rbac.authorization.k8s.io/v1
