@@ -12,8 +12,8 @@ helm template huddle charts/huddle -n huddle-go-dev \
   -f charts/huddle/values-dev.yaml -f deploy-time-values.yaml
 ```
 
-`deploy-time-values.yaml` supplies what `scripts/render-deploy.sh` takes from
-the environment today: `registry`, `hostIP`, `nodeCIDRs`, `providerIP`,
+`deploy-time-values.yaml` supplies what the removed `scripts/render-deploy.sh` took from
+the environment: `registry`, `hostIP`, `nodeCIDRs`, `providerIP`,
 `adminSub`, `attachmentOrigins`. They are required and empty by default, so a
 render without them fails naming the value. Image digests default to the
 placeholder `sha256:set-by-pipeline`; CI fills them in each published chart

@@ -180,17 +180,10 @@ var chartFiles = map[string][]chartItem{
 	"api-storageclass-rbac.yaml": {
 		{"ClusterRole", "{p}api-storageclass-read", ""}, {"ClusterRoleBinding", "{p}api-storageclass-read", ""},
 	},
-	"rbac.yaml": {
-		{"ServiceAccount", "{p}deployer", "{ns}"}, {"Role", "{p}deployer", "{ns}"}, {"RoleBinding", "{p}deployer", "{ns}"},
-	},
 	"api-rbac.yaml": {
 		{"ServiceAccount", "huddle-go-api", "{ns}"}, {"Role", "huddle-go-api", "{ns}"}, {"RoleBinding", "huddle-go-api", "{ns}"},
 	},
 	"agents-rbac.yaml": {{"Role", "huddle-go-api", "{agents}"}, {"RoleBinding", "huddle-go-api", "{agents}"}},
-	"files-broker-rbac.yaml": {
-		{"ServiceAccount", "huddle-files-deployer", "{agents}"}, {"Role", "huddle-files-deployer", "{agents}"},
-		{"RoleBinding", "huddle-files-deployer", "{agents}"},
-	},
 	"files-broker-infra.yaml": {
 		{"PersistentVolume", "{p}agents-files-root", ""}, {"PersistentVolumeClaim", "huddle-files-root", "{agents}"},
 		{"Service", "huddle-files", "{agents}"}, {"NetworkPolicy", "huddle-files-broker", "{agents}"},
@@ -206,26 +199,10 @@ var chartFiles = map[string][]chartItem{
 	"ingress-upload.yaml": {{"Ingress", "huddle-go-files-upload", "{ns}"}},
 }
 
-// chartEnvFiles holds the files only one environment has (devOnly, prodOnly
-// in deploy_prod_test.go).
-var chartEnvFiles = map[string]map[string][]chartItem{
-	"dev": {
-		"dev-deployer-guard-policy.yaml": {
-			{"ValidatingAdmissionPolicy", "{ns}-deployer-guard", ""}, {"ValidatingAdmissionPolicyBinding", "{ns}-deployer-guard", ""},
-		},
-		// The ConfigMap huddle-go-image-digests is pipeline data in neither chart.
-		"image-digests.yaml": {
-			{"Role", "huddle-go-image-digests-writer", "{ns}"}, {"RoleBinding", "huddle-go-image-digests-writer", "{ns}"},
-			{"Role", "huddle-go-image-digests-reader", "{ns}"}, {"RoleBinding", "huddle-go-image-digests-reader", "{ns}"},
-		},
-	},
-	"prod": {
-		"deployer-guard-policy.yaml": {
-			{"ValidatingAdmissionPolicy", "{ns}-deployer-guard", ""}, {"ValidatingAdmissionPolicyBinding", "{ns}-deployer-guard", ""},
-			{"ValidatingAdmissionPolicy", "woodpecker-huddle-deployer-guard", ""}, {"ValidatingAdmissionPolicyBinding", "woodpecker-huddle-deployer-guard", ""},
-		},
-	},
-}
+// chartEnvFiles holds the files only one environment has. The deployer guard
+// policies and the digests Roles were the only such files; the charts no longer
+// render them (IMM-3126).
+var chartEnvFiles = map[string]map[string][]chartItem{}
 
 // chartFileNames lists the logical files an environment has, sorted.
 func chartFileNames(env string) []string {
@@ -347,20 +324,18 @@ func TestChartFileMapCoversEveryRenderedObject(t *testing.T) {
 				t.Errorf("%s: the charts render %s, which no chartFiles entry selects, so no test reads it", env, appKey(o))
 			}
 		}
-		if len(claimed) < 50 {
+		if len(claimed) < 40 {
 			t.Errorf("%s: chartFiles selects only %d objects; the map is vacuous", env, len(claimed))
 		}
 	}
 }
 
-// rawPathAllowlist is every test source that may still name a raw manifest
-// path (a file under the deploy/<env> directories), and why. Everything else reads the charts.
+// rawPathAllowlist is every test source that may still name a path under
+// the per-environment raw manifest directories, and why. Only the SealedSecrets remain there.
 var rawPathAllowlist = map[string]string{
-	"deploy_raw_test.go":     "tests of the prod raw path (deploy-prod step scripts, prod deployer token) and the sealed secrets, which stay; the prod tests go with the prod follow-up (docs/prod-cutover.md)",
-	"render_deploy_test.go":  "tests scripts/render-deploy.sh itself; deleted with it in the prod follow-up",
-	"deploy_digests_test.go": "runs the deploy-prod step script against copies of the prod raw manifests; deleted with that step in the prod follow-up",
-	"docs_public_test.go":    "walks whatever is under deploy/ for private data, whatever it holds",
-	"chart_render_test.go":   "", // this file: it builds the needles from pieces, so it never names a raw path (checked below)
+	"deploy_sealed_test.go": "tests the SealedSecret files, which are in neither chart and stay",
+	"docs_public_test.go":   "walks whatever is under deploy/ for private data, whatever it holds",
+	"chart_render_test.go":  "", // this file: it builds the needles from pieces, so it never names a raw path (checked below)
 }
 
 // TestOnlyRawPathTestsOpenTheRawManifests (IMM-3125): no test source outside

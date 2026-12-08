@@ -125,11 +125,8 @@ block (it matches the first pattern), named in a few docs, in the manifests'
 floor lists and in `egress/internet.go`. Nothing else, and no file is exempt:
 `scrub_test.go` and this file build their patterns from fragments. The
 registry, the node and provider addresses, the admin subject, the attachment
-origin and the project namespaces are `${HUDDLE_...}` placeholders in
-`deploy/*/*.yaml`, filled at deploy time by
-`scripts/render-deploy.sh` from Woodpecker repo secrets
-(`docs/deploy-config.md`); the deploy tests read the manifests through that
-script with made-up fixture values. A match anywhere else stops the export.
+origin and the project namespaces are chart values (`docs/deploy-config.md`), set in the homelab Applications; the deploy tests read
+what `helm template` renders with made-up fixture values. A match anywhere else stops the export.
 The scrub test flags the owner's email, home paths, private hostname, home
 service names, `192.168.0.x` (except the `/16` block), `192.168.1.x`, the
 owner's subject and the private project and node names in every file.

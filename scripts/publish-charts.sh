@@ -13,7 +13,7 @@
 # written into the PACKAGED copy of charts/huddle/values.yaml as the default
 # values, so a chart version installed with no overrides runs exactly the
 # images built with it. The checkout is never edited. The catalog images are
-# resolved from the registry's floating :main tags, as the old deploy-dev step did (removed in IMM-3126). The
+# resolved from the registry's floating :main tags, as the removed deploy-dev step did. The
 # step fails if a digest is not sha256: plus 64 hex, or any set-by-pipeline
 # placeholder survives in the packaged values.
 #

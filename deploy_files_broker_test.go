@@ -276,14 +276,6 @@ func checkFilesBrokerInfra(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestFilesBrokerDeployerRole pins the broker deployer's whole reach: its own
-// ServiceAccount in the agents namespace (out of any step's reach), the
-// Role of get and patch on the one Deployment, bound to that account and
-// nothing else. No create, list, watch, pods or Secrets. (The account's
-// service-account token Secret is in neither chart: it is pipeline-only, and
-// its check lives in deploy_raw_test.go until IMM-3126.)
-func TestFilesBrokerDeployerRole(t *testing.T) { forEachEnv(t, checkFilesBrokerDeployerRole) }
-
 func checkFilesBrokerDeployerRole(t *testing.T, e deployEnv) {
 	docs := brokerDocs(t, e.dir+"/files-broker-rbac.yaml")
 	if len(docs) != 3 {

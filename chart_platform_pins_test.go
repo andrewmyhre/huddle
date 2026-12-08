@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // IMM-3126: content pins for charts/huddle-platform objects that no other test
@@ -73,7 +75,7 @@ func TestPlatformObjectsCarryTheVersionLabel(t *testing.T) {
 	version := platformChartVersion(t)
 	for _, env := range []string{"dev", "prod"} {
 		objs := platformRendered(t, env)
-		if len(objs) < 40 {
+		if len(objs) < 25 {
 			t.Fatalf("%s: only %d objects rendered; the check is vacuous", env, len(objs))
 		}
 		for _, k := range sortedKeys(objs) {
@@ -141,7 +143,7 @@ func TestPlatformAdmissionPoliciesApplyBeforeRBAC(t *testing.T) {
 				rbac++
 			}
 		}
-		if policies < 14 || rbac < 10 {
+		if policies < 14 || rbac < 6 {
 			t.Errorf("%s: %d policies and bindings, %d RBAC objects rendered; the check is vacuous", env, policies, rbac)
 		}
 	}
@@ -265,18 +267,6 @@ func has(o map[string]any, key string) bool {
 	return ok
 }
 
-// TestFilesDeployerServiceAccountMountsNoToken: the broker deployer is reached
-// only by its token Secret from outside the cluster, so its ServiceAccount
-// never mounts a token into a pod.
-func TestFilesDeployerServiceAccountMountsNoToken(t *testing.T) {
-	for _, env := range []string{"dev", "prod"} {
-		sa := envObj(t, env, "ServiceAccount", envFor(env).agentsNS, "huddle-files-deployer")
-		if got, has := sa["automountServiceAccountToken"]; !has || got != false {
-			t.Errorf("%s: huddle-files-deployer automountServiceAccountToken = %v (present %v), want false", env, got, has)
-		}
-	}
-}
-
 // TestPlatformBindingsNameRealRoles: every RoleBinding and ClusterRoleBinding
 // the chart renders refers to the RBAC API group, to a Role or ClusterRole of
 // the kind it says that the chart also renders, and has at least one subject.
@@ -318,8 +308,309 @@ func TestPlatformBindingsNameRealRoles(t *testing.T) {
 				t.Errorf("%s: %s has no subjects", env, id)
 			}
 		}
-		if n < 8 {
+		if n < 5 {
 			t.Errorf("%s: only %d bindings rendered; the check is vacuous", env, n)
+		}
+	}
+}
+
+// podLabelsAndPorts returns the labels and the container ports (name or number
+// as a string) of a Deployment's pod template, and its selector labels.
+func podLabelsAndPorts(d map[string]any) (labels, selector map[string]any, ports map[string]bool) {
+	labels, _ = nested(d, "spec", "template", "metadata", "labels").(map[string]any)
+	selector, _ = nested(d, "spec", "selector", "matchLabels").(map[string]any)
+	ports = map[string]bool{}
+	cs, _ := nested(d, "spec", "template", "spec", "containers").([]any)
+	for _, c := range cs {
+		ps, _ := c.(map[string]any)["ports"].([]any)
+		for _, p := range ps {
+			pm, _ := p.(map[string]any)
+			if n, ok := pm["name"].(string); ok {
+				ports[n] = true
+			}
+			ports[fmt.Sprint(pm["containerPort"])] = true
+		}
+	}
+	return
+}
+
+// TestAppServicesReachTheirPods (IMM-3126): each app Service selects the pods
+// of the Deployment of the same name, on the ports that Deployment exposes, and
+// that Deployment's own selector is non-empty and matches its pod labels. A
+// mutant that dropped or renamed a selector key, a port or a targetPort left
+// the Service routing to nothing and was caught only by the equivalence test.
+func TestAppServicesReachTheirPods(t *testing.T) {
+	type svc struct {
+		name, ns string
+		ports    string // "name:port->targetPort,..." in order
+	}
+	for _, env := range []string{"dev", "prod"} {
+		e := envFor(env)
+		for _, s := range []svc{
+			{"huddle-go-api", e.ns, "http:80->http,hub:9090->hub"},
+			{"huddle-go-ui", e.ns, "http:80->http"},
+			{"postgres", e.ns, ":5432->5432"},
+			{"redis", e.ns, ":6379->6379"},
+			{"huddle-files", e.agentsNS, "http:80->http"},
+		} {
+			sv := envObj(t, env, "Service", s.ns, s.name)
+			dep := envObj(t, env, "Deployment", s.ns, s.name)
+			labels, selector, ports := podLabelsAndPorts(dep)
+			if len(selector) == 0 {
+				t.Errorf("%s: Deployment %s has no selector", env, s.name)
+			}
+			for k, v := range selector {
+				if labels[k] != v {
+					t.Errorf("%s: Deployment %s selector %s=%v is not in its pod labels %v", env, s.name, k, v, labels)
+				}
+			}
+			sel, _ := nested(sv, "spec", "selector").(map[string]any)
+			if len(sel) == 0 {
+				t.Errorf("%s: Service %s has no selector", env, s.name)
+			}
+			for k, v := range sel {
+				if labels[k] != v {
+					t.Errorf("%s: Service %s selects %s=%v, which the pods of Deployment %s (labels %v) do not carry", env, s.name, k, v, s.name, labels)
+				}
+			}
+			var got []string
+			ps, _ := nested(sv, "spec", "ports").([]any)
+			for _, p := range ps {
+				pm, _ := p.(map[string]any)
+				name, _ := pm["name"].(string)
+				got = append(got, fmt.Sprintf("%s:%v->%v", name, pm["port"], pm["targetPort"]))
+				if !ports[fmt.Sprint(pm["targetPort"])] {
+					t.Errorf("%s: Service %s targets %v, which Deployment %s does not expose (%v)", env, s.name, pm["targetPort"], s.name, ports)
+				}
+			}
+			if strings.Join(got, ",") != s.ports {
+				t.Errorf("%s: Service %s ports = %v, want %s", env, s.name, got, s.ports)
+			}
+		}
+	}
+}
+
+// TestPostgresClaimAndHarnessCNPArePinned: the Postgres data claim (adopted by
+// name at the cutover; an immutable spec) is 5Gi ReadWriteOnce on the fast
+// class, and the API-server egress policy selects exactly the harness pods and
+// opens TCP 6443 to the kube-apiserver entity alone.
+func TestPostgresClaimAndHarnessCNPArePinned(t *testing.T) {
+	for _, env := range []string{"dev", "prod"} {
+		e := envFor(env)
+		pvc := envObj(t, env, "PersistentVolumeClaim", e.ns, "postgres-data")
+		if got := fmt.Sprint(nested(pvc, "spec")); got != "map[accessModes:[ReadWriteOnce] resources:map[requests:map[storage:5Gi]] storageClassName:fast]" {
+			t.Errorf("%s: postgres-data spec = %s", env, got)
+		}
+		cnp := envObj(t, env, "CiliumNetworkPolicy", e.agentsNS, "harness-apiserver-egress")
+		if got := fmt.Sprint(nested(cnp, "spec")); got != "map[egress:[map[toEntities:[kube-apiserver] toPorts:[map[ports:[map[port:6443 protocol:TCP]]]]]] endpointSelector:map[matchLabels:map[app.kubernetes.io/component:harness]]]" {
+			t.Errorf("%s: harness-apiserver-egress spec = %s", env, got)
+		}
+		np := envObj(t, env, "NetworkPolicy", e.agentsNS, "huddle-files-broker")
+		dep := envObj(t, env, "Deployment", e.agentsNS, "huddle-files")
+		labels, _, _ := podLabelsAndPorts(dep)
+		if got := fmt.Sprint(labels); got != "map[app.kubernetes.io/component:files-broker app.kubernetes.io/name:huddle-files app.kubernetes.io/part-of:huddle-go]" {
+			t.Errorf("%s: broker pod labels = %s", env, got)
+		}
+		sel, _ := nested(np, "spec", "podSelector", "matchLabels").(map[string]any)
+		if len(sel) == 0 {
+			t.Errorf("%s: the broker NetworkPolicy selects no labels (so every pod in the namespace)", env)
+		}
+		for k, v := range sel {
+			if labels[k] != v {
+				t.Errorf("%s: broker NetworkPolicy selects %s=%v, which the broker pod (%v) does not carry", env, k, v, labels)
+			}
+		}
+	}
+}
+
+// The expected pod specs of the three app Deployments no other test reads in
+// full (the API's is pinned field by field in deploy_api_test.go, the broker's
+// in deploy_files_broker_test.go). They are written out here, with REG for the
+// registry and SVC for the environment's services Secret, because the
+// equivalence test was the only thing that noticed a dropped probe, a lost
+// securityContext or a changed update strategy.
+const uiDeploymentSpec = `
+replicas: 1
+selector: { matchLabels: { app.kubernetes.io/name: huddle-go-ui } }
+template:
+  metadata:
+    labels: { app.kubernetes.io/name: huddle-go-ui, app.kubernetes.io/part-of: huddle-go }
+  spec:
+    automountServiceAccountToken: false
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 101
+      runAsGroup: 101
+      seccompProfile: { type: RuntimeDefault }
+    containers:
+      - name: ui
+        image: REG/huddle-go-ui@sha256:set-by-pipeline
+        ports: [{ name: http, containerPort: 8080 }]
+        readinessProbe:
+          httpGet: { path: /, port: http }
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /, port: http }
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          failureThreshold: 3
+        resources:
+          limits: { cpu: 200m, memory: 64Mi }
+          requests: { cpu: 10m, memory: 16Mi }
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: { drop: [ALL] }
+        volumeMounts: [{ name: tmp, mountPath: /tmp }]
+    volumes:
+      - name: tmp
+        emptyDir: { medium: Memory, sizeLimit: 16Mi }
+`
+
+const postgresDeploymentSpec = `
+replicas: 1
+strategy: { type: Recreate }
+selector: { matchLabels: { app: postgres } }
+template:
+  metadata: { labels: { app: postgres } }
+  spec:
+    containers:
+      - name: postgres
+        image: postgres:18.6-alpine
+        env:
+          - { name: POSTGRES_USER, value: huddle }
+          - { name: POSTGRES_DB, value: huddle }
+          - name: POSTGRES_PASSWORD
+            valueFrom: { secretKeyRef: { name: SVC, key: postgres-password } }
+          - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+        ports: [{ containerPort: 5432 }]
+        readinessProbe:
+          exec: { command: ["pg_isready", "-U", "huddle", "-d", "huddle"] }
+          periodSeconds: 5
+        resources:
+          limits: { cpu: "1", memory: 1Gi }
+          requests: { cpu: 100m, memory: 256Mi }
+        volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+    volumes:
+      - name: data
+        persistentVolumeClaim: { claimName: postgres-data }
+`
+
+const redisDeploymentSpec = `
+replicas: 1
+strategy: { type: Recreate }
+selector: { matchLabels: { app: redis } }
+template:
+  metadata: { labels: { app: redis } }
+  spec:
+    containers:
+      - name: redis
+        image: redis:8.10-alpine
+        args: ["--requirepass", "$(REDIS_PASSWORD)", "--save", "", "--appendonly", "no"]
+        env:
+          - name: REDIS_PASSWORD
+            valueFrom: { secretKeyRef: { name: SVC, key: redis-password } }
+        ports: [{ containerPort: 6379 }]
+        readinessProbe:
+          exec: { command: ["sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"] }
+          periodSeconds: 5
+        resources:
+          limits: { cpu: 500m, memory: 256Mi }
+          requests: { cpu: 50m, memory: 64Mi }
+`
+
+// TestUIPostgresRedisDeploymentsArePinned compares each Deployment's spec, as
+// the chart renders it, with the pinned one, field by field.
+func TestUIPostgresRedisDeploymentsArePinned(t *testing.T) {
+	for _, env := range []string{"dev", "prod"} {
+		e := envFor(env)
+		svc := map[string]string{"dev": "dev-services", "prod": "prod-services"}[env]
+		for name, want := range map[string]string{"huddle-go-ui": uiDeploymentSpec, "postgres": postgresDeploymentSpec, "redis": redisDeploymentSpec} {
+			want = strings.NewReplacer("REG", deployFixture["HUDDLE_REGISTRY"], "SVC", svc).Replace(want)
+			var w map[string]any
+			if err := yaml.Unmarshal([]byte(want), &w); err != nil {
+				t.Fatal(err)
+			}
+			got := envObj(t, env, "Deployment", e.ns, name)["spec"]
+			var diffs []string
+			pinDiff(name, w, got, &diffs)
+			if len(diffs) > 0 {
+				t.Errorf("%s: Deployment %s differs from the pinned spec:\n%s", env, name, strings.Join(diffs, "\n"))
+			}
+		}
+		// The broker's container name: the rollout step and the broker tests
+		// find the container by it.
+		b := envObj(t, env, "Deployment", e.agentsNS, "huddle-files")
+		cs, _ := nested(b, "spec", "template", "spec", "containers").([]any)
+		if len(cs) != 1 || cs[0].(map[string]any)["name"] != "files" {
+			t.Errorf("%s: broker containers = %v, want one named files", env, cs)
+		}
+	}
+}
+
+// pinDiff reports every difference between two parsed values as a path.
+func pinDiff(path string, want, got any, out *[]string) {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			*out = append(*out, fmt.Sprintf("%s: want a map, got %v", path, got))
+			return
+		}
+		keys := map[string]bool{}
+		for k := range w {
+			keys[k] = true
+		}
+		for k := range g {
+			keys[k] = true
+		}
+		var sorted []string
+		for k := range keys {
+			sorted = append(sorted, k)
+		}
+		sort.Strings(sorted)
+		for _, k := range sorted {
+			wv, wok := w[k]
+			gv, gok := g[k]
+			switch {
+			case !gok:
+				*out = append(*out, fmt.Sprintf("%s.%s: pinned (%v), missing from the chart", path, k, wv))
+			case !wok:
+				*out = append(*out, fmt.Sprintf("%s.%s: in the chart (%v), not pinned", path, k, gv))
+			default:
+				pinDiff(path+"."+k, wv, gv, out)
+			}
+		}
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			*out = append(*out, fmt.Sprintf("%s: pinned %d items %v, chart has %v", path, len(w), w, got))
+			return
+		}
+		for i := range w {
+			pinDiff(fmt.Sprintf("%s[%d]", path, i), w[i], g[i], out)
+		}
+	default:
+		if fmt.Sprint(want) != fmt.Sprint(got) {
+			*out = append(*out, fmt.Sprintf("%s: pinned %q, chart has %q", path, fmt.Sprint(want), fmt.Sprint(got)))
+		}
+	}
+}
+
+// TestPlatformRendersNoDeployer (IMM-3126): the pipeline's kubectl deployers
+// went with the deploy steps, so the platform chart renders no deployer
+// ServiceAccount, Role or RoleBinding, no deployer-guard admission policy, and
+// none of the digests-record Roles.
+func TestPlatformRendersNoDeployer(t *testing.T) {
+	for _, env := range []string{"dev", "prod"} {
+		objs := platformRendered(t, env)
+		if len(objs) < 25 {
+			t.Fatalf("%s: only %d objects rendered; the check is vacuous", env, len(objs))
+		}
+		for _, k := range sortedKeys(objs) {
+			if strings.Contains(k, "deployer") || strings.Contains(k, "image-digests") {
+				t.Errorf("%s: the chart renders %s, which should have gone with the deploy steps", env, k)
+			}
 		}
 	}
 }

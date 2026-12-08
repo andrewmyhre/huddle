@@ -30,7 +30,6 @@ func TestWoodpeckerPipeline(t *testing.T) {
 	for _, want := range []string{
 		"steps:",
 		"- event: push",
-		"- event: manual",
 		"branch: main",
 		"name: test",
 		"name: lint",
@@ -125,10 +124,7 @@ func TestCloneKeepsHistoryForManual(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string]any{
-		"push":   {"depth": 0},
-		"manual": {"depth": 0, "partial": false},
-	}
+	want := map[string]map[string]any{"push": {"depth": 0}}
 	seen := map[string]int{}
 	for _, c := range doc.Clone {
 		if c.Image != "docker.io/woodpeckerci/plugin-git:2.12.1" || len(c.Commands) != 0 {
@@ -1523,14 +1519,8 @@ func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 	if _, err := os.Stat("docker"); err == nil {
 		t.Error("docker/ is back: the catalog images are built in huddle-containers")
 	}
-	prod := strings.Join(pipelineStepNamed(t, "deploy-prod").Commands, "\n")
 	deps := pipelineStepNamed(t, "publish-charts").DependsOn
 	if !slices.Contains(deps, "build-harness-cli") || slices.Contains(deps, "build-catalog-images") {
 		t.Errorf("publish-charts depends_on = %v, want build-harness-cli and no build-catalog-images", deps)
-	}
-	for _, w := range []string{"s#types-set-by-pipeline#$${TYPE_IMAGES}#", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value:", "{.data.types}"} {
-		if !strings.Contains(prod, w) {
-			t.Errorf("deploy-prod commands are missing %q", w)
-		}
 	}
 }

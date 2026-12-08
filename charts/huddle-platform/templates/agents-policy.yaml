@@ -892,13 +892,11 @@ spec:
 # dropped, no token, limits, no node/priority/scheduling overrides, the default
 # ServiceAccount, no host namespaces or ports).
 #
-# This is also what bounds the patch right on the broker Deployment
-# (files-broker-rbac.yaml, held by its own identity huddle-files-deployer,
-# not the deployer any pipeline can name): whatever a patch writes into the
-# pod template either still passes this shape or the pod is refused. The
-# shape pins the image REPOSITORY and form (digest), not what a digest
-# contains; that is why only a main-only token can patch (README.md). What a
-# patch can still change: the digest, limits, the log level and the three
+# This is also what bounds any change to the broker Deployment (the huddle
+# chart, synced by Argo): whatever is written into the pod template either
+# still passes this shape or the pod is refused. The shape pins the image
+# REPOSITORY and form (digest), not what a digest contains. What a change
+# can still make: the digest, limits, the log level and the three
 # tuning variables (HUDDLE_FILES_MAX_LIST, _MAX_INFLIGHT, _MAX_UPLOAD_TIME);
 # HUDDLE_FILES_ADDR is not allowed, so the listen port stays the default and
 # stays what the Service and NetworkPolicy expect.

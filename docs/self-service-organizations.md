@@ -261,7 +261,7 @@ The request queue epic is not built yet; it must respect this model when it is. 
 
 ## 3. Migration for dev and prod
 
-Dev and prod run the same steps; prod reaches each when a human fires `deploy-prod`. Each step is its own PR and leaves `main` deployable.
+Dev and prod run the same steps; prod reaches each when a homelab pull request bumps the chart versions. Each step is its own PR and leaves `main` deployable.
 
 1. **Read-only pre-check** on each database: the two precondition queries of 000028 (2.1). If either returns rows, fix those projects first.
 2. **Migration 000028** and the queries scoped by organization, with the flat provider routes still served and writing into `default`. After it, every provider is in `default` and every project there can use exactly what it could before. No visible change.
