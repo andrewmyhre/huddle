@@ -68,6 +68,7 @@ spec:
           args: ["serve"]
           env:
             - { name: HUDDLE_ADDR, value: ":8080" }
+            - { name: HUDDLE_PLATFORM_MIN_VERSION, value: {{ .Values.platform.minVersion | quote }} }
             - { name: GOMEMLIMIT, value: {{ $a.memoryLimitGo }} }
             - { name: HUDDLE_LOG_LEVEL, value: {{ $a.logLevel }} }
             - name: POSTGRES_PASSWORD

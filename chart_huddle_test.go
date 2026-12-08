@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -258,6 +259,7 @@ func TestHuddleChartMatchesRawDeploy(t *testing.T) {
 					problems = append(problems, "chart is missing "+k)
 					continue
 				}
+				appStripPlatformGate(t, g)
 				var d []string
 				appDiff("", g, w, &d)
 				md := w["metadata"].(map[string]any)
@@ -403,4 +405,83 @@ func TestHuddleChartExternalAlternatives(t *testing.T) {
 		"-f", appValuesFile(t), "--set", "filesBroker.enabled=false"); err == nil || !strings.Contains(err.Error(), "filesBroker.external.url") {
 		t.Errorf("files broker disabled with no url must fail naming filesBroker.external.url, got %v", err)
 	}
+}
+
+// appStripPlatformGate removes the api's HUDDLE_PLATFORM_MIN_VERSION entry
+// (IMM-3120, the one env var the raw files never had) from a chart object after
+// asserting it is no newer than the platform chart's version (so a platform bump does not force an app bump), so the equivalence
+// comparison stays exact on everything else.
+func appStripPlatformGate(t *testing.T, o map[string]any) {
+	t.Helper()
+	if o["kind"] != "Deployment" || o["metadata"].(map[string]any)["name"] != "huddle-go-api" {
+		return
+	}
+	c := o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	var kept []any
+	found := 0
+	for _, e := range c["env"].([]any) {
+		em := e.(map[string]any)
+		if em["name"] == "HUDDLE_PLATFORM_MIN_VERSION" {
+			found++
+			if got, have := fmt.Sprint(em["value"]), platformChartVersion(t); !appVersionAtMost(got, have) {
+				t.Errorf("HUDDLE_PLATFORM_MIN_VERSION = %s, want a MAJOR.MINOR.PATCH no newer than the platform chart's %s in %s/Chart.yaml", got, have, platformChartDir)
+			}
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if found != 1 {
+		t.Errorf("the api env carries HUDDLE_PLATFORM_MIN_VERSION %d times, want 1", found)
+	}
+	c["env"] = kept
+}
+
+// appVersionAtMost reports whether MAJOR.MINOR.PATCH a is <= b. Anything that
+// is not three numbers is false.
+func appVersionAtMost(a, b string) bool {
+	parse := func(v string) ([3]int, bool) {
+		var out [3]int
+		parts := strings.Split(v, ".")
+		if len(parts) != 3 {
+			return out, false
+		}
+		for i, p := range parts {
+			n, err := strconv.Atoi(p)
+			if err != nil || n < 0 {
+				return out, false
+			}
+			out[i] = n
+		}
+		return out, true
+	}
+	x, ok1 := parse(a)
+	y, ok2 := parse(b)
+	if !ok1 || !ok2 {
+		return false
+	}
+	for i := range x {
+		if x[i] != y[i] {
+			return x[i] < y[i]
+		}
+	}
+	return true
+}
+
+// IMM-3120: the install-time gate cannot run under `helm template` (lookup
+// answers nothing), so this pins its text: the file exists, fails on a
+// semverCompare against platform.minVersion, and names the fix. Whether lookup
+// answers on a real cluster is unverified.
+func TestHuddleChartPlatformGateTemplate(t *testing.T) {
+	b, err := os.ReadFile("charts/huddle/templates/platform-gate.yaml")
+	if err != nil {
+		t.Fatalf("the install-time platform gate is gone: %v", err)
+	}
+	src := string(b)
+	for _, want := range []string{`lookup "v1" "ConfigMap"`, "huddle-go-platform", "semverCompare", ".Values.platform.minVersion", "fail", "helm upgrade huddle-platform", "Argo"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("platform-gate.yaml lacks %q", want)
+		}
+	}
+	// With no cluster, lookup is empty and the render must pass.
+	appTemplate(t, appEnvs[0])
 }

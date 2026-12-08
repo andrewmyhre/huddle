@@ -24,6 +24,17 @@ const platformChartDir = "charts/huddle-platform"
 // difference allowed on an object: the chart adds it, the raw files never had it.
 const platformVersionLabel = "huddle-go/platform-version"
 
+// platformKeepAnnotation is the second allowed difference (IMM-3120 follow-up):
+// every Namespace and the files PersistentVolume carry it so a prune-ticked
+// Argo sync can never delete one. It must be on exactly those objects.
+const platformKeepAnnotation = "argocd.argoproj.io/sync-options"
+const platformKeepValue = "Prune=false,Delete=false"
+
+// platformNewObjects have no raw counterpart: IMM-3120's version ConfigMap and
+// the Role and RoleBinding that let the api read it. Listed explicitly so any
+// other chart-only object still fails the comparison.
+var platformNewObjects = []string{"huddle-go-platform", "huddle-go-platform-version-reader"}
+
 // platformSources lists, per environment, the raw files the chart replaces,
 // and for each the kinds taken from it ("" means every object in the file).
 // Objects left out on purpose:
@@ -244,8 +255,26 @@ func TestPlatformChartMatchesRawManifests(t *testing.T) {
 				if labels[platformVersionLabel] != version {
 					problems = append(problems, fmt.Sprintf("%s: label %s = %v, want %q", key, platformVersionLabel, labels[platformVersionLabel], version))
 				}
-				// The only allowed difference: drop the added label.
+				// New objects (no raw counterpart) are checked then set aside.
+				if name, _ := md["name"].(string); platformContains(platformNewObjects, name) {
+					delete(got, key)
+					continue
+				}
+				// Allowed differences: drop the added label, and the keep annotation
+				// (required on every Namespace and PersistentVolume, absent elsewhere).
 				delete(labels, platformVersionLabel)
+				anns, _ := md["annotations"].(map[string]any)
+				keep := o["kind"] == "Namespace" || o["kind"] == "PersistentVolume"
+				if keep && anns[platformKeepAnnotation] != platformKeepValue {
+					problems = append(problems, fmt.Sprintf("%s: annotation %s = %v, want %q", key, platformKeepAnnotation, anns[platformKeepAnnotation], platformKeepValue))
+				}
+				if !keep && anns[platformKeepAnnotation] != nil {
+					problems = append(problems, fmt.Sprintf("%s: carries %s but is not a Namespace or PersistentVolume", key, platformKeepAnnotation))
+				}
+				delete(anns, platformKeepAnnotation)
+				if len(anns) == 0 {
+					delete(md, "annotations")
+				}
 				if len(labels) == 0 {
 					delete(md, "labels")
 				}
@@ -274,6 +303,30 @@ func TestPlatformChartMatchesRawManifests(t *testing.T) {
 
 // The chart's policies must compile under the API server's CEL environment,
 // the check every deploy_*_cel_test.go makes against the raw files.
+// IMM-3120: each app namespace gets ConfigMap huddle-go-platform whose version
+// is the chart's own, and a Role and RoleBinding for the api to get only it.
+func TestPlatformChartRendersVersionConfigMap(t *testing.T) {
+	version := platformChartVersion(t)
+	for env, ns := range map[string]string{"dev": "huddle-go-dev", "prod": "huddle-go-prod"} {
+		objs := platformSplit(t, platformHelmTemplate(t, env))
+		cm := objs["v1 ConfigMap "+ns+"/huddle-go-platform"]
+		if cm == nil {
+			t.Fatalf("%s: no ConfigMap huddle-go-platform in %s", env, ns)
+		}
+		if v := cm["data"].(map[string]any)["version"]; v != version {
+			t.Errorf("%s: ConfigMap version = %v, want %s from Chart.yaml", env, v, version)
+		}
+		role := objs["rbac.authorization.k8s.io/v1 Role "+ns+"/huddle-go-platform-version-reader"]
+		if role == nil {
+			t.Fatalf("%s: no version-reader Role", env)
+		}
+		r := role["rules"].([]any)[0].(map[string]any)
+		if fmt.Sprint(r["resourceNames"]) != "[huddle-go-platform]" || fmt.Sprint(r["verbs"]) != "[get]" {
+			t.Errorf("%s: Role rule = %v, want get on huddle-go-platform only", env, r)
+		}
+	}
+}
+
 func TestPlatformChartPoliciesCompileAgainstAPIServer(t *testing.T) {
 	for _, env := range []string{"dev", "prod"} {
 		n := 0

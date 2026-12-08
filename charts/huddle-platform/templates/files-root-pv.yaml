@@ -10,6 +10,8 @@ apiVersion: v1
 kind: PersistentVolume
 metadata:
   name: {{ .Values.agentsNamespace }}-files-root
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   capacity: { storage: 1Ti }
