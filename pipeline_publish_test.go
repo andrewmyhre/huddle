@@ -1,11 +1,15 @@
 package huddle
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -126,12 +130,12 @@ func TestPublishChartsDryRun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("publish-charts dry run failed: %v\n%s", err, o)
 		}
-		for _, n := range []string{"huddle-platform-0.1.777.tgz", "huddle-0.1.777.tgz"} {
+		for _, n := range []string{"huddle-platform-" + chartMajorMinor(t, "huddle-platform") + ".777.tgz", "huddle-" + chartMajorMinor(t, "huddle") + ".777.tgz"} {
 			if _, err := os.Stat(filepath.Join(out, n)); err != nil {
 				t.Errorf("expected package %s: %v\n%s", n, err, o)
 			}
 		}
-		x, err := exec.Command("tar", "-xzOf", filepath.Join(out, "huddle-0.1.777.tgz"), "huddle/values.yaml").Output()
+		x, err := exec.Command("tar", "-xzOf", filepath.Join(out, "huddle-"+chartMajorMinor(t, "huddle")+".777.tgz"), "huddle/values.yaml").Output()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,4 +204,133 @@ func TestChartInstallJob(t *testing.T) {
 	if p < 0 || a < 0 || p > a {
 		t.Errorf("ci-kind-install.sh must install huddle-platform before huddle (platform at %d, app at %d)", p, a)
 	}
+}
+
+// chartMajorMinor reads major.minor from charts/<name>/Chart.yaml, so a chart
+// version bump does not break the test.
+func chartMajorMinor(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("charts", name, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^version:\s*"?(\d+\.\d+)\.\d+"?\s*$`).FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatalf("no version in charts/%s/Chart.yaml", name)
+	}
+	return m[1]
+}
+
+// chartRegistryStub serves the three registry reads the script makes (catalog
+// :main digests, a chart manifest by version, a chart's tag list) from a set
+// of published "chart:version" keys.
+type chartRegistryStub struct {
+	mu        sync.Mutex
+	published map[string]bool
+}
+
+func (f *chartRegistryStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	switch {
+	case len(parts) == 3 && parts[0] == "_publish":
+		f.published[parts[1]+":"+parts[2]] = true
+	case len(parts) == 5 && parts[1] == "charts" && parts[3] == "manifests":
+		if f.published[parts[2]+":"+parts[4]] {
+			w.WriteHeader(200)
+			return
+		}
+		w.WriteHeader(404)
+	case len(parts) == 5 && parts[1] == "charts" && parts[3] == "tags":
+		var tags []string
+		for k := range f.published {
+			if c, v, _ := strings.Cut(k, ":"); c == parts[2] {
+				tags = append(tags, `"`+v+`"`)
+			}
+		}
+		fmt.Fprintf(w, `{"name":"charts/%s","tags":[%s]}`, parts[2], strings.Join(tags, ","))
+	case len(parts) == 4 && strings.HasPrefix(parts[1], "huddle-go-harness-") && parts[3] == "main":
+		w.Header().Set("Docker-Content-Digest", "sha256:"+strings.Repeat("e", 64))
+		w.WriteHeader(200)
+	default:
+		w.WriteHeader(500)
+	}
+}
+
+// TestPublishChartsPush runs the real script against a fake registry with a
+// fake `helm push` (package is the real helm), so the push path is
+// exercised: a push that leaves no tag fails the step, and a version that is
+// already published is neither pushed nor overwritten.
+func TestPublishChartsPush(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Fatalf("helm is not on PATH: %v", err)
+	}
+	realHelm, _ := exec.LookPath("helm")
+	script, _ := filepath.Abs("scripts/publish-charts.sh")
+	charts, _ := filepath.Abs("charts")
+
+	run := func(t *testing.T, reg *chartRegistryStub, noTagFor string) (string, error, string) {
+		t.Helper()
+		srv := httptest.NewServer(reg)
+		defer srv.Close()
+		host := strings.TrimPrefix(srv.URL, "http://")
+		ws, bin := t.TempDir(), t.TempDir()
+		pushLog := filepath.Join(ws, "pushes.log")
+		// The fake helm: package is real; push records itself and, unless
+		// told otherwise, publishes by touching a marker the test reads.
+		fake := "#!/bin/sh\n" +
+			"if [ \"$1\" = push ]; then\n" +
+			"  f=$(basename \"$2\" .tgz)\n" +
+			"  echo \"$f\" >> " + pushLog + "\n" +
+			"  c=${f%-*}; v=${f##*-}\n" +
+			"  [ \"$c\" = \"$NO_TAG_FOR\" ] || curl -sf -X POST \"http://$CHART_REGISTRY/_publish/$c/$v\" >/dev/null\n" +
+			"  exit 0\n" +
+			"fi\n" +
+			"exec " + realHelm + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "helm"), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := exec.Command("cp", "-R", charts, ws).CombinedOutput(); err != nil {
+			t.Fatalf("copy charts: %v\n%s", err, o)
+		}
+		for _, n := range []string{".api-image-digest", ".ui-image-digest", ".harness-image-digest", ".harness-cli-image-digest", ".files-image-digest"} {
+			_ = os.WriteFile(filepath.Join(ws, n), []byte("sha256:"+strings.Repeat("9", 64)+"\n"), 0o644)
+		}
+		cmd := exec.Command("sh", script)
+		cmd.Dir = ws
+		cmd.Env = append(os.Environ(), "HOME="+ws, "PATH="+bin+":"+os.Getenv("PATH"), "CI_PIPELINE_NUMBER=777", "REGISTRY="+host, "CHART_REGISTRY="+host, "NO_TAG_FOR="+noTagFor)
+		o, err := cmd.CombinedOutput()
+		pushes, _ := os.ReadFile(pushLog)
+		return string(o), err, string(pushes)
+	}
+
+	t.Run("pushes both charts and reads the tags back", func(t *testing.T) {
+		reg := &chartRegistryStub{published: map[string]bool{}}
+		o, err, pushes := run(t, reg, "")
+		if err != nil || strings.Count(pushes, "\n") != 2 {
+			t.Errorf("want two pushes and success, got err=%v pushes=%q\n%s", err, pushes, o)
+		}
+	})
+
+	t.Run("a push that leaves no tag fails the step", func(t *testing.T) {
+		reg := &chartRegistryStub{published: map[string]bool{}}
+		o, err, _ := run(t, reg, "huddle-platform")
+		if err == nil || !strings.Contains(o, "is not in the registry tag list after the push") {
+			t.Errorf("want a tag-list failure, got err=%v\n%s", err, o)
+		}
+	})
+
+	t.Run("an already published version is skipped, not overwritten", func(t *testing.T) {
+		reg := &chartRegistryStub{published: map[string]bool{
+			"huddle-platform:" + chartMajorMinor(t, "huddle-platform") + ".777": true,
+		}}
+		o, err, pushes := run(t, reg, "")
+		if err != nil || !strings.Contains(o, "huddle-platform "+chartMajorMinor(t, "huddle-platform")+".777 is already published") {
+			t.Fatalf("want a skip message and success, got err=%v\n%s", err, o)
+		}
+		if strings.Contains(pushes, "huddle-platform-") || !strings.Contains(pushes, "huddle-"+chartMajorMinor(t, "huddle")+".777") {
+			t.Errorf("pushes = %q, want only the huddle chart", pushes)
+		}
+	})
 }

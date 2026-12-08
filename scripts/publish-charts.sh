@@ -1,6 +1,6 @@
 #!/bin/sh
 # Publish charts/huddle-platform and charts/huddle to the in-cluster OCI
-# registry (IMM-3121), following the versioned-chart-release pattern of a sibling project (its ADR 0013).
+# registry (IMM-3121). See "Chart publishing" in docs/deploy-config.md.
 #
 # Usage:  sh scripts/publish-charts.sh        (from the repository root)
 #
@@ -149,6 +149,18 @@ for C in huddle-platform huddle; do
     echo "publish-charts: dry run, packaged $C $V (not pushed)"
     continue
   fi
+  # Published versions are immutable: a re-run of the same pipeline number
+  # finds its version already there and leaves it alone.
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://$CHART_REGISTRY/v2/charts/$C/manifests/$V" || true)
+  case "$CODE" in
+    200)
+      echo "publish-charts: $C $V is already published; not overwriting it"
+      continue ;;
+    404) ;;
+    *)
+      echo "publish-charts: checking for an existing $C $V answered HTTP ${CODE:-nothing}" >&2
+      exit 1 ;;
+  esac
   helm push "$TGZ" "oci://$CHART_REGISTRY/charts" --plain-http
   if ! curl -sf --max-time 30 "http://$CHART_REGISTRY/v2/charts/$C/tags/list" | grep -q "\"$V\""; then
     echo "publish-charts: $C $V is not in the registry tag list after the push" >&2

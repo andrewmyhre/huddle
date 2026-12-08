@@ -703,8 +703,8 @@ steps:
         printf '%s\n' "$${DIGEST}" > .files-image-digest
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-files@$${DIGEST}"
 
-  # IMM-3121: publish both charts to the in-cluster OCI registry,
-  # following a sibling project's versioned-chart ADR (0013). Main push only: the manual event is
+  # IMM-3121: publish both charts to the in-cluster OCI registry
+  # (docs/deploy-config.md, "Chart publishing"). Main push only: the manual event is
   # deploy-prod alone, and prod moves by bumping the pinned chart version in
   # the homelab repo, never by publishing. Versions are
   # <Chart.yaml major>.<minor>.<CI_PIPELINE_NUMBER>. The digests the build-*
@@ -732,6 +732,10 @@ steps:
     environment:
       REGISTRY:
         from_secret: huddle_go_registry
+      # The same caches as the test step, so a cold `go install helm` does
+      # not compile uncached inside the memory limit.
+      GOCACHE: /ci-cache/go-build
+      GOMODCACHE: /ci-cache/go-mod
     volumes:
       - ci-cache:/ci-cache
     commands:
