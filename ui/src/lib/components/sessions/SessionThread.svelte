@@ -140,7 +140,7 @@
 	// On a phone the agent tabs row is the switcher on the page's top row (IMM-3104): hand it what it shows.
 	const phone = $derived(narrow.current);
 	const agentList = $derived([
-		...kids.map((k) => ({ id: k.id, label: k.name || agentLabel(s.view, s.events, k.id), status: k.status as string })),
+		...kids.map((k) => ({ id: k.id, label: k.name || agentLabel(s.view, s.events, k.id), status: k.status as string, endedAt: k.ended_at })),
 		...tabs.ids.filter((id) => !kids.some((k) => k.id === id)).map((id) => ({ id, label: agentLabel(s.view, s.events, id), status: '' }))
 	]);
 	$effect(() => {

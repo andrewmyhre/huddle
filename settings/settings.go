@@ -218,6 +218,13 @@ const (
 	// MaxPermissionTimeout, since an unanswered prompt holds its turn and
 	// provider slot until it is decided.
 	PermissionTimeoutKey = "permission_timeout"
+	// SessionsChildRetentionKey is how long a sub-agent session (one another
+	// session dispatched) is kept after it ended, stopped or failed, before a
+	// sweep deletes it with its messages and events (IMM-3115), as a Go
+	// duration (DefaultSessionsChildRetention by default). 0 keeps them for
+	// good. Top-level sessions are never deleted by it. Environment
+	// HUDDLE_SESSIONS_CHILD_RETENTION.
+	SessionsChildRetentionKey = "sessions_child_retention"
 	// AttachmentOriginsKey lists the origins a message's attachments may
 	// be fetched from (IMM-2220): comma separated scheme://host[:port],
 	// https, or http for an in-cluster store. Empty refuses every
@@ -296,7 +303,7 @@ var AppKeys = []string{
 	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
 	KubeHubNamespaceKey, KubeHubPodLabelsKey, KubeHubPortKey, HubListenAddrKey, HubAdvertiseAddrKey,
 	KubeProviderEgressKey, KubePrivateProviderEgressKey, KubeAPIServerEgressKey, KubeEgressFloorCIDRsKey, KubeStartDeadlineKey, KubeLaunchEgressKey,
-	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, AttachmentOriginsKey,
+	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, SessionsChildRetentionKey, AttachmentOriginsKey,
 	AttachmentPrivateCIDRsKey, ProviderPrivateCIDRsKey, OrgProviderPrivateCIDRsKey, FilesBrokerURLKey, FilesTokenKey,
 	MCPOAuthCallbackURLKey, PersonalOrgBackfillKey,
 	PublicURLKey, InviteEmailFromKey, SESRegionKey, SESAccessKeyIDKey, SESSecretAccessKeyKey,
@@ -327,6 +334,11 @@ const MinPermissionTimeout = 10 * time.Second
 // (a conversation now runs while its harness is alive); the bound stays,
 // since an unanswered prompt holds a provider slot for as long as it waits.
 const MaxPermissionTimeout = 2 * time.Hour
+
+// DefaultSessionsChildRetention is SessionsChildRetentionKey's default: an
+// hour leaves time to open a finished sub-agent from its parent's stream, and
+// keeps a busy parent's agent list from filling with dead ones.
+const DefaultSessionsChildRetention = time.Hour
 
 // DefaultHubListenAddr is HubListenAddrKey's default.
 const DefaultHubListenAddr = ":9090"
@@ -439,6 +451,9 @@ type Config struct {
 	// PermissionTimeout is how long a permission prompt or an agent
 	// question may go unanswered before it is decided for nobody.
 	PermissionTimeout time.Duration
+	// SessionsChildRetention is how long an ended sub-agent session is kept
+	// before the sweep deletes it (IMM-3115); 0 keeps them.
+	SessionsChildRetention time.Duration
 	// AttachmentOrigins and AttachmentPrivateCIDRs say where attachments may be
 	// fetched from (IMM-2220); server.NewAttachmentPolicy checks them.
 	AttachmentOrigins      string
@@ -484,6 +499,7 @@ func Default() Config {
 		HubListenAddr:           DefaultHubListenAddr,
 		KubeStartDeadline:       DefaultKubeStartDeadline,
 		PermissionTimeout:       DefaultPermissionTimeout,
+		SessionsChildRetention:  DefaultSessionsChildRetention,
 	}
 }
 
@@ -536,6 +552,7 @@ func (st *Set) Declare(i *app.Installer) error {
 		{LabClaudeImageKey, d.LabClaudeImage, "image conversations run the Claude harness from with the kubernetes driver"},
 		{LabClaudeCommandKey, d.LabClaudeCommand, "argv (space separated) conversations run the Claude harness with under the local driver"},
 		{PermissionTimeoutKey, d.PermissionTimeout.String(), "how long a permission prompt or an agent question may go unanswered, as a Go duration"},
+		{SessionsChildRetentionKey, d.SessionsChildRetention.String(), "how long an ended (stopped or failed) sub-agent session is kept before it is deleted, as a Go duration; 0 keeps them"},
 		{AttachmentOriginsKey, d.AttachmentOrigins, "origins message attachments may be fetched from, comma separated"},
 		{AttachmentPrivateCIDRsKey, d.AttachmentPrivateCIDRs, "private networks an attachment fetch may connect into, comma separated CIDRs"},
 		{ProviderPrivateCIDRsKey, d.ProviderPrivateCIDRs, "private networks an install provider's base URL may point into, comma separated CIDRs"},
@@ -648,6 +665,9 @@ func (st *Set) Load() (Config, error) {
 	if cfg.PermissionTimeout, err = parseDuration(s, PermissionTimeoutKey); err != nil {
 		return Config{}, err
 	}
+	if cfg.SessionsChildRetention, err = parseDuration(s, SessionsChildRetentionKey); err != nil {
+		return Config{}, err
+	}
 	if raw := s.String(KubeHubPortKey); raw != "" {
 		if cfg.KubeHubPort, err = strconv.Atoi(raw); err != nil {
 			return Config{}, fmt.Errorf("load config: %s %q is not a number", Env(KubeHubPortKey), raw)
@@ -672,6 +692,9 @@ func (cfg *Config) validate() error {
 	if cfg.PermissionTimeout < MinPermissionTimeout || cfg.PermissionTimeout >= MaxPermissionTimeout {
 		return fmt.Errorf("load config: %s %s must be at least %s, so a person can answer a prompt or a question before it times out, and below %s, since an unanswered prompt holds its provider slot",
 			Env(PermissionTimeoutKey), cfg.PermissionTimeout, MinPermissionTimeout, MaxPermissionTimeout)
+	}
+	if cfg.SessionsChildRetention < 0 {
+		return fmt.Errorf("load config: %s %s is negative; 0 keeps ended sub-agent sessions", Env(SessionsChildRetentionKey), cfg.SessionsChildRetention)
 	}
 	if cfg.HubListenAddr == "" {
 		return fmt.Errorf("load config: %s must not be empty", Env(HubListenAddrKey))

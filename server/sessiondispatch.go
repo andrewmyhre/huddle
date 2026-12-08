@@ -747,8 +747,11 @@ func subagentResultText(title, id string, res *harnessv1.DispatchResult) string 
 
 // deliverSubagentResult hands a finished background child's result to its
 // parent session as a new prompt (IMM-3096), retried a few times when the
-// parent cannot take it yet. Failure is logged: the child's own session still
-// holds the reply.
+// parent cannot take it yet. When it is not delivered (the attempts ran out,
+// or this server stopped first) the child's own session is the only copy of
+// the reply, and the child sweep would delete it after the retention
+// (IMM-3115): the failure is logged at warn and recorded, so the sweep keeps
+// the child until a person deletes it.
 func (c *sessionRunner) deliverSubagentResult(parent *sessionRun, childID, text string) {
 	if c.deliverSubagent == nil {
 		return
@@ -769,15 +772,29 @@ func (c *sessionRunner) deliverSubagentResult(parent *sessionRun, childID, text 
 			return
 		}
 		if attempt >= subagentDeliveryAttempts {
-			parent.log.Warn("session: a background sub-agent's result was not delivered", zap.String("child_id", childID), zap.Error(err))
+			parent.log.Warn("session: a background sub-agent's result was not delivered; its session is kept", zap.String("child_id", childID), zap.Error(err))
+			c.recordUndelivered(parent, childID)
 			return
 		}
 		select {
 		case <-time.After(delay):
 		case <-parent.ctx.Done():
+			parent.log.Warn("session: a background sub-agent's result was not delivered before shutdown; its session is kept", zap.String("child_id", childID), zap.Error(err))
+			c.recordUndelivered(parent, childID)
 			return
 		}
 	}
+}
+
+// recordUndelivered records that childID's result was not delivered, so the
+// child sweep keeps its session (IMM-3115).
+func (c *sessionRunner) recordUndelivered(parent *sessionRun, childID string) {
+	if c.subagentUndelivered == nil || childID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent.ctx), 10*time.Second)
+	defer cancel()
+	c.subagentUndelivered(ctx, childID)
 }
 
 // waitForChild launches the child of req and waits for its result into res.

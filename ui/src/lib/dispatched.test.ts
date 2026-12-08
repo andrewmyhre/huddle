@@ -58,6 +58,15 @@ describe('dispatched sub-agent lookups', () => {
 		expect(dispatchedChildOf(null, '', kids)).toBeUndefined();
 	});
 
+	it('finds no child once the sweep deleted it, so the dispatch call renders as plain text (IMM-3115)', () => {
+		// A swept child is gone from dispatched_children and from the grafted live view alike; its dispatch call and
+		// result stay in the parent's own events, with no Open button.
+		const kept: DispatchedChild[] = [{ id: 'k8', name: 'coder', status: 'stopped', parent_tool_call_id: 't8' }];
+		expect(dispatchedChildOf(null, 't9', kept)).toBeUndefined();
+		expect(sessionIDOfTab(null, 'k9', kept)).toBeUndefined();
+		expect(dispatchedChildOf({ roots: [], lost: false } as never, 't9', [])).toBeUndefined();
+	});
+
 	it('finds the child a tool call dispatched, not an in-process agent of the same call', () => {
 		expect(dispatchedChildOf(view, 't1')).toBe('k');
 		expect(dispatchedChildOf(view, 't2')).toBeUndefined();
