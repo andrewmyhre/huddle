@@ -733,6 +733,8 @@ type Querier interface {
 	InheritPermissionMode(ctx context.Context, arg InheritPermissionModeParams) error
 	InsertCasbinRule(ctx context.Context, arg InsertCasbinRuleParams) error
 	InsertClaudeSubscription(ctx context.Context, arg InsertClaudeSubscriptionParams) (UserClaudeSubscription, error)
+	// toolbox is unused since IMM-3112 but written true, so a pod still on the
+	// older code (mid-deploy or after a rollback) injects the harness too.
 	// No rows: the catalog has an image of that name.
 	InsertHarnessImage(ctx context.Context, arg InsertHarnessImageParams) (HarnessImage, error)
 	InsertHuddleMailSend(ctx context.Context, arg InsertHuddleMailSendParams) error

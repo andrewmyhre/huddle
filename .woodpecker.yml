@@ -599,7 +599,7 @@ steps:
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-harness-claude@$${DIGEST}"
 
   # build-harness-cli (IMM-3086) builds the harness CLI image (the /harness tree
-  # an init container copies into a toolbox pod, epic IMM-3084) from
+  # an init container copies into a catalog image pod, epic IMM-3084) from
   # deploy/harness-cli.Dockerfile and pushes huddle-go-harness-cli:<commit>.
   # Same as build-harness-claude: the digest buildkit pushed is recorded for
   # deploy-dev, which renders it into HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE
@@ -890,8 +890,8 @@ steps:
           exit 1
         fi
         # The CLI digest is required, not optional (IMM-3091): the catalog
-        # images are toolbox images (migration 000112) and run only with the
-        # harness CLI injected, so this check is their guard too.
+        # images run only with the harness CLI injected (IMM-3112), so this
+        # check is their guard too.
         for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do
           # grep matches per line, so a value with an extra line would pass
           # it alone: the length (sha256: plus 64 hex) closes that.

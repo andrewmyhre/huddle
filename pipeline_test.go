@@ -1641,7 +1641,7 @@ func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 			t.Errorf("deploy-dev commands are missing the recorded-types fallback %q", w)
 		}
 	}
-	// The catalog images are toolbox images (migration 000112), so they need
+	// The catalog images get the harness injected (IMM-3112), so they need
 	// the injected harness CLI: deploy-dev waits for build-harness-cli and
 	// holds its digest to sha256 plus 64 hex like the others (IMM-3086,
 	// IMM-3091). TestDeployDevRendersTheBuiltDigests runs that check.

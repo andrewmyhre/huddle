@@ -314,7 +314,7 @@ func TestDeployDevRendersTheBuiltDigests(t *testing.T) {
 		{"cli digest missing", digestA, digestU, digestH, "-", 1, "build step left no valid image digest"},
 		{"cli digest a tag", digestA, digestU, digestH, "latest", 1, "build step left no valid image digest"},
 		{"cli digest an injected line", digestA, digestU, digestH, digestC + "\n" + digestC, 1, "build step left no valid image digest"},
-		// IMM-3091: the catalog images are toolbox images, so an empty or
+		// IMM-3091: the catalog images get the harness injected (IMM-3112), so an empty or
 		// short CLI digest must stop the deploy too.
 		{"cli digest empty", digestA, digestU, digestH, "", 1, "build step left no valid image digest (empty)"},
 		{"cli digest short", digestA, digestU, digestH, "sha256:" + strings.Repeat("e", 63), 1, "build step left no valid image digest"},
