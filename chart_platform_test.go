@@ -362,3 +362,30 @@ func TestPlatformChartLints(t *testing.T) {
 		}
 	}
 }
+
+// IMM-3126: the agents namespace's default-deny NetworkPolicy, pinned by
+// content in the rendered chart. Every harness pod starts with no traffic at
+// all; only its own per-launch policy opens egress. A widened default-deny
+// (an ingress or egress rule, a narrower selector) would silently open the
+// namespace, so the shape is exact.
+func TestPlatformChartAgentsDefaultDeny(t *testing.T) {
+	for env, ns := range map[string]string{"dev": "huddle-go-agents", "prod": "huddle-go-prod-agents"} {
+		objs := platformSplit(t, platformHelmTemplate(t, env))
+		np := objs["networking.k8s.io/v1 NetworkPolicy "+ns+"/default-deny"]
+		if np == nil {
+			t.Fatalf("%s: no NetworkPolicy default-deny in %s", env, ns)
+		}
+		spec, _ := np["spec"].(map[string]any)
+		if sel, ok := spec["podSelector"].(map[string]any); !ok || len(sel) != 0 {
+			t.Errorf("%s: podSelector = %v, want {}", env, spec["podSelector"])
+		}
+		if got := fmt.Sprint(spec["policyTypes"]); got != "[Ingress Egress]" {
+			t.Errorf("%s: policyTypes = %v, want [Ingress Egress]", env, got)
+		}
+		for k := range spec {
+			if k != "podSelector" && k != "policyTypes" {
+				t.Errorf("%s: spec has %q: default-deny must have no ingress or egress rules", env, k)
+			}
+		}
+	}
+}
