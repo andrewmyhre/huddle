@@ -16,8 +16,7 @@ import (
 // renders, and the fixture is the one place the tests name an address.
 //
 // The values are made up: 192.168.77.x is the documentation range this
-// repository's READMEs use, the subject is not an account, and the
-// namespaces are not real projects.
+// repository's READMEs use and the subject is not an account.
 var deployFixture = map[string]string{
 	"HUDDLE_REGISTRY":           "registry.example.com:30500",
 	"HUDDLE_HOST_IP":            "192.168.77.10",
@@ -25,7 +24,6 @@ var deployFixture = map[string]string{
 	"HUDDLE_PROVIDER_IP":        "192.168.77.11",
 	"HUDDLE_ADMIN_SUB":          "100000000000000000001",
 	"HUDDLE_ATTACHMENT_ORIGINS": "http://minio.attachments.svc.cluster.local:9000",
-	"HUDDLE_PROJECT_NAMESPACES": "proj-example-a,proj-example-b",
 }
 
 // deployFixtureEnv is the fixture as KEY=VALUE pairs.

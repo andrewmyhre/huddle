@@ -3,7 +3,7 @@
 #
 # Fills the deploy-time placeholders of a manifest or config file. The
 # repository names no registry, host address, node address, provider address,
-# admin subject, attachment origin or project namespace: the files carry
+# admin subject or attachment origin: the files carry
 # ${HUDDLE_...} placeholders and the deploy step (or the admin applying a
 # one-time manifest by hand) supplies the values in the environment.
 #
@@ -24,17 +24,16 @@
 #   HUDDLE_PROVIDER_IP         the private model provider's address
 #   HUDDLE_ADMIN_SUB           the first Admin's Google account ID
 #   HUDDLE_ATTACHMENT_ORIGINS  comma list of attachment store origins
-#   HUDDLE_PROJECT_NAMESPACES  comma list of the existing prefixed project
-#                              namespaces (agents-policy.yaml)
-# Derived, not set: HUDDLE_NODE_CIDRS_CEL and HUDDLE_PROJECT_NAMESPACES_CEL,
-# the same lists as quoted CEL list items ('a', 'b').
+# Derived, not set: HUDDLE_NODE_CIDRS_CEL, the same list as quoted CEL list
+# items ('a', 'b'). HUDDLE_PROJECT_NAMESPACES is gone (IMM-3114): the
+# admission policy no longer lists the project namespaces.
 set -eu
 
 SRC=${1:?usage: render-deploy.sh SRC [DST]}
 DST=${2:--}
 [ -f "$SRC" ] || { echo "render-deploy: no such file: $SRC" >&2; exit 2; }
 
-KNOWN="HUDDLE_REGISTRY HUDDLE_HOST_IP HUDDLE_NODE_CIDRS HUDDLE_NODE_CIDRS_CEL HUDDLE_PROVIDER_IP HUDDLE_ADMIN_SUB HUDDLE_ATTACHMENT_ORIGINS HUDDLE_PROJECT_NAMESPACES HUDDLE_PROJECT_NAMESPACES_CEL"
+KNOWN="HUDDLE_REGISTRY HUDDLE_HOST_IP HUDDLE_NODE_CIDRS HUDDLE_NODE_CIDRS_CEL HUDDLE_PROVIDER_IP HUDDLE_ADMIN_SUB HUDDLE_ATTACHMENT_ORIGINS"
 
 USED=$(grep -o '\${HUDDLE_[A-Za-z0-9_]*}' "$SRC" | sort -u | sed 's/^\${//; s/}$//' || true)
 TMP=$(mktemp)
@@ -73,7 +72,6 @@ cel() { printf '%s' "$1" | sed "s/[^,][^,]*/'&'/g; s/,/, /g"; }
 for V in $USED; do
   case "$V" in
     HUDDLE_NODE_CIDRS_CEL) B=$(val HUDDLE_NODE_CIDRS) || exit 1; R=$(cel "$B") ;;
-    HUDDLE_PROJECT_NAMESPACES_CEL) B=$(val HUDDLE_PROJECT_NAMESPACES) || exit 1; R=$(cel "$B") ;;
     *) R=$(val "$V") || exit 1 ;;
   esac
   sed "s#\${$V}#$R#g" "$TMP" > "$TMP.n" && mv "$TMP.n" "$TMP"

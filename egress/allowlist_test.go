@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,7 +19,7 @@ func rule(namespace, service string, sel map[string]string, servicePort, target 
 
 func nsEntry(name string) Entry { return Entry{Namespace: name} }
 
-// clusterEntry is the whole-cluster entry.
+// clusterEntry is the whole-network entry (kind cluster).
 func clusterEntry() Entry { return Entry{Cluster: true} }
 
 func wholeRule(namespace string) Rule { return Rule{Namespace: namespace, Whole: true} }
@@ -239,7 +238,7 @@ func TestResolveFollowsTheCluster(t *testing.T) {
 
 func TestEntryString(t *testing.T) {
 	for e, want := range map[Entry]string{
-		clusterEntry():                "whole cluster",
+		clusterEntry():                "whole network",
 		nsEntry("media"):              "namespace media",
 		svcEntry("media", "tv", 0):    "service media/tv",
 		svcEntry("media", "tv", 8989): "service media/tv:8989",
@@ -295,53 +294,19 @@ func TestHandWrittenSliceIgnored(t *testing.T) {
 	}
 }
 
-// TestResolveClusterExceptList: the whole-cluster rule's NotIn list holds
-// every exact floor name, every live namespace matching a floor prefix, and
-// every hidden namespace, sorted and without repeats; a namespace that is
-// neither is not in it.
-func TestResolveClusterExceptList(t *testing.T) {
+// TestResolveClusterIsAllowAll: the whole-network rule (IMM-3114) is one
+// rule with no namespace, selector, port or except list, with discovery's
+// cache full or empty.
+func TestResolveClusterIsAllowAll(t *testing.T) {
 	d := started(t, fixture()...)
-	got, err := d.Resolve([]Entry{clusterEntry()})
+	full, err := d.Resolve([]Entry{clusterEntry()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Rules) != 1 || !got.Rules[0].Cluster || got.Rules[0].Namespace != "" || got.Rules[0].Port != 0 || got.Rules[0].Selector != nil {
-		t.Fatalf("rules = %+v, want one cluster rule", got.Rules)
-	}
-	except := got.Rules[0].Except
-	in := map[string]bool{}
-	for _, n := range except {
-		if in[n] {
-			t.Errorf("%s is in the except list twice", n)
+	for name, got := range map[string]Resolution{"full cache": full, "empty cache": snapshotOf().resolve([]Entry{clusterEntry()})} {
+		if want := []Rule{{Cluster: true}}; !reflect.DeepEqual(got.Rules, want) {
+			t.Errorf("%s: rules = %+v, want %+v", name, got.Rules, want)
 		}
-		in[n] = true
-	}
-	for _, n := range Floor() {
-		if !in[n] {
-			t.Errorf("floor name %s is not in the except list %v", n, except)
-		}
-	}
-	for _, n := range []string{"huddle-go-dev", "private"} { // a live prefix match, a hidden namespace
-		if !in[n] {
-			t.Errorf("%s is not in the except list %v", n, except)
-		}
-	}
-	for _, n := range []string{"media", "monitoring", "empty"} {
-		if in[n] {
-			t.Errorf("%s is in the except list %v", n, except)
-		}
-	}
-	if !slices.IsSorted(except) {
-		t.Errorf("except list is not sorted: %v", except)
-	}
-}
-
-// TestResolveClusterExceptNeverEmpty: with no namespace in the cache at all
-// the list still holds every exact floor name.
-func TestResolveClusterExceptNeverEmpty(t *testing.T) {
-	got := snapshotOf().resolve([]Entry{clusterEntry()})
-	if len(got.Rules) != 1 || !slices.Equal(got.Rules[0].Except, slices.Sorted(slices.Values(Floor()))) {
-		t.Errorf("rules = %+v, want one cluster rule excepting exactly the floor names", got.Rules)
 	}
 }
 

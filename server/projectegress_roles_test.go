@@ -18,7 +18,9 @@ import (
 // role definitions (in memory): a Contributor and a Project Manager read
 // the list and cannot change it, an Organization Admin and an Owner add
 // and remove entries, and a project token of the project is refused all
-// three (IMM-2464, ADR 0002 D6).
+// three (IMM-2464, ADR 0002 D6). The whole-network entry (kind cluster,
+// an allow-all since IMM-3114) is held to the same rule: only an
+// Organization Admin or Owner adds it.
 func TestProjectEgressOverRealRoles(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -30,6 +32,7 @@ func TestProjectEgressOverRealRoles(t *testing.T) {
 	}{
 		{"Contributor", false, http.StatusOK, http.StatusForbidden, http.StatusForbidden, http.StatusOK, http.StatusForbidden, http.StatusForbidden},
 		{"Project Manager", false, http.StatusOK, http.StatusForbidden, http.StatusForbidden, http.StatusOK, http.StatusForbidden, http.StatusForbidden},
+		{"Organization Manager", true, http.StatusOK, http.StatusForbidden, http.StatusForbidden, http.StatusOK, http.StatusForbidden, http.StatusForbidden},
 		{db.OrganizationAdminRole, true, http.StatusOK, http.StatusCreated, http.StatusNoContent, http.StatusOK, http.StatusOK, http.StatusOK},
 		{db.OrganizationOwnerRole, true, http.StatusOK, http.StatusCreated, http.StatusNoContent, http.StatusOK, http.StatusOK, http.StatusOK},
 	} {
@@ -58,6 +61,9 @@ func TestProjectEgressOverRealRoles(t *testing.T) {
 			}
 			if got := send(http.MethodPost, egressPath(rig.project), egressBody("namespace", "apps", "", 0)); got != c.add {
 				t.Errorf("add = %d, want %d", got, c.add)
+			}
+			if got := send(http.MethodPost, egressPath(rig.project), egressBody("cluster", "", "", 0)); got != c.add {
+				t.Errorf("add the whole network = %d, want %d", got, c.add)
 			}
 			if got := send(http.MethodDelete, egressEntryPath(rig.project, entry), ""); got != c.remove {
 				t.Errorf("delete = %d, want %d", got, c.remove)
@@ -95,6 +101,7 @@ func TestProjectEgressOverRealRoles(t *testing.T) {
 			for _, r := range []struct{ method, path, body string }{
 				{http.MethodGet, egressPath(rig.project), ""},
 				{http.MethodPost, egressPath(rig.project), egressBody("namespace", "apps", "", 0)},
+				{http.MethodPost, egressPath(rig.project), egressBody("cluster", "", "", 0)},
 				{http.MethodDelete, egressEntryPath(rig.project, entry), ""},
 				{http.MethodGet, internetPath(rig.project), ""},
 				{http.MethodPost, internetPath(rig.project), ""},

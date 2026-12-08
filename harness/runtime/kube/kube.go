@@ -699,26 +699,13 @@ func (d *Driver) validateCIDREgress(e runtime.ServiceEndpoint) error {
 	return nil
 }
 
-// validateClusterEgress checks a whole-cluster rule (IMM-2761): it names no
-// namespace, selector or port, its except list holds only valid namespace
-// names, and it holds every exact floor name, so an empty or short list
-// (which would open the floor) is refused. Prefix-matching namespaces are
-// the API's to list from discovery; the driver cannot know them.
+// validateClusterEgress checks a whole-network rule (IMM-3114): it is the
+// flag alone, with no namespace, selector, port, except list, CIDR or floor
+// grant, since it is built as one allow-all rule that carries none of them.
 func validateClusterEgress(e runtime.ServiceEndpoint) error {
-	if e.Namespace != "" || e.Whole || e.Floor || len(e.Selector) != 0 || e.Port != 0 {
-		return fmt.Errorf("kube: whole-cluster egress rule carries a namespace, selector, port or floor grant")
-	}
-	have := map[string]bool{}
-	for _, n := range e.Except {
-		if errs := validation.IsDNS1123Label(n); len(errs) > 0 {
-			return fmt.Errorf("kube: whole-cluster egress except %q: %s", n, strings.Join(errs, "; "))
-		}
-		have[n] = true
-	}
-	for _, n := range egress.Floor() {
-		if !have[n] {
-			return fmt.Errorf("kube: whole-cluster egress rule does not except the floor namespace %s", n)
-		}
+	if e.Namespace != "" || e.Whole || e.Floor || len(e.Selector) != 0 || e.Port != 0 || len(e.Except) != 0 ||
+		e.Protocol != "" || len(e.Ports) != 0 {
+		return fmt.Errorf("kube: whole-network egress rule carries a namespace, selector, port, except list, protocol or floor grant")
 	}
 	return nil
 }
@@ -1255,20 +1242,14 @@ func (d *Driver) NetworkPolicy(launchID string, spec runtime.Spec) *networkingv1
 			}
 			egress = append(egress, rule)
 		case e.Cluster:
-			// Every namespace but the excepted: no podSelector, no ports
-			// (IMM-2761). The list is sorted so the policy is stable. The
-			// Exists expression is load-bearing: Cilium adds its "has a
-			// namespace label" requirement only to an empty selector, so a
-			// bare NotIn would also match identities with no namespace
-			// (the host, remote nodes, the kube-apiserver). Exists keeps the
-			// rule to pods in real namespaces.
-			egress = append(egress, networkingv1.NetworkPolicyEgressRule{
-				To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-					MatchExpressions: []metav1.LabelSelectorRequirement{
-						{Key: nsLabel, Operator: metav1.LabelSelectorOpNotIn, Values: slices.Sorted(slices.Values(e.Except))},
-						{Key: nsLabel, Operator: metav1.LabelSelectorOpExists},
-					}}}},
-			})
+			// The whole network (IMM-3114, ADR 0002 3.1 amended 2026-12-08):
+			// one rule with no `to` and no `ports`, which NetworkPolicy
+			// defines as every destination on every port. Cilium turns a rule
+			// with no peers into a wildcard that matches every identity,
+			// reserved ones (world, host, remote-node, kube-apiserver)
+			// included, so it is not a namespace selector's "pods only".
+			// Admission admits exactly this empty rule.
+			egress = append(egress, networkingv1.NetworkPolicyEgressRule{})
 		case e.Whole:
 			// Every pod in the namespace on every port (IMM-2761).
 			egress = append(egress, networkingv1.NetworkPolicyEgressRule{

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -994,25 +993,17 @@ func TestServiceEgress(t *testing.T) {
 	}
 }
 
-// floorExcept is a whole-cluster rule's except list that is good: every exact
-// floor name and one prefix-matching live namespace.
-func floorExcept() []string {
-	return append(egress.Floor(), "huddle-go-dev")
-}
-
-// TestWholeNamespaceAndClusterEgress (IMM-2761): a whole-namespace rule is a
-// namespaceSelector on the name and nothing else; the whole-cluster rule is
-// one NotIn expression on the name, sorted, with no podSelector and no
-// ports.
+// TestWholeNamespaceAndClusterEgress (IMM-2761, IMM-3114): a whole-namespace
+// rule is a namespaceSelector on the name and nothing else; the whole-network
+// rule is one egress rule with no peers and no ports, which allows every
+// destination on every port.
 func TestWholeNamespaceAndClusterEgress(t *testing.T) {
 	d, _ := launchEgressDriver(t)
 	before := d.NetworkPolicy(launch, spec()).Spec.Egress
 	s := spec()
-	except := floorExcept()
-	slices.Reverse(except)
 	s.ServiceEgress = []runtime.ServiceEndpoint{
 		{Namespace: "media", Whole: true},
-		{Cluster: true, Except: except},
+		{Cluster: true},
 	}
 	got := d.NetworkPolicy(launch, s).Spec.Egress
 	if len(got) != len(before)+2 || !reflect.DeepEqual(got[:len(before)], before) {
@@ -1026,48 +1017,29 @@ func TestWholeNamespaceAndClusterEgress(t *testing.T) {
 	if !reflect.DeepEqual(got[len(before)], wantWhole) {
 		t.Errorf("whole-namespace rule = %+v, want %+v", got[len(before)], wantWhole)
 	}
-	wantCluster := networkingv1.NetworkPolicyEgressRule{
-		To: []networkingv1.NetworkPolicyPeer{{
-			NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
-				{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: slices.Sorted(slices.Values(floorExcept()))},
-				// Without it the selector would match identities with no namespace label.
-				{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpExists},
-			}},
-		}},
-	}
-	if !reflect.DeepEqual(got[len(before)+1], wantCluster) {
-		t.Errorf("cluster rule = %+v, want %+v", got[len(before)+1], wantCluster)
-	}
-	// The values are the policy's own copy.
-	s.ServiceEgress[1].Except[0] = "mutated"
-	if slices.Contains(got[len(before)+1].To[0].NamespaceSelector.MatchExpressions[0].Values, "mutated") {
-		t.Error("the rule's NotIn values are the spec's slice")
+	// Nil, not empty: an empty `to` or `ports` list is the same rule in
+	// Kubernetes, but admission admits only the absent fields.
+	if c := got[len(before)+1]; c.To != nil || c.Ports != nil {
+		t.Errorf("whole-network rule = %+v, want the empty rule", c)
 	}
 }
 
-// TestClusterEgressRefused: the driver refuses a whole-cluster rule that
-// could reach the floor (a missing, empty or short NotIn list), one that
-// carries anything beside its list, and a whole-namespace rule in the floor
+// TestClusterEgressRefused: the driver refuses a whole-network rule that
+// carries anything beside its flag, and a whole-namespace rule in the floor
 // or with a selector or port.
 func TestClusterEgressRefused(t *testing.T) {
-	without := func(name string) []string {
-		return slices.DeleteFunc(floorExcept(), func(n string) bool { return n == name })
-	}
 	for name, ep := range map[string]runtime.ServiceEndpoint{
-		"nil except":             {Cluster: true},
-		"empty except":           {Cluster: true, Except: []string{}},
-		"huddle only":            {Cluster: true, Except: []string{"huddle-go-dev"}},
-		"missing kube-system":    {Cluster: true, Except: without("kube-system")},
-		"missing ingress-nginx":  {Cluster: true, Except: without("ingress-nginx")},
-		"missing pai":            {Cluster: true, Except: without("pai")},
-		"bad name in except":     {Cluster: true, Except: append(floorExcept(), "Bad Name")},
-		"cluster with namespace": {Cluster: true, Namespace: "media", Except: floorExcept()},
-		"cluster with selector":  {Cluster: true, Selector: map[string]string{"a": "b"}, Except: floorExcept()},
-		"cluster with port":      {Cluster: true, Port: 80, Except: floorExcept()},
-		"cluster and whole":      {Cluster: true, Whole: true, Except: floorExcept()},
+		"cluster with except":    {Cluster: true, Except: egress.Floor()},
+		"cluster with namespace": {Cluster: true, Namespace: "media"},
+		"cluster with selector":  {Cluster: true, Selector: map[string]string{"a": "b"}},
+		"cluster with port":      {Cluster: true, Port: 80},
+		"cluster with ports":     {Cluster: true, Ports: []int32{80}},
+		"cluster with protocol":  {Cluster: true, Protocol: "tcp"},
+		"cluster and whole":      {Cluster: true, Whole: true},
+		"cluster with a cidr":    {Cluster: true, CIDR: "192.168.77.0/24"},
 		"whole in floor":         {Namespace: "kube-system", Whole: true},
 		"whole in floor prefix":  {Namespace: "huddle-go-dev", Whole: true},
-		"cluster as a grant":     {Cluster: true, Floor: true, Except: floorExcept()},
+		"cluster as a grant":     {Cluster: true, Floor: true},
 		"whole proj prefix":      {Namespace: "proj-abc", Whole: true},
 		"whole no namespace":     {Whole: true},
 		"whole with selector":    {Namespace: "media", Whole: true, Selector: map[string]string{"a": "b"}},
@@ -1088,8 +1060,7 @@ func TestClusterEgressRefused(t *testing.T) {
 		})
 	}
 	for name, ep := range map[string]runtime.ServiceEndpoint{
-		"exactly the floor":    {Cluster: true, Except: egress.Floor()},
-		"the floor and more":   {Cluster: true, Except: floorExcept()},
+		"the whole network":    {Cluster: true},
 		"a whole namespace":    {Namespace: "media", Whole: true},
 		"a near miss of floor": {Namespace: "pai-media", Whole: true},
 	} {
@@ -1102,7 +1073,7 @@ func TestClusterEgressRefused(t *testing.T) {
 	for i := range eps {
 		eps[i] = runtime.ServiceEndpoint{Namespace: fmt.Sprintf("ns%d", i), Whole: true}
 	}
-	eps[0] = runtime.ServiceEndpoint{Cluster: true, Except: egress.Floor()}
+	eps[0] = runtime.ServiceEndpoint{Cluster: true}
 	if err := (&Driver{}).validateServiceEgress(eps); err != nil {
 		t.Errorf("%d rules refused: %v", len(eps), err)
 	}

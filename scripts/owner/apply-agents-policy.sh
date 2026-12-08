@@ -9,13 +9,14 @@
 #
 #   git pull && sh scripts/owner/apply-agents-policy.sh dev
 #
-# It reads HUDDLE_REGISTRY, HUDDLE_HOST_IP, HUDDLE_PROVIDER_IP,
-# HUDDLE_NODE_CIDRS and HUDDLE_PROJECT_NAMESPACES from the live
+# It reads HUDDLE_REGISTRY, HUDDLE_HOST_IP, HUDDLE_PROVIDER_IP and
+# HUDDLE_NODE_CIDRS from the live
 # <env> policies (a value already set in the environment wins), renders with
 # scripts/render-deploy.sh, checks the result with a server-side dry run, then
 # applies it. --dry-run stops after the check. The values are applied exactly
-# as they are live: a node or project namespace missing from the live lists is
-# reported, not added.
+# as they are live: a node missing from the live list is reported, not
+# added. The project namespace list (HUDDLE_PROJECT_NAMESPACES) is no longer
+# read or needed (IMM-3114).
 set -eu
 
 die() { echo "apply-agents-policy: $*" >&2; exit 1; }
@@ -57,14 +58,12 @@ apiserver=$(var "$POL-harness-netpols" apiserverCIDR)
 : "${HUDDLE_PROVIDER_IP:=$(kubectl get validatingadmissionpolicy "$POL-harness-netpols" -o jsonpath='{.spec.validations[*].expression}' |
 	grep -o "ipBlock.cidr == '[0-9.]*/32'" | head -1 | sed "s#.*'\([0-9.]*\)/32'#\1#")}"
 : "${HUDDLE_NODE_CIDRS:=$(extra "$(var "$POL-harness-netpols" floorCIDRs)" floorCIDRs)}"
-: "${HUDDLE_PROJECT_NAMESPACES:=$(extra "$(var "$POL-harness-netpols" floorKnownPrefixed)" floorKnownPrefixed)}"
-export HUDDLE_REGISTRY HUDDLE_HOST_IP HUDDLE_PROVIDER_IP HUDDLE_NODE_CIDRS HUDDLE_PROJECT_NAMESPACES
+export HUDDLE_REGISTRY HUDDLE_HOST_IP HUDDLE_PROVIDER_IP HUDDLE_NODE_CIDRS
 
 echo "registry          $HUDDLE_REGISTRY"
 echo "host ip           $HUDDLE_HOST_IP"
 echo "provider ip       $HUDDLE_PROVIDER_IP"
 echo "node cidrs        $HUDDLE_NODE_CIDRS"
-echo "project ns        $HUDDLE_PROJECT_NAMESPACES"
 
 # Report what the live lists lack (read-only; nothing is added).
 if nodes=$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' 2>/dev/null); then

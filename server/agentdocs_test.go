@@ -84,13 +84,13 @@ func TestSessionLaunchGetsSessionContext(t *testing.T) {
 	// Stored state changes; a resume renders the new state.
 	rig.endIdle(t, c.ID, 0)
 	names = []string{"docs"}
-	res.set([]runtime.ServiceEndpoint{{Cluster: true, Except: []string{"kube-system"}}}, nil, nil)
+	res.set([]runtime.ServiceEndpoint{{Cluster: true}}, nil, nil)
 	if rec := rig.send(t, c.ID, "again"); rec.Code != http.StatusAccepted {
 		t.Fatalf("resume = %d", rec.Code)
 	}
 	rig.waitTurns(t, c.ID, 2)
 	got = sessionEnv(t, rig, 1)
-	if strings.Contains(got, "monarch") || !strings.Contains(got, "whole cluster except 1 protected namespaces") || strings.Contains(got, "tv") {
+	if strings.Contains(got, "monarch") || !strings.Contains(got, "the whole network (no restrictions)") || strings.Contains(got, "tv") {
 		t.Errorf("a resume did not re-render:\n%s", got)
 	}
 }

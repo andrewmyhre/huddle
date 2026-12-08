@@ -47,13 +47,15 @@ func (r Reason) EntryText() string {
 	return r.Text()
 }
 
-// Entry is one row of a project's allow-list: the whole cluster less the
-// floor (Cluster, no Namespace, IMM-2761), a whole namespace (Service
+// Entry is one row of a project's allow-list: the whole network (Cluster,
+// no Namespace, IMM-2761, IMM-3114), a whole namespace (Service
 // empty), every port of one Service (Port 0), or one port of one Service
 // (Port, the Service's own port number).
 type Entry struct {
-	// Cluster is the whole-cluster entry: every namespace outside the hard
-	// floor. Namespace, Service and Port are then empty.
+	// Cluster is the whole-network entry (IMM-3114): every destination,
+	// Huddle's own namespaces, other projects', the system namespaces, the
+	// nodes, the LAN and the internet included. Namespace, Service and Port
+	// are then empty.
 	Cluster   bool
 	Namespace string
 	Service   string
@@ -71,7 +73,7 @@ type Entry struct {
 func (e Entry) String() string {
 	switch {
 	case e.Cluster:
-		return "whole cluster"
+		return "whole network"
 	case e.Service == "":
 		return e.floorText() + "namespace " + e.Namespace
 	case e.Port == 0:
@@ -97,9 +99,8 @@ func (e Entry) floorText() string {
 //     notices; the rule itself carries neither.
 //   - a whole-namespace rule (Whole, IMM-2761): every pod in Namespace on
 //     every port, no Selector and no Port.
-//   - a whole-cluster rule (Cluster): every namespace except those in
-//     Except, which holds every exact floor name and every live namespace
-//     matching a floor prefix or hidden, sorted. No Namespace.
+//   - a whole-network rule (Cluster, IMM-3114): every destination, with
+//     no Namespace, Selector, Port or Except.
 //
 // Each costs one rule against MaxRules.
 type Rule struct {
@@ -110,7 +111,6 @@ type Rule struct {
 	ServicePort int32
 	Whole       bool
 	Cluster     bool
-	Except      []string
 	// Floor marks a rule that came from a floor grant (IMM-2914). It is an
 	// ordinary namespace or Service rule on the wire; the flag is only so
 	// the rule's reach is read from the floor and not from discovery's
@@ -136,7 +136,7 @@ type Resolution struct {
 	// Reach is, for each of Rules (same index), the Services that rule
 	// reaches, read from the same snapshot as the rule itself (IMM-2911):
 	// a namespace rule every visible Service of the namespace, a cluster rule
-	// every visible Service outside its Except list, a Service rule that one
+	// every visible Service discovery lists (it allows more), a Service rule that one
 	// Service with only the rule's port. Only selectable ports are listed and
 	// a Service with none is left out. A caller that drops a rule drops its
 	// Reach with it (a test's fake may leave Reach shorter than Rules).
@@ -197,12 +197,11 @@ func (d *Discovery) Check(e Entry) (Reason, error) {
 }
 
 // Resolve turns a project's allow-list into one launch's rules (ADR 0002
-// 3.1, amended by IMM-2761), from one reading of the cache: a namespace entry
-// gives one rule for the whole namespace, the cluster entry one rule for
-// every namespace outside the floor (its Except list read from the cache at
-// this launch), a Service entry one rule per selectable port (or its one
-// port). A Service rule inside a namespace or cluster rule's reach is
-// dropped, since it adds nothing. An entry whose target has vanished,
+// 3.1, amended by IMM-2761 and IMM-3114), from one reading of the cache: a
+// namespace entry gives one rule for the whole namespace, the cluster entry
+// one allow-all rule for the whole network, a Service entry one rule per
+// selectable port (or its one port). A rule inside a namespace or the
+// whole-network rule's reach is dropped, since it adds nothing. An entry whose target has vanished,
 // become unselectable or hidden, or is in the floor gives none and is
 // reported in Skipped. ErrNotSynced until Synced.
 func (d *Discovery) Resolve(entries []Entry) (Resolution, error) {
@@ -256,7 +255,7 @@ func (s snapshot) check(e Entry) Reason {
 // nothing of it is selectable. A namespace or cluster entry is one rule.
 func (s snapshot) rulesOf(e Entry) ([]Rule, Reason) {
 	if e.Cluster {
-		return []Rule{{Cluster: true, Except: s.clusterExcept()}}, ""
+		return []Rule{{Cluster: true}}, ""
 	}
 	if why := FloorWhy(e); why != "" {
 		return nil, why
@@ -306,24 +305,6 @@ func (s snapshot) rulesOf(e Entry) ([]Rule, Reason) {
 		return nil, svc.Ports[0].Reason
 	}
 	return nil, ReasonNothingSelectable
-}
-
-// clusterExcept is the whole-cluster rule's NotIn list: every exact floor
-// name, then every live namespace that matches a floor prefix, is hidden, or
-// is itself already in the floor, from this reading of the cache, sorted
-// and distinct. A floor-prefixed namespace made after the reading is not in
-// it (docs/egress.md). Never empty: the exact floor names are always there.
-func (s snapshot) clusterExcept() []string {
-	set := map[string]bool{}
-	for _, n := range floor {
-		set[n] = true
-	}
-	for _, n := range s.ns {
-		if InFloor(n.Name) || hidden(n.Labels) {
-			set[n.Name] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
 }
 
 // selectable is svc's rules: one per selectable port, or only those with
@@ -391,14 +372,11 @@ func (s snapshot) reach(r Rule, cache *[]Namespace) []Service {
 	var out []Service
 	switch {
 	case r.Cluster:
-		except := map[string]bool{}
-		for _, n := range r.Except {
-			except[n] = true
-		}
+		// The whole network reaches every Service, but what is listed is
+		// discovery's own list: the floor and hidden namespaces stay
+		// unlisted, though reachable.
 		for _, ns := range *cache {
-			if !except[ns.Name] {
-				out = append(out, selectableServices(ns.Services)...)
-			}
+			out = append(out, selectableServices(ns.Services)...)
 		}
 	case r.Whole && r.Floor:
 		// A granted floor namespace is not in discovery's list, which leaves
@@ -443,33 +421,21 @@ func selectableServices(svcs []Service) []Service {
 	return out
 }
 
-// dropCovered leaves out the rules another rule of rs already allows: any
-// namespace or Service rule when a cluster rule is present (the cluster
-// rule reaches every namespace outside its Except list; a rule inside the
-// Except list is kept, since a hidden namespace never gets a rule and a
-// floor one is refused earlier), and a Service rule in a namespace that has
-// a whole-namespace rule.
+// dropCovered leaves out the rules another rule of rs already allows: every
+// other rule when the whole-network rule is present (it allows everything,
+// floor grants included, IMM-3114), and a Service rule in a namespace that
+// has a whole-namespace rule.
 func dropCovered(rs []Rule) []Rule {
-	var except map[string]bool
 	whole := map[string]bool{}
 	for _, r := range rs {
 		switch {
 		case r.Cluster:
-			except = map[string]bool{}
-			for _, n := range r.Except {
-				except[n] = true
-			}
+			return []Rule{r}
 		case r.Whole:
 			whole[r.Namespace] = true
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(rs), func(r Rule) bool {
-		if r.Cluster {
-			return false
-		}
-		if except != nil && !except[r.Namespace] {
-			return true
-		}
 		return !r.Whole && whole[r.Namespace]
 	})
 }

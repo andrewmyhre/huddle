@@ -174,7 +174,7 @@
 
 	function label(e: ProjectEgressEntry): string {
 		if (e.kind === 'cidr') return cidrWords(e);
-		if (e.kind === 'cluster') return 'Whole cluster (except Huddle’s own and system namespaces)';
+		if (e.kind === 'cluster') return 'Whole network (no restrictions)';
 		if (e.kind === 'namespace') return `${e.namespace} (every pod and port in it)`;
 		return `${e.namespace} / ${e.service}${e.port ? ` : ${e.port}` : ''}`;
 	}
@@ -283,7 +283,7 @@
 
 	async function toggleCluster(box: HTMLInputElement) {
 		const existing = clusterEntry;
-		const ok = existing ? await remove(existing) : await add({ kind: 'cluster' }, 'The whole cluster');
+		const ok = existing ? await remove(existing) : await add({ kind: 'cluster' }, 'The whole network');
 		if (!ok) box.checked = existing !== undefined;
 	}
 
@@ -429,14 +429,14 @@
 		{:else if discovery === 'ready'}
 			<h3>Add access</h3>
 			<label class="check">
-				<input type="checkbox" checked={clusterEntry !== undefined} disabled={busy} onchange={(ev) => toggleCluster(ev.currentTarget)} aria-label="Whole cluster" />
-				<span class="name">Whole cluster (except Huddle’s own and system namespaces)</span>
+				<input type="checkbox" checked={clusterEntry !== undefined} disabled={busy} onchange={(ev) => toggleCluster(ev.currentTarget)} aria-label="Whole network" />
+				<span class="name">Whole network (no restrictions)</span>
 			</label>
-			<p class="meta">
-				A namespace allow reaches every pod and every port in it, not only the pods behind a Service. The whole cluster
-				covers every namespace but Huddle’s own and the system ones, and a Huddle or project namespace made after a
-				session launches is reachable from that session until its next launch or the next change to this project’s network rules.
+			<p class="meta warn">
+				Agents can then reach everything, including Huddle’s own services, other projects’ sessions and the control plane, as
+				well as the LAN and the internet.
 			</p>
+			<p class="meta">A namespace allow reaches every pod and every port in it, not only the pods behind a Service.</p>
 			<div class="field">
 				<label for="network-filter">Filter by namespace or service</label>
 				<input id="network-filter" type="search" bind:value={filter} autocomplete="off" spellcheck="false" />
@@ -451,7 +451,7 @@
 						<details open={isOpen(n.name)} ontoggle={(ev) => onToggle(n.name, ev)}>
 							<summary>
 								<span class="name">{n.name}</span>
-								<span class="meta">{clusterEntry ? 'in the whole cluster' : whole ? 'whole namespace allowed' : `${n.services.length} Service${n.services.length === 1 ? '' : 's'}`}</span>
+								<span class="meta">{clusterEntry ? 'in the whole network' : whole ? 'whole namespace allowed' : `${n.services.length} Service${n.services.length === 1 ? '' : 's'}`}</span>
 							</summary>
 							<label class="check">
 								<input

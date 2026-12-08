@@ -72,7 +72,7 @@ type Spec struct {
 	// four shapes (ServiceEndpoint). Empty when the project allows none.
 	// The driver refuses a floor namespace unless the rule is a floor grant
 	// (ServiceEndpoint.Floor), the core always, an empty selector, a
-	// whole-cluster rule that does not except every floor name, and more
+	// whole-network rule that carries anything but its flag, and more
 	// than its limit; the local driver ignores it.
 	ServiceEgress []ServiceEndpoint
 	// InternetEgress is the project's internet egress toggle (IMM-2486,
@@ -194,9 +194,9 @@ type LoginSpec struct {
 //     port (not the Service's);
 //   - Whole (IMM-2761): every pod in Namespace on every port, with no
 //     Selector and no Port;
-//   - Cluster (IMM-2761): every namespace except those in Except, with no
-//     Namespace, Selector or Port. Except must name every floor namespace
-//     exactly, and the live ones matching a floor prefix.
+//   - Cluster (IMM-2761, IMM-3114): the whole network, one egress rule
+//     with no peers and no ports (allow all), with no Namespace, Selector,
+//     Port, Except or Floor.
 //   - CIDR (IMM-2762): an ipBlock of CIDR less Except, on Protocol and
 //     Ports ("tcp", "udp" or empty for any; no Ports means every port),
 //     with no Namespace, Selector, Port, Whole or Cluster. Except must hold

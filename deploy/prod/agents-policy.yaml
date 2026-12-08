@@ -53,27 +53,29 @@
 # numeric TCP port, never in a namespace of variables.coreNamespaces or
 # starting with one of variables.corePrefixes, the core of the hard floor (the
 # egress package's core, the same list in dev and prod; deploy_agents_cel_test.go
-# pins the two together). The rest of the floor (variables.floorNamespaces and
-# variables.floorPrefixes less the core: kube-system, the old huddle
-# namespaces, the registry and so on) is GRANTABLE (IMM-2914, owner 2026-11-30):
+# pins the two together). The rest of the floor (the egress package's floor
+# less the core: kube-system, the old huddle namespaces, the registry and so
+# on) is GRANTABLE (IMM-2914, owner 2026-11-30):
 # the global Admin can give one project a namespace or a Service of it, which
 # is built as the same shapes, so admission admits them for any namespace
 # outside the core. Admission cannot see a project's allow-list or a grant, so
 # the API is the only enforcement of who holds one; this keeps a compromised
 # API out of Huddle Go's own namespaces (huddle-go*), the other projects'
 # (proj-*) and the secret namespaces, and, for the rest of the floor, trusts
-# the API as it does for any other namespace. And two shapes with no podSelector and no ports
-# (IMM-2761, ADR 0002 3.1 amended): a whole namespace, one namespaceSelector
-# on kubernetes.io/metadata.name outside the core (names and prefixes, as
-# above); and the whole cluster, one namespaceSelector of exactly one
-# matchExpression pair: kubernetes.io/metadata.name NotIn a list holding every
-# variables.floorNamespaces and variables.floorKnownPrefixed name, and
-# kubernetes.io/metadata.name Exists (Cilium adds its namespace-label
-# requirement only to an empty selector, so without Exists a bare NotIn
-# would also match the host, remote nodes and the kube-apiserver, which carry
-# no namespace). Admission cannot list live namespaces, so a floor-prefixed
-# namespace made after this is applied is covered by the API's per-launch
-# list alone (egress.Resolve); floorKnownPrefixed is the ones that exist now. And one shape for a project's internet egress
+# the API as it does for any other namespace. And a whole namespace (IMM-2761,
+# ADR 0002 3.1 amended): one namespaceSelector on kubernetes.io/metadata.name
+# outside the core (names and prefixes, as above), no podSelector and no
+# ports. And the whole network (IMM-3114, ADR 0002 3.1 amended 2026-12-08,
+# owner decision): one egress rule with no `to` and no `ports`, which
+# NetworkPolicy defines as every destination on every port (Cilium turns it
+# into a wildcard over every identity: pods in every namespace, Huddle Go's
+# own and other projects' included, the host, remote nodes, the
+# kube-apiserver and the world). Only an Organization Admin can give a
+# project it; admission cannot see who did, so a compromised API could send
+# it for any launch, which makes the egress checks above a guard against
+# mistakes rather than against a compromised API. An explicitly empty `to`
+# or `ports` list (the same meaning) is refused, so only the driver's one
+# spelling passes. And one shape for a project's internet egress
 # (IMM-2486, ADR 0002 section 10): an ipBlock of exactly 0.0.0.0/0 whose
 # except list is exactly variables.internetExceptV4 (the private, loopback,
 # link-local, CGNAT, multicast and reserved blocks and the cluster's Service
@@ -598,20 +600,14 @@ spec:
   variables:
     - name: np
       expression: "request.operation == 'DELETE' ? oldObject : object"
-    # The hard floor (ADR 0002 3.1, owner 2026-11-19): a whole-cluster rule
-    # must NotIn every namespace called exactly one of floorNamespaces or
-    # starting with one of floorPrefixes ("huddle" covers the old Huddle
-    # and every huddle-go namespace, "proj-" the old Huddle's per-project
-    # ones). A namespace-only or Service peer is held to the core below, not to
-    # the whole floor (IMM-2914): the floor is grantable, the core is not.
+    # A namespace-only or Service peer is held to the core below, not to the
+    # whole hard floor (IMM-2914): the floor is grantable, the core is not.
     # kube-dns (kube-system) and the hub keep their own literal branches below.
-    - name: floorNamespaces
-      expression: "['kube-system', 'kube-public', 'kube-node-lease', 'ingress-nginx', 'registry', 'woodpecker', 'argocd', 'longhorn-system', 'crossplane-system', 'cilium-secrets', 'common-secrets', 'pai']"
-    - name: floorPrefixes
-      expression: "['huddle', 'proj-']"
+    # The whole-network rule (IMM-3114) names no namespace, so the floor's
+    # own list is no longer a variable here.
     # The core of the floor (IMM-2914, ADR 0002 D1 and 3.2, owner 2026-11-30):
     # the namespaces no project may EVER reach, not even by a grant. The rest
-    # of the floor (floorNamespaces and floorPrefixes less the core) is
+    # of the floor (the egress package's floor less the core) is
     # grantable: the global Admin can give one project a namespace-only peer or
     # a Service peer in it, and admission admits that shape for any namespace
     # outside the core, because admission cannot see who granted what. The core
@@ -619,9 +615,7 @@ spec:
     # starting proj- (other projects' sessions), ingress-nginx (it forwards by
     # Host header to every Ingress, Huddle Go's own included) and cilium-secrets and
     # common-secrets. corePrefixes is a prefix test, so a core namespace made
-    # after this is applied is covered. The whole-cluster NotIn peer below still
-    # excludes the whole floor (floorNamespaces and floorKnownPrefixed), granted
-    # or not: a grant is its own extra rule.
+    # after this is applied is covered.
     - name: coreNamespaces
       expression: "['ingress-nginx', 'cilium-secrets', 'common-secrets']"
     - name: corePrefixes
@@ -637,15 +631,6 @@ spec:
       expression: "'${HUDDLE_HOST_IP}/32'"
     - name: apiserverPort
       expression: "6443"
-    # The namespaces matching floorPrefixes that exist today (2026-11-24,
-    # IMM-2761): admission cannot match a prefix against a NotIn list, so a
-    # whole-cluster rule must name each of these as well as floorNamespaces,
-    # or a compromised API could send the exact names alone and reach the
-    # Huddle and project namespaces. A new prefixed namespace must be added
-    # here (deploy_agents_cel_test.go pins the manifests' own to it); one made
-    # after an admin applies this is covered by the API's per-launch list only.
-    - name: floorKnownPrefixed
-      expression: "['huddle', 'huddle-1812', 'huddle-test', 'huddle-go-dev', 'huddle-go-prod', 'huddle-go-agents', 'huddle-go-prod-agents', 'huddle-go-test', ${HUDDLE_PROJECT_NAMESPACES_CEL}]"
     # Matches a provider block admission refuses: private, loopback,
     # link-local, "this network", CGNAT (100.64.0.0/10), IETF protocol
     # assignments (192.0.0.0/24), benchmarking (198.18.0.0/15), multicast
@@ -738,7 +723,9 @@ spec:
     - expression: |-
         request.operation == 'DELETE' || (
           has(object.spec.egress) && object.spec.egress.all(r,
-            has(r.to) && size(r.to) == 1 &&
+            (!has(r.to) && !has(r.ports))
+            ||
+            (has(r.to) && size(r.to) == 1 &&
             (!has(r.ports) || (size(r.ports) >= 1 &&
               r.ports.all(p, (has(p.port) || has(r.to[0].ipBlock)) && has(p.protocol) && !has(p.endPort)))) &&
             (
@@ -809,18 +796,6 @@ spec:
                 !(r.to[0].namespaceSelector.matchLabels['kubernetes.io/metadata.name'] in variables.coreNamespaces) &&
                 !variables.corePrefixes.exists(f, r.to[0].namespaceSelector.matchLabels['kubernetes.io/metadata.name'].startsWith(f)))
               ||
-              (!has(r.ports) &&
-                !has(r.to[0].ipBlock) && !has(r.to[0].podSelector) &&
-                has(r.to[0].namespaceSelector) && !has(r.to[0].namespaceSelector.matchLabels) &&
-                has(r.to[0].namespaceSelector.matchExpressions) &&
-                size(r.to[0].namespaceSelector.matchExpressions) == 2 &&
-                r.to[0].namespaceSelector.matchExpressions.exists(x,
-                  x.key == 'kubernetes.io/metadata.name' && x.operator == 'NotIn' && has(x.values) &&
-                  variables.floorNamespaces.all(f, f in x.values) &&
-                  variables.floorKnownPrefixed.all(f, f in x.values)) &&
-                r.to[0].namespaceSelector.matchExpressions.exists(x,
-                  x.key == 'kubernetes.io/metadata.name' && x.operator == 'Exists' && !has(x.values)))
-              ||
               (has(r.ports) &&
                 has(r.to[0].ipBlock) &&
                 !has(r.to[0].namespaceSelector) && !has(r.to[0].podSelector) &&
@@ -853,8 +828,8 @@ spec:
                         [int(fa[1])].all(fp,
                           !(cp >= fp && cv / variables.pow2[32 - fp] == fv / variables.pow2[32 - fp]) &&
                           (!(fp > cp && fv / variables.pow2[32 - cp] == cv / variables.pow2[32 - cp]) || f in ex))))))))))))))
-            )))
-      message: a harness network policy may only allow egress to kube-dns on 53, the hub (huddle-go-api pods in huddle-go-prod) on one TCP port, external provider blocks (IPv4 outside the private, loopback, link-local, CGNAT, benchmarking, multicast and reserved ranges, at least /16; IPv6 global unicast 2000::/3 excluding 6to4 and Teredo, at least /32) on one TCP port each, and the llama-swap endpoint (${HUDDLE_PROVIDER_IP}:9100), and the kube-apiserver (${HUDDLE_HOST_IP}:6443), and pods by a non-empty label selector in one named namespace outside the core of the hard floor on one numeric TCP port, and every pod of one named namespace outside the core of the hard floor (no pod selector, no ports), and every namespace with a namespace label except a NotIn list that names every exact floor namespace and every known prefixed one (no pod selector, no ports), and the IPv4 internet (0.0.0.0/0 less exactly the private, loopback, link-local, CGNAT, multicast, reserved and cluster blocks) on TCP 80 and 443, and a custom CIDR (IPv4 canonical, not inside the floor CIDRs and excepting every floor CIDR it contains; or IPv6 global unicast at /32 or narrower) with no ports, or up to 16 TCP or UDP ports
+            ))))
+      message: a harness network policy may only allow egress to kube-dns on 53, the hub (huddle-go-api pods in huddle-go-prod) on one TCP port, external provider blocks (IPv4 outside the private, loopback, link-local, CGNAT, benchmarking, multicast and reserved ranges, at least /16; IPv6 global unicast 2000::/3 excluding 6to4 and Teredo, at least /32) on one TCP port each, and the llama-swap endpoint (${HUDDLE_PROVIDER_IP}:9100), and the kube-apiserver (${HUDDLE_HOST_IP}:6443), and pods by a non-empty label selector in one named namespace outside the core of the hard floor on one numeric TCP port, and every pod of one named namespace outside the core of the hard floor (no pod selector, no ports), and the whole network (one rule with no to and no ports, every destination on every port), and the IPv4 internet (0.0.0.0/0 less exactly the private, loopback, link-local, CGNAT, multicast, reserved and cluster blocks) on TCP 80 and 443, and a custom CIDR (IPv4 canonical, not inside the floor CIDRs and excepting every floor CIDR it contains; or IPv6 global unicast at /32 or narrower) with no ports, or up to 16 TCP or UDP ports
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

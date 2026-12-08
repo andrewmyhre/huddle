@@ -25,8 +25,8 @@ import (
 // A project's egress allow-list (IMM-2464, ADR 0002 3.1, D6 and D7). Nothing
 // in the cluster is reachable from a project's harness pods until an
 // Organization Admin adds it here: a whole namespace (one rule, every pod on
-// every port, IMM-2761), the whole cluster less the hard floor (one rule,
-// IMM-2761), a custom CIDR with optional ports (one ipBlock rule, IMM-2762)
+// every port, IMM-2761), the whole network with no restriction at all (one
+// allow-all rule, IMM-2761 and IMM-3114), a custom CIDR with optional ports (one ipBlock rule, IMM-2762)
 // or one Service (every selectable port of it, or one). Every member reads the list
 // (ProjectEgress: Read); only an Organization Admin or Owner adds or
 // removes (ProjectEgress: Create, Delete).
@@ -54,8 +54,11 @@ const maxProjectEgress = 64
 const (
 	egressKindNamespace = "namespace"
 	egressKindService   = "service"
-	// egressKindCluster is the whole-cluster entry (IMM-2761): every
-	// namespace outside the hard floor. It has no namespace.
+	// egressKindCluster is the whole-network entry (IMM-2761, made a true
+	// allow-all by IMM-3114): every destination, Huddle's own namespaces,
+	// other projects', the system namespaces, the nodes, the LAN and the
+	// internet. It has no namespace. The stored name is kept from when it
+	// meant the whole cluster less the floor.
 	egressKindCluster = "cluster"
 	// egressKindCIDR is a custom CIDR rule (IMM-2762, ADR 0002 3.2): one
 	// ipBlock, with an optional protocol and port list. It needs no
@@ -118,7 +121,7 @@ func (s pgEgressStore) inTx(ctx context.Context, fn func(projectEgressTx) error)
 // ProjectEgressEntry is one entry of a project's allow-list.
 type ProjectEgressEntry struct {
 	ID        string    `json:"id" format:"uuid"`
-	Kind      string    `json:"kind" enum:"namespace,service,cluster,cidr" doc:"namespace: every pod on every port in the namespace, one rule. service: the Service's selectable ports, or one. cluster: every namespace outside the hard floor, one rule; no namespace. cidr: one ipBlock rule to a CIDR outside the cluster, less the cluster's own ranges."`
+	Kind      string    `json:"kind" enum:"namespace,service,cluster,cidr" doc:"namespace: every pod on every port in the namespace, one rule. service: the Service's selectable ports, or one. cluster: the whole network with no restrictions, one allow-all rule (every namespace, Huddle's own and other projects' included, the nodes and control plane, the LAN and the internet); no namespace. Only an Organization Admin or Owner adds it. cidr: one ipBlock rule to a CIDR outside the cluster, less the cluster's own ranges."`
 	Namespace string    `json:"namespace" doc:"Empty for a cluster entry."`
 	Service   string    `json:"service,omitempty" doc:"The Service's name; absent for a namespace or cluster entry."`
 	Port      int32     `json:"port,omitempty" doc:"The Service's own port number (not the target port); absent for every selectable port of the Service, and for a namespace entry."`
@@ -663,7 +666,7 @@ func (a *ProjectEgressAPI) LaunchEgress(ctx context.Context, project pgtype.UUID
 		for _, r := range res.OverCap {
 			switch {
 			case r.Cluster:
-				parts = append(parts, "the whole cluster")
+				parts = append(parts, "the whole network")
 			case r.Whole:
 				parts = append(parts, floorLabel(r.Floor)+"namespace "+r.Namespace)
 			default:
@@ -677,7 +680,7 @@ func (a *ProjectEgressAPI) LaunchEgress(ctx context.Context, project pgtype.UUID
 	out := cidrs
 	for _, r := range res.Rules {
 		out = append(out, runtime.ServiceEndpoint{Namespace: r.Namespace, Selector: r.Selector, Port: r.Port,
-			Whole: r.Whole, Cluster: r.Cluster, Except: r.Except, Floor: r.Floor})
+			Whole: r.Whole, Cluster: r.Cluster, Floor: r.Floor})
 	}
 	return EgressLaunch{Rules: out, Notices: notices, Services: serviceFacts(res.Services(len(res.Rules)))}, nil
 }
