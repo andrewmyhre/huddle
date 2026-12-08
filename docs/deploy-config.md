@@ -62,6 +62,15 @@ deleted in Woodpecker: `huddle_go_host_ip`, `huddle_go_node_cidrs`,
 and the dev and prod deployer and files-deployer tokens. Without the registry
 secret a build step stops with `REGISTRY is empty or the placeholder unset`.
 
+## Session and project volume storage class (IMM-3134)
+
+Two settings choose the class of the volumes that hold session data:
+
+- Project sessions claim: `api.volumes.sessionsStorageClass` (env `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS`), default `longhorn`.
+- Session repository workspace (`session-<uuid>-repos`): `api.volumes.repoWorkspaceClass` and `repoWorkspaceSize` (env `HUDDLE_REPO_WORKSPACE_CLASS`, `HUDDLE_REPO_WORKSPACE_SIZE`), defaults `longhorn` and `10Gi`. The GitHub integration's global config values `repo_workspace_class` and `repo_workspace_size` win when set.
+
+Class notes: `fast` is node-local (local-path) and pins every pod that mounts the volume to one node. `nfs` is a network class with reclaim policy Retain. `longhorn` is a network class with reclaim policy Delete, ReadWriteOnce, not node-pinned; it must exist in the cluster (it is also the class the agents admission policy allows). Existing volumes keep their class; only new claims (new projects, new sessions) get the new default.
+
 ## Harness CLI image (IMM-3086)
 
 `build-harness-cli` (after `build-harness-claude`, main push only) builds

@@ -72,8 +72,12 @@ api:
     filesStorageClass: nfs
     filesAccessMode: ReadWriteMany
     filesSize: 5Gi
-    sessionsStorageClass: fast
+    sessionsStorageClass: longhorn
     sessionsSize: 1Gi
+    # Default class and size of a session's repository workspace claim; the
+    # GitHub integration's repo_workspace_class and repo_workspace_size win.
+    repoWorkspaceClass: longhorn
+    repoWorkspaceSize: 10Gi
   # Harness pods. The prefix names the harness image repositories
   # (<registry>/<prefix>claude, <prefix>cli and <prefix><type>).
   harnessImagePrefix: huddle-go-harness-
