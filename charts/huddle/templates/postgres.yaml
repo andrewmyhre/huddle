@@ -1,0 +1,68 @@
+{{- if .Values.postgres.enabled }}
+{{- $ns := .Release.Namespace -}}
+{{- $p := .Values.postgres -}}
+# Postgres for huddle-go. The data lives on a PersistentVolumeClaim, so Casbin
+# policy and app data survive a pod restart. ClusterIP only.
+#
+# The claim name (postgres-data) and the Deployment's selector (app: postgres,
+# immutable once created) must not change: Argo adopts the existing volume at
+# cutover (IMM-3123), and a different selector would fail its sync.
+#
+# The container runs as the image's entrypoint, which starts as root and drops
+# to the postgres user. Forcing runAsUser here would need fsGroup to fix the
+# volume's ownership, and the local-path provisioner's hostPath volumes ignore
+# fsGroup, so initdb would fail on a root-owned directory.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: {{ $ns }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $p.persistence.storageClass }}
+  resources:
+    requests: { storage: {{ $p.persistence.size }} }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: {{ $ns }}
+  labels: { {{ include "huddle.partOf" . }} }
+spec:
+  replicas: 1
+  # Recreate: two pods must never share one data directory.
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: {{ $p.image }}
+          env:
+            - { name: POSTGRES_USER, value: {{ $p.user }} }
+            - { name: POSTGRES_DB, value: {{ $p.database }} }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.services.name }}, key: postgres-password } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", {{ $p.user | quote }}, "-d", {{ $p.database | quote }}] }
+            periodSeconds: 5
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: postgres-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: {{ $ns }}
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432, targetPort: 5432 }]
+{{- end }}

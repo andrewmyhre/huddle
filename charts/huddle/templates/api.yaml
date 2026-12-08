@@ -10,8 +10,26 @@
 {{- $s := .Values.secrets -}}
 {{- $agents := .Values.agentsNamespace -}}
 {{- $pgHost := default (printf "postgres.%s.svc.cluster.local" $ns) $a.database.host -}}
+{{- $pgPort := "5432" -}}
+{{- $pgUser := $a.database.user -}}
+{{- $pgName := $a.database.name -}}
+{{- $pgSSL := "disable" -}}
+{{- if not .Values.postgres.enabled -}}
+{{- $x := .Values.postgres.external -}}
+{{- $pgHost = required "postgres.external.host is required when postgres.enabled is false" $x.host -}}
+{{- $pgPort = toString $x.port -}}
+{{- $pgUser = $x.user -}}
+{{- $pgName = $x.database -}}
+{{- $pgSSL = $x.sslmode -}}
+{{- end -}}
 {{- $redisAddr := default (printf "redis.%s.svc.cluster.local:6379" $ns) $a.redis.addr -}}
+{{- if not .Values.redis.enabled -}}
+{{- $redisAddr = required "redis.external.addr is required when redis.enabled is false" .Values.redis.external.addr -}}
+{{- end -}}
 {{- $broker := default (printf "http://huddle-files.%s.svc.cluster.local" $agents) $a.filesBrokerURL -}}
+{{- if not .Values.filesBroker.enabled -}}
+{{- $broker = required "filesBroker.external.url is required when filesBroker.enabled is false" .Values.filesBroker.external.url -}}
+{{- end -}}
 {{- $prefix := printf "%s/%s" $reg $a.harnessImagePrefix -}}
 {{- $types := list -}}
 {{- range .Values.catalogImages -}}
@@ -56,7 +74,7 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $s.services.name }}, key: postgres-password } }
             # $(POSTGRES_PASSWORD) is expanded by the kubelet from the entry above.
             - name: HUDDLE_DATABASE_DSN
-              value: postgres://{{ $a.database.user }}:$(POSTGRES_PASSWORD)@{{ $pgHost }}:5432/{{ $a.database.name }}?sslmode=disable
+              value: postgres://{{ $pgUser }}:$(POSTGRES_PASSWORD)@{{ $pgHost }}:{{ $pgPort }}/{{ $pgName }}?sslmode={{ $pgSSL }}
             - { name: HUDDLE_REDIS_ADDR, value: {{ $redisAddr | quote }} }
             - name: HUDDLE_REDIS_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ $s.services.name }}, key: redis-password } }
