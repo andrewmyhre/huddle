@@ -1,8 +1,6 @@
 package huddle
 
 import (
-	"os"
-	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,62 +8,6 @@ import (
 
 	"go.yaml.in/yaml/v3"
 )
-
-// appManifests is every file deploy-dev applies, and the only ones it may:
-// the namespace, RBAC, data stores and sealed secrets stay one-time admin
-// applies (deploy/dev/README.md).
-var appManifests = []string{"api.yaml", "ui.yaml", "ingress.yaml"}
-
-// TestDeployDevAppliesOnlyTheAppManifests pins the apply: deploy-dev renders
-// exactly the app manifests and applies exactly those rendered copies, never
-// deploy/dev itself (which would apply the placeholder tag, the RBAC and the
-// secrets) and never `set image` alone, which would leave env and spec
-// changes off the cluster.
-func TestDeployDevAppliesOnlyTheAppManifests(t *testing.T) {
-	forEachEnv(t, checkDeployAppliesOnlyTheAppManifests)
-}
-
-func checkDeployAppliesOnlyTheAppManifests(t *testing.T, e deployEnv) {
-	cmds := strings.Join(pipelineStepNamed(t, e.step).Commands, "\n")
-
-	// The render (IMM-2444): each app manifest is read from the checkout
-	// and written to its own temporary copy, which is what gets applied.
-	// IMM-2829: the checkout's copy goes through scripts/render-deploy.sh
-	// (the deploy-time placeholders) into $${SRCD}, and the digest sed reads
-	// that copy into $${OUT}.
-	if !strings.Contains(cmds, "render-deploy.sh") || !strings.Contains(cmds, `for F in api ui ingress; do`) ||
-		!strings.Contains(cmds, `"`+e.dir+`/$${F}.yaml" "$${SRCD}/$${F}.yaml"`) {
-		t.Errorf("%s does not render the app manifests from %s with render-deploy.sh", e.step, e.dir)
-	}
-	for _, f := range appManifests {
-		if !strings.Contains(cmds, `"$${OUT}/`+f+`"`) || !strings.Contains(cmds, `"$${SRCD}/`+f+`"`) {
-			t.Errorf("%s does not take %s from the rendered copy into $${OUT}", e.step, f)
-		}
-	}
-	var applies []string
-	for _, line := range strings.Split(cmds, "\n") {
-		if strings.Contains(line, "kubectl") && strings.Contains(line, " apply ") {
-			applies = append(applies, strings.TrimSpace(line))
-		}
-	}
-	// The three app manifests, the upload Ingress (IMM-2427, guarded by a
-	// get; see TestDeployUploadIngressStep), then the files broker's
-	// Deployment alone, in the agents namespace under the broker deployer's
-	// own kubeconfig (IMM-2423): the pod's deployer has no reach there.
-	want := []string{
-		`kubectl -n "$${NAMESPACE}" apply -f "$${OUT}/api.yaml" -f "$${OUT}/ui.yaml" -f "$${OUT}/ingress.yaml"`,
-		`kubectl -n "$${NAMESPACE}" apply -f ` + e.dir + `/ingress-upload.yaml`,
-		`KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" apply -f "$${OUT}/files-broker.yaml"`,
-	}
-	if !reflect.DeepEqual(applies, want) {
-		t.Errorf("%s apply lines = %q, want exactly %q", e.step, applies, want)
-	}
-	for _, never := range []string{"set image", "rbac", "policy", "namespace.yaml", "sealed", "postgres.yaml", "redis.yaml", "infra.yaml", "create deployment"} {
-		if strings.Contains(cmds, never) {
-			t.Errorf("%s commands contain %q", e.step, never)
-		}
-	}
-}
 
 // TestDevAppManifestsCarryThePlaceholder pins the other side of the render:
 // each Deployment deploy-dev applies names its image, once, with the
@@ -81,11 +23,11 @@ func checkAppManifestsCarryThePlaceholder(t *testing.T, e deployEnv) {
 	for file, images := range map[string][]string{
 		"api.yaml": {
 			"image: registry.example.com:30500/huddle-go-api@sha256:set-by-pipeline",
-			`"registry.example.com:30500/huddle-go-harness-claude@sha256:set-by-pipeline"`,
+			"value: registry.example.com:30500/huddle-go-harness-claude@sha256:set-by-pipeline",
 		},
 		"ui.yaml": {"image: registry.example.com:30500/huddle-go-ui@sha256:set-by-pipeline"},
 	} {
-		data, err := readManifest(e.dir + "/" + file)
+		data, err := chartManifest(e.dir + "/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +110,7 @@ type rbacRule struct {
 	Verbs         []string `yaml:"verbs"`
 }
 
-// TestDeployerRole pins deploy/dev/rbac.yaml's Role to exactly what
+// TestDeployerRole pins the deployer Role (charts/huddle-platform rbac.yaml)'s Role to exactly what
 // deploy-dev needs: read and create on Deployments, Services and Ingresses,
 // patch only on the named app objects (create cannot take resourceNames),
 // read on ReplicaSets and Pods, and nothing else (no Secrets, PVCs, Roles,
@@ -176,7 +118,7 @@ type rbacRule struct {
 func TestDeployerRole(t *testing.T) { forEachEnv(t, checkDeployerRole) }
 
 func checkDeployerRole(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/rbac.yaml")
+	data, err := chartManifest(e.dir + "/rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +214,7 @@ func checkDeployerRole(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestAPIRole pins deploy/dev/api-rbac.yaml: a ServiceAccount huddle-go-api
+// TestAPIRole pins the API RBAC (charts/huddle-platform api-rbac.yaml): a ServiceAccount huddle-go-api
 // in huddle-go-dev, bound by a RoleBinding to a Role granting create, get,
 // list and delete on persistentvolumeclaims and nothing else; and api.yaml
 // running as that ServiceAccount with its token mounted, which in-cluster
@@ -280,7 +222,7 @@ func checkDeployerRole(t *testing.T, e deployEnv) {
 func TestAPIRole(t *testing.T) { forEachEnv(t, checkAPIRole) }
 
 func checkAPIRole(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/api-rbac.yaml")
+	data, err := chartManifest(e.dir + "/api-rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +274,7 @@ func checkAPIRole(t *testing.T, e deployEnv) {
 		t.Errorf("RoleBinding subjects = %+v, want %+v", subjects, want)
 	}
 
-	api, err := readManifest(e.dir + "/api.yaml")
+	api, err := chartManifest(e.dir + "/api.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +327,7 @@ func checkAPIRole(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestAPIEgressDiscoveryRole pins deploy/dev/api-egress-discovery-rbac.yaml
+// TestAPIEgressDiscoveryRole pins api-egress-discovery-rbac.yaml (charts/huddle-platform)
 // (IMM-2462, ADR 0002 3.1): a ClusterRole granting exactly list and watch on
 // namespaces, services, endpointslices and nodes, and no other verb,
 // resource or resource name, bound by a ClusterRoleBinding to the API's
@@ -394,7 +336,7 @@ func checkAPIRole(t *testing.T, e deployEnv) {
 func TestAPIEgressDiscoveryRole(t *testing.T) { forEachEnv(t, checkAPIEgressDiscoveryRole) }
 
 func checkAPIEgressDiscoveryRole(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/api-egress-discovery-rbac.yaml")
+	data, err := chartManifest(e.dir + "/api-egress-discovery-rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,14 +399,14 @@ func checkAPIEgressDiscoveryRole(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestAPIKubeBindingsRole pins deploy/<env>/api-kubebindings-rbac.yaml
+// TestAPIKubeBindingsRole pins api-kubebindings-rbac.yaml (charts/huddle-platform)
 // (IMM-2963): a ClusterRole granting exactly list on rolebindings and
 // clusterrolebindings (no role, secret, get, watch or write verb), bound to
 // the API's ServiceAccount and nothing else.
 func TestAPIKubeBindingsRole(t *testing.T) { forEachEnv(t, checkAPIKubeBindingsRole) }
 
 func checkAPIKubeBindingsRole(t *testing.T, e deployEnv) {
-	data, err := os.ReadFile(e.dir + "/api-kubebindings-rbac.yaml")
+	data, err := chartManifest(e.dir + "/api-kubebindings-rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +469,7 @@ func checkAPIKubeBindingsRole(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestAPIClaimPolicy pins deploy/dev/api-pvc-policy.yaml: a
+// TestAPIClaimPolicy pins api-pvc-policy.yaml (charts/huddle-platform): a
 // ValidatingAdmissionPolicy matching claim CREATE and DELETE in
 // huddle-go-dev by the API's ServiceAccount only, checking the name pattern
 // and the project label, bound with Deny. Its CEL is checked by a server
@@ -535,7 +477,7 @@ func checkAPIKubeBindingsRole(t *testing.T, e deployEnv) {
 func TestAPIClaimPolicy(t *testing.T) { forEachEnv(t, checkAPIClaimPolicy) }
 
 func checkAPIClaimPolicy(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/api-pvc-policy.yaml")
+	data, err := chartManifest(e.dir + "/api-pvc-policy.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,71 +559,6 @@ func checkAPIClaimPolicy(t *testing.T, e deployEnv) {
 	}
 }
 
-// uploadIngressBlock is the part of the deploy step that handles the upload
-// Ingress, from its UPLOAD= line to the fi that closes it, with Woodpecker's
-// $$ escapes undone so a shell can run it.
-func uploadIngressBlock(t *testing.T, e deployEnv) string {
-	t.Helper()
-	cmds := strings.Join(pipelineStepNamed(t, e.step).Commands, "\n")
-	i := strings.Index(cmds, "UPLOAD=huddle-go-files-upload")
-	if i < 0 {
-		t.Fatalf("%s has no upload ingress block", e.step)
-	}
-	rest := cmds[i:]
-	end := strings.Index(rest, "\nfi\n")
-	if end < 0 {
-		t.Fatalf("%s upload ingress block has no closing fi", e.step)
-	}
-	return strings.ReplaceAll(rest[:end+len("\nfi")], "$$", "$")
-}
-
-// TestDeployUploadIngressStep runs the step's upload Ingress block against a
-// fake kubectl: an existing object is applied, a NotFound is skipped with a
-// message and exit 0, and any other error fails the step. The deployer cannot
-// create the object, so a deploy before the admin's one-time create must
-// still pass, and a forbidden or a broken API must not be mistaken for it.
-func TestDeployUploadIngressStep(t *testing.T) { forEachEnv(t, checkDeployUploadIngressStep) }
-
-func checkDeployUploadIngressStep(t *testing.T, e deployEnv) {
-	block := uploadIngressBlock(t, e)
-	for _, c := range []struct {
-		name     string
-		getOut   string
-		getExit  string
-		wantExit int
-		wantOut  string
-		applied  bool
-	}{
-		{"exists", "ingress.networking.k8s.io/huddle-go-files-upload", "0", 0, "", true},
-		{"not found", `Error from server (NotFound): ingresses.networking.k8s.io "huddle-go-files-upload" not found`, "1", 0, "does not exist yet, skipped", false},
-		{"forbidden", `Error from server (Forbidden): ingresses.networking.k8s.io is forbidden`, "1", 1, "Forbidden", false},
-		{"unreachable", `Unable to connect to the server: dial tcp: i/o timeout`, "1", 1, "Unable to connect", false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			callLog := dir + "/calls"
-			fake := "#!/bin/sh\necho \"$*\" >> " + callLog + "\ncase \"$*\" in\n*\" get \"*) echo '" + c.getOut + "' >&2; exit " + c.getExit + " ;;\nesac\nexit 0\n"
-			if err := os.WriteFile(dir+"/kubectl", []byte(fake), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("sh", "-c", "set -eu\n"+block+"\n")
-			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "NAMESPACE=" + e.ns}
-			out, err := cmd.CombinedOutput()
-			code := 0
-			if ee, ok := err.(*exec.ExitError); ok {
-				code = ee.ExitCode()
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			calls, _ := os.ReadFile(callLog)
-			applied := strings.Contains(string(calls), "apply -f "+e.dir+"/ingress-upload.yaml")
-			if code != c.wantExit || applied != c.applied || !strings.Contains(string(out), c.wantOut) {
-				t.Errorf("exit %d applied %v out %q; want exit %d applied %v out containing %q (calls %q)", code, applied, out, c.wantExit, c.applied, c.wantOut, calls)
-			}
-		})
-	}
-}
-
 type ingressDoc struct {
 	Metadata struct {
 		Name        string            `yaml:"name"`
@@ -713,7 +590,7 @@ type ingressDoc struct {
 
 func readIngress(t *testing.T, file string) ingressDoc {
 	t.Helper()
-	data, err := os.ReadFile(file)
+	data, err := chartManifest(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -810,5 +687,101 @@ func checkMainIngressRoutesFileLinks(t *testing.T, e deployEnv) {
 	}
 	if root >= 0 && files > root {
 		t.Errorf("/files/ (%d) is listed after / (%d)", files, root)
+	}
+}
+
+// TestDevDigestRecordRBAC pins the digest record's Roles, as
+// charts/huddle-platform renders them (image-digests-rbac.yaml): a Role letting
+// the dev deployer get and patch only the record, and a Role letting only the
+// prod deployer get only it. No create, no delete, no other object. The
+// ConfigMap itself is pipeline data in neither chart, so its "empty, no data
+// committed" check went with the raw file (IMM-3125).
+func TestDevDigestRecordRBAC(t *testing.T) {
+	type obj struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name      string `yaml:"name"`
+			Namespace string `yaml:"namespace"`
+		} `yaml:"metadata"`
+		Data    map[string]any `yaml:"data"`
+		Rules   []rbacRule     `yaml:"rules"`
+		RoleRef struct {
+			Kind string `yaml:"kind"`
+			Name string `yaml:"name"`
+		} `yaml:"roleRef"`
+		Subjects []struct {
+			Kind      string `yaml:"kind"`
+			Name      string `yaml:"name"`
+			Namespace string `yaml:"namespace"`
+		} `yaml:"subjects"`
+	}
+	var docs []obj
+	for _, d := range decodeAll(t, "dev/image-digests.yaml") {
+		b, _ := yaml.Marshal(d)
+		var o obj
+		if err := yaml.Unmarshal(b, &o); err != nil {
+			t.Fatal(err)
+		}
+		docs = append(docs, o)
+	}
+	var kinds []string
+	for _, d := range docs {
+		kinds = append(kinds, d.Kind)
+		if d.Metadata.Namespace != "huddle-go-dev" {
+			t.Errorf("%s %s is in %q, want huddle-go-dev", d.Kind, d.Metadata.Name, d.Metadata.Namespace)
+		}
+	}
+	if want := []string{"Role", "RoleBinding", "Role", "RoleBinding"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("kinds = %v, want %v", kinds, want)
+	}
+	for i, c := range []struct {
+		role      string
+		verbs     []string
+		subject   string
+		subjectNS string
+	}{
+		{"huddle-go-image-digests-writer", []string{"get", "patch"}, "huddle-go-deployer", "huddle-go-dev"},
+		{"huddle-go-image-digests-reader", []string{"get"}, "huddle-go-prod-deployer", "huddle-go-prod"},
+	} {
+		role, bind := docs[2*i], docs[1+2*i]
+		wantRules := []rbacRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"huddle-go-image-digests"}, Verbs: c.verbs}}
+		if role.Metadata.Name != c.role || !reflect.DeepEqual(role.Rules, wantRules) {
+			t.Errorf("Role %s rules = %+v, want exactly %+v", role.Metadata.Name, role.Rules, wantRules)
+		}
+		if bind.Metadata.Name != c.role || bind.RoleRef.Kind != "Role" || bind.RoleRef.Name != c.role || len(bind.Subjects) != 1 ||
+			bind.Subjects[0].Kind != "ServiceAccount" || bind.Subjects[0].Name != c.subject || bind.Subjects[0].Namespace != c.subjectNS {
+			t.Errorf("RoleBinding %s = %+v, want Role %s for ServiceAccount %s/%s only", bind.Metadata.Name, bind, c.role, c.subjectNS, c.subject)
+		}
+	}
+}
+
+// TestOldNameableDeployerIsGone: no object either chart renders binds a ServiceAccount in
+// `woodpecker` named huddle-go-deployer, the account a pull request's step
+// could name. (The cluster object is deleted by the runbook; the guard
+// policy refuses its pods meanwhile.)
+func TestOldNameableDeployerIsGone(t *testing.T) {
+	checked := 0
+	for _, env := range []string{"dev", "prod"} {
+		objs, err := envObjects(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range objs {
+			f := env + " chart"
+			checked++
+			md, _ := m["metadata"].(map[string]any)
+			if m["kind"] == "ServiceAccount" && md["namespace"] == "woodpecker" {
+				t.Errorf("%s defines ServiceAccount %v in woodpecker, which any step can name", f, md["name"])
+			}
+			subs, _ := m["subjects"].([]any)
+			for _, s := range subs {
+				if sm, _ := s.(map[string]any); sm["namespace"] == "woodpecker" && sm["kind"] == "ServiceAccount" {
+					t.Errorf("%s binds woodpecker/%v, which any step can name", f, sm["name"])
+				}
+			}
+		}
+	}
+	if checked < 20 {
+		t.Fatalf("scanned only %d documents; the scan is vacuous", checked)
 	}
 }

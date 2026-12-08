@@ -131,7 +131,7 @@ func TestAgentsPolicyAuthClaims(t *testing.T) {
 func TestAPIStorageClassRole(t *testing.T) { forEachEnv(t, checkAPIStorageClassRole) }
 
 func checkAPIStorageClassRole(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/api-storageclass-rbac.yaml")
+	data, err := chartManifest(e.dir + "/api-storageclass-rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

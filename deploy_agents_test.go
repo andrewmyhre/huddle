@@ -8,13 +8,13 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestAgentsRole pins deploy/dev/agents-rbac.yaml: a Role in
+// TestAgentsRole pins the agents-namespace Role charts/huddle-platform renders (agents-rbac.yaml): a Role in
 // huddle-go-agents with exactly the verbs the Kubernetes runtime driver and
 // volumes/ use, bound to the API's ServiceAccount in huddle-go-dev.
 func TestAgentsRole(t *testing.T) { forEachEnv(t, checkAgentsRole) }
 
 func checkAgentsRole(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/agents-rbac.yaml")
+	data, err := chartManifest(e.dir + "/agents-rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func checkAgentsRole(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestAgentsPolicy pins deploy/dev/agents-policy.yaml's match and bindings:
+// TestAgentsPolicy pins the agents policy (charts/huddle-platform agents-policy.yaml)'s match and bindings:
 // six Fail policies, each matching only huddle-go-agents, five of them only
 // the API's ServiceAccount and the fourth (the files guard, IMM-2424) only
 // everyone else, each bound with Deny. deploy_agents_cel_test.go evaluates
@@ -83,7 +83,7 @@ func checkAgentsRole(t *testing.T, e deployEnv) {
 func TestAgentsPolicy(t *testing.T) { forEachEnv(t, checkAgentsPolicy) }
 
 func checkAgentsPolicy(t *testing.T, e deployEnv) {
-	data, err := readManifest(e.dir + "/agents-policy.yaml")
+	data, err := chartManifest(e.dir + "/agents-policy.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
