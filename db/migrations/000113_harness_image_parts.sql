@@ -17,13 +17,13 @@
 -- The triple is unique: harness_images_name_unique already makes it so (one
 -- name has one split), and the index says it outright.
 ALTER TABLE harness_images ADD COLUMN registry text NOT NULL GENERATED ALWAYS AS (
-    CASE WHEN builtin THEN '' ELSE COALESCE(substring(name FROM '^([^/]+)/[^:]+:[^:/]+$'), '') END
+    CASE WHEN builtin THEN '' ELSE COALESCE(substring(name FROM '^([^/]+)/[^:@]+:[^:/]+$'), '') END
 ) STORED;
 ALTER TABLE harness_images ADD COLUMN repository text NOT NULL GENERATED ALWAYS AS (
-    CASE WHEN builtin THEN name ELSE COALESCE(substring(name FROM '^[^/]+/([^:]+):[^:/]+$'), name) END
+    CASE WHEN builtin THEN name ELSE COALESCE(substring(name FROM '^[^/]+/([^:@]+):[^:/]+$'), name) END
 ) STORED;
 ALTER TABLE harness_images ADD COLUMN tag text NOT NULL GENERATED ALWAYS AS (
-    CASE WHEN builtin THEN '' ELSE COALESCE(substring(name FROM '^[^/]+/[^:]+:([^:/]+)$'), '') END
+    CASE WHEN builtin THEN '' ELSE COALESCE(substring(name FROM '^[^/]+/[^:@]+:([^:/]+)$'), '') END
 ) STORED;
 CREATE UNIQUE INDEX harness_images_tag_unique ON harness_images (registry, repository, tag);
 

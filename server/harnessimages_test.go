@@ -1202,6 +1202,18 @@ func TestHarnessImagePatchName(t *testing.T) {
 	if rec := rig.do(t, http.MethodPatch, path, jsonBody(parts("coding", map[string]any{"reference": testImagePrefix + "coding" + testDigest2}))); rec.Code != http.StatusOK {
 		t.Errorf("a rename with a reference in the new repository = %d: %s", rec.Code, rec.Body)
 	}
+	// A legacy row whose name is no tag reference (000110 leaves untyped rows
+	// so) keeps its name through a description or resources edit.
+	legacy, err := newUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
+	rig.store.state.images = append(rig.store.state.images, withParts(sqlc.HarnessImage{ID: legacy, Name: "legacy-label", Reference: testImagePrefix + "legacy" + testDigest, CreatedBy: "system", UpdatedBy: "system", CreatedAt: now, UpdatedAt: now}))
+	lpath := strings.Replace(AdminImagePath, "{imageID}", uuidString(legacy), 1)
+	if rec := rig.do(t, http.MethodPatch, lpath, jsonBody(map[string]any{"description": "kept", "memory_limit": "1Gi"})); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"legacy-label"`) {
+		t.Errorf("a description and resources patch of a legacy row = %d: %s", rec.Code, rec.Body)
+	}
 	stock := strings.Replace(AdminImagePath, "{imageID}", StockImageID, 1)
 	if rec := rig.do(t, http.MethodPatch, stock, jsonBody(map[string]any{"name": "Stock harness"})); rec.Code != http.StatusOK {
 		t.Errorf("renaming the stock image to a label = %d: %s", rec.Code, rec.Body)

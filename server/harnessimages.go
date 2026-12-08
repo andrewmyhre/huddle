@@ -756,14 +756,24 @@ func (a *HarnessImageAPI) Patch(ctx context.Context, in *PatchHarnessImageInput)
 	// stock image is left to the transaction: its name is a label, and it has
 	// no registry, tag or reference to set.
 	checked := ""
-	if b.Reference.Sent || b.Registry.Sent || b.Name.Sent || b.Tag.Sent {
+	// The tag only changes when a part of it is sent: a legacy row whose name
+	// is no tag reference (left so by 000110 until an Admin edits it) keeps it
+	// through a description, resources or reference edit.
+	partSent := b.Registry.Sent || b.Name.Sent || b.Tag.Sent
+	tagOf := func(r sqlc.HarnessImage) imageTag {
+		if partSent {
+			return nextTag(r)
+		}
+		return rowTag(r)
+	}
+	if b.Reference.Sent || partSent {
 		cur, err := a.store.GetHarnessImage(ctx, id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errNoSuchImage()
 		} else if err != nil {
 			return nil, a.internal(ctx, "read harness image", err)
 		}
-		t, ref := nextTag(cur), cur.Reference
+		t, ref := tagOf(cur), cur.Reference
 		if b.Reference.Sent {
 			ref = b.Reference.Value
 		}
@@ -805,7 +815,7 @@ func (a *HarnessImageAPI) Patch(ctx context.Context, in *PatchHarnessImageInput)
 				next.Name = b.Name.Value
 				changes = append(changes, "name "+old.Name+" -> "+next.Name)
 			}
-		} else if was, t := rowTag(old), nextTag(old); t != was {
+		} else if was, t := rowTag(old), tagOf(old); t != was {
 			if checked != old.Name {
 				return huma.Error409Conflict("the image changed while its tag was being checked; try again")
 			}
