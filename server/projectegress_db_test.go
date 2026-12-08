@@ -150,6 +150,14 @@ func TestProjectEgressOverPostgres(t *testing.T) {
 			t.Errorf("add cidr %+v succeeded, want a duplicate or floor refusal", c)
 		}
 	}
+	// The whole-network row added above covers everything (IMM-3114): the
+	// launch carries it alone. Without it, the CIDR rules are built.
+	if rules, _, err := a.LaunchServiceEgress(ctx, project); err != nil || len(rules) != 1 || !rules[0].Cluster {
+		t.Errorf("launch with the whole-network row = %+v, %v; want that one rule", rules, err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM project_egress WHERE project_id = $1 AND kind = 'cluster'", project); err != nil {
+		t.Fatal(err)
+	}
 	rules, _, err := a.LaunchServiceEgress(ctx, project)
 	if err != nil {
 		t.Fatal(err)
