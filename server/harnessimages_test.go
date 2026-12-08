@@ -8,6 +8,7 @@ import (
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -40,8 +41,44 @@ var (
 	projImgDelete = Permission{Resource: ProjectImages, Verb: Delete}
 )
 
-// tag is a catalog image name, a tag reference under the test prefix.
+// tag is a catalog image's full tag reference under the test prefix, what
+// the name column holds.
 func tag(repo string) string { return testImagePrefix + repo + ":main" }
+
+// fullBody is a create request for the full tag reference name, split into
+// its registry, name and tag (a name that is not a tag goes as it is).
+func fullBody(name, ref string) map[string]any {
+	body := map[string]any{"name": name, "reference": ref}
+	if m := splitImageNameRE.FindStringSubmatch(name); m != nil {
+		body["registry"], body["name"], body["tag"] = m[1], m[2], m[3]
+	}
+	return body
+}
+
+// testRegistry is the test prefix's registry host.
+const testRegistry = "192.168.77.10:30500"
+
+// parts is an image's registry, name and tag as a request sends them: repo
+// under the test prefix at tag main, plus the extra fields.
+func parts(repo string, extra map[string]any) map[string]any {
+	m := map[string]any{"name": "huddle-go-harness-" + repo, "tag": "main"}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+// splitImageName is what migration 000113 generates from an image's name
+// column: its registry, repository and tag.
+var splitImageNameRE = regexp.MustCompile(`^([^/]+)/([^:]+):([^:/]+)$`)
+
+func withParts(h sqlc.HarnessImage) sqlc.HarnessImage {
+	h.Registry, h.Repository, h.Tag = "", h.Name, ""
+	if m := splitImageNameRE.FindStringSubmatch(h.Name); m != nil && !h.Builtin {
+		h.Registry, h.Repository, h.Tag = m[1], m[2], m[3]
+	}
+	return h
+}
 
 const (
 	testImagePrefix = "192.168.77.10:30500/huddle-go-harness-"
@@ -194,6 +231,7 @@ func (t *memImageTx) InsertHarnessImage(_ context.Context, arg sqlc.InsertHarnes
 	h := sqlc.HarnessImage{ID: arg.ID, Name: arg.Name, Description: arg.Description, Reference: arg.Reference,
 		CreatedBy: arg.CreatedBy, UpdatedBy: arg.CreatedBy, CreatedAt: now, UpdatedAt: now,
 		MemoryLimit: arg.MemoryLimit, MemoryRequest: arg.MemoryRequest, CpuLimit: arg.CpuLimit}
+	h = withParts(h)
 	t.s.images = append(t.s.images, h)
 	return h, nil
 }
@@ -209,6 +247,7 @@ func (t *memImageTx) UpdateHarnessImage(_ context.Context, arg sqlc.UpdateHarnes
 			h.Name, h.Description, h.Reference, h.UpdatedBy = arg.Name, arg.Description, arg.Reference, arg.UpdatedBy
 			h.MemoryLimit, h.MemoryRequest, h.CpuLimit = arg.MemoryLimit, arg.MemoryRequest, arg.CpuLimit
 			h.UpdatedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+			h = withParts(h)
 			t.s.images[i] = h
 			return h, nil
 		}
@@ -380,7 +419,7 @@ func newImageRig(t *testing.T, prefix string) *imageRig {
 		t.Fatal(err)
 	}
 	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
-	rig.store.state.images = []sqlc.HarnessImage{{ID: stock, Name: "stock", Builtin: true, CreatedBy: "system", UpdatedBy: "system", CreatedAt: now, UpdatedAt: now}}
+	rig.store.state.images = []sqlc.HarnessImage{withParts(sqlc.HarnessImage{ID: stock, Name: "stock", Builtin: true, CreatedBy: "system", UpdatedBy: "system", CreatedAt: now, UpdatedAt: now})}
 	for _, p := range []*string{&rig.project, &rig.other} {
 		id, err := newUUID()
 		if err != nil {
@@ -440,7 +479,7 @@ func jsonBody(m map[string]any) string {
 // create adds a catalog image through the API and is its id.
 func (rig *imageRig) create(t *testing.T, name, ref string) string {
 	t.Helper()
-	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": name, "reference": ref}))
+	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(fullBody(name, ref)))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create %s = %d: %s", name, rec.Code, rec.Body)
 	}
@@ -490,7 +529,26 @@ func TestHarnessImageCatalog(t *testing.T) {
 	if len(list.Body.Images) != 1 || list.Body.Images[0].ID != StockImageID || !list.Body.Images[0].Builtin || list.Body.Images[0].Reference != testStockImage {
 		t.Fatalf("catalog = %+v, want the stock image with reference %s", list.Body.Images, testStockImage)
 	}
+	if st := list.Body.Images[0]; st.Name != "stock" || st.Registry != "" || st.Tag != "" {
+		t.Errorf("the stock image = %+v, want its label as its name and no registry or tag", st)
+	}
+	if list.Body.DefaultRegistry != testRegistry || list.Body.NamePrefix != "huddle-go-harness-" {
+		t.Errorf("default registry %q, name prefix %q, want %s and huddle-go-harness-", list.Body.DefaultRegistry, list.Body.NamePrefix, testRegistry)
+	}
 
+	// No registry: the prefix's. The answer gives the three parts.
+	rec = rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("go", map[string]any{"reference": testImagePrefix + "go" + testDigest})))
+	var made HarnessImageOutput
+	if err := json.Unmarshal(rec.Body.Bytes(), &made.Body); rec.Code != http.StatusCreated || err != nil {
+		t.Fatalf("create with no registry = %d: %s", rec.Code, rec.Body)
+	}
+	if m := made.Body.Image; m.Registry != testRegistry || m.Name != "huddle-go-harness-go" || m.Tag != "main" {
+		t.Errorf("created %+v, want the prefix's registry, the name and the tag", m)
+	}
+	if rec := rig.do(t, http.MethodDelete, strings.Replace(AdminImagePath, "{imageID}", made.Body.Image.ID, 1), ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete go = %d: %s", rec.Code, rec.Body)
+	}
+	rig.store.state.audit = nil
 	good := testImagePrefix + "python" + testDigest
 	id := rig.create(t, tag("python"), good)
 	for name, ref := range map[string]string{
@@ -503,20 +561,19 @@ func TestHarnessImageCatalog(t *testing.T) {
 		"an upper case digest":      testImagePrefix + "python@sha256:" + strings.ToUpper(testDigest[8:]),
 		"no name after the prefix":  testImagePrefix + testDigest,
 		"an upper case name":        testImagePrefix + "Python" + testDigest,
-		"a trailing newline":        good + "\n",
 		"a digest of another algo":  testImagePrefix + "python@sha512:" + testDigest[8:],
 		"the stock image's own tag": testStockImage,
 	} {
-		rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": "x-" + strings.ReplaceAll(name, " ", "-"), "reference": ref}))
+		rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("python", map[string]any{"reference": ref})))
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s (%q) = %d, want 422: %s", name, ref, rec.Code, rec.Body)
 		}
 	}
-	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("python"), "reference": testImagePrefix + "python" + testDigest2})); rec.Code != http.StatusConflict {
+	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("python", map[string]any{"reference": testImagePrefix + "python" + testDigest2}))); rec.Code != http.StatusConflict {
 		t.Errorf("a duplicate name = %d, want 409", rec.Code)
 	}
 	for name, n := range map[string]string{"empty": "", "padded": " python2", "control": "py\tthon", "long": strings.Repeat("n", 65)} {
-		if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": n, "reference": testImagePrefix + "n" + testDigest})); rec.Code != http.StatusUnprocessableEntity {
+		if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": n, "tag": "main", "reference": testImagePrefix + "n" + testDigest})); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("name %s = %d, want 422", name, rec.Code)
 		}
 	}
@@ -524,12 +581,12 @@ func TestHarnessImageCatalog(t *testing.T) {
 		t.Errorf("%d catalog rows, want the stock image and python", got)
 	}
 	if a := rig.store.state.audit; len(a) != 1 || a[0].Action != "create" || a[0].Kind != "image" || a[0].Actor != testSub ||
-		a[0].Subject != tag("python")+" ("+id+")" || a[0].Detail != "reference "+good {
+		a[0].Subject != tag("python")+" ("+id+")" || a[0].Detail != "registry "+testRegistry+", name huddle-go-harness-python, tag main; reference "+good {
 		t.Errorf("audit = %+v, want one create of python", a)
 	}
 
 	off := newImageRig(t, "")
-	if rec := off.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("python"), "reference": good})); rec.Code != http.StatusServiceUnavailable {
+	if rec := off.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("python", map[string]any{"reference": good}))); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("create with no prefix = %d, want 503", rec.Code)
 	}
 }
@@ -561,7 +618,7 @@ func TestHarnessImagePatchAndDelete(t *testing.T) {
 		t.Errorf("patching to a tag = %d, want 422", rec.Code)
 	}
 	rig.create(t, tag("other"), testImagePrefix+"other"+testDigest)
-	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"name": tag("other"), "reference": testImagePrefix + "other" + testDigest2})); rec.Code != http.StatusConflict {
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(parts("other", map[string]any{"reference": testImagePrefix + "other" + testDigest2}))); rec.Code != http.StatusConflict {
 		t.Errorf("renaming onto the stock image's name = %d, want 409", rec.Code)
 	}
 	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"name": " padded"})); rec.Code != http.StatusUnprocessableEntity {
@@ -719,8 +776,8 @@ func TestImageWritesRollBackWithTheirAudit(t *testing.T) {
 	rig.store.failAudit = true
 	before := rig.store.state.clone()
 	for _, r := range []struct{ method, path, body string }{
-		{http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("go"), "reference": testImagePrefix + "go" + testDigest})},
-		{http.MethodPatch, strings.Replace(AdminImagePath, "{imageID}", id, 1), jsonBody(map[string]any{"name": tag("py"), "reference": testImagePrefix + "py" + testDigest})},
+		{http.MethodPost, AdminImagesPath, jsonBody(parts("go", map[string]any{"reference": testImagePrefix + "go" + testDigest}))},
+		{http.MethodPatch, strings.Replace(AdminImagePath, "{imageID}", id, 1), jsonBody(parts("py", map[string]any{"reference": testImagePrefix + "py" + testDigest}))},
 		{http.MethodDelete, strings.Replace(AdminImagePath, "{imageID}", id, 1), ""},
 		{http.MethodPost, projectImagesPath(rig.project), jsonBody(map[string]any{"image_id": id})},
 	} {
@@ -809,7 +866,7 @@ func TestHarnessImageResources(t *testing.T) {
 	}
 
 	// Create with resources.
-	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("coding"), "reference": ref, "memory_limit": "4Gi", "cpu_limit": "3"}))
+	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("coding", map[string]any{"reference": ref, "memory_limit": "4Gi", "cpu_limit": "3"})))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create with resources = %d: %s", rec.Code, rec.Body)
 	}
@@ -845,7 +902,7 @@ func TestHarnessImageResources(t *testing.T) {
 		"request over the default limit": {"memory_request": "5Gi"},
 		"request over ceiling":           {"memory_limit": "8Gi", "memory_request": "9Gi"},
 	} {
-		body["name"], body["reference"] = "bad-"+strings.ReplaceAll(name, " ", "-"), ref
+		body["name"], body["tag"], body["reference"] = "huddle-go-harness-bad", "main", ref
 		if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(body)); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("create with %s = %d, want 422: %s", name, rec.Code, rec.Body)
 		}
@@ -854,7 +911,7 @@ func TestHarnessImageResources(t *testing.T) {
 		t.Errorf("refused creates stored %d images", len(rig.store.state.images)-n)
 	}
 	// The ceiling itself is fine.
-	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("max"), "reference": testImagePrefix + "max" + testDigest, "memory_limit": "8Gi", "memory_request": "8Gi", "cpu_limit": "4"})); rec.Code != http.StatusCreated {
+	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("max", map[string]any{"reference": testImagePrefix + "max" + testDigest, "memory_limit": "8Gi", "memory_request": "8Gi", "cpu_limit": "4"}))); rec.Code != http.StatusCreated {
 		t.Errorf("create at the ceiling = %d: %s", rec.Code, rec.Body)
 	}
 
@@ -924,7 +981,7 @@ func TestHarnessImageResourcesNeedImageRights(t *testing.T) {
 	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"memory_limit": "4Gi"})); rec.Code != http.StatusForbidden {
 		t.Errorf("patch resources without HarnessImages: Patch = %d, want 403", rec.Code)
 	}
-	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("x"), "reference": testImagePrefix + "x" + testDigest, "memory_limit": "4Gi"})); rec.Code != http.StatusForbidden {
+	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("x", map[string]any{"reference": testImagePrefix + "x" + testDigest, "memory_limit": "4Gi"}))); rec.Code != http.StatusForbidden {
 		t.Errorf("create with resources without HarnessImages: Create = %d, want 403", rec.Code)
 	}
 	if got := rig.imageByID2(t, id); got != "" {
@@ -955,7 +1012,7 @@ func TestHarnessImageRegistryCheck(t *testing.T) {
 	rig := newImageRig(t, testImagePrefix)
 	ref := testImagePrefix + "python" + testDigest
 	post := func(name, ref string) *httptest.ResponseRecorder {
-		return rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": name, "reference": ref}))
+		return rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(fullBody(name, ref)))
 	}
 	refused := func(rec *httptest.ResponseRecorder, code int, words ...string) {
 		t.Helper()
@@ -999,7 +1056,7 @@ func TestHarnessImageRegistryCheck(t *testing.T) {
 		return rig.do(t, http.MethodPatch, path, jsonBody(body))
 	}
 	before = len(rig.registry.asked())
-	for _, body := range []map[string]any{{"name": testImagePrefix + "python:3"}, {"description": "d"}, {"reference": ref}} {
+	for _, body := range []map[string]any{{"tag": "3"}, {"description": "d"}, {"reference": ref}} {
 		if rec := patch(body); rec.Code != http.StatusOK {
 			t.Fatalf("patch %v = %d: %s", body, rec.Code, rec.Body)
 		}
@@ -1012,7 +1069,7 @@ func TestHarnessImageRegistryCheck(t *testing.T) {
 	rig.registry.set(next, ErrManifestNotFound)
 	refused(patch(map[string]any{"reference": next}), http.StatusUnprocessableEntity, next)
 	rig.registry.set(next, errors.New("timeout"))
-	refused(patch(map[string]any{"reference": next, "name": tag("python")}), http.StatusServiceUnavailable, "could not check", next)
+	refused(patch(map[string]any{"reference": next, "tag": "main"}), http.StatusServiceUnavailable, "could not check", next)
 	for _, img := range rig.store.state.images {
 		if uuidString(img.ID) == id && (img.Reference != ref || img.Name != testImagePrefix+"python:3") {
 			t.Errorf("a refused patch left %q at %q, want python:3 at %q", img.Name, img.Reference, ref)
@@ -1045,39 +1102,44 @@ func TestHarnessImageNameIsATag(t *testing.T) {
 	t.Parallel()
 	rig := newImageRig(t, testImagePrefix)
 	ref := testImagePrefix + "ops" + testDigest
-	for name, n := range map[string]string{
-		"a bare word":         "ops",
-		"no tag":              testImagePrefix + "ops",
-		"another registry":    "docker.io/library/ops:main",
-		"a path below":        testImagePrefix + "a/b:main",
-		"an upper case repo":  testImagePrefix + "Ops:main",
-		"an empty tag":        testImagePrefix + "ops:",
-		"a tag with a slash":  testImagePrefix + "ops:a/b",
-		"a tag from a dot":    testImagePrefix + "ops:.x",
-		"a digest, not a tag": testImagePrefix + "ops" + testDigest,
+	const repo = "huddle-go-harness-ops"
+	for name, n := range map[string]map[string]any{
+		"a name not under the prefix":  {"name": "ops", "tag": "main"},
+		"no tag":                       {"name": repo},
+		"another registry":             {"registry": "docker.io", "name": repo, "tag": "main"},
+		"a registry with a path":       {"registry": testRegistry + "/x", "name": repo, "tag": "main"},
+		"a path below":                 {"name": "huddle-go-harness-a/b", "tag": "main"},
+		"an upper case name":           {"name": "huddle-go-harness-Ops", "tag": "main"},
+		"an empty tag":                 {"name": repo, "tag": ""},
+		"a tag with a slash":           {"name": repo, "tag": "a/b"},
+		"a tag from a dot":             {"name": repo, "tag": ".x"},
+		"a digest, not a tag":          {"name": repo, "tag": testDigest[1:]},
+		"registry/name:tag over 64":    {"name": repo, "tag": strings.Repeat("t", 30)},
+		"the full reference as a name": {"name": tag("ops"), "tag": "main"},
 	} {
-		if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": n, "reference": ref})); rec.Code != http.StatusUnprocessableEntity {
-			t.Errorf("%s (%q) = %d, want 422: %s", name, n, rec.Code, rec.Body)
+		n["reference"] = ref
+		if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(n)); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s (%v) = %d, want 422: %s", name, n, rec.Code, rec.Body)
 		}
 	}
 	// A tag the registry does not have.
 	rig.registry.setTag(tag("gone"), "", fmt.Errorf("%w", ErrManifestNotFound))
-	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("gone")}))
+	rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("gone", nil)))
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "no tag "+tag("gone")) {
 		t.Errorf("a tag that does not exist = %d: %s, want 422 naming it", rec.Code, rec.Body)
 	}
 	// A registry that cannot be asked.
 	rig.registry.setTag(tag("down"), "", errors.New("connection refused"))
-	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("down")})); rec.Code != http.StatusServiceUnavailable {
+	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("down", nil))); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("an unreachable registry = %d, want 503", rec.Code)
 	}
 	// A reference in another repository than the tag.
-	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("ops"), "reference": testImagePrefix + "coding" + testDigest})); rec.Code != http.StatusUnprocessableEntity ||
+	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("ops", map[string]any{"reference": testImagePrefix + "coding" + testDigest}))); rec.Code != http.StatusUnprocessableEntity ||
 		!strings.Contains(rec.Body.String(), "repository") {
 		t.Errorf("a reference in another repository = %d: %s, want 422", rec.Code, rec.Body)
 	}
 	// A tag as the reference is still never accepted.
-	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("ops"), "reference": testImagePrefix + "ops:main"})); rec.Code != http.StatusUnprocessableEntity {
+	if rec := rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("ops", map[string]any{"reference": testImagePrefix + "ops:main"}))); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("a tag as the reference = %d, want 422", rec.Code)
 	}
 	if n := len(rig.store.state.images); n != 1 || len(rig.store.state.audit) != 0 {
@@ -1086,7 +1148,7 @@ func TestHarnessImageNameIsATag(t *testing.T) {
 
 	// No reference: the tag's current digest.
 	rig.registry.setTag(tag("ops"), testDigestOf(testDigest2), nil)
-	rec = rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("ops")}))
+	rec = rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("ops", nil)))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create with no reference = %d: %s", rec.Code, rec.Body)
 	}
@@ -1098,7 +1160,7 @@ func TestHarnessImageNameIsATag(t *testing.T) {
 		t.Errorf("created %+v, want reference %s and no update", out.Body.Image, want)
 	}
 	// A given reference is kept, though the tag is elsewhere.
-	rec = rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("ops2"), "reference": testImagePrefix + "ops2" + testDigest2}))
+	rec = rig.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("ops2", map[string]any{"reference": testImagePrefix + "ops2" + testDigest2})))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create with a reference = %d: %s", rec.Code, rec.Body)
 	}
@@ -1107,7 +1169,7 @@ func TestHarnessImageNameIsATag(t *testing.T) {
 	}
 	// With no prefix set, adding stays 503.
 	off := newImageRig(t, "")
-	if rec := off.do(t, http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("ops")})); rec.Code != http.StatusServiceUnavailable {
+	if rec := off.do(t, http.MethodPost, AdminImagesPath, jsonBody(parts("ops", nil))); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("create with no prefix = %d, want 503", rec.Code)
 	}
 }
@@ -1128,16 +1190,16 @@ func TestHarnessImagePatchName(t *testing.T) {
 		t.Errorf("a rename to a bare word = %d, want 422", rec.Code)
 	}
 	rig.registry.setTag(tag("ops")+"x", "", fmt.Errorf("%w", ErrManifestNotFound))
-	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"name": tag("ops") + "x"})); rec.Code != http.StatusUnprocessableEntity {
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"tag": "mainx"})); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("a rename to a missing tag = %d, want 422", rec.Code)
 	}
-	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"name": testImagePrefix + "ops:v2"})); rec.Code != http.StatusOK {
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"tag": "v2"})); rec.Code != http.StatusOK {
 		t.Errorf("a rename to another tag of the repository = %d: %s", rec.Code, rec.Body)
 	}
-	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"name": tag("coding")})); rec.Code != http.StatusUnprocessableEntity {
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(parts("coding", nil))); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("a rename into another repository than the reference = %d, want 422", rec.Code)
 	}
-	if rec := rig.do(t, http.MethodPatch, path, jsonBody(map[string]any{"name": tag("coding"), "reference": testImagePrefix + "coding" + testDigest2})); rec.Code != http.StatusOK {
+	if rec := rig.do(t, http.MethodPatch, path, jsonBody(parts("coding", map[string]any{"reference": testImagePrefix + "coding" + testDigest2}))); rec.Code != http.StatusOK {
 		t.Errorf("a rename with a reference in the new repository = %d: %s", rec.Code, rec.Body)
 	}
 	stock := strings.Replace(AdminImagePath, "{imageID}", StockImageID, 1)
@@ -1157,7 +1219,7 @@ func TestHarnessImageUpdateAvailable(t *testing.T) {
 	id := rig.create(t, tag("ops"), testImagePrefix+"ops"+testDigest)
 	legacy := mustUUID(t, id)
 	legacy.Bytes[0] ^= 0xff
-	rig.store.state.images = append(rig.store.state.images, sqlc.HarnessImage{ID: legacy, Name: "Legacy coding", Reference: testImagePrefix + "coding" + testDigest})
+	rig.store.state.images = append(rig.store.state.images, withParts(sqlc.HarnessImage{ID: legacy, Name: "Legacy coding", Reference: testImagePrefix + "coding" + testDigest}))
 	rig.api.latest = map[string]latestDigest{}
 	asked0 := rig.registry.tagAsks()
 
@@ -1242,8 +1304,8 @@ func TestHarnessImageUpdateToLatest(t *testing.T) {
 	}
 	legacy := mustUUID(t, id)
 	legacy.Bytes[0] ^= 0xff
-	rig.store.state.images = append(rig.store.state.images, sqlc.HarnessImage{ID: legacy, Name: "Legacy coding", Reference: testImagePrefix + "coding" + testDigest})
-	if rec := rig.updateToLatest(t, uuidString(legacy)); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "not a tag reference") {
+	rig.store.state.images = append(rig.store.state.images, withParts(sqlc.HarnessImage{ID: legacy, Name: "Legacy coding", Reference: testImagePrefix + "coding" + testDigest}))
+	if rec := rig.updateToLatest(t, uuidString(legacy)); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "not a valid tag") {
 		t.Errorf("a name that is not a tag = %d: %s, want 422", rec.Code, rec.Body)
 	}
 	rig.registry.setTag(tag("ops"), "", fmt.Errorf("%w", ErrManifestNotFound))

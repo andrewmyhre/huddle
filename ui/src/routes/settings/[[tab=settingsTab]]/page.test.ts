@@ -542,7 +542,9 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 	const STOCK = '00000000-0000-4000-8000-000000000001';
 	const image = (id: string, name: string, o: Partial<HarnessImage> = {}): HarnessImage => ({
 		id,
+		registry: '',
 		name,
+		tag: '',
 		description: '',
 		reference: `192.168.77.10:30500/huddle-go-harness-${name}@sha256:${'a'.repeat(64)}`,
 		latest_reference: '',
@@ -560,7 +562,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 	const stock = image(STOCK, 'Stock harness', { builtin: true, reference: '192.168.77.10:30500/huddle-go-harness-claude:abc' });
 	const coding = image('img-coding', 'coding', { description: 'Go and Node' });
 	const catalogMock = vi.mocked(listHarnessCatalog);
-	const withTypes = (images: HarnessImage[]) => ({ images });
+	const withTypes = (images: HarnessImage[]) => ({ images, default_registry: '192.168.77.10:30500', name_prefix: 'huddle-go-harness-' });
 	const listMock = {
 		mockResolvedValue: (i: HarnessImage[]) => catalogMock.mockResolvedValue(withTypes(i)),
 		mockResolvedValueOnce: (i: HarnessImage[]) => catalogMock.mockResolvedValueOnce(withTypes(i)),
@@ -624,7 +626,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		await fireEvent.input(within(form).getByLabelText('Description (optional)'), { target: { value: 'ffmpeg' } });
 		expect(add.disabled).toBe(false);
 		await fireEvent.click(add);
-		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { name: 'media', reference: ref, description: 'ffmpeg' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { registry: '192.168.77.10:30500', name: 'media', tag: 'main', reference: ref, description: 'ffmpeg' }));
 		expect((await screen.findByRole('status')).textContent).toContain('Added media');
 		expect(catalogMock).toHaveBeenCalledTimes(2);
 		expect(auditMock).toHaveBeenCalledTimes(2);
@@ -640,7 +642,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		await fireEvent.input(within(form).getByLabelText('Memory limit'), { target: { value: ' 4Gi ' } });
 		await fireEvent.input(within(form).getByLabelText('CPU limit'), { target: { value: '3' } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
-		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { name: 'media', reference: 'x@sha256:1', memory_limit: '4Gi', cpu_limit: '3' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { registry: '192.168.77.10:30500', name: 'media', tag: 'main', reference: 'x@sha256:1', memory_limit: '4Gi', cpu_limit: '3' }));
 	});
 
 	it('shows the resources on an image row only when it overrides one (IMM-2619)', async () => {
@@ -683,7 +685,7 @@ describe('Admin page: the image catalog (IMM-2484)', () => {
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'media' } });
 		await fireEvent.input(within(form).getByLabelText('Reference (optional)'), { target: { value: 'x@sha256:1' } });
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
-		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { name: 'media', reference: 'x@sha256:1' }));
+		await waitFor(() => expect(createMock).toHaveBeenCalledWith(undefined, { registry: '192.168.77.10:30500', name: 'media', tag: 'main', reference: 'x@sha256:1' }));
 	});
 
 	it('shows the server reason when an add is refused (a tag, not a digest)', async () => {

@@ -48,10 +48,19 @@ func TestHarnessImagesOverPostgres(t *testing.T) {
 	}
 
 	in := &CreateHarnessImageInput{}
-	in.Body.Name, in.Body.Reference = tag("python"), testImagePrefix+"python"+testDigest
+	in.Body.Registry, in.Body.Name, in.Body.Tag, in.Body.Reference = testRegistry, "huddle-go-harness-python", "main", testImagePrefix+"python"+testDigest
 	created, err := a.Create(sctx, in)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// IMM-3113: the parts come back, and the name column holds them
+	// composed, as pods of the previous release read it.
+	if c := created.Body.Image; c.Registry != testRegistry || c.Name != "huddle-go-harness-python" || c.Tag != "main" {
+		t.Errorf("created %+v, want the registry, name and tag sent", c)
+	}
+	var full string
+	if err := pool.QueryRow(ctx, `SELECT name FROM harness_images WHERE id = $1`, mustUUID(t, created.Body.Image.ID)).Scan(&full); err != nil || full != tag("python") {
+		t.Errorf("the name column = %q, %v; want %s", full, err, tag("python"))
 	}
 	img := created.Body.Image.ID
 	if _, err := a.Create(sctx, in); status(err) != http.StatusConflict {
@@ -60,7 +69,17 @@ func TestHarnessImagesOverPostgres(t *testing.T) {
 	patch := &PatchHarnessImageInput{ImageID: img}
 	patch.Body.Name.Sent, patch.Body.Name.Value = true, "stock"
 	if _, err := a.Patch(sctx, patch); status(err) != http.StatusUnprocessableEntity {
-		t.Errorf("renaming onto stock, which is not a tag reference: %v, want 422", err)
+		t.Errorf("renaming to stock, which is not under the prefix: %v, want 422", err)
+	}
+	// A new tag of the same repository: the parts and the name column move
+	// together.
+	retag := &PatchHarnessImageInput{ImageID: img}
+	retag.Body.Tag.Sent, retag.Body.Tag.Value = true, "v2"
+	if out, err := a.Patch(sctx, retag); err != nil || out.Body.Image.Tag != "v2" || out.Body.Image.Name != "huddle-go-harness-python" {
+		t.Errorf("retag = %+v, %v; want tag v2", out, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT name FROM harness_images WHERE id = $1`, mustUUID(t, img)).Scan(&full); err != nil || full != testImagePrefix+"python:v2" {
+		t.Errorf("the name column after the retag = %q, %v", full, err)
 	}
 
 	allow := &AllowProjectImageInput{ProjectID: pid}

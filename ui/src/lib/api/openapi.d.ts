@@ -199,7 +199,7 @@ export interface paths {
         put?: never;
         /**
          * Add an image to the harness image catalog
-         * @description The name is a floating tag reference under the allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX, then one lowercase repository name component, a colon and a tag, such as <registry>/huddle-go-harness-ops:main); the tag must exist in the registry. The reference is optional: omitted, it starts at the tag's current digest. A given reference must be digest-pinned in the same repository as the tag: the prefix, one lowercase repository name component, then @sha256: and 64 hex digits; never a tag, so launches never follow a tag. The kubernetes driver and the agents admission policy admit the same shape. The image must keep the harness contract (built FROM the stock harness image, entrypoint unchanged, runnable as uid 10001); nothing checks that here. Before it saves, the API asks the registry (HEAD of the tag's and the digest's manifest, no retry, a few seconds). No project allows it until a Project Manager does. 422 for a name that is not a tag reference under the prefix, a tag or digest the registry does not have, or a malformed description or reference, 409 for a name the catalog has, 503 while no prefix is set or when the registry could not be asked. Global Admin only (HarnessImages: Create). Writes an instance audit event (kind image, action create).
+         * @description An image is a registry, a name and a tag (IMM-3113), such as 192.168.77.10:30500, huddle-go-harness-ops and main. The registry defaults to the one of the allowed registry path prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX); registry/name must sit under the prefix as one lowercase repository name component; the tag is a Docker tag and must exist in the registry; registry/name:tag is at most 64 characters. The reference is optional: omitted, it starts at the tag's current digest. A given reference must be digest-pinned in the repository registry/name: the prefix, one lowercase repository name component, then @sha256: and 64 hex digits; never a tag, so launches never follow a tag. The kubernetes driver and the agents admission policy admit the same shape. The image must keep the harness contract (built FROM the stock harness image, entrypoint unchanged, runnable as uid 10001); nothing checks that here. Before it saves, the API asks the registry (HEAD of the tag's and the digest's manifest, no retry, a few seconds). No project allows it until a Project Manager does. 422 for a registry, name or tag that is not a valid tag under the prefix, a tag or digest the registry does not have, or a malformed description or reference, 409 for a registry, name and tag the catalog has, 503 while no prefix is set or when the registry could not be asked. Global Admin only (HarnessImages: Create). Writes an instance audit event (kind image, action create).
          */
         post: operations["create-harness-image"];
         delete?: never;
@@ -247,7 +247,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a catalog image
-         * @description Name, description, reference and pod resources, each omitted to keep it. A new name follows the create rules (a tag reference whose tag exists, in the repository of the reference); a new reference follows them too, including the registry check (422 for a digest the registry does not have, 503 when it could not be asked), and applies from each project's next launch with the image. The stock image's reference is the deploy's and cannot be set (422). 404 for no such image, 409 for a name the catalog has. Global Admin only (HarnessImages: Patch). Writes an instance audit event (kind image, action patch) when anything changed.
+         * @description Registry, name, tag, description, reference and pod resources, each omitted to keep it. A new registry, name or tag follows the create rules (a valid tag that exists, in the repository of the reference); the stock image's name is a free label and it has no registry or tag to set (422); a new reference follows them too, including the registry check (422 for a digest the registry does not have, 503 when it could not be asked), and applies from each project's next launch with the image. The stock image's reference is the deploy's and cannot be set (422). 404 for no such image, 409 for a registry, name and tag the catalog has. Global Admin only (HarnessImages: Patch). Writes an instance audit event (kind image, action patch) when anything changed.
          */
         patch: operations["patch-harness-image"];
         trace?: never;
@@ -263,7 +263,7 @@ export interface paths {
         put?: never;
         /**
          * Move a catalog image to its tag's current digest
-         * @description Resolves the image's name (a tag reference) in the registry now and sets the reference to the digest it names, audited as reference A -> B (instance audit event, kind image, action patch). Nothing else follows a tag: an image stays pinned to its digest until this is called. A launch runs the new reference from each project's next launch; a running session keeps its image. The answer is the image; nothing changes when the reference is already current. 422 for the stock image (it follows the deploy), for a name that is not a tag reference, and for a tag the registry does not have; 503 when the registry could not be asked. Global Admin only (HarnessImages: Patch).
+         * @description Resolves the image's tag (registry/name:tag) in the registry now and sets the reference to the digest it names, audited as reference A -> B (instance audit event, kind image, action patch). Nothing else follows a tag: an image stays pinned to its digest until this is called. A launch runs the new reference from each project's next launch; a running session keeps its image. The answer is the image; nothing changes when the reference is already current. 422 for the stock image (it follows the deploy), for a name that is not a tag reference, and for a tag the registry does not have; 503 when the registry could not be asked. Global Admin only (HarnessImages: Patch).
          */
         post: operations["update-harness-image-to-latest"];
         delete?: never;
@@ -6348,10 +6348,14 @@ export interface components {
             memory_limit?: string;
             /** @description Optional memory request, at most the memory limit (the default limit, 4Gi, when none is set). */
             memory_request?: string;
-            /** @description A floating tag reference under the allowed registry prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), such as <registry>/huddle-go-harness-ops:main. The tag must exist in the registry (422 if not, 503 when it cannot be asked). Unique in the catalog. */
+            /** @description The repository, such as huddle-go-harness-ops: registry/name must sit under the allowed prefix as one lowercase repository name component. */
             name: string;
-            /** @description Optional. A digest in the same repository as the name's tag: the allowed registry path prefix, one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold it (422 if not, 503 when it cannot be asked). Omit it to start at the tag's current digest. */
+            /** @description Optional. A digest in the repository registry/name: the allowed registry path prefix, one lowercase repository name component and @sha256: with 64 hex digits. Never a tag. The registry must hold it (422 if not, 503 when it cannot be asked). Omit it to start at the tag's current digest. */
             reference?: string;
+            /** @description The registry host, such as 192.168.77.10:30500. Omit it for the registry of the allowed prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX). */
+            registry?: string;
+            /** @description A Docker tag ([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}), such as main. It must exist in the registry (422 if not, 503 when it cannot be asked). The registry, name and tag are unique in the catalog, and registry/name:tag is at most 64 characters. */
+            tag: string;
         };
         CreateInstallTokenInputBody: {
             /**
@@ -7026,16 +7030,20 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
-            /** @description The digest the name (a floating tag reference) resolves to in the registry now (IMM-3109), as a full reference. Empty for the stock image, for a name that is not a tag reference, and when the registry cannot be read. Cached for a short time. */
+            /** @description The digest the tag (registry/name:tag) resolves to in the registry now (IMM-3109), as a full reference. Empty for the stock image, for an image whose registry, name and tag are not a valid tag, and when the registry cannot be read. Cached for a short time. */
             latest_reference: string;
             /** @description The memory limit of a pod running this image, a Kubernetes quantity such as 4Gi. Empty is the driver's default, 4Gi. */
             memory_limit: string;
             /** @description The memory request of a pod running this image. Empty is the driver's default, 512Mi. */
             memory_request: string;
-            /** @description A floating tag reference under the allowed registry prefix, such as <registry>/huddle-go-harness-ops:main (IMM-3109). The stock image's name is a label. */
+            /** @description The repository in the registry, such as huddle-go-harness-ops (IMM-3113): registry/name sits under the allowed prefix. The stock image's name is a label. */
             name: string;
             /** @description The image a launch runs: a digest, which only Update to latest or an edit moves. For the builtin stock image, the image the deploy sets (HUDDLE_LAB_CLAUDE_IMAGE), empty when the server sets none. */
             reference: string;
+            /** @description The registry host the image is pulled from, such as 192.168.77.10:30500 (IMM-3113). Empty for the stock image. */
+            registry: string;
+            /** @description The floating tag Update to latest follows, such as main (IMM-3109). Empty for the stock image. */
+            tag: string;
             /** @description True when latest_reference is set and differs from reference: the tag has moved on, and Update to latest would change the reference. */
             update_available: boolean;
             /** Format: date-time */
@@ -7505,8 +7513,12 @@ export interface components {
             entries: components["schemas"]["ProjectEgressEntry"][];
         };
         ListHarnessImagesOutputBody: {
+            /** @description The registry a new image takes when it names none: the registry host of the allowed prefix (HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX), such as 192.168.77.10:30500. Empty while catalog images are off. */
+            default_registry: string;
             /** @description The stock image first, then by name. */
             images: components["schemas"]["HarnessImage"][];
+            /** @description What every name in the default registry starts with: the rest of the allowed prefix, such as huddle-go-harness-. Empty while catalog images are off. */
+            name_prefix: string;
         };
         ListInheritedProvidersOutputBody: {
             /** @description The install's providers, sorted by name. Empty when the Admin has registered none. */
@@ -7961,10 +7973,14 @@ export interface components {
             memory_limit?: string;
             /** @description Omit to keep. Null or an empty string returns to the default (512Mi). */
             memory_request?: string;
-            /** @description Omit to keep. */
+            /** @description Omit to keep. The repository; for the stock image, its label. */
             name?: string;
-            /** @description Omit to keep. A digest in the same repository as the name's tag. Refused for the stock image. Projects that allow the image run the new reference from their next launch. */
+            /** @description Omit to keep. A digest in the repository registry/name. Refused for the stock image. Projects that allow the image run the new reference from their next launch. */
             reference?: string;
+            /** @description Omit to keep. Refused for the stock image. */
+            registry?: string;
+            /** @description Omit to keep. Refused for the stock image. */
+            tag?: string;
         };
         PatchOrganizationInputBody: {
             /** @description Omit to keep. Not null. */

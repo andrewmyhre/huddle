@@ -19,7 +19,8 @@
 
 	/**
 	 * The Admin's image catalog (IMM-2484, docs/harness-images.md): list, add
-	 * (name, description, digest-pinned reference), edit, delete, and the
+	 * (registry, name and tag, IMM-3113; description; an optional digest-pinned
+	 * reference), edit, delete, and the
 	 * catalog's audit. The stock image is listed first and labelled; its
 	 * reference is the deploy's, so it cannot be changed here and it cannot be
 	 * deleted. The API decides every rule: a 409 or 422 shows the server's
@@ -35,9 +36,15 @@
 	let actionError = $state<string | null>(null);
 	let busy = $state(false);
 
+	// The registry a new image takes, and what its name starts with: the server's allowed prefix (IMM-3113).
+	let defaultRegistry = $state('');
+	let namePrefix = $state('');
+
 	// The add form.
 	let adding = $state(false);
+	let registry = $state('');
 	let name = $state('');
+	let imageTag = $state('main');
 	let description = $state('');
 	let reference = $state('');
 	// Optional pod resources (IMM-2619): empty is the driver's default.
@@ -47,7 +54,9 @@
 
 	// The row being edited, and its fields.
 	let editing = $state<HarnessImage | null>(null);
+	let editRegistry = $state('');
 	let editName = $state('');
+	let editTag = $state('');
 	let editDescription = $state('');
 	let editReference = $state('');
 	let editMemoryLimit = $state('');
@@ -93,6 +102,8 @@
 		try {
 			const catalog = await listHarnessCatalog();
 			images = catalog.images;
+			defaultRegistry = catalog.default_registry ?? '';
+			namePrefix = catalog.name_prefix ?? '';
 			listError = null;
 		} catch (e) {
 			images = [];
@@ -139,7 +150,19 @@
 		void load();
 	});
 
-	const canAdd = $derived(name.trim() !== '' && !busy);
+	/** How an image is named in a notice or a button: its name and tag (one repository can be in the catalog at several tags). */
+	function title(img: HarnessImage): string {
+		return img.builtin || img.tag === '' ? img.name : `${img.name}:${img.tag}`;
+	}
+
+	/** Open the add form with the registry prefilled and the tag at main. */
+	function startAdd() {
+		registry = defaultRegistry;
+		imageTag = 'main';
+		adding = true;
+	}
+
+	const canAdd = $derived(name.trim() !== '' && imageTag.trim() !== '' && !busy);
 
 	async function add(e: SubmitEvent) {
 		e.preventDefault();
@@ -149,15 +172,19 @@
 		notice = null;
 		try {
 			const img = await createHarnessImage(undefined, {
+				...(registry.trim() !== '' ? { registry: registry.trim() } : {}),
 				name: name.trim(),
+				tag: imageTag.trim(),
 				...(reference.trim() !== '' ? { reference: reference.trim() } : {}),
 				...(description.trim() !== '' ? { description: description.trim() } : {}),
 				...(memoryLimit.trim() !== '' ? { memory_limit: memoryLimit.trim() } : {}),
 				...(memoryRequest.trim() !== '' ? { memory_request: memoryRequest.trim() } : {}),
 				...(cpuLimit.trim() !== '' ? { cpu_limit: cpuLimit.trim() } : {})
 			});
-			notice = `Added ${img.name}. Project managers can now allow it on their projects.`;
+			notice = `Added ${title(img)}. Project managers can now allow it on their projects.`;
+			registry = '';
 			name = '';
+			imageTag = 'main';
 			description = '';
 			reference = '';
 			memoryLimit = '';
@@ -174,7 +201,9 @@
 
 	function startEdit(img: HarnessImage) {
 		editing = img;
+		editRegistry = img.registry;
 		editName = img.name;
+		editTag = img.tag;
 		editDescription = img.description;
 		editReference = img.reference;
 		editMemoryLimit = img.memory_limit;
@@ -188,7 +217,9 @@
 	const patch = $derived.by<PatchHarnessImageInput>(() => {
 		const p: PatchHarnessImageInput = {};
 		if (!editing) return p;
+		if (!editing.builtin && editRegistry.trim() !== editing.registry) p.registry = editRegistry.trim();
 		if (editName.trim() !== editing.name) p.name = editName.trim();
+		if (!editing.builtin && editTag.trim() !== editing.tag) p.tag = editTag.trim();
 		if (editDescription.trim() !== editing.description) p.description = editDescription.trim();
 		if (!editing.builtin && editReference.trim() !== editing.reference) p.reference = editReference.trim();
 		// An empty field returns to the default, which the API reads from an empty string.
@@ -217,11 +248,11 @@
 		notice = null;
 		try {
 			const img = await patchHarnessImage(undefined, target.id, patch);
-			notice = `Saved ${img.name}.${patch.reference ? ' Each project’s next launch with it runs the new reference; running sessions keep theirs.' : ''}${patch.memory_limit !== undefined || patch.memory_request !== undefined || patch.cpu_limit !== undefined ? ' New resources apply from each session’s next launch.' : ''}`;
+			notice = `Saved ${title(img)}.${patch.reference ? ' Each project’s next launch with it runs the new reference; running sessions keep theirs.' : ''}${patch.memory_limit !== undefined || patch.memory_request !== undefined || patch.cpu_limit !== undefined ? ' New resources apply from each session’s next launch.' : ''}`;
 			editing = null;
 			await load();
 		} catch (err) {
-			await fail(reason(err, `${target.name} was not saved.`));
+			await fail(reason(err, `${title(target)} was not saved.`));
 		} finally {
 			busy = false;
 		}
@@ -235,10 +266,10 @@
 		notice = null;
 		try {
 			const next = await updateHarnessImageToLatest(undefined, img.id);
-			notice = `Updated ${next.name} to its latest build. Each project’s next launch with it runs the new reference; running sessions keep theirs.`;
+			notice = `Updated ${title(next)} to its latest build. Each project’s next launch with it runs the new reference; running sessions keep theirs.`;
 			await load();
 		} catch (err) {
-			await fail(reason(err, `${img.name} was not updated.`));
+			await fail(reason(err, `${title(img)} was not updated.`));
 		} finally {
 			busy = false;
 		}
@@ -264,14 +295,14 @@
 		try {
 			await deleteHarnessImage(undefined, target.id);
 			toDelete = null;
-			notice = `Deleted ${target.name}. Sessions that ran it can no longer be resumed.`;
+			notice = `Deleted ${title(target)}. Sessions that ran it can no longer be resumed.`;
 			await load();
 			// Its row is gone: the confirmation takes focus, so the keyboard is not left on nothing.
 			await tick();
 			noticeBox?.focus();
 		} catch (err) {
 			toDelete = null;
-			await fail(reason(err, `${target.name} was not deleted.`));
+			await fail(reason(err, `${title(target)} was not deleted.`));
 		} finally {
 			busy = false;
 		}
@@ -282,8 +313,8 @@
 
 <div class="images">
 	<p class="lede">
-		The agent images projects may choose from. An image’s name is a tag reference under the registry prefix this server
-		allows; its reference is a digest (<code>@sha256:</code>) that only Update to latest or an edit moves. Each project’s managers choose which of these it allows.
+		The agent images projects may choose from. An image is a registry, a name (its repository) and a tag, under the
+		registry prefix this server allows; its reference is a digest (<code>@sha256:</code>) that only Update to latest or an edit moves. Each project’s managers choose which of these it allows.
 	</p>
 
 	{#if notice}<p class="notice" role="status" tabindex="-1" bind:this={noticeBox}>{notice}</p>{/if}
@@ -298,11 +329,19 @@
 			{#each images as img (img.id)}
 				<li class="row">
 					{#if editing?.id === img.id}
-						<form class="form" onsubmit={saveEdit} aria-label="Edit {img.name}">
-							<label class="field">
-								<span>Name</span>
-								<input type="text" bind:value={editName} maxlength="64" disabled={busy} autocomplete="off" />
-							</label>
+						<form class="form" onsubmit={saveEdit} aria-label="Edit {title(img)}">
+							{#if img.builtin}
+								<label class="field">
+									<span>Name</span>
+									<input type="text" bind:value={editName} maxlength="64" disabled={busy} autocomplete="off" />
+								</label>
+							{:else}
+								<div class="field tagparts">
+									<label class="sub">Registry<input type="text" bind:value={editRegistry} maxlength="128" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+									<label class="sub">Name<input type="text" bind:value={editName} maxlength="64" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+									<label class="sub">Tag<input type="text" bind:value={editTag} maxlength="128" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+								</div>
+							{/if}
 							<label class="field">
 								<span>Description</span>
 								<textarea bind:value={editDescription} maxlength="500" rows="2" disabled={busy}></textarea>
@@ -321,7 +360,7 @@
 							</div>
 							<div class="actions">
 								<button type="button" class="button" onclick={() => (editing = null)} disabled={busy}>Cancel</button>
-								<button type="submit" class="button primary" disabled={busy || Object.keys(patch).length === 0 || editName.trim() === ''}>
+								<button type="submit" class="button primary" disabled={busy || Object.keys(patch).length === 0 || editName.trim() === '' || (!img.builtin && img.tag !== '' && editTag.trim() === '')}>
 									{busy ? 'Saving…' : 'Save'}
 								</button>
 							</div>
@@ -329,7 +368,8 @@
 					{:else}
 						<div class="main">
 							<span class="name">{img.name}</span>
-							{#if img.builtin}<span class="badge">Stock</span>{/if}
+							{#if img.builtin}<span class="badge">Stock</span>{:else if img.tag}<span class="badge" title="Tag">{img.tag}</span>{/if}
+							{#if img.registry}<span class="meta wide">Registry <code>{img.registry}</code></span>{/if}
 							{#if img.description}<span class="meta wide">{img.description}</span>{/if}
 							<code class="ref">{img.reference}</code>
 							{#if img.update_available}
@@ -339,11 +379,11 @@
 						</div>
 						<div class="actions">
 							{#if img.update_available}
-								<button type="button" class="button primary" onclick={() => updateToLatest(img)} disabled={busy} aria-label="Update {img.name} to latest">Update to latest</button>
+								<button type="button" class="button primary" onclick={() => updateToLatest(img)} disabled={busy} aria-label="Update {title(img)} to latest">Update to latest</button>
 							{/if}
-							<button type="button" class="button" onclick={() => startEdit(img)} disabled={busy} aria-label="Edit {img.name}">Edit</button>
+							<button type="button" class="button" onclick={() => startEdit(img)} disabled={busy} aria-label="Edit {title(img)}">Edit</button>
 							{#if !img.builtin}
-								<button type="button" class="button danger" onclick={() => askDelete(img)} disabled={busy} aria-label="Delete {img.name}">Delete</button>
+								<button type="button" class="button danger" onclick={() => askDelete(img)} disabled={busy} aria-label="Delete {title(img)}">Delete</button>
 							{/if}
 						</div>
 					{/if}
@@ -353,7 +393,7 @@
 
 		{#if toDelete}
 			<ConfirmDialog
-				title="Delete “{toDelete.name}”?"
+				title="Delete “{title(toDelete)}”?"
 				confirmLabel="Delete image"
 				busyLabel="Deleting…"
 				{busy}
@@ -368,10 +408,14 @@
 		{#if adding}
 			<form class="form box" onsubmit={add} aria-label="Add an image">
 				<h3>Add an image</h3>
-				<div class="field">
-					<label for="image-add-name">Name</label>
-					<input id="image-add-name" type="text" bind:value={name} maxlength="64" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="registry/huddle-go-harness-name:main" aria-describedby="image-add-name-hint" />
-					<small class="meta" id="image-add-name-hint">A tag reference, such as <code>registry/huddle-go-harness-ops:main</code>. The tag must exist in the registry. Launches always use the reference below, so the image stays on its digest until you press Update to latest.</small>
+				<div class="field tagparts">
+					<label class="sub" for="image-add-registry">Registry</label>
+					<input id="image-add-registry" type="text" bind:value={registry} maxlength="128" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder={defaultRegistry || 'registry host'} />
+					<label class="sub" for="image-add-name">Name</label>
+					<input id="image-add-name" type="text" bind:value={name} maxlength="64" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder={`${namePrefix || 'huddle-go-harness-'}ops`} aria-describedby="image-add-name-hint" />
+					<label class="sub" for="image-add-tag">Tag</label>
+					<input id="image-add-tag" type="text" bind:value={imageTag} maxlength="128" disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="main" />
+					<small class="meta" id="image-add-name-hint">The name is the repository in the registry, such as <code>{namePrefix || 'huddle-go-harness-'}ops</code>; the tag, such as <code>main</code>, must exist there. Launches always use the reference below, so the image stays on its digest until you press Update to latest.</small>
 				</div>
 				<label class="field">
 					<span>Description (optional)</span>
@@ -380,7 +424,7 @@
 				<div class="field">
 					<label for="image-add-reference">Reference (optional)</label>
 					<input id="image-add-reference" type="text" bind:value={reference} disabled={busy} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="empty: the tag’s current digest" aria-describedby="image-add-reference-hint" />
-					<small class="meta" id="image-add-reference-hint">Digest-pinned, in the same repository as the name’s tag. Leave it empty to start at the tag’s current digest.</small>
+					<small class="meta" id="image-add-reference-hint">Digest-pinned, in the repository registry/name. Leave it empty to start at the tag’s current digest.</small>
 				</div>
 				<div class="field resources">
 					<span>Pod resources (optional; empty is the default)</span>
@@ -395,7 +439,7 @@
 				</div>
 			</form>
 		{:else}
-			<div><button type="button" class="button" onclick={() => (adding = true)} disabled={busy}>Add an image</button></div>
+			<div><button type="button" class="button" onclick={startAdd} disabled={busy}>Add an image</button></div>
 		{/if}
 
 		<h3>Profile and step resource ceiling</h3>

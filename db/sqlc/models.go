@@ -70,6 +70,9 @@ type HarnessImage struct {
 	CpuLimit      pgtype.Text
 	ImageType     pgtype.Text
 	Toolbox       bool
+	Registry      string
+	Repository    string
+	Tag           string
 }
 
 type HuddleMailSend struct {
