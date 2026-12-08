@@ -143,3 +143,23 @@ func TestEgressPushRefreshesServices(t *testing.T) {
 		t.Errorf("a removed rule's Service is still listed:\n%s", last)
 	}
 }
+
+// IMM-3114: a project holding the whole-network row launches with exactly
+// that one rule even while discovery is off or still reading the cluster, and
+// even when its CIDR rows alone would fill the cap.
+func TestLaunchEgressWholeNetworkNeedsNoDiscovery(t *testing.T) {
+	t.Parallel()
+	rows := []sqlc.ProjectEgress{}
+	for i := range egress.MaxRules {
+		rows = append(rows, sqlc.ProjectEgress{Cidr: fmt.Sprintf("192.168.%d.%d/32", 78+i/250, 1+i%250), Ports: []int32{}})
+	}
+	a, targets, project := cidrLaunchRig(t, rows...)
+	id, _ := newUUID()
+	a.store.(*memEgressStore).rows = append(a.store.(*memEgressStore).rows,
+		sqlc.ProjectEgress{ID: id, ProjectID: project, Kind: egressKindCluster, CreatedBy: testSub})
+	targets.set(egress.Resolution{}, egress.ErrNotSynced)
+	l, err := a.LaunchEgress(context.Background(), project)
+	if err != nil || len(l.Rules) != 1 || !l.Rules[0].Cluster || len(l.Notices) != 0 {
+		t.Fatalf("launch = %+v, err %v; want the one whole-network rule and no notice", l, err)
+	}
+}
