@@ -1,0 +1,119 @@
+{{- if .Values.filesBroker.enabled }}
+{{- $ns := .Release.Namespace -}}
+{{- $agents := .Values.agentsNamespace -}}
+{{- $f := .Values.filesBroker -}}
+# The files broker (cmd/huddle-files, IMM-2423): one pod in the agents
+# namespace that serves every project's files from the shared NFS export (the
+# huddle-files-root claim below, bound to the PersistentVolume that
+# charts/huddle-platform renders). The image is a value pinned by digest.
+#
+# The pod must satisfy the huddle-go-agents-files-guard admission policy
+# (rendered by charts/huddle-platform): it is the only pod shape allowed to
+# reach storage in the agents namespace, and the policy pins this image
+# repository (by digest), its single claim, its environment names, its
+# security context and its limits. TestFilesBrokerPodIsAdmitted evaluates that
+# policy against the raw deploy/ file; editing the pod template here without
+# the policy fails the chart equivalence test.
+#
+# The token comes from the Secret named by secrets.filesToken (key token).
+# Until it exists the container stays in CreateContainerConfigError.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huddle-files
+  namespace: {{ $agents }}
+  labels: { app.kubernetes.io/name: huddle-files, app.kubernetes.io/component: files-broker, {{ include "huddle.partOf" . }} }
+spec:
+  replicas: 1
+  # One pod at a time: the quota has room for exactly one broker.
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: huddle-files } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: huddle-files, app.kubernetes.io/component: files-broker, {{ include "huddle.partOf" . }} }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: files
+          image: {{ include "huddle.image" (dict "root" . "image" $f.image) }}
+          env:
+            - { name: HUDDLE_FILES_ROOT, value: /data }
+            - { name: HUDDLE_FILES_LOG_LEVEL, value: {{ $f.logLevel }} }
+            - name: HUDDLE_FILES_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.secrets.filesToken.name }}, key: token } }
+          ports:
+            - { name: http, containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml $f.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: root, mountPath: /data }
+      volumes:
+        - name: root
+          persistentVolumeClaim: { claimName: huddle-files-root }
+---
+# The claim the broker mounts. The cluster-scoped PersistentVolume it binds to
+# (volumeName) is rendered by charts/huddle-platform; storageClassName is ""
+# so the default class does not interfere. The claim name must not change
+# (Argo adopts the existing claim at cutover).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: huddle-files-root
+  namespace: {{ $agents }}
+  labels: { {{ include "huddle.partOf" . }} }
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: {{ $f.volumeName | default (printf "%s-files-root" $agents) }}
+  resources:
+    requests: { storage: {{ $f.storage }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huddle-files
+  namespace: {{ $agents }}
+  labels: { app.kubernetes.io/name: huddle-files, {{ include "huddle.partOf" . }} }
+spec:
+  selector: { app.kubernetes.io/name: huddle-files }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+# Ingress only from the API's pods in the app namespace on the broker's port,
+# and no egress at all: the NFS mount is made by the node, not the pod, and
+# the kubelet's probes are host traffic. The namespace's default-deny already
+# isolates harness pods from it; this opens the one path in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: huddle-files-broker
+  namespace: {{ $agents }}
+  labels: { {{ include "huddle.partOf" . }} }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: huddle-files } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: huddle-go-api } }
+      ports:
+        - { protocol: TCP, port: 8081 }
+  egress: []
+{{- end }}

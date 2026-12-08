@@ -33,6 +33,7 @@ const (
 	appDigestUI     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	appDigestClaude = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
 	appDigestCLI    = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	appDigestFiles  = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
 )
 
 var appCatalog = []struct{ name, digest string }{
@@ -114,6 +115,7 @@ func appValuesFile(t *testing.T) string {
 		fmt.Fprintf(&b, "  - %s\n", c)
 	}
 	fmt.Fprintf(&b, "api: { image: { digest: %s } }\nui: { image: { digest: %s } }\n", appDigestAPI, appDigestUI)
+	fmt.Fprintf(&b, "filesBroker: { image: { digest: %s } }\n", appDigestFiles)
 	fmt.Fprintf(&b, "harnessClaude: { image: { digest: %s } }\nharnessCli: { image: { digest: %s } }\ncatalogImages:\n", appDigestClaude, appDigestCLI)
 	for _, c := range appCatalog {
 		fmt.Fprintf(&b, "  - { name: %s, digest: %s }\n", c.name, c.digest)
@@ -161,15 +163,20 @@ func appRawRender(t *testing.T, e appEnv) []byte {
 		"huddle-go-ui@sha256:set-by-pipeline", "huddle-go-ui@"+appDigestUI,
 		"huddle-go-harness-claude@sha256:set-by-pipeline", "huddle-go-harness-claude@"+appDigestClaude,
 		"huddle-go-harness-cli@sha256:set-by-pipeline", "huddle-go-harness-cli@"+appDigestCLI,
+		"huddle-go-files@sha256:set-by-pipeline", "huddle-go-files@"+appDigestFiles,
 		"types-set-by-pipeline", strings.Join(types, ","),
 	)
 	var all []byte
-	for _, f := range []string{"api", "ui", "ingress", "ingress-upload"} {
+	for _, f := range []string{"api", "ui", "ingress", "ingress-upload", "postgres", "redis", "files-broker", "files-broker-infra"} {
 		all = append(all, "\n---\n"...)
-		all = append(all, repl.Replace(mustReadManifest(t, "deploy/"+e.name+"/"+f+".yaml"))...)
+		raw := mustReadManifest(t, "deploy/"+e.name+"/"+f+".yaml")
+		all = append(all, repl.Replace(raw)...)
 	}
-	if strings.Contains(string(all), "set-by-pipeline") {
-		t.Fatal("raw render: a set-by-pipeline placeholder survived")
+	for _, line := range strings.Split(string(all), "\n") {
+		// Comments in the raw files mention the placeholder; only a value counts.
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(line, "set-by-pipeline") {
+			t.Fatalf("raw render: a set-by-pipeline placeholder survived: %s", line)
+		}
 	}
 	return all
 }
@@ -228,8 +235,21 @@ func TestHuddleChartMatchesRawDeploy(t *testing.T) {
 		t.Run(e.name, func(t *testing.T) {
 			chart := appParse(t, "chart "+e.name, appTemplate(t, e))
 			raw := appParse(t, "raw "+e.name, appRawRender(t, e))
-			if len(raw) != 6 {
-				t.Fatalf("raw %s: %d objects, want 6 (2 Deployments, 2 Services, 2 Ingresses)", e.name, len(raw))
+			// The files broker's PersistentVolume is cluster-scoped and belongs
+			// to charts/huddle-platform: exactly one is expected, and it is
+			// not compared here.
+			pvs := 0
+			for k, o := range raw {
+				if o["kind"] == "PersistentVolume" {
+					pvs++
+					delete(raw, k)
+				}
+			}
+			if pvs != 1 {
+				t.Fatalf("raw %s: %d PersistentVolumes, want 1 (files-broker-infra.yaml)", e.name, pvs)
+			}
+			if len(raw) != 15 {
+				t.Fatalf("raw %s: %d objects, want 15 (api, ui, postgres, redis, broker: 5 Deployments, 5 Services, 2 Ingresses, 2 PVCs, 1 NetworkPolicy)", e.name, len(raw))
 			}
 			var problems []string
 			for k, w := range raw {
@@ -304,5 +324,83 @@ func TestHuddleChartLints(t *testing.T) {
 		if out, err := appHelm(t, "lint", "charts/huddle", "-f", "charts/huddle/values-"+e.name+".yaml", "-f", appValuesFile(t)); err != nil {
 			t.Errorf("helm lint %s: %v\n%s", e.name, err, out)
 		}
+	}
+}
+
+// Pinned literally, not through the constants the templates use: Argo adopts
+// the existing volumes at cutover (IMM-3123), so a renamed claim would create
+// a new empty volume, and the Postgres selector is an immutable field, so a
+// changed one would fail Argo's sync.
+func TestHuddleChartPinsAdoptedNames(t *testing.T) {
+	appRequireHelm(t)
+	want := map[string][]string{
+		"dev": {
+			"v1 PersistentVolumeClaim huddle-go-dev/postgres-data",
+			"v1 PersistentVolumeClaim huddle-go-agents/huddle-files-root",
+		},
+		"prod": {
+			"v1 PersistentVolumeClaim huddle-go-prod/postgres-data",
+			"v1 PersistentVolumeClaim huddle-go-prod-agents/huddle-files-root",
+		},
+	}
+	for _, e := range appEnvs {
+		objs := appParse(t, e.name, appTemplate(t, e))
+		for _, k := range want[e.name] {
+			if _, ok := objs[k]; !ok {
+				t.Errorf("%s: chart does not render %q", e.name, k)
+			}
+		}
+		pgNS := e.namespace
+		dep := objs["apps/v1 Deployment "+pgNS+"/postgres"]
+		if dep == nil {
+			t.Fatalf("%s: no postgres Deployment", e.name)
+		}
+		sel, _ := dep["spec"].(map[string]any)["selector"].(map[string]any)
+		if !reflect.DeepEqual(sel, map[string]any{"matchLabels": map[string]any{"app": "postgres"}}) {
+			t.Errorf("%s: postgres selector is %v, want matchLabels app=postgres (immutable)", e.name, sel)
+		}
+		vols, _ := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["volumes"].([]any)
+		if len(vols) != 1 || !strings.Contains(fmt.Sprint(vols[0]), "claimName:postgres-data") {
+			t.Errorf("%s: postgres must mount claim postgres-data, got %v", e.name, vols)
+		}
+		if got := fmt.Sprint(objs["v1 PersistentVolumeClaim "+e.agents+"/huddle-files-root"]["spec"].(map[string]any)["volumeName"]); got != e.agents+"-files-root" {
+			t.Errorf("%s: files claim volumeName %q, want %q", e.name, got, e.agents+"-files-root")
+		}
+	}
+}
+
+// Each component switches off, and the api then reads the external connection.
+func TestHuddleChartExternalAlternatives(t *testing.T) {
+	appRequireHelm(t)
+	e := appEnvs[1]
+	out := string(appTemplate(t, e, "--set", "postgres.enabled=false", "--set", "postgres.external.host=pg.example.com",
+		"--set", "postgres.external.port=6432", "--set", "postgres.external.database=hd", "--set", "postgres.external.user=hu", "--set", "postgres.external.sslmode=require"))
+	if !strings.Contains(out, "postgres://hu:$(POSTGRES_PASSWORD)@pg.example.com:6432/hd?sslmode=require") {
+		t.Error("external postgres: the api DSN must use postgres.external.*")
+	}
+	if strings.Contains(out, "image: postgres:") || strings.Contains(out, "claimName: postgres-data") {
+		t.Error("external postgres: nothing of the in-cluster postgres may render")
+	}
+	if _, err := appHelm(t, "template", "huddle", "charts/huddle", "-n", e.namespace, "-f", "charts/huddle/values-prod.yaml",
+		"-f", appValuesFile(t), "--set", "postgres.enabled=false"); err == nil || !strings.Contains(err.Error(), "postgres.external.host") {
+		t.Errorf("postgres disabled with no host must fail naming postgres.external.host, got %v", err)
+	}
+
+	out = string(appTemplate(t, e, "--set", "redis.enabled=false", "--set", "redis.external.addr=redis.example.com:6380"))
+	if !strings.Contains(out, "redis.example.com:6380") || strings.Contains(out, "image: redis:") {
+		t.Error("external redis: the api must use redis.external.addr and no redis Deployment may render")
+	}
+	if _, err := appHelm(t, "template", "huddle", "charts/huddle", "-n", e.namespace, "-f", "charts/huddle/values-prod.yaml",
+		"-f", appValuesFile(t), "--set", "redis.enabled=false"); err == nil || !strings.Contains(err.Error(), "redis.external.addr") {
+		t.Errorf("redis disabled with no addr must fail naming redis.external.addr, got %v", err)
+	}
+
+	out = string(appTemplate(t, e, "--set", "filesBroker.enabled=false", "--set", "filesBroker.external.url=http://files.example.com"))
+	if !strings.Contains(out, "http://files.example.com") || strings.Contains(out, "huddle-go-files@") {
+		t.Error("external files broker: the api must use filesBroker.external.url and no broker may render")
+	}
+	if _, err := appHelm(t, "template", "huddle", "charts/huddle", "-n", e.namespace, "-f", "charts/huddle/values-prod.yaml",
+		"-f", appValuesFile(t), "--set", "filesBroker.enabled=false"); err == nil || !strings.Contains(err.Error(), "filesBroker.external.url") {
+		t.Errorf("files broker disabled with no url must fail naming filesBroker.external.url, got %v", err)
 	}
 }

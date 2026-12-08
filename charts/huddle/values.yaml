@@ -12,8 +12,9 @@
 # No Role, RoleBinding or ServiceAccount is rendered here: the huddle
 # AppProject blacklists them, so they live in charts/huddle-platform.
 #
-# Left room for IMM-3119, which adds top-level postgres:, redis: and
-# filesBroker: keys beside the ones below.
+# postgres, redis and filesBroker (IMM-3119) each have an enabled switch. When
+# one is false the chart renders none of it and the api uses the external
+# connection under that key instead.
 
 # ---- deploy-time facts, required and never committed (docs/deploy-config.md) ----
 # Each is empty on purpose: the render fails with a message naming the value.
@@ -80,6 +81,59 @@ api:
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { cpu: 500m, memory: 256Mi }
+
+# ---- postgres ----
+# In cluster by default. The claim name (postgres-data) and the Deployment's
+# selector are fixed in the template: Argo adopts the existing volume at cutover.
+postgres:
+  enabled: true
+  image: postgres:18.6-alpine
+  user: huddle
+  database: huddle
+  persistence:
+    storageClass: fast
+    size: 5Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  # Used when enabled is false: a Postgres the installer already runs. The
+  # password is read from the Secret secrets.services.name, key postgres-password.
+  external:
+    host: ""
+    port: 5432
+    database: huddle
+    user: huddle
+    sslmode: disable
+
+# ---- redis ----
+redis:
+  enabled: true
+  image: redis:8.10-alpine
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  # Used when enabled is false. The password is read from the Secret
+  # secrets.services.name, key redis-password.
+  external:
+    addr: ""            # host:port
+
+# ---- files broker (rendered into agentsNamespace) ----
+filesBroker:
+  enabled: true
+  image:
+    repository: huddle-go-files
+    digest: sha256:set-by-pipeline
+  logLevel: info
+  storage: 1Ti          # a label: NFS enforces no quota
+  # The PersistentVolume is rendered by charts/huddle-platform. Empty derives
+  # <agentsNamespace>-files-root.
+  volumeName: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  # Used when enabled is false: the URL of a broker the installer already runs.
+  external:
+    url: ""
 
 ui:
   image:
