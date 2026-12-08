@@ -592,6 +592,14 @@ func (a *ProjectEgressAPI) LaunchEgress(ctx context.Context, project pgtype.UUID
 	if len(rows) == 0 {
 		return EgressLaunch{}, nil
 	}
+	// The whole-network row (IMM-3114) is one rule that allows everything,
+	// so it needs no discovery and covers every other row: built first and
+	// alone, it neither waits on discovery nor gives way to the cap.
+	for _, r := range rows {
+		if r.Kind == egressKindCluster {
+			return EgressLaunch{Rules: []runtime.ServiceEndpoint{{Cluster: true}}}, nil
+		}
+	}
 	// Custom CIDR rows (IMM-2762) need no discovery, so they are built even
 	// while it is off, and first: each is one rule against the cap, and they
 	// are the project's own explicit addresses.
