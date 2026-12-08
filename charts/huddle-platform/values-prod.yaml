@@ -1,9 +1,13 @@
-# Prod: reproduces today's live objects (deploy/prod). Addresses read from the
-# live cluster on 2026-12-08.
-registry: 192.168.0.10:30500
-hostIP: 192.168.0.10
-providerIP: 192.168.0.11
-nodeCIDRs: [192.168.0.10/32, 192.168.0.67/32, 192.168.0.68/32, 192.168.0.69/32]
+# Prod: reproduces deploy/prod. The addresses are the documentation range (192.168.77.x)
+# the repository uses everywhere, because scrub_test.go forbids the home LAN addresses
+# in a public repo. Install with the real ones from the cluster, e.g.
+#   --set registry=... --set hostIP=... --set providerIP=... --set 'nodeCIDRs={...}'
+# or a values file kept in the homelab repo (IMM-3117: they are the values
+# scripts/owner/apply-agents-policy.sh reads from the live policies).
+registry: 192.168.77.10:30500
+hostIP: 192.168.77.10
+providerIP: 192.168.77.11
+nodeCIDRs: [192.168.77.10/32, 192.168.77.67/32, 192.168.77.68/32, 192.168.77.69/32]
 
 appNamespace: huddle-go-prod
 agentsNamespace: huddle-go-prod-agents
