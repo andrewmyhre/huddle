@@ -54,7 +54,7 @@ install the platform chart first.
 |---|---|---|---|---|
 | `dev-services` (`secrets.services.name`) | app namespace | `postgres-password`, `redis-password` | The Postgres password for the in-cluster database and the Redis password. The api, the postgres Deployment and the redis Deployment all read them. Set a different name (for example `huddle-services`), as the dev default is not a good name. | always |
 | `huddle-go-google-oauth` | app namespace | `client-id`, `client-secret` | The Google OAuth client. | always |
-| `huddle-go-credentials-key` | app namespace | `key` | The 32-byte AES-256-GCM key that encrypts stored credentials (provider keys, project secrets). Generate it once and keep a copy: losing it makes every stored credential unreadable. | always |
+| `huddle-go-credentials-key` | app namespace | `key` | The AES-256-GCM key that encrypts stored credentials (provider keys, project secrets), as the base64 of exactly 32 random bytes (`openssl rand -base64 32`). The api refuses to start with any other length (`secretbox: key must be 32 bytes`); a 32-character hex string is only 24 bytes once decoded. Generate it once and keep a copy: losing it makes every stored credential unreadable. | always |
 | `huddle-files-token` | agents namespace **and** app namespace | `token` | A shared bearer token. The files broker (in the agents namespace) requires it; the api (in the app namespace) reads it with `optional: true`. Create it in both namespaces with the same value. | always, to use project files |
 | `huddle-go-ses-invitations` | app namespace | `access-key-id`, `secret-access-key` | AWS SES credentials for invitation email. | optional |
 | `huddle-go-github-app` | app namespace | `config`, `secrets` | GitHub App integration settings. | optional |
@@ -72,7 +72,7 @@ kubectl -n huddle create secret generic huddle-go-google-oauth \
   --from-literal=client-id='<google-client-id>' \
   --from-literal=client-secret='<google-client-secret>'
 kubectl -n huddle create secret generic huddle-go-credentials-key \
-  --from-literal=key="$(openssl rand -hex 16)"
+  --from-literal=key="$(openssl rand -base64 32)"
 TOKEN="$(openssl rand -hex 24)"
 kubectl -n huddle create secret generic huddle-files-token --from-literal=token="$TOKEN"
 kubectl -n huddle-agents create secret generic huddle-files-token --from-literal=token="$TOKEN"
@@ -99,8 +99,19 @@ reference, such as `oci://<your-registry>/charts/huddle-platform --version
 ### Step 1: the platform chart (a cluster admin)
 
 Create a values file, `platform.yaml`. Every value here is required in
-practice; the ones that are empty by default render invalid objects if left
-empty.
+practice, but **the platform chart has no `required` checks** (only an empty
+`nodeCIDRs` fails the render). Leaving `registry`, `hostIP`, `providerIP` or
+`policyPrefix` empty renders silently wrong policies, and leaving
+`appNamespace`, `agentsNamespace`, `filesGuardName` or `deployerGuard.name`
+empty renders objects with empty names. `helm template` and `helm lint` will not
+warn you, so check the values by eye before installing.
+
+The Kubernetes API server port is fixed at 6443: the api's egress setting
+(`HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS`, `<hostIP>/32:6443`), the
+`CiliumNetworkPolicy` port and the admission policy's check on `hostIP` all
+assume it. If your API server listens elsewhere, harness pods cannot reach it
+and admission refuses the egress rule the api builds. There is no value to
+change it; the templates would need editing.
 
 ```yaml
 registry: registry.example.com:5000
@@ -140,9 +151,10 @@ Then create the Secrets from section 2, and the NFS folder
 
 ### Step 2: the app chart
 
-Create `app.yaml`. These are the six deploy-time facts that are empty by
-default (the render fails and names the missing one), plus the two names that
-must agree with the platform chart:
+Create `app.yaml`. These are the seven deploy-time facts that are empty by
+default (the render fails and names the missing one: `registry`, `hostIP`,
+`providerIP`, `nodeCIDRs`, `adminSub`, `attachmentOrigins`, `host`), plus the
+names that must agree with the platform chart:
 
 ```yaml
 registry: registry.example.com:5000
@@ -222,7 +234,7 @@ AppProjects and two Applications per environment.
 | AppProject | Allows | Sync |
 |---|---|---|
 | `huddle` | Namespaced kinds only, and none of Role, RoleBinding or ServiceAccount. No cluster-scoped kind. Destinations limited to the huddle namespaces. | Automatic |
-| `huddle-platform` | Admin-owned. Exactly the cluster kinds the platform chart renders (Namespace, PersistentVolume, ClusterRole, ClusterRoleBinding, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding) and the namespaced kinds it renders (Role, RoleBinding, ServiceAccount, ResourceQuota, LimitRange, NetworkPolicy, CiliumNetworkPolicy). | Manual |
+| `huddle-platform` | Admin-owned. Exactly the cluster kinds the platform chart renders (Namespace, PersistentVolume, ClusterRole, ClusterRoleBinding, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding) and the namespaced kinds it renders (Role, RoleBinding, ServiceAccount, ConfigMap, ResourceQuota, LimitRange, NetworkPolicy, CiliumNetworkPolicy). | Manual |
 
 Why two projects. A namespaced automatic sync that can write its own Role or
 RoleBinding can grant itself anything in its namespaces, so the `huddle` project
@@ -277,6 +289,7 @@ spec:
     - { group: rbac.authorization.k8s.io, kind: Role }
     - { group: rbac.authorization.k8s.io, kind: RoleBinding }
     - { group: "", kind: ServiceAccount }
+    - { group: "", kind: ConfigMap }
     - { group: "", kind: ResourceQuota }
     - { group: "", kind: LimitRange }
     - { group: networking.k8s.io, kind: NetworkPolicy }

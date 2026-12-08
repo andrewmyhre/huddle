@@ -1,7 +1,10 @@
 package huddle
 
 import (
+	"github.com/andrewmyhre/huddle/secretbox"
 	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -90,5 +93,28 @@ func TestInstallDocsReferenceCheckFires(t *testing.T) {
 	got := missingFromReference("| `a.b` | x | y |\n", []string{"a.b", "a.c"})
 	if len(got) != 1 || got[0] != "a.c" {
 		t.Fatalf("want [a.c], got %v", got)
+	}
+}
+
+// TestInstallDocsCredentialsKeyCommandMakesAValidKey runs the documented
+// command for the credentials key and feeds its output to secretbox.FromBase64,
+// the parser the api uses. The first draft documented `rand -hex 16`, which is
+// 24 bytes once decoded, and the api refused to start.
+func TestInstallDocsCredentialsKeyCommandMakesAValidKey(t *testing.T) {
+	doc := readFile(t, "docs/install.md")
+	m := regexp.MustCompile(`create secret generic huddle-go-credentials-key \\\n\s+--from-literal=key="\$\((openssl rand [^)]*)\)"`).FindStringSubmatch(doc)
+	if m == nil {
+		t.Fatal("docs/install.md has no credentials key command in the expected shape")
+	}
+	args := strings.Fields(m[1])[1:]
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Fatal("openssl is needed to run the documented command: ", err)
+	}
+	out, err := exec.Command("openssl", args...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secretbox.FromBase64(strings.TrimSpace(string(out))); err != nil {
+		t.Fatalf("the documented command %q gives a key the api rejects: %v", m[1], err)
 	}
 }
