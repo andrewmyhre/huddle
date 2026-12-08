@@ -522,6 +522,7 @@ func TestOrganizationRoutesAreTheInstallGuardedSet(t *testing.T) {
 		"GET /api/v1/orgs/{orgID}/skills/{skillID}",
 		"GET /api/v1/orgs/{orgID}/skills/{skillID}/bundle",
 		"GET /api/v1/orgs/{orgID}/tokens",
+		"GET /api/v1/orgs/{orgID}/workflow-step-options",
 		"GET /api/v1/orgs/{orgID}/workflows",
 		"GET /api/v1/orgs/{orgID}/workflows/{workflowID}",
 		"GET /api/v1/orgs/{orgID}/workflows/{workflowID}/links",
