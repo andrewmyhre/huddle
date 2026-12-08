@@ -23,8 +23,8 @@ import (
 // The tests were written against files, so the loader keeps their vocabulary:
 // chartManifest("dev/agents-policy.yaml") is the objects that raw file held,
 // as the charts render them for that environment with the deploy-time fixture
-// values (deployFixture) and no image digests (so the placeholder
-// sha256:set-by-pipeline survives, as it did in the raw files).
+// values (deployFixture) and every image digest set to the placeholder
+// sha256:set-by-pipeline, as the raw files carried it.
 //
 // The chart adds the platform-version label and the Argo keep annotation to
 // what it renders; the loader strips both, so a test sees the object as the
@@ -52,6 +52,12 @@ func deployFixtureValues() string {
 	for _, c := range strings.Split(deployFixture["HUDDLE_ATTACHMENT_ORIGINS"], ",") {
 		fmt.Fprintf(&b, "  - %s\n", c)
 	}
+	// Every image digest is pinned to the placeholder the raw files carried, so
+	// the tests do not move when CI starts filling real digests into
+	// values.yaml (IMM-3121).
+	const ph = "sha256:set-by-pipeline"
+	fmt.Fprintf(&b, "api: { image: { digest: %s } }\nui: { image: { digest: %s } }\nfilesBroker: { image: { digest: %s } }\n", ph, ph, ph)
+	fmt.Fprintf(&b, "harnessClaude: { image: { digest: %s } }\nharnessCli: { image: { digest: %s } }\n", ph, ph)
 	return b.String()
 }
 
