@@ -178,7 +178,7 @@ func TestPRWorkflowJobs(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	lit := []string{"harness-claude", "lint", "sqlc-drift", "test", "test-db-1", "test-db-2", "test-race", "test-server-1", "test-server-2", "ui-check", "ui-test-1", "ui-test-2"}
+	lit := []string{"chart-install", "harness-claude", "lint", "sqlc-drift", "test", "test-db-1", "test-db-2", "test-race", "test-server-1", "test-server-2", "ui-check", "ui-test-1", "ui-test-2"}
 	if !slices.Equal(got, lit) {
 		t.Errorf("jobs = %v, want %v", got, lit)
 	}

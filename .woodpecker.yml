@@ -703,6 +703,43 @@ steps:
         printf '%s\n' "$${DIGEST}" > .files-image-digest
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-files@$${DIGEST}"
 
+  # IMM-3121: publish both charts to the in-cluster OCI registry,
+  # following a sibling project's versioned-chart ADR (0013). Main push only: the manual event is
+  # deploy-prod alone, and prod moves by bumping the pinned chart version in
+  # the homelab repo, never by publishing. Versions are
+  # <Chart.yaml major>.<minor>.<CI_PIPELINE_NUMBER>. The digests the build-*
+  # steps measured in this pipeline become the packaged values.yaml defaults,
+  # so a chart version installed with no overrides runs the images built with
+  # it. This step only publishes: deploy-dev still applies the raw manifests
+  # until the cutover (IMM-3123). The real push is unverified until the first
+  # main pipeline runs it. scripts/publish-charts.sh holds the logic and
+  # pipeline_test.go pins this step.
+  - name: publish-charts
+    image: golang:1.26
+    depends_on: [test, test-db-1, test-db-2, test-server-1, test-server-2, test-race, lint, sqlc-drift, ui-test-1, ui-test-2, ui-check, harness-claude, build-api, build-ui, build-harness-claude, build-harness-cli, build-files]
+    when:
+      - event: push
+        branch: main
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            cpu: "100m"
+            memory: 128Mi
+          limits:
+            cpu: "500m"
+            memory: 512Mi
+    environment:
+      REGISTRY:
+        from_secret: huddle_go_registry
+    volumes:
+      - ci-cache:/ci-cache
+    commands:
+      - sh scripts/ci-cache-guard.sh
+      # The same pinned helm as the test step (IMM-3118), built beside the go cache.
+      - export GOBIN=/ci-cache/tools/helm-v3.20.0 && export PATH="$GOBIN:$PATH" && { [ -x "$GOBIN/helm" ] || go install helm.sh/helm/v3/cmd/helm@v3.20.0; } && helm version --short
+      - sh scripts/publish-charts.sh
+
   # deploy-dev applies the app manifests (deploy/dev/api.yaml, ui.yaml and
   # ingress.yaml, nothing else) to huddle-go-dev with the images build-api
   # and build-ui just pushed, so env, spec and routing changes reach dev on
