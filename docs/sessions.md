@@ -1936,6 +1936,14 @@ as Delete does (`stopDormant` in `server/sessions.go`):
   `ui/src/lib/bulkActions.ts`, used by bulk Stop, the Activity panel and the
   session page).
 
+## Repository workspace retention (IMM-3136)
+
+A session of a project with linked repositories has its own `/repos` claim (`docs/integrations.md`). It is not kept for ever: every 5 minutes `sweepRepoWorkspaces` (`server/sessionrepossweep.go`) deletes the claims that no pod mounts and whose session has been unused longer than `HUDDLE_SESSIONS_REPOS_RETENTION` (`24h` by default, `0` turns it off; `docs/deploy-config.md`). "Unused" is the session's `updated_at`. A stopped or failed session's claim goes after 10 minutes instead (`settings.SessionsReposEndedGrace`). It never deletes a claim a pod mounts (`volumes.Kube.ListSessionRepoClaims` looks at every pod of the namespace that has not finished), one whose session has a run here, a live harness or a resume in progress, or one already terminating. A claim whose session row is gone is released once it is older than the retention.
+
+The session is kept and marked released: `GET .../sessions/{id}` carries `repos_released_at`, and the thread says that the workspace was released, that work in it that was not pushed is lost, and that resuming starts from a fresh clone. The next launch makes a new claim (`ProvisionSessionRepos` creates it when absent) and, once the driver reports it mounted, clears the mark.
+
+When the claim create is refused because the namespace's storage quota is spent (Forbidden, `exceeded quota`), the launch goes ahead without `/repos` and the session gets a `repo_workspace_quota` notice that names the quota (`harness`, `requests.storage`), the retention and who can free storage.
+
 ## Delete (IMM-2449)
 
 `DELETE .../sessions/{sessionID}` deletes a session for good.

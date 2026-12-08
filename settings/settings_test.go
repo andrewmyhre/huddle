@@ -92,8 +92,8 @@ func TestEveryKeyIsDeclaredOnce(t *testing.T) {
 	}
 	// 34 settings before the files access mode (IMM-2422); a new key is a
 	// deliberate change here and in the deploy manifests' checks.
-	if len(want) != 54 {
-		t.Errorf("%d keys, want the 54 settings (35, runtime_kubernetes_harness_cli_image, IMM-3087, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
+	if len(want) != 55 {
+		t.Errorf("%d keys, want the 55 settings (35, sessions_repos_retention, IMM-3136, runtime_kubernetes_harness_cli_image, IMM-3087, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
 	}
 	for k := range want {
 		flag := strings.ReplaceAll(k, "_", "-")
@@ -653,5 +653,36 @@ func TestHarnessCLIImageConfig(t *testing.T) {
 	t.Setenv("HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE", prefix+"cli"+digest)
 	if _, err := load(t); err == nil {
 		t.Error("Load with no image prefix succeeded, want a refusal")
+	}
+}
+
+// TestSessionsReposRetention (IMM-3136): HUDDLE_SESSIONS_REPOS_RETENTION is a
+// Go duration, a day by default; 0 is allowed and switches the sweep off; a
+// negative one or one that is not a duration is refused.
+func TestSessionsReposRetention(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+		ok   bool
+	}{
+		{"", 24 * time.Hour, true},
+		{"6h", 6 * time.Hour, true},
+		{"0", 0, true},
+		{"-1m", 0, false},
+		{"soon", 0, false},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			clearEnv(t, AppKeys...)
+			if tc.raw != "" {
+				t.Setenv("HUDDLE_SESSIONS_REPOS_RETENTION", tc.raw)
+			}
+			cfg, err := load(t)
+			if (err == nil) != tc.ok {
+				t.Fatalf("Load = %v, want ok=%v", err, tc.ok)
+			}
+			if tc.ok && cfg.SessionsReposRetention != tc.want {
+				t.Errorf("retention = %s, want %s", cfg.SessionsReposRetention, tc.want)
+			}
+		})
 	}
 }

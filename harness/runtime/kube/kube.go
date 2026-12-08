@@ -777,6 +777,9 @@ func (d *Driver) provisionRepoWorkspace(ctx context.Context, spec runtime.Spec) 
 	if _, perr := p.ProvisionSessionRepos(ctx, spec.ProjectID, spec.SessionID, volumes.SessionRepos{Size: spec.RepoWorkspace.Size, Class: spec.RepoWorkspace.Class}); perr != nil {
 		d.log.Warn("kube: the session's repository workspace could not be made; launching without one",
 			zap.String("session", spec.SessionID), zap.String("project", spec.ProjectID), zap.Error(perr))
+		if spec.RepoWorkspace.Result != nil {
+			spec.RepoWorkspace.Result(false, perr)
+		}
 		return false, nil
 	}
 	if w := spec.RepoWorkspace.StillWanted; w != nil && !w(ctx) {
@@ -785,6 +788,9 @@ func (d *Driver) provisionRepoWorkspace(ctx context.Context, spec runtime.Spec) 
 				zap.String("claim", volumes.SessionReposClaim(spec.SessionID)), zap.Error(rerr))
 		}
 		return false, errors.New("kube: the session was deleted while it was launching")
+	}
+	if spec.RepoWorkspace.Result != nil {
+		spec.RepoWorkspace.Result(true, nil)
 	}
 	return true, nil
 }

@@ -479,6 +479,11 @@
 		<p class="subof" data-testid="sub-agent-of">Sub-agent of <a href={sessionHref(parentID)}>{shownTitle(parentTitle, projectName || 'its parent session')}</a></p>
 	{/if}
 
+	<!-- The repository workspace was released after a period of no use (IMM-3136): its unpushed work is gone and a resume clones afresh. -->
+	{#if s.session.repos_released_at}
+		<p class="subof" role="status" data-testid="repos-released">The repository workspace (/repos) was released on {new Date(s.session.repos_released_at).toLocaleString()} because nothing used it for a while. Work in it that was not pushed is lost; resuming the session starts from a fresh clone.</p>
+	{/if}
+
 	<!-- A heading for screen-reader navigation; the stream needs no visible label (IMM-2491). -->
 	<h3 class="visually-hidden">Stream</h3>
 	{#if onParticipants && participants}

@@ -242,6 +242,13 @@ type SessionAPI struct {
 	// repoWorkspaces removes a deleted session's repository workspace claims
 	// (IMM-3041, WithRepoWorkspaces); nil removes none.
 	repoWorkspaces volumes.SessionRepoRemover
+	// reposRetention, repoLister and reposQ are the repository workspace sweep
+	// (IMM-3136, WithReposRetention): how long an unmounted claim is kept, what
+	// lists the claims, and the released mark's store. A retention of 0 keeps
+	// every claim.
+	reposRetention time.Duration
+	repoLister     volumes.SessionRepoLister
+	reposQ         reposReleasedQueries
 	// kubeNamespace is the agents namespace the project ServiceAccounts live
 	// in (IMM-2763), empty when the runtime is not Kubernetes; a launch's
 	// session.md names the account's subject from it.
@@ -335,6 +342,8 @@ func NewSessionAPI(pool *pgxpool.Pool, planner *HarnessPlanner, log *zap.Logger)
 	}
 	q := sqlc.New(pool)
 	a := &SessionAPI{q: q, runner: newSessionRunner(q, log), log: log}
+	a.reposQ = q
+	a.runner.repoQuotaText = a.quotaFullText
 	// One set of provider slots for the planner and sessions (IMM-2017),
 	// so a provider's limit counts both.
 	if planner != nil && planner.slots != nil {
@@ -568,6 +577,11 @@ func (a *SessionAPI) Start(ctx context.Context, launcher LabLauncher) error {
 	}
 	// Expired idempotency keys (IMM-2218): deleted now and hourly.
 	go a.sweepIdempotencyKeys(ctx)
+	// Repository workspaces nothing mounts, past their retention (IMM-3136):
+	// released now and every few minutes; never when the retention is 0.
+	if a.reposRetention > 0 && a.repoLister != nil {
+		go a.sweepRepoWorkspaces(ctx)
+	}
 	return nil
 }
 
@@ -1939,6 +1953,12 @@ func (a *SessionAPI) detailMessages(ctx context.Context, row sqlc.Session, since
 		return nil, a.internal(ctx, "list dispatched children", err)
 	}
 	out.Body.Conversation.DispatchedChildren = a.dispatchedChildren(kids)
+	// IMM-3136: whether its repository workspace was released.
+	rel, err := a.reposReleasedAt(ctx, row.ID)
+	if err != nil {
+		return nil, a.internal(ctx, "read the repository workspace release", err)
+	}
+	out.Body.Conversation.ReposReleasedAt = rel
 	if out.Body.Conversation.Context == nil {
 		// No reading in this launch (or none in flight here): the newest
 		// stored one (IMM-2455).
@@ -3204,6 +3224,9 @@ type Conversation struct {
 	// IMM-2899.
 	ParentSessionID  *string `json:"parent_session_id,omitempty" required:"false" format:"uuid" doc:"The session that started this one (IMM-2899): this is a sub-agent it dispatched with dispatch_agent, which runs in its own pod but is shown inside its parent, so a client nests it there and a direct link to it can say whose it is. Absent on a session a person or token started. On the session read and its list."`
 	ParentToolCallID *string `json:"parent_tool_call_id,omitempty" required:"false" doc:"With parent_session_id (IMM-2899): the parent's dispatch_agent tool call that started this one, which is where a client opens it from. Absent on a root session, and on a child whose starter recorded none."`
+	// IMM-3136.
+	ReposReleasedAt *time.Time `json:"repos_released_at,omitempty" required:"false" doc:"IMM-3136. When the session's repository workspace (/repos) was released because nothing used it for HUDDLE_SESSIONS_REPOS_RETENTION (a day by default; ten minutes once the session is stopped or failed). Work in it that was not pushed is lost, and a resume starts from a fresh clone, which clears this. Absent when the workspace was not released. On the session read only (absent from the list)."`
+
 	// IMM-2899.
 	DispatchedChildren []DispatchedChild `json:"dispatched_children,omitempty" required:"false" nullable:"false" doc:"The sub-agents this session dispatched with dispatch_agent (IMM-2899), oldest first, direct children only, whether or not this session is in flight here: view only holds them while it is. A client opens one from the dispatch_agent tool call named by parent_tool_call_id, so a finished parent's sub-agents stay reachable. Absent when it dispatched none. On the session read only (absent from the list)."`
 	// IMM-2653.

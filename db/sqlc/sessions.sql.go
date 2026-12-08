@@ -338,6 +338,17 @@ func (q *Queries) ChangeSessionModel(ctx context.Context, arg ChangeSessionModel
 	return i, err
 }
 
+const clearSessionReposReleased = `-- name: ClearSessionReposReleased :exec
+DELETE FROM session_repos_released WHERE session_id = $1
+`
+
+// A launch mounted a repository workspace for session id (IMM-3136): it is not
+// released any more.
+func (q *Queries) ClearSessionReposReleased(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearSessionReposReleased, id)
+	return err
+}
+
 const completeSessionMessage = `-- name: CompleteSessionMessage :execrows
 WITH fence AS (
     SELECT c.id
@@ -1033,6 +1044,19 @@ func (q *Queries) GetSession(ctx context.Context, id pgtype.UUID) (Session, erro
 		&i.SubscriptionID,
 	)
 	return i, err
+}
+
+const getSessionReposReleased = `-- name: GetSessionReposReleased :one
+SELECT released_at FROM session_repos_released WHERE session_id = $1
+`
+
+// When session id's repository workspace was released (IMM-3136); no rows when
+// it has not been.
+func (q *Queries) GetSessionReposReleased(ctx context.Context, id pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getSessionReposReleased, id)
+	var released_at pgtype.Timestamptz
+	err := row.Scan(&released_at)
+	return released_at, err
 }
 
 const insertSessionAttachment = `-- name: InsertSessionAttachment :exec
@@ -2852,6 +2876,21 @@ func (q *Queries) MarkRunningSessionsInterrupted(ctx context.Context) (int64, er
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const markSessionReposReleased = `-- name: MarkSessionReposReleased :exec
+INSERT INTO session_repos_released (session_id)
+SELECT s.id FROM sessions s
+WHERE s.id = $1 AND s.status NOT IN ('running', 'queued')
+ON CONFLICT (session_id) DO UPDATE SET released_at = now()
+`
+
+// Records that the retention sweep released session id's repository workspace
+// (IMM-3136). A session that is gone, or running or queued (a resume claimed it
+// since the sweep read it), records nothing.
+func (q *Queries) MarkSessionReposReleased(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, markSessionReposReleased, id)
+	return err
 }
 
 const prioritizeSessionMessage = `-- name: PrioritizeSessionMessage :execrows

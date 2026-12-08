@@ -1316,6 +1316,11 @@
             "$ref": "#/components/schemas/SessionPullRequest",
             "description": "IMM-2954. The GitHub pull request for the session: the one its agent reported (the URL of a tool's output, for a repository the project links) or else the open one whose head branch is the session's branch in a linked repository. Its state arrives by webhook from the Huddle GitHub App, so it is only as fresh as the last delivery and is absent for a repository that is not linked or a pull request opened before it was. The same value on the project listing, the session read and the Activity listing."
           },
+          "repos_released_at": {
+            "description": "IMM-3136. When the session's repository workspace (/repos) was released because nothing used it for HUDDLE_SESSIONS_REPOS_RETENTION (a day by default; ten minutes once the session is stopped or failed). Work in it that was not pushed is lost, and a resume starts from a fresh clone, which clears this. Absent when the workspace was not released. On the session read only (absent from the list).",
+            "format": "date-time",
+            "type": "string"
+          },
           "settings_changed": {
             "description": "Absent unless true (IMM-2641). A project secret, the project's or its organization's agent instructions, the project's network rules (allow-list, custom CIDRs, internet access) or the session's image resources changed after the running harness launched, so it still runs on the old ones: Restart (POST .../restart) applies them. Only on the session read of a session whose harness runs on this server; the next launch of any other reads everything as it is. Compared by recorded change time, never by value.",
             "type": "boolean"

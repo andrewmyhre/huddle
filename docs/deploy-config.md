@@ -108,6 +108,19 @@ to the in-cluster OCI registry at `oci://registry.registry.svc.cluster.local:500
 The `chart-install` job in `.github/workflows/pr.yml` (`scripts/ci-kind-install.sh`)
 installs both charts into an empty kind cluster with test values.
 
+## Session repository workspaces (IMM-3136)
+
+A session's repository workspace (`/repos`, the claim `session-<uuid>-repos`, `10Gi` by default) counts against the `harness` ResourceQuota (`requests.storage`) of the agents namespace. It used to live until the session row was deleted, so stopped, failed and abandoned sessions filled the quota and new sessions launched without `/repos`. A sweep now releases workspaces nothing uses:
+
+| variable | default | meaning |
+|---|---|---|
+| `HUDDLE_SESSIONS_REPOS_RETENTION` | `24h` | how long a session may go unused (its `updated_at`) before the sweep, every 5 minutes, deletes its workspace claim; a Go duration, `0` turns the sweep off (claims then live until the session is deleted), negative is refused at start |
+
+- A stopped or failed session's workspace goes after 10 minutes, not the retention: it ended for good. Idle, interrupted, queued, running and waiting sessions are held to the retention alone.
+- A claim is never deleted while a pod in the agents namespace mounts it, while the session has a run or a live harness, while a resume is starting, or once it is terminating.
+- The session row stays. It is marked released (`session_repos_released`), the session view says so, and a resume makes a new claim and clones afresh. **Work in the workspace that was not pushed is lost**: lower the retention only with that in mind, and tell people to push.
+- When the quota is already full at launch, the session stores a `repo_workspace_quota` notice naming the quota (`harness`, `requests.storage`) and the retention, and the launch goes ahead without `/repos`.
+
 ## Not covered
 
 `settings.DefaultKubeImageRepo` is now `registry.example.com:30500/...`, a

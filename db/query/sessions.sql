@@ -1356,3 +1356,22 @@ SELECT session_id, branch
 FROM session_branches
 WHERE session_id = ANY (sqlc.arg(ids)::uuid[])
   AND branch <> '';
+
+-- name: MarkSessionReposReleased :exec
+-- Records that the retention sweep released session id's repository workspace
+-- (IMM-3136). A session that is gone, or running or queued (a resume claimed it
+-- since the sweep read it), records nothing.
+INSERT INTO session_repos_released (session_id)
+SELECT s.id FROM sessions s
+WHERE s.id = sqlc.arg(id) AND s.status NOT IN ('running', 'queued')
+ON CONFLICT (session_id) DO UPDATE SET released_at = now();
+
+-- name: ClearSessionReposReleased :exec
+-- A launch mounted a repository workspace for session id (IMM-3136): it is not
+-- released any more.
+DELETE FROM session_repos_released WHERE session_id = sqlc.arg(id);
+
+-- name: GetSessionReposReleased :one
+-- When session id's repository workspace was released (IMM-3136); no rows when
+-- it has not been.
+SELECT released_at FROM session_repos_released WHERE session_id = sqlc.arg(id);

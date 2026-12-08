@@ -182,6 +182,14 @@ const (
 	// the job makes the instance count jump at once. The job writes a
 	// completion record, so leaving it on after the run does nothing.
 	PersonalOrgBackfillKey = "personal_org_backfill"
+	// SessionsReposRetentionKey is how long a session's repository workspace
+	// (its /repos claim) is kept once nothing mounts it (IMM-3136), as a Go
+	// duration (DefaultSessionsReposRetention by default). Past it the sweep
+	// deletes the claim; the session stays, and a resume clones afresh. A
+	// stopped or failed session's claim goes after SessionsReposEndedGrace
+	// instead. 0 turns the sweep off. Environment
+	// HUDDLE_SESSIONS_REPOS_RETENTION.
+	SessionsReposRetentionKey = "sessions_repos_retention"
 	// KubeLaunchEgressKey turns on per-launch provider egress (IMM-2260):
 	// each launch's NetworkPolicy also allows the launching provider's own
 	// resolved addresses. Off by default; the operator lists still apply.
@@ -293,6 +301,7 @@ var AppKeys = []string{
 	AttachmentPrivateCIDRsKey, ProviderPrivateCIDRsKey, OrgProviderPrivateCIDRsKey, FilesBrokerURLKey, FilesTokenKey,
 	MCPOAuthCallbackURLKey, PersonalOrgBackfillKey,
 	PublicURLKey, InviteEmailFromKey, SESRegionKey, SESAccessKeyIDKey, SESSecretAccessKeyKey,
+	SessionsReposRetentionKey,
 }
 
 // Secrets are the keys read from the environment only: no flag.
@@ -323,6 +332,16 @@ const MaxPermissionTimeout = 2 * time.Hour
 
 // DefaultHubListenAddr is HubListenAddrKey's default.
 const DefaultHubListenAddr = ":9090"
+
+// DefaultSessionsReposRetention is SessionsReposRetentionKey's default: a day
+// keeps the workspace of a session that is picked up again the next day, and
+// bounds what ended sessions hold of the agents namespace's storage quota.
+const DefaultSessionsReposRetention = 24 * time.Hour
+
+// SessionsReposEndedGrace is how long a stopped or failed session's
+// repository workspace is kept before the sweep deletes it (IMM-3136): they
+// ended for good, so only a short grace to look at what was left.
+const SessionsReposEndedGrace = 10 * time.Minute
 
 // Sign-up modes SignupKey accepts.
 const (
@@ -418,6 +437,9 @@ type Config struct {
 	KubeLaunchEgress bool
 	// PersonalOrgBackfill runs the personal-organization backfill at startup.
 	PersonalOrgBackfill bool
+	// SessionsReposRetention is how long an unmounted session repository
+	// workspace is kept (IMM-3136); 0 turns the sweep off.
+	SessionsReposRetention time.Duration
 	// KubeEgressDiscovery turns on egress discovery.
 	KubeEgressDiscovery bool
 	// LabClaudeImage and LabClaudeCommand are what conversations run
@@ -470,6 +492,7 @@ func Default() Config {
 		HubListenAddr:           DefaultHubListenAddr,
 		KubeStartDeadline:       DefaultKubeStartDeadline,
 		PermissionTimeout:       DefaultPermissionTimeout,
+		SessionsReposRetention:  DefaultSessionsReposRetention,
 	}
 }
 
@@ -514,6 +537,7 @@ func (st *Set) Declare(i *app.Installer) error {
 		{KubeAPIServerEgressKey, d.KubeAPIServerEgress, "the kube-apiserver endpoint (one host) every harness may reach, as cidr:port; empty leaves the rule out"},
 		{KubeEgressFloorCIDRsKey, d.KubeEgressFloorCIDRs, "the cluster's own IPv4 ranges (pod pool, Service range, node addresses as /32, docker bridges as 172.16.0.0/12) a custom CIDR egress rule may never open, as cidr,cidr; empty turns custom CIDR rules off"},
 		{KubeStartDeadlineKey, d.KubeStartDeadline.String(), "how long a harness pod may take to reach Running, as a Go duration"},
+		{SessionsReposRetentionKey, d.SessionsReposRetention.String(), "how long a session's repository workspace is kept once no pod mounts it, as a Go duration; stopped and failed sessions' go after ten minutes; 0 keeps them until the session is deleted"},
 		{PersonalOrgBackfillKey, strconv.FormatBool(d.PersonalOrgBackfill), "at startup, once per environment, give every existing user a personal organization; switch on only after the path-form fix is deployed (true or false)"},
 		{KubeLaunchEgressKey, strconv.FormatBool(d.KubeLaunchEgress), "allow each launch's provider addresses in its NetworkPolicy (true or false)"},
 		{KubeEgressDiscoveryKey, strconv.FormatBool(d.KubeEgressDiscovery), "watch the cluster's namespaces and Services for project egress (true or false); needs the egress discovery ClusterRole"},
@@ -627,6 +651,9 @@ func (st *Set) Load() (Config, error) {
 	if cfg.KubeStartDeadline, err = parseDuration(s, KubeStartDeadlineKey); err != nil {
 		return Config{}, err
 	}
+	if cfg.SessionsReposRetention, err = parseDuration(s, SessionsReposRetentionKey); err != nil {
+		return Config{}, err
+	}
 	if cfg.PermissionTimeout, err = parseDuration(s, PermissionTimeoutKey); err != nil {
 		return Config{}, err
 	}
@@ -654,6 +681,9 @@ func (cfg *Config) validate() error {
 	if cfg.PermissionTimeout < MinPermissionTimeout || cfg.PermissionTimeout >= MaxPermissionTimeout {
 		return fmt.Errorf("load config: %s %s must be at least %s, so a person can answer a prompt or a question before it times out, and below %s, since an unanswered prompt holds its provider slot",
 			Env(PermissionTimeoutKey), cfg.PermissionTimeout, MinPermissionTimeout, MaxPermissionTimeout)
+	}
+	if cfg.SessionsReposRetention < 0 {
+		return fmt.Errorf("load config: %s %s is negative; 0 keeps session repository workspaces", Env(SessionsReposRetentionKey), cfg.SessionsReposRetention)
 	}
 	if cfg.HubListenAddr == "" {
 		return fmt.Errorf("load config: %s must not be empty", Env(HubListenAddrKey))

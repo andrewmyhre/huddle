@@ -203,3 +203,31 @@ func TestStartRechecksTheSessionAfterMakingTheClaim(t *testing.T) {
 		t.Errorf("a live session's claim was removed: %v", prov.removed)
 	}
 }
+
+// TestStartReportsTheWorkspaceResult (IMM-3136): the launch is told whether
+// the claim is mounted, and with the error when it could not be made, so the
+// session can say why /repos is missing. The launch goes ahead either way.
+func TestStartReportsTheWorkspaceResult(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail error
+	}{{"made", nil}, {"quota", errors.New("exceeded quota: harness")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &repoProv{fail: tc.fail}
+			d, _ := newDriverWith(t, func(o *Options) { o.Volumes = prov })
+			s := repoSpec()
+			var calls int
+			var gotMounted bool
+			var gotErr error
+			s.RepoWorkspace.Result = func(mounted bool, err error) { calls, gotMounted, gotErr = calls+1, mounted, err }
+			h, err := d.Start(context.Background(), launch, s, dial())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Stop(context.Background())
+			if calls != 1 || gotMounted != (tc.fail == nil) || !errors.Is(gotErr, tc.fail) {
+				t.Errorf("Result called %d times with mounted=%v err=%v, want once with mounted=%v err=%v", calls, gotMounted, gotErr, tc.fail == nil, tc.fail)
+			}
+		})
+	}
+}
