@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import { ApiError } from '$lib/api';
-import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+import { workflowsRegistry, workflowStepOptions, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { skillsRegistry } from '$lib/api/skills';
 import { profilesRegistry } from '$lib/api/profiles';
@@ -18,7 +18,7 @@ vi.mock('$app/state', () => route);
 
 vi.mock('$lib/api/workflows', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, workflowsRegistry: vi.fn() };
+	return { ...actual, workflowsRegistry: vi.fn(), workflowStepOptions: vi.fn() };
 });
 
 vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
@@ -36,6 +36,7 @@ vi.mock('$lib/api/profiles', async (importOriginal) => {
 });
 
 const registryMock = vi.mocked(workflowsRegistry);
+const optionsMock = vi.mocked(workflowStepOptions);
 const stepsMock = vi.mocked(workflowStepsRegistry);
 const skillsMock = vi.mocked(skillsRegistry);
 const profilesMock = vi.mocked(profilesRegistry);
@@ -124,6 +125,21 @@ describe('one workflow (IMM-2028)', () => {
 		expect(await names(workflowManager)).toEqual([]);
 		expect(skillsMock).not.toHaveBeenCalled();
 		expect(profilesMock).toHaveBeenCalledWith({ tier: 'organization', id: acme.id });
+	});
+
+	it('offers a Workflow Manager the names-only step options, without asking the skill or profile lists (IMM-3107)', async () => {
+		optionsMock.mockResolvedValue({ skills: ['org-skill', 'install-skill'], profiles: ['fast'] });
+		skillsMock.mockClear();
+		profilesMock.mockClear();
+		stub(async () => flow);
+		const r = await openAdd(workflowManager);
+		expect(optionsMock).toHaveBeenCalledWith(acme.id);
+		expect(skillOptions()).toContain('org-skill');
+		expect(skillOptions()).toContain('install-skill');
+		expect([...document.querySelectorAll('#step-profile option')].map((o) => o.textContent)).toContain('fast');
+		expect(skillsMock).not.toHaveBeenCalled();
+		expect(profilesMock).not.toHaveBeenCalled();
+		r.unmount();
 	});
 
 	async function openAdd(me: ReturnType<typeof user>) {

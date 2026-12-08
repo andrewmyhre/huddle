@@ -437,7 +437,9 @@ func (s pgWorkflowStepStore) Delete(ctx context.Context, org, workflow, id pgtyp
 // WorkflowStepAPI serves the workflow step routes.
 type WorkflowStepAPI struct {
 	store workflowStepStore
-	log   *zap.Logger
+	// options reads the skill and profile names the step editor offers (IMM-3107).
+	options stepOptionStore
+	log     *zap.Logger
 	// bounds is what a save's pod limits are held to (IMM-3094); nil holds
 	// them to the driver's defaults.
 	bounds ResourceBounds
@@ -459,6 +461,7 @@ func NewWorkflowStepAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowStepAPI {
 	a := &WorkflowStepAPI{log: log.With(zap.String("scope", logging.ScopeAPI))}
 	if pool != nil {
 		a.store = pgWorkflowStepStore{pool: pool, Queries: sqlc.New(pool)}
+		a.options = pgStepOptionStore{sqlc.New(pool)}
 	}
 	return a
 }

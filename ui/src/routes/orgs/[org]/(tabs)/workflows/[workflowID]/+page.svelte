@@ -4,7 +4,7 @@
 	import { ApiError, organizationAccess } from '$lib/api';
 	import { getOrgContext } from '$lib/components/orgContext';
 	import { organizationHref } from '$lib/routing';
-	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
+	import { workflowsRegistry, workflowStepOptions, type Workflow } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
 	import { profilesRegistry } from '$lib/api/profiles';
 	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
@@ -23,14 +23,16 @@
 	/**
 	 * The names a step's skill picker offers: the organization's skills (for a
 	 * person who may read them) and the install's (for the global Admin). A
-	 * Workflow Manager holds neither right, so that list is empty and the typed
-	 * name is the way in; a project's own skills resolve at run time.
+	 * Workflow Manager holds neither right, so it reads the names-only step
+	 * options (IMM-3107), the organization's and the install's together;
+	 * a project's own skills resolve at run time.
 	 */
 	async function loadSkills(): Promise<{ names: string[]; complete: boolean } | null> {
 		const tiers = [
 			...(organizationAccess(ctx.me).canManageSkills(ctx.org.id) ? [skillsRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [skillsRegistry({ tier: 'install' })] : [])
 		];
+		if (tiers.length === 0 && canManage) return { names: (await workflowStepOptions(ctx.org.id)).skills, complete: true };
 		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())), tiers.length === 2);
 	}
 	/**
@@ -52,6 +54,7 @@
 			...(organizationAccess(ctx.me).canManageProfiles(ctx.org.id) ? [profilesRegistry({ tier: 'organization', id: ctx.org.id })] : []),
 			...(globalAdmin ? [profilesRegistry({ tier: 'install' })] : [])
 		];
+		if (tiers.length === 0 && canManage) return { names: (await workflowStepOptions(ctx.org.id)).profiles, complete: true };
 		return namesOf(await Promise.allSettled(tiers.map((r) => r.list())), tiers.length === 2);
 	}
 	const back = $derived(`${organizationHref(org)}/workflows`);

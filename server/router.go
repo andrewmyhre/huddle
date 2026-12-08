@@ -358,8 +358,10 @@ const (
 	ProjectWorkflowRunPath       = ProjectWorkflowRunsPath + "/{runID}"
 	ProjectWorkflowRunCancelPath = ProjectWorkflowRunPath + "/cancel"
 	// A workflow's steps (IMM-2029).
-	WorkflowStepsPath = OrganizationWorkflowPath + "/steps"
-	WorkflowStepPath  = WorkflowStepsPath + "/{stepID}"
+	// The skill and profile names a step may use (IMM-3107).
+	WorkflowStepOptionsPath = OrganizationPath + "/workflow-step-options"
+	WorkflowStepsPath       = OrganizationWorkflowPath + "/steps"
+	WorkflowStepPath        = WorkflowStepsPath + "/{stepID}"
 	// The links between a workflow's steps (IMM-2030).
 	WorkflowLinksPath = OrganizationWorkflowPath + "/links"
 	WorkflowLinkPath  = WorkflowLinksPath + "/{linkID}"

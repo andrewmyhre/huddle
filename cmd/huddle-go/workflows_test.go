@@ -203,3 +203,66 @@ func TestNoTokenAllowListHoldsAWorkflowPermission(t *testing.T) {
 		t.Fatalf("only %d grantable permissions seen: the control is broken", n)
 	}
 }
+
+// TestWorkflowStepOptionsRoute (IMM-3107): the names-only read for the step
+// editor is the Workflow Manager's and the Owner's (it holds WorkflowSteps:
+// Patch, a write permission), and the Workflow Manager still cannot read the
+// organization's full skill and profile lists.
+func TestWorkflowStepOptionsRoute(t *testing.T) {
+	const orgA = "a0000000-0000-4000-8000-0000000000a0"
+	var u pgtype.UUID
+	if err := u.Scan(orgA); err != nil {
+		t.Fatal(err)
+	}
+	e, err := db.NewMemoryEnforcer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authz := server.CasbinAuthorizer{Enforcer: e, Personal: db.NoPersonalDomains{}}
+	domain := db.OrganizationDomain(u)
+	for _, b := range []struct{ sub, role string }{
+		{"workflow-manager", roles.WorkflowManager},
+		{"org-manager", db.OrganizationManagerRole},
+		{"org-admin", db.OrganizationAdminRole},
+		{"org-owner", db.OrganizationOwnerRole},
+	} {
+		if _, err := e.AddGroupingPolicy(b.sub, b.role, domain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router, err := newRouter(specDeps(app.Deps{Sessions: specOnlyStore{}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]server.RouteInfo{}
+	for _, r := range router.Routes() {
+		byID[r.OperationID] = r
+	}
+	may := func(sub, op string) bool {
+		r, ok := byID[op]
+		if !ok {
+			t.Fatalf("no route %s", op)
+		}
+		if r.Path != server.WorkflowStepOptionsPath && op == "list-workflow-step-options" {
+			t.Fatalf("path %s", r.Path)
+		}
+		ok, err := authz.Authorize(sub, db.Scope{Organization: domain}, string(r.Permission.Resource), string(r.Permission.Verb))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	for sub, want := range map[string]bool{"workflow-manager": true, "org-owner": true, "org-manager": false, "org-admin": false} {
+		if got := may(sub, "list-workflow-step-options"); got != want {
+			t.Errorf("%s may read step options = %v, want %v", sub, got, want)
+		}
+	}
+	for _, op := range []string{"list-organization-skills", "list-organization-profiles"} {
+		if may("workflow-manager", op) {
+			t.Errorf("the Workflow Manager may call %s", op)
+		}
+		if !may("org-admin", op) {
+			t.Errorf("the Organization Admin may not call %s: the control is broken", op)
+		}
+	}
+}

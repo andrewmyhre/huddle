@@ -33,6 +33,12 @@ func registerWorkflowSteps(router *server.Router, a *server.WorkflowStepAPI) err
 			Tags:        tags, Permission: workflowStepsRead,
 		}, a.List),
 		server.Register(router, server.Operation{
+			OperationID: "list-workflow-step-options", Method: http.MethodGet, Path: server.WorkflowStepOptionsPath,
+			Summary:     "List the skill and profile names a workflow step may use",
+			Description: "Names only: the organization's skills and profiles and the install's, sorted, each name once, with no id, description, bundle, model or tool. It is for the step editor's Skill and Profile fields, so the role that writes steps need not read the full lists. 404 for an organization that does not exist. Needs WorkflowSteps: Patch" + workflowWriteNeeds,
+			Tags:        tags, Permission: workflowStepsPatch,
+		}, a.Options),
+		server.Register(router, server.Operation{
 			OperationID: "create-workflow-step", Method: http.MethodPost, Path: server.WorkflowStepsPath,
 			Summary:     "Add a step to a workflow",
 			Description: "Adds a step after the last one: a name, a prompt, the answers it declares and optionally the name of a skill. Every step also has an implicit Any output, so an answer named Any is refused. 422 for a blank or over-long name, a prompt over 20000 characters, a blank, over-long, repeated or reserved answer, more than 20 answers or a skill that is not a skill name; 409 for a name the workflow already has (ignoring case). Needs WorkflowSteps: Create" + workflowWriteNeeds,
