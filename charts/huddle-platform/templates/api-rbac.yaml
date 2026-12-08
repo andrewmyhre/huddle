@@ -8,12 +8,12 @@
 # `create` and `delete` cannot usefully be limited by resourceNames (the
 # names are per project), so by RBAC alone the API could delete any claim in
 # {{ .Values.appNamespace }}, Postgres's included. api-pvc-policy.yaml narrows it to
-# project claims; apply it right after this file.
+# project claims; it syncs in Argo wave -1, BEFORE this file.
 #
 # Rendered by the huddle-platform chart: a cluster admin applies it with
 # `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
-# Application (syncs only by hand). It must exist before an api.yaml naming
-# the ServiceAccount is rolled out: without the ServiceAccount the new pod is
+# Application (syncs only by hand). It must exist before the huddle chart's
+# api Deployment, which names the ServiceAccount: without it the new pod is
 # never created and the rollout times out.
 apiVersion: v1
 kind: ServiceAccount

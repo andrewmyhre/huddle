@@ -174,8 +174,8 @@ An unattended session gets no MCP servers. Its launch lists none, its agent has 
 ## Operator notes
 
 - **Deploy order.** Deploy the API before the harness image. The harness asks the API for a server's tools, so a harness that uses the proxy needs an API that answers.
-- **`HUDDLE_MCP_OAUTH_CALLBACK_URL`.** The public callback address, for example `https://huddle-dev.immutablesoftware.dev/api/v1/mcp/oauth/callback`. It is set in `deploy/dev/api.yaml` and `deploy/prod/api.yaml`. When it is empty, connecting is off, and Connect answers 503 "connecting MCP servers is not configured on this deployment".
-- **Ingress.** The `/api` prefix routes the callback to the API (`deploy/dev/ingress.yaml`). No change is needed there.
+- **`HUDDLE_MCP_OAUTH_CALLBACK_URL`.** The public callback address, for example `https://huddle-dev.immutablesoftware.dev/api/v1/mcp/oauth/callback`. It is set in `charts/huddle/templates/api.yaml` and `charts/huddle/templates/api.yaml`. When it is empty, connecting is off, and Connect answers 503 "connecting MCP servers is not configured on this deployment".
+- **Ingress.** The `/api` prefix routes the callback to the API (`charts/huddle/templates/ingress.yaml`). No change is needed there.
 - **Cloudflare Access.** No separate Access rule is needed for the callback: both hosts' Access applications are a Bypass-everyone policy (IMM-2936), so the callback reaches the API with the browser's Huddle session. The callback itself checks that session, the single-use state and `ProjectMCPServers: Patch`.
 - **Locks and the connection pool.** Connect, disconnect, the client, edits, refreshes and sign-ins each take the server's lock. [mcp-oauth.md](mcp-oauth.md#locking-and-the-network) describes the advisory lock, the pool limits and the 30 second wait.
 

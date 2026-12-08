@@ -5,7 +5,7 @@ The UI is a SvelteKit static build served by nginx (`deploy/ui.Dockerfile`, `dep
 ## Where it is sent
 
 - `deploy/ui-security-headers.conf` holds the headers. Each `location` in `deploy/ui-nginx.conf` includes it, because nginx drops server-level `add_header` in a location that sets its own (every one sets `Cache-Control`). So it covers the HTML (the SPA fallback), `/_app/immutable/`, `/service-worker.js` and `/manifest.webmanifest`.
-- The API is not touched. The ingress (`deploy/dev/ingress.yaml`, `deploy/prod/ingress.yaml`) sends `/api`, `/auth` and `/health` to the API and everything else to this nginx, so the policy reaches only UI responses. The API's JSON needs no CSP.
+- The API is not touched. The ingress (`charts/huddle/templates/ingress.yaml`, `charts/huddle/templates/ingress.yaml`) sends `/api`, `/auth` and `/health` to the API and everything else to this nginx, so the policy reaches only UI responses. The API's JSON needs no CSP.
 - Also sent: `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
 
 ## The inline script hash

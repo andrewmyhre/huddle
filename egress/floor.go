@@ -16,7 +16,7 @@ import (
 // The hard floor: namespaces that are never listed, never selectable and
 // refused by admission whatever the API sends. A namespace is in it if its
 // name is exactly one of floor, or starts with one of floorPrefixes. The
-// same in dev and prod. deploy/dev and deploy/prod's agents-policy.yaml
+// same in dev and prod. charts/huddle-platform's agents-policy.yaml
 // write them as the netpol policy's variables.floorNamespaces and
 // variables.floorPrefixes literals, and deploy_agents_cel_test.go pins both
 // to these.

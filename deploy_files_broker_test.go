@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"os/exec"
 	"reflect"
 	"regexp"
 	"slices"
@@ -276,82 +275,14 @@ func checkFilesBrokerInfra(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestFilesBrokerDeployerRole pins the broker deployer's whole reach: its own
-// ServiceAccount in the agents namespace (out of any step's reach), the
-// Role of get and patch on the one Deployment, bound to that account and
-// nothing else. No create, list, watch, pods or Secrets. (The account's
-// service-account token Secret is in neither chart: it is pipeline-only, and
-// its check lives in deploy_raw_test.go until IMM-3126.)
-func TestFilesBrokerDeployerRole(t *testing.T) { forEachEnv(t, checkFilesBrokerDeployerRole) }
-
-func checkFilesBrokerDeployerRole(t *testing.T, e deployEnv) {
-	docs := brokerDocs(t, e.dir+"/files-broker-rbac.yaml")
-	if len(docs) != 3 {
-		t.Fatalf("%d objects, want a ServiceAccount, a Role and a RoleBinding", len(docs))
-	}
-	sa, ok0 := docs[0].(*corev1.ServiceAccount)
-	role, ok1 := docs[1].(*rbacv1.Role)
-	bind, ok2 := docs[2].(*rbacv1.RoleBinding)
-	if !ok0 || !ok1 || !ok2 {
-		t.Fatalf("objects are %T, %T and %T", docs[0], docs[1], docs[2])
-	}
-	if sa.Name != "huddle-files-deployer" || sa.Namespace != e.agentsNS {
-		t.Errorf("ServiceAccount is %s/%s, want %s/huddle-files-deployer: in the agents namespace, where no step can name it", sa.Namespace, sa.Name, e.agentsNS)
-	}
-	if role.Namespace != e.agentsNS || bind.Namespace != e.agentsNS {
-		t.Errorf("Role %q and RoleBinding %q are not in %s", role.Namespace, bind.Namespace, e.agentsNS)
-	}
-	want := []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, ResourceNames: []string{"huddle-files"}, Verbs: []string{"get", "patch"}}}
-	if !reflect.DeepEqual(role.Rules, want) {
-		t.Errorf("rules = %+v, want exactly %+v", role.Rules, want)
-	}
-	if bind.RoleRef.Kind != "Role" || bind.RoleRef.Name != role.Name {
-		t.Errorf("roleRef = %+v, want Role %s", bind.RoleRef, role.Name)
-	}
-	if want := []rbacv1.Subject{{Kind: "ServiceAccount", Name: sa.Name, Namespace: e.agentsNS}}; !reflect.DeepEqual(bind.Subjects, want) {
-		t.Errorf("subjects = %+v, want %+v (not the deployer any pipeline can name)", bind.Subjects, want)
-	}
+// TestNoDeployerAccountRendered (IMM-3126): Argo deploys, so no object either
+// chart renders is a deployer. No ServiceAccount, Role, RoleBinding or
+// ClusterRoleBinding subject names one, whatever the environment.
+func TestNoDeployerAccountRendered(t *testing.T) {
+	forEachEnv(t, checkNoDeployerAccount)
 }
 
-const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-
-// TestBuildFilesRecordsTheDigest pins what makes dev's digest trustworthy: it
-// is measured by the main-push build step that pushed the image, taken from
-// buildkit's own metadata and validated, and left in the workspace for
-// deploy-dev (which depends on that step).
-func TestBuildFilesRecordsTheDigest(t *testing.T) {
-	step := pipelineStepNamed(t, "build-files")
-	cmds := strings.Join(step.Commands, "\n")
-	for _, w := range []string{
-		"--metadata-file /tmp/files-image.json",
-		`"containerimage.digest"`,
-		`grep -Eq '^sha256:[0-9a-f]{64}$'`,
-		`> .files-image-digest`,
-	} {
-		if !strings.Contains(cmds, w) {
-			t.Errorf("build-files commands are missing %q", w)
-		}
-	}
-	if !slices.Contains(pipelineStepNamed(t, "deploy-dev").DependsOn, "build-files") {
-		t.Error("deploy-dev does not depend on build-files")
-	}
-	// The sed that reads the digest out of buildkit's metadata, run on a
-	// sample of its format.
-	sample := `{"containerimage.digest": "` + testDigest + `", "image.name": "x"}`
-	out, err := exec.Command("sh", "-c", `printf '%s' "$1" | sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p'`, "sh", sample).Output()
-	if err != nil || strings.TrimSpace(string(out)) != testDigest {
-		t.Errorf("digest extraction = %q, %v", out, err)
-	}
-}
-
-// TestOldDeployerHasNoRightInTheAgentsNamespace: the deployer any pipeline can
-// name (rbac.yaml) must hold no binding in the agents namespace, in any
-// object either chart renders for the environment. This is the grant that was removed.
-func TestOldDeployerHasNoRightInTheAgentsNamespace(t *testing.T) {
-	forEachEnv(t, checkNoOldDeployerGrant)
-}
-
-func checkNoOldDeployerGrant(t *testing.T, e deployEnv) {
+func checkNoDeployerAccount(t *testing.T, e deployEnv) {
 	objs, err := envObjects(e.name)
 	if err != nil {
 		t.Fatal(err)
@@ -359,21 +290,24 @@ func checkNoOldDeployerGrant(t *testing.T, e deployEnv) {
 	checked := 0
 	for _, m := range objs {
 		kind, _ := m["kind"].(string)
-		if kind != "RoleBinding" && kind != "ClusterRoleBinding" {
-			continue
-		}
-		checked++
 		md, _ := m["metadata"].(map[string]any)
-		ns, _ := md["namespace"].(string)
+		name, _ := md["name"].(string)
+		switch kind {
+		case "ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
+			checked++
+			if strings.Contains(name, "deployer") {
+				t.Errorf("%s: %s %s is a deployer; Argo deploys (IMM-3126)", e.name, kind, name)
+			}
+		}
 		subs, _ := m["subjects"].([]any)
 		for _, s := range subs {
 			sm, _ := s.(map[string]any)
-			if sm["name"] == e.deployer && (kind == "ClusterRoleBinding" || ns == e.agentsNS) {
-				t.Errorf("%s: %s %v binds %s, which any pipeline can name, in %s", e.name, kind, md["name"], e.deployer, e.agentsNS)
+			if n, _ := sm["name"].(string); strings.Contains(n, "deployer") {
+				t.Errorf("%s: %s %s binds %s, a deployer", e.name, kind, name, n)
 			}
 		}
 	}
 	if checked == 0 {
-		t.Fatal("found no RoleBinding at all; the scan is vacuous")
+		t.Fatal("found no RBAC object at all; the scan is vacuous")
 	}
 }

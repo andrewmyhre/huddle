@@ -13,9 +13,6 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/andrewmyhre/huddle/harness/runtime"
 )
 
@@ -27,9 +24,6 @@ type deployEnv struct {
 	dir      string // the environment key chartManifest reads (dev, prod)
 	ns       string // the app's namespace
 	agentsNS string // where harness pods and project claims live
-	deployer string // the deployer ServiceAccount
-	deployNS string // the deployer's namespace: the app's, in both environments, so no step can name it (IMM-2444); each step uses its token
-	step     string // the Woodpecker step that rolls the app out
 	policy   string // admission policy name prefix
 }
 
@@ -39,11 +33,11 @@ func (e deployEnv) apiUser() string { return "system:serviceaccount:" + e.ns + "
 var (
 	devEnv = deployEnv{
 		name: "dev", dir: "dev", ns: "huddle-go-dev", agentsNS: "huddle-go-agents",
-		deployer: "huddle-go-deployer", deployNS: "huddle-go-dev", step: "deploy-dev", policy: "huddle-go-api-",
+		policy: "huddle-go-api-",
 	}
 	prodEnv = deployEnv{
 		name: "prod", dir: "prod", ns: "huddle-go-prod", agentsNS: "huddle-go-prod-agents",
-		deployer: "huddle-go-prod-deployer", deployNS: "huddle-go-prod", step: "deploy-prod", policy: "huddle-go-prod-api-",
+		policy: "huddle-go-prod-api-",
 	}
 	deployEnvs = []deployEnv{devEnv, prodEnv}
 )
@@ -62,7 +56,6 @@ func forEachEnv(t *testing.T, f func(t *testing.T, e deployEnv)) {
 var prodFromDev = []struct{ dev, prod string }{
 	{"huddle-go-dev", "huddle-go-prod"},
 	{"huddle-go-agents", "huddle-go-prod-agents"},
-	{"huddle-go-deployer", "huddle-go-prod-deployer"},
 	{"dev-services", "prod-services"},
 	{"huddle-dev.immutablesoftware.dev", "huddle.immutablesoftware.dev"},
 	{"huddle-go-api-project-claims", "huddle-go-prod-api-project-claims"},
@@ -86,17 +79,6 @@ var prodValueOverrides = map[string]string{"debug": "info"}
 // since IMM-2444 moved dev's deployer out of woodpecker into huddle-go-dev,
 // as prod's always was.
 var prodFileSubstitutions = map[string][]struct{ dev, prod string }{}
-
-// prodOnly are prod manifests dev has no counterpart for: the guard that
-// no pod runs as the prod deployer (it also guards huddle-deployer, which
-// is cluster-wide). Dev's own guard is devOnly.
-var prodOnly = []string{"deployer-guard-policy.yaml"}
-
-// devOnly are dev manifests prod has no counterpart for (IMM-2444): dev's
-// deployer guard, and the digest record ConfigMap with the Roles that let
-// the dev deployer write it and the prod deployer read it. Prod reads the
-// record in huddle-go-dev; it keeps none of its own.
-var devOnly = []string{"dev-deployer-guard-policy.yaml", "image-digests.yaml"}
 
 // prodFileValueOverrides are whole-value differences that hold in one file
 // only, so a dev value elsewhere is not touched. Empty since IMM-3114 took
@@ -203,15 +185,8 @@ func decodeAll(t *testing.T, path string) []any {
 	return docs
 }
 
-// chartFilesFor is the logical files an environment's charts render, less
-// the ones only the other environment has (devOnly, prodOnly).
-func chartFilesFor(env string) []string {
-	omit := devOnly
-	if env == "prod" {
-		omit = prodOnly
-	}
-	return slices.DeleteFunc(chartFileNames(env), func(f string) bool { return slices.Contains(omit, f) })
-}
+// chartFilesFor is the logical files an environment's charts render.
+func chartFilesFor(env string) []string { return chartFileNames(env) }
 
 // TestProdMirrorsDev pins prod as a mechanical copy of dev (IMM-2226): the
 // same objects, and each one, parsed, equal to dev's with only the
@@ -296,9 +271,9 @@ func TestProdSubstitutionsTakeHold(t *testing.T) {
 	}
 }
 
-// TestWorkflowWhen pins the workflow-level filter: pushes to main, and a
-// manual event on main (IMM-2226) for deploy-prod. Nothing else (IMM-2984:
-// pull requests run on GitHub Actions only).
+// TestWorkflowWhen pins the workflow-level filter: pushes to main and nothing
+// else (IMM-2984: pull requests run on GitHub Actions only; IMM-3126: the
+// manual deploy-prod run is gone, prod moves in the homelab repo).
 func TestWorkflowWhen(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
@@ -312,18 +287,16 @@ func TestWorkflowWhen(t *testing.T) {
 	}
 	want := []map[string]string{
 		{"event": "push", "branch": "main"},
-		{"event": "manual", "branch": "main"},
 	}
 	if !reflect.DeepEqual(doc.When, want) {
 		t.Errorf("workflow when = %v, want %v", doc.When, want)
 	}
 }
 
-// TestOnlyDeployProdRunsOnManual pins that a manual run is deploy-prod
-// alone: every other step has a `when:` and none of its entries is a manual
-// event, and deploy-prod is the only step that names one. Without the check
-// steps' filters a manual deploy would first re-run the whole suite.
-func TestOnlyDeployProdRunsOnManual(t *testing.T) {
+// TestNoStepRunsOnManual pins that no step names a manual event: the manual
+// deploy-prod pipeline is gone (IMM-3126), so a manual run would start
+// nothing useful. The check steps keep their push filter.
+func TestNoStepRunsOnManual(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -335,14 +308,7 @@ func TestOnlyDeployProdRunsOnManual(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range doc.Steps {
-		manual := slices.ContainsFunc(s.When, func(w map[string]string) bool { return w["event"] == "manual" })
-		if s.Name == "deploy-prod" {
-			continue // TestDeployProdStep pins its filter exactly
-		}
-		if len(s.When) == 0 {
-			t.Errorf("step %s has no when:, so it runs on a manual event too", s.Name)
-		}
-		if manual {
+		if slices.ContainsFunc(s.When, func(w map[string]string) bool { return w["event"] == "manual" }) {
 			t.Errorf("step %s when = %v, runs on a manual event", s.Name, s.When)
 		}
 	}
@@ -399,145 +365,5 @@ func TestProdAgentsPolicyAdmitsTheProdDriversObjects(t *testing.T) {
 		if dev[name] != nil {
 			t.Errorf("policy %s is in both environments; cluster-scoped names must differ", name)
 		}
-	}
-}
-
-// TestProdDeployerGuardPolicy pins the prod deployer guard policies (charts/huddle-platform, deployer-guard-policy.yaml)
-// (IMM-2226 reviews): two Fail policies on pod CREATE and UPDATE, for every
-// requester (no matchConditions), each bound with Deny.
-// huddle-go-prod-deployer-guard covers exactly woodpecker and huddle-go-prod
-// and refuses huddle-go-prod-deployer; woodpecker-huddle-deployer-guard
-// covers exactly woodpecker and refuses huddle-deployer. Evaluated with cel-go, each refuses its account by either
-// field and admits every other pod.
-func TestProdDeployerGuardPolicy(t *testing.T) {
-	checkDeployerGuards(t, "prod/deployer-guard-policy.yaml", []deployerGuard{
-		{"huddle-go-prod-deployer-guard", "huddle-go-prod-deployer", []string{"woodpecker", "huddle-go-prod"}},
-		{"woodpecker-huddle-deployer-guard", "huddle-deployer", []string{"woodpecker"}},
-	})
-}
-
-// TestDevDeployerGuardPolicy pins the dev deployer guard policy
-// (IMM-2444) the same way: a Fail policy on pod CREATE and UPDATE for every
-// requester, covering exactly woodpecker and huddle-go-dev, refusing
-// huddle-go-deployer by either field, so the account is unreachable even if
-// the old woodpecker/huddle-go-deployer is never deleted.
-func TestDevDeployerGuardPolicy(t *testing.T) {
-	checkDeployerGuards(t, "dev/dev-deployer-guard-policy.yaml", []deployerGuard{
-		{"huddle-go-dev-deployer-guard", "huddle-go-deployer", []string{"woodpecker", "huddle-go-dev"}},
-	})
-}
-
-// deployerGuard is one guard policy: its name, the account it refuses, and
-// the namespaces it must cover (exactly).
-type deployerGuard struct {
-	name, account string
-	namespaces    []string
-}
-
-func checkDeployerGuards(t *testing.T, file string, guards []deployerGuard) {
-	type doc struct {
-		Kind     string `yaml:"kind"`
-		Metadata struct {
-			Name string `yaml:"name"`
-		} `yaml:"metadata"`
-		Spec struct {
-			FailurePolicy     string   `yaml:"failurePolicy"`
-			PolicyName        string   `yaml:"policyName"`
-			ValidationActions []string `yaml:"validationActions"`
-			MatchConstraints  struct {
-				NamespaceSelector struct {
-					MatchLabels      map[string]string `yaml:"matchLabels"`
-					MatchExpressions []struct {
-						Key      string   `yaml:"key"`
-						Operator string   `yaml:"operator"`
-						Values   []string `yaml:"values"`
-					} `yaml:"matchExpressions"`
-				} `yaml:"namespaceSelector"`
-				ResourceRules []struct {
-					APIGroups  []string `yaml:"apiGroups"`
-					Operations []string `yaml:"operations"`
-					Resources  []string `yaml:"resources"`
-				} `yaml:"resourceRules"`
-			} `yaml:"matchConstraints"`
-			MatchConditions []any `yaml:"matchConditions"`
-		} `yaml:"spec"`
-	}
-	var docs []doc
-	for _, d := range decodeAll(t, file) {
-		b, _ := yaml.Marshal(d)
-		var x doc
-		if err := yaml.Unmarshal(b, &x); err != nil {
-			t.Fatal(err)
-		}
-		docs = append(docs, x)
-	}
-	if len(docs) != 2*len(guards) {
-		t.Fatalf("%s holds %d documents, want %d policies each followed by its binding", file, len(docs), len(guards))
-	}
-	compiled := loadPolicies(t, file)
-	pod := func(ns, sa, legacy string) *corev1.Pod {
-		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "wp-step", Namespace: ns},
-			Spec: corev1.PodSpec{
-				ServiceAccountName: sa, DeprecatedServiceAccount: legacy,
-				Containers: []corev1.Container{{Name: "step", Image: "alpine/k8s:1.37.1"}},
-			},
-		}
-	}
-	const (
-		anyone     = "system:serviceaccount:woodpecker:woodpecker-agent"
-		controller = "system:serviceaccount:kube-system:replicaset-controller"
-	)
-	for i, g := range guards {
-		pol, bind := docs[2*i], docs[2*i+1]
-		if pol.Kind != "ValidatingAdmissionPolicy" || bind.Kind != "ValidatingAdmissionPolicyBinding" {
-			t.Fatalf("documents %d and %d are %s and %s, want a policy then its binding", 2*i, 2*i+1, pol.Kind, bind.Kind)
-		}
-		if pol.Metadata.Name != g.name || pol.Spec.FailurePolicy != "Fail" || len(pol.Spec.MatchConditions) != 0 {
-			t.Errorf("policy %s failurePolicy %q matchConditions %v, want %s, Fail, none", pol.Metadata.Name, pol.Spec.FailurePolicy, pol.Spec.MatchConditions, g.name)
-		}
-		// The selector may be matchLabels for one namespace or one In
-		// expression for several; either way it must name exactly these.
-		ns := pol.Spec.MatchConstraints.NamespaceSelector
-		var covered []string
-		switch {
-		case len(ns.MatchLabels) == 1 && len(ns.MatchExpressions) == 0:
-			covered = []string{ns.MatchLabels["kubernetes.io/metadata.name"]}
-		case len(ns.MatchLabels) == 0 && len(ns.MatchExpressions) == 1 &&
-			ns.MatchExpressions[0].Key == "kubernetes.io/metadata.name" && ns.MatchExpressions[0].Operator == "In":
-			covered = ns.MatchExpressions[0].Values
-		}
-		if !reflect.DeepEqual(covered, g.namespaces) {
-			t.Errorf("%s namespaceSelector = %+v, want exactly %v", g.name, ns, g.namespaces)
-		}
-		rr := pol.Spec.MatchConstraints.ResourceRules
-		if len(rr) != 1 || !reflect.DeepEqual(rr[0].APIGroups, []string{""}) || !reflect.DeepEqual(rr[0].Resources, []string{"pods"}) ||
-			!reflect.DeepEqual(rr[0].Operations, []string{"CREATE", "UPDATE"}) {
-			t.Errorf("%s resourceRules = %+v, want core pods CREATE and UPDATE", g.name, rr)
-		}
-		if bind.Metadata.Name != g.name || bind.Spec.PolicyName != g.name || !reflect.DeepEqual(bind.Spec.ValidationActions, []string{"Deny"}) {
-			t.Errorf("binding = %+v, want %s with [Deny]", bind, g.name)
-		}
-
-		guard := compiled[g.name]
-		if guard == nil {
-			t.Fatalf("policy %s missing", g.name)
-		}
-		ns0 := g.namespaces[0]
-		for _, other := range []string{"default", "huddle-go-deployer", "huddle-go-api", ""} {
-			if other == g.account {
-				continue
-			}
-			mustAllow(t, g.name+": pod as "+other, guard.eval(t, "CREATE", anyone, pod(ns0, other, ""), nil))
-		}
-		for _, o := range guards {
-			if o.account != g.account {
-				mustAllow(t, g.name+": pod as "+o.account+" (the other guard's)", guard.eval(t, "CREATE", anyone, pod(ns0, o.account, ""), nil))
-			}
-		}
-		mustRefuse(t, g.name+": step pod as "+g.account, guard.eval(t, "CREATE", anyone, pod(ns0, g.account, ""), nil))
-		mustRefuse(t, g.name+": controller pod as "+g.account, guard.eval(t, "CREATE", controller, pod(ns0, g.account, ""), nil))
-		mustRefuse(t, g.name+": deprecated field "+g.account, guard.eval(t, "CREATE", anyone, pod(ns0, "", g.account), nil))
-		mustRefuse(t, g.name+": update as "+g.account, guard.eval(t, "UPDATE", anyone, pod(ns0, g.account, ""), pod(ns0, g.account, "")))
 	}
 }

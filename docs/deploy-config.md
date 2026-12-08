@@ -1,83 +1,58 @@
-# Deploy-time configuration (IMM-2829)
+# Deploy-time configuration (IMM-2829, IMM-3126)
 
 This repository names no real registry, node address, admin account or
-project namespace. The files under `deploy/dev` and `deploy/prod` carry `${HUDDLE_...}`
-placeholders.
-`scripts/render-deploy.sh SRC [DST]` fills them from the environment, with plain
-`sed` (no `envsubst`), and **fails, writing nothing, when**:
-
-- a placeholder the file uses has no value, an empty value, or the value `unset`;
-- a value holds a character outside `[A-Za-z0-9._:/,@=-]`;
-- the file holds a `${HUDDLE_...}` the script does not know (a typo).
-
-A variable the file does not use is not required, so deploy-dev needs no
-namespace list. `deploy_render_test.go` runs the same script over every deploy
-file with made-up fixture values, and every deploy test reads the manifests
-through it.
+project namespace. Since IMM-3126 Argo CD deploys both environments from the
+published `huddle` and `huddle-platform` Helm charts, and the real values live in
+the homelab repo's Application values. The charts require them and fail the
+render naming the value when one is empty (`charts/huddle/README.md`,
+`docs/install.md`). The chart tests render with made-up fixture values
+(`deploy_render_test.go`), the one place the tests name an address.
 
 ## Variables
 
-| variable | meaning | used by |
+The chart values that replaced the old `HUDDLE_*` placeholders:
+
+| value | meaning | chart |
 |---|---|---|
-| `HUDDLE_REGISTRY` | image registry `host:port` | `api.yaml`, `ui.yaml`, `files-broker.yaml`, `agents-policy.yaml` |
-| `HUDDLE_HOST_IP` | the control host: Kubernetes API server endpoint and NFS server | `api.yaml`, `agents-policy.yaml`, `files-broker-infra.yaml` |
-| `HUDDLE_NODE_CIDRS` | comma list of every node address as `/32` | `api.yaml` (egress floor), `agents-policy.yaml` (as a CEL list, derived) |
-| `HUDDLE_PROVIDER_IP` | the private model provider's address | `api.yaml`, `agents-policy.yaml` |
-| `HUDDLE_ADMIN_SUB` | the first Admin's Google account ID | `api.yaml` |
-| `HUDDLE_ATTACHMENT_ORIGINS` | comma list of attachment store origins | `api.yaml` |
-| `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES` | the catalog images this deploy runs, `type=reference,type=reference` (IMM-3053); the manifests carry the placeholder `types-set-by-pipeline`, which `deploy-dev` fills by resolving each type's `huddle-go-harness-<type>:main` (pushed by huddle-containers, IMM-3091) to its digest in the registry, falling back per type to the recorded dev build when a tag does not resolve, and `deploy-prod` from the recorded dev build; empty (a record from before) names none | `api.yaml` |
-| `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` | the harness CLI image injected at launch into every catalog image but the stock one (IMM-3087, IMM-3112): `<prefix><name>@sha256:<64 hex>` under `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX`; the API refuses to start with a tag, a short digest or a path outside the prefix. Empty (the default) injects nothing, and then a catalog image cannot launch. deploy-dev renders it from the `build-harness-cli` step and records it for deploy-prod (IMM-3086); deploy-dev fails without a valid digest, since every catalog image needs it (IMM-3091, IMM-3112) | `api.yaml` |
+| `registry` | image registry `host:port` | both |
+| `hostIP` | the control host: Kubernetes API server endpoint and NFS server | both |
+| `nodeCIDRs` | every node address as `/32` (the egress floor) | both |
+| `providerIP` | the private model provider's address | both |
+| `adminSub` | the first Admin's Google account ID | `huddle` |
+| `attachmentOrigins` | attachment store origins | `huddle` |
+| catalog images | `catalogImages`, resolved by `publish-charts` from the registry's `huddle-go-harness-<type>:main` tags (IMM-3091) and baked into the published `values.yaml` | `huddle` |
+| harness CLI image | `harnessCli.image.digest`, from the `build-harness-cli` step (IMM-3086), baked in the same way | `huddle` |
 
-## Woodpecker repo secrets
+## Woodpecker repo secret
 
-The pipeline reads the first six. Create each with the `push` and `manual`
-events only, never `pull_request` (a fork's pull request must not see them;
-`TestNoWoodpeckerPullRequestTrigger` pins that no step runs on a PR).
-
-| secret | variable | read by | events |
-|---|---|---|---|
-| `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-harness-cli`, `build-files`, `deploy-dev`, `deploy-prod` | push, manual |
-| `huddle_go_host_ip` | `HUDDLE_HOST_IP` | `deploy-dev`, `deploy-prod` | push, manual |
-| `huddle_go_node_cidrs` | `HUDDLE_NODE_CIDRS` | `deploy-dev`, `deploy-prod` | push, manual |
-| `huddle_go_provider_ip` | `HUDDLE_PROVIDER_IP` | `deploy-dev`, `deploy-prod` | push, manual |
-| `huddle_go_admin_sub` | `HUDDLE_ADMIN_SUB` | `deploy-dev`, `deploy-prod` | push, manual |
-| `huddle_go_attachment_origins` | `HUDDLE_ATTACHMENT_ORIGINS` | `deploy-dev`, `deploy-prod` | push, manual |
-
-The build steps and `deploy-dev` run on a push to `main`; `deploy-prod` runs on
-a manual event. The existing deployer token secrets are unchanged.
-
-Without them the deploy fails, loudly: a build step stops with
-`REGISTRY is empty or the placeholder unset`, and a deploy step stops in
-`render-deploy.sh` naming the variable, before anything is applied.
+The pipeline builds and publishes only; nothing applies to the cluster. The one
+secret it reads is `huddle_go_registry` (`REGISTRY`), by `build-api`, `build-ui`,
+`build-harness-claude`, `build-harness-cli`, `build-files` and `publish-charts`.
+Create it for the `push` event only, never `pull_request` (a fork's pull request
+must not see it; `TestNoWoodpeckerPullRequestTrigger` pins that no step runs on a
+PR). The old `huddle_go_host_ip`, `_node_cidrs`, `_provider_ip`, `_admin_sub`,
+`_attachment_origins`, `*_deployer_token` and `huddle_go_files_deployer_token`
+secrets are no longer read: delete them. Without the registry secret a build step
+stops with `REGISTRY is empty or the placeholder unset`.
 
 ## Harness CLI image (IMM-3086)
 
 `build-harness-cli` (after `build-harness-claude`, main push only) builds
 `deploy/harness-cli.Dockerfile` and pushes `huddle-go-harness-cli:<commit>` to the
 same registry, with no new secret. Its digest goes to `.harness-cli-image-digest`;
-`deploy-dev` renders `huddle-go-harness-cli@sha256:...` into
-`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` in `deploy/dev/api.yaml` and records
-it as the `cli` key of the `huddle-go-image-digests` ConfigMap, which `deploy-prod`
-reads for `deploy/prod/api.yaml`. A ConfigMap record from before this step has no
-`cli`, which `deploy-prod` treats as "skip": it does no digest or registry check
-for the cli image and drops the `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` line
-from the rendered `api.yaml` (the server reads an unset setting as empty). A
-non-empty `cli` must be `sha256:<64 hex>` and be present in the registry. The
-server does not read the setting yet (IMM-3087). See `docs/design/harness-cli.md`.
+`publish-charts` bakes `huddle-go-harness-cli@sha256:...` into the published
+`huddle` chart's `values.yaml`, which the chart renders into
+`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE`. The digest must be `sha256:<64 hex>`
+or the publish fails. See `docs/design/harness-cli.md`.
 
-## One-time admin applies
+## Platform changes
 
-The manifests the pipeline never applies (`agents-policy.yaml`,
-`files-broker-infra.yaml` and the rest in the README tables) are rendered by hand
-with the same script, with all variables in the environment:
-
-```sh
-export HUDDLE_REGISTRY=<host:port> HUDDLE_HOST_IP=<ip> HUDDLE_NODE_CIDRS=<ip/32,...> \
-  HUDDLE_PROVIDER_IP=<ip>
-sh scripts/render-deploy.sh deploy/dev/agents-policy.yaml | kubectl apply -f -
-```
-
-To re-apply `agents-policy.yaml` after a change, `sh scripts/owner/apply-agents-policy.sh dev` (or `prod`) needs no variables: it reads them from the cluster's live policies, dry-runs the render on the server, then applies it (`--dry-run` stops after the check).
+`charts/huddle-platform` is synced by hand: Sync the `huddle-platform` Argo
+Application, or `helm upgrade huddle-platform` (a cluster admin). Every
+admission policy and binding syncs in wave -1, before the RBAC in wave 0
+(`TestPlatformChartSyncsPoliciesBeforeRBAC`). There is no render script and no
+`apply-agents-policy.sh`: the chart is the source, and the policy values
+(registry, addresses) are the Application's values.
 
 The catalog images' `build.sh` and `buildkitd.toml` live in huddle-containers
 (IMM-3091).
@@ -100,8 +75,8 @@ to the in-cluster OCI registry at `oci://registry.registry.svc.cluster.local:500
   placeholder is left.
 - **Published versions are immutable.** A re-run that finds its version already
   in the registry leaves it alone.
-- **Prod never publishes.** The manual pipeline does not run the step; prod moves by
-  changing the chart version a cluster's Argo CD Application pins.
+- **Prod never publishes.** There is no manual pipeline; prod moves by
+  changing the chart version the homelab repo's Argo CD Application pins.
 - **List what is published:** `curl http://registry.registry.svc.cluster.local:5000/v2/charts/huddle/tags/list`
   (and `.../charts/huddle-platform/tags/list`) from inside the cluster.
 
@@ -113,5 +88,4 @@ installs both charts into an empty kind cluster with test values.
 `settings.DefaultKubeImageRepo` is now `registry.example.com:30500/...`, a
 neutral default; the manifests always set `HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO`.
 `.copier-answers.yml` holds a neutral registry: nothing reads it at build or
-deploy time (only `copier update`, which `scripts/copier-update.sh` runs with
-`deploy/dev` and `deploy/prod` excluded).
+deploy time (only `copier update`, which `scripts/copier-update.sh` runs).

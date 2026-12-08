@@ -12,16 +12,16 @@ helm template huddle charts/huddle -n huddle-go-dev \
   -f charts/huddle/values-dev.yaml -f deploy-time-values.yaml
 ```
 
-`deploy-time-values.yaml` supplies what `scripts/render-deploy.sh` takes from
-the environment today: `registry`, `hostIP`, `nodeCIDRs`, `providerIP`,
+`deploy-time-values.yaml` supplies the deploy-time values (in production, the
+homelab repo's Argo Application): `registry`, `hostIP`, `nodeCIDRs`, `providerIP`,
 `adminSub`, `attachmentOrigins`. They are required and empty by default, so a
 render without them fails naming the value. Image digests default to the
 placeholder `sha256:set-by-pipeline`; CI fills them in each published chart
 version (IMM-3121).
 
-`chart_huddle_test.go` (repository root) proves the chart renders the same
-objects as `deploy/<env>/{api,ui,ingress,ingress-upload}.yaml` for dev and
-prod, and needs `helm` on PATH.
+`chart_huddle_test.go` and the `deploy_*_test.go` files (repository root) pin
+what the chart renders and need `helm` on PATH. The raw `deploy/<env>`
+manifests it once had to match are gone (IMM-3126).
 
 ## Postgres, Redis and the files broker
 
@@ -40,10 +40,8 @@ The files broker renders into `agentsNamespace`, so this chart writes to two
 namespaces. Its claim binds the PersistentVolume that `charts/huddle-platform`
 renders (`filesBroker.volumeName`, default `<agentsNamespace>-files-root`).
 The claim names `postgres-data` and `huddle-files-root`, and Postgres's
-selector `app: postgres`, are fixed so Argo adopts the existing volumes at
-cutover; the test pins them literally. The broker image is
-`filesBroker.image`, a digest like the other images (it replaces
-`deploy/prod/files-broker.digest`).
+selector `app: postgres`, are fixed so Argo keeps the existing volumes; the test pins them literally. The broker image is
+`filesBroker.image`, a digest like the other images.
 
 ## Platform version gate (IMM-3120)
 

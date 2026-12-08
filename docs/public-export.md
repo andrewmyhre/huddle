@@ -126,10 +126,8 @@ floor lists and in `egress/internet.go`. Nothing else, and no file is exempt:
 `scrub_test.go` and this file build their patterns from fragments. The
 registry, the node and provider addresses, the admin subject, the attachment
 origin and the project namespaces are `${HUDDLE_...}` placeholders in
-`deploy/*/*.yaml`, filled at deploy time by
-`scripts/render-deploy.sh` from Woodpecker repo secrets
-(`docs/deploy-config.md`); the deploy tests read the manifests through that
-script with made-up fixture values. A match anywhere else stops the export.
+chart values (`docs/deploy-config.md`), set in the homelab repo's Argo
+Applications; the chart tests render with made-up fixture values. A match anywhere else stops the export.
 The scrub test flags the owner's email, home paths, private hostname, home
 service names, `192.168.0.x` (except the `/16` block), `192.168.1.x`, the
 owner's subject and the private project and node names in every file.
@@ -141,7 +139,7 @@ pipeline do, which accounts hold which rights). `grep -rniE
 lists the candidates; what remains should be design notes, not a map. Known
 remaining mentions (accepted, reword if you disagree): comments in
 `.woodpecker.yml` and the manifests, `docs/adr/0003-*.md` (O7), and the
-`deploy/dev/README.md` section on pinning images.
+`deploy/README.md`.
 
 Also check the domains and the private repository names, which are accepted
 but should be a conscious choice:
@@ -171,7 +169,7 @@ git rev-list --all | wc -l                                 # 1
   in the tree. Install CLA Assistant on the new repository, pointing at
   `CLA.md`, so the first pull request from each contributor asks for a
   signature.
-- Read `deploy/prod/README.md` once as a stranger would. The section that
+- Read `deploy/README.md` once as a stranger would. The section that
   described known weaknesses is gone and the pointer says the notes are kept
   privately.
 - If you want the `llms.txt` line for this document gone from the public

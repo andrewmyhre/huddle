@@ -19,7 +19,7 @@ import (
 // they asked, so callers take turns on a busy provider.
 //
 // The slots are per API process. The API runs as one replica
-// (deploy/dev/api.yaml), so that is per provider; during a rollout an old
+// (charts/huddle/templates/api.yaml), so that is per provider; during a rollout an old
 // and a new API may briefly each run turns.
 
 // providerSlots is every provider's line of turns, keyed by provider id.

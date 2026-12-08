@@ -238,7 +238,7 @@ func (s *Server) logForbidden(r *http.Request) {
 		s.log.Warn("files write refused: permission denied inside a project folder the broker may write", attrs...)
 		return
 	}
-	s.log.Error("files write refused: the project folder is not writable by the broker; the namespace folder on the host is missing its default ACL g:huddle-files:rwx (run scripts/owner/huddle-files-host-setup.sh --acl-ns <agents namespace>, deploy/prod/README.md step 10)", attrs...)
+	s.log.Error("files write refused: the project folder is not writable by the broker; the namespace folder on the host is missing its default ACL g:huddle-files:rwx (run scripts/owner/huddle-files-host-setup.sh --acl-ns <agents namespace>, docs/files-broker.md)", attrs...)
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {

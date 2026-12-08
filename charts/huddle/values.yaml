@@ -1,6 +1,5 @@
-# The huddle app chart (IMM-3118). Every value scripts/render-deploy.sh
-# substitutes into deploy/<env>/*.yaml today is a value here, and so is each
-# thing that differs between deploy/dev and deploy/prod. values-dev.yaml and
+# The huddle app chart (IMM-3118). Every deploy-time fact is a value here, and so is each
+# thing that differs between dev and prod. values-dev.yaml and
 # values-prod.yaml hold only that difference.
 #
 # The release namespace is the app namespace (huddle-go-dev or huddle-go-prod):
@@ -48,8 +47,7 @@ api:
   image:
     repository: huddle-go-api
     digest: sha256:set-by-pipeline
-  # Stamped by the prod pipeline today (annotation huddle-go/commit on the
-  # Deployment, read by scripts/prod-select-build.sh). Empty: no annotation.
+  # Optional annotation huddle-go/commit on the Deployment. Empty: no annotation.
   commit: ""
   replicas: 1
   # The ServiceAccount (and its Role, RoleBindings) is rendered by

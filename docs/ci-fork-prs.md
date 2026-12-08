@@ -115,8 +115,7 @@ those steps are removed. Kept as the record of what they could reach
 - Steps on `pull_request`: the 14 listed above. No `build-*` or `deploy-*` step.
 - Secrets read: `HUDDLE_TEST_DATABASE_URL`, `HUDDLE_TEST_REDIS_ADDR`,
   `HUDDLE_TEST_REDIS_PASSWORD` (throwaway test services,
-  `deploy/test-services`). The deployer tokens are limited to `push` and
-  `manual` secret events on the server.
+  `deploy/test-services`). (The deployer tokens this audit mentions are gone, IMM-3126.)
 - They mounted the shared `ci-cache` volume read-write; `build-*`, `deploy-dev`
   and `deploy-prod` do not.
 - Read on 2026-11-26 through the API: `require_approval: "forks"`,

@@ -396,8 +396,8 @@ It is off by default, so `serve` and the tests run without a cluster;
 switched on, `serve` uses the pod's ServiceAccount and refuses to start
 outside a cluster. Off, projects have no storage and create and delete touch
 only the database (`serve` logs that once at startup). The dev setup is in
-`deploy/dev/README.md`, and prod's (IMM-2226, a copy of dev's in
-`huddle-go-prod`) in `deploy/prod/README.md`.
+`docs/install.md` and `deploy/README.md`. Argo CD deploys both environments from
+the published charts (IMM-3126).
 
 ### Project files
 

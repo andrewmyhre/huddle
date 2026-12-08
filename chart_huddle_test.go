@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,16 +16,12 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The huddle app chart (IMM-3118) must render what the pipeline applies from
-// deploy/<env>/ today. This test runs `helm template` on charts/huddle with
-// each environment's values file and compares the objects, parsed rather than
-// as text and keyed on apiVersion/kind/namespace/name, with what
-// scripts/render-deploy.sh renders from the raw files plus the digest
-// substitution deploy-dev and deploy-prod do with sed. Both sides get the
-// same deploy-time values (deployFixture) and the same digests.
+// The huddle app chart (IMM-3118) tests run `helm template` on charts/huddle
+// with each environment's values file. The raw deploy/<env> manifests it was
+// proven equal to are gone (IMM-3126).
 //
 // helm must be on PATH: a missing helm FAILS the test, in CI too, because a
-// skipped equivalence test proves nothing (.github/workflows/pr.yml installs
+// skipped test proves nothing (.github/workflows/pr.yml installs
 // it; .woodpecker.yml's test step installs it).
 
 const (
@@ -43,19 +38,6 @@ var appCatalog = []struct{ name, digest string }{
 	{"media", "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
 	{"ops", "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
 }
-
-// appAllowedDiffs lists the labels and annotations the chart may differ on,
-// as "<kind>/<name>:<path prefix>". Empty: the chart adds nothing Helm-side
-// (no helm.sh/chart or managed-by labels) and the pipeline's own
-// huddle-go/commit annotation is stamped after deploy, so it is off by default.
-var appAllowedDiffs = []string{}
-
-// appOwnedByPlatform are the raw files this chart does NOT render: every
-// Role, RoleBinding and ServiceAccount lives in charts/huddle-platform (the
-// huddle AppProject blacklists them), and deployer-token.yaml is in neither
-// chart. The test checks they exist, so a rename here is noticed, and that
-// the chart renders none of those kinds.
-var appOwnedByPlatform = []string{"rbac.yaml", "api-rbac.yaml", "agents-rbac.yaml"}
 
 type appEnv struct{ name, namespace, agents string }
 
@@ -153,146 +135,21 @@ func appTemplate(t *testing.T, e appEnv, extra ...string) []byte {
 
 // appRawRender is what deploy-dev / deploy-prod apply: render-deploy.sh, then
 // the same sed substitutions of the digests.
-func appRawRender(t *testing.T, e appEnv) []byte {
-	t.Helper()
-	var types []string
-	for _, c := range appCatalog {
-		types = append(types, fmt.Sprintf("%s=%s/huddle-go-harness-%s@%s", c.name, deployFixture["HUDDLE_REGISTRY"], c.name, c.digest))
-	}
-	repl := strings.NewReplacer(
-		"huddle-go-api@sha256:set-by-pipeline", "huddle-go-api@"+appDigestAPI,
-		"huddle-go-ui@sha256:set-by-pipeline", "huddle-go-ui@"+appDigestUI,
-		"huddle-go-harness-claude@sha256:set-by-pipeline", "huddle-go-harness-claude@"+appDigestClaude,
-		"huddle-go-harness-cli@sha256:set-by-pipeline", "huddle-go-harness-cli@"+appDigestCLI,
-		"huddle-go-files@sha256:set-by-pipeline", "huddle-go-files@"+appDigestFiles,
-		"types-set-by-pipeline", strings.Join(types, ","),
-	)
-	var all []byte
-	for _, f := range []string{"api", "ui", "ingress", "ingress-upload", "postgres", "redis", "files-broker", "files-broker-infra"} {
-		all = append(all, "\n---\n"...)
-		raw := mustReadManifest(t, "deploy/"+e.name+"/"+f+".yaml")
-		all = append(all, repl.Replace(raw)...)
-	}
-	for _, line := range strings.Split(string(all), "\n") {
-		// Comments in the raw files mention the placeholder; only a value counts.
-		if !strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(line, "set-by-pipeline") {
-			t.Fatalf("raw render: a set-by-pipeline placeholder survived: %s", line)
-		}
-	}
-	return all
-}
-
-func appDiff(prefix string, got, want any, out *[]string) {
-	switch w := want.(type) {
-	case map[string]any:
-		g, ok := got.(map[string]any)
-		if !ok {
-			*out = append(*out, fmt.Sprintf("%s: chart has %v, raw has a map", prefix, got))
-			return
-		}
-		keys := map[string]bool{}
-		for k := range w {
-			keys[k] = true
-		}
-		for k := range g {
-			keys[k] = true
-		}
-		var sorted []string
-		for k := range keys {
-			sorted = append(sorted, k)
-		}
-		sort.Strings(sorted)
-		for _, k := range sorted {
-			appDiff(prefix+"."+k, g[k], w[k], out)
-		}
-	case []any:
-		g, ok := got.([]any)
-		if !ok || len(g) != len(w) {
-			*out = append(*out, fmt.Sprintf("%s: chart has %v, raw has %v", prefix, got, want))
-			return
-		}
-		for i := range w {
-			appDiff(fmt.Sprintf("%s[%d]", prefix, i), g[i], w[i], out)
-		}
-	default:
-		if !reflect.DeepEqual(got, want) {
-			*out = append(*out, fmt.Sprintf("%s: chart has %#v, raw has %#v", prefix, got, want))
-		}
-	}
-}
-
-func appAllowed(kind, name, path string) bool {
-	for _, a := range appAllowedDiffs {
-		if strings.HasPrefix(kind+"/"+name+":"+path, a) {
-			return true
-		}
-	}
-	return false
-}
-
-func TestHuddleChartMatchesRawDeploy(t *testing.T) {
+// The chart renders no RBAC: every Role, RoleBinding and ServiceAccount lives
+// in charts/huddle-platform (the huddle AppProject blacklists them).
+func TestHuddleChartRendersNoRBAC(t *testing.T) {
 	appRequireHelm(t)
 	for _, e := range appEnvs {
 		t.Run(e.name, func(t *testing.T) {
 			chart := appParse(t, "chart "+e.name, appTemplate(t, e))
-			raw := appParse(t, "raw "+e.name, appRawRender(t, e))
-			// The files broker's PersistentVolume is cluster-scoped and belongs
-			// to charts/huddle-platform: exactly one is expected, and it is
-			// not compared here.
-			pvs := 0
-			for k, o := range raw {
-				if o["kind"] == "PersistentVolume" {
-					pvs++
-					delete(raw, k)
-				}
+			if len(chart) < 15 {
+				t.Errorf("chart %s renders only %d objects", e.name, len(chart))
 			}
-			if pvs != 1 {
-				t.Fatalf("raw %s: %d PersistentVolumes, want 1 (files-broker-infra.yaml)", e.name, pvs)
-			}
-			if len(raw) != 15 {
-				t.Fatalf("raw %s: %d objects, want 15 (api, ui, postgres, redis, broker: 5 Deployments, 5 Services, 2 Ingresses, 2 PVCs, 1 NetworkPolicy)", e.name, len(raw))
-			}
-			var problems []string
-			for k, w := range raw {
-				g, ok := chart[k]
-				if !ok {
-					problems = append(problems, "chart is missing "+k)
-					continue
-				}
-				appStripPlatformGate(t, g)
-				var d []string
-				appDiff("", g, w, &d)
-				md := w["metadata"].(map[string]any)
-				for _, line := range d {
-					path := strings.SplitN(line, ":", 2)[0]
-					if appAllowed(fmt.Sprint(w["kind"]), fmt.Sprint(md["name"]), path) {
-						continue
-					}
-					problems = append(problems, k+" "+line)
-				}
-			}
-			for k := range chart {
-				if _, ok := raw[k]; !ok {
-					problems = append(problems, "chart renders "+k+", which the raw files do not")
-				}
-			}
-			sort.Strings(problems)
-			for _, p := range problems {
-				t.Error(p)
-			}
-			t.Logf("%s: %d objects compared", e.name, len(raw))
-
-			// Owned by huddle-platform: the chart renders none of these kinds.
 			for k := range chart {
 				for _, bad := range []string{" Role ", " RoleBinding ", " ServiceAccount ", " ClusterRole"} {
 					if strings.Contains(k, bad) {
 						t.Errorf("chart renders %s: RBAC and ServiceAccounts belong to charts/huddle-platform", k)
 					}
-				}
-			}
-			for _, f := range appOwnedByPlatform {
-				if _, err := os.Stat("deploy/" + e.name + "/" + f); err != nil {
-					t.Errorf("deploy/%s/%s is listed as owned by huddle-platform but is gone: %v", e.name, f, err)
 				}
 			}
 		})

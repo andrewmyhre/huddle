@@ -2,18 +2,19 @@ package huddle
 
 import (
 	"os"
-	"os/exec"
-	"path/filepath"
-	"sync"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
-// The manifests carry deploy-time placeholders (IMM-2829): the repository
-// names no real registry, address, admin subject or namespace.
-// scripts/render-deploy.sh fills them, and every test that parses a manifest
-// reads it through readManifest, which runs that same script with the
-// fixture values below. So what the tests pin is the file the pipeline
-// renders, and the fixture is the one place the tests name an address.
+// The charts take deploy-time values (IMM-2829): the repository names no real
+// registry, address, admin subject or namespace. Every test that parses a
+// rendered object reads it through chartManifest, which runs helm template
+// with the fixture values below. So the fixture is the one place the tests
+// name an address.
 //
 // The values are made up: 192.168.77.x is the documentation range this
 // repository's READMEs use and the subject is not an account.
@@ -26,63 +27,17 @@ var deployFixture = map[string]string{
 	"HUDDLE_ATTACHMENT_ORIGINS": "http://minio.attachments.svc.cluster.local:9000",
 }
 
-// deployFixtureEnv is the fixture as KEY=VALUE pairs.
-func deployFixtureEnv() []string {
-	var env []string
-	for k, v := range deployFixture {
-		env = append(env, k+"="+v)
-	}
-	return env
-}
+// testDigest is a made-up image digest the tests substitute for the chart's
+// placeholder.
+const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-var (
-	renderMu    sync.Mutex
-	renderCache = map[string][]byte{}
-)
-
-// readManifest returns a deploy file with the fixture values filled in, by
-// running scripts/render-deploy.sh. A file with no placeholders comes back
-// unchanged.
-func readManifest(path string) ([]byte, error) {
-	renderMu.Lock()
-	defer renderMu.Unlock()
-	if b, ok := renderCache[path]; ok {
-		return b, nil
-	}
-	root, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.Command("sh", filepath.Join(root, "scripts/render-deploy.sh"), filepath.Join(root, path))
-	cmd.Env = append(os.Environ(), deployFixtureEnv()...)
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	renderCache[path] = out
-	return out, nil
-}
-
-// mustReadManifest is readManifest for a test body.
-func mustReadManifest(t *testing.T, path string) string {
+func mustRead(t *testing.T, path string) string {
 	t.Helper()
-	b, err := readManifest(path)
+	b, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("render %s: %v", path, err)
+		t.Fatal(err)
 	}
 	return string(b)
-}
-
-// deployConfigSecrets maps the deploy-time variables the deploy steps read to
-// the Woodpecker repo secret that holds each (IMM-2829). The registry is
-// also read by the build steps. Each secret must be limited to the push and
-// manual events on the server (docs/deploy-config.md).
-var deployConfigSecrets = map[string]string{
-	"HUDDLE_HOST_IP":            "huddle_go_host_ip",
-	"HUDDLE_NODE_CIDRS":         "huddle_go_node_cidrs",
-	"HUDDLE_PROVIDER_IP":        "huddle_go_provider_ip",
-	"HUDDLE_ADMIN_SUB":          "huddle_go_admin_sub",
-	"HUDDLE_ATTACHMENT_ORIGINS": "huddle_go_attachment_origins",
 }
 
 // wantDeploySecret fails unless the step's env var is exactly one from_secret.
@@ -94,33 +49,63 @@ func wantDeploySecret(t *testing.T, name string, step pipelineStep, env, secret 
 	}
 }
 
-// wantDeployConfigSecrets checks every deploy-time variable of a deploy step.
-func wantDeployConfigSecrets(t *testing.T, name string, step pipelineStep) {
+// allSteps is every step of .woodpecker.yml, with its environment kept raw so
+// a from_secret mapping is visible.
+func allSteps(t *testing.T) []pipelineStep {
 	t.Helper()
-	for env, secret := range deployConfigSecrets {
-		wantDeploySecret(t, name, step, env, secret)
+	var doc struct {
+		Steps []pipelineStep `yaml:"steps"`
+	}
+	if err := yaml.Unmarshal([]byte(mustRead(t, ".woodpecker.yml")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Steps) == 0 {
+		t.Fatal("no steps parsed")
+	}
+	return doc.Steps
+}
+
+// TestNoStepNamesAServiceAccount: Woodpecker lets any step of any repo name
+// any ServiceAccount in `woodpecker`, so a step that names one runs with that
+// account's rights for whoever can add such a step. No step may name one.
+func TestNoStepNamesAServiceAccount(t *testing.T) {
+	for _, s := range allSteps(t) {
+		if got := s.Backend.Kubernetes.ServiceAccountName; got != "" {
+			t.Errorf("step %s names ServiceAccount %q", s.Name, got)
+		}
+	}
+	// The raw text too: the key may sit where the struct does not look.
+	if re := regexp.MustCompile(`(?m)^\s*serviceAccountName:`); re.MatchString(mustRead(t, ".woodpecker.yml")) {
+		t.Error(".woodpecker.yml still sets serviceAccountName somewhere")
 	}
 }
 
-// stageRenderer prepares what the deploy steps' shell needs to render the
-// manifests (IMM-2829): scripts/render-deploy.sh in work (deploy-dev runs the
-// checkout's copy), a copy of it in $KDIR (deploy-prod keeps one aside before
-// it checks out the recorded commit), a scratch $SRCD, and the fixture values
-// as the huddle_go_* secrets would supply them. It returns the env entries.
-func stageRenderer(t *testing.T, work string) []string {
-	t.Helper()
-	script, err := os.ReadFile("scripts/render-deploy.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	kdir := t.TempDir()
-	for _, p := range []string{filepath.Join(work, "scripts", "render-deploy.sh"), filepath.Join(kdir, "render-deploy.sh")} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
+// TestBuildStepsRecordTheirDigests: build-api, build-ui, build-harness-claude
+// and build-harness-cli each measure the digest buildkit pushed (from its own
+// metadata, validated) and leave it in the workspace for publish-charts,
+// which depends on all of them.
+func TestBuildStepsRecordTheirDigests(t *testing.T) {
+	deps := pipelineStepNamed(t, "publish-charts").DependsOn
+	for step, file := range map[string]string{
+		"build-api":            ".api-image-digest",
+		"build-ui":             ".ui-image-digest",
+		"build-harness-claude": ".harness-image-digest",
+		"build-harness-cli":    ".harness-cli-image-digest",
+	} {
+		s := pipelineStepNamed(t, step)
+		cmds := strings.Join(s.Commands, "\n")
+		for _, w := range []string{
+			"--metadata-file /tmp/image.json",
+			`"containerimage.digest"`,
+			`grep -Eq '^sha256:[0-9a-f]{64}$'`,
+			"> " + file,
+		} {
+			if !strings.Contains(cmds, w) {
+				t.Errorf("%s commands are missing %q", step, w)
+			}
 		}
-		if err := os.WriteFile(p, script, 0o644); err != nil {
-			t.Fatal(err)
+		if !slices.Contains(deps, step) {
+			t.Errorf("publish-charts does not depend on %s", step)
 		}
 	}
-	return append(deployFixtureEnv(), "KDIR="+kdir, "SRCD="+t.TempDir())
 }

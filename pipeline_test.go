@@ -30,7 +30,6 @@ func TestWoodpeckerPipeline(t *testing.T) {
 	for _, want := range []string{
 		"steps:",
 		"- event: push",
-		"- event: manual",
 		"branch: main",
 		"name: test",
 		"name: lint",
@@ -103,60 +102,21 @@ func pipelineStepNamed(t *testing.T, name string) pipelineStep {
 	return pipelineStep{}
 }
 
-// TestCloneKeepsHistoryForManual pins IMM-2827's clone: deploy-prod checks
-// out the recorded commit, an ancestor of the manual run's commit, so the
-// manual clone must not be partial (plugin-git turns partial into depth 1).
-// The push clone stays Woodpecker's default: the same
-// trusted image with only `depth: 0`. Exactly one clone runs per event.
-func TestCloneKeepsHistoryForManual(t *testing.T) {
+// TestNoCloneOverride (IMM-3126): the deploy-prod run that needed main's full
+// history is gone, so the workflow takes Woodpecker's default clone.
+func TestNoCloneOverride(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
-		Clone []struct {
-			Name     string           `yaml:"name"`
-			Image    string           `yaml:"image"`
-			Settings map[string]any   `yaml:"settings"`
-			When     []map[string]any `yaml:"when"`
-			Commands []string         `yaml:"commands"`
-		} `yaml:"clone"`
+		Clone any `yaml:"clone"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string]any{
-		"push":   {"depth": 0},
-		"manual": {"depth": 0, "partial": false},
-	}
-	seen := map[string]int{}
-	for _, c := range doc.Clone {
-		if c.Image != "docker.io/woodpeckerci/plugin-git:2.12.1" || len(c.Commands) != 0 {
-			t.Errorf("clone %s: image %q, commands %v; want the trusted default plugin-git:2.12.1 as a plugin", c.Name, c.Image, c.Commands)
-		}
-		if len(c.When) != 1 {
-			t.Fatalf("clone %s: when = %v, want one event filter", c.Name, c.When)
-		}
-		var events []string
-		switch e := c.When[0]["event"].(type) {
-		case string:
-			events = []string{e}
-		case []any:
-			for _, v := range e {
-				events = append(events, fmt.Sprint(v))
-			}
-		}
-		for _, e := range events {
-			seen[e]++
-			if w, ok := want[e]; !ok || !reflect.DeepEqual(c.Settings, w) {
-				t.Errorf("clone %s on %s: settings %v, want %v", c.Name, e, c.Settings, w)
-			}
-		}
-	}
-	for e := range want {
-		if seen[e] != 1 {
-			t.Errorf("%d clone steps run on %s, want exactly 1", seen[e], e)
-		}
+	if doc.Clone != nil {
+		t.Errorf("workflow has a clone: section %v; the default clone is enough now that no step checks out an older commit", doc.Clone)
 	}
 }
 
@@ -208,8 +168,7 @@ func TestBuildAPIStep(t *testing.T) {
 
 // TestHarnessClaudeStep pins the Claude harness check that runs on every
 // push to main: install from the lockfile, then type check, test and build
-// dist/. Its `when:` admits pushes but not the manual
-// event, which runs deploy-prod alone (IMM-2226).
+// dist/. Its `when:` admits pushes only.
 func TestHarnessClaudeStep(t *testing.T) {
 	step := pipelineStepNamed(t, "harness-claude")
 	if w := []map[string]string{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
@@ -584,8 +543,8 @@ func (p *pipelineStep) UnmarshalYAML(n *yaml.Node) error {
 
 // TestBuildStepsDoNotWaitForTests pins IMM-2531: every build-* step carries an
 // explicit `depends_on: []` and so starts beside the checks on a push. No
-// build may depend on test, lint or any other check; deploy-dev (see
-// TestDeployDevStep) is the only step that waits for them.
+// build may depend on test, lint or any other check; publish-charts is the
+// only step that waits for them.
 func TestBuildStepsDoNotWaitForTests(t *testing.T) {
 	for _, name := range []string{"build-api", "build-ui", "build-harness-claude", "build-files"} {
 		s := pipelineStepNamed(t, name)
@@ -602,7 +561,7 @@ func TestBuildStepsDoNotWaitForTests(t *testing.T) {
 // lint, ui-test-1, ui-test-2, ui-check and harness-claude
 // carry an explicit `depends_on: []`. Woodpecker runs a workflow's steps one
 // after another unless a step has depends_on; on a pull request the build
-// and deploy steps that have one are filtered out, so without this the
+// and publish steps that have one are filtered out, so without this the
 // checks ran in sequence there.
 func TestCheckStepsRunInParallel(t *testing.T) {
 	for _, name := range []string{"test-db-1", "test-db-2", "test-server-1", "test-server-2", "test", "test-race", "lint", "ui-test-1", "ui-test-2", "ui-check", "harness-claude"} {
@@ -1509,10 +1468,9 @@ func TestNoWoodpeckerPullRequestTrigger(t *testing.T) {
 
 // TestCatalogImagesComeFromTheRegistry pins IMM-3091: the catalog images are
 // built in huddle-containers, so no step here builds or checks them, and
-// deploy-dev resolves each type's floating :main tag to its digest from the
-// registry, renders the type=reference list into api.yaml and records it for
-// deploy-prod, which renders what was recorded (IMM-3053's contract, kept so
-// the IMM-3109 carry-over still gets current digests).
+// publish-charts resolves each type's floating :main tag to its digest from
+// the registry (scripts/publish-charts.sh) and bakes it into the packaged
+// chart values (IMM-3126: no step renders them into manifests any more).
 func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 	for _, s := range allSteps(t) {
 		switch s.Name {
@@ -1523,52 +1481,19 @@ func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 	if _, err := os.Stat("docker"); err == nil {
 		t.Error("docker/ is back: the catalog images are built in huddle-containers")
 	}
-	dev := strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n")
-	prod := strings.Join(pipelineStepNamed(t, "deploy-prod").Commands, "\n")
+	script := mustRead(t, "scripts/publish-charts.sh")
 	for _, w := range []string{
-		`CATALOG_TYPES="browser coding media ops"`,
-		`URL="http://$${REGISTRY}/v2/huddle-go-harness-$${T}/manifests/main"`,
+		`/v2/huddle-go-harness-$T/manifests/main`,
 		"application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json",
-		`grep -Eq '^sha256:[0-9a-f]{64}$'`,
-		`$${T}=$${REGISTRY}/huddle-go-harness-$${T}@$${TD}`,
+		`^sha256:[0-9a-f]{64}$`,
 	} {
-		if !strings.Contains(dev, w) {
-			t.Errorf("deploy-dev commands are missing %q", w)
-		}
-	}
-	if strings.Contains(dev, ".type-images") {
-		t.Error("deploy-dev still reads .type-images: nothing in this pipeline writes it")
-	}
-	// A type whose :main does not resolve falls back to its entry in the
-	// recorded types, with a warning; only no entry fails (IMM-3091).
-	for _, w := range []string{
-		`PREV_TYPES=$(kubectl -n "$${NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.types}'`,
-		`grep -Eq "^$${T}=$${REGISTRY}/huddle-go-harness-$${T}@sha256:[0-9a-f]{64}$"`,
-		"keeping the last recorded",
-	} {
-		if !strings.Contains(dev, w) {
-			t.Errorf("deploy-dev commands are missing the recorded-types fallback %q", w)
+		if !strings.Contains(script, w) {
+			t.Errorf("scripts/publish-charts.sh is missing %q", w)
 		}
 	}
 	// The catalog images get the harness injected (IMM-3112), so they need
-	// the injected harness CLI: deploy-dev waits for build-harness-cli and
-	// holds its digest to sha256 plus 64 hex like the others (IMM-3086,
-	// IMM-3091). TestDeployDevRendersTheBuiltDigests runs that check.
-	deps := pipelineStepNamed(t, "deploy-dev").DependsOn
-	if !slices.Contains(deps, "build-harness-cli") || slices.Contains(deps, "build-catalog-images") {
-		t.Errorf("deploy-dev depends_on = %v, want build-harness-cli and no build-catalog-images", deps)
-	}
-	if !strings.Contains(dev, `for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do`) {
-		t.Error("deploy-dev no longer checks the harness CLI digest with the other digests")
-	}
-	for name, c := range map[string]string{"deploy-dev": dev, "deploy-prod": prod} {
-		for _, w := range []string{"s#types-set-by-pipeline#$${TYPE_IMAGES}#", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value:"} {
-			if !strings.Contains(c, w) {
-				t.Errorf("%s commands are missing %q", name, w)
-			}
-		}
-	}
-	if !strings.Contains(dev, `\"types\":\"$${TYPE_IMAGES}\"`) || !strings.Contains(prod, "{.data.types}") {
-		t.Error("deploy-dev must record the list in the digests ConfigMap and deploy-prod must read it back")
+	// the injected harness CLI: publish-charts waits for build-harness-cli.
+	if deps := pipelineStepNamed(t, "publish-charts").DependsOn; !slices.Contains(deps, "build-harness-cli") || slices.Contains(deps, "build-catalog-images") {
+		t.Errorf("publish-charts depends_on = %v, want build-harness-cli and no build-catalog-images", deps)
 	}
 }

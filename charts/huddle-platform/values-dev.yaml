@@ -1,9 +1,8 @@
-# Dev: reproduces deploy/dev. The addresses are the documentation range (192.168.77.x)
+# Dev. The addresses are the documentation range (192.168.77.x)
 # the repository uses everywhere, because scrub_test.go forbids the home LAN addresses
 # in a public repo. Install with the real ones from the cluster, e.g.
 #   --set registry=... --set hostIP=... --set providerIP=... --set 'nodeCIDRs={...}'
-# or a values file kept in the homelab repo (IMM-3117: they are the values
-# scripts/owner/apply-agents-policy.sh reads from the live policies).
+# or a values file kept in the homelab repo.
 registry: 192.168.77.10:30500
 hostIP: 192.168.77.10
 providerIP: 192.168.77.11
@@ -14,12 +13,3 @@ agentsNamespace: huddle-go-agents
 policyPrefix: huddle-go-api
 filesGuardName: huddle-go-agents-files-guard
 providerEndpointLabel: dev llama-swap
-
-deployerGuard:
-  name: huddle-go-dev-deployer-guard
-  serviceAccount: huddle-go-deployer
-  step: deploy-dev
-  readme: deploy/dev/README.md
-
-imageDigestsRbac:
-  enabled: true

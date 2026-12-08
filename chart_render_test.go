@@ -15,10 +15,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// IMM-3125: every deploy test reads what `helm template` renders from
-// charts/huddle-platform and charts/huddle, not the raw deploy/<env> files
-// (which IMM-3126 deletes). The two chart equivalence tests are the only ones
-// that still read both sides.
+// IMM-3125, IMM-3126: every deploy test reads what `helm template` renders
+// from charts/huddle-platform and charts/huddle. The raw deploy/<env>
+// manifests are gone (only sealed secrets stay).
 //
 // The tests were written against files, so the loader keeps their vocabulary:
 // chartManifest("dev/agents-policy.yaml") is the objects that raw file held,
@@ -26,10 +25,9 @@ import (
 // values (deployFixture) and every image digest set to the placeholder
 // sha256:set-by-pipeline, as the raw files carried it.
 //
-// The chart adds the platform-version label and the Argo keep annotation to
-// what it renders; the loader strips both, so a test sees the object as the
-// raw file wrote it. The equivalence tests prove the label and annotation are
-// the only difference, and that they are on every object.
+// The chart adds the platform-version label and the Argo annotations (keep,
+// sync-wave) to what it renders; the loader strips them, so a test sees the
+// object as the raw file wrote it.
 
 // chartObjs is one environment's rendered objects in render order.
 type chartObjs []map[string]any
@@ -112,6 +110,7 @@ func stripChartMetadata(o map[string]any) {
 	}
 	if a, _ := md["annotations"].(map[string]any); a != nil {
 		delete(a, platformKeepAnnotation)
+		delete(a, platformSyncWave)
 		if len(a) == 0 {
 			delete(md, "annotations")
 		}
@@ -147,9 +146,8 @@ func envObjects(env string) (chartObjs, error) {
 // huddle-go- in dev, huddle-go-prod- in prod).
 type chartItem struct{ kind, name, ns string }
 
-// chartFiles is, per raw file name, the objects it held in file order. A file
-// the chart does not carry (sealed secrets, deployer-token.yaml, the digest
-// ConfigMap) is absent on purpose.
+// chartFiles is, per logical file name (the raw file it replaced), the objects
+// in file order. Sealed secrets are in neither chart and absent on purpose.
 var chartFiles = map[string][]chartItem{
 	"namespace.yaml": {{"Namespace", "{ns}", ""}},
 	"agents-namespace.yaml": {
@@ -177,17 +175,10 @@ var chartFiles = map[string][]chartItem{
 	"api-storageclass-rbac.yaml": {
 		{"ClusterRole", "{p}api-storageclass-read", ""}, {"ClusterRoleBinding", "{p}api-storageclass-read", ""},
 	},
-	"rbac.yaml": {
-		{"ServiceAccount", "{p}deployer", "{ns}"}, {"Role", "{p}deployer", "{ns}"}, {"RoleBinding", "{p}deployer", "{ns}"},
-	},
 	"api-rbac.yaml": {
 		{"ServiceAccount", "huddle-go-api", "{ns}"}, {"Role", "huddle-go-api", "{ns}"}, {"RoleBinding", "huddle-go-api", "{ns}"},
 	},
 	"agents-rbac.yaml": {{"Role", "huddle-go-api", "{agents}"}, {"RoleBinding", "huddle-go-api", "{agents}"}},
-	"files-broker-rbac.yaml": {
-		{"ServiceAccount", "huddle-files-deployer", "{agents}"}, {"Role", "huddle-files-deployer", "{agents}"},
-		{"RoleBinding", "huddle-files-deployer", "{agents}"},
-	},
 	"files-broker-infra.yaml": {
 		{"PersistentVolume", "{p}agents-files-root", ""}, {"PersistentVolumeClaim", "huddle-files-root", "{agents}"},
 		{"Service", "huddle-files", "{agents}"}, {"NetworkPolicy", "huddle-files-broker", "{agents}"},
@@ -203,26 +194,9 @@ var chartFiles = map[string][]chartItem{
 	"ingress-upload.yaml": {{"Ingress", "huddle-go-files-upload", "{ns}"}},
 }
 
-// chartEnvFiles holds the files only one environment has (devOnly, prodOnly
-// in deploy_prod_test.go).
-var chartEnvFiles = map[string]map[string][]chartItem{
-	"dev": {
-		"dev-deployer-guard-policy.yaml": {
-			{"ValidatingAdmissionPolicy", "{ns}-deployer-guard", ""}, {"ValidatingAdmissionPolicyBinding", "{ns}-deployer-guard", ""},
-		},
-		// The ConfigMap huddle-go-image-digests is pipeline data in neither chart.
-		"image-digests.yaml": {
-			{"Role", "huddle-go-image-digests-writer", "{ns}"}, {"RoleBinding", "huddle-go-image-digests-writer", "{ns}"},
-			{"Role", "huddle-go-image-digests-reader", "{ns}"}, {"RoleBinding", "huddle-go-image-digests-reader", "{ns}"},
-		},
-	},
-	"prod": {
-		"deployer-guard-policy.yaml": {
-			{"ValidatingAdmissionPolicy", "{ns}-deployer-guard", ""}, {"ValidatingAdmissionPolicyBinding", "{ns}-deployer-guard", ""},
-			{"ValidatingAdmissionPolicy", "woodpecker-huddle-deployer-guard", ""}, {"ValidatingAdmissionPolicyBinding", "woodpecker-huddle-deployer-guard", ""},
-		},
-	},
-}
+// chartEnvFiles holds the files only one environment has. None since
+// IMM-3126 deleted the deployer guards and the digest record's Roles.
+var chartEnvFiles = map[string]map[string][]chartItem{}
 
 // chartFileNames lists the logical files an environment has, sorted.
 func chartFileNames(env string) []string {
@@ -244,7 +218,7 @@ func chartSelect(env, file string) ([]map[string]any, error) {
 		items, ok = chartEnvFiles[env][file]
 	}
 	if !ok {
-		return nil, fmt.Errorf("%s/%s: the charts render no such file's objects (sealed secrets and the deployer token are in neither chart)", env, file)
+		return nil, fmt.Errorf("%s/%s: the charts render no such file's objects (sealed secrets are in neither chart)", env, file)
 	}
 	e := devEnv
 	prefix := "huddle-go-"
@@ -344,20 +318,16 @@ func TestChartFileMapCoversEveryRenderedObject(t *testing.T) {
 				t.Errorf("%s: the charts render %s, which no chartFiles entry selects, so no test reads it", env, appKey(o))
 			}
 		}
-		if len(claimed) < 50 {
+		if len(claimed) < 40 {
 			t.Errorf("%s: chartFiles selects only %d objects; the map is vacuous", env, len(claimed))
 		}
 	}
 }
 
-// rawPathAllowlist is every test source that may still name a raw manifest
-// path (a file under the deploy/<env> directories), and why. Everything else reads the charts.
+// rawPathAllowlist is every test source that may name a path under
+// deploy/<env>, and why. Only the sealed secrets stay there (IMM-3126).
 var rawPathAllowlist = map[string]string{
-	"chart_huddle_test.go":   "equivalence test: compares charts/huddle with the raw files",
-	"chart_platform_test.go": "equivalence test: compares charts/huddle-platform with the raw files",
-	"deploy_raw_test.go":     "tests of the raw path (deploy-step scripts, sealed secrets, deployer token); IMM-3126 deletes it with the raw files",
-	"render_deploy_test.go":  "tests scripts/render-deploy.sh itself; deleted with it",
-	"deploy_digests_test.go": "runs the deploy-dev and deploy-prod step scripts against copies of the raw manifests; deleted with those steps",
+	"sealed_secrets_test.go": "pins the sealed secrets, which are in neither chart",
 	"docs_public_test.go":    "walks whatever is under deploy/ for private data, whatever it holds",
 	"chart_render_test.go":   "", // this file: it builds the needles from pieces, so it never names a raw path (checked below)
 }

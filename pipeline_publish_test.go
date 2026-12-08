@@ -14,7 +14,7 @@ import (
 )
 
 // TestPublishChartsStep pins IMM-3121's publish step: it runs on a push to
-// main and never on the manual event (prod moves by bumping the pinned chart
+// main and never on the manual event (the pipeline has none; prod moves by bumping the pinned chart
 // version in the homelab repo), it waits for every build that produces a
 // digest it bakes in, it builds the same pinned helm as the test step, and
 // no other step pushes a chart.
@@ -48,9 +48,14 @@ func TestPublishChartsStep(t *testing.T) {
 	if n := strings.Count(string(data), "helm push"); n != 0 {
 		t.Errorf(".woodpecker.yml has %d `helm push` lines; the push belongs in scripts/publish-charts.sh only", n)
 	}
-	// The cutover is IMM-3123: publishing must not have removed the apply.
-	if !strings.Contains(strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n"), `kubectl -n "$${NAMESPACE}" apply -f`) {
-		t.Errorf("deploy-dev no longer applies manifests; removing that is IMM-3123, not IMM-3121")
+	// IMM-3126: ArgoCD deploys, so no step applies anything to the cluster.
+	if strings.Contains(string(data), "kubectl") {
+		t.Errorf(".woodpecker.yml mentions kubectl: no step may talk to the cluster")
+	}
+	for _, st := range allSteps(t) {
+		if st.Name == "deploy-dev" || st.Name == "deploy-prod" {
+			t.Errorf("step %s is back: ArgoCD deploys (IMM-3126)", st.Name)
+		}
 	}
 }
 

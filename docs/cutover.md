@@ -1,5 +1,7 @@
 # Cutover runbook: dev rehearsal and prod
 
+> Note (IMM-3126): historical. It names `deploy-dev`, `deploy-prod`, `deploy/<env>` manifests and the deployer accounts, all removed when Argo CD took over both environments (prod on 2026-12-08). Current deploy path: `deploy/README.md`, `docs/deploy-config.md`, `docs/install.md`.
+
 > Note (IMM-2199): this runbook is a dated record. It says conversation and `/conversations` where the code now says session and `/sessions`; the old paths still work until IMM-2666. Current docs: `docs/sessions.md`.
 
 IMM-2291 (dev rehearsal) and IMM-2292 (prod cutover), the last step of the

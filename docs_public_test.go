@@ -113,7 +113,7 @@ func deployYAML(t *testing.T) map[string]string {
 			return err
 		}
 		if !d.IsDir() && strings.HasSuffix(p, ".yaml") && !strings.HasPrefix(p, "deploy/test-services") {
-			b, err := readManifest(p)
+			b, err := os.ReadFile(p)
 			if err != nil {
 				return err
 			}
@@ -124,7 +124,15 @@ func deployYAML(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) < 10 {
+	// IMM-3126: the manifests are rendered by the charts now, so the audit
+	// reads what they render (with the deploy fixture) beside the sealed
+	// secrets that stay under deploy/.
+	for _, env := range []string{"dev", "prod"} {
+		for _, f := range chartFileNames(env) {
+			out["charts:"+env+"/"+f] = mustChartManifest(t, env+"/"+f)
+		}
+	}
+	if len(out) < 40 {
 		t.Fatalf("read %d deploy manifests, expected many: has deploy/ moved?", len(out))
 	}
 	return out
@@ -140,7 +148,7 @@ func newDocsAudit(t *testing.T) docsAudit {
 	metaName := regexp.MustCompile(`(?m)^  name: ([A-Za-z0-9.-]+)\s*$`)
 	nsRef := regexp.MustCompile(`(?m)^\s*namespace: (huddle[a-z0-9-]*)\s*$`)
 	hostRef := regexp.MustCompile(`(?m)^\s*- host: ([a-z0-9.-]+)\s*$`)
-	adminSub := regexp.MustCompile(`name: HUDDLE_ADMIN_SUB, value: "(\d+)"`)
+	adminSub := regexp.MustCompile(`name: HUDDLE_ADMIN_SUB[,\s]+value: "?(\d+)"?`)
 	for p, y := range deployYAML(t) {
 		for _, doc := range strings.Split(y, "\n---") {
 			if secretDoc.MatchString(doc) {

@@ -5,18 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
-	"go.yaml.in/yaml/v3"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/andrewmyhre/go-web-base/core/app"
@@ -423,59 +422,43 @@ func TestEveryRouteIsOnCoreWithItsScopeAndOnlyTokenRouteDeclared(t *testing.T) {
 	}
 }
 
-// TestDeployManifestsStillStartTheServer: the api container of dev and prod
-// runs the image's ENTRYPOINT with args ["serve"] (no command), so the root
-// command must still resolve exactly those args to serve, with nothing left
-// over for it to reject; and the Dockerfile still builds the binary
-// ENTRYPOINT names, from this package.
+// TestDeployManifestsStillStartTheServer: the api container of the huddle
+// chart (dev and prod) runs the image's ENTRYPOINT with args ["serve"] (no
+// command), so the root command must still resolve exactly those args to
+// serve, with nothing left over for it to reject; and the Dockerfile still
+// builds the binary ENTRYPOINT names, from this package. The template is not
+// plain YAML, so the container block is read as text.
 func TestDeployManifestsStillStartTheServer(t *testing.T) {
-	for _, env := range []string{"dev", "prod"} {
-		data, err := os.ReadFile("../../deploy/" + env + "/api.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dec := yaml.NewDecoder(bytes.NewReader(data))
-		found := false
-		for {
-			var doc struct {
-				Kind string `yaml:"kind"`
-				Spec struct {
-					Template struct {
-						Spec struct {
-							Containers []struct {
-								Name    string   `yaml:"name"`
-								Command []string `yaml:"command"`
-								Args    []string `yaml:"args"`
-							} `yaml:"containers"`
-						} `yaml:"spec"`
-					} `yaml:"template"`
-				} `yaml:"spec"`
-			}
-			if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-				break
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			for _, c := range doc.Spec.Template.Spec.Containers {
-				if c.Name != "api" {
-					continue
-				}
-				found = true
-				if len(c.Command) != 0 {
-					t.Errorf("%s api container sets command %v, want the image's ENTRYPOINT", env, c.Command)
-				}
-				cmd, rest, err := newRootCmd().Find(c.Args)
-				if err != nil || cmd.Name() != "serve" || len(rest) != 0 {
-					t.Errorf("%s api args %v resolve to %v with %v left over (%v), want serve with nothing left", env, c.Args, cmd.Name(), rest, err)
-				}
-				if err := cmd.ValidateArgs(rest); err != nil {
-					t.Errorf("%s api args %v: %v", env, c.Args, err)
-				}
-			}
-		}
-		if !found {
-			t.Errorf("%s api.yaml has no api container", env)
-		}
+	data, err := os.ReadFile("../../charts/huddle/templates/api.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(string(data), "- name: api\n")
+	if !ok {
+		t.Fatal("charts/huddle/templates/api.yaml has no api container")
+	}
+	// The container block ends at the next container or the end of the pod spec.
+	block := after
+	if i := strings.Index(block, "\n        - name: "); i >= 0 {
+		block = block[:i]
+	}
+	if strings.Contains(block, "command:") {
+		t.Error("the api container sets command, want the image's ENTRYPOINT")
+	}
+	m := regexp.MustCompile(`(?m)^\s*args: \[([^\]]*)\]`).FindStringSubmatch(block)
+	if m == nil {
+		t.Fatal("the api container sets no args")
+	}
+	var args []string
+	for _, a := range strings.Split(m[1], ",") {
+		args = append(args, strings.Trim(strings.TrimSpace(a), `"`))
+	}
+	cmd, rest, err := newRootCmd().Find(args)
+	if err != nil || cmd.Name() != "serve" || len(rest) != 0 {
+		t.Errorf("api args %v resolve to %v with %v left over (%v), want serve with nothing left", args, cmd.Name(), rest, err)
+	}
+	if err := cmd.ValidateArgs(rest); err != nil {
+		t.Errorf("api args %v: %v", args, err)
 	}
 	docker, err := os.ReadFile("../../deploy/api.Dockerfile")
 	if err != nil {
