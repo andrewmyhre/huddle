@@ -6,13 +6,13 @@
 
 -- name: ListHarnessImages :many
 -- The catalog, the builtin stock image first, then by name.
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 FROM harness_images
 ORDER BY builtin DESC, name;
 
 -- name: GetHarnessImageForUpdate :one
 -- Locks the row for the rest of the transaction. No rows: none.
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 FROM harness_images
 WHERE id = sqlc.arg(id)
 FOR UPDATE;
@@ -24,7 +24,7 @@ FOR UPDATE;
 INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
 VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type), true)
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox;
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag;
 
 -- name: UpdateHarnessImage :one
 UPDATE harness_images
@@ -32,7 +32,7 @@ SET name = sqlc.arg(name), description = sqlc.arg(description), reference = sqlc
     memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type), toolbox = NOT builtin,
     updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE id = sqlc.arg(id)
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox;
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag;
 
 -- name: CountHarnessImageProjects :one
 -- How many projects allow the image.
@@ -70,7 +70,7 @@ WHERE pi.project_id = sqlc.arg(project_id)
 ORDER BY pi.is_default DESC, h.name;
 
 -- name: GetHarnessImage :one
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 FROM harness_images
 WHERE id = sqlc.arg(id);
 

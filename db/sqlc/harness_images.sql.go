@@ -96,7 +96,7 @@ func (q *Queries) DeleteProjectImage(ctx context.Context, arg DeleteProjectImage
 }
 
 const getHarnessImage = `-- name: GetHarnessImage :one
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 FROM harness_images
 WHERE id = $1
 `
@@ -119,12 +119,15 @@ func (q *Queries) GetHarnessImage(ctx context.Context, id pgtype.UUID) (HarnessI
 		&i.CpuLimit,
 		&i.ImageType,
 		&i.Toolbox,
+		&i.Registry,
+		&i.Repository,
+		&i.Tag,
 	)
 	return i, err
 }
 
 const getHarnessImageForUpdate = `-- name: GetHarnessImageForUpdate :one
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 FROM harness_images
 WHERE id = $1
 FOR UPDATE
@@ -149,6 +152,9 @@ func (q *Queries) GetHarnessImageForUpdate(ctx context.Context, id pgtype.UUID) 
 		&i.CpuLimit,
 		&i.ImageType,
 		&i.Toolbox,
+		&i.Registry,
+		&i.Repository,
+		&i.Tag,
 	)
 	return i, err
 }
@@ -157,7 +163,7 @@ const insertHarnessImage = `-- name: InsertHarnessImage :one
 INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
 VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, true)
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 `
 
 type InsertHarnessImageParams struct {
@@ -203,6 +209,9 @@ func (q *Queries) InsertHarnessImage(ctx context.Context, arg InsertHarnessImage
 		&i.CpuLimit,
 		&i.ImageType,
 		&i.Toolbox,
+		&i.Registry,
+		&i.Repository,
+		&i.Tag,
 	)
 	return i, err
 }
@@ -262,7 +271,7 @@ func (q *Queries) InsertProjectImage(ctx context.Context, arg InsertProjectImage
 
 const listHarnessImages = `-- name: ListHarnessImages :many
 
-SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 FROM harness_images
 ORDER BY builtin DESC, name
 `
@@ -297,6 +306,9 @@ func (q *Queries) ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
 			&i.CpuLimit,
 			&i.ImageType,
 			&i.Toolbox,
+			&i.Registry,
+			&i.Repository,
+			&i.Tag,
 		); err != nil {
 			return nil, err
 		}
@@ -441,7 +453,7 @@ SET name = $1, description = $2, reference = $3,
     memory_limit = $4, memory_request = $5, cpu_limit = $6, image_type = $7, toolbox = NOT builtin,
     updated_by = $8, updated_at = now()
 WHERE id = $9
-RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
+RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 `
 
 type UpdateHarnessImageParams struct {
@@ -484,6 +496,9 @@ func (q *Queries) UpdateHarnessImage(ctx context.Context, arg UpdateHarnessImage
 		&i.CpuLimit,
 		&i.ImageType,
 		&i.Toolbox,
+		&i.Registry,
+		&i.Repository,
+		&i.Tag,
 	)
 	return i, err
 }

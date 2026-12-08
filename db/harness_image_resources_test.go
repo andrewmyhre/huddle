@@ -176,3 +176,105 @@ func TestMigration112CutoverToolboxImages(t *testing.T) {
 	}
 	check("down", map[string]bool{typed: false, other: false, otherTag: false, "builtin": false})
 }
+
+// Migration 000113 (IMM-3113), against Postgres: registry, repository and tag
+// are generated from the name column, so every row has them and a write of
+// name alone (what a pod of the previous release does during a rolling
+// deploy) moves them too; the stock image's repository is its label; a name
+// that is not a tag reference keeps it whole as its repository; they cannot be
+// written; and Down then Up drops and refills them.
+func TestMigration113HarnessImageParts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg := testSchema(t)
+	pool := testPool(t, cfg)
+	migrateUp(t, cfg)
+
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	const (
+		ops    = "a3500000-0000-4000-8000-0000000000e1"
+		nested = "a3500000-0000-4000-8000-0000000000e2"
+		legacy = "a3500000-0000-4000-8000-0000000000e3"
+	)
+	for _, r := range []struct{ id, name string }{
+		{ops, "192.168.77.10:30500/huddle-go-harness-ops:main"},
+		{nested, "reg.example/team/huddle-x:v1.2"},
+		{legacy, "Legacy coding"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO harness_images (id, name, reference, created_by, updated_by)
+			VALUES ($1, $2, 'r/x`+digest+`', 'a', 'a')`, r.id, r.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type split struct{ registry, repository, tag string }
+	parts := func(step string) map[string]split {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT CASE WHEN builtin THEN 'builtin' ELSE id::text END, registry, repository, tag FROM harness_images`)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		defer rows.Close()
+		got := map[string]split{}
+		for rows.Next() {
+			var id string
+			var s split
+			if err := rows.Scan(&id, &s.registry, &s.repository, &s.tag); err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+			got[id] = s
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		return got
+	}
+	var stock string
+	if err := pool.QueryRow(ctx, `SELECT name FROM harness_images WHERE builtin`).Scan(&stock); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string, want map[string]split) {
+		t.Helper()
+		got := parts(step)
+		for id, w := range want {
+			if g, ok := got[id]; !ok || g != w {
+				t.Errorf("%s: %s = %+v (present %v), want %+v", step, id, g, ok, w)
+			}
+		}
+	}
+	want := map[string]split{
+		ops:       {"192.168.77.10:30500", "huddle-go-harness-ops", "main"},
+		nested:    {"reg.example", "team/huddle-x", "v1.2"},
+		legacy:    {"", "Legacy coding", ""},
+		"builtin": {"", stock, ""},
+	}
+	check("up", want)
+
+	// A pod of the previous release writes only name.
+	if _, err := pool.Exec(ctx, `UPDATE harness_images SET name = '192.168.77.10:30500/huddle-go-harness-ops:v2' WHERE id = $1`, ops); err != nil {
+		t.Fatal(err)
+	}
+	want[ops] = split{"192.168.77.10:30500", "huddle-go-harness-ops", "v2"}
+	check("an old pod's rename", want)
+
+	// The parts are generated, never written.
+	if _, err := pool.Exec(ctx, `UPDATE harness_images SET tag = 'x' WHERE id = $1`, ops); err == nil {
+		t.Error("writing tag succeeded, want it refused as a generated column")
+	}
+
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'harness_images_tag_unique'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("harness_images_tag_unique indexes = %d, %v, want 1", n, err)
+	}
+
+	if _, err := pool.Exec(ctx, migrationSection(t, "000113_harness_image_parts.sql", false)); err != nil {
+		t.Fatalf("down 000113: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'harness_images' AND column_name IN ('registry', 'repository', 'tag')`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("after down, %d part columns, %v, want 0", n, err)
+	}
+	if _, err := pool.Exec(ctx, migrationSection(t, "000113_harness_image_parts.sql", true)); err != nil {
+		t.Fatalf("up 000113 again: %v", err)
+	}
+	check("up again", want)
+}

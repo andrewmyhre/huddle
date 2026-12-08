@@ -25,7 +25,8 @@ type fakeRegistry struct {
 	resolved []string
 }
 
-func (f *fakeRegistry) ResolveTag(_ context.Context, tag string) (string, error) {
+func (f *fakeRegistry) ResolveTag(_ context.Context, registry, repo, t string) (string, error) {
+	tag := registry + "/" + repo + ":" + t
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resolved = append(f.resolved, tag)
@@ -81,7 +82,9 @@ type foundRegistry struct{}
 
 func (foundRegistry) Exists(context.Context, string) error { return nil }
 
-func (foundRegistry) ResolveTag(context.Context, string) (string, error) { return regDigest, nil }
+func (foundRegistry) ResolveTag(context.Context, string, string, string) (string, error) {
+	return regDigest, nil
+}
 
 const regDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -265,7 +268,7 @@ func TestHTTPRegistryResolveTag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, reqs := regServer(t, tc.answer)
-			got, err := NewHTTPRegistry("http", time.Second).ResolveTag(context.Background(), strings.TrimPrefix(s.URL, "http://")+"/huddle-go-harness-ops:main")
+			got, err := NewHTTPRegistry("http", time.Second).ResolveTag(context.Background(), strings.TrimPrefix(s.URL, "http://"), "huddle-go-harness-ops", "main")
 			switch {
 			case tc.notFnd:
 				if !errors.Is(err, ErrManifestNotFound) {
@@ -284,7 +287,7 @@ func TestHTTPRegistryResolveTag(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewHTTPRegistry("http", time.Second).ResolveTag(context.Background(), "nohost"); err == nil {
-		t.Error("a reference with no host resolved")
+	if _, err := NewHTTPRegistry("http", time.Second).ResolveTag(context.Background(), "", "huddle-go-harness-ops", "main"); err == nil {
+		t.Error("a tag with no host resolved")
 	}
 }

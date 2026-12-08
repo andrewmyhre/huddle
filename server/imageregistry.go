@@ -23,12 +23,13 @@ type RegistryChecker interface {
 	// answered that it is not, and any other error when the check could not
 	// run (unreachable, timed out, or an answer that says neither).
 	Exists(ctx context.Context, reference string) error
-	// ResolveTag is the digest (sha256:<64 hex>) the tag reference
-	// host[:port]/repo:tag names now (IMM-3109). ErrManifestNotFound
+	// ResolveTag is the digest (sha256:<64 hex>) the tag names in the
+	// repository repo of the registry host[:port] now (IMM-3109, given as
+	// parts since IMM-3113). ErrManifestNotFound
 	// (possibly wrapped) when the registry says the tag is not there, and
 	// any other error when the check could not run, or the registry
 	// answered without a Docker-Content-Digest.
-	ResolveTag(ctx context.Context, tagReference string) (string, error)
+	ResolveTag(ctx context.Context, registry, repo, tag string) (string, error)
 }
 
 // ErrManifestNotFound is the registry's definite "not there": a 404 for
@@ -78,20 +79,6 @@ func splitReference(ref string) (host, repo, digest string, err error) {
 	return host, repo, digest, nil
 }
 
-// splitTagReference is the registry host, repository and tag of a
-// host[:port]/repo:tag name.
-func splitTagReference(ref string) (host, repo, tag string, err error) {
-	host, rest, ok := strings.Cut(ref, "/")
-	if !ok || host == "" || rest == "" {
-		return "", "", "", fmt.Errorf("the reference %q has no registry host", ref)
-	}
-	repo, tag, ok = strings.Cut(rest, ":")
-	if !ok || repo == "" || tag == "" {
-		return "", "", "", fmt.Errorf("the reference %q has no tag", ref)
-	}
-	return host, repo, tag, nil
-}
-
 // head asks the registry for the manifest at /v2/<repo>/manifests/<ref>.
 func (h *httpRegistry) head(ctx context.Context, host, repo, ref string) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.timeout)
@@ -109,11 +96,11 @@ func (h *httpRegistry) head(ctx context.Context, host, repo, ref string) (*http.
 	return resp, nil
 }
 
-func (h *httpRegistry) ResolveTag(ctx context.Context, tagReference string) (string, error) {
-	host, repo, tag, err := splitTagReference(tagReference)
-	if err != nil {
-		return "", err
+func (h *httpRegistry) ResolveTag(ctx context.Context, host, repo, tag string) (string, error) {
+	if host == "" || repo == "" || tag == "" {
+		return "", fmt.Errorf("the tag %s/%s:%s has no registry host, repository or tag", host, repo, tag)
 	}
+	tagReference := host + "/" + repo + ":" + tag
 	resp, err := h.head(ctx, host, repo, tag)
 	if err != nil {
 		return "", err

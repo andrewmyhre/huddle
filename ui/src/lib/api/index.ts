@@ -3213,13 +3213,15 @@ export const PROJECT_WORKFLOW_RUN_ROLES = ['Contributor', 'Project Manager', 'Or
 export const PROJECT_WORKFLOW_RUNS_READ_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
 
 /** The catalog: GET /api/v1/admin/images. Each image says whether its tag has a newer build (update_available, IMM-3109). */
-export async function listHarnessCatalog(client: ApiClient = createApiClient()): Promise<{ images: HarnessImage[] }> {
+export async function listHarnessCatalog(
+	client: ApiClient = createApiClient()
+): Promise<{ images: HarnessImage[]; default_registry: string; name_prefix: string }> {
 	const { data, error, response } = await client.GET(ADMIN_IMAGES_PATH);
 	if (!response.ok || !data) throw new ApiError(response.status, `GET ${ADMIN_IMAGES_PATH}`, asProblem(error));
-	return { images: data.images };
+	return { images: data.images, default_registry: data.default_registry ?? '', name_prefix: data.name_prefix ?? '' };
 }
 
-/** Add a catalog image: POST /api/v1/admin/images. 422 for a bad shape, 409 for a duplicate name, 503 with no prefix. */
+/** Add a catalog image: POST /api/v1/admin/images. 422 for a bad shape, 409 for a registry, name and tag the catalog has, 503 with no prefix. */
 export async function createHarnessImage(client: ApiClient = createApiClient(), input: CreateHarnessImageInput): Promise<HarnessImage> {
 	const { data, error, response } = await client.POST(ADMIN_IMAGES_PATH, { body: input });
 	if (!response.ok || !data) throw new ApiError(response.status, `POST ${ADMIN_IMAGES_PATH}`, asProblem(error));
@@ -3237,7 +3239,7 @@ export async function patchHarnessImage(
 	return data.image;
 }
 
-/** Move a catalog image to its tag's current digest: POST /api/v1/admin/images/{imageID}/update-to-latest (HarnessImages: Patch). 422 for the stock image or a name that is not a tag, 503 when the registry cannot be asked. */
+/** Move a catalog image to its tag's current digest: POST /api/v1/admin/images/{imageID}/update-to-latest (HarnessImages: Patch). 422 for the stock image or an image whose registry, name and tag are not a valid tag, 503 when the registry cannot be asked. */
 export async function updateHarnessImageToLatest(client: ApiClient = createApiClient(), imageID: string): Promise<HarnessImage> {
 	const { data, error, response } = await client.POST(ADMIN_IMAGE_UPDATE_TO_LATEST_PATH, { params: { path: { imageID } } });
 	if (!response.ok || !data) throw new ApiError(response.status, `POST ${ADMIN_IMAGES_PATH}/${encodeURIComponent(imageID)}/update-to-latest`, asProblem(error));

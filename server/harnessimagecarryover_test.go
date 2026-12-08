@@ -104,7 +104,7 @@ func TestCarryOverTypeImagesOverPostgres(t *testing.T) {
 	a := NewHarnessImageAPI(pool, testStockImage, testImagePrefix, "", nil).WithRegistryChecker(foundRegistry{})
 	sctx := noteRequestSession(ctx, &Session{UserID: testSub})
 	in := &CreateHarnessImageInput{}
-	in.Body.Name, in.Body.Reference = tag("carryover"), testImagePrefix+"carryover"+testDigest
+	in.Body.Name, in.Body.Tag, in.Body.Reference = "huddle-go-harness-carryover", "main", testImagePrefix+"carryover"+testDigest
 	created, err := a.Create(sctx, in)
 	if err != nil {
 		t.Fatal(err)

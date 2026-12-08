@@ -61,7 +61,7 @@ func TestHarnessImagesOverRealRoles(t *testing.T) {
 			}{
 				{"list catalog", http.MethodGet, AdminImagesPath, "", c.want.catalog},
 				{"catalog audit", http.MethodGet, AdminImageAuditEventsPath, "", c.want.catalog},
-				{"add to catalog", http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("go"), "reference": testImagePrefix + "go" + testDigest}), c.want.catalogWrite},
+				{"add to catalog", http.MethodPost, AdminImagesPath, jsonBody(parts("go", map[string]any{"reference": testImagePrefix + "go" + testDigest})), c.want.catalogWrite},
 				{"read project images", http.MethodGet, p, "", c.want.read},
 				{"read picker catalog", http.MethodGet, p + "/catalog", "", c.want.picker},
 				{"allow python in the other project", http.MethodPost, projectImagesPath(rig.other), jsonBody(map[string]any{"image_id": python}), map[bool]int{true: c.want.allow, false: no}[c.domain == "org"]},
@@ -100,7 +100,7 @@ func TestHarnessImagesOverRealRoles(t *testing.T) {
 			}
 			for _, r := range []struct{ method, path, body string }{
 				{http.MethodGet, AdminImagesPath, ""},
-				{http.MethodPost, AdminImagesPath, jsonBody(map[string]any{"name": tag("go"), "reference": testImagePrefix + "go" + testDigest})},
+				{http.MethodPost, AdminImagesPath, jsonBody(parts("go", map[string]any{"reference": testImagePrefix + "go" + testDigest}))},
 				{http.MethodGet, p, ""},
 				{http.MethodGet, p + "/catalog", ""},
 				{http.MethodPost, p, jsonBody(map[string]any{"image_id": python})},
