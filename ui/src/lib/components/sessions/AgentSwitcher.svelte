@@ -1,14 +1,25 @@
 <script lang="ts">
-	import { sessionChrome } from './sessionChrome.svelte';
+	import { sessionChrome, type ChromeAgent } from './sessionChrome.svelte';
+	import { switcherSections } from './agentSwitcherList';
 
 	/**
 	 * The agent switcher on a phone's session name (IMM-3104): "Main ▾" opens a menu of Main and each sub-agent session
 	 * with its status, in place of the agent tabs row. A badge counts the background agents running. It is a button
 	 * that discloses a list of buttons (the showing agent has aria-current), so the keyboard needs only Tab and Escape. It closes on
 	 * Escape, a press outside and focus moving out, and focus goes into the list when it opens.
+	 *
+	 * The live sub-agents come first, then the five most recently ended; older ended ones fold behind "N finished"
+	 * (IMM-3115), shown while the showing agent is among them.
 	 */
 	const chrome = $derived(sessionChrome.current);
+	const sections = $derived(switcherSections(chrome?.agents ?? []));
 	let open = $state(false);
+	let moreOpen = $state(false);
+	const showOlder = $derived(moreOpen || sections.older.some((a) => a.id === chrome?.active));
+
+	$effect(() => {
+		if (!open) moreOpen = false;
+	});
 	let button: HTMLButtonElement | undefined = $state();
 	let root: HTMLElement | undefined = $state();
 	let list: HTMLElement | undefined = $state();
@@ -38,6 +49,14 @@
 	}
 </script>
 
+{#snippet agent(a: ChromeAgent)}
+	<li>
+		<button type="button" aria-current={chrome?.active === a.id ? 'true' : undefined} data-agent-id={a.id} onclick={() => pick(a.id)}>
+			<span class="pip {a.status}" aria-hidden="true"></span>{a.label}<span class="visually-hidden">{`, ${a.status}`}</span>
+		</button>
+	</li>
+{/snippet}
+
 <svelte:window onpointerdown={outside} />
 {#if chrome}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -63,13 +82,27 @@
 						<span class="pip" aria-hidden="true"></span>Main
 					</button>
 				</li>
-				{#each chrome.agents as a (a.id)}
+				{#each [...sections.live, ...sections.recent] as a (a.id)}
+					{@render agent(a)}
+				{/each}
+				{#if sections.older.length > 0}
 					<li>
-						<button type="button" aria-current={chrome.active === a.id ? 'true' : undefined} data-agent-id={a.id} onclick={() => pick(a.id)}>
-							<span class="pip {a.status}" aria-hidden="true"></span>{a.label}<span class="visually-hidden">{`, ${a.status}`}</span>
+						<button
+							type="button"
+							class="more"
+							data-testid="agent-switcher-more"
+							aria-expanded={showOlder}
+							onclick={() => (moreOpen = !showOlder)}
+						>
+							<span class="caret" aria-hidden="true">{showOlder ? '▾' : '▸'}</span>{sections.older.length} finished
 						</button>
 					</li>
-				{/each}
+					{#if showOlder}
+						{#each sections.older as a (a.id)}
+							{@render agent(a)}
+						{/each}
+					{/if}
+				{/if}
 			</ul>
 		{/if}
 	</div>
@@ -154,6 +187,11 @@
 	.menu button[aria-current='true'] {
 		font-weight: 600;
 		background: color-mix(in srgb, var(--accent) 14%, transparent);
+	}
+
+	.menu button.more {
+		color: var(--ink-dim);
+		font-size: 0.9em;
 	}
 
 	.pip {

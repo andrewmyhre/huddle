@@ -3041,6 +3041,11 @@
       "DispatchedChild": {
         "additionalProperties": false,
         "properties": {
+          "ended_at": {
+            "description": "When the child ended, stopped or failed (IMM-3115); absent while it has not. An ended child is deleted HUDDLE_SESSIONS_CHILD_RETENTION after this (an hour by default), and is then no longer listed.",
+            "format": "date-time",
+            "type": "string"
+          },
           "id": {
             "description": "The child's session id: its own events are read from that session.",
             "format": "uuid",

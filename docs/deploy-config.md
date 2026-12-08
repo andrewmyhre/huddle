@@ -88,6 +88,14 @@ synced from Argo (`huddle-platform-dev`, `huddle-platform-prod`).
 The catalog images' `build.sh` and `buildkitd.toml` live in huddle-containers
 (IMM-3091).
 
+## API settings left at their default
+
+Not every setting is a placeholder: a setting the manifests do not set takes its default from `settings/settings.go`, and `settings/settings_test.go` counts the keys. These are worth knowing when tuning an install:
+
+| variable | default | meaning |
+|---|---|---|
+| `HUDDLE_SESSIONS_CHILD_RETENTION` | `1h` | how long an ended (stopped or failed) sub-agent session is kept before the child sweep deletes it with its messages and events (IMM-3115, `docs/sessions.md`); a Go duration, `0` keeps them for good, negative is refused at start. Top-level sessions are never deleted by it. |
+
 ## Chart publishing (IMM-3121)
 
 Every push to `main` publishes both Helm charts, `huddle-platform` and `huddle`,

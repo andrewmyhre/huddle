@@ -601,6 +601,11 @@ type SessionDismissal struct {
 	DismissedAt pgtype.Timestamptz
 }
 
+type SessionEnd struct {
+	SessionID pgtype.UUID
+	EndedAt   pgtype.Timestamptz
+}
+
 type SessionEvent struct {
 	SessionID  pgtype.UUID
 	Seq        int64
@@ -735,6 +740,11 @@ type SessionSubscriptionShare struct {
 	SessionID pgtype.UUID
 	SharedBy  string
 	SharedAt  pgtype.Timestamptz
+}
+
+type SessionUndeliveredResult struct {
+	SessionID pgtype.UUID
+	CreatedAt pgtype.Timestamptz
 }
 
 type Skill struct {

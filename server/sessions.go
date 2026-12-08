@@ -62,6 +62,12 @@ type sessionQueries interface {
 	CreateChildSession(ctx context.Context, arg sqlc.CreateChildSessionParams) (sqlc.CreateChildSessionRow, error)
 	// IMM-2652, activity.go: the parent links of a page of the listing.
 	ListSessionChildren(ctx context.Context, id pgtype.UUID) ([]sqlc.Session, error)
+	// IMM-3115, sessionchildsweep.go: when each ended child ended, and the
+	// ended children past the retention the sweep deletes.
+	ListSessionChildEnds(ctx context.Context, id pgtype.UUID) ([]sqlc.SessionEnd, error)
+	ListExpiredChildSessions(ctx context.Context, arg sqlc.ListExpiredChildSessionsParams) ([]sqlc.ListExpiredChildSessionsRow, error)
+	MarkSessionResultUndelivered(ctx context.Context, id pgtype.UUID) error
+	CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
 	ListSessionParentLinks(ctx context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionParentLinksRow, error)
 	// IMM-2952, sessionbranch.go: the branch of each session of a page.
 	ListSessionBranches(ctx context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionBranchesRow, error)
@@ -249,6 +255,9 @@ type SessionAPI struct {
 	reposRetention time.Duration
 	repoLister     volumes.SessionRepoLister
 	reposQ         reposReleasedQueries
+	// childRetention is how long an ended sub-agent session is kept before
+	// the child sweep deletes it (IMM-3115, WithChildRetention); 0 keeps them.
+	childRetention time.Duration
 	// kubeNamespace is the agents namespace the project ServiceAccounts live
 	// in (IMM-2763), empty when the runtime is not Kubernetes; a launch's
 	// session.md names the account's subject from it.
@@ -572,6 +581,7 @@ func (a *SessionAPI) Start(ctx context.Context, launcher LabLauncher) error {
 	// before the runner can launch anything, so no run reads it unsynchronised.
 	a.runner.launchChild = a.dispatchChild
 	a.runner.deliverSubagent = a.deliverSubagentResult
+	a.runner.subagentUndelivered = a.markResultUndelivered
 	if err := a.runner.Start(ctx, launcher); err != nil {
 		return err
 	}
@@ -581,6 +591,11 @@ func (a *SessionAPI) Start(ctx context.Context, launcher LabLauncher) error {
 	// released now and every few minutes; never when the retention is 0.
 	if a.reposRetention > 0 && a.repoLister != nil {
 		go a.sweepRepoWorkspaces(ctx)
+	}
+	// Ended sub-agent sessions past their retention (IMM-3115): deleted now
+	// and every few minutes; never when the retention is 0.
+	if a.childRetention > 0 {
+		go a.sweepEndedChildren(ctx)
 	}
 	return nil
 }
@@ -1952,7 +1967,11 @@ func (a *SessionAPI) detailMessages(ctx context.Context, row sqlc.Session, since
 	if err != nil {
 		return nil, a.internal(ctx, "list dispatched children", err)
 	}
-	out.Body.Conversation.DispatchedChildren = a.dispatchedChildren(kids)
+	ends, err := a.q.ListSessionChildEnds(ctx, row.ID)
+	if err != nil {
+		return nil, a.internal(ctx, "list dispatched children's ends", err)
+	}
+	out.Body.Conversation.DispatchedChildren = a.dispatchedChildren(kids, ends)
 	// IMM-3136: whether its repository workspace was released.
 	rel, err := a.reposReleasedAt(ctx, row.ID)
 	if err != nil {
@@ -3241,10 +3260,11 @@ type Conversation struct {
 
 // DispatchedChild is one sub-agent a session dispatched (IMM-2899).
 type DispatchedChild struct {
-	ID               string `json:"id" format:"uuid" doc:"The child's session id: its own events are read from that session."`
-	Name             string `json:"name" doc:"The child's title, the agent type it was dispatched as."`
-	Status           string `json:"status" enum:"running,queued,idle,failed,interrupted,stopped" doc:"The child session's status."`
-	ParentToolCallID string `json:"parent_tool_call_id,omitempty" required:"false" doc:"The parent's dispatch_agent tool call that started it; absent when its starter recorded none."`
+	ID               string     `json:"id" format:"uuid" doc:"The child's session id: its own events are read from that session."`
+	Name             string     `json:"name" doc:"The child's title, the agent type it was dispatched as."`
+	Status           string     `json:"status" enum:"running,queued,idle,failed,interrupted,stopped" doc:"The child session's status."`
+	ParentToolCallID string     `json:"parent_tool_call_id,omitempty" required:"false" doc:"The parent's dispatch_agent tool call that started it; absent when its starter recorded none."`
+	EndedAt          *time.Time `json:"ended_at,omitempty" required:"false" doc:"When the child ended, stopped or failed (IMM-3115); absent while it has not. An ended child is deleted HUDDLE_SESSIONS_CHILD_RETENTION after this (an hour by default), and is then no longer listed."`
 }
 
 // ConversationSummary is what a session did, counted from its events.

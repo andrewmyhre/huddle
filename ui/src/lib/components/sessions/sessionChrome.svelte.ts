@@ -3,7 +3,8 @@
  * sit in the page's bar, but the agents, their tabs and the agent tree belong to the thread; the thread registers this
  * here while it is mounted and the bar reads it. Wider than a phone nothing reads it.
  */
-export type ChromeAgent = { id: string; label: string; status: string };
+/** endedAt is when an ended sub-agent ended (IMM-3115), for the switcher's order; absent while it runs. */
+export type ChromeAgent = { id: string; label: string; status: string; endedAt?: string };
 
 export type Chrome = {
 	/** The stream showing: an agent's id, or null for Main. */
