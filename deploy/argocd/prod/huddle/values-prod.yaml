@@ -1,0 +1,12 @@
+# Generated from charts/huddle/values-prod.yaml of commit bootstrap,
+# nested under the dependency name. Do not edit by hand.
+huddle:
+  # prod: namespace huddle-go-prod. Only what differs from values.yaml.
+  # The deploy-time facts (registry, hostIP, nodeCIDRs, providerIP, adminSub,
+  # attachmentOrigins) come from the deploy step, never from this file.
+  host: huddle.immutablesoftware.dev
+  agentsNamespace: huddle-go-prod-agents
+  api:
+    logLevel: info
+  secrets:
+    services: { name: prod-services }
