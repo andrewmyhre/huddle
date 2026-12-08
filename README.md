@@ -409,6 +409,13 @@ design, limits, the upload Ingress and its host-wide `use-regex` effect, the
 broker's knobs and the known limits); `docs/files-broker.md` has the broker and
 `docs/sessions.md` the attachments.
 
+## Installing in a cluster
+
+To run huddle on your own Kubernetes cluster with the two Helm charts
+(`charts/huddle-platform` and `charts/huddle`), follow
+[docs/install.md](docs/install.md): prerequisites, the Secrets to create, the
+install commands, an optional ArgoCD setup and a reference of every chart value.
+
 ## Running
 
 ```sh

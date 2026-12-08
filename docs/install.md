@@ -1,0 +1,472 @@
+# Install huddle in your own cluster
+
+This page is for a homelab operator who has never seen huddle. It takes a
+Kubernetes cluster with nothing on it to a running huddle, using two Helm
+charts from this repository. ArgoCD is optional; plain `helm install` is the
+supported path and the one this page follows first.
+
+The two charts split on who may apply them:
+
+| chart | what it holds | who installs it |
+|---|---|---|
+| `charts/huddle-platform` | everything cluster-scoped and everything that defines what an agent may do: the two Namespaces, the admission policies and their bindings, ClusterRoles and bindings, every Role, RoleBinding and ServiceAccount, the agents namespace's quota, limits and network policies, and the files PersistentVolume | a cluster admin |
+| `charts/huddle` | the app: api, ui, files broker, postgres, redis and the Ingresses | anyone who may write the app namespace |
+
+The split is deliberate. The platform chart is the agent sandbox. A sync or
+install that can write it can widen what agents are allowed to do, so it is
+installed by a person who has read the diff. The app chart cannot grant itself
+anything: it renders no Role, RoleBinding or ServiceAccount.
+
+## 1. Prerequisites
+
+Each item below was read from the charts, not assumed.
+
+| need | what the charts require |
+|---|---|
+| Kubernetes 1.30 or newer | The platform chart renders `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding` as `admissionregistration.k8s.io/v1`, which is GA from 1.30. The charts set no `kubeVersion`, so Helm will not stop an older cluster for you. |
+| Helm 3 | The charts are `apiVersion: v2`. The checks on this page ran with Helm 3.20. |
+| A CNI that enforces NetworkPolicy, and Cilium | The agents namespace is deny-all (`default-deny`) and every allowance is a `NetworkPolicy`, so a CNI that ignores NetworkPolicy leaves agents unfenced. The platform chart also renders one `CiliumNetworkPolicy` (`harness-apiserver-egress`, which lets harness pods reach the Kubernetes API server through the `kube-apiserver` entity). There is no switch to leave it out. Without the Cilium CRDs, `helm install huddle-platform` fails on that object with an unknown kind error and installs nothing. Cilium is therefore required today. Running on another CNI is **unverified** and would need that template removed. |
+| An image registry the cluster can pull from | The charts build every image reference as `<registry>/<repository>@<digest>`. `registry` is `host:port`. The images are `huddle-go-api`, `huddle-go-ui`, `huddle-go-files`, `huddle-go-harness-claude`, `huddle-go-harness-cli` and one `huddle-go-harness-<type>` per catalog image (`browser`, `coding`, `media`, `ops`). Postgres and Redis come from the public images named in `postgres.image` and `redis.image`. |
+| The harness image prefix | The api sets `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX` to `<registry>/<api.harnessImagePrefix>`. The admission policy hardcodes `<registry>/huddle-go-harness-` for the same thing, and admits a catalog image only if it starts with that prefix, then one lowercase name, then `@sha256:<digest>` (never a tag). Leave `api.harnessImagePrefix` at its default, and push every catalog image as `<registry>/huddle-go-harness-<type>`. Changing the value in the app chart alone makes the policy refuse every catalog pod. |
+| StorageClasses | Three names appear. `fast` is Postgres's volume (`postgres.persistence.storageClass`) and each session's volume (`api.volumes.sessionsStorageClass`). `nfs` is the class of each project's files claim (`api.volumes.filesStorageClass`). `longhorn` is hardcoded in the admission policies: only that class is admitted for a Claude subscription's auth claim and for extra project volumes. Either create classes with these names or change the values, and change the `longhorn` literal in the policy templates if you do not run Longhorn. The files claim must be ReadWriteMany. |
+| An NFS server for the files volume | The platform chart renders one static PersistentVolume, `<agentsNamespace>-files-root`: 1Ti label (NFS enforces no quota), ReadWriteMany, reclaim policy `Retain`, mount options `nfsvers=4.2,hard,noatime`, server `hostIP`, path `<nfsRoot>/<agentsNamespace>`. It is pinned to the claim `huddle-files-root` in the agents namespace. That folder must exist and be writable on the NFS server before the files broker starts, and the broker runs as uid and gid 10001. |
+| An ingress controller | Both Ingresses use `ingress.className` (default `nginx`) and nginx annotations (`use-regex`, body size and timeout limits). The platform's admission policy also treats the namespace `ingress-nginx` as one agents may never reach. The chart renders no `tls:` block, so terminate TLS in front of the controller (a tunnel or load balancer), or add TLS yourself. Google sign-in needs an https redirect URI. |
+| A public hostname | `host`, for example `huddle.example.com`, resolving to the ingress controller. |
+| Google OAuth | A Google Cloud OAuth client of type Web application. Its authorized redirect URI is `https://<host>/auth/google/callback` (`api.googleRedirectPath`). Its client id and secret go in a Secret (section 2). `adminSub`, the first Admin, is the Google account ID (the `sub` claim) of the person who signs in first. |
+| Network facts | `hostIP` is the control host: the Kubernetes API server endpoint and the NFS server. `nodeCIDRs` is every node's address as a `/32`. `providerIP` is the private model provider (llama-swap on TCP 9100), or any address you accept never being reachable. |
+| A model provider | huddle talks to model providers you configure in the UI after sign-in. The chart's `providerIP` only opens the private provider's egress rule. |
+
+Nothing in either chart creates a StorageClass, a registry, an ingress
+controller or Cilium.
+
+## 2. Secrets to create first
+
+Secrets stay out of both charts. The charts only name them, and the pods read
+them with `secretKeyRef`. You create them yourself (with `kubectl create
+secret`, a SealedSecret, or Vault); never put real values in a values file.
+
+The names below are the defaults in `values.yaml`. Rename any of them with the
+matching `secrets.*.name` value. Create every Secret in the namespace shown,
+which does not exist until the platform chart is installed (section 3), so
+install the platform chart first.
+
+| Secret (default name) | Namespace | Keys | What it holds | Needed |
+|---|---|---|---|---|
+| `dev-services` (`secrets.services.name`) | app namespace | `postgres-password`, `redis-password` | The Postgres password for the in-cluster database and the Redis password. The api, the postgres Deployment and the redis Deployment all read them. Set a different name (for example `huddle-services`), as the dev default is not a good name. | always |
+| `huddle-go-google-oauth` | app namespace | `client-id`, `client-secret` | The Google OAuth client. | always |
+| `huddle-go-credentials-key` | app namespace | `key` | The 32-byte AES-256-GCM key that encrypts stored credentials (provider keys, project secrets). Generate it once and keep a copy: losing it makes every stored credential unreadable. | always |
+| `huddle-files-token` | agents namespace **and** app namespace | `token` | A shared bearer token. The files broker (in the agents namespace) requires it; the api (in the app namespace) reads it with `optional: true`. Create it in both namespaces with the same value. | always, to use project files |
+| `huddle-go-ses-invitations` | app namespace | `access-key-id`, `secret-access-key` | AWS SES credentials for invitation email. | optional |
+| `huddle-go-github-app` | app namespace | `config`, `secrets` | GitHub App integration settings. | optional |
+
+When `postgres.enabled` or `redis.enabled` is false, the same keys of the
+`secrets.services` Secret still supply the password for the external server.
+
+A placeholder-only example (no real values; run it after section 3 step 1):
+
+```sh
+kubectl -n huddle create secret generic huddle-services \
+  --from-literal=postgres-password="$(openssl rand -hex 24)" \
+  --from-literal=redis-password="$(openssl rand -hex 24)"
+kubectl -n huddle create secret generic huddle-go-google-oauth \
+  --from-literal=client-id='<google-client-id>' \
+  --from-literal=client-secret='<google-client-secret>'
+kubectl -n huddle create secret generic huddle-go-credentials-key \
+  --from-literal=key="$(openssl rand -hex 16)"
+TOKEN="$(openssl rand -hex 24)"
+kubectl -n huddle create secret generic huddle-files-token --from-literal=token="$TOKEN"
+kubectl -n huddle-agents create secret generic huddle-files-token --from-literal=token="$TOKEN"
+```
+
+## 3. Install
+
+### Which chart version to use
+
+Every image is a digest. In the source tree the digest values are the
+placeholder `sha256:set-by-pipeline`, which is not a real image. Only a chart
+version published by this repository's CI has the real digests as its default
+values (IMM-3121, versioned `<major>.<minor>.<pipeline>` in an OCI registry),
+so a version with no overrides runs exactly the images that were built with it.
+Install a published version. If you install from a git checkout instead, set
+every digest yourself: `api.image.digest`, `ui.image.digest`,
+`filesBroker.image.digest`, `harnessClaude.image.digest`,
+`harnessCli.image.digest` and each entry of `catalogImages`.
+
+Replace `<chart>` below with `charts/huddle-platform` or a published
+reference, such as `oci://<your-registry>/charts/huddle-platform --version
+<version>`.
+
+### Step 1: the platform chart (a cluster admin)
+
+Create a values file, `platform.yaml`. Every value here is required in
+practice; the ones that are empty by default render invalid objects if left
+empty.
+
+```yaml
+registry: registry.example.com:5000
+hostIP: 192.168.77.10          # API server endpoint and NFS server
+providerIP: 192.168.77.11      # private model provider
+nodeCIDRs:                     # every node, as /32
+  - 192.168.77.10/32
+  - 192.168.77.21/32
+appNamespace: huddle
+agentsNamespace: huddle-agents
+policyPrefix: huddle-api       # prefix of every cluster-scoped policy and role name
+filesGuardName: huddle-agents-files-guard
+deployerGuard:                 # see "deployerGuard" below
+  name: huddle-deployer-guard
+  serviceAccount: huddle-deployer
+  step: deploy
+  readme: docs/install.md
+```
+
+```sh
+helm install huddle-platform <chart> -f platform.yaml \
+  -n huddle-platform --create-namespace
+```
+
+`deployerGuard` exists because the maintainers' pipeline deploys with a
+dedicated ServiceAccount, and the chart renders that account, a small Role for
+it and a policy refusing any pod that runs as it. You will not use a
+deployer, but the chart still renders the objects, so give the four values
+non-empty names. The account has no token and nothing runs as it. Leave
+`woodpeckerDeployerGuard.enabled` and `imageDigestsRbac.enabled` at false.
+
+The release namespace (`huddle-platform` above) only holds Helm's release
+record. The chart renders the app and agents Namespaces itself.
+
+Then create the Secrets from section 2, and the NFS folder
+(`<nfsRoot>/<agentsNamespace>`, default `/data/k8s-nfs/huddle-agents`).
+
+### Step 2: the app chart
+
+Create `app.yaml`. These are the six deploy-time facts that are empty by
+default (the render fails and names the missing one), plus the two names that
+must agree with the platform chart:
+
+```yaml
+registry: registry.example.com:5000
+hostIP: 192.168.77.10
+providerIP: 192.168.77.11
+nodeCIDRs:
+  - 192.168.77.10/32
+  - 192.168.77.21/32
+adminSub: "100000000000000000001"      # first Admin's Google account ID
+attachmentOrigins:                     # origins the attachment store is served from
+  - https://files.example.com
+host: huddle.example.com
+agentsNamespace: huddle-agents         # must equal the platform chart's
+secrets:
+  services: { name: huddle-services }
+```
+
+```sh
+helm install huddle <chart> -f app.yaml -n huddle
+```
+
+The release namespace is the app namespace and must equal the platform chart's
+`appNamespace`. Use the same `registry`, `hostIP`, `providerIP`, `nodeCIDRs`
+and `agentsNamespace` in both files: the platform's admission policies and the
+app's api settings each check the other.
+
+`attachmentOrigins` is a required, non-empty list. If you have no separate
+attachment store, set it to your own public origin (`https://<host>`).
+
+### Postgres, Redis and the files broker: in cluster or external
+
+Each of the three has an `enabled` switch, default true, that renders it in
+the chart. Set it false to use one you already run. When a switch is false the
+chart renders none of that component and the api uses the `external` block,
+not the `api.*` override:
+
+| component | `enabled: true` (default) | `enabled: false` |
+|---|---|---|
+| Postgres | The api connects to `postgres.<app namespace>.svc.cluster.local:5432` unless `api.database.host` is set. The user and database name come from `api.database.user` and `api.database.name` (keep them equal to `postgres.user` and `postgres.database`). `sslmode` is `disable`. | The api uses `postgres.external.{host,port,database,user,sslmode}` and **ignores `api.database.*`**. `postgres.external.host` is required. The password is the `postgres-password` key of the `secrets.services` Secret. |
+| Redis | The api uses `redis.<app namespace>.svc.cluster.local:6379` unless `api.redis.addr` is set. | The api uses `redis.external.addr` (`host:port`, required) and **ignores `api.redis.addr`**. The password is the `redis-password` key of the `secrets.services` Secret. |
+| Files broker | The api uses `http://huddle-files.<agentsNamespace>.svc.cluster.local` unless `api.filesBrokerURL` is set. | The api uses `filesBroker.external.url` (required) and **ignores `api.filesBrokerURL`**. The broker's bearer token is still the `token` key of the `secrets.filesToken` Secret. |
+
+So the precedence, high to low, is: the `external` block when the component is
+disabled; otherwise the `api.*` override when set; otherwise the in-cluster
+default.
+
+### Upgrade order and the version gate
+
+Always upgrade the platform chart first, then the app chart. The platform
+chart stamps its version on every object it installs (the label
+`huddle-go/platform-version`) and records it in the ConfigMap
+`huddle-go-platform`, key `version`. The app chart's `platform.minVersion`
+names the oldest platform it accepts, and the api refuses to start against an
+older platform, with a message naming the `helm upgrade` (or Argo sync) to run.
+This gate arrives with IMM-3120 together with platform chart 0.2.0, which also
+marks the Namespaces and the files PersistentVolume with
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false`; check the chart you
+install for them. If the api will not start after an upgrade, read its log for
+that message and run the platform upgrade it names:
+
+```sh
+helm upgrade huddle-platform <chart> -f platform.yaml -n huddle-platform
+helm upgrade huddle <chart> -f app.yaml -n huddle
+```
+
+### What this page does not prove
+
+Every command and values example here was checked with `helm lint` and `helm
+template` against the charts. A real install on a fresh cluster is not part of
+this page; it is covered by the kind job that IMM-3121 adds to CI.
+
+## 4. Optional: ArgoCD
+
+Argo is how the maintainers run huddle, not a requirement. The setup is two
+AppProjects and two Applications per environment.
+
+| AppProject | Allows | Sync |
+|---|---|---|
+| `huddle` | Namespaced kinds only, and none of Role, RoleBinding or ServiceAccount. No cluster-scoped kind. Destinations limited to the huddle namespaces. | Automatic |
+| `huddle-platform` | Admin-owned. Exactly the cluster kinds the platform chart renders (Namespace, PersistentVolume, ClusterRole, ClusterRoleBinding, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding) and the namespaced kinds it renders (Role, RoleBinding, ServiceAccount, ResourceQuota, LimitRange, NetworkPolicy, CiliumNetworkPolicy). | Manual |
+
+Why two projects. A namespaced automatic sync that can write its own Role or
+RoleBinding can grant itself anything in its namespaces, so the `huddle` project
+blacklists those kinds. Everything that widens the agent sandbox is in the
+platform chart, under a project whose Applications have no `automated` block,
+so a person reads the diff and clicks Sync. A new kind in the platform chart
+fails the sync with "not permitted in project" until someone adds it to the
+project on purpose.
+
+Trimmed example manifests (replace the placeholders; keep the project and
+Application namespaces as `argocd`):
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: huddle
+  namespace: argocd
+spec:
+  description: "huddle app chart: api, ui, files broker, postgres, redis, ingress"
+  sourceRepos:
+    - <your-registry>/charts
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: huddle }
+    - { server: https://kubernetes.default.svc, namespace: huddle-agents }
+  clusterResourceWhitelist: []
+  namespaceResourceBlacklist:
+    - { group: rbac.authorization.k8s.io, kind: Role }
+    - { group: rbac.authorization.k8s.io, kind: RoleBinding }
+    - { group: "", kind: ServiceAccount }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: huddle-platform
+  namespace: argocd
+spec:
+  description: "huddle platform chart: admin-owned, manual sync"
+  sourceRepos:
+    - <your-registry>/charts
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: huddle }
+    - { server: https://kubernetes.default.svc, namespace: huddle-agents }
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+    - { group: "", kind: PersistentVolume }
+    - { group: rbac.authorization.k8s.io, kind: ClusterRole }
+    - { group: rbac.authorization.k8s.io, kind: ClusterRoleBinding }
+    - { group: admissionregistration.k8s.io, kind: ValidatingAdmissionPolicy }
+    - { group: admissionregistration.k8s.io, kind: ValidatingAdmissionPolicyBinding }
+  namespaceResourceWhitelist:
+    - { group: rbac.authorization.k8s.io, kind: Role }
+    - { group: rbac.authorization.k8s.io, kind: RoleBinding }
+    - { group: "", kind: ServiceAccount }
+    - { group: "", kind: ResourceQuota }
+    - { group: "", kind: LimitRange }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: cilium.io, kind: CiliumNetworkPolicy }
+```
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: huddle-platform
+  namespace: argocd
+spec:
+  project: huddle-platform
+  source:
+    repoURL: <your-registry>/charts
+    chart: huddle-platform
+    targetRevision: "<exact chart version>"   # one exact version, never a range
+    helm:
+      releaseName: huddle-platform
+      valuesObject:
+        registry: <registry host:port>
+        hostIP: <control host address>
+        providerIP: <provider address>
+        nodeCIDRs: [<node address>/32]
+        appNamespace: huddle
+        agentsNamespace: huddle-agents
+        policyPrefix: huddle-api
+        filesGuardName: huddle-agents-files-guard
+        deployerGuard: { name: huddle-deployer-guard, serviceAccount: huddle-deployer, step: deploy, readme: docs/install.md }
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: huddle
+  syncPolicy:
+    syncOptions: [CreateNamespace=false, ServerSideApply=true]   # no automated block
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: huddle
+  namespace: argocd
+spec:
+  project: huddle
+  source:
+    repoURL: <your-registry>/charts
+    chart: huddle
+    targetRevision: "<exact chart version>"
+    helm:
+      releaseName: huddle
+      valuesObject:      # no image digests: the chart version carries them
+        registry: <registry host:port>
+        hostIP: <control host address>
+        providerIP: <provider address>
+        nodeCIDRs: [<node address>/32]
+        adminSub: "<google account id>"
+        attachmentOrigins: [https://<attachment origin>]
+        host: <public hostname>
+        agentsNamespace: huddle-agents
+        secrets:
+          services: { name: huddle-services }
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: huddle
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [CreateNamespace=false, ApplyOutOfSyncOnly=true, ServerSideApply=true]
+```
+
+Pin one exact chart version in each Application, so moving an environment is
+one reviewed change. Sync the platform Application first and the app after it.
+Do not use `Replace=true`: it would delete and recreate objects, and for the
+Postgres volume that is data loss. Leave no finalizer on the Applications, so
+deleting one does not cascade-delete the live volumes.
+
+## 5. Values reference
+
+Every key of each chart's `values.yaml` is listed. A Go test
+(`install_docs_test.go`) fails if a key is added to a `values.yaml` and not to
+these tables. `*.resources` keys are one entry each (`requests` and `limits`
+maps of `cpu` and `memory`). The `<env>` values files
+(`values-dev.yaml`, `values-prod.yaml`) hold only the maintainers' environment
+differences and are not needed for an install.
+
+### Values reference: huddle-platform
+
+| value | default | meaning |
+|---|---|---|
+| `registry` | empty | Image registry `host:port`. The admission policies admit only images under it (harness pods and the files broker). |
+| `hostIP` | empty | The control host: Kubernetes API server endpoint and NFS server of the files volume. |
+| `providerIP` | empty | The private model provider, TCP 9100. The one private egress a harness pod may have. |
+| `nodeCIDRs` | `[]` | Every node's address as a `/32`. Part of the egress hard floor. Required, non-empty. |
+| `nfsRoot` | `/data/k8s-nfs` | NFS export root on `hostIP`. The files volume mounts `<nfsRoot>/<agentsNamespace>`. |
+| `appNamespace` | empty | Namespace of the api, ui and database. Rendered by this chart. |
+| `agentsNamespace` | empty | Namespace of harness pods and the files broker. Rendered by this chart. |
+| `policyPrefix` | empty | Prefix of every cluster-scoped policy and role name. |
+| `filesGuardName` | empty | Name of the files guard policy. |
+| `providerEndpointLabel` | `llama-swap` | How the netpols policy's message names the provider. |
+| `deployerGuard.name` | empty | Name of the policy refusing pods that run as the deployer account. |
+| `deployerGuard.serviceAccount` | empty | The deployer ServiceAccount this chart renders in the app namespace. |
+| `deployerGuard.step` | empty | The pipeline step named in the refusal message. |
+| `deployerGuard.readme` | empty | The document named in the refusal messages. |
+| `woodpeckerDeployerGuard.enabled` | `false` | Maintainers' prod only: also refuse pods running as the deployer in namespace `woodpecker`. Leave false. |
+| `woodpeckerDeployerGuard.serviceAccount` | `huddle-deployer` | The account that policy names. |
+| `imageDigestsRbac.enabled` | `false` | Maintainers' dev only: the Roles around the image-digest record that their pipeline writes. Leave false. |
+| `imageDigestsRbac.readerServiceAccount.name` | `huddle-go-prod-deployer` | The account that may read that record. |
+| `imageDigestsRbac.readerServiceAccount.namespace` | `huddle-go-prod` | Its namespace. |
+
+### Values reference: huddle
+
+| value | default | meaning |
+|---|---|---|
+| `registry` | empty | Image registry `host:port`. Required. |
+| `hostIP` | empty | The control host, the API server endpoint. Required. |
+| `nodeCIDRs` | `[]` | Every node as a `/32`. Required, non-empty. Becomes the egress floor with `api.egressFloorCIDRs`. |
+| `providerIP` | empty | The private model provider. Required. |
+| `adminSub` | empty | The first Admin's Google account ID. Required. |
+| `attachmentOrigins` | `[]` | Origins of the attachment store. Required, non-empty. |
+| `host` | empty | The public hostname. Required. |
+| `agentsNamespace` | `huddle-go-agents` | Namespace of harness pods and the files broker. Must equal the platform chart's. |
+| `api.image.repository` | `huddle-go-api` | Image path under `registry`. |
+| `api.image.digest` | `sha256:set-by-pipeline` | Image digest. A placeholder in the source tree; real in a published chart version. |
+| `api.commit` | empty | If set, stamped as the Deployment annotation `huddle-go/commit`. |
+| `api.replicas` | `1` | Api replica count. |
+| `api.serviceAccountName` | `huddle-go-api` | The api's ServiceAccount, rendered by the platform chart. |
+| `api.logLevel` | `info` | Api log level. |
+| `api.database.host` | empty | Overrides the in-cluster Postgres host. Ignored when `postgres.enabled` is false. |
+| `api.database.user` | `huddle` | Database user. Ignored when `postgres.enabled` is false. |
+| `api.database.name` | `huddle` | Database name. Ignored when `postgres.enabled` is false. |
+| `api.redis.addr` | empty | Overrides the in-cluster Redis `host:port`. Ignored when `redis.enabled` is false. |
+| `api.hubPort` | `9090` | Port harness pods use to reach the api. |
+| `api.googleRedirectPath` | `/auth/google/callback` | Path of the Google redirect URI, on `host`. |
+| `api.mcpOAuthCallbackPath` | `/api/v1/mcp/oauth/callback` | Path of the MCP OAuth callback. |
+| `api.filesBrokerURL` | empty | Overrides the in-cluster broker URL. Ignored when `filesBroker.enabled` is false. |
+| `api.volumes.enabled` | `"true"` | Whether project volumes are provisioned. |
+| `api.volumes.filesStorageClass` | `nfs` | StorageClass of project files claims. |
+| `api.volumes.filesAccessMode` | `ReadWriteMany` | Access mode of those claims. |
+| `api.volumes.filesSize` | `5Gi` | Size of each project's files claim. |
+| `api.volumes.sessionsStorageClass` | `fast` | StorageClass of each session's volume. |
+| `api.volumes.sessionsSize` | `1Gi` | Size of each session's volume. |
+| `api.harnessImagePrefix` | `huddle-go-harness-` | Prefix of the harness image repositories. Keep the default: the platform policy hardcodes it. |
+| `api.imageRegistryScheme` | `http` | `http` or `https`, how the api talks to the registry to resolve digests. |
+| `api.providerEgress` | `160.79.104.0/23:443` | The external provider egress a harness pod may have, `cidr:port`. |
+| `api.privateProviderPort` | `9100` | Port of the private provider at `providerIP`. |
+| `api.egressDiscovery` | `"true"` | Whether the api lists namespaces and Services for per-project egress rules. |
+| `api.egressFloorCIDRs` | `10.0.0.0/8,10.96.0.0/12,172.16.0.0/12` | The base of the egress floor; `nodeCIDRs` are appended. |
+| `api.attachmentPrivateCIDRs` | `10.96.0.0/12` | Private ranges attachment URLs may resolve to. |
+| `api.personalOrgBackfill` | `"false"` | Whether to backfill a personal organization for existing users at start. |
+| `api.sesRegion` | `us-east-1` | AWS SES region for invitation email. |
+| `api.memoryLimitGo` | `200MiB` | Go runtime soft memory limit; keep below the container limit. |
+| `api.resources` | requests 50m, 64Mi; limits 500m, 256Mi | Api container resources. |
+| `postgres.enabled` | `true` | Render Postgres. False uses `postgres.external`. |
+| `postgres.image` | `postgres:18.6-alpine` | Postgres image. |
+| `postgres.user` | `huddle` | Database user created at first start. |
+| `postgres.database` | `huddle` | Database created at first start. |
+| `postgres.persistence.storageClass` | `fast` | StorageClass of the claim `postgres-data`. |
+| `postgres.persistence.size` | `5Gi` | Size of that claim. |
+| `postgres.resources` | requests 100m, 256Mi; limits 1, 1Gi | Postgres container resources. |
+| `postgres.external.host` | empty | External Postgres host. Required when disabled. |
+| `postgres.external.port` | `5432` | External port. |
+| `postgres.external.database` | `huddle` | External database name. |
+| `postgres.external.user` | `huddle` | External user. |
+| `postgres.external.sslmode` | `disable` | `sslmode` in the connection string. |
+| `redis.enabled` | `true` | Render Redis. False uses `redis.external`. |
+| `redis.image` | `redis:8.10-alpine` | Redis image. |
+| `redis.resources` | requests 50m, 64Mi; limits 500m, 256Mi | Redis container resources. |
+| `redis.external.addr` | empty | External Redis `host:port`. Required when disabled. |
+| `filesBroker.enabled` | `true` | Render the files broker in the agents namespace. False uses `filesBroker.external`. |
+| `filesBroker.image.repository` | `huddle-go-files` | Broker image path under `registry`. |
+| `filesBroker.image.digest` | `sha256:set-by-pipeline` | Broker image digest. |
+| `filesBroker.logLevel` | `info` | Broker log level. |
+| `filesBroker.storage` | `1Ti` | Claim size label; NFS enforces no quota. |
+| `filesBroker.volumeName` | empty | PersistentVolume the claim names. Empty means `<agentsNamespace>-files-root`, the one the platform chart renders. |
+| `filesBroker.resources` | requests 50m, 64Mi; limits 500m, 256Mi | Broker container resources. |
+| `filesBroker.external.url` | empty | URL of an existing broker. Required when disabled. |
+| `ui.image.repository` | `huddle-go-ui` | UI image path under `registry`. |
+| `ui.image.digest` | `sha256:set-by-pipeline` | UI image digest. |
+| `ui.replicas` | `1` | UI replica count. |
+| `ui.resources` | requests 10m, 16Mi; limits 200m, 64Mi | UI container resources. |
+| `harnessClaude.image.repository` | `huddle-go-harness-claude` | The Claude harness image path under `registry`. |
+| `harnessClaude.image.digest` | `sha256:set-by-pipeline` | Its digest. |
+| `harnessCli.image.repository` | `huddle-go-harness-cli` | The harness CLI image copied into catalog image pods. |
+| `harnessCli.image.digest` | `sha256:set-by-pipeline` | Its digest. An empty digest drops the setting, and then a catalog image cannot launch. |
+| `catalogImages` | four entries: browser, coding, media, ops, each with the placeholder digest | The catalog images, each `{ name, digest }`, rendered as `name=<registry>/<harnessImagePrefix><name>@<digest>`. An empty list leaves none. |
+| `secrets.services.name` | `dev-services` | Secret with `postgres-password` and `redis-password`. |
+| `secrets.googleOAuth.name` | `huddle-go-google-oauth` | Secret with `client-id` and `client-secret`. |
+| `secrets.credentialsKey.name` | `huddle-go-credentials-key` | Secret with `key`. |
+| `secrets.ses.name` | `huddle-go-ses-invitations` | Optional Secret with `access-key-id` and `secret-access-key`. |
+| `secrets.filesToken.name` | `huddle-files-token` | Secret with `token`, in the app and agents namespaces. |
+| `secrets.githubApp.name` | `huddle-go-github-app` | Optional Secret with `config` and `secrets`. |
+| `ingress.className` | `nginx` | IngressClass of both Ingresses. |
+| `ingress.upload.enabled` | `true` | Render the second Ingress with larger limits for file upload and zip download paths. |
+| `ingress.upload.maxBodySize` | `26m` | Body size limit on those paths. |
+| `ingress.upload.timeoutSeconds` | `450` | Read and send timeout on those paths. |
