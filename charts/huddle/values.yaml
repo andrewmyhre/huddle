@@ -1,0 +1,129 @@
+# The huddle app chart (IMM-3118). Every value scripts/render-deploy.sh
+# substitutes into deploy/<env>/*.yaml today is a value here, and so is each
+# thing that differs between deploy/dev and deploy/prod. values-dev.yaml and
+# values-prod.yaml hold only that difference.
+#
+# The release namespace is the app namespace (huddle-go-dev or huddle-go-prod):
+# install with `helm install huddle ... -n <namespace>`.
+#
+# Secrets are never rendered: each one is named here and read by the pod
+# through secretKeyRef. The SealedSecrets that create them stay in homelab.
+#
+# No Role, RoleBinding or ServiceAccount is rendered here: the huddle
+# AppProject blacklists them, so they live in charts/huddle-platform.
+#
+# Left room for IMM-3119, which adds top-level postgres:, redis: and
+# filesBroker: keys beside the ones below.
+
+# ---- deploy-time facts, required and never committed (docs/deploy-config.md) ----
+# Each is empty on purpose: the render fails with a message naming the value.
+registry: ""            # HUDDLE_REGISTRY, the image registry host:port
+hostIP: ""              # HUDDLE_HOST_IP, the control host (API server endpoint)
+nodeCIDRs: []           # HUDDLE_NODE_CIDRS, every node address as a /32
+providerIP: ""          # HUDDLE_PROVIDER_IP, the private model provider
+adminSub: ""            # HUDDLE_ADMIN_SUB, the first Admin's Google account ID
+attachmentOrigins: []   # HUDDLE_ATTACHMENT_ORIGINS, attachment store origins
+
+# ---- environment ----
+host: ""                # the public hostname, for example huddle.example.com
+agentsNamespace: huddle-go-agents
+
+# ---- images ----
+# repository is the path under `registry`; digest is the sha256 the build
+# recorded. The defaults are placeholders: CI fills them in each published
+# chart version (IMM-3121), so a version with no overrides runs the images
+# built with it.
+api:
+  image:
+    repository: huddle-go-api
+    digest: sha256:set-by-pipeline
+  # Stamped by the prod pipeline today (annotation huddle-go/commit on the
+  # Deployment, read by scripts/prod-select-build.sh). Empty: no annotation.
+  commit: ""
+  replicas: 1
+  # The ServiceAccount (and its Role, RoleBindings) is rendered by
+  # charts/huddle-platform; this chart only names it.
+  serviceAccountName: huddle-go-api
+  logLevel: info
+  # Overrides; empty derives them from the release namespace.
+  database:
+    host: ""            # default postgres.<namespace>.svc.cluster.local
+    user: huddle
+    name: huddle
+  redis:
+    addr: ""            # default redis.<namespace>.svc.cluster.local:6379
+  hubPort: 9090
+  googleRedirectPath: /auth/google/callback
+  mcpOAuthCallbackPath: /api/v1/mcp/oauth/callback
+  filesBrokerURL: ""    # default http://huddle-files.<agentsNamespace>.svc.cluster.local
+  # Project volumes, provisioned in the agents namespace through the API.
+  volumes:
+    enabled: "true"
+    filesStorageClass: nfs
+    filesAccessMode: ReadWriteMany
+    filesSize: 5Gi
+    sessionsStorageClass: fast
+    sessionsSize: 1Gi
+  # Harness pods. The prefix names the harness image repositories
+  # (<registry>/<prefix>claude, <prefix>cli and <prefix><type>).
+  harnessImagePrefix: huddle-go-harness-
+  imageRegistryScheme: http
+  providerEgress: "160.79.104.0/23:443"
+  privateProviderPort: 9100
+  egressDiscovery: "true"
+  # The base of the egress floor; the node CIDRs are appended.
+  egressFloorCIDRs: "10.0.0.0/8,10.96.0.0/12,172.16.0.0/12"
+  attachmentPrivateCIDRs: "10.96.0.0/12"
+  personalOrgBackfill: "false"
+  sesRegion: us-east-1
+  memoryLimitGo: 200MiB
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+ui:
+  image:
+    repository: huddle-go-ui
+    digest: sha256:set-by-pipeline
+  replicas: 1
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { cpu: 200m, memory: 64Mi }
+
+harnessClaude:
+  image:
+    repository: huddle-go-harness-claude
+    digest: sha256:set-by-pipeline
+
+# The /harness tree an init container copies into a catalog image pod. An
+# empty digest drops the setting, so the server sees it unset.
+harnessCli:
+  image:
+    repository: huddle-go-harness-cli
+    digest: sha256:set-by-pipeline
+
+# The catalog images, one per type huddle-containers builds, rendered to the
+# API as type=<registry>/<harnessImagePrefix><type>@<digest> pairs, in this
+# order. An empty list leaves the setting empty.
+catalogImages:
+  - { name: browser, digest: sha256:set-by-pipeline }
+  - { name: coding, digest: sha256:set-by-pipeline }
+  - { name: media, digest: sha256:set-by-pipeline }
+  - { name: ops, digest: sha256:set-by-pipeline }
+
+# ---- secrets, by name only ----
+secrets:
+  services: { name: dev-services }               # keys postgres-password, redis-password
+  googleOAuth: { name: huddle-go-google-oauth }  # keys client-id, client-secret
+  credentialsKey: { name: huddle-go-credentials-key }  # key key
+  ses: { name: huddle-go-ses-invitations }       # keys access-key-id, secret-access-key (optional)
+  filesToken: { name: huddle-files-token }       # key token (optional)
+  githubApp: { name: huddle-go-github-app }      # keys config, secrets (optional)
+
+# ---- ingress ----
+ingress:
+  className: nginx
+  upload:
+    enabled: true
+    maxBodySize: 26m
+    timeoutSeconds: 450

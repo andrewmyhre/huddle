@@ -1,0 +1,9 @@
+# dev: namespace huddle-go-dev. Only what differs from values.yaml.
+# The deploy-time facts (registry, hostIP, nodeCIDRs, providerIP, adminSub,
+# attachmentOrigins) come from the deploy step, never from this file.
+host: huddle-dev.immutablesoftware.dev
+agentsNamespace: huddle-go-agents
+api:
+  logLevel: debug
+secrets:
+  services: { name: dev-services }

@@ -1,0 +1,24 @@
+{{- $host := required "host is required (the public hostname)" .Values.host -}}
+# The API's paths go to the API and everything else to the UI, on one origin
+# so the session cookie reaches the API. TLS ends at Cloudflare's edge, so
+# there is deliberately no tls: block. /files/ and /view/ keep their trailing
+# slash because the upload Ingress turns on use-regex for this host (see
+# templates/ingress-upload.yaml); "files" and "view" are reserved slugs.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: huddle-go
+  namespace: {{ .Release.Namespace }}
+  labels: { {{ include "huddle.partOf" . }} }
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ $host }}
+      http:
+        paths:
+          - { path: /api, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /auth, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /health, pathType: Exact, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /files/, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /view/, pathType: Prefix, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: huddle-go-ui, port: { name: http } } } }

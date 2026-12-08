@@ -1,0 +1,56 @@
+{{- $ns := .Release.Namespace -}}
+{{- $u := .Values.ui -}}
+# The huddle-go UI: the static SvelteKit build behind nginx (deploy/ui.Dockerfile).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huddle-go-ui
+  namespace: {{ $ns }}
+  labels: { app.kubernetes.io/name: huddle-go-ui, {{ include "huddle.partOf" . }} }
+spec:
+  replicas: {{ $u.replicas }}
+  selector: { matchLabels: { app.kubernetes.io/name: huddle-go-ui } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: huddle-go-ui, {{ include "huddle.partOf" . }} }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # nginx-unprivileged's nginx user.
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ui
+          image: {{ include "huddle.image" (dict "root" . "image" $u.image) }}
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml $u.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          # nginx writes its pid and temp files under /tmp.
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huddle-go-ui
+  namespace: {{ $ns }}
+  labels: { app.kubernetes.io/name: huddle-go-ui, {{ include "huddle.partOf" . }} }
+spec:
+  selector: { app.kubernetes.io/name: huddle-go-ui }
+  ports: [{ name: http, port: 80, targetPort: http }]

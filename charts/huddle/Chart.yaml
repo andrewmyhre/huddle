@@ -1,0 +1,5 @@
+apiVersion: v2
+name: huddle
+description: "The huddle-go app for one environment (IMM-3118): the API, the UI and their ingresses. Postgres, Redis and the files broker join in IMM-3119. Cluster-scoped objects and all RBAC are in charts/huddle-platform."
+type: application
+version: 0.1.0
