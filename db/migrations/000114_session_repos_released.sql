@@ -8,8 +8,8 @@
 -- It is a table of its own, not a column of sessions, for the reason
 -- session_subscription_shares is (000084): many queries list the columns of
 -- sessions by name. A resume that mounts a new claim deletes the row; deleting
--- the session deletes it too. (Numbered 000115, not 000114, because 000114 is
--- taken by the open IMM-3115 change.)
+-- the session deletes it too. Another open PR (#101, IMM-3115) also adds a
+-- 000114; whichever merges second renumbers.
 CREATE TABLE session_repos_released (
     session_id uuid NOT NULL,
     released_at timestamp with time zone DEFAULT now() NOT NULL,

@@ -95,6 +95,8 @@ spec:
             - { name: HUDDLE_VOLUMES_FILES_SIZE, value: {{ $a.volumes.filesSize }} }
             - { name: HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS, value: {{ $a.volumes.sessionsStorageClass }} }
             - { name: HUDDLE_VOLUMES_SESSIONS_SIZE, value: {{ $a.volumes.sessionsSize }} }
+            - { name: HUDDLE_REPO_WORKSPACE_CLASS, value: {{ $a.volumes.repoWorkspaceClass | quote }} }
+            - { name: HUDDLE_REPO_WORKSPACE_SIZE, value: {{ $a.volumes.repoWorkspaceSize | quote }} }
             - { name: HUDDLE_RUNTIME_DRIVER, value: kubernetes }
             - { name: HUDDLE_AGENTS_NAMESPACE, value: {{ $agents }} }
             - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO, value: {{ printf "%s/%s" $reg .Values.harnessClaude.image.repository | quote }} }

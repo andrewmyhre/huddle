@@ -58,19 +58,19 @@ func TestClaimNamesFitADNSLabel(t *testing.T) {
 
 // TestProvisionCreatesBothClaims pins each claim's name, namespace, labels,
 // access mode, size and class. The files claim is ReadWriteMany and defaults
-// to the nfs class; the sessions claim is ReadWriteOnce with the cluster's
-// default class (StorageClassName nil, not ""). Configured sizes and
+// to the nfs class; the sessions claim is ReadWriteOnce and defaults to the
+// longhorn class (IMM-3134). Configured sizes and
 // classes are used when set; a configured files class does not change the
 // files access mode.
 func TestProvisionCreatesBothClaims(t *testing.T) {
-	fast, nfs := "fast", "nfs"
+	fast, nfs, longhorn := "fast", "nfs", "longhorn"
 	for _, tc := range []struct {
 		name                   string
 		cfg                    Config
 		filesSize, sessionSize string
 		filesClass, sessClass  *string
 	}{
-		{"defaults", Config{}, "5Gi", "1Gi", &nfs, nil},
+		{"defaults", Config{}, "5Gi", "1Gi", &nfs, &longhorn},
 		{"configured", Config{
 			Files:    Volume{StorageClass: "fast", Size: "20Gi"},
 			Sessions: Volume{StorageClass: "fast", Size: "2Gi"},

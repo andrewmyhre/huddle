@@ -71,7 +71,8 @@ const (
 	// FilesStorageClassKey and SessionsStorageClassKey are the storage
 	// classes of the two claims. The files claim is ReadWriteMany, so its
 	// class defaults to nfs (volumes.DefaultFilesStorageClass); the sessions
-	// claim's default is the cluster's default class.
+	// claim's defaults to longhorn (volumes.DefaultSessionsStorageClass,
+	// IMM-3134), a network class that does not pin pods to one node.
 	FilesStorageClassKey    = "volumes_files_storage_class"
 	SessionsStorageClassKey = "volumes_sessions_storage_class"
 	// FilesAccessModeKey is the files claim's access mode: ReadWriteMany
@@ -83,6 +84,12 @@ const (
 	// quantities (5Gi and 1Gi by default).
 	FilesSizeKey    = "volumes_files_size"
 	SessionsSizeKey = "volumes_sessions_size"
+	// RepoWorkspaceClassKey and RepoWorkspaceSizeKey are the install default
+	// class (longhorn) and size (10Gi) of a session's repository workspace
+	// claim (IMM-3134). The GitHub integration's global config values
+	// repo_workspace_class and repo_workspace_size win when set.
+	RepoWorkspaceClassKey = "repo_workspace_class"
+	RepoWorkspaceSizeKey  = "repo_workspace_size"
 	// ClaudeAuthStorageClassKey is the storage class of a Claude
 	// subscription's auth volume (IMM-2956). It defaults to longhorn
 	// (volumes.DefaultClaudeAuthStorageClass), whose reclaim policy is
@@ -294,7 +301,7 @@ var CoreKeys = []string{
 // AppKeys are the settings declared here, in declaration order.
 var AppKeys = []string{
 	SignupKey, CredentialsKeyKey, VolumesEnabledKey, FilesStorageClassKey, SessionsStorageClassKey,
-	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
+	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
 	KubeHubNamespaceKey, KubeHubPodLabelsKey, KubeHubPortKey, HubListenAddrKey, HubAdvertiseAddrKey,
 	KubeProviderEgressKey, KubePrivateProviderEgressKey, KubeAPIServerEgressKey, KubeEgressFloorCIDRsKey, KubeStartDeadlineKey, KubeLaunchEgressKey,
 	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, AttachmentOriginsKey,
@@ -388,6 +395,10 @@ type Config struct {
 	// FilesSize and SessionsSize are the claims' sizes.
 	FilesSize    string
 	SessionsSize string
+	// RepoWorkspaceClass and RepoWorkspaceSize are the install default of a
+	// session's repository workspace claim.
+	RepoWorkspaceClass string
+	RepoWorkspaceSize  string
 	// ClaudeAuthStorageClass is the class of a Claude subscription's auth
 	// volume (IMM-2956).
 	ClaudeAuthStorageClass string
@@ -483,6 +494,9 @@ func Default() Config {
 		FilesAccessMode:        DefaultFilesAccessMode,
 		FilesSize:              "5Gi",
 		SessionsSize:           "1Gi",
+		SessionsStorageClass:   "longhorn",
+		RepoWorkspaceClass:     "longhorn",
+		RepoWorkspaceSize:      "10Gi",
 		ClaudeAuthStorageClass: "longhorn",
 		RuntimeDriver:          RuntimeLocal,
 		Signup:                 SignupInviteOnly,
@@ -515,9 +529,11 @@ func (st *Set) Declare(i *app.Installer) error {
 		{VolumesEnabledKey, strconv.FormatBool(d.VolumesEnabled), "provision a files and a sessions PersistentVolumeClaim per project; needs in-cluster credentials (true or false)"},
 		{FilesStorageClassKey, d.FilesStorageClass, "storage class of a project's files claim (nfs by default, the RWX class)"},
 		{FilesAccessModeKey, d.FilesAccessMode, "access mode of a project's files claim: ReadWriteMany or ReadWriteOnce"},
-		{SessionsStorageClassKey, d.SessionsStorageClass, "storage class of a project's sessions claim; empty is the cluster default"},
+		{SessionsStorageClassKey, d.SessionsStorageClass, "storage class of a project's sessions claim; longhorn by default (a network class, not pinned to one node); empty is the cluster default"},
 		{FilesSizeKey, d.FilesSize, "size of a project's files claim, as a Kubernetes quantity"},
 		{SessionsSizeKey, d.SessionsSize, "size of a project's sessions claim, as a Kubernetes quantity"},
+		{RepoWorkspaceClassKey, d.RepoWorkspaceClass, "default storage class of a session's repository workspace claim; longhorn by default; the GitHub integration's repo_workspace_class wins when set; empty is the cluster default"},
+		{RepoWorkspaceSizeKey, d.RepoWorkspaceSize, "default size of a session's repository workspace claim, as a Kubernetes quantity; the GitHub integration's repo_workspace_size wins when set"},
 		{ClaudeAuthStorageClassKey, d.ClaudeAuthStorageClass, "storage class of a Claude subscription's auth volume: longhorn by default (ReadWriteMany so any node mounts it; reclaim policy Delete, so deleting a subscription deletes its credential); a class that retains volumes is refused at startup"},
 		{ExtraStorageClassesKey, d.ExtraStorageClasses, "storage classes a project manager may pick for an extra project volume, as class,class; empty offers none"},
 		{AgentsNamespaceKey, d.AgentsNamespace, "namespace harness pods and project claims run in; empty is the API's own"},
@@ -603,6 +619,8 @@ func (st *Set) Load() (Config, error) {
 		SessionsStorageClass:      s.String(SessionsStorageClassKey),
 		FilesSize:                 s.String(FilesSizeKey),
 		SessionsSize:              s.String(SessionsSizeKey),
+		RepoWorkspaceClass:        strings.TrimSpace(s.String(RepoWorkspaceClassKey)),
+		RepoWorkspaceSize:         strings.TrimSpace(s.String(RepoWorkspaceSizeKey)),
 		ClaudeAuthStorageClass:    s.String(ClaudeAuthStorageClassKey),
 		ExtraStorageClasses:       s.String(ExtraStorageClassesKey),
 		AgentsNamespace:           s.String(AgentsNamespaceKey),

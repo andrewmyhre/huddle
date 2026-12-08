@@ -10,7 +10,7 @@ import (
 )
 
 // IMM-3136 against Postgres: the released mark of a session's repository
-// workspace (migration 000115). It needs the test Postgres, like the rest of
+// workspace (migration 000114). It needs the test Postgres, like the rest of
 // this package.
 
 // TestSessionReposReleased: an idle or stopped session is marked and the mark
