@@ -47,11 +47,10 @@ const custom: HarnessImage = {
 	id: '33333333-3333-4333-8333-333333333333',
 	memory_limit: '',
 	memory_request: '',
-	name: 'Custom Toolbox',
+	name: 'Custom Image',
 	reference: 'registry.example/tools@sha256:abc',
 	latest_reference: 'registry.example/tools@sha256:abc',
 	update_available: false,
-	toolbox: false,
 	updated_at: '2026-01-01T00:00:00Z',
 	updated_by: 'u'
 };
@@ -68,7 +67,7 @@ beforeEach(() => {
 
 async function open() {
 	render(AdminImages);
-	const button = await screen.findByRole('button', { name: 'Delete Custom Toolbox' });
+	const button = await screen.findByRole('button', { name: 'Delete Custom Image' });
 	button.focus();
 	fireEvent.click(button);
 	return { button, dialog: await screen.findByRole('alertdialog') };
@@ -77,12 +76,12 @@ async function open() {
 describe('deleting an image (IMM-2803: ConfirmDialog)', () => {
 	it('opens the shared dialog with Cancel focused, and Confirm deletes', async () => {
 		const { dialog } = await open();
-		expect(dialog.textContent).toContain('Delete “Custom Toolbox”?');
+		expect(dialog.textContent).toContain('Delete “Custom Image”?');
 		expect(document.activeElement?.textContent).toBe('Cancel');
 		expect(deleteMock).not.toHaveBeenCalled();
 		fireEvent.click(within(dialog).getByRole('button', { name: 'Delete image' }));
 		await waitFor(() => expect(deleteMock).toHaveBeenCalledWith(undefined, custom.id));
-		await screen.findByText(/Deleted Custom Toolbox/);
+		await screen.findByText(/Deleted Custom Image/);
 		expect(screen.queryByRole('alertdialog')).toBeNull();
 	});
 
@@ -200,31 +199,22 @@ describe('the profile and step resource ceiling (IMM-3094)', () => {
 	});
 });
 
-describe('a toolbox image (IMM-3087)', () => {
-	it('adds an image as a toolbox only when ticked', async () => {
+describe('no toolbox flag (IMM-3112)', () => {
+	it('adds an image with no toolbox field and offers no checkbox', async () => {
 		render(AdminImages);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Add an image' }));
 		const form = await screen.findByRole('form', { name: 'Add an image' });
+		expect(within(form).queryByRole('checkbox')).toBeNull();
 		await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'Box' } });
 		await fireEvent.input(within(form).getByLabelText(/^Reference/), { target: { value: 'registry.example/huddle-go-harness-box@sha256:abc' } });
-		await fireEvent.click(within(form).getByLabelText(/Toolbox image/));
 		await fireEvent.click(within(form).getByRole('button', { name: 'Add image' }));
 		await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
-		expect(createMock.mock.calls[0][1]).toMatchObject({ name: 'Box', toolbox: true });
+		expect(createMock.mock.calls[0][1]).not.toHaveProperty('toolbox');
 	});
 
-	it('edits the flag, sends only that, and offers none for the stock image', async () => {
-		listMock.mockResolvedValue({ images: [stock, { ...custom, toolbox: true }] });
+	it('edits a catalog image with no checkbox', async () => {
 		render(AdminImages);
-		await screen.findByText(/Toolbox: the harness is injected/);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Stock' }));
-		expect(screen.queryByLabelText(/Toolbox image/)).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Custom Toolbox' }));
-		const box = (await screen.findByLabelText(/Toolbox image/)) as HTMLInputElement;
-		expect(box.checked).toBe(true);
-		await fireEvent.click(box);
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await waitFor(() => expect(patchMock).toHaveBeenCalledWith(undefined, custom.id, { toolbox: false }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit Custom Image' }));
+		expect(screen.queryByRole('checkbox')).toBeNull();
 	});
 });

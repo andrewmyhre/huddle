@@ -1,3 +1,9 @@
+-- harness_images.toolbox is unused since IMM-3112 (every catalog image gets
+-- the harness injected) and is dropped in a later release; pods of the old
+-- code read it during a rolling deploy. No query writes it; the catalog
+-- reads still list it only so they keep returning the shared HarnessImage
+-- model (a shorter column list makes sqlc emit a Row type per query).
+
 -- name: ListHarnessImages :many
 -- The catalog, the builtin stock image first, then by name.
 SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
@@ -13,15 +19,15 @@ FOR UPDATE;
 
 -- name: InsertHarnessImage :one
 -- No rows: the catalog has an image of that name.
-INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
-VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type), sqlc.arg(toolbox))
+INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type)
+VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type))
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox;
 
 -- name: UpdateHarnessImage :one
 UPDATE harness_images
 SET name = sqlc.arg(name), description = sqlc.arg(description), reference = sqlc.arg(reference),
-    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type), toolbox = sqlc.arg(toolbox),
+    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type),
     updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox;

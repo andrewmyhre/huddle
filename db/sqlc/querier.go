@@ -1002,6 +1002,11 @@ type Querier interface {
 	// everywhere else. resource_external_id is GitHub's numeric repository id as
 	// text ('' for a link that stored none).
 	ListGitHubSessionRepositories(ctx context.Context, projectID pgtype.UUID) ([]ListGitHubSessionRepositoriesRow, error)
+	// harness_images.toolbox is unused since IMM-3112 (every catalog image gets
+	// the harness injected) and is dropped in a later release; pods of the old
+	// code read it during a rolling deploy. No query writes it; the catalog
+	// reads still list it only so they keep returning the shared HarnessImage
+	// model (a shorter column list makes sqlc emit a Row type per query).
 	// The catalog, the builtin stock image first, then by name.
 	ListHarnessImages(ctx context.Context) ([]HarnessImage, error)
 	// The install tier's stored config of every kind (IMM-3040).

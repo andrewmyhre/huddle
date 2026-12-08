@@ -154,8 +154,8 @@ func (q *Queries) GetHarnessImageForUpdate(ctx context.Context, id pgtype.UUID) 
 }
 
 const insertHarnessImage = `-- name: InsertHarnessImage :one
-INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
-VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10)
+INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type)
+VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9)
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
 `
@@ -170,7 +170,6 @@ type InsertHarnessImageParams struct {
 	MemoryRequest pgtype.Text
 	CpuLimit      pgtype.Text
 	ImageType     pgtype.Text
-	Toolbox       bool
 }
 
 // No rows: the catalog has an image of that name.
@@ -185,7 +184,6 @@ func (q *Queries) InsertHarnessImage(ctx context.Context, arg InsertHarnessImage
 		arg.MemoryRequest,
 		arg.CpuLimit,
 		arg.ImageType,
-		arg.Toolbox,
 	)
 	var i HarnessImage
 	err := row.Scan(
@@ -261,11 +259,17 @@ func (q *Queries) InsertProjectImage(ctx context.Context, arg InsertProjectImage
 }
 
 const listHarnessImages = `-- name: ListHarnessImages :many
+
 SELECT id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
 FROM harness_images
 ORDER BY builtin DESC, name
 `
 
+// harness_images.toolbox is unused since IMM-3112 (every catalog image gets
+// the harness injected) and is dropped in a later release; pods of the old
+// code read it during a rolling deploy. No query writes it; the catalog
+// reads still list it only so they keep returning the shared HarnessImage
+// model (a shorter column list makes sqlc emit a Row type per query).
 // The catalog, the builtin stock image first, then by name.
 func (q *Queries) ListHarnessImages(ctx context.Context) ([]HarnessImage, error) {
 	rows, err := q.db.Query(ctx, listHarnessImages)
@@ -432,9 +436,9 @@ func (q *Queries) SetProjectDefaultImage(ctx context.Context, arg SetProjectDefa
 const updateHarnessImage = `-- name: UpdateHarnessImage :one
 UPDATE harness_images
 SET name = $1, description = $2, reference = $3,
-    memory_limit = $4, memory_request = $5, cpu_limit = $6, image_type = $7, toolbox = $8,
-    updated_by = $9, updated_at = now()
-WHERE id = $10
+    memory_limit = $4, memory_request = $5, cpu_limit = $6, image_type = $7,
+    updated_by = $8, updated_at = now()
+WHERE id = $9
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox
 `
 
@@ -446,7 +450,6 @@ type UpdateHarnessImageParams struct {
 	MemoryRequest pgtype.Text
 	CpuLimit      pgtype.Text
 	ImageType     pgtype.Text
-	Toolbox       bool
 	UpdatedBy     string
 	ID            pgtype.UUID
 }
@@ -460,7 +463,6 @@ func (q *Queries) UpdateHarnessImage(ctx context.Context, arg UpdateHarnessImage
 		arg.MemoryRequest,
 		arg.CpuLimit,
 		arg.ImageType,
-		arg.Toolbox,
 		arg.UpdatedBy,
 		arg.ID,
 	)

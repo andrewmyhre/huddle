@@ -124,9 +124,9 @@ const (
 	// KubeHarnessCLIImageKey is the harness CLI image (IMM-3087, epic
 	// IMM-3084): a digest-pinned reference under KubeImagePrefixKey, which an
 	// init container copies /harness out of into a read-only emptyDir the
-	// agent container mounts. A launch of a toolbox catalog image injects it;
-	// every other launch keeps the harness baked into its image. Empty (the
-	// default) injects nothing.
+	// agent container mounts. A launch of any catalog image but the stock one
+	// injects it (IMM-3112); the stock image keeps the harness baked in. Empty
+	// (the default) injects nothing, so a catalog image cannot launch.
 	KubeHarnessCLIImageKey = "runtime_kubernetes_harness_cli_image"
 	// KubeHubNamespaceKey, KubeHubPodLabelsKey and KubeHubPortKey say where
 	// the hub runs, for the harness NetworkPolicy: its namespace (empty is
@@ -503,7 +503,7 @@ func (st *Set) Declare(i *app.Installer) error {
 		{KubeImagePrefixKey, d.KubeImagePrefix, "registry path prefix of catalog harness images, admitted as prefix, a name and an @sha256: digest; empty allows none"},
 		{KubeImageRegistrySchemeKey, d.KubeImageRegistryScheme, "http or https, how the API reaches the catalog image registry to check a digest exists; the local registry is plain http"},
 		{KubeTypeImagesKey, "", "the catalog images this deploy built, as type=reference,type=reference; a catalog image with a type launches the reference named for it; empty names none"},
-		{KubeHarnessCLIImageKey, "", "the harness CLI image injected into toolbox catalog images at launch (IMM-3087), prefix, a name and an @sha256: digest under the image prefix; empty injects nothing"},
+		{KubeHarnessCLIImageKey, "", "the harness CLI image injected into every catalog image but the stock one at launch (IMM-3087, IMM-3112), prefix, a name and an @sha256: digest under the image prefix; empty injects nothing"},
 		{KubeHubNamespaceKey, d.KubeHubNamespace, "namespace the hub runs in, for the harness NetworkPolicy; empty is the API's own"},
 		{KubeHubPodLabelsKey, d.KubeHubPodLabels, "labels of the hub's pods as k=v,k=v, for the harness NetworkPolicy"},
 		{KubeHubPortKey, strconv.Itoa(d.KubeHubPort), "TCP port of the hub, for the harness NetworkPolicy"},
@@ -642,7 +642,7 @@ func (st *Set) Load() (Config, error) {
 // with their defaults.
 func (cfg *Config) validate() error {
 	if cfg.KubeHarnessCLIImage != "" {
-		// The image is run as root-less init code in every toolbox pod, so it
+		// The image is run as root-less init code in every catalog image's pod, so it
 		// is pinned by digest and must come from where catalog images may.
 		if err := runtime.CheckCatalogImage(cfg.KubeImagePrefix, cfg.KubeHarnessCLIImage); err != nil {
 			return fmt.Errorf("load config: %s must be a digest-pinned image under %s (%s): %w", Env(KubeHarnessCLIImageKey), Env(KubeImagePrefixKey), cfg.KubeImagePrefix, err)

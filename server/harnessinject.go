@@ -23,15 +23,16 @@ type harnessInjectStore interface {
 }
 
 // HarnessInjector decides which harness CLI image a session's launch injects
-// (IMM-3087, epic IMM-3084). A launch injects one only when the session's
-// catalog image is marked a toolbox (harness_images.toolbox); every other
-// image, and the stock image, keeps the harness baked into it.
+// (IMM-3087, epic IMM-3084). Every catalog image is built to receive the
+// injected harness (IMM-3112), so a launch on any catalog image other than
+// the builtin stock image injects one; the stock image keeps the harness
+// baked into it.
 //
 // The first injected launch records the configured digest on the session
 // (session_harness_cli) and every later launch of that session, a resume or a
 // restart, reuses the recorded one whatever is configured by then, and even
-// if the image has since been un-marked a toolbox or deleted, so a session
-// keeps the harness it started on.
+// if the image has since been deleted, so a session keeps the harness it
+// started on.
 type HarnessInjector struct {
 	store harnessInjectStore
 	// cli is HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, empty for none.
@@ -48,9 +49,9 @@ func NewHarnessInjector(pool *pgxpool.Pool, cli string) *HarnessInjector {
 	return h
 }
 
-// errToolboxNoHarness is a launch of a toolbox image with no harness CLI image
-// to inject: its image holds no harness, so the pod could never say Hello.
-var errToolboxNoHarness = errors.New("the image is a toolbox, which needs the harness injected, and this server has no HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE")
+// errNoHarnessCLI is a launch of a catalog image with no harness CLI image to
+// inject: the image holds no harness, so the pod could never say Hello.
+var errNoHarnessCLI = errors.New("the catalog image needs the harness injected, and this server has no HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE")
 
 // ImageFor is the harness CLI image row's next launch injects, or "" for none.
 func (h *HarnessInjector) ImageFor(ctx context.Context, row sqlc.Session) (string, error) {
@@ -58,8 +59,8 @@ func (h *HarnessInjector) ImageFor(ctx context.Context, row sqlc.Session) (strin
 		return "", nil
 	}
 	// A session that recorded a harness CLI image keeps it whatever has
-	// happened to its catalog image since: un-marking the image a toolbox or
-	// deleting it must not leave a harness-less image to start with no harness.
+	// happened to its catalog image since: deleting the image must not leave
+	// a harness-less image to start with no harness.
 	rec, err := h.store.GetSessionHarnessCli(ctx, row.ID)
 	switch {
 	case err == nil:
@@ -70,15 +71,17 @@ func (h *HarnessInjector) ImageFor(ctx context.Context, row sqlc.Session) (strin
 	img, err := h.store.GetHarnessImage(ctx, row.ImageID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		// A deleted image: the launch runs its stored reference as before.
+		// A deleted image with nothing recorded: the launch runs its stored
+		// reference as before.
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("read the session's image: %w", err)
-	case !img.Toolbox || img.Builtin:
+	case img.Builtin:
+		// The stock image carries its own harness.
 		return "", nil
 	}
 	if h.cli == "" {
-		return "", errToolboxNoHarness
+		return "", errNoHarnessCLI
 	}
 	rec, err = h.store.RecordSessionHarnessCli(ctx, sqlc.RecordSessionHarnessCliParams{SessionID: row.ID, Image: h.cli})
 	if err != nil {
