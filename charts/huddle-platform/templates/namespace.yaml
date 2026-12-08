@@ -1,0 +1,9 @@
+# The huddle-go prod environment (IMM-2226), served at
+# huddle.immutablesoftware.dev. Applied once by hand; see README.md.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.appNamespace }}
+  labels:
+    app.kubernetes.io/part-of: huddle-go
+    huddle-go/platform-version: {{ .Chart.Version | quote }}

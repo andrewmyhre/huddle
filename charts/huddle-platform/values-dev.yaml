@@ -1,0 +1,21 @@
+# Dev: reproduces today's live objects (deploy/dev). Values read from the prod
+# cluster on 2026-12-08 are reused because dev and prod share one cluster and
+# one set of node, host and provider addresses ("Prod and dev use the same
+# values", deploy/prod/README.md). UNVERIFIED for dev: not read from dev's
+# live policies (no cluster access in this change).
+registry: 192.168.0.10:30500
+hostIP: 192.168.0.10
+providerIP: 192.168.0.11
+nodeCIDRs: [192.168.0.10/32, 192.168.0.67/32, 192.168.0.68/32, 192.168.0.69/32]
+
+appNamespace: huddle-go-dev
+agentsNamespace: huddle-go-agents
+policyPrefix: huddle-go-api
+filesGuardName: huddle-go-agents-files-guard
+providerEndpointLabel: dev llama-swap
+
+deployerGuard:
+  name: huddle-go-dev-deployer-guard
+  serviceAccount: huddle-go-deployer
+  step: deploy-dev
+  readme: deploy/dev/README.md

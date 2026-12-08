@@ -1,0 +1,20 @@
+# Prod: reproduces today's live objects (deploy/prod). Addresses read from the
+# live cluster on 2026-12-08.
+registry: 192.168.0.10:30500
+hostIP: 192.168.0.10
+providerIP: 192.168.0.11
+nodeCIDRs: [192.168.0.10/32, 192.168.0.67/32, 192.168.0.68/32, 192.168.0.69/32]
+
+appNamespace: huddle-go-prod
+agentsNamespace: huddle-go-prod-agents
+policyPrefix: huddle-go-prod-api
+filesGuardName: huddle-go-prod-agents-files-guard
+providerEndpointLabel: llama-swap
+
+deployerGuard:
+  name: huddle-go-prod-deployer-guard
+  serviceAccount: huddle-go-prod-deployer
+  step: deploy-prod
+  readme: deploy/prod/README.md
+woodpeckerDeployerGuard:
+  enabled: true

@@ -1,0 +1,49 @@
+# Egress discovery (IMM-2462, ADR 0002 section 3.1): a read-only ClusterRole
+# for the API's own ServiceAccount, so it can list every namespace and
+# Service outside the hard floor for a project's Network tab, and tell which
+# Service ports a pod selector rule could reach.
+#
+# Exactly list and watch on four resources, and nothing else:
+#   - namespaces: every namespace, and its labels (huddle-go/hidden);
+#   - services: selector, ports and type;
+#   - endpointslices: the numeric target port behind a named targetPort,
+#     and each backend's address;
+#   - nodes: node addresses, to tell a hostNetwork backend from a pod.
+# No get (the informers do not need it), no pods (a pod's spec carries its
+# env, which can hold secrets), no secrets or configmaps, and no write verb.
+# pipeline_deploy_test.go pins that.
+#
+# Discovery grants nothing: a project's harness reaches only the targets an
+# Organization Admin puts on its allow-list (IMM-2464), and admission
+# (agents-policy.yaml) refuses the hard floor whatever the API sends.
+#
+# Cluster-scoped, so deploy-prod cannot apply it: an admin applies it once
+# (README.md, "Egress discovery"), then turns
+# HUDDLE_RUNTIME_KUBERNETES_EGRESS_DISCOVERY on in api.yaml. Applying it with
+# the setting off changes nothing.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.policyPrefix }}-egress-discovery
+  labels: {{ include "huddle-platform.labels" . }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, services, nodes]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.policyPrefix }}-egress-discovery
+  labels: {{ include "huddle-platform.labels" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.policyPrefix }}-egress-discovery
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-api
+    namespace: {{ .Values.appNamespace }}
