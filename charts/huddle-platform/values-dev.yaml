@@ -20,3 +20,6 @@ deployerGuard:
   serviceAccount: huddle-go-deployer
   step: deploy-dev
   readme: deploy/dev/README.md
+
+imageDigestsRbac:
+  enabled: true

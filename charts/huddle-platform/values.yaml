@@ -39,3 +39,12 @@ deployerGuard:
 woodpeckerDeployerGuard:
   enabled: false
   serviceAccount: huddle-deployer
+
+# dev only: the Roles and bindings around ConfigMap huddle-go-image-digests,
+# the record deploy-dev writes and deploy-prod reads (IMM-2444). The ConfigMap
+# is pipeline data and in neither chart. The reader is the prod deployer.
+imageDigestsRbac:
+  enabled: false
+  readerServiceAccount:
+    name: huddle-go-prod-deployer
+    namespace: huddle-go-prod

@@ -27,6 +27,8 @@ const platformVersionLabel = "huddle-go/platform-version"
 // platformSources lists, per environment, the raw files the chart replaces,
 // and for each the kinds taken from it ("" means every object in the file).
 // Objects left out on purpose:
+//   - the ConfigMap huddle-go-image-digests in dev's image-digests.yaml:
+//     pipeline data, in neither chart (IMM-3123); its Roles are in the chart.
 //   - deployer-token.yaml and the huddle-files-deployer-token Secret in
 //     files-broker-rbac.yaml: Secrets stay out of both charts (IMM-3116).
 //   - files-broker-infra.yaml except its PersistentVolume: the claim, Service
@@ -43,7 +45,13 @@ func platformSources(env string) []platformSource {
 		guard = "dev-deployer-guard-policy.yaml"
 	}
 	d := "deploy/" + env + "/"
-	return []platformSource{
+	extra := []platformSource{}
+	if env == "dev" {
+		// Prod has no image-digests.yaml (deploy_prod_test.go: devOnly). Its
+		// ConfigMap is pipeline data, in neither chart (IMM-3123).
+		extra = append(extra, platformSource{file: d + "image-digests.yaml", skip: []string{"ConfigMap"}})
+	}
+	return append(extra, []platformSource{
 		{file: d + "namespace.yaml"},
 		{file: d + "agents-namespace.yaml"},
 		{file: d + "agents-policy.yaml"},
@@ -58,7 +66,7 @@ func platformSources(env string) []platformSource {
 		{file: d + "agents-rbac.yaml"},
 		{file: d + "files-broker-rbac.yaml", skip: []string{"Secret"}},
 		{file: d + "files-broker-infra.yaml", kinds: []string{"PersistentVolume"}},
-	}
+	}...)
 }
 
 func platformSplit(t *testing.T, doc []byte) map[string]map[string]any {
