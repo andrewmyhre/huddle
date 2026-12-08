@@ -27,7 +27,6 @@ through it.
 | `HUDDLE_ATTACHMENT_ORIGINS` | comma list of attachment store origins | `api.yaml` |
 | `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES` | the catalog images this deploy runs, `type=reference,type=reference` (IMM-3053); the manifests carry the placeholder `types-set-by-pipeline`, which `deploy-dev` fills by resolving each type's `huddle-go-harness-<type>:main` (pushed by huddle-containers, IMM-3091) to its digest in the registry, falling back per type to the recorded dev build when a tag does not resolve, and `deploy-prod` from the recorded dev build; empty (a record from before) names none | `api.yaml` |
 | `HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE` | the harness CLI image injected at launch into every catalog image but the stock one (IMM-3087, IMM-3112): `<prefix><name>@sha256:<64 hex>` under `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX`; the API refuses to start with a tag, a short digest or a path outside the prefix. Empty (the default) injects nothing, and then a catalog image cannot launch. deploy-dev renders it from the `build-harness-cli` step and records it for deploy-prod (IMM-3086); deploy-dev fails without a valid digest, since every catalog image needs it (IMM-3091, IMM-3112) | `api.yaml` |
-| `HUDDLE_PROJECT_NAMESPACES` | comma list of the existing `proj-*` namespaces | `agents-policy.yaml` (as a CEL list, derived) |
 
 ## Woodpecker repo secrets
 
@@ -74,7 +73,7 @@ with the same script, with all variables in the environment:
 
 ```sh
 export HUDDLE_REGISTRY=<host:port> HUDDLE_HOST_IP=<ip> HUDDLE_NODE_CIDRS=<ip/32,...> \
-  HUDDLE_PROVIDER_IP=<ip> HUDDLE_PROJECT_NAMESPACES=<proj-a,proj-b,...>
+  HUDDLE_PROVIDER_IP=<ip>
 sh scripts/render-deploy.sh deploy/dev/agents-policy.yaml | kubectl apply -f -
 ```
 
