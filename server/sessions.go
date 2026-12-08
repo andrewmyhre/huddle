@@ -1149,7 +1149,7 @@ func (a *SessionAPI) WithImageResources(read func(ctx context.Context, imageID s
 	return a
 }
 
-// WithHarnessInjection has every launch of a session on a toolbox image inject
+// WithHarnessInjection has every launch of a session on a catalog image inject
 // the harness CLI image h chooses and records (IMM-3087), and the session read
 // show the one it recorded.
 func (a *SessionAPI) WithHarnessInjection(h *HarnessInjector) *SessionAPI {
@@ -3194,7 +3194,7 @@ type Conversation struct {
 	ImageID        *string `json:"image_id,omitempty" required:"false" format:"uuid" doc:"The catalog image the session runs (IMM-2483), as its create chose it or the project's default. Absent on a session started before images could be chosen, which runs the stock image. Kept after the image is removed from the project or the catalog."`
 	ImageReference string  `json:"image_reference,omitempty" required:"false" doc:"The image reference the session runs (IMM-2483): for a catalog image, the reference its first launch ran, which every resume runs again; for the stock image, the stock image's current reference (the deploy's), which is what each launch runs, so it changes with a deploy. Absent when image_id is."`
 	// IMM-3087.
-	HarnessCLIImage string `json:"harness_cli_image,omitempty" required:"false" doc:"The harness CLI image the session's first launch injected into its toolbox image (IMM-3087, digest-pinned); every resume injects the same one. Absent for a session whose image carries its own harness. On the session read only."`
+	HarnessCLIImage string `json:"harness_cli_image,omitempty" required:"false" doc:"The harness CLI image the session's first launch injected into its catalog image (IMM-3087, IMM-3112, digest-pinned); every resume injects the same one. Absent for a session on the stock image, which carries its own harness. On the session read only."`
 	// IMM-2928.
 	PermissionModeCapped bool   `json:"permission_mode_capped,omitempty" required:"false" doc:"Absent unless true, on the session read only (IMM-2928). The session started in ask because the default that applied to it (auto or accept_edits) is more than its creator may hold (PermissionRules: Create), not because the default was ask. Cleared by any later change of the mode."`
 	PermissionModeLocked bool   `json:"permission_mode_locked,omitempty" required:"false" doc:"Absent unless true, on the session read only (IMM-2928). The caller lacks PermissionRules: Create in the project, so a switch to auto or accept_edits would be refused: a client offers only ask. Advisory; the API decides."`

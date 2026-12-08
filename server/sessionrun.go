@@ -1329,7 +1329,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 			Command:     p.harness.Command,
 			// The image stored on the session (IMM-2483).
 			Image: sessionImage(row, p.harness.Image),
-			// The harness CLI image injected into a toolbox image (IMM-3087).
+			// The harness CLI image injected into a catalog image (IMM-3087, IMM-3112).
 			HarnessCLIImage: harnessCLI,
 			Env:             env,
 			// The project's own volumes, never scratch ones.
