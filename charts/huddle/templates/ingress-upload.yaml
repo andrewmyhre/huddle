@@ -1,0 +1,26 @@
+{{- if .Values.ingress.upload.enabled -}}
+{{- $host := required "host is required (the public hostname)" .Values.host -}}
+# The file upload and zip download routes: bodies up to 25 MiB streamed for
+# up to 430s, so this Ingress carries the larger limits for these paths only.
+# use-regex applies to every Ingress of this host, not just this one.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: huddle-go-files-upload
+  namespace: {{ .Release.Namespace }}
+  labels: { {{ include "huddle.partOf" . }} }
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: {{ .Values.ingress.upload.maxBodySize }}
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ .Values.ingress.upload.timeoutSeconds | quote }}
+    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ .Values.ingress.upload.timeoutSeconds | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ $host }}
+      http:
+        paths:
+          - { path: "/api/v1/projects/[^/]+/files/content", pathType: ImplementationSpecific, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+          - { path: "/api/v1/projects/[^/]+/files/zip", pathType: ImplementationSpecific, backend: { service: { name: huddle-go-api, port: { name: http } } } }
+{{- end }}

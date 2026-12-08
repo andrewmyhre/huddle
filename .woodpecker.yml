@@ -222,6 +222,9 @@ steps:
     commands:
       - sh scripts/ci-cache-guard.sh
       - for v in HUDDLE_TEST_DATABASE_URL HUDDLE_TEST_REDIS_ADDR HUDDLE_TEST_REDIS_PASSWORD; do eval "test -n \"\$$v\"" || { echo "$v is not set; add it as a Woodpecker repo secret" >&2; exit 1; }; done
+      # The chart tests (chart_*_test.go) run `helm template`; helm is a Go
+      # program, so build the pinned version beside the go cache (IMM-3118).
+      - export GOBIN=/ci-cache/tools/helm-v3.20.0 && export PATH="$GOBIN:$PATH" && { [ -x "$GOBIN/helm" ] || go install helm.sh/helm/v3/cmd/helm@v3.20.0; } && helm version --short
       - go test -timeout 20m $(go list ./... | grep -v -e '/db$' -e '/server$')
 
   # The -race build of package db and its dependencies is compiled from cold
