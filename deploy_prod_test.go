@@ -62,7 +62,6 @@ func forEachEnv(t *testing.T, f func(t *testing.T, e deployEnv)) {
 var prodFromDev = []struct{ dev, prod string }{
 	{"huddle-go-dev", "huddle-go-prod"},
 	{"huddle-go-agents", "huddle-go-prod-agents"},
-	{"huddle-go-deployer", "huddle-go-prod-deployer"},
 	{"dev-services", "prod-services"},
 	{"huddle-dev.immutablesoftware.dev", "huddle.immutablesoftware.dev"},
 	{"huddle-go-api-project-claims", "huddle-go-prod-api-project-claims"},
@@ -310,20 +309,15 @@ func TestWorkflowWhen(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := []map[string]string{
-		{"event": "push", "branch": "main"},
-		{"event": "manual", "branch": "main"},
-	}
+	want := []map[string]string{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(doc.When, want) {
 		t.Errorf("workflow when = %v, want %v", doc.When, want)
 	}
 }
 
-// TestOnlyDeployProdRunsOnManual pins that a manual run is deploy-prod
-// alone: every other step has a `when:` and none of its entries is a manual
-// event, and deploy-prod is the only step that names one. Without the check
-// steps' filters a manual deploy would first re-run the whole suite.
-func TestOnlyDeployProdRunsOnManual(t *testing.T) {
+// TestNothingRunsOnManual: since IMM-3126 there is no deploy step, so no step
+// runs on a manual event. Every step has a `when:` with no manual entry.
+func TestNothingRunsOnManual(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -336,11 +330,8 @@ func TestOnlyDeployProdRunsOnManual(t *testing.T) {
 	}
 	for _, s := range doc.Steps {
 		manual := slices.ContainsFunc(s.When, func(w map[string]string) bool { return w["event"] == "manual" })
-		if s.Name == "deploy-prod" {
-			continue // TestDeployProdStep pins its filter exactly
-		}
 		if len(s.When) == 0 {
-			t.Errorf("step %s has no when:, so it runs on a manual event too", s.Name)
+			t.Errorf("step %s has no when:", s.Name)
 		}
 		if manual {
 			t.Errorf("step %s when = %v, runs on a manual event", s.Name, s.When)
@@ -400,31 +391,6 @@ func TestProdAgentsPolicyAdmitsTheProdDriversObjects(t *testing.T) {
 			t.Errorf("policy %s is in both environments; cluster-scoped names must differ", name)
 		}
 	}
-}
-
-// TestProdDeployerGuardPolicy pins the prod deployer guard policies (charts/huddle-platform, deployer-guard-policy.yaml)
-// (IMM-2226 reviews): two Fail policies on pod CREATE and UPDATE, for every
-// requester (no matchConditions), each bound with Deny.
-// huddle-go-prod-deployer-guard covers exactly woodpecker and huddle-go-prod
-// and refuses huddle-go-prod-deployer; woodpecker-huddle-deployer-guard
-// covers exactly woodpecker and refuses huddle-deployer. Evaluated with cel-go, each refuses its account by either
-// field and admits every other pod.
-func TestProdDeployerGuardPolicy(t *testing.T) {
-	checkDeployerGuards(t, "prod/deployer-guard-policy.yaml", []deployerGuard{
-		{"huddle-go-prod-deployer-guard", "huddle-go-prod-deployer", []string{"woodpecker", "huddle-go-prod"}},
-		{"woodpecker-huddle-deployer-guard", "huddle-deployer", []string{"woodpecker"}},
-	})
-}
-
-// TestDevDeployerGuardPolicy pins the dev deployer guard policy
-// (IMM-2444) the same way: a Fail policy on pod CREATE and UPDATE for every
-// requester, covering exactly woodpecker and huddle-go-dev, refusing
-// huddle-go-deployer by either field, so the account is unreachable even if
-// the old woodpecker/huddle-go-deployer is never deleted.
-func TestDevDeployerGuardPolicy(t *testing.T) {
-	checkDeployerGuards(t, "dev/dev-deployer-guard-policy.yaml", []deployerGuard{
-		{"huddle-go-dev-deployer-guard", "huddle-go-deployer", []string{"woodpecker", "huddle-go-dev"}},
-	})
 }
 
 // deployerGuard is one guard policy: its name, the account it refuses, and

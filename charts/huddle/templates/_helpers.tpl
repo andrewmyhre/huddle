@@ -1,6 +1,6 @@
 {{/*
 huddle.image renders registry/repository@digest. The registry is a deploy-time
-fact (HUDDLE_REGISTRY in scripts/render-deploy.sh), so it is a required value;
+fact (the old HUDDLE_REGISTRY variable), so it is a required value;
 a repository that already names a registry host is not given a second one.
 Usage: include "huddle.image" (dict "root" . "image" .Values.api.image)
 */}}
@@ -14,7 +14,7 @@ Usage: include "huddle.image" (dict "root" . "image" .Values.api.image)
 app.kubernetes.io/part-of: huddle-go
 {{- end -}}
 
-{{/* A required comma list joined from a list value, as render-deploy.sh takes them. */}}
+{{/* A required comma list joined from a list value, as the old deploy script took them. */}}
 {{- define "huddle.csv" -}}
 {{- join "," . -}}
 {{- end -}}

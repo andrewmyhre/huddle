@@ -102,7 +102,7 @@ Create a values file, `platform.yaml`. Every value here is required in
 practice, but **the platform chart has no `required` checks** (only an empty
 `nodeCIDRs` fails the render). Leaving `registry`, `hostIP`, `providerIP` or
 `policyPrefix` empty renders silently wrong policies, and leaving
-`appNamespace`, `agentsNamespace`, `filesGuardName` or `deployerGuard.name`
+`appNamespace`, `agentsNamespace` or `filesGuardName`
 empty renders objects with empty names. `helm template` and `helm lint` will not
 warn you, so check the values by eye before installing.
 
@@ -124,24 +124,12 @@ appNamespace: huddle
 agentsNamespace: huddle-agents
 policyPrefix: huddle-api       # prefix of every cluster-scoped policy and role name
 filesGuardName: huddle-agents-files-guard
-deployerGuard:                 # see "deployerGuard" below
-  name: huddle-deployer-guard
-  serviceAccount: huddle-deployer
-  step: deploy
-  readme: docs/install.md
 ```
 
 ```sh
 helm install huddle-platform <chart> -f platform.yaml \
   -n huddle-platform --create-namespace
 ```
-
-`deployerGuard` exists because the maintainers' pipeline deploys with a
-dedicated ServiceAccount, and the chart renders that account, a small Role for
-it and a policy refusing any pod that runs as it. You will not use a
-deployer, but the chart still renders the objects, so give the four values
-non-empty names. The account has no token and nothing runs as it. Leave
-`woodpeckerDeployerGuard.enabled` and `imageDigestsRbac.enabled` at false.
 
 The release namespace (`huddle-platform` above) only holds Helm's release
 record. The chart renders the app and agents Namespaces itself.
@@ -204,7 +192,7 @@ default.
 ### Upgrade order and the version gate
 
 Always upgrade the platform chart first, then the app chart. The platform chart
-(0.2.0) stamps its version on every object it installs (the label
+(0.3.0) stamps its version on every object it installs (the label
 `huddle-go/platform-version`) and records it in ConfigMap `huddle-go-platform`,
 key `version`, in the app namespace. The app chart's `platform.minVersion`
 (default `0.2.0`) names the oldest platform it accepts. Versions are plain
@@ -235,6 +223,31 @@ run the platform upgrade it names:
 helm upgrade huddle-platform <chart> -f platform.yaml -n huddle-platform
 helm upgrade huddle <chart> -f app.yaml -n huddle
 ```
+
+### Ordering inside the platform chart (IMM-3126)
+
+The chart's own comments say an admission policy must exist before the RBAC it
+guards, so there is never a moment when an account has rights its policy does not
+yet constrain. How that holds depends on the installer:
+
+- **ArgoCD.** The `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
+  objects carry `argocd.argoproj.io/sync-wave: "-1"`. Argo applies a lower wave
+  first and waits for it to be healthy, so the policies and their bindings land
+  before the Roles, RoleBindings and ClusterRoles (wave 0). Argo's default kind
+  order alone would not do this: it puts unknown kinds such as the admission
+  policies after the RBAC kinds.
+- **Plain `helm install` or `helm upgrade`.** Helm applies the kinds in its own
+  fixed order, which also puts the admission policies after the RBAC, and it
+  ignores `sync-wave`. On a **first install** there is therefore a short window,
+  inside the one install, in which the Roles exist and their policies do not yet.
+  It is harmless when you follow the order on this page: the app chart is not
+  installed yet, so no pod runs as the API's ServiceAccount and nothing can use
+  the rights. Do not install the app chart until the platform install has
+  finished. On an **upgrade** that adds rights, the same window applies to the
+  changed objects: the new right is live for the moment before the changed policy
+  is. If that matters to you, apply the changed policies first with
+  `helm template huddle-platform <chart> -f platform.yaml` and `kubectl apply`
+  of just the admission policy and binding objects, then run the upgrade.
 
 The platform chart also marks both Namespaces and the files PersistentVolume
 with `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so an Argo
@@ -341,7 +354,6 @@ spec:
         agentsNamespace: huddle-agents
         policyPrefix: huddle-api
         filesGuardName: huddle-agents-files-guard
-        deployerGuard: { name: huddle-deployer-guard, serviceAccount: huddle-deployer, step: deploy, readme: docs/install.md }
   destination:
     server: https://kubernetes.default.svc
     namespace: huddle
@@ -409,15 +421,6 @@ differences and are not needed for an install.
 | `policyPrefix` | empty | Prefix of every cluster-scoped policy and role name. |
 | `filesGuardName` | empty | Name of the files guard policy. |
 | `providerEndpointLabel` | `llama-swap` | How the netpols policy's message names the provider. |
-| `deployerGuard.name` | empty | Name of the policy refusing pods that run as the deployer account. |
-| `deployerGuard.serviceAccount` | empty | The deployer ServiceAccount this chart renders in the app namespace. |
-| `deployerGuard.step` | empty | The pipeline step named in the refusal message. |
-| `deployerGuard.readme` | empty | The document named in the refusal messages. |
-| `woodpeckerDeployerGuard.enabled` | `false` | Maintainers' prod only: also refuse pods running as the deployer in namespace `woodpecker`. Leave false. |
-| `woodpeckerDeployerGuard.serviceAccount` | `huddle-deployer` | The account that policy names. |
-| `imageDigestsRbac.enabled` | `false` | Maintainers' dev only: the Roles around the image-digest record that their pipeline writes. Leave false. |
-| `imageDigestsRbac.readerServiceAccount.name` | `huddle-go-prod-deployer` | The account that may read that record. |
-| `imageDigestsRbac.readerServiceAccount.namespace` | `huddle-go-prod` | Its namespace. |
 
 ### Values reference: huddle
 

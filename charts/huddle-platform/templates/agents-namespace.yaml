@@ -53,7 +53,7 @@
 # save is refused with the server's message and a repo workspace degrades per
 # IMM-3041. Before applying, check current usage (kubectl get pvc -n <ns>) so
 # the totals above still exceed it; re-apply this file to change them
-# (deploy-dev and deploy-prod cannot). The test pins dev and prod to the same
+# (a platform sync changes it). The test pins dev and prod to the same
 # values. The storage totals live in the one `harness` quota, because the
 # pinning test reads one ResourceQuota per manifest.
 #

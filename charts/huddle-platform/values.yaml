@@ -28,23 +28,3 @@ filesGuardName: ""
 # How the netpols policy's message names the provider ("llama-swap", or
 # "dev llama-swap").
 providerEndpointLabel: llama-swap
-
-# The deployer guard: refuses pods running as the environment's deployer.
-deployerGuard:
-  name: ""
-  serviceAccount: ""
-  step: ""      # the pipeline step named in the refusal message
-  readme: ""    # the README named in the refusal messages
-# prod only: also refuses pods running as huddle-deployer in woodpecker.
-woodpeckerDeployerGuard:
-  enabled: false
-  serviceAccount: huddle-deployer
-
-# dev only: the Roles and bindings around ConfigMap huddle-go-image-digests,
-# the record deploy-dev writes and deploy-prod reads (IMM-2444). The ConfigMap
-# is pipeline data and in neither chart. The reader is the prod deployer.
-imageDigestsRbac:
-  enabled: false
-  readerServiceAccount:
-    name: huddle-go-prod-deployer
-    namespace: huddle-go-prod

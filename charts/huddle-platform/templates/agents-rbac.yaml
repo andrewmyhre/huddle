@@ -22,10 +22,10 @@
 #
 # No patch or watch on anything, no update except on networkpolicies, and
 # nothing outside this namespace.
-# agents-policy.yaml narrows the pods and claims it may create; apply it
-# right after this file on a first install. For IMM-2770 (the `get` and `update` verbs on
-# networkpolicies) apply agents-policy.yaml FIRST and this file second: until
-# admission matches UPDATE, an update would be unchecked. deploy_agents_test.go pins the rules.
+# agents-policy.yaml narrows the pods and claims it may create. Its policies are
+# in Argo sync wave -1, so they are applied BEFORE this file (wave 0): until
+# admission matches an operation (IMM-2770: UPDATE on networkpolicies), a verb
+# granted here would be unchecked. deploy_agents_test.go pins the rules.
 #
 # Rendered by the huddle-platform chart: a cluster admin applies it with
 # `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo

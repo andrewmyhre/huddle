@@ -276,14 +276,6 @@ func checkFilesBrokerInfra(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestFilesBrokerDeployerRole pins the broker deployer's whole reach: its own
-// ServiceAccount in the agents namespace (out of any step's reach), the
-// Role of get and patch on the one Deployment, bound to that account and
-// nothing else. No create, list, watch, pods or Secrets. (The account's
-// service-account token Secret is in neither chart: it is pipeline-only, and
-// its check lives in deploy_raw_test.go until IMM-3126.)
-func TestFilesBrokerDeployerRole(t *testing.T) { forEachEnv(t, checkFilesBrokerDeployerRole) }
-
 func checkFilesBrokerDeployerRole(t *testing.T, e deployEnv) {
 	docs := brokerDocs(t, e.dir+"/files-broker-rbac.yaml")
 	if len(docs) != 3 {
@@ -315,10 +307,10 @@ func checkFilesBrokerDeployerRole(t *testing.T, e deployEnv) {
 
 const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// TestBuildFilesRecordsTheDigest pins what makes dev's digest trustworthy: it
+// TestBuildFilesRecordsTheDigest pins what makes the chart's files digest trustworthy: it
 // is measured by the main-push build step that pushed the image, taken from
 // buildkit's own metadata and validated, and left in the workspace for
-// deploy-dev (which depends on that step).
+// publish-charts (which depends on that step).
 func TestBuildFilesRecordsTheDigest(t *testing.T) {
 	step := pipelineStepNamed(t, "build-files")
 	cmds := strings.Join(step.Commands, "\n")
@@ -332,8 +324,8 @@ func TestBuildFilesRecordsTheDigest(t *testing.T) {
 			t.Errorf("build-files commands are missing %q", w)
 		}
 	}
-	if !slices.Contains(pipelineStepNamed(t, "deploy-dev").DependsOn, "build-files") {
-		t.Error("deploy-dev does not depend on build-files")
+	if !slices.Contains(pipelineStepNamed(t, "publish-charts").DependsOn, "build-files") {
+		t.Error("publish-charts does not depend on build-files")
 	}
 	// The sed that reads the digest out of buildkit's metadata, run on a
 	// sample of its format.

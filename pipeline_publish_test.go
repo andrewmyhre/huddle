@@ -48,9 +48,12 @@ func TestPublishChartsStep(t *testing.T) {
 	if n := strings.Count(string(data), "helm push"); n != 0 {
 		t.Errorf(".woodpecker.yml has %d `helm push` lines; the push belongs in scripts/publish-charts.sh only", n)
 	}
-	// The cutover is IMM-3123: publishing must not have removed the apply.
-	if !strings.Contains(strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n"), `kubectl -n "$${NAMESPACE}" apply -f`) {
-		t.Errorf("deploy-dev no longer applies manifests; removing that is IMM-3123, not IMM-3121")
+	// Dev deploys through ArgoCD from the published charts (IMM-3126): no
+	// step may kubectl-apply to dev again.
+	for _, st := range allSteps(t) {
+		if st.Name == "deploy-dev" {
+			t.Errorf("a deploy-dev step is back: dev deploys through ArgoCD, which follows the charts publish-charts pushes")
+		}
 	}
 }
 

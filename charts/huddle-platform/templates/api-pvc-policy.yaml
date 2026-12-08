@@ -9,12 +9,15 @@
 #
 # Rendered by the huddle-platform chart: a cluster admin applies it with
 # `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
-# Application (syncs only by hand), after api-rbac.yaml.
+# Application (syncs only by hand). Sync wave -1: Argo applies it before
+# api-rbac.yaml, so the API's ServiceAccount never has the right unconstrained.
 # pipeline_deploy_test.go pins the match and the binding.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.policyPrefix }}-project-claims
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -58,6 +61,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.policyPrefix }}-project-claims
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.policyPrefix }}-project-claims
