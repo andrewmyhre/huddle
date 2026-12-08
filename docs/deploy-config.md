@@ -78,6 +78,8 @@ export HUDDLE_REGISTRY=<host:port> HUDDLE_HOST_IP=<ip> HUDDLE_NODE_CIDRS=<ip/32,
 sh scripts/render-deploy.sh deploy/dev/agents-policy.yaml | kubectl apply -f -
 ```
 
+To re-apply `agents-policy.yaml` after a change, `sh scripts/owner/apply-agents-policy.sh dev` (or `prod`) needs no variables: it reads them from the cluster's live policies, dry-runs the render on the server, then applies it (`--dry-run` stops after the check).
+
 The catalog images' `build.sh` and `buildkitd.toml` live in huddle-containers
 (IMM-3091).
 
