@@ -203,22 +203,44 @@ default.
 
 ### Upgrade order and the version gate
 
-Always upgrade the platform chart first, then the app chart. The platform
-chart stamps its version on every object it installs (the label
-`huddle-go/platform-version`) and records it in the ConfigMap
-`huddle-go-platform`, key `version`. The app chart's `platform.minVersion`
-names the oldest platform it accepts, and the api refuses to start against an
-older platform, with a message naming the `helm upgrade` (or Argo sync) to run.
-This gate arrives with IMM-3120 together with platform chart 0.2.0, which also
-marks the Namespaces and the files PersistentVolume with
-`argocd.argoproj.io/sync-options: Prune=false,Delete=false`; check the chart you
-install for them. If the api will not start after an upgrade, read its log for
-that message and run the platform upgrade it names:
+Always upgrade the platform chart first, then the app chart. The platform chart
+(0.2.0) stamps its version on every object it installs (the label
+`huddle-go/platform-version`) and records it in ConfigMap `huddle-go-platform`,
+key `version`, in the app namespace. The app chart's `platform.minVersion`
+(default `0.2.0`) names the oldest platform it accepts. Versions are plain
+`MAJOR.MINOR.PATCH`: no `v` prefix, pre-release or build metadata.
+
+The gate works in two places:
+
+- **At `helm install` or `helm upgrade` of the app chart**, a Helm `lookup`
+  reads the ConfigMap and fails the render if the platform is older than
+  `platform.minVersion`. `lookup` answers only against a real cluster, so under
+  `helm template` and under Argo it is skipped and the api's check is the guard.
+- **At api start**, the api reads the same ConfigMap and exits if it is missing,
+  unreadable, malformed or too old. It retries the read for about a minute on
+  transient API errors, but fails at once on NotFound, Forbidden, Unauthorized,
+  a malformed version or a version that is too old. The too-old message reads:
+
+  ```
+  the app needs huddle-platform <min> or newer but the cluster has <found>: apply the newer platform: helm upgrade huddle-platform <chart> -n <app namespace>, or sync the huddle-platform Application in Argo
+  ```
+
+  A missing ConfigMap gives the same message with "could not be read" and the
+  error in place of "the cluster has".
+
+If the api will not start after an upgrade, read its log for that message and
+run the platform upgrade it names:
 
 ```sh
 helm upgrade huddle-platform <chart> -f platform.yaml -n huddle-platform
 helm upgrade huddle <chart> -f app.yaml -n huddle
 ```
+
+The platform chart also marks both Namespaces and the files PersistentVolume
+with `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so an Argo
+prune or delete of the platform Application never removes them or the files
+volume. The
+chart's own notes on the gate are in [charts/huddle/README.md](../charts/huddle/README.md).
 
 ### What this page does not prove
 
@@ -408,6 +430,7 @@ differences and are not needed for an install.
 | `adminSub` | empty | The first Admin's Google account ID. Required. |
 | `attachmentOrigins` | `[]` | Origins of the attachment store. Required, non-empty. |
 | `host` | empty | The public hostname. Required. |
+| `platform.minVersion` | `0.2.0` | Oldest `huddle-platform` chart version this app accepts, plain `MAJOR.MINOR.PATCH`. Passed to the api as `HUDDLE_PLATFORM_MIN_VERSION` and checked by a Helm `lookup`. |
 | `agentsNamespace` | `huddle-go-agents` | Namespace of harness pods and the files broker. Must equal the platform chart's. |
 | `api.image.repository` | `huddle-go-api` | Image path under `registry`. |
 | `api.image.digest` | `sha256:set-by-pipeline` | Image digest. A placeholder in the source tree; real in a published chart version. |
