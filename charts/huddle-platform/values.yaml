@@ -1,0 +1,30 @@
+# huddle-platform defaults. Every value that differs between environments
+# lives in values-dev.yaml / values-prod.yaml; the values below that name an
+# address or an environment are placeholders that fail the render (required)
+# or are obviously not real, so nothing installs against made-up addresses.
+
+# Image registry host:port the harness images come from. The admission
+# policies allow only images under it (harness pods and the files broker).
+registry: ""
+# The control host's address: Kubernetes API server endpoint and NFS server of
+# the files volume.
+hostIP: ""
+# The private model provider's address (llama-swap, TCP 9100).
+providerIP: ""
+# Every node's address as a /32. Part of the egress hard floor.
+nodeCIDRs: []
+# NFS export root on hostIP; the files volume mounts <nfsRoot>/<agentsNamespace>.
+nfsRoot: /data/k8s-nfs
+
+# Names. appNamespace holds the api, ui and database; agentsNamespace holds
+# harness pods and the files broker.
+appNamespace: ""
+agentsNamespace: ""
+# Prefix of every cluster-scoped policy and role name (dev: huddle-go-api,
+# prod: huddle-go-prod-api).
+policyPrefix: ""
+# Name of the files guard policy (dev: huddle-go-agents-files-guard).
+filesGuardName: ""
+# How the netpols policy's message names the provider ("llama-swap", or
+# "dev llama-swap").
+providerEndpointLabel: llama-swap

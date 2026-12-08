@@ -1,0 +1,14 @@
+# The huddle-go prod environment (IMM-2226), served at
+# huddle.immutablesoftware.dev.
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.appNamespace }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    app.kubernetes.io/part-of: huddle-go
+    huddle-go/platform-version: {{ .Chart.Version | quote }}

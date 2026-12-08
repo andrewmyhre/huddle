@@ -189,7 +189,7 @@ func TestScrubRulesCatchWhatTheyAreFor(t *testing.T) {
 	}
 	// No file is exempt: the deploy files, the pipeline and
 	// the settings flag every sample too (IMM-2829).
-	for _, f := range []string{"docs/x.md", "deploy_agents_cel_test.go", "deploy/dev/api.yaml", ".woodpecker.yml", "settings/settings.go", ".copier-answers.yml"} {
+	for _, f := range []string{"docs/x.md", "deploy_agents_cel_test.go", "charts/huddle/values-dev.yaml", ".woodpecker.yml", "settings/settings.go", ".copier-answers.yml"} {
 		for _, sample := range bad {
 			if len(scrubHits(f, []byte(sample))) == 0 {
 				t.Errorf("%s: %q was not flagged", f, sample)

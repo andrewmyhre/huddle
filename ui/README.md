@@ -6,7 +6,7 @@ signed-in user's avatar and name, and has a side menu with a Home link.
 
 It is served on the same origin as the API: the dev ingress sends `/api`,
 `/auth` and `/health` to the API and everything else to this app
-(`deploy/dev/ingress.yaml`). The JSON API is under `/api/v1`; only the Google
+(`charts/huddle/templates/ingress.yaml`). The JSON API is under `/api/v1`; only the Google
 sign-in redirects (`/auth/google`) and the `/health` probe sit outside it. The
 session cookie is HttpOnly, so the app never sees it; it asks
 `GET /api/v1/me` who is signed in.

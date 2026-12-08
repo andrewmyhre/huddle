@@ -4,16 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"go.yaml.in/yaml/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -34,7 +31,7 @@ var projectClaim = regexp.MustCompile(`^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]
 // brokerDocs decodes every document of a manifest into its typed object.
 func brokerDocs(t *testing.T, path string) []any {
 	t.Helper()
-	data, err := readManifest(path)
+	data, err := chartManifest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +136,7 @@ func checkFilesBrokerDeployment(t *testing.T, e deployEnv) {
 	if c.Image != "registry.example.com:30500/huddle-go-files@sha256:set-by-pipeline" {
 		t.Errorf("image = %q, want huddle-go-files by digest with the pipeline placeholder", c.Image)
 	}
-	if n := strings.Count(mustReadManifest(t, e.dir+"/files-broker.yaml"), "image: registry.example.com:30500/huddle-go-files@sha256:set-by-pipeline"); n != 1 {
+	if n := strings.Count(mustChartManifest(t, e.dir+"/files-broker.yaml"), "image: registry.example.com:30500/huddle-go-files@sha256:set-by-pipeline"); n != 1 {
 		t.Errorf("files-broker.yaml holds the placeholder %d times, want 1", n)
 	}
 	// Non-root 10001 (the image's user), read-only root, no capability, no
@@ -201,15 +198,6 @@ func checkFilesBrokerDeployment(t *testing.T, e deployEnv) {
 	if got := d.Spec.Selector.MatchLabels; !reflect.DeepEqual(got, map[string]string{"app.kubernetes.io/name": "huddle-files"}) {
 		t.Errorf("selector = %v", got)
 	}
-}
-
-func mustRead(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 func TestFilesBrokerInfra(t *testing.T) { forEachEnv(t, checkFilesBrokerInfra) }
@@ -288,30 +276,19 @@ func checkFilesBrokerInfra(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestFilesBrokerDeployerRole pins the broker deployer's whole reach: its own
-// ServiceAccount in the agents namespace (out of any step's reach), the
-// service-account token Secret for it, and a Role of get and patch on the one
-// Deployment, bound to that account and nothing else. No create, list, watch,
-// pods or Secrets.
-func TestFilesBrokerDeployerRole(t *testing.T) { forEachEnv(t, checkFilesBrokerDeployerRole) }
-
 func checkFilesBrokerDeployerRole(t *testing.T, e deployEnv) {
 	docs := brokerDocs(t, e.dir+"/files-broker-rbac.yaml")
-	if len(docs) != 4 {
-		t.Fatalf("%d objects, want a ServiceAccount, its token Secret, a Role and a RoleBinding", len(docs))
+	if len(docs) != 3 {
+		t.Fatalf("%d objects, want a ServiceAccount, a Role and a RoleBinding", len(docs))
 	}
 	sa, ok0 := docs[0].(*corev1.ServiceAccount)
-	tok, ok1 := docs[1].(*corev1.Secret)
-	role, ok2 := docs[2].(*rbacv1.Role)
-	bind, ok3 := docs[3].(*rbacv1.RoleBinding)
-	if !ok0 || !ok1 || !ok2 || !ok3 {
-		t.Fatalf("objects are %T, %T, %T and %T", docs[0], docs[1], docs[2], docs[3])
+	role, ok1 := docs[1].(*rbacv1.Role)
+	bind, ok2 := docs[2].(*rbacv1.RoleBinding)
+	if !ok0 || !ok1 || !ok2 {
+		t.Fatalf("objects are %T, %T and %T", docs[0], docs[1], docs[2])
 	}
 	if sa.Name != "huddle-files-deployer" || sa.Namespace != e.agentsNS {
 		t.Errorf("ServiceAccount is %s/%s, want %s/huddle-files-deployer: in the agents namespace, where no step can name it", sa.Namespace, sa.Name, e.agentsNS)
-	}
-	if tok.Namespace != e.agentsNS || tok.Type != corev1.SecretTypeServiceAccountToken || tok.Annotations["kubernetes.io/service-account.name"] != sa.Name || len(tok.Data)+len(tok.StringData) != 0 {
-		t.Errorf("token Secret = %s/%s type %s %v, want an empty service-account-token Secret for %s", tok.Namespace, tok.Name, tok.Type, tok.Annotations, sa.Name)
 	}
 	if role.Namespace != e.agentsNS || bind.Namespace != e.agentsNS {
 		t.Errorf("Role %q and RoleBinding %q are not in %s", role.Namespace, bind.Namespace, e.agentsNS)
@@ -328,380 +305,12 @@ func checkFilesBrokerDeployerRole(t *testing.T, e deployEnv) {
 	}
 }
 
-// TestFilesTokenSealedSecrets checks the sealed token Secrets once an admin
-// has added them (README.md, "Files broker"): files-token-agents-sealed.yaml
-// in the agents namespace and files-token-api-sealed.yaml in the app's, both
-// named huddle-files-token with the one key `token`. Absent files pass: they
-// cannot exist before the admin seals them.
-func TestFilesTokenSealedSecrets(t *testing.T) { forEachEnv(t, checkFilesTokenSealedSecrets) }
-
-func checkFilesTokenSealedSecrets(t *testing.T, e deployEnv) {
-	for file, ns := range map[string]string{"files-token-agents-sealed.yaml": e.agentsNS, "files-token-api-sealed.yaml": e.ns} {
-		path := filepath.Join(e.dir, file)
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		docs := decodeAll(t, path)
-		if len(docs) != 1 {
-			t.Errorf("%s holds %d objects, want 1", path, len(docs))
-			continue
-		}
-		b, _ := yaml.Marshal(docs[0])
-		var s struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Name      string `yaml:"name"`
-				Namespace string `yaml:"namespace"`
-			} `yaml:"metadata"`
-			Spec struct {
-				EncryptedData map[string]string `yaml:"encryptedData"`
-			} `yaml:"spec"`
-		}
-		if err := yaml.Unmarshal(b, &s); err != nil {
-			t.Fatal(err)
-		}
-		if s.Kind != "SealedSecret" || s.Metadata.Name != "huddle-files-token" || s.Metadata.Namespace != ns || len(s.Spec.EncryptedData) != 1 {
-			t.Errorf("%s = %s %s/%s %v, want SealedSecret %s/huddle-files-token with one key", path, s.Kind, s.Metadata.Namespace, s.Metadata.Name, s.Spec.EncryptedData, ns)
-		}
-		if v, ok := s.Spec.EncryptedData["token"]; !ok || !strings.HasPrefix(v, "Ag") {
-			t.Errorf("%s key token is missing or not a sealed value", path)
-		}
-	}
-}
-
-// brokerBlock returns the deploy step's files broker commands (from
-// BROKER=apply to the final echo), with Woodpecker's $$ escape undone so a
-// shell can run them.
-func brokerBlock(t *testing.T, e deployEnv) string {
-	t.Helper()
-	cmds := strings.Join(pipelineStepNamed(t, e.step).Commands, "\n")
-	i := strings.Index(cmds, "BROKER=apply")
-	j := strings.LastIndex(cmds, "echo \"Deployed ")
-	if i < 0 || j < i {
-		t.Fatalf("%s has no files broker block (%d, %d)", e.step, i, j)
-	}
-	return strings.ReplaceAll(cmds[i:j], "$$", "$")
-}
-
-// brokerScenario is one run of the broker block against a fake kubectl and
-// curl. The zero value is a healthy run: a token, the right identity, the
-// Deployment readable, a pinned digest present in the registry, a rollout
-// that finishes.
-type brokerScenario struct {
-	noToken     bool
-	tokenValue  string // the secret's value when set; "" means a real-looking token
-	emptyToken  bool   // the secret is in the run with an empty value
-	who         string // what `kubectl auth whoami` says; "" means the right account
-	getErr      string // stderr of `get deployment huddle-files -o name`, exit 1 when set
-	status      string // the jsonpath get; "" means a finished rollout
-	applyFails  bool
-	registry    string // curl's http code; "" means 200
-	digest      string // the digest to hand over; "" means a valid one
-	noDigest    bool   // dev: no .files-image-digest; prod: no digest line pinned
-	badDigest   string // a malformed digest in the same place
-	stalledPoll bool
-}
-
 const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// brokerRun is the outcome.
-type brokerRun struct {
-	exit   int
-	out    string // stdout and stderr
-	calls  string // one line per kubectl call, with the KUBECONFIG it ran under
-	secret string // the token as it appears in the output, if it leaked
-	render string // the rendered files-broker.yaml, if one was applied
-	modes  string // the modes of the token file and the kubeconfig, one per line
-}
-
-// runBroker executes the block with sh in a scratch working directory that
-// holds what the step would find in its checkout and workspace.
-func runBroker(t *testing.T, e deployEnv, sc brokerScenario) brokerRun {
-	t.Helper()
-	bin := t.TempDir()
-	work := t.TempDir()
-	calls := filepath.Join(bin, "calls")
-	write := func(path, body string, mode os.FileMode) {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A fake kubectl: it records its arguments and the KUBECONFIG it was
-	// given, and answers the four calls the block makes.
-	write(filepath.Join(bin, "kubectl"), `#!/bin/sh
-echo "KUBECONFIG=${KUBECONFIG:-unset} kubectl $*" >> "$CALLS"
-case "$*" in
-  *"auth whoami"*)
-    f=$(sed -n 's/.*tokenFile: //p' "$KUBECONFIG")
-    { stat -c %a "$f"; stat -c %a "$KUBECONFIG"; } > "$CALLS.modes"
-    printf '%s' "$FAKE_WHO" ;;
-  *"-o name"*) if [ -n "$GET_ERR" ]; then echo "$GET_ERR" >&2; exit 1; fi; echo deployment.apps/huddle-files ;;
-  *" apply "*) [ "$APPLY_FAILS" = yes ] && exit 1; for last; do :; done; cp "$last" "$CALLS.rendered"; echo applied ;;
-  *jsonpath*) printf '%s' "$STATUS" ;;
-  *) exit 2 ;;
-esac
-`, 0o755)
-	write(filepath.Join(bin, "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
-	write(filepath.Join(bin, "curl"), "#!/bin/sh\nprintf '%s' \"$REGISTRY_CODE\"\n", 0o755)
-
-	// The checkout and workspace.
-	manifest := mustRead(t, e.dir+"/files-broker.yaml")
-	write(filepath.Join(work, e.dir, "files-broker.yaml"), manifest, 0o644)
-	digest := sc.digest
-	if digest == "" {
-		digest = testDigest
-	}
-	if sc.badDigest != "" {
-		digest = sc.badDigest
-	}
-	if !sc.noDigest {
-		if e.name == "dev" {
-			write(filepath.Join(work, ".files-image-digest"), digest+"\n", 0o644)
-		} else {
-			write(filepath.Join(work, "deploy/prod/files-broker.digest"), "# pin\n"+digest+"\n", 0o644)
-		}
-	} else if e.name == "prod" {
-		write(filepath.Join(work, "deploy/prod/files-broker.digest"), "# no pin yet\n", 0o644)
-	}
-
-	who := sc.who
-	if who == "" {
-		who = "system:serviceaccount:" + e.agentsNS + ":huddle-files-deployer"
-	}
-	token := "TOKEN-VALUE-must-never-be-printed"
-	registry := sc.registry
-	if registry == "" {
-		registry = "200"
-	}
-	status := sc.status
-	if status == "" {
-		status = "3,3,1,1,1"
-	}
-	yn := func(b bool) string {
-		if b {
-			return "yes"
-		}
-		return "no"
-	}
-	env := []string{
-		"PATH=" + bin + ":" + os.Getenv("PATH"), "CALLS=" + calls, "OUT=" + t.TempDir(),
-		"TAG=abc123", "REGISTRY=registry.example.com:30500", "AGENTS_NAMESPACE=" + e.agentsNS,
-		"FILES_DEPLOYER=system:serviceaccount:" + e.agentsNS + ":huddle-files-deployer",
-		"FAKE_WHO=" + who, "GET_ERR=" + sc.getErr, "APPLY_FAILS=" + yn(sc.applyFails), "STATUS=" + status, "REGISTRY_CODE=" + registry,
-	}
-	switch {
-	case sc.noToken:
-	case sc.emptyToken:
-		env = append(env, "FILES_DEPLOYER_TOKEN=")
-	case sc.tokenValue != "":
-		env = append(env, "FILES_DEPLOYER_TOKEN="+sc.tokenValue)
-	default:
-		env = append(env, "FILES_DEPLOYER_TOKEN="+token)
-	}
-	env = append(env, stageRenderer(t, work)...)
-	script := brokerBlock(t, e)
-	cmd := exec.Command("sh", "-eu", "-c", script)
-	cmd.Dir = work
-	cmd.Env = env
-	b, err := cmd.CombinedOutput()
-	r := brokerRun{out: string(b)}
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-	case errors.As(err, &ee):
-		r.exit = ee.ExitCode()
-	default:
-		t.Fatal(err)
-	}
-	if c, err := os.ReadFile(calls); err == nil {
-		r.calls = string(c)
-	}
-	if c, err := os.ReadFile(calls + ".rendered"); err == nil {
-		r.render = string(c)
-	}
-	if c, err := os.ReadFile(calls + ".modes"); err == nil {
-		r.modes = string(c)
-	}
-	if strings.Contains(r.out, token) || strings.Contains(r.calls, token) {
-		r.secret = token
-	}
-	return r
-}
-
-func TestFilesBrokerDeployStep(t *testing.T) { forEachEnv(t, checkFilesBrokerDeployStep) }
-
-func checkFilesBrokerDeployStep(t *testing.T, e deployEnv) {
-	step := pipelineStepNamed(t, e.step)
-	wantSecret := map[string]string{"dev": "huddle_go_files_deployer_token", "prod": "huddle_go_prod_files_deployer_token"}[e.name]
-	if got := step.Environment["AGENTS_NAMESPACE"]; got != e.agentsNS {
-		t.Errorf("%s AGENTS_NAMESPACE = %q, want %q", e.step, got, e.agentsNS)
-	}
-	if got := step.Environment["FILES_DEPLOYER"]; got != "system:serviceaccount:"+e.agentsNS+":huddle-files-deployer" {
-		t.Errorf("%s FILES_DEPLOYER = %v", e.step, got)
-	}
-	if got, _ := step.Environment["FILES_DEPLOYER_TOKEN"].(map[string]any); got["from_secret"] != wantSecret {
-		t.Errorf("%s FILES_DEPLOYER_TOKEN = %v, want from_secret %s", e.step, step.Environment["FILES_DEPLOYER_TOKEN"], wantSecret)
-	}
-	apply := "kubectl -n " + e.agentsNS + " apply -f"
-
-	ok := func(t *testing.T, r brokerRun) {
-		t.Helper()
-		if r.exit != 0 || !strings.Contains(r.calls, apply) || !strings.Contains(r.out, "rolled out") || strings.Contains(r.out, "WARNING") {
-			t.Errorf("exit %d, calls %q, out %q: want an apply and a rolled out line", r.exit, r.calls, r.out)
-		}
-	}
-	skipped := func(t *testing.T, r brokerRun, why string) {
-		t.Helper()
-		if r.exit != 0 || strings.Contains(r.calls, " apply ") || !strings.Contains(r.out, why) {
-			t.Errorf("exit %d, calls %q, out %q: want exit 0, no apply and %q", r.exit, r.calls, r.out, why)
-		}
-	}
-	failed := func(t *testing.T, r brokerRun) {
-		t.Helper()
-		if r.exit == 0 || strings.Contains(r.calls, " apply ") {
-			t.Errorf("exit %d, calls %q, out %q: want a failure before any apply", r.exit, r.calls, r.out)
-		}
-	}
-
-	t.Run("healthy", func(t *testing.T) {
-		r := runBroker(t, e, brokerScenario{})
-		ok(t, r)
-		// Rendered by digest, never by tag, and no placeholder left.
-		if !strings.Contains(r.render, "image: registry.example.com:30500/huddle-go-files@"+testDigest) || strings.Contains(r.render, "set-by-pipeline") || strings.Contains(r.render, "huddle-go-files:") {
-			t.Errorf("rendered Deployment image is not the digest: %q", r.render)
-		}
-	})
-	t.Run("every broker kubectl call uses the broker identity", func(t *testing.T) {
-		r := runBroker(t, e, brokerScenario{})
-		for _, line := range strings.Split(strings.TrimSpace(r.calls), "\n") {
-			if !strings.HasPrefix(line, "KUBECONFIG=") || strings.HasPrefix(line, "KUBECONFIG=unset") {
-				t.Errorf("a kubectl call ran under the pod's own identity: %q", line)
-			}
-		}
-		if r.secret != "" {
-			t.Error("the token reached the output or a command line")
-		}
-	})
-	t.Run("the token file and kubeconfig are private", func(t *testing.T) {
-		r := runBroker(t, e, brokerScenario{})
-		if r.modes != "600\n600\n" {
-			t.Errorf("token file and kubeconfig modes = %q, want 600 and 600", r.modes)
-		}
-	})
-	t.Run("no token secret skips with exit 0", func(t *testing.T) {
-		r := runBroker(t, e, brokerScenario{noToken: true})
-		skipped(t, r, "secret in this run; skipping")
-		if r.calls != "" {
-			t.Errorf("kubectl was called without a token: %q", r.calls)
-		}
-	})
-	// The owner created the secret with the placeholder value unset so that
-	// Woodpecker can compile the pipeline before the runbook has run: that
-	// value skips before any kubeconfig or kubectl call. Exact match after
-	// trimming only; anything else is taken as a token and goes on to the
-	// identity check, which a wrong value fails.
-	t.Run("the placeholder unset skips before any kubectl call", func(t *testing.T) {
-		for _, v := range []string{"unset", " unset", "unset\n", "\tunset \r\n", "\n unset\n\n"} {
-			r := runBroker(t, e, brokerScenario{tokenValue: v})
-			skipped(t, r, "is still the placeholder unset")
-			if r.calls != "" || r.modes != "" {
-				t.Errorf("value %q: kubectl was called or a kubeconfig built: calls %q, modes %q", v, r.calls, r.modes)
-			}
-		}
-	})
-	t.Run("an empty value is the no-secret skip, not the placeholder", func(t *testing.T) {
-		r := runBroker(t, e, brokerScenario{emptyToken: true})
-		skipped(t, r, "secret in this run; skipping")
-		if strings.Contains(r.out, "placeholder") || r.calls != "" {
-			t.Errorf("out %q, calls %q: want only the no-secret line and no kubectl", r.out, r.calls)
-		}
-	})
-	t.Run("a value that is not exactly unset is a token", func(t *testing.T) {
-		for _, v := range []string{"unsetx", "xunset", "UNSET", "Unset", "un set", "unset unset", "'unset'"} {
-			r := runBroker(t, e, brokerScenario{tokenValue: v})
-			if strings.Contains(r.out, "placeholder") || !strings.Contains(r.calls, "auth whoami") {
-				t.Errorf("value %q: out %q, calls %q: want it used as a token", v, r.out, r.calls)
-			}
-			if r.exit != 0 || !strings.Contains(r.out, "rolled out") {
-				t.Errorf("value %q: exit %d, out %q: the fake cluster accepts any token, want a rollout", v, r.exit, r.out)
-			}
-		}
-	})
-	t.Run("the wrong identity fails", func(t *testing.T) {
-		for _, who := range []string{"system:serviceaccount:woodpecker:huddle-go-deployer", "system:anonymous", "system:serviceaccount:" + e.agentsNS + ":huddle-files-deployer2"} {
-			r := runBroker(t, e, brokerScenario{who: who})
-			failed(t, r)
-		}
-		failed(t, runBroker(t, e, brokerScenario{who: "nobody"}))
-	})
-	t.Run("deployment absent (NotFound) skips with exit 0", func(t *testing.T) {
-		for _, msg := range []string{`Error from server (NotFound): deployments.apps "huddle-files" not found`, "Error: deployments.apps not found"} {
-			skipped(t, runBroker(t, e, brokerScenario{getErr: msg}), "does not exist yet; skipping")
-		}
-	})
-	t.Run("identity not installed (Forbidden) skips with exit 0, worded as such", func(t *testing.T) {
-		skipped(t, runBroker(t, e, brokerScenario{getErr: `Error from server (Forbidden): deployments.apps "huddle-files" is forbidden`}), "RBAC is not installed yet; skipping")
-	})
-	t.Run("any other error fails the step", func(t *testing.T) {
-		for _, msg := range []string{"Unable to connect to the server: dial tcp: connection refused", "error: You must be logged in to the server (Unauthorized)", "Error from server (InternalError): boom", "the server was unable to return a response in the time allotted"} {
-			r := runBroker(t, e, brokerScenario{getErr: msg})
-			failed(t, r)
-			if !strings.Contains(r.out, "get deployment huddle-files failed") {
-				t.Errorf("error %q: out %q", msg, r.out)
-			}
-		}
-	})
-	// IMM-2425 merged the API's broker client, so once the deployer is set up
-	// (every earlier state skips) a rollout that does not finish fails.
-	t.Run("rollout never finishes fails the step", func(t *testing.T) {
-		for _, status := range []string{",,,,", "3,2,1,1,1", "3,3,1,0,1", "3,3,0,0,0", "3,3,1,1,2"} {
-			r := runBroker(t, e, brokerScenario{status: status})
-			if r.exit == 0 || !strings.Contains(r.calls, apply) || !strings.Contains(r.out, "did not finish rolling out in 120s") || strings.Contains(r.out, "rolled out\n") {
-				t.Errorf("status %q: exit %d, out %q: want a failure after the apply", status, r.exit, r.out)
-			}
-		}
-	})
-	t.Run("a failed apply fails the step", func(t *testing.T) {
-		if r := runBroker(t, e, brokerScenario{applyFails: true}); r.exit == 0 {
-			t.Errorf("exit 0 with a failing apply, out %q", r.out)
-		}
-	})
-	t.Run("a malformed digest is refused", func(t *testing.T) {
-		for _, bad := range []string{"sha256:abc", "latest", "sha256:" + strings.Repeat("G", 64), "sha256:" + strings.Repeat("a", 65), "md5:" + strings.Repeat("a", 32)} {
-			r := runBroker(t, e, brokerScenario{badDigest: bad})
-			if e.name == "dev" {
-				failed(t, r) // build-files should never leave one
-			} else {
-				skipped(t, r, "no digest pinned") // prod: only well-formed lines count as a pin
-			}
-		}
-	})
-	if e.name == "dev" {
-		t.Run("dev needs the digest build-files left", func(t *testing.T) {
-			r := runBroker(t, e, brokerScenario{noDigest: true})
-			// With no file at all the block cannot know what to run.
-			if r.exit == 0 || strings.Contains(r.calls, " apply ") {
-				t.Errorf("exit %d, calls %q, out %q: want failure", r.exit, r.calls, r.out)
-			}
-		})
-	}
-	if e.name == "prod" {
-		t.Run("no pinned digest skips", func(t *testing.T) {
-			skipped(t, runBroker(t, e, brokerScenario{noDigest: true}), "no digest pinned in deploy/prod/files-broker.digest; skipping")
-		})
-		t.Run("a pinned digest missing in the registry skips", func(t *testing.T) {
-			skipped(t, runBroker(t, e, brokerScenario{registry: "404"}), "leaving the broker as it is")
-		})
-	}
-}
-
-// TestBuildFilesRecordsTheDigest pins what makes dev's digest trustworthy: it
+// TestBuildFilesRecordsTheDigest pins what makes the chart's files digest trustworthy: it
 // is measured by the main-push build step that pushed the image, taken from
 // buildkit's own metadata and validated, and left in the workspace for
-// deploy-dev (which depends on that step).
+// publish-charts (which depends on that step).
 func TestBuildFilesRecordsTheDigest(t *testing.T) {
 	step := pipelineStepNamed(t, "build-files")
 	cmds := strings.Join(step.Commands, "\n")
@@ -715,8 +324,8 @@ func TestBuildFilesRecordsTheDigest(t *testing.T) {
 			t.Errorf("build-files commands are missing %q", w)
 		}
 	}
-	if !slices.Contains(pipelineStepNamed(t, "deploy-dev").DependsOn, "build-files") {
-		t.Error("deploy-dev does not depend on build-files")
+	if !slices.Contains(pipelineStepNamed(t, "publish-charts").DependsOn, "build-files") {
+		t.Error("publish-charts does not depend on build-files")
 	}
 	// The sed that reads the digest out of buildkit's metadata, run on a
 	// sample of its format.
@@ -727,64 +336,34 @@ func TestBuildFilesRecordsTheDigest(t *testing.T) {
 	}
 }
 
-// TestProdDigestPin pins the file prod renders its broker image from: only
-// comment lines and at most one well-formed digest.
-func TestProdDigestPin(t *testing.T) {
-	digests := 0
-	for _, line := range strings.Split(mustRead(t, "deploy/prod/files-broker.digest"), "\n") {
-		switch {
-		case line == "" || strings.HasPrefix(line, "#"):
-		case regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(line):
-			digests++
-		default:
-			t.Errorf("deploy/prod/files-broker.digest holds %q: only comments and one sha256 digest are allowed", line)
-		}
-	}
-	if digests > 1 {
-		t.Errorf("%d digests pinned, want at most 1", digests)
-	}
-	if strings.Contains(strings.Join(pipelineStepNamed(t, "deploy-prod").Commands, "\n"), "files-broker.digest") == false {
-		t.Error("deploy-prod does not read the pin")
-	}
-}
-
 // TestOldDeployerHasNoRightInTheAgentsNamespace: the deployer any pipeline can
 // name (rbac.yaml) must hold no binding in the agents namespace, in any
-// manifest of the environment. This is the grant that was removed.
+// object either chart renders for the environment. This is the grant that was removed.
 func TestOldDeployerHasNoRightInTheAgentsNamespace(t *testing.T) {
 	forEachEnv(t, checkNoOldDeployerGrant)
 }
 
 func checkNoOldDeployerGrant(t *testing.T, e deployEnv) {
-	files, err := filepath.Glob(e.dir + "/*.yaml")
+	objs, err := envObjects(e.name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checked := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "-sealed.yaml") {
+	for _, m := range objs {
+		kind, _ := m["kind"].(string)
+		if kind != "RoleBinding" && kind != "ClusterRoleBinding" {
 			continue
 		}
-		data := mustRead(t, f)
-		// Every RoleBinding or ClusterRoleBinding, decoded generically.
-		for _, d := range decodeAll(t, f) {
-			m, _ := d.(map[string]any)
-			kind, _ := m["kind"].(string)
-			if kind != "RoleBinding" && kind != "ClusterRoleBinding" {
-				continue
-			}
-			checked++
-			md, _ := m["metadata"].(map[string]any)
-			ns, _ := md["namespace"].(string)
-			subs, _ := m["subjects"].([]any)
-			for _, s := range subs {
-				sm, _ := s.(map[string]any)
-				if sm["name"] == e.deployer && (kind == "ClusterRoleBinding" || ns == e.agentsNS) {
-					t.Errorf("%s: %s %v binds %s, which any pipeline can name, in %s", f, kind, md["name"], e.deployer, e.agentsNS)
-				}
+		checked++
+		md, _ := m["metadata"].(map[string]any)
+		ns, _ := md["namespace"].(string)
+		subs, _ := m["subjects"].([]any)
+		for _, s := range subs {
+			sm, _ := s.(map[string]any)
+			if sm["name"] == e.deployer && (kind == "ClusterRoleBinding" || ns == e.agentsNS) {
+				t.Errorf("%s: %s %v binds %s, which any pipeline can name, in %s", e.name, kind, md["name"], e.deployer, e.agentsNS)
 			}
 		}
-		_ = data
 	}
 	if checked == 0 {
 		t.Fatal("found no RoleBinding at all; the scan is vacuous")

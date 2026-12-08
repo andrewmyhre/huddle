@@ -1,0 +1,69 @@
+# Narrows what the API's ServiceAccount (api-rbac.yaml) may do with
+# PersistentVolumeClaims: RBAC cannot pin per-project names, so on its own
+# the Role would let anything running as huddle-go-api create or delete ANY
+# claim in {{ .Values.appNamespace }}, Postgres's included. This policy denies every
+# claim create or delete by that ServiceAccount unless the claim is a
+# project claim: named project-<uuid>-files, project-<uuid>-sessions or project-<uuid>-vol-<name> (IMM-3027), with
+# label huddle-go/project equal to that uuid. For a delete the stored claim
+# (oldObject) is checked, so the label cannot be forged by the request.
+#
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand). Sync wave -1: Argo applies it before
+# api-rbac.yaml, so the API's ServiceAccount never has the right unconstrained.
+# TestAPIClaimPolicy in pipeline_deploy_test.go pins the match and the binding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Values.policyPrefix }}-project-claims
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: {{ .Values.appNamespace }} }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, DELETE]
+        resources: [persistentvolumeclaims]
+  matchConditions:
+    - name: requester-is-huddle-go-api
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Values.appNamespace }}:huddle-go-api'
+  variables:
+    - name: claim
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    # IMM-3027: the same allow-list as agents-policy.yaml.
+    - name: allowedVolumeClasses
+      expression: "['longhorn']"
+  validations:
+    - expression: |-
+        variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions|vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?)$') &&
+        has(variables.claim.metadata.labels) &&
+        'huddle-go/project' in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels['huddle-go/project'] == variables.claim.metadata.name.substring(8, 44)
+      messageExpression: |-
+        'huddle-go-api may only ' + request.operation.lowerAscii() +
+        ' project claims (project-<uuid>-files, -sessions or -vol-<name>, labelled huddle-go/project=<uuid>), not ' +
+        variables.claim.metadata.name
+      reason: Forbidden
+    # Create only: a project volume's class is on the allow-list (IMM-3027).
+    - expression: |-
+        request.operation != 'CREATE' || !variables.claim.metadata.name.contains('-vol-') || (
+          has(object.spec.storageClassName) &&
+          object.spec.storageClassName in variables.allowedVolumeClasses)
+      message: a project volume claim must use an allowed storage class
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Values.policyPrefix }}-project-claims
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  policyName: {{ .Values.policyPrefix }}-project-claims
+  validationActions: [Deny]

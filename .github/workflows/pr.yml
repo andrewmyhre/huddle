@@ -122,6 +122,9 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.20.0
       - name: Start test services
         run: sh scripts/ci-actions-services.sh
       - name: Run
@@ -278,3 +281,26 @@ jobs:
           pnpm typecheck
           pnpm run test --maxWorkers=2
           pnpm build
+
+  # IMM-3121: the install check IMM-3118 asked for. Both charts go into an
+  # empty kind cluster (Kubernetes 1.33, where ValidatingAdmissionPolicy is
+  # GA) and the job fails unless the API server admits every object. Pods are
+  # not required to run (scripts/ci-kind-install.sh says why).
+  chart-install:
+    name: chart-install
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.20.0
+      - uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+        with:
+          node_image: kindest/node:v1.33.1
+          cluster_name: chart-install
+      - name: Install both charts
+        run: sh scripts/ci-kind-install.sh

@@ -25,7 +25,7 @@ import { chooseSession } from './session.js';
 import { BranchWatcher } from './branch.js';
 import { GOAL_STOP_LIMIT_ENV, GoalEnforcer, goalStopLimit, parseGoalEnv, SESSION_GOAL_ENV, type GoalSpec } from './goal.js';
 import { cloneRepos, describeRepos, parseRepoClones, repoSection, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
-import { createWorktree, endWorktree, reportSharedEarly } from './worktree.js';
+import { claimHeartbeat, createWorktree, endWorktree, reportSharedEarly, sweepWorktrees } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
 import { GoalOutcomeSchema, GoalProposalSchema, WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
 import { dispatchHandlers, helloCapabilities, mcpHandlers, promptHandler, runnerOptions, skillHandlers } from './wiring.js';
@@ -103,11 +103,17 @@ async function main(): Promise<number> {
   // repository (IMM-2656); otherwise it shares the parent's directory.
   // A child that could not get one says why (IMM-2935), sent as soon as the stream is up.
   let sharedReason = '';
+  // Worktrees left by hard-killed children (IMM-2660); best effort, never blocks.
+  // Claim this id first, so a sibling's sweep sees a resumed child as live.
+  const stopHeartbeat = config.worktreeId ? await claimHeartbeat(config.workdir, config.worktreeId, report) : () => undefined;
+  const swept = await sweepWorktrees(config.workdir, { onError: report, selfId: config.worktreeId });
+  for (const k of swept.kept) report(new Error(`worktree: kept ${k.path} (${k.branch}) from a sub-agent that ended without cleanup: ${k.reason}`));
   const worktree = config.worktreeId
     ? await createWorktree(config.workdir, config.worktreeId, { onError: report, onShared: (r) => (sharedReason = r) })
     : undefined;
   // In the matching subfolder when the workspace is below the repository's root.
   if (worktree) config.workdir = worktree.cwd;
+  if (!worktree) stopHeartbeat(); // shared workspace: nothing to protect
   // Before the hub connects, so the first prompt (sent on Hello) runs in the
   // right session.
   const session = await chooseSession(config.sessionId, config.workdir, report);
@@ -277,7 +283,10 @@ async function main(): Promise<number> {
           ),
         { onError: report },
       );
-    } else if (config.worktreeId) {
+    }
+    // After endWorktree: a SIGKILL during it must still leave a heartbeat to sweep.
+    stopHeartbeat();
+    if (!worktree && config.worktreeId) {
       // Told to make one, and shared the workspace instead.
       hub.sendWorktreeReport(create(WorktreeReportSchema, { state: 'shared' }));
     }

@@ -1,0 +1,40 @@
+# IMM-3120: the platform's own version, readable by the app. The api reads this
+# ConfigMap at startup and refuses to run when the version is lower than
+# platform.minVersion of the huddle chart, so the app never runs ahead of the
+# platform it needs. The Role lets the api's ServiceAccount get this one
+# ConfigMap and nothing else. Rendered in each app namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: huddle-go-platform
+  namespace: {{ .Values.appNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+data:
+  version: {{ .Chart.Version | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-go-platform-version-reader
+  namespace: {{ .Values.appNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [huddle-go-platform]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-go-platform-version-reader
+  namespace: {{ .Values.appNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-go-platform-version-reader
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-api
+    namespace: {{ .Values.appNamespace }}

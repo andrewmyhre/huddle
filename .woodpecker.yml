@@ -38,13 +38,9 @@
 # the build and deploy steps that carry one come after them.
 # pipeline_test.go pins all of this.
 #
-# The workflow also runs on a manual event for main (IMM-2226), fired by a
-# human from the Woodpecker UI, and then only deploy-prod runs: the check
-# steps carry `when:` for push, and the build-* and
-# deploy-dev steps for a push to main, so none of them runs on a manual
-# event. deploy-prod builds nothing; it deploys the latest build that reached
-# dev (the commit and digests the last main push recorded), whatever commit
-# the manual run was started on, and refuses to start if any image is missing.
+# There is no deploy step (IMM-3126): dev and prod deploy through ArgoCD, which
+# follows the charts publish-charts pushes (docs/deploy-config.md). The
+# workflow runs on pushes to main only; nothing here applies to a cluster.
 #
 # The shared ci-cache volume (IMM-2160) filled up and failed every Go step in
 # setup (IMM-2411). Every step that mounts it runs scripts/ci-cache-guard.sh as
@@ -58,16 +54,8 @@
 when:
   - event: push
     branch: main
-  - event: manual
-    branch: main
 
-# IMM-2827: deploy-prod checks out the recorded commit, an ancestor of the
-# manual run's commit, so the manual clone needs main's history. Woodpecker's
-# default clone (this image, `depth: 0`) is partial, which plugin-git turns
-# into depth 1, and the repository is private, so no later step could fetch
-# more. The push clone is that default spelled out; only the
-# manual clone sets `partial: false`, which fetches the run's commit with
-# every ancestor. pipeline_test.go (TestCloneKeepsHistoryForManual) pins it.
+# The push clone is Woodpecker's default spelled out (pipeline_test.go pins it).
 clone:
   - name: clone
     image: docker.io/woodpeckerci/plugin-git:2.12.1
@@ -75,13 +63,6 @@ clone:
       depth: 0
     when:
       - event: push
-  - name: clone-history
-    image: docker.io/woodpeckerci/plugin-git:2.12.1
-    settings:
-      depth: 0
-      partial: false
-    when:
-      - event: manual
 
 steps:
   # IMM-2525: the Go tests run as four steps side by side so no one of them
@@ -96,7 +77,6 @@ steps:
   - name: test-db-1
     image: golang:1.26
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -136,7 +116,6 @@ steps:
   - name: test-db-2
     image: golang:1.26
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -222,6 +201,9 @@ steps:
     commands:
       - sh scripts/ci-cache-guard.sh
       - for v in HUDDLE_TEST_DATABASE_URL HUDDLE_TEST_REDIS_ADDR HUDDLE_TEST_REDIS_PASSWORD; do eval "test -n \"\$$v\"" || { echo "$v is not set; add it as a Woodpecker repo secret" >&2; exit 1; }; done
+      # The chart tests (chart_*_test.go) run `helm template`; helm is a Go
+      # program, so build the pinned version beside the go cache (IMM-3118).
+      - export GOBIN=/ci-cache/tools/helm-v3.20.0 && export PATH="$GOBIN:$PATH" && { [ -x "$GOBIN/helm" ] || go install helm.sh/helm/v3/cmd/helm@v3.20.0; } && helm version --short
       - go test -timeout 20m $(go list ./... | grep -v -e '/db$' -e '/server$')
 
   # The -race build of package db and its dependencies is compiled from cold
@@ -257,7 +239,6 @@ steps:
   - name: lint
     image: golang:1.26
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -345,7 +326,6 @@ steps:
   - name: ui-test-1
     image: node:22.23.4-bookworm
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -374,7 +354,6 @@ steps:
   - name: ui-test-2
     image: node:22.23.4-bookworm
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -398,7 +377,6 @@ steps:
   - name: ui-check
     image: node:22.23.4-bookworm
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -426,7 +404,6 @@ steps:
   - name: harness-claude
     image: node:22.23.4-bookworm
     depends_on: []
-    # Not on a manual event: that run is deploy-prod alone (see the top).
     when:
       - event: push
     backend_options:
@@ -481,7 +458,7 @@ steps:
       - |
         set -eu
         case "$${REGISTRY:-}" in
-          ""|unset) echo "build-api: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
+          ""|unset) echo "build-api: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push events only (docs/deploy-config.md)" >&2; exit 1 ;;
         esac
         IMAGE="$${REGISTRY}/huddle-go-api:$${CI_COMMIT_SHA}"
         buildctl --addr "$${BUILDKIT_HOST}" build \
@@ -492,7 +469,7 @@ steps:
           --opt target=runtime \
           --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
           --metadata-file /tmp/image.json
-        # The digest buildkit pushed, measured here and handed to deploy-dev
+        # The digest buildkit pushed, measured here and handed to publish-charts
         # through the workspace (IMM-2444). Deploys use this digest, never
         # the tag: the registry takes a push from any pipeline, so a tag can
         # be re-pushed to other content.
@@ -528,7 +505,7 @@ steps:
       - |
         set -eu
         case "$${REGISTRY:-}" in
-          ""|unset) echo "build-ui: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
+          ""|unset) echo "build-ui: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push events only (docs/deploy-config.md)" >&2; exit 1 ;;
         esac
         IMAGE="$${REGISTRY}/huddle-go-ui:$${CI_COMMIT_SHA}"
         buildctl --addr "$${BUILDKIT_HOST}" build \
@@ -539,7 +516,7 @@ steps:
           --opt target=runtime \
           --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
           --metadata-file /tmp/image.json
-        # The digest buildkit pushed, measured here and handed to deploy-dev
+        # The digest buildkit pushed, measured here and handed to publish-charts
         # through the workspace (IMM-2444). Deploys use this digest, never
         # the tag: the registry takes a push from any pipeline, so a tag can
         # be re-pushed to other content.
@@ -575,7 +552,7 @@ steps:
       - |
         set -eu
         case "$${REGISTRY:-}" in
-          ""|unset) echo "build-harness-claude: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
+          ""|unset) echo "build-harness-claude: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push events only (docs/deploy-config.md)" >&2; exit 1 ;;
         esac
         IMAGE="$${REGISTRY}/huddle-go-harness-claude:$${CI_COMMIT_SHA}"
         buildctl --addr "$${BUILDKIT_HOST}" build \
@@ -586,7 +563,7 @@ steps:
           --opt target=runtime \
           --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
           --metadata-file /tmp/image.json
-        # The digest buildkit pushed, measured here and handed to deploy-dev
+        # The digest buildkit pushed, measured here and handed to publish-charts
         # through the workspace (IMM-2444). Deploys use this digest, never
         # the tag: the registry takes a push from any pipeline, so a tag can
         # be re-pushed to other content.
@@ -602,8 +579,8 @@ steps:
   # an init container copies into a catalog image pod, epic IMM-3084) from
   # deploy/harness-cli.Dockerfile and pushes huddle-go-harness-cli:<commit>.
   # Same as build-harness-claude: the digest buildkit pushed is recorded for
-  # deploy-dev, which renders it into HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE
-  # and records it for deploy-prod. It runs after build-harness-claude so the two
+  # publish-charts, which bakes it into the chart's harnessCli.image.digest
+  # default (which sets HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE). It runs after build-harness-claude so the two
   # builds do not share the buildkit daemon's memory.
   - name: build-harness-cli
     image: moby/buildkit:v0.28.1
@@ -629,7 +606,7 @@ steps:
       - |
         set -eu
         case "$${REGISTRY:-}" in
-          ""|unset) echo "build-harness-cli: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
+          ""|unset) echo "build-harness-cli: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push events only (docs/deploy-config.md)" >&2; exit 1 ;;
         esac
         IMAGE="$${REGISTRY}/huddle-go-harness-cli:$${CI_COMMIT_SHA}"
         buildctl --addr "$${BUILDKIT_HOST}" build \
@@ -639,7 +616,7 @@ steps:
           --opt filename=harness-cli.Dockerfile \
           --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
           --metadata-file /tmp/image.json
-        # The digest buildkit pushed, measured here and handed to deploy-dev
+        # The digest buildkit pushed, measured here and handed to publish-charts
         # through the workspace, as in build-harness-claude: deploys use this
         # digest, never the tag.
         DIGEST=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' /tmp/image.json)
@@ -653,7 +630,7 @@ steps:
   # build-files (IMM-2421) pushes the cmd/huddle-files broker image, tagged
   # with the commit like the other images, from deploy/files.Dockerfile. Like
   # the other build-* steps (IMM-2531) it has `depends_on: []` and runs beside
-  # the checks; deploy-dev waits for it. Main only; pipeline_test.go pins the
+  # the checks; publish-charts waits for it. Main only; pipeline_test.go pins the
   # filter, the depends_on and the Dockerfile.
   - name: build-files
     image: moby/buildkit:v0.28.1
@@ -679,7 +656,7 @@ steps:
       - |
         set -eu
         case "$${REGISTRY:-}" in
-          ""|unset) echo "build-files: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
+          ""|unset) echo "build-files: REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push events only (docs/deploy-config.md)" >&2; exit 1 ;;
         esac
         IMAGE="$${REGISTRY}/huddle-go-files:$${CI_COMMIT_SHA}"
         buildctl --addr "$${BUILDKIT_HOST}" build \
@@ -690,7 +667,7 @@ steps:
           --opt target=runtime \
           --output type=image,name=$${IMAGE},push=true,registry.insecure=true \
           --metadata-file /tmp/files-image.json
-        # The digest buildkit pushed, measured here and handed to deploy-dev
+        # The digest buildkit pushed, measured here and handed to publish-charts
         # through the workspace. Deploys use this digest, never the tag.
         DIGEST=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' /tmp/files-image.json)
         if ! printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
@@ -700,58 +677,18 @@ steps:
         printf '%s\n' "$${DIGEST}" > .files-image-digest
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-files@$${DIGEST}"
 
-  # deploy-dev applies the app manifests (deploy/dev/api.yaml, ui.yaml and
-  # ingress.yaml, nothing else) to huddle-go-dev with the images build-api
-  # and build-ui just pushed, so env, spec and routing changes reach dev on
-  # merge, in one rollout. It also waits for build-harness-claude, because
-  # api.yaml names that commit's harness image for conversations. The
-  # images are rendered into temporary copies first: the placeholder digest
-  # is never applied. It then waits for both
-  # rollouts and fails unless the API's /health and the UI's / answer 200
-  # through the in-cluster Services. Main only; pipeline_test.go pins the
-  # filter, the depends_on and the file list.
-  #
-  # IMM-2444: the images are named by DIGEST, never by tag. The registry is
-  # plain HTTP and takes a push from any pipeline, a pull request's included,
-  # so a tag (even a commit's) can be re-pushed to other content. Each
-  # build-* step measures the digest buildkit pushed and leaves it in the
-  # workspace; this step renders `repo@sha256:<digest>`, which only the
-  # content it names can satisfy. Once the rollout and smoke checks pass it
-  # records the commit and the three digests in ConfigMap
-  # huddle-go-image-digests, which deploy-prod reads. The record is only as
-  # trustworthy as the dev deployer token that writes it: that token is a
-  # push-event secret (a branch push can ask for it) and is readable by the
-  # cluster's Secret readers, so a forged record is possible for them
-  # (deploy/dev/README.md, "Deploy by digest").
-  #
-  # And it names no ServiceAccount. The agent lets any step of any repo name
-  # any ServiceAccount in `woodpecker`, so a deployer there is anyone's, a
-  # pull request's included. The step runs as the namespace default, which
-  # has no rights, and authenticates kubectl with the token of
-  # huddle-go-dev/huddle-go-deployer from the repo secret
-  # huddle_go_deployer_token, which must be limited to the push event
-  # (deploy/dev/README.md): a pull request's pipeline is never given it.
-  # The token goes into a 0600 file named by a kubeconfig (tokenFile), so it
-  # is never on a command line or in the log. `kubectl auth whoami` then
-  # fails the step unless kubectl really is the deployer. An empty value or
-  # the placeholder `unset` fails the step: it is the only way the app
-  # reaches dev, so a missing token is an error, not a skip.
-  #
-  # Namespace, RBAC, Postgres, Redis and the sealed secrets are never applied
-  # here; they stay one-time admin applies (deploy/dev/README.md).
-  #
-  # One more apply, last (IMM-2423): deploy/dev/files-broker.yaml,
-  # the files broker's Deployment in the agents namespace, by the digest
-  # build-files recorded, under its own ServiceAccount's token
-  # (huddle_go_files_deployer_token), never the deployer's. It is skipped
-  # (exit 0) only when there is no token, the token is the placeholder
-  # `unset`, the Deployment does not exist, or the account's RBAC is not
-  # installed; any other error fails, and so does a rollout that does not
-  # finish.
-  - name: deploy-dev
-    image: alpine/k8s:1.37.1
-    # Every check and every build, so a red test still blocks the deploy
-    # now that the builds start beside the checks (IMM-2531).
+  # IMM-3121: publish both charts to the in-cluster OCI registry
+  # (docs/deploy-config.md, "Chart publishing"). Main push only: prod moves by
+  # bumping the pinned chart version in the homelab repo, never by publishing.
+  # Versions are
+  # <Chart.yaml major>.<minor>.<CI_PIPELINE_NUMBER>. The digests the build-*
+  # steps measured in this pipeline become the packaged values.yaml defaults,
+  # so a chart version installed with no overrides runs the images built with
+  # it. This step only publishes: ArgoCD deploys dev and prod from the published
+  # charts (IMM-3126 removed the kubectl deploy steps). scripts/publish-charts.sh holds the logic and
+  # pipeline_test.go pins this step.
+  - name: publish-charts
+    image: golang:1.26
     depends_on: [test, test-db-1, test-db-2, test-server-1, test-server-2, test-race, lint, sqlc-drift, ui-test-1, ui-test-2, ui-check, harness-claude, build-api, build-ui, build-harness-claude, build-harness-cli, build-files]
     when:
       - event: push
@@ -764,690 +701,18 @@ steps:
             memory: 128Mi
           limits:
             cpu: "500m"
-            memory: 256Mi
+            memory: 512Mi
     environment:
       REGISTRY:
         from_secret: huddle_go_registry
-      NAMESPACE: huddle-go-dev
-      AGENTS_NAMESPACE: huddle-go-agents
-      HUDDLE_HOST_IP:
-        from_secret: huddle_go_host_ip
-      HUDDLE_NODE_CIDRS:
-        from_secret: huddle_go_node_cidrs
-      HUDDLE_PROVIDER_IP:
-        from_secret: huddle_go_provider_ip
-      HUDDLE_ADMIN_SUB:
-        from_secret: huddle_go_admin_sub
-      HUDDLE_ATTACHMENT_ORIGINS:
-        from_secret: huddle_go_attachment_origins
-      FILES_DEPLOYER: system:serviceaccount:huddle-go-agents:huddle-files-deployer
-      FILES_DEPLOYER_TOKEN:
-        from_secret: huddle_go_files_deployer_token
-      DEPLOYER: system:serviceaccount:huddle-go-dev:huddle-go-deployer
-      DEV_DEPLOYER_TOKEN:
-        from_secret: huddle_go_deployer_token
+      # The same caches as the test step, so a cold `go install helm` does
+      # not compile uncached inside the memory limit.
+      GOCACHE: /ci-cache/go-build
+      GOMODCACHE: /ci-cache/go-mod
+    volumes:
+      - ci-cache:/ci-cache
     commands:
-      - |
-        set +x
-        set -eu
-        DPH="$${DEV_DEPLOYER_TOKEN:-}"
-        DPH="$${DPH#"$${DPH%%[![:space:]]*}"}"
-        DPH="$${DPH%"$${DPH##*[![:space:]]}"}"
-        if [ -z "$${DPH}" ] || [ "$${DPH}" = unset ]; then
-          echo "DEV_DEPLOYER_TOKEN is empty or the placeholder unset: set repo secret huddle_go_deployer_token to the deployer's token, push event only (deploy/dev/README.md)" >&2
-          exit 1
-        fi
-        unset DPH
-        umask 077
-        KDIR=$(mktemp -d)
-        printf '%s' "$${DEV_DEPLOYER_TOKEN}" > "$${KDIR}/token"
-        unset DEV_DEPLOYER_TOKEN
-        cat > "$${KDIR}/config" <<EOF
-        apiVersion: v1
-        kind: Config
-        clusters:
-          - name: in-cluster
-            cluster:
-              server: https://kubernetes.default.svc.cluster.local:443
-              certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-        users:
-          - name: deployer
-            user:
-              tokenFile: $${KDIR}/token
-        contexts:
-          - name: dev
-            context: { cluster: in-cluster, user: deployer, namespace: $${NAMESPACE} }
-        current-context: dev
-        EOF
-        export KUBECONFIG="$${KDIR}/config"
-        WHO=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')
-        if [ "$${WHO}" != "$${DEPLOYER}" ]; then
-          echo "auth: kubectl is $${WHO:-nobody}, want $${DEPLOYER}" >&2
-          exit 1
-        fi
-        echo "auth: kubectl is $${WHO}"
-        TAG="$${CI_COMMIT_SHA}"
-        # The digests the build-* steps measured in this same pipeline.
-        API_DIGEST=$(cat .api-image-digest || true)
-        UI_DIGEST=$(cat .ui-image-digest || true)
-        HARNESS_DIGEST=$(cat .harness-image-digest || true)
-        CLI_DIGEST=$(cat .harness-cli-image-digest || true)
-        # The catalog images (IMM-3091): huddle-containers builds them and
-        # pushes each type as the floating tag huddle-go-harness-<type>:main.
-        # This step asks the registry what each :main is now and renders the
-        # digest, never the tag, as type=reference pairs for api.yaml
-        # (HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES) and the record prod reads.
-        # A type whose :main does not resolve keeps its entry from the last
-        # recorded dev deploy (the `types` value of ConfigMap
-        # huddle-go-image-digests, which deploy-prod reads too), with a
-        # warning; only a type with no recorded entry either fails the deploy.
-        # A new type in huddle-containers must be added to CATALOG_TYPES
-        # (docs/harness-images.md).
-        CATALOG_TYPES="browser coding media ops"
-        PREV_TYPES=""
-        PERR=$(mktemp)
-        if ! PREV_TYPES=$(kubectl -n "$${NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.types}' 2>"$${PERR}"); then
-          echo "type images: warning: could not read the recorded types from configmap huddle-go-image-digests ($(cat "$${PERR}")); no fallback" >&2
-          PREV_TYPES=""
-        fi
-        rm -f "$${PERR}"
-        MACCEPT='Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
-        HDRS=$(mktemp)
-        TYPE_IMAGES=""
-        for T in $${CATALOG_TYPES}; do
-          URL="http://$${REGISTRY}/v2/huddle-go-harness-$${T}/manifests/main"
-          # HEAD first; a registry that gives no digest on HEAD gets a GET.
-          TD=""
-          for M in -I -G; do
-            : > "$${HDRS}"
-            CODE=$(curl -sS $${M} -o /dev/null -D "$${HDRS}" -w '%{http_code}' --max-time 10 --retry 3 --retry-delay 2 -H "$${MACCEPT}" "$${URL}" || true)
-            TD=$(tr -d '\r' < "$${HDRS}" | sed -n 's/^[Dd][Oo][Cc][Kk][Ee][Rr]-[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Dd][Ii][Gg][Ee][Ss][Tt]:[[:space:]]*//p' | tail -n 1)
-            if [ "$${CODE}" = 200 ] && [ -n "$${TD}" ]; then
-              break
-            fi
-          done
-          # grep matches per line, so the length closes a second line.
-          if [ "$${CODE}" = 200 ] && printf '%s' "$${TD}" | grep -Eq '^sha256:[0-9a-f]{64}$' && [ "$${#TD}" -eq 71 ]; then
-            echo "type images: huddle-go-harness-$${T}:main is $${TD}"
-            ENTRY="$${T}=$${REGISTRY}/huddle-go-harness-$${T}@$${TD}"
-          else
-            # The last recorded entry for this type, held to the same
-            # digest format as a resolved one.
-            ENTRY=$(printf '%s\n' "$${PREV_TYPES}" | tr ',' '\n' | grep -E "^$${T}=" | tail -n 1 || true)
-            if ! printf '%s' "$${ENTRY}" | grep -Eq "^$${T}=$${REGISTRY}/huddle-go-harness-$${T}@sha256:[0-9a-f]{64}$"; then
-              echo "type images: $${REGISTRY}/huddle-go-harness-$${T}:main did not resolve to a digest (HTTP $${CODE:-nothing}, digest $${TD:-none}) and the last dev deploy recorded no valid entry for $${T} ($${ENTRY:-none}); huddle-containers must have pushed it (docs/harness-images.md)" >&2
-              exit 1
-            fi
-            echo "type images: warning: $${REGISTRY}/huddle-go-harness-$${T}:main did not resolve to a digest (HTTP $${CODE:-nothing}, digest $${TD:-none}); keeping the last recorded $${ENTRY}" >&2
-          fi
-          TYPE_IMAGES="$${TYPE_IMAGES:+$${TYPE_IMAGES},}$${ENTRY}"
-        done
-        rm -f "$${HDRS}"
-        TYPE_RE="[a-z0-9]+(-[a-z0-9]+)*=$${REGISTRY}/huddle-go-harness-[a-z0-9]+(-[a-z0-9]+)*@sha256:[0-9a-f]{64}"
-        # grep matches per line, so a second line would pass behind a good first.
-        if ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$" || [ "$(printf '%s' "$${TYPE_IMAGES}" | wc -l)" -ne 0 ]; then
-          echo "type images: the resolved type=reference list is malformed ($${TYPE_IMAGES})" >&2
-          exit 1
-        fi
-        # The CLI digest is required, not optional (IMM-3091): the catalog
-        # images run only with the harness CLI injected (IMM-3112), so this
-        # check is their guard too.
-        for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do
-          # grep matches per line, so a value with an extra line would pass
-          # it alone: the length (sha256: plus 64 hex) closes that.
-          if ! printf '%s' "$${D}" | grep -Eq '^sha256:[0-9a-f]{64}$' || [ "$${#D}" -ne 71 ]; then
-            echo "digest: a build step left no valid image digest ($${D:-empty})" >&2
-            exit 1
-          fi
-        done
-        OUT=$(mktemp -d)
-        # The deploy-time values (IMM-2829): the manifests carry
-        # HUDDLE_* placeholders, and scripts/render-deploy.sh fills them
-        # from this step's environment (the huddle_go_* repo secrets) and
-        # fails on any that is empty or the placeholder `unset`, so an empty
-        # registry or admin subject is never applied.
-        export HUDDLE_REGISTRY="$${REGISTRY}"
-        SRCD=$(mktemp -d)
-        for F in api ui ingress; do
-          sh scripts/render-deploy.sh "deploy/dev/$${F}.yaml" "$${SRCD}/$${F}.yaml"
-        done
-        sed -e "s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#" \
-            -e "s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#" \
-            -e "s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#" \
-            -e "s#types-set-by-pipeline#$${TYPE_IMAGES}#" \
-            "$${SRCD}/api.yaml" > "$${OUT}/api.yaml"
-        sed "s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#" "$${SRCD}/ui.yaml" > "$${OUT}/ui.yaml"
-        cp "$${SRCD}/ingress.yaml" "$${OUT}/ingress.yaml"
-        # The render must have hit every image and left no placeholder.
-        grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}" "$${OUT}/api.yaml"
-        grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}" "$${OUT}/ui.yaml"
-        grep -q "\"$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}\"" "$${OUT}/api.yaml"
-        grep -q "HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"" "$${OUT}/api.yaml"
-        grep -q "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: \"$${TYPE_IMAGES}\"" "$${OUT}/api.yaml"
-        if grep -q set-by-pipeline "$${OUT}"/*.yaml; then
-          echo "render: a set-by-pipeline placeholder survived" >&2
-          exit 1
-        fi
-        kubectl -n "$${NAMESPACE}" apply -f "$${OUT}/api.yaml" -f "$${OUT}/ui.yaml" -f "$${OUT}/ingress.yaml"
-        # The upload Ingress is created once by an admin (the deployer may only
-        # get and patch it): patch it when it exists, skip it on NotFound, fail
-        # on any other error.
-        UPLOAD=huddle-go-files-upload
-        if ERR=$(kubectl -n "$${NAMESPACE}" get ingress "$${UPLOAD}" -o name 2>&1); then
-          kubectl -n "$${NAMESPACE}" apply -f deploy/dev/ingress-upload.yaml
-        elif printf '%s' "$${ERR}" | grep -q NotFound; then
-          echo "upload ingress: $${UPLOAD} does not exist yet, skipped; an admin creates it once (deploy/dev/README.md)"
-        else
-          echo "upload ingress: $${ERR}" >&2
-          exit 1
-        fi
-        kubectl -n "$${NAMESPACE}" rollout status deployment/huddle-go-api --timeout=180s
-        kubectl -n "$${NAMESPACE}" rollout status deployment/huddle-go-ui --timeout=180s
-        # The rollout only counts as a success once the new images
-        # answer with 200; anything else exits the step non-zero.
-        for URL in "http://huddle-go-api.$${NAMESPACE}.svc.cluster.local/health" "http://huddle-go-ui.$${NAMESPACE}.svc.cluster.local/"; do
-          CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 --retry 5 --retry-delay 2 --retry-all-errors "$${URL}" || true)
-          if [ "$${CODE}" != "200" ]; then
-            echo "smoke: GET $${URL} returned $${CODE:-nothing}, want 200" >&2
-            exit 1
-          fi
-          echo "smoke: GET $${URL} returned 200"
-        done
-        # Record what dev now runs for deploy-prod. Only this step, under the
-        # push-only token, can write it; the values are hex, so the JSON is
-        # safe to build by hand.
-        kubectl -n "$${NAMESPACE}" patch configmap huddle-go-image-digests --type merge \
-          -p "{\"data\":{\"commit\":\"$${TAG}\",\"api\":\"$${API_DIGEST}\",\"ui\":\"$${UI_DIGEST}\",\"harness\":\"$${HARNESS_DIGEST}\",\"cli\":\"$${CLI_DIGEST}\",\"types\":\"$${TYPE_IMAGES}\"}}"
-        echo "digests: recorded $${TAG} in configmap huddle-go-image-digests"
-        # The files broker (IMM-2423), with its own identity and
-        # by digest. Three things differ from the app apply above:
-        # - It uses only ServiceAccount huddle-files-deployer in the agents
-        #   namespace, through its token in the Woodpecker secret
-        #   huddle_go_files_deployer_token (deploy/dev/README.md says which events may
-        #   read it). The deployer above has no right there, and this account
-        #   lives where no step can name it. No token, or the placeholder
-        #   value `unset` (the secret exists so the pipeline compiles, but the
-        #   runbook has not put the real token in yet): the broker is not set
-        #   up, skip before any kubeconfig is built.
-        # - The image is huddle-go-files@sha256:<digest>, never a tag: a tag in
-        #   the unauthenticated registry can be re-pushed by any pipeline. Dev
-        #   takes the digest build-files measured in this same pipeline; prod
-        #   takes the digest committed in deploy/prod/files-broker.digest.
-        # - Only a missing Deployment (NotFound) or an identity that is not
-        #   installed yet (Forbidden) skips with exit 0; any other error fails
-        #   this step, and so does a rollout that does not finish in 120s:
-        #   IMM-2425 merged the API's broker client, the Deployment is Recreate
-        #   (a stuck rollout leaves no broker), and every not-set-up-yet state
-        #   is already a skip above.
-        BROKER=apply
-        if [ -z "$${FILES_DEPLOYER_TOKEN:-}" ]; then
-          echo "files broker: no huddle_go_files_deployer_token secret in this run; skipping"
-          BROKER=skip
-        fi
-        # The placeholder: exactly `unset` once leading and trailing
-        # whitespace is trimmed. An empty value is the no-secret case above.
-        FPH="$${FILES_DEPLOYER_TOKEN:-}"
-        FPH="$${FPH#"$${FPH%%[![:space:]]*}"}"
-        FPH="$${FPH%"$${FPH##*[![:space:]]}"}"
-        if [ "$${FPH}" = unset ]; then
-          echo "files broker: huddle_go_files_deployer_token is still the placeholder unset, so the broker deployer is not installed yet; skipping"
-          BROKER=skip
-        fi
-        unset FPH
-        if [ "$${BROKER}" = apply ]; then
-          umask 077
-          FDIR=$(mktemp -d)
-          printf '%s' "$${FILES_DEPLOYER_TOKEN}" > "$${FDIR}/token"
-          unset FILES_DEPLOYER_TOKEN
-          printf 'apiVersion: v1\nkind: Config\nclusters:\n- name: in-cluster\n  cluster:\n    server: https://kubernetes.default.svc.cluster.local:443\n    certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\nusers:\n- name: files-deployer\n  user:\n    tokenFile: %s\ncontexts:\n- name: files\n  context:\n    cluster: in-cluster\n    user: files-deployer\n    namespace: %s\ncurrent-context: files\n' "$${FDIR}/token" "$${AGENTS_NAMESPACE}" > "$${FDIR}/config"
-          FKC="$${FDIR}/config"
-          WHO=$(KUBECONFIG="$${FKC}" kubectl auth whoami -o jsonpath='{.status.userInfo.username}' || true)
-          if [ "$${WHO}" != "$${FILES_DEPLOYER}" ]; then
-            echo "files broker: kubectl is $${WHO:-nobody}, want $${FILES_DEPLOYER}" >&2
-            exit 1
-          fi
-          if ! GOT=$(KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" get deployment huddle-files -o name 2>&1); then
-            case "$${GOT}" in
-              *NotFound*|*"not found"*)
-                echo "files broker: deployment huddle-files does not exist yet; skipping"
-                BROKER=skip ;;
-              *Forbidden*|*forbidden*)
-                echo "files broker: $${FILES_DEPLOYER} may not read the Deployment, so its RBAC is not installed yet; skipping"
-                BROKER=skip ;;
-              *)
-                echo "files broker: get deployment huddle-files failed: $${GOT}" >&2
-                exit 1 ;;
-            esac
-          fi
-        fi
-        if [ "$${BROKER}" = apply ]; then
-          DIGEST=$(cat .files-image-digest || true)
-          if ! printf '%s' "$${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
-            echo "files broker: build-files left no valid digest in .files-image-digest ($${DIGEST:-empty})" >&2
-            exit 1
-          fi
-        fi
-        if [ "$${BROKER}" = apply ]; then
-          sh scripts/render-deploy.sh deploy/dev/files-broker.yaml "$${SRCD}/files-broker.yaml"
-          sed "s#sha256:set-by-pipeline#$${DIGEST}#" "$${SRCD}/files-broker.yaml" > "$${OUT}/files-broker.yaml"
-          grep -q "image: $${REGISTRY}/huddle-go-files@$${DIGEST}" "$${OUT}/files-broker.yaml"
-          if grep -q set-by-pipeline "$${OUT}/files-broker.yaml"; then
-            echo "render: a set-by-pipeline placeholder survived in files-broker.yaml" >&2
-            exit 1
-          fi
-          KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" apply -f "$${OUT}/files-broker.yaml"
-          WANT=1
-          READY=no
-          N=0
-          ST=
-          while [ "$${N}" -lt 24 ]; do
-            ST=$(KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" get deployment huddle-files -o jsonpath='{.metadata.generation},{.status.observedGeneration},{.status.updatedReplicas},{.status.availableReplicas},{.status.replicas}' || true)
-            GEN=$${ST%%,*}
-            if [ "$${ST}" = "$${GEN},$${GEN},$${WANT},$${WANT},$${WANT}" ]; then
-              READY=yes
-              break
-            fi
-            N=$((N + 1))
-            sleep 5
-          done
-          if [ "$${READY}" = yes ]; then
-            echo "files broker: huddle-files rolled out"
-          else
-            echo "files broker: huddle-files did not finish rolling out in 120s (last status: $${ST:-none})" >&2
-            exit 1
-          fi
-        fi
-        echo "Deployed $${TAG}"
-
-  # deploy-prod (IMM-2226) is deploy-dev for huddle-go-prod, with three
-  # differences.
-  #
-  # It runs only on a manual event for main, which a human fires from the
-  # Woodpecker UI; never on a push or a pull request. pipeline_test.go pins
-  # that filter.
-  #
-  # It builds nothing, and it deploys by DIGEST (IMM-2444). The registry is
-  # plain HTTP and takes a push from any pipeline, so a tag (even a commit's)
-  # can be re-pushed to other content. deploy-dev of each main push pipeline
-  # records its commit and the three image digests in ConfigMap
-  # huddle-go-image-digests, only after the images rolled out on dev and
-  # answered the smoke checks. This step deploys that record, the latest
-  # build that reached dev (IMM-2827), whatever commit the manual run was
-  # started on: the head of main may still be building or red.
-  # scripts/prod-select-build.sh refuses when there is no record or its
-  # commit is not an ancestor of the run's commit, and logs how far behind
-  # it is. It also refuses a record older than what prod runs (annotation
-  # huddle-go/commit on Deployment huddle-go-api, written after each deploy
-  # passes) unless the optional manual variable DEPLOY_COMMIT names it, and
-  # a set DEPLOY_COMMIT must equal the record. The step then checks the
-  # recorded commit out, so the manifests,
-  # prod config and files broker digest come from the same commit as the
-  # images (the manual clone keeps full history for this; see `clone:`),
-  # checks the registry holds each digest, and renders
-  # `repo@sha256:<digest>`.
-  #
-  # And it names no ServiceAccount. The agent lets any step of any repo name
-  # any ServiceAccount in `woodpecker`, so a deployer there would be anyone's
-  # (deploy/prod/rbac.yaml). The step runs as the namespace default, which
-  # has no rights, and authenticates kubectl with the token of
-  # huddle-go-prod/huddle-go-prod-deployer from the repo secret
-  # huddle_go_prod_deployer_token, which is limited to the manual event. The
-  # token goes into a 0600 file named by a kubeconfig (tokenFile), so it is
-  # never on a command line or in the log; Woodpecker also masks secret
-  # values in logs. `kubectl auth whoami` then fails the step unless kubectl
-  # really is the deployer.
-  #
-  # It applies deploy/prod/api.yaml, ui.yaml and ingress.yaml only; the rest
-  # of deploy/prod is one-time admin applies (deploy/prod/README.md).
-  - name: deploy-prod
-    image: alpine/k8s:1.37.1
-    depends_on: []
-    when:
-      - event: manual
-        branch: main
-    backend_options:
-      kubernetes:
-        resources:
-          requests:
-            cpu: "100m"
-            memory: 128Mi
-          limits:
-            cpu: "500m"
-            memory: 256Mi
-    environment:
-      REGISTRY:
-        from_secret: huddle_go_registry
-      NAMESPACE: huddle-go-prod
-      AGENTS_NAMESPACE: huddle-go-prod-agents
-      HUDDLE_HOST_IP:
-        from_secret: huddle_go_host_ip
-      HUDDLE_NODE_CIDRS:
-        from_secret: huddle_go_node_cidrs
-      HUDDLE_PROVIDER_IP:
-        from_secret: huddle_go_provider_ip
-      HUDDLE_ADMIN_SUB:
-        from_secret: huddle_go_admin_sub
-      HUDDLE_ATTACHMENT_ORIGINS:
-        from_secret: huddle_go_attachment_origins
-      FILES_DEPLOYER: system:serviceaccount:huddle-go-prod-agents:huddle-files-deployer
-      FILES_DEPLOYER_TOKEN:
-        from_secret: huddle_go_prod_files_deployer_token
-      DEPLOYER: system:serviceaccount:huddle-go-prod:huddle-go-prod-deployer
-      # Where deploy-dev records the digests (deploy/dev/image-digests.yaml
-      # lets the prod deployer read that one ConfigMap).
-      DIGESTS_NAMESPACE: huddle-go-dev
-      PROD_DEPLOYER_TOKEN:
-        from_secret: huddle_go_prod_deployer_token
-    commands:
-      - |
-        set +x
-        set -eu
-        if [ -z "$${PROD_DEPLOYER_TOKEN:-}" ]; then
-          echo "PROD_DEPLOYER_TOKEN is empty: add repo secret huddle_go_prod_deployer_token, manual event only (deploy/prod/README.md)" >&2
-          exit 1
-        fi
-        case "$${REGISTRY:-}" in
-          ""|unset) echo "REGISTRY is empty or the placeholder unset: set repo secret huddle_go_registry, push and manual events only (docs/deploy-config.md)" >&2; exit 1 ;;
-        esac
-        umask 077
-        KDIR=$(mktemp -d)
-        # The renderer of the commit this run started on, kept aside: the
-        # checkout below may be an older commit that has none (IMM-2829).
-        cp scripts/render-deploy.sh "$${KDIR}/render-deploy.sh"
-        printf '%s' "$${PROD_DEPLOYER_TOKEN}" > "$${KDIR}/token"
-        unset PROD_DEPLOYER_TOKEN
-        cat > "$${KDIR}/config" <<EOF
-        apiVersion: v1
-        kind: Config
-        clusters:
-          - name: in-cluster
-            cluster:
-              server: https://kubernetes.default.svc.cluster.local:443
-              certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-        users:
-          - name: deployer
-            user:
-              tokenFile: $${KDIR}/token
-        contexts:
-          - name: prod
-            context: { cluster: in-cluster, user: deployer, namespace: $${NAMESPACE} }
-        current-context: prod
-        EOF
-        export KUBECONFIG="$${KDIR}/config"
-        WHO=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')
-        if [ "$${WHO}" != "$${DEPLOYER}" ]; then
-          echo "auth: kubectl is $${WHO:-nobody}, want $${DEPLOYER}" >&2
-          exit 1
-        fi
-        echo "auth: kubectl is $${WHO}"
-        TRIGGER="$${CI_COMMIT_SHA}"
-        # The latest build that reached dev (IMM-2827): the commit and digests
-        # deploy-dev recorded under the push-only token once they rolled out
-        # on dev and answered the smoke checks. It may be older than this
-        # run's commit, whose own build may still be running or red; prod
-        # gets the record. scripts/prod-select-build.sh refuses no record and
-        # a record that is not an ancestor of this run's commit.
-        DIGESTS=$(kubectl -n "$${DIGESTS_NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.commit} {.data.api} {.data.ui} {.data.harness} {.data.types}')
-        set -- $${DIGESTS}
-        REC_COMMIT="$${1:-}"
-        API_DIGEST="$${2:-}"
-        UI_DIGEST="$${3:-}"
-        HARNESS_DIGEST="$${4:-}"
-        # The catalog images dev built with that commit (IMM-3053), empty
-        # for a record from before they were built: catalog images with a
-        # type then run their stored digest until the next dev deploy.
-        TYPE_IMAGES="$${5:-}"
-        # The harness CLI image digest (IMM-3086) is read on its own: the
-        # positional list above collapses when types is empty. Empty for a
-        # record from before it was built: nothing consumes the image yet, so
-        # empty means skip (no digest check, no registry check, no env line
-        # rendered), the same as TYPE_IMAGES above.
-        CLI_DIGEST=$(kubectl -n "$${DIGESTS_NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.cli}')
-        # The clone may belong to another uid; trust it for these git calls.
-        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$${PWD}"
-        # What prod runs now: the huddle-go/commit annotation this step writes
-        # after a deploy passes. No Deployment yet (first deploy) or no
-        # annotation means no backwards check; any other error stops here.
-        if ! DEPLOYED=$(kubectl -n "$${NAMESPACE}" get deployment huddle-go-api -o jsonpath='{.metadata.annotations.huddle-go/commit}' 2>&1); then
-          case "$${DEPLOYED}" in
-            *NotFound*|*"not found"*) DEPLOYED= ;;
-            *)
-              echo "build: reading prod's deployed commit failed: $${DEPLOYED}" >&2
-              exit 1 ;;
-          esac
-        fi
-        # DEPLOY_COMMIT is an optional manual-run variable: the commit the
-        # person deploying means to ship (and the only way to roll back).
-        DEPLOY_COMMIT="$${DEPLOY_COMMIT:-}" sh scripts/prod-select-build.sh "$${TRIGGER}" "$${REC_COMMIT}" "$${DEPLOYED}"
-        # Every file read from here on (manifests, prod config, the files
-        # broker digest) comes from the recorded commit, the same commit the
-        # images were built from.
-        git checkout -q --detach "$${REC_COMMIT}"
-        if [ "$(git rev-parse HEAD)" != "$${REC_COMMIT}" ]; then
-          echo "build: the checkout is not at $${REC_COMMIT}" >&2
-          exit 1
-        fi
-        TAG="$${REC_COMMIT}"
-        for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}"; do
-          if ! printf '%s' "$${D}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
-            echo "digests: the recorded set holds an invalid digest ($${D:-empty})" >&2
-            exit 1
-          fi
-        done
-        # The whole value, not one line of it: grep -x alone passes a digest followed by a newline and more text.
-        if [ -n "$${CLI_DIGEST}" ] && { [ "$(printf '%s' "$${CLI_DIGEST}" | wc -l)" -ne 0 ] || ! printf '%s' "$${CLI_DIGEST}" | grep -Eqx 'sha256:[0-9a-f]{64}'; }; then
-          echo "digests: the recorded set holds an invalid digest ($${CLI_DIGEST})" >&2
-          exit 1
-        fi
-        # A manual run builds nothing, so every image must already be in the
-        # registry (HEAD on the v2 manifest answers 200, or 404 if missing).
-        for IMG in huddle-go-api huddle-go-ui huddle-go-harness-claude huddle-go-harness-cli; do
-          if [ "$${IMG}" = huddle-go-harness-cli ] && [ -z "$${CLI_DIGEST}" ]; then
-            echo "registry: no harness cli image recorded, skipping"
-            continue
-          fi
-          case "$${IMG}" in
-            huddle-go-api) D="$${API_DIGEST}" ;;
-            huddle-go-ui) D="$${UI_DIGEST}" ;;
-            huddle-go-harness-cli) D="$${CLI_DIGEST}" ;;
-            *) D="$${HARNESS_DIGEST}" ;;
-          esac
-          CODE=$(curl -sS -o /dev/null -I -w '%{http_code}' --max-time 10 \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "http://$${REGISTRY}/v2/$${IMG}/manifests/$${D}" || true)
-          if [ "$${CODE}" != "200" ]; then
-            echo "registry: $${IMG}@$${D} returned $${CODE:-nothing}, want 200; the recorded build $${TAG} is gone from the registry, so push to main to record a new one" >&2
-            exit 1
-          fi
-          echo "registry: $${IMG}@$${D} present"
-        done
-        # The catalog images dev built (IMM-3053), recorded with the commit:
-        # each must be in the registry too, or a typed image would launch a
-        # digest that is gone. A record from before they were built has none.
-        TYPE_RE="[a-z0-9]+(-[a-z0-9]+)*=$${REGISTRY}/huddle-go-harness-[a-z0-9]+(-[a-z0-9]+)*@sha256:[0-9a-f]{64}"
-        if [ -n "$${TYPE_IMAGES}" ] && ! printf '%s' "$${TYPE_IMAGES}" | grep -Eq "^$${TYPE_RE}(,$${TYPE_RE})*$"; then
-          echo "type images: the recorded list is malformed ($${TYPE_IMAGES})" >&2
-          exit 1
-        fi
-        for PAIR in $(printf '%s' "$${TYPE_IMAGES}" | tr ',' ' '); do
-          NAME_DIGEST="$${PAIR#*=}"
-          NAME_DIGEST="$${NAME_DIGEST#*/}"
-          CODE=$(curl -sS -o /dev/null -I -w '%{http_code}' --max-time 10 \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "http://$${REGISTRY}/v2/$${NAME_DIGEST%@*}/manifests/$${NAME_DIGEST#*@}" || true)
-          if [ "$${CODE}" != "200" ]; then
-            echo "registry: catalog image $${PAIR} returned $${CODE:-nothing}, want 200; the recorded build $${TAG} is gone from the registry, so push to main to record a new one" >&2
-            exit 1
-          fi
-          echo "registry: catalog image $${PAIR} present"
-        done
-        OUT=$(mktemp -d)
-        # The deploy-time values, as in deploy-dev (IMM-2829).
-        export HUDDLE_REGISTRY="$${REGISTRY}"
-        SRCD=$(mktemp -d)
-        for F in api ui ingress; do
-          sh "$${KDIR}/render-deploy.sh" "deploy/prod/$${F}.yaml" "$${SRCD}/$${F}.yaml"
-        done
-        # No cli digest recorded: drop the env line, so the server sees the
-        # setting unset rather than a half-built reference.
-        if [ -n "$${CLI_DIGEST}" ]; then
-          CLI_SED="s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#"
-        else
-          CLI_SED="/HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE/d"
-        fi
-        sed -e "s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#" \
-            -e "s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#" \
-            -e "$${CLI_SED}" \
-            -e "s#types-set-by-pipeline#$${TYPE_IMAGES}#" \
-            "$${SRCD}/api.yaml" > "$${OUT}/api.yaml"
-        sed "s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#" "$${SRCD}/ui.yaml" > "$${OUT}/ui.yaml"
-        cp "$${SRCD}/ingress.yaml" "$${OUT}/ingress.yaml"
-        # The render must have hit every image and left no placeholder.
-        grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}" "$${OUT}/api.yaml"
-        grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}" "$${OUT}/ui.yaml"
-        grep -q "\"$${REGISTRY}/huddle-go-harness-claude@$${HARNESS_DIGEST}\"" "$${OUT}/api.yaml"
-        if [ -n "$${CLI_DIGEST}" ]; then
-          grep -q "HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"" "$${OUT}/api.yaml"
-        fi
-        grep -q "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: \"$${TYPE_IMAGES}\"" "$${OUT}/api.yaml"
-        if grep -q set-by-pipeline "$${OUT}"/*.yaml; then
-          echo "render: a set-by-pipeline placeholder survived" >&2
-          exit 1
-        fi
-        kubectl -n "$${NAMESPACE}" apply -f "$${OUT}/api.yaml" -f "$${OUT}/ui.yaml" -f "$${OUT}/ingress.yaml"
-        # The upload Ingress is created once by an admin (the deployer may only
-        # get and patch it): patch it when it exists, skip it on NotFound, fail
-        # on any other error.
-        UPLOAD=huddle-go-files-upload
-        if ERR=$(kubectl -n "$${NAMESPACE}" get ingress "$${UPLOAD}" -o name 2>&1); then
-          kubectl -n "$${NAMESPACE}" apply -f deploy/prod/ingress-upload.yaml
-        elif printf '%s' "$${ERR}" | grep -q NotFound; then
-          echo "upload ingress: $${UPLOAD} does not exist yet, skipped; an admin creates it once (deploy/prod/README.md)"
-        else
-          echo "upload ingress: $${ERR}" >&2
-          exit 1
-        fi
-        kubectl -n "$${NAMESPACE}" rollout status deployment/huddle-go-api --timeout=180s
-        kubectl -n "$${NAMESPACE}" rollout status deployment/huddle-go-ui --timeout=180s
-        # As in deploy-dev: only a 200 from the new images counts.
-        for URL in "http://huddle-go-api.$${NAMESPACE}.svc.cluster.local/health" "http://huddle-go-ui.$${NAMESPACE}.svc.cluster.local/"; do
-          CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 --retry 5 --retry-delay 2 --retry-all-errors "$${URL}" || true)
-          if [ "$${CODE}" != "200" ]; then
-            echo "smoke: GET $${URL} returned $${CODE:-nothing}, want 200" >&2
-            exit 1
-          fi
-          echo "smoke: GET $${URL} returned 200"
-        done
-        # Record what prod now runs, for the next run's backwards check
-        # (IMM-2827). A later apply of api.yaml leaves this annotation in
-        # place, because the manifest never set it.
-        kubectl -n "$${NAMESPACE}" annotate deployment huddle-go-api --overwrite "huddle-go/commit=$${TAG}"
-        echo "build: recorded huddle-go/commit=$${TAG} on deployment huddle-go-api"
-        # The files broker (IMM-2423), with its own identity and
-        # by digest. Three things differ from the app apply above:
-        # - It uses only ServiceAccount huddle-files-deployer in the agents
-        #   namespace, through its token in the Woodpecker secret
-        #   huddle_go_prod_files_deployer_token (deploy/prod/README.md says which events may
-        #   read it). The deployer above has no right there, and this account
-        #   lives where no step can name it. No token, or the placeholder
-        #   value `unset` (the secret exists so the pipeline compiles, but the
-        #   runbook has not put the real token in yet): the broker is not set
-        #   up, skip before any kubeconfig is built.
-        # - The image is huddle-go-files@sha256:<digest>, never a tag: a tag in
-        #   the unauthenticated registry can be re-pushed by any pipeline. Dev
-        #   takes the digest build-files measured in this same pipeline; prod
-        #   takes the digest committed in deploy/prod/files-broker.digest.
-        # - Only a missing Deployment (NotFound) or an identity that is not
-        #   installed yet (Forbidden) skips with exit 0; any other error fails
-        #   this step, and so does a rollout that does not finish in 120s:
-        #   IMM-2425 merged the API's broker client, the Deployment is Recreate
-        #   (a stuck rollout leaves no broker), and every not-set-up-yet state
-        #   is already a skip above.
-        BROKER=apply
-        if [ -z "$${FILES_DEPLOYER_TOKEN:-}" ]; then
-          echo "files broker: no huddle_go_prod_files_deployer_token secret in this run; skipping"
-          BROKER=skip
-        fi
-        # The placeholder: exactly `unset` once leading and trailing
-        # whitespace is trimmed. An empty value is the no-secret case above.
-        FPH="$${FILES_DEPLOYER_TOKEN:-}"
-        FPH="$${FPH#"$${FPH%%[![:space:]]*}"}"
-        FPH="$${FPH%"$${FPH##*[![:space:]]}"}"
-        if [ "$${FPH}" = unset ]; then
-          echo "files broker: huddle_go_prod_files_deployer_token is still the placeholder unset, so the broker deployer is not installed yet; skipping"
-          BROKER=skip
-        fi
-        unset FPH
-        if [ "$${BROKER}" = apply ]; then
-          umask 077
-          FDIR=$(mktemp -d)
-          printf '%s' "$${FILES_DEPLOYER_TOKEN}" > "$${FDIR}/token"
-          unset FILES_DEPLOYER_TOKEN
-          printf 'apiVersion: v1\nkind: Config\nclusters:\n- name: in-cluster\n  cluster:\n    server: https://kubernetes.default.svc.cluster.local:443\n    certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\nusers:\n- name: files-deployer\n  user:\n    tokenFile: %s\ncontexts:\n- name: files\n  context:\n    cluster: in-cluster\n    user: files-deployer\n    namespace: %s\ncurrent-context: files\n' "$${FDIR}/token" "$${AGENTS_NAMESPACE}" > "$${FDIR}/config"
-          FKC="$${FDIR}/config"
-          WHO=$(KUBECONFIG="$${FKC}" kubectl auth whoami -o jsonpath='{.status.userInfo.username}' || true)
-          if [ "$${WHO}" != "$${FILES_DEPLOYER}" ]; then
-            echo "files broker: kubectl is $${WHO:-nobody}, want $${FILES_DEPLOYER}" >&2
-            exit 1
-          fi
-          if ! GOT=$(KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" get deployment huddle-files -o name 2>&1); then
-            case "$${GOT}" in
-              *NotFound*|*"not found"*)
-                echo "files broker: deployment huddle-files does not exist yet; skipping"
-                BROKER=skip ;;
-              *Forbidden*|*forbidden*)
-                echo "files broker: $${FILES_DEPLOYER} may not read the Deployment, so its RBAC is not installed yet; skipping"
-                BROKER=skip ;;
-              *)
-                echo "files broker: get deployment huddle-files failed: $${GOT}" >&2
-                exit 1 ;;
-            esac
-          fi
-        fi
-        if [ "$${BROKER}" = apply ]; then
-          DIGEST=$(grep -E '^sha256:[0-9a-f]{64}$' deploy/prod/files-broker.digest || true)
-          if [ -z "$${DIGEST}" ]; then
-            echo "files broker: no digest pinned in deploy/prod/files-broker.digest; skipping"
-            BROKER=skip
-          fi
-        fi
-        if [ "$${BROKER}" = apply ]; then
-          CODE=$(curl -sS -o /dev/null -I -w '%{http_code}' --max-time 10 \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "http://$${REGISTRY}/v2/huddle-go-files/manifests/$${DIGEST}" || true)
-          if [ "$${CODE}" != "200" ]; then
-            echo "files broker: huddle-go-files@$${DIGEST} returned $${CODE:-nothing}, want 200; leaving the broker as it is" >&2
-            BROKER=skip
-          fi
-        fi
-        if [ "$${BROKER}" = apply ]; then
-          sh "$${KDIR}/render-deploy.sh" deploy/prod/files-broker.yaml "$${SRCD}/files-broker.yaml"
-          sed "s#sha256:set-by-pipeline#$${DIGEST}#" "$${SRCD}/files-broker.yaml" > "$${OUT}/files-broker.yaml"
-          grep -q "image: $${REGISTRY}/huddle-go-files@$${DIGEST}" "$${OUT}/files-broker.yaml"
-          if grep -q set-by-pipeline "$${OUT}/files-broker.yaml"; then
-            echo "render: a set-by-pipeline placeholder survived in files-broker.yaml" >&2
-            exit 1
-          fi
-          KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" apply -f "$${OUT}/files-broker.yaml"
-          WANT=1
-          READY=no
-          N=0
-          ST=
-          while [ "$${N}" -lt 24 ]; do
-            ST=$(KUBECONFIG="$${FKC}" kubectl -n "$${AGENTS_NAMESPACE}" get deployment huddle-files -o jsonpath='{.metadata.generation},{.status.observedGeneration},{.status.updatedReplicas},{.status.availableReplicas},{.status.replicas}' || true)
-            GEN=$${ST%%,*}
-            if [ "$${ST}" = "$${GEN},$${GEN},$${WANT},$${WANT},$${WANT}" ]; then
-              READY=yes
-              break
-            fi
-            N=$((N + 1))
-            sleep 5
-          done
-          if [ "$${READY}" = yes ]; then
-            echo "files broker: huddle-files rolled out"
-          else
-            echo "files broker: huddle-files did not finish rolling out in 120s (last status: $${ST:-none})" >&2
-            exit 1
-          fi
-        fi
-        echo "Deployed $${TAG} to prod"
+      - sh scripts/ci-cache-guard.sh
+      # The same pinned helm as the test step (IMM-3118), built beside the go cache.
+      - export GOBIN=/ci-cache/tools/helm-v3.20.0 && export PATH="$GOBIN:$PATH" && { [ -x "$GOBIN/helm" ] || go install helm.sh/helm/v3/cmd/helm@v3.20.0; } && helm version --short
+      - sh scripts/publish-charts.sh

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -16,7 +15,7 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
-	"go.yaml.in/yaml/v3"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/andrewmyhre/go-web-base/core/app"
 	"github.com/andrewmyhre/go-web-base/core/redis"
@@ -211,6 +210,25 @@ func TestServeRefusesBadConfigurationBeforeConnecting(t *testing.T) {
 				t.Fatalf("serve quotes the credentials key: %v", err)
 			}
 		})
+	}
+}
+
+// TestServeRefusesWhenThePlatformIsTooOld (IMM-3120): serve's PreRunE runs the
+// platform gate, so a too-old platform stops serve before it connects to
+// anything. Deleting the call in refuseBadConfig turns this red.
+func TestServeRefusesWhenThePlatformIsTooOld(t *testing.T) {
+	cleanEnv(t)
+	old := inCluster
+	defer func() { inCluster = old }()
+	inCluster = func() (kubernetes.Interface, string, error) { return platformClient("0.1.0"), "huddle-go-dev", nil }
+	t.Setenv("HUDDLE_PLATFORM_MIN_VERSION", "0.2.0")
+	// Bounded: without the gate serve would start listening, and the test
+	// must fail by assertion rather than hang.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := runServe(ctx)
+	if err == nil || !strings.Contains(err.Error(), "0.2.0") || !strings.Contains(err.Error(), "0.1.0") {
+		t.Fatalf("serve = %v, want a refusal naming both platform versions", err)
 	}
 }
 
@@ -409,53 +427,35 @@ func TestEveryRouteIsOnCoreWithItsScopeAndOnlyTokenRouteDeclared(t *testing.T) {
 // over for it to reject; and the Dockerfile still builds the binary
 // ENTRYPOINT names, from this package.
 func TestDeployManifestsStillStartTheServer(t *testing.T) {
-	for _, env := range []string{"dev", "prod"} {
-		data, err := os.ReadFile("../../deploy/" + env + "/api.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dec := yaml.NewDecoder(bytes.NewReader(data))
-		found := false
-		for {
-			var doc struct {
-				Kind string `yaml:"kind"`
-				Spec struct {
-					Template struct {
-						Spec struct {
-							Containers []struct {
-								Name    string   `yaml:"name"`
-								Command []string `yaml:"command"`
-								Args    []string `yaml:"args"`
-							} `yaml:"containers"`
-						} `yaml:"spec"`
-					} `yaml:"template"`
-				} `yaml:"spec"`
-			}
-			if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-				break
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			for _, c := range doc.Spec.Template.Spec.Containers {
-				if c.Name != "api" {
-					continue
-				}
-				found = true
-				if len(c.Command) != 0 {
-					t.Errorf("%s api container sets command %v, want the image's ENTRYPOINT", env, c.Command)
-				}
-				cmd, rest, err := newRootCmd().Find(c.Args)
-				if err != nil || cmd.Name() != "serve" || len(rest) != 0 {
-					t.Errorf("%s api args %v resolve to %v with %v left over (%v), want serve with nothing left", env, c.Args, cmd.Name(), rest, err)
-				}
-				if err := cmd.ValidateArgs(rest); err != nil {
-					t.Errorf("%s api args %v: %v", env, c.Args, err)
-				}
-			}
-		}
-		if !found {
-			t.Errorf("%s api.yaml has no api container", env)
-		}
+	// The app chart's api container (the same template renders dev and prod;
+	// IMM-3126 removed the raw manifests). It holds template actions, so it is
+	// read as text: the api container sets args ["serve"] and no command.
+	data, err := os.ReadFile("../../charts/huddle/templates/api.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	i := strings.Index(text, "- name: api\n")
+	if i < 0 {
+		t.Fatal("charts/huddle/templates/api.yaml has no api container")
+	}
+	block := text[i:]
+	if j := strings.Index(block[1:], "\n        - name: "); j >= 0 {
+		block = block[:j+1]
+	}
+	if strings.Contains(block, "command:") {
+		t.Error("the api container sets a command, want the image's ENTRYPOINT")
+	}
+	if !strings.Contains(block, `args: ["serve"]`) {
+		t.Fatal(`the api container no longer sets args: ["serve"]`)
+	}
+	args := []string{"serve"}
+	cmd, rest, err := newRootCmd().Find(args)
+	if err != nil || cmd.Name() != "serve" || len(rest) != 0 {
+		t.Errorf("api args %v resolve to %v with %v left over (%v), want serve with nothing left", args, cmd.Name(), rest, err)
+	}
+	if err := cmd.ValidateArgs(rest); err != nil {
+		t.Errorf("api args %v: %v", args, err)
 	}
 	docker, err := os.ReadFile("../../deploy/api.Dockerfile")
 	if err != nil {

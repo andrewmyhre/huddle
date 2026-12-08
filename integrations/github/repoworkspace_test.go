@@ -32,6 +32,31 @@ func TestRepoWorkspaceDefaultsAndSettings(t *testing.T) {
 	}
 }
 
+// IMM-3134: the install default (from the environment) applies when the
+// global config sets nothing; the global config wins when it does.
+func TestRepoWorkspaceInstallDefaultAndPrecedence(t *testing.T) {
+	g := New()
+	g.SetRepoWorkspaceDefaults("20Gi", "longhorn")
+	if size, class := g.RepoWorkspace(); size != "20Gi" || class != "longhorn" {
+		t.Errorf("no global config: %q %q, want 20Gi longhorn", size, class)
+	}
+	cfg := globalCfg(t, "")
+	g.SetGlobal(func() (integrations.Config, bool) { return cfg, true })
+	if size, class := g.RepoWorkspace(); size != "20Gi" || class != "longhorn" {
+		t.Errorf("global unset: %q %q, want the install default", size, class)
+	}
+	cfg.Public["repo_workspace_class"] = "fast"
+	cfg.Public["repo_workspace_size"] = "40Gi"
+	if size, class := g.RepoWorkspace(); size != "40Gi" || class != "fast" {
+		t.Errorf("global set: %q %q, want 40Gi fast", size, class)
+	}
+	g.SetRepoWorkspaceDefaults("lots", "")
+	cfg.Public["repo_workspace_size"] = ""
+	if size, _ := g.RepoWorkspace(); size != DefaultRepoWorkspaceSize {
+		t.Errorf("bad default size = %q, want %s", size, DefaultRepoWorkspaceSize)
+	}
+}
+
 // The settings are optional properties of the global schema and are checked
 // on save.
 func TestRepoWorkspaceSettingsAreCheckedOnSave(t *testing.T) {

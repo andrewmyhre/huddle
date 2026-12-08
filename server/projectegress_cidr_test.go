@@ -18,7 +18,7 @@ import (
 // Custom CIDR entries (IMM-2762) through the allow-list API, over the same
 // in-memory store as projectegress_test.go.
 
-// testCIDRFloor is the cluster half of the deployed floor (deploy/dev/api.yaml).
+// testCIDRFloor is the cluster half of the deployed floor (charts/huddle, values-dev.yaml and templates/api.yaml).
 func testCIDRFloor(t *testing.T) egress.CIDRFloor {
 	t.Helper()
 	f, err := egress.NewCIDRFloor([]string{"10.0.0.0/8", "10.96.0.0/12", "172.16.0.0/12", "192.168.77.10/32", "192.168.77.67/32", "192.168.77.68/32"})

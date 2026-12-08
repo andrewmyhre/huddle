@@ -382,7 +382,8 @@ class, and the mismatch error stays in place.
 | files class | `HUDDLE_VOLUMES_FILES_STORAGE_CLASS` | `nfs` (empty also means `nfs`) |
 | files access mode | `HUDDLE_VOLUMES_FILES_ACCESS_MODE` | `ReadWriteMany` (or `ReadWriteOnce`) |
 | files size | `HUDDLE_VOLUMES_FILES_SIZE` | `5Gi` |
-| sessions class | `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS` | empty: the cluster default |
+| sessions class | `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS` | `longhorn` (empty: the cluster default) |
+| repo workspace class and size | `HUDDLE_REPO_WORKSPACE_CLASS`, `HUDDLE_REPO_WORKSPACE_SIZE` | `longhorn`, `10Gi` |
 | sessions size | `HUDDLE_VOLUMES_SESSIONS_SIZE` | `1Gi` |
 | namespace | `HUDDLE_AGENTS_NAMESPACE` | empty: the API's own; also where harness pods run (`docs/harness-runtime-kubernetes.md`) |
 | files broker URL | `HUDDLE_FILES_BROKER_URL` | empty: the broker is disabled, project delete skips it (IMM-2425, `docs/files-broker.md`) |
@@ -395,9 +396,8 @@ class, and the mismatch error stays in place.
 It is off by default, so `serve` and the tests run without a cluster;
 switched on, `serve` uses the pod's ServiceAccount and refuses to start
 outside a cluster. Off, projects have no storage and create and delete touch
-only the database (`serve` logs that once at startup). The dev setup is in
-`deploy/dev/README.md`, and prod's (IMM-2226, a copy of dev's in
-`huddle-go-prod`) in `deploy/prod/README.md`.
+only the database (`serve` logs that once at startup). Dev and prod deploy through
+ArgoCD from the Helm charts (`docs/install.md`, `docs/deploy-config.md`).
 
 ### Project files
 
@@ -408,6 +408,13 @@ Files tab and attach them to a message. `docs/files.md` is the overview (storage
 design, limits, the upload Ingress and its host-wide `use-regex` effect, the
 broker's knobs and the known limits); `docs/files-broker.md` has the broker and
 `docs/sessions.md` the attachments.
+
+## Installing in a cluster
+
+To run huddle on your own Kubernetes cluster with the two Helm charts
+(`charts/huddle-platform` and `charts/huddle`), follow
+[docs/install.md](docs/install.md): prerequisites, the Secrets to create, the
+install commands, an optional ArgoCD setup and a reference of every chart value.
 
 ## Running
 

@@ -244,7 +244,7 @@ func TestNetpolRefusesAPIServerRuleMutants(t *testing.T) {
 func TestServiceAccountPolicyRefusesMutants(t *testing.T) {
 	sas := policies(t)["huddle-go-api-agents-serviceaccounts"]
 	if sas == nil {
-		t.Skip("no ServiceAccount policy in HUDDLE_AGENTS_POLICY_FILE")
+		t.Skip("the chart renders no ServiceAccount policy")
 	}
 	for name, mut := range map[string]func(*corev1.ServiceAccount){
 		"the default account":   func(s *corev1.ServiceAccount) { s.Name = "default" },

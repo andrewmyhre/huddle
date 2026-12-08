@@ -31,12 +31,14 @@ func TestReservedSlugsCoverTheTopLevelPaths(t *testing.T) {
 	root := filepath.Join("..")
 	found := map[string][]string{}
 
-	ingress, err := os.ReadFile(filepath.Join(root, "deploy", "dev", "ingress.yaml"))
+	// The paths are literal in the chart's template (IMM-3125: the raw
+	// deploy/<env>/ingress.yaml is going away), so no helm run is needed.
+	ingress, err := os.ReadFile(filepath.Join(root, "charts", "huddle", "templates", "ingress.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range regexp.MustCompile(`path: /([^/,\s}]+)`).FindAllStringSubmatch(string(ingress), -1) {
-		found["deploy/dev/ingress.yaml"] = append(found["deploy/dev/ingress.yaml"], m[1])
+		found["charts/huddle/templates/ingress.yaml"] = append(found["charts/huddle/templates/ingress.yaml"], m[1])
 	}
 	// The API's prefixes as the UI knows them: the service worker's
 	// bypass list and the dev server's proxy list.

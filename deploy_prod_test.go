@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -25,7 +24,7 @@ import (
 // cluster-scoped admission policy names. The deploy tests run once per env.
 type deployEnv struct {
 	name     string
-	dir      string // deploy/<name>
+	dir      string // the environment key chartManifest reads (dev, prod)
 	ns       string // the app's namespace
 	agentsNS string // where harness pods and project claims live
 	deployer string // the deployer ServiceAccount
@@ -39,11 +38,11 @@ func (e deployEnv) apiUser() string { return "system:serviceaccount:" + e.ns + "
 
 var (
 	devEnv = deployEnv{
-		name: "dev", dir: "deploy/dev", ns: "huddle-go-dev", agentsNS: "huddle-go-agents",
+		name: "dev", dir: "dev", ns: "huddle-go-dev", agentsNS: "huddle-go-agents",
 		deployer: "huddle-go-deployer", deployNS: "huddle-go-dev", step: "deploy-dev", policy: "huddle-go-api-",
 	}
 	prodEnv = deployEnv{
-		name: "prod", dir: "deploy/prod", ns: "huddle-go-prod", agentsNS: "huddle-go-prod-agents",
+		name: "prod", dir: "prod", ns: "huddle-go-prod", agentsNS: "huddle-go-prod-agents",
 		deployer: "huddle-go-prod-deployer", deployNS: "huddle-go-prod", step: "deploy-prod", policy: "huddle-go-prod-api-",
 	}
 	deployEnvs = []deployEnv{devEnv, prodEnv}
@@ -56,14 +55,13 @@ func forEachEnv(t *testing.T, f func(t *testing.T, e deployEnv)) {
 	}
 }
 
-// prodFromDev is every difference between deploy/dev and deploy/prod
-// outside comments and sealed secrets, as substring replacements applied to
-// each string in dev's manifests. deploy/prod/README.md ("Differences from
-// dev") lists the same table; a new difference goes in both.
+// prodFromDev is every difference between what the charts render for dev and
+// for prod, as substring replacements applied to each string in dev's
+// objects. The prod README's "Differences from dev" table lists the same
+// differences; a new one goes in both.
 var prodFromDev = []struct{ dev, prod string }{
 	{"huddle-go-dev", "huddle-go-prod"},
 	{"huddle-go-agents", "huddle-go-prod-agents"},
-	{"huddle-go-deployer", "huddle-go-prod-deployer"},
 	{"dev-services", "prod-services"},
 	{"huddle-dev.immutablesoftware.dev", "huddle.immutablesoftware.dev"},
 	{"huddle-go-api-project-claims", "huddle-go-prod-api-project-claims"},
@@ -184,7 +182,7 @@ func mapStrings(v any, f func(string) string) any {
 
 func decodeAll(t *testing.T, path string) []any {
 	t.Helper()
-	data, err := readManifest(path)
+	data, err := chartManifest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,57 +202,27 @@ func decodeAll(t *testing.T, path string) []any {
 	return docs
 }
 
-// manifestNames lists dir's .yaml files, split into sealed secrets and the rest.
-func manifestNames(t *testing.T, dir string) (plain, sealed []string) {
-	t.Helper()
-	m, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
-	if err != nil {
-		t.Fatal(err)
+// chartFilesFor is the logical files an environment's charts render, less
+// the ones only the other environment has (devOnly, prodOnly).
+func chartFilesFor(env string) []string {
+	omit := devOnly
+	if env == "prod" {
+		omit = prodOnly
 	}
-	for _, p := range m {
-		b := filepath.Base(p)
-		if strings.HasSuffix(b, "-sealed.yaml") {
-			sealed = append(sealed, b)
-		} else {
-			plain = append(plain, b)
-		}
-	}
-	sort.Strings(plain)
-	sort.Strings(sealed)
-	return plain, sealed
+	return slices.DeleteFunc(chartFileNames(env), func(f string) bool { return slices.Contains(omit, f) })
 }
 
-// sealedPerEnvironment are SealedSecrets an admin seals in each environment
-// separately, so their presence in one does not require the other.
-var sealedPerEnvironment = []string{"files-token-agents-sealed.yaml", "files-token-api-sealed.yaml"}
-
-// TestProdMirrorsDev pins deploy/prod as a mechanical copy of deploy/dev
-// (IMM-2226): the same files, and each one, parsed, equal to dev's with
-// only the prodFromDev and prodValueOverrides differences. So the dev tests
-// that pin a validation, a resource size or a probe pin prod's too, and a
-// change to one environment that is not made to the other fails here.
+// TestProdMirrorsDev pins prod as a mechanical copy of dev (IMM-2226): the
+// same objects, and each one, parsed, equal to dev's with only the
+// prodFromDev and prodValueOverrides differences. So the dev tests that pin a
+// validation, a resource size or a probe pin prod's too, and a change to one
+// environment's values file (or a template that stops reading it) that is not
+// made to the other fails here. Both sides are what `helm template` renders
+// from charts/huddle-platform and charts/huddle with each env's values file.
 func TestProdMirrorsDev(t *testing.T) {
-	devPlain, devSealed := manifestNames(t, devEnv.dir)
-	devPlain = slices.DeleteFunc(devPlain, func(f string) bool { return slices.Contains(devOnly, f) })
-	prodPlain, prodSealed := manifestNames(t, prodEnv.dir)
-	prodPlain = slices.DeleteFunc(prodPlain, func(f string) bool { return slices.Contains(prodOnly, f) })
+	devPlain, prodPlain := chartFilesFor("dev"), chartFilesFor("prod")
 	if !reflect.DeepEqual(devPlain, prodPlain) {
-		t.Errorf("deploy/prod manifests = %v, want dev's %v", prodPlain, devPlain)
-	}
-	// The broker token is sealed by hand, once per environment, by that
-	// environment's runbook (README.md, "Files broker", step 5), so dev's can
-	// exist before prod's. TestFilesTokenSealedSecrets checks each copy that
-	// exists; this test only does not require prod to have one yet.
-	perEnv := func(f string) bool { return slices.Contains(sealedPerEnvironment, f) }
-	devSealed = slices.DeleteFunc(devSealed, perEnv)
-	prodSealed = slices.DeleteFunc(prodSealed, perEnv)
-	wantSealed := make([]string, 0, len(devSealed))
-	for _, s := range devSealed {
-		wantSealed = append(wantSealed, toProd(s))
-	}
-	sort.Strings(wantSealed)
-	if !reflect.DeepEqual(prodSealed, wantSealed) {
-		t.Errorf("deploy/prod sealed secrets = %v, want %v", prodSealed, wantSealed)
+		t.Errorf("prod renders %v, want dev's %v", prodPlain, devPlain)
 	}
 	for _, f := range devPlain {
 		if f == "namespace.yaml" {
@@ -263,19 +231,19 @@ func TestProdMirrorsDev(t *testing.T) {
 		want := mapStrings(decodeAll(t, filepath.Join(devEnv.dir, f)), toProdFile(f))
 		for name, val := range prodEnvOverrides[f] {
 			if n := setEnvValue(want, name, val); n != 1 {
-				t.Errorf("deploy/dev/%s: prod env override %s matched %d env entries, want exactly 1", f, name, n)
+				t.Errorf("dev %s: prod env override %s matched %d env entries, want exactly 1", f, name, n)
 			}
 		}
 		got := decodeAll(t, filepath.Join(prodEnv.dir, f))
 		if !reflect.DeepEqual(got, want) {
 			gb, _ := yaml.Marshal(got)
 			wb, _ := yaml.Marshal(want)
-			t.Errorf("deploy/prod/%s differs from deploy/dev/%s beyond the prod substitutions\n--- got\n%s\n--- want\n%s", f, f, gb, wb)
+			t.Errorf("prod %s differs from dev %s beyond the prod substitutions\n--- got\n%s\n--- want\n%s", f, f, gb, wb)
 		}
 	}
 	ns := decodeAll(t, filepath.Join(prodEnv.dir, "namespace.yaml"))
 	if len(ns) != 1 || !reflect.DeepEqual(ns[0], mapStrings(decodeAll(t, filepath.Join(devEnv.dir, "namespace.yaml"))[0], toProd)) {
-		t.Errorf("deploy/prod/namespace.yaml = %v, want dev's renamed to huddle-go-prod", ns)
+		t.Errorf("prod namespace = %v, want dev's renamed to huddle-go-prod", ns)
 	}
 }
 
@@ -285,8 +253,7 @@ func TestProdMirrorsDev(t *testing.T) {
 // replacement must change something in dev, and prod must hold none of
 // dev's names.
 func TestProdSubstitutionsTakeHold(t *testing.T) {
-	devPlain, _ := manifestNames(t, devEnv.dir)
-	devPlain = slices.DeleteFunc(devPlain, func(f string) bool { return slices.Contains(devOnly, f) })
+	devPlain := chartFilesFor("dev")
 	var dev, prod strings.Builder
 	for _, f := range devPlain {
 		for _, d := range decodeAll(t, filepath.Join(devEnv.dir, f)) {
@@ -300,15 +267,15 @@ func TestProdSubstitutionsTakeHold(t *testing.T) {
 	}
 	for _, r := range prodFromDev {
 		if !strings.Contains(dev.String(), r.dev) {
-			t.Errorf("substitution %q matches nothing in deploy/dev", r.dev)
+			t.Errorf("substitution %q matches nothing in the dev charts", r.dev)
 		}
 		if strings.Contains(prod.String(), r.dev) && !strings.Contains(r.prod, r.dev) {
-			t.Errorf("deploy/prod still holds dev's %q", r.dev)
+			t.Errorf("the prod charts still hold dev's %q", r.dev)
 		}
 	}
 	for _, never := range []string{"huddle-dev.", "dev-services", "huddle-go-dev"} {
 		if strings.Contains(prod.String(), never) {
-			t.Errorf("deploy/prod manifests contain %q", never)
+			t.Errorf("the prod charts render %q", never)
 		}
 	}
 	env := apiEnv(t, prodEnv)
@@ -328,53 +295,6 @@ func TestProdSubstitutionsTakeHold(t *testing.T) {
 	}
 }
 
-// TestProdSealedSecrets pins the prod sealed secrets to the prod namespace
-// and the keys api.yaml, postgres.yaml and redis.yaml read, the Google
-// OAuth client's included (sealed for the prod client, README.md).
-func TestProdSealedSecrets(t *testing.T) {
-	type sealed struct {
-		Kind     string `yaml:"kind"`
-		Metadata struct {
-			Name      string `yaml:"name"`
-			Namespace string `yaml:"namespace"`
-		} `yaml:"metadata"`
-		Spec struct {
-			EncryptedData map[string]string `yaml:"encryptedData"`
-		} `yaml:"spec"`
-	}
-	for file, want := range map[string]struct {
-		name string
-		keys []string
-	}{
-		"prod-services-sealed.yaml":   {"prod-services", []string{"postgres-password", "redis-password"}},
-		"credentials-key-sealed.yaml": {"huddle-go-credentials-key", []string{"key"}},
-		"google-oauth-sealed.yaml":    {"huddle-go-google-oauth", []string{"client-id", "client-secret"}},
-	} {
-		docs := decodeAll(t, filepath.Join(prodEnv.dir, file))
-		if len(docs) != 1 {
-			t.Errorf("%s holds %d objects, want 1", file, len(docs))
-			continue
-		}
-		b, _ := yaml.Marshal(docs[0])
-		var s sealed
-		if err := yaml.Unmarshal(b, &s); err != nil {
-			t.Fatal(err)
-		}
-		var keys []string
-		for k, v := range s.Spec.EncryptedData {
-			keys = append(keys, k)
-			if !strings.HasPrefix(v, "Ag") {
-				t.Errorf("%s key %s is not a sealed value", file, k)
-			}
-		}
-		sort.Strings(keys)
-		if s.Kind != "SealedSecret" || s.Metadata.Name != want.name || s.Metadata.Namespace != "huddle-go-prod" || !reflect.DeepEqual(keys, want.keys) {
-			t.Errorf("%s = %s %s/%s keys %v, want SealedSecret huddle-go-prod/%s keys %v",
-				file, s.Kind, s.Metadata.Namespace, s.Metadata.Name, keys, want.name, want.keys)
-		}
-	}
-}
-
 // TestWorkflowWhen pins the workflow-level filter: pushes to main, and a
 // manual event on main (IMM-2226) for deploy-prod. Nothing else (IMM-2984:
 // pull requests run on GitHub Actions only).
@@ -389,20 +309,15 @@ func TestWorkflowWhen(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := []map[string]string{
-		{"event": "push", "branch": "main"},
-		{"event": "manual", "branch": "main"},
-	}
+	want := []map[string]string{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(doc.When, want) {
 		t.Errorf("workflow when = %v, want %v", doc.When, want)
 	}
 }
 
-// TestOnlyDeployProdRunsOnManual pins that a manual run is deploy-prod
-// alone: every other step has a `when:` and none of its entries is a manual
-// event, and deploy-prod is the only step that names one. Without the check
-// steps' filters a manual deploy would first re-run the whole suite.
-func TestOnlyDeployProdRunsOnManual(t *testing.T) {
+// TestNothingRunsOnManual: since IMM-3126 there is no deploy step, so no step
+// runs on a manual event. Every step has a `when:` with no manual entry.
+func TestNothingRunsOnManual(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -415,11 +330,8 @@ func TestOnlyDeployProdRunsOnManual(t *testing.T) {
 	}
 	for _, s := range doc.Steps {
 		manual := slices.ContainsFunc(s.When, func(w map[string]string) bool { return w["event"] == "manual" })
-		if s.Name == "deploy-prod" {
-			continue // TestDeployProdStep pins its filter exactly
-		}
 		if len(s.When) == 0 {
-			t.Errorf("step %s has no when:, so it runs on a manual event too", s.Name)
+			t.Errorf("step %s has no when:", s.Name)
 		}
 		if manual {
 			t.Errorf("step %s when = %v, runs on a manual event", s.Name, s.When)
@@ -429,144 +341,6 @@ func TestOnlyDeployProdRunsOnManual(t *testing.T) {
 	for _, name := range []string{"test-db-1", "test-db-2", "test-server-1", "test-server-2", "test", "test-race", "lint", "ui-test-1", "ui-test-2", "ui-check", "harness-claude"} {
 		if s := pipelineStepNamed(t, name); !reflect.DeepEqual(s.When, checks) {
 			t.Errorf("step %s when = %v, want %v", name, s.When, checks)
-		}
-	}
-}
-
-// TestDeployProdStep pins the prod rollout (IMM-2226): manual event on main
-// only, never push or pull_request (IMM-2984: nothing runs on pull_request); no depends_on (no other step runs on a
-// manual event); the prod deployer and namespace; a registry check for all
-// three images of the commit before anything is applied; then the same
-// render, rollouts and smoke checks as deploy-dev.
-func TestDeployProdStep(t *testing.T) {
-	step := pipelineStepNamed(t, "deploy-prod")
-
-	want := []map[string]string{{"event": "manual", "branch": "main"}}
-	if !reflect.DeepEqual(step.When, want) {
-		t.Errorf("deploy-prod when = %v, want exactly %v (manual on main only)", step.When, want)
-	}
-	if !step.HasDependsOn || len(step.DependsOn) != 0 {
-		t.Errorf("deploy-prod depends_on = %v (key present %v), want an explicit []", step.DependsOn, step.HasDependsOn)
-	}
-	// No ServiceAccount: any step may name one in woodpecker, so the step
-	// authenticates with the deployer's token instead (IMM-2226 review).
-	if got := step.Backend.Kubernetes.ServiceAccountName; got != "" {
-		t.Errorf("deploy-prod serviceAccountName = %q, want none (it uses the deployer's token)", got)
-	}
-	tok, _ := step.Environment["PROD_DEPLOYER_TOKEN"].(map[string]any)
-	if len(tok) != 1 || tok["from_secret"] != "huddle_go_prod_deployer_token" {
-		t.Errorf("deploy-prod PROD_DEPLOYER_TOKEN = %v, want from_secret huddle_go_prod_deployer_token", step.Environment["PROD_DEPLOYER_TOKEN"])
-	}
-	if got := step.Environment["DEPLOYER"]; got != "system:serviceaccount:huddle-go-prod:huddle-go-prod-deployer" {
-		t.Errorf("deploy-prod DEPLOYER = %v", got)
-	}
-	wantDeploySecret(t, "deploy-prod", step, "REGISTRY", "huddle_go_registry")
-	wantDeployConfigSecrets(t, "deploy-prod", step)
-	if got := step.Environment["NAMESPACE"]; got != "huddle-go-prod" {
-		t.Errorf("deploy-prod NAMESPACE = %q, want huddle-go-prod", got)
-	}
-
-	cmds := strings.Join(step.Commands, "\n")
-	for _, w := range []string{
-		"set +x",
-		"set -eu",
-		"umask 077",
-		`printf '%s' "$${PROD_DEPLOYER_TOKEN}" > "$${KDIR}/token"`,
-		"unset PROD_DEPLOYER_TOKEN",
-		"tokenFile: $${KDIR}/token",
-		"certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
-		`export KUBECONFIG="$${KDIR}/config"`,
-		"kubectl auth whoami",
-		`if [ "$${WHO}" != "$${DEPLOYER}" ]; then`,
-		`TRIGGER="$${CI_COMMIT_SHA}"`,
-		"for IMG in huddle-go-api huddle-go-ui huddle-go-harness-claude huddle-go-harness-cli; do",
-		`"http://$${REGISTRY}/v2/$${IMG}/manifests/$${D}"`,
-		`get configmap huddle-go-image-digests`,
-		// IMM-2827: the latest build that reached dev, its commit checked
-		// out before any manifest is read (TestDeployProdReadsTheRecordedDigests).
-		`sh scripts/prod-select-build.sh "$${TRIGGER}" "$${REC_COMMIT}"`,
-		`git checkout -q --detach "$${REC_COMMIT}"`,
-		`TAG="$${REC_COMMIT}"`,
-		// What prod runs, read before the apply and written after the smoke
-		// checks (the order is pinned below).
-		`get deployment huddle-go-api -o jsonpath='{.metadata.annotations.huddle-go/commit}'`,
-		`DEPLOY_COMMIT="$${DEPLOY_COMMIT:-}" sh scripts/prod-select-build.sh "$${TRIGGER}" "$${REC_COMMIT}" "$${DEPLOYED}"`,
-		`annotate deployment huddle-go-api --overwrite "huddle-go/commit=$${TAG}"`,
-		`s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#`,
-		`s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#`,
-		`s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#`,
-		`grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}"`,
-		`grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}"`,
-		"rollout status deployment/huddle-go-api --timeout=",
-		"rollout status deployment/huddle-go-ui --timeout=",
-		"huddle-go-api.$${NAMESPACE}.svc.cluster.local/health",
-		"huddle-go-ui.$${NAMESPACE}.svc.cluster.local/",
-		`!= "200"`,
-		"exit 1",
-		"BROKER=apply",
-		`get deployment huddle-files -o name`,
-		`deploy/prod/files-broker.yaml "$${SRCD}/files-broker.yaml"`,
-		`huddle-go-files@$${DIGEST}`,
-		`/v2/huddle-go-files/manifests/$${DIGEST}`,
-		"files broker: huddle-files did not finish rolling out in 120s",
-		"is still the placeholder unset",
-	} {
-		if !strings.Contains(cmds, w) {
-			t.Errorf("deploy-prod commands are missing %q", w)
-		}
-	}
-	// The deployed commit is recorded only once the new images answer the
-	// smoke checks, so a failed deploy never moves the backwards check.
-	if smoke, ann := strings.Index(cmds, `echo "smoke: GET $${URL} returned 200"`), strings.Index(cmds, "annotate deployment huddle-go-api"); smoke < 0 || ann < smoke {
-		t.Errorf("deploy-prod writes huddle-go/commit at %d, before the smoke checks at %d", ann, smoke)
-	}
-	// The token is read in exactly two places, the emptiness check and the
-	// write to its 0600 file, and never echoed or put on a command line.
-	var uses []string
-	for _, line := range strings.Split(cmds, "\n") {
-		if strings.Contains(line, "{PROD_DEPLOYER_TOKEN") {
-			uses = append(uses, strings.TrimSpace(line))
-		}
-	}
-	if want := []string{
-		`if [ -z "$${PROD_DEPLOYER_TOKEN:-}" ]; then`,
-		`printf '%s' "$${PROD_DEPLOYER_TOKEN}" > "$${KDIR}/token"`,
-	}; !reflect.DeepEqual(uses, want) {
-		t.Errorf("deploy-prod reads the token at %q, want exactly %q", uses, want)
-	}
-	if strings.Contains(cmds, "--token") || strings.Contains(cmds, "set -x") || strings.Contains(cmds, "set -eux") {
-		t.Error("deploy-prod passes the token as an argument or traces its commands")
-	}
-	// Authentication comes before anything that reaches the cluster.
-	if w, a := strings.Index(cmds, "auth whoami"), strings.Index(cmds, " apply "); w < 0 || w > a {
-		t.Errorf("deploy-prod checks its identity at %d and applies at %d, want the check first", w, a)
-	}
-	// The registry check comes before the apply.
-	if r, a := strings.Index(cmds, "/v2/"), strings.Index(cmds, " apply "); r < 0 || a < 0 || r > a {
-		t.Errorf("deploy-prod checks the registry at %d and applies at %d, want the check first", r, a)
-	}
-	for _, never := range []string{"deploy/dev", "huddle-go-dev", "buildctl"} {
-		if strings.Contains(cmds, never) {
-			t.Errorf("deploy-prod commands contain %q", never)
-		}
-	}
-	// Nothing else in the pipeline may deploy to prod.
-	data, err := os.ReadFile(".woodpecker.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Steps []pipelineStep `yaml:"steps"`
-	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range doc.Steps {
-		if s.Name == "deploy-prod" {
-			continue
-		}
-		if strings.Contains(s.Backend.Kubernetes.ServiceAccountName, "prod") || strings.Contains(strings.Join(s.Commands, "\n"), "huddle-go-prod") {
-			t.Errorf("step %s touches prod", s.Name)
 		}
 	}
 }
@@ -617,31 +391,6 @@ func TestProdAgentsPolicyAdmitsTheProdDriversObjects(t *testing.T) {
 			t.Errorf("policy %s is in both environments; cluster-scoped names must differ", name)
 		}
 	}
-}
-
-// TestProdDeployerGuardPolicy pins deploy/prod/deployer-guard-policy.yaml
-// (IMM-2226 reviews): two Fail policies on pod CREATE and UPDATE, for every
-// requester (no matchConditions), each bound with Deny.
-// huddle-go-prod-deployer-guard covers exactly woodpecker and huddle-go-prod
-// and refuses huddle-go-prod-deployer; woodpecker-huddle-deployer-guard
-// covers exactly woodpecker and refuses huddle-deployer. Evaluated with cel-go, each refuses its account by either
-// field and admits every other pod.
-func TestProdDeployerGuardPolicy(t *testing.T) {
-	checkDeployerGuards(t, "deploy/prod/deployer-guard-policy.yaml", []deployerGuard{
-		{"huddle-go-prod-deployer-guard", "huddle-go-prod-deployer", []string{"woodpecker", "huddle-go-prod"}},
-		{"woodpecker-huddle-deployer-guard", "huddle-deployer", []string{"woodpecker"}},
-	})
-}
-
-// TestDevDeployerGuardPolicy pins deploy/dev/dev-deployer-guard-policy.yaml
-// (IMM-2444) the same way: a Fail policy on pod CREATE and UPDATE for every
-// requester, covering exactly woodpecker and huddle-go-dev, refusing
-// huddle-go-deployer by either field, so the account is unreachable even if
-// the old woodpecker/huddle-go-deployer is never deleted.
-func TestDevDeployerGuardPolicy(t *testing.T) {
-	checkDeployerGuards(t, "deploy/dev/dev-deployer-guard-policy.yaml", []deployerGuard{
-		{"huddle-go-dev-deployer-guard", "huddle-go-deployer", []string{"woodpecker", "huddle-go-dev"}},
-	})
 }
 
 // deployerGuard is one guard policy: its name, the account it refuses, and
@@ -756,44 +505,5 @@ func checkDeployerGuards(t *testing.T, file string, guards []deployerGuard) {
 		mustRefuse(t, g.name+": controller pod as "+g.account, guard.eval(t, "CREATE", controller, pod(ns0, g.account, ""), nil))
 		mustRefuse(t, g.name+": deprecated field "+g.account, guard.eval(t, "CREATE", anyone, pod(ns0, "", g.account), nil))
 		mustRefuse(t, g.name+": update as "+g.account, guard.eval(t, "UPDATE", anyone, pod(ns0, g.account, ""), pod(ns0, g.account, "")))
-	}
-}
-
-// TestProdDeployerToken pins deploy/prod/deployer-token.yaml: a
-// service-account-token Secret for the prod deployer, in huddle-go-prod
-// (never woodpecker, where other accounts may read Secrets), carrying no
-// data of its own.
-func TestProdDeployerToken(t *testing.T) { checkDeployerToken(t, prodEnv) }
-
-// TestDevDeployerToken pins deploy/dev/deployer-token.yaml (IMM-2444): the
-// same, for the dev deployer, in huddle-go-dev.
-func TestDevDeployerToken(t *testing.T) { checkDeployerToken(t, devEnv) }
-
-func checkDeployerToken(t *testing.T, e deployEnv) {
-	docs := decodeAll(t, e.dir+"/deployer-token.yaml")
-	if len(docs) != 1 {
-		t.Fatalf("deployer-token.yaml holds %d objects, want 1", len(docs))
-	}
-	b, _ := yaml.Marshal(docs[0])
-	var s struct {
-		Kind     string `yaml:"kind"`
-		Type     string `yaml:"type"`
-		Metadata struct {
-			Name        string            `yaml:"name"`
-			Namespace   string            `yaml:"namespace"`
-			Annotations map[string]string `yaml:"annotations"`
-		} `yaml:"metadata"`
-		Data       map[string]any `yaml:"data"`
-		StringData map[string]any `yaml:"stringData"`
-	}
-	if err := yaml.Unmarshal(b, &s); err != nil {
-		t.Fatal(err)
-	}
-	if s.Kind != "Secret" || s.Type != "kubernetes.io/service-account-token" || s.Metadata.Name != e.deployer+"-token" ||
-		s.Metadata.Namespace != e.deployNS || s.Metadata.Annotations["kubernetes.io/service-account.name"] != e.deployer {
-		t.Errorf("deployer-token.yaml = %+v, want a service-account-token Secret for %s in %s", s, e.deployer, e.deployNS)
-	}
-	if len(s.Data) != 0 || len(s.StringData) != 0 {
-		t.Error("deployer-token.yaml carries data; the token controller fills it, nothing may be committed")
 	}
 }

@@ -1,0 +1,171 @@
+{{- $ns := .Release.Namespace -}}
+{{- $reg := required "registry is required (the image registry host:port)" .Values.registry -}}
+{{- $hostIP := required "hostIP is required (HUDDLE_HOST_IP)" .Values.hostIP -}}
+{{- $nodes := required "nodeCIDRs is required (HUDDLE_NODE_CIDRS)" (join "," .Values.nodeCIDRs) -}}
+{{- $provider := required "providerIP is required (HUDDLE_PROVIDER_IP)" .Values.providerIP -}}
+{{- $admin := required "adminSub is required (HUDDLE_ADMIN_SUB)" .Values.adminSub -}}
+{{- $origins := required "attachmentOrigins is required (HUDDLE_ATTACHMENT_ORIGINS)" (join "," .Values.attachmentOrigins) -}}
+{{- $host := required "host is required (the public hostname)" .Values.host -}}
+{{- $a := .Values.api -}}
+{{- $s := .Values.secrets -}}
+{{- $agents := .Values.agentsNamespace -}}
+{{- $pgHost := default (printf "postgres.%s.svc.cluster.local" $ns) $a.database.host -}}
+{{- $pgPort := "5432" -}}
+{{- $pgUser := $a.database.user -}}
+{{- $pgName := $a.database.name -}}
+{{- $pgSSL := "disable" -}}
+{{- if not .Values.postgres.enabled -}}
+{{- $x := .Values.postgres.external -}}
+{{- $pgHost = required "postgres.external.host is required when postgres.enabled is false" $x.host -}}
+{{- $pgPort = toString $x.port -}}
+{{- $pgUser = $x.user -}}
+{{- $pgName = $x.database -}}
+{{- $pgSSL = $x.sslmode -}}
+{{- end -}}
+{{- $redisAddr := default (printf "redis.%s.svc.cluster.local:6379" $ns) $a.redis.addr -}}
+{{- if not .Values.redis.enabled -}}
+{{- $redisAddr = required "redis.external.addr is required when redis.enabled is false" .Values.redis.external.addr -}}
+{{- end -}}
+{{- $broker := default (printf "http://huddle-files.%s.svc.cluster.local" $agents) $a.filesBrokerURL -}}
+{{- if not .Values.filesBroker.enabled -}}
+{{- $broker = required "filesBroker.external.url is required when filesBroker.enabled is false" .Values.filesBroker.external.url -}}
+{{- end -}}
+{{- $prefix := printf "%s/%s" $reg $a.harnessImagePrefix -}}
+{{- $types := list -}}
+{{- range .Values.catalogImages -}}
+{{- $types = append $types (printf "%s=%s%s@%s" .name $prefix .name .digest) -}}
+{{- end }}
+# The huddle-go API. Images are values pinned by digest (IMM-3118).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huddle-go-api
+  namespace: {{ $ns }}
+  labels: { app.kubernetes.io/name: huddle-go-api, {{ include "huddle.partOf" . }} }
+  {{- if $a.commit }}
+  annotations:
+    huddle-go/commit: {{ $a.commit | quote }}
+  {{- end }}
+spec:
+  replicas: {{ $a.replicas }}
+  selector: { matchLabels: { app.kubernetes.io/name: huddle-go-api } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: huddle-go-api, {{ include "huddle.partOf" . }} }
+    spec:
+      # The API manages project PersistentVolumeClaims through the Kubernetes
+      # API, so it runs as its own ServiceAccount (rendered by huddle-platform).
+      serviceAccountName: {{ $a.serviceAccountName }}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: {{ include "huddle.image" (dict "root" . "image" $a.image) }}
+          args: ["serve"]
+          env:
+            - { name: HUDDLE_ADDR, value: ":8080" }
+            - { name: HUDDLE_PLATFORM_MIN_VERSION, value: {{ .Values.platform.minVersion | quote }} }
+            - { name: GOMEMLIMIT, value: {{ $a.memoryLimitGo }} }
+            - { name: HUDDLE_LOG_LEVEL, value: {{ $a.logLevel }} }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $s.services.name }}, key: postgres-password } }
+            # $(POSTGRES_PASSWORD) is expanded by the kubelet from the entry above.
+            - name: HUDDLE_DATABASE_DSN
+              value: postgres://{{ $pgUser }}:$(POSTGRES_PASSWORD)@{{ $pgHost }}:{{ $pgPort }}/{{ $pgName }}?sslmode={{ $pgSSL }}
+            - { name: HUDDLE_REDIS_ADDR, value: {{ $redisAddr | quote }} }
+            - name: HUDDLE_REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $s.services.name }}, key: redis-password } }
+            - name: HUDDLE_GOOGLE_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: {{ $s.googleOAuth.name }}, key: client-id } }
+            - name: HUDDLE_GOOGLE_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ $s.googleOAuth.name }}, key: client-secret } }
+            # The first Admin's Google account ID (the OIDC sub), never an email.
+            - { name: HUDDLE_ADMIN_SUB, value: {{ $admin | quote }} }
+            - { name: HUDDLE_GOOGLE_REDIRECT_URI, value: {{ printf "https://%s%s" $host $a.googleRedirectPath | quote }} }
+            # AES-256-GCM key credentials are sealed with at rest; serve refuses to start without it.
+            - name: HUDDLE_CREDENTIALS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $s.credentialsKey.name }}, key: key } }
+            - { name: HUDDLE_VOLUMES_ENABLED, value: {{ $a.volumes.enabled | quote }} }
+            - { name: HUDDLE_VOLUMES_FILES_STORAGE_CLASS, value: {{ $a.volumes.filesStorageClass }} }
+            - { name: HUDDLE_VOLUMES_FILES_ACCESS_MODE, value: {{ $a.volumes.filesAccessMode }} }
+            - { name: HUDDLE_VOLUMES_FILES_SIZE, value: {{ $a.volumes.filesSize }} }
+            - { name: HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS, value: {{ $a.volumes.sessionsStorageClass }} }
+            - { name: HUDDLE_VOLUMES_SESSIONS_SIZE, value: {{ $a.volumes.sessionsSize }} }
+            - { name: HUDDLE_REPO_WORKSPACE_CLASS, value: {{ $a.volumes.repoWorkspaceClass | quote }} }
+            - { name: HUDDLE_REPO_WORKSPACE_SIZE, value: {{ $a.volumes.repoWorkspaceSize | quote }} }
+            - { name: HUDDLE_RUNTIME_DRIVER, value: kubernetes }
+            - { name: HUDDLE_AGENTS_NAMESPACE, value: {{ $agents }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO, value: {{ printf "%s/%s" $reg .Values.harnessClaude.image.repository | quote }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX, value: {{ $prefix | quote }} }
+            {{- if .Values.harnessCli.image.digest }}
+            - { name: HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: {{ include "huddle.image" (dict "root" . "image" .Values.harnessCli.image) | quote }} }
+            {{- end }}
+            - { name: HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: {{ join "," $types | quote }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REGISTRY_SCHEME, value: {{ $a.imageRegistryScheme | quote }} }
+            # The hub is this pod: the harness NetworkPolicy reaches these labels on this port.
+            - { name: HUDDLE_RUNTIME_KUBERNETES_HUB_NAMESPACE, value: {{ $ns }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_HUB_POD_LABELS, value: "app.kubernetes.io/name=huddle-go-api" }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_HUB_PORT, value: {{ $a.hubPort | quote }} }
+            - { name: HUDDLE_HUB_LISTEN_ADDR, value: {{ printf ":%v" $a.hubPort | quote }} }
+            - { name: HUDDLE_HUB_ADVERTISE_ADDR, value: {{ printf "huddle-go-api.%s.svc.cluster.local:%v" $ns $a.hubPort | quote }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_PROVIDER_EGRESS, value: {{ $a.providerEgress | quote }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_EGRESS_DISCOVERY, value: {{ $a.egressDiscovery | quote }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_PRIVATE_PROVIDER_EGRESS, value: {{ printf "%s/32:%v" $provider $a.privateProviderPort | quote }} }
+            - { name: HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS, value: {{ printf "%s/32:6443" $hostIP | quote }} }
+            # The cluster's own ranges; a custom CIDR rule may never open them. agents-policy's floorCIDRs must agree.
+            - { name: HUDDLE_RUNTIME_KUBERNETES_EGRESS_FLOOR_CIDRS, value: {{ printf "%s,%s" $a.egressFloorCIDRs $nodes | quote }} }
+            - { name: HUDDLE_PROVIDER_PRIVATE_CIDRS, value: {{ printf "%s/32" $provider | quote }} }
+            - { name: HUDDLE_ORG_PROVIDER_PRIVATE_CIDRS, value: {{ printf "%s/32" $provider | quote }} }
+            - { name: HUDDLE_ATTACHMENT_ORIGINS, value: {{ $origins | quote }} }
+            - { name: HUDDLE_ATTACHMENT_PRIVATE_CIDRS, value: {{ $a.attachmentPrivateCIDRs | quote }} }
+            - { name: HUDDLE_PERSONAL_ORG_BACKFILL, value: {{ $a.personalOrgBackfill | quote }} }
+            - { name: HUDDLE_MCP_OAUTH_CALLBACK_URL, value: {{ printf "https://%s%s" $host $a.mcpOAuthCallbackPath | quote }} }
+            - { name: HUDDLE_FILES_BROKER_URL, value: {{ $broker | quote }} }
+            - name: HUDDLE_FILES_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $s.filesToken.name }}, key: token, optional: true } }
+            - { name: HUDDLE_PUBLIC_URL, value: {{ printf "https://%s" $host | quote }} }
+            - { name: HUDDLE_SES_REGION, value: {{ $a.sesRegion | quote }} }
+            - name: HUDDLE_SES_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: {{ $s.ses.name }}, key: access-key-id, optional: true } }
+            - name: HUDDLE_SES_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $s.ses.name }}, key: secret-access-key, optional: true } }
+            - name: HUDDLE_INTEGRATION_GITHUB_CONFIG
+              valueFrom: { secretKeyRef: { name: {{ $s.githubApp.name }}, key: config, optional: true } }
+            - name: HUDDLE_INTEGRATION_GITHUB_SECRETS
+              valueFrom: { secretKeyRef: { name: {{ $s.githubApp.name }}, key: secrets, optional: true } }
+            # Conversations run the Claude harness image built from the same commit as this API.
+            - { name: HUDDLE_LAB_CLAUDE_IMAGE, value: {{ include "huddle.image" (dict "root" . "image" .Values.harnessClaude.image) | quote }} }
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: hub, containerPort: {{ $a.hubPort }} }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml $a.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huddle-go-api
+  namespace: {{ $ns }}
+  labels: { app.kubernetes.io/name: huddle-go-api, {{ include "huddle.partOf" . }} }
+spec:
+  selector: { app.kubernetes.io/name: huddle-go-api }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+    # In-cluster only: the ingress routes to http alone.
+    - { name: hub, port: {{ $a.hubPort }}, targetPort: hub }

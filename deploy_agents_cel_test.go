@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +30,7 @@ import (
 	"github.com/andrewmyhre/huddle/volumes"
 )
 
-// These tests evaluate deploy/dev/agents-policy.yaml's CEL with cel-go (the
+// These tests evaluate the admission policies charts/huddle-platform renders (dev's) as CEL with cel-go (the
 // version k8s.io/apiserver v0.37 uses) against the objects the driver and
 // volumes/ really build, which must pass, and a table of mutants, each of
 // which must be refused by a validation evaluating to false (not by an
@@ -162,7 +161,7 @@ func checkAgainstAPIServer(p celPolicy) error {
 
 func loadPolicies(t *testing.T, path string) map[string]*compiled {
 	t.Helper()
-	data, err := readManifest(path)
+	data, err := chartManifest(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +279,7 @@ func (c *compiled) eval(t *testing.T, op, user string, obj, old any) verdict {
 	return v
 }
 
-// celDriver is the driver as serve builds it from deploy/dev/api.yaml: its
+// celDriver is the driver as serve builds it from charts/huddle's api Deployment: its
 // image repository, hub peer, provider and private provider egress, plus an
 // IPv6 provider block so the IPv6 half of the provider rule is exercised.
 // Building it from api.yaml means a value the API is deployed with but the
@@ -388,11 +387,7 @@ func celClaims(t *testing.T) []corev1.PersistentVolumeClaim {
 
 func policies(t *testing.T) map[string]*compiled {
 	t.Helper()
-	path := os.Getenv("HUDDLE_AGENTS_POLICY_FILE") // for mutating a copy of the policy
-	if path == "" {
-		path = "deploy/dev/agents-policy.yaml"
-	}
-	ps := loadPolicies(t, path)
+	ps := loadPolicies(t, "dev/agents-policy.yaml")
 	for _, n := range []string{"huddle-go-api-harness-pods", "huddle-go-api-agents-claims", "huddle-go-api-harness-netpols", "huddle-go-agents-files-guard"} {
 		if ps[n] == nil {
 			t.Fatalf("policy %s missing", n)
@@ -644,7 +639,7 @@ func TestAgentsPolicyRefusesPodMutants(t *testing.T) {
 }
 
 // celFilesToken is the files broker's token Secret in the agents
-// namespace (deploy/dev/files-token-agents-sealed.yaml), the Secret a
+// namespace (files-token-agents-sealed.yaml), the Secret a
 // harness pod most wants and must never read (ADR 0002 D5).
 const celFilesToken = "huddle-files-token"
 
@@ -938,8 +933,8 @@ func TestAgentsPolicyRefusesNetworkPolicyMutants(t *testing.T) {
 // Dev and prod must match.
 func TestAgentsQuotaCapsStorage(t *testing.T) {
 	got := map[string]map[string]string{}
-	for _, dir := range []string{"deploy/dev", "deploy/prod"} {
-		data, err := readManifest(dir + "/agents-namespace.yaml")
+	for _, dir := range []string{"dev", "prod"} {
+		data, err := chartManifest(dir + "/agents-namespace.yaml")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -984,8 +979,8 @@ func TestAgentsQuotaCapsStorage(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"requests.storage", "persistentvolumeclaims"} {
-		if got["deploy/dev"][key] != got["deploy/prod"][key] {
-			t.Errorf("%s differs: dev %q, prod %q", key, got["deploy/dev"][key], got["deploy/prod"][key])
+		if got["dev"][key] != got["prod"][key] {
+			t.Errorf("%s differs: dev %q, prod %q", key, got["dev"][key], got["prod"][key])
 		}
 	}
 }
@@ -1002,13 +997,13 @@ const quotaHarnessPods = 20
 // default memory is the driver's limit, and its max is the most an image may
 // be given (runtime.MaxMemoryLimit, IMM-2619).
 func TestAgentsQuotaFitsTheDriver(t *testing.T) {
-	for _, dir := range []string{"deploy/dev", "deploy/prod"} {
+	for _, dir := range []string{"dev", "prod"} {
 		t.Run(dir, func(t *testing.T) { agentsQuotaFitsTheDriver(t, dir) })
 	}
 }
 
 func agentsQuotaFitsTheDriver(t *testing.T, dir string) {
-	data, err := readManifest(dir + "/agents-namespace.yaml")
+	data, err := chartManifest(dir + "/agents-namespace.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1130,7 @@ func guardRefuses(t *testing.T, what string, p *corev1.Pod) {
 }
 
 func TestFilesGuardAdmitsTheBrokerPod(t *testing.T) {
-	for _, dir := range []string{"deploy/dev", "deploy/prod"} {
+	for _, dir := range []string{"dev", "prod"} {
 		p := brokerPod(t, dir)
 		guardAllows(t, dir+" broker pod, server-defaulted", p)
 		// Undefaulted, as the template reads in the manifest.
@@ -1146,10 +1141,10 @@ func TestFilesGuardAdmitsTheBrokerPod(t *testing.T) {
 		guardAllows(t, dir+" broker pod, as written", raw)
 	}
 	// The broker image by digest, and a user other than the controller.
-	p := brokerPod(t, "deploy/dev")
+	p := brokerPod(t, "dev")
 	p.Spec.Containers[0].Image = "registry.example.com:30500/huddle-go-files@sha256:" + celDigestHex
 	guardAllows(t, "broker by digest", p)
-	mustAllow(t, "broker pod made by an admin", guardPolicy(t).eval(t, "CREATE", "kubernetes-admin", brokerPod(t, "deploy/dev"), nil))
+	mustAllow(t, "broker pod made by an admin", guardPolicy(t).eval(t, "CREATE", "kubernetes-admin", brokerPod(t, "dev"), nil))
 }
 
 // What a patch to the Deployment may still change, stated so it is pinned:
@@ -1181,7 +1176,7 @@ func TestFilesGuardAllowsOnlyBenignPatches(t *testing.T) {
 		"annotation":   func(p *corev1.Pod) { p.Annotations = map[string]string{"a": "b"} },
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := brokerPod(t, "deploy/dev")
+			p := brokerPod(t, "dev")
 			mut(p)
 			guardAllows(t, name, p)
 		})
@@ -1235,7 +1230,7 @@ func TestFilesGuardChecksEveryPodThatReachesStorage(t *testing.T) {
 			guardRefuses(t, "harness-shaped pod with "+name, p)
 			// The broker's own pod with its claim swapped for this one: the
 			// labels and security context are right, the volume is not.
-			b := brokerPod(t, "deploy/dev")
+			b := brokerPod(t, "dev")
 			b.Spec.Volumes = []corev1.Volume{vol("root", src)}
 			if name != "root claim by name" {
 				guardRefuses(t, "broker-shaped pod with "+name, b)
@@ -1245,14 +1240,14 @@ func TestFilesGuardChecksEveryPodThatReachesStorage(t *testing.T) {
 			continue // the same claim twice; asserted allowed below
 		}
 		t.Run("added to the broker's pod: "+name, func(t *testing.T) {
-			b := brokerPod(t, "deploy/dev")
+			b := brokerPod(t, "dev")
 			b.Spec.Volumes = append(b.Spec.Volumes, vol("extra", src))
 			guardRefuses(t, "broker plus "+name, b)
 		})
 	}
 	// A second PVC next to the root claim, and the root claim twice under
 	// another volume name (still the one claim, so it stays allowed).
-	b := brokerPod(t, "deploy/dev")
+	b := brokerPod(t, "dev")
 	b.Spec.Volumes = append(b.Spec.Volumes, vol("second", pvc(celRootClaim)))
 	guardAllows(t, "the same claim mounted under two volume names", b)
 
@@ -1454,7 +1449,7 @@ func TestFilesGuardRefusesBrokerMutants(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := brokerPod(t, "deploy/dev")
+			p := brokerPod(t, "dev")
 			mut(p)
 			guardRefuses(t, name, p)
 		})
@@ -1474,7 +1469,7 @@ func setEnvFrom(p *corev1.Pod, name string, src *corev1.EnvVarSource) {
 // looks like the broker or mounts its claim: the API can not make one.
 func TestAPICannotMakeABrokerPod(t *testing.T) {
 	pods := policies(t)["huddle-go-api-harness-pods"]
-	mustRefuse(t, "API creating the broker pod", pods.eval(t, "CREATE", celAPIUser, brokerPod(t, "deploy/dev"), nil))
+	mustRefuse(t, "API creating the broker pod", pods.eval(t, "CREATE", celAPIUser, brokerPod(t, "dev"), nil))
 	h := defaulted(celPod(t))
 	h.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = celRootClaim
 	mustRefuse(t, "API creating a harness pod on the root claim", pods.eval(t, "CREATE", celAPIUser, h, nil))
@@ -1506,7 +1501,7 @@ var grantableFloorSample = []string{
 // name in e's agents-policy.yaml, or "".
 func netpolVariable(t *testing.T, e deployEnv, name string) string {
 	t.Helper()
-	data, err := readManifest(e.dir + "/agents-policy.yaml")
+	data, err := chartManifest(e.dir + "/agents-policy.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1788,7 +1783,7 @@ type rawObject map[string]any
 // in e's agents-policy.yaml, or "".
 func podsVariable(t *testing.T, e deployEnv, name string) string {
 	t.Helper()
-	data, err := readManifest(e.dir + "/agents-policy.yaml")
+	data, err := chartManifest(e.dir + "/agents-policy.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1888,25 +1883,31 @@ func TestAgentsPolicyAdmitsCatalogImages(t *testing.T) {
 	})
 }
 
-// TestAgentImageTypesAreCatalogNames (IMM-2482): every agent image type
-// deploy-dev resolves (CATALOG_TYPES; huddle-containers pushes each as
-// huddle-go-harness-<type>, IMM-3091) gives a reference the catalog, the
-// driver and admission accept, so a new type whose name breaks the rule
-// fails here rather than at the Admin's POST.
+// TestAgentImageTypesAreCatalogNames (IMM-2482): every agent image type the
+// huddle chart carries (values.yaml catalogImages, which publish-charts
+// resolves from huddle-go-harness-<type>:main, IMM-3091) gives a reference
+// the catalog, the driver and admission accept, so a new type whose name
+// breaks the rule fails here rather than at the Admin's POST.
 func TestAgentImageTypesAreCatalogNames(t *testing.T) {
-	cmds := strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n")
-	m := regexp.MustCompile(`(?m)^\s*CATALOG_TYPES="([^"]*)"$`).FindStringSubmatch(cmds)
-	if m == nil {
-		t.Fatal("deploy-dev sets no CATALOG_TYPES; the control is broken")
+	b, err := os.ReadFile("charts/huddle/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		CatalogImages []struct {
+			Name string `yaml:"name"`
+		} `yaml:"catalogImages"`
+	}
+	if err := yaml.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
 	}
 	prefix := apiEnv(t, devEnv)["HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX"]
-	types := strings.Fields(m[1])
-	if len(types) == 0 {
-		t.Fatal("CATALOG_TYPES is empty; the control is broken")
+	if len(v.CatalogImages) == 0 {
+		t.Fatal("values.yaml has no catalogImages; the control is broken")
 	}
-	for _, ty := range types {
-		if err := runtime.CheckCatalogImage(prefix, prefix+ty+"@sha256:"+celDigestHex); err != nil {
-			t.Errorf("catalog type %s: %v", ty, err)
+	for _, ci := range v.CatalogImages {
+		if err := runtime.CheckCatalogImage(prefix, prefix+ci.Name+"@sha256:"+celDigestHex); err != nil {
+			t.Errorf("catalog type %s: %v", ci.Name, err)
 		}
 	}
 }

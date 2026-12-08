@@ -30,7 +30,6 @@ func TestWoodpeckerPipeline(t *testing.T) {
 	for _, want := range []string{
 		"steps:",
 		"- event: push",
-		"- event: manual",
 		"branch: main",
 		"name: test",
 		"name: lint",
@@ -125,10 +124,7 @@ func TestCloneKeepsHistoryForManual(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string]any{
-		"push":   {"depth": 0},
-		"manual": {"depth": 0, "partial": false},
-	}
+	want := map[string]map[string]any{"push": {"depth": 0}}
 	seen := map[string]int{}
 	for _, c := range doc.Clone {
 		if c.Image != "docker.io/woodpeckerci/plugin-git:2.12.1" || len(c.Commands) != 0 {
@@ -156,97 +152,6 @@ func TestCloneKeepsHistoryForManual(t *testing.T) {
 	for e := range want {
 		if seen[e] != 1 {
 			t.Errorf("%d clone steps run on %s, want exactly 1", seen[e], e)
-		}
-	}
-}
-
-// TestDeployDevStep pins the dev rollout: deploy-dev must run only on a push
-// to main (the filter keeps every other branch and event from deploying), wait for build-api and build-ui
-// so the images it rolls out exist, run as the narrow huddle-go-deployer
-// ServiceAccount rather than the namespace default, render the commit's tag
-// into the app manifests and apply them, wait for both rollouts, and fail
-// the pipeline (exit non-zero) unless the smoke checks return 200.
-// TestDeployDevAppliesOnlyTheAppManifests pins the apply itself.
-func TestDeployDevStep(t *testing.T) {
-	step := pipelineStepNamed(t, "deploy-dev")
-
-	want := []map[string]string{{"event": "push", "branch": "main"}}
-	if !reflect.DeepEqual(step.When, want) {
-		t.Errorf("deploy-dev when = %v, want exactly %v (push to main only)", step.When, want)
-	}
-
-	// IMM-2531: the builds run beside the checks, so deploy-dev is the one
-	// step that waits for both. A red check must still block the deploy.
-	for _, d := range []string{"test", "test-db-1", "test-db-2", "test-server-1", "test-server-2", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "build-api", "build-ui", "build-harness-claude", "build-harness-cli", "build-files"} {
-		if !slices.Contains(step.DependsOn, d) {
-			t.Errorf("deploy-dev depends_on = %v, missing %q", step.DependsOn, d)
-		}
-	}
-
-	// No ServiceAccount (IMM-2444): any step may name one in woodpecker, so
-	// the step authenticates with the deployer's token, which a pull request
-	// is never given (TestDeployerTokensNeverReachAPullRequest).
-	if got := step.Backend.Kubernetes.ServiceAccountName; got != "" {
-		t.Errorf("deploy-dev serviceAccountName = %q, want none (it uses the deployer's token)", got)
-	}
-	tok, _ := step.Environment["DEV_DEPLOYER_TOKEN"].(map[string]any)
-	if len(tok) != 1 || tok["from_secret"] != "huddle_go_deployer_token" {
-		t.Errorf("deploy-dev DEV_DEPLOYER_TOKEN = %v, want from_secret huddle_go_deployer_token", step.Environment["DEV_DEPLOYER_TOKEN"])
-	}
-	if got := step.Environment["DEPLOYER"]; got != "system:serviceaccount:huddle-go-dev:huddle-go-deployer" {
-		t.Errorf("deploy-dev DEPLOYER = %v", got)
-	}
-
-	wantDeploySecret(t, "deploy-dev", step, "REGISTRY", "huddle_go_registry")
-	wantDeployConfigSecrets(t, "deploy-dev", step)
-	if got := step.Environment["NAMESPACE"]; got != "huddle-go-dev" {
-		t.Errorf("deploy-dev NAMESPACE = %q, want huddle-go-dev", got)
-	}
-	if got := step.Environment["AGENTS_NAMESPACE"]; got != "huddle-go-agents" {
-		t.Errorf("deploy-dev AGENTS_NAMESPACE = %q, want huddle-go-agents", got)
-	}
-
-	cmds := strings.Join(step.Commands, "\n")
-	for _, w := range []string{
-		"set -eu",
-		`TAG="$${CI_COMMIT_SHA}"`,
-		"set +x",
-		"umask 077",
-		`printf '%s' "$${DEV_DEPLOYER_TOKEN}" > "$${KDIR}/token"`,
-		"unset DEV_DEPLOYER_TOKEN",
-		"tokenFile: $${KDIR}/token",
-		`export KUBECONFIG="$${KDIR}/config"`,
-		"kubectl auth whoami",
-		`if [ "$${WHO}" != "$${DEPLOYER}" ]; then`,
-		`API_DIGEST=$(cat .api-image-digest || true)`,
-		`UI_DIGEST=$(cat .ui-image-digest || true)`,
-		`HARNESS_DIGEST=$(cat .harness-image-digest || true)`,
-		`CLI_DIGEST=$(cat .harness-cli-image-digest || true)`,
-		`s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#`,
-		`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"`,
-		`s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#`,
-		`s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#`,
-		`s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#`,
-		`grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}"`,
-		`grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}"`,
-		"patch configmap huddle-go-image-digests --type merge",
-		"rollout status deployment/huddle-go-api --timeout=",
-		"rollout status deployment/huddle-go-ui --timeout=",
-		"huddle-go-api.$${NAMESPACE}.svc.cluster.local/health",
-		"huddle-go-ui.$${NAMESPACE}.svc.cluster.local/",
-		`!= "200"`,
-		"exit 1",
-		"BROKER=apply",
-		`get deployment huddle-files -o name`,
-		`deploy/dev/files-broker.yaml "$${SRCD}/files-broker.yaml"`,
-		`cat .files-image-digest`,
-		`huddle-go-files@$${DIGEST}`,
-		"files broker: huddle-files did not finish rolling out in 120s",
-		"is still the placeholder unset",
-		"IMM-2425",
-	} {
-		if !strings.Contains(cmds, w) {
-			t.Errorf("deploy-dev commands are missing %q", w)
 		}
 	}
 }
@@ -1599,11 +1504,11 @@ func TestNoWoodpeckerPullRequestTrigger(t *testing.T) {
 }
 
 // TestCatalogImagesComeFromTheRegistry pins IMM-3091: the catalog images are
-// built in huddle-containers, so no step here builds or checks them, and
-// deploy-dev resolves each type's floating :main tag to its digest from the
-// registry, renders the type=reference list into api.yaml and records it for
-// deploy-prod, which renders what was recorded (IMM-3053's contract, kept so
-// the IMM-3109 carry-over still gets current digests).
+// built in huddle-containers, so no step here builds or checks them.
+// publish-charts resolves each type's floating :main tag to its digest from
+// the registry and bakes the list into the chart (pipeline_publish_test.go),
+// and deploy-prod renders what the last dev deploy recorded (IMM-3053's
+// contract, frozen since dev deploys through ArgoCD).
 func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 	for _, s := range allSteps(t) {
 		switch s.Name {
@@ -1614,66 +1519,8 @@ func TestCatalogImagesComeFromTheRegistry(t *testing.T) {
 	if _, err := os.Stat("docker"); err == nil {
 		t.Error("docker/ is back: the catalog images are built in huddle-containers")
 	}
-	dev := strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n")
-	prod := strings.Join(pipelineStepNamed(t, "deploy-prod").Commands, "\n")
-	for _, w := range []string{
-		`CATALOG_TYPES="browser coding media ops"`,
-		`URL="http://$${REGISTRY}/v2/huddle-go-harness-$${T}/manifests/main"`,
-		"application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json",
-		`grep -Eq '^sha256:[0-9a-f]{64}$'`,
-		`$${T}=$${REGISTRY}/huddle-go-harness-$${T}@$${TD}`,
-	} {
-		if !strings.Contains(dev, w) {
-			t.Errorf("deploy-dev commands are missing %q", w)
-		}
-	}
-	if strings.Contains(dev, ".type-images") {
-		t.Error("deploy-dev still reads .type-images: nothing in this pipeline writes it")
-	}
-	// A type whose :main does not resolve falls back to its entry in the
-	// recorded types, with a warning; only no entry fails (IMM-3091).
-	for _, w := range []string{
-		`PREV_TYPES=$(kubectl -n "$${NAMESPACE}" get configmap huddle-go-image-digests -o jsonpath='{.data.types}'`,
-		`grep -Eq "^$${T}=$${REGISTRY}/huddle-go-harness-$${T}@sha256:[0-9a-f]{64}$"`,
-		"keeping the last recorded",
-	} {
-		if !strings.Contains(dev, w) {
-			t.Errorf("deploy-dev commands are missing the recorded-types fallback %q", w)
-		}
-	}
-	// The catalog images get the harness injected (IMM-3112), so they need
-	// the injected harness CLI: deploy-dev waits for build-harness-cli and
-	// holds its digest to sha256 plus 64 hex like the others (IMM-3086,
-	// IMM-3091). TestDeployDevRendersTheBuiltDigests runs that check.
-	deps := pipelineStepNamed(t, "deploy-dev").DependsOn
+	deps := pipelineStepNamed(t, "publish-charts").DependsOn
 	if !slices.Contains(deps, "build-harness-cli") || slices.Contains(deps, "build-catalog-images") {
-		t.Errorf("deploy-dev depends_on = %v, want build-harness-cli and no build-catalog-images", deps)
-	}
-	if !strings.Contains(dev, `for D in "$${API_DIGEST}" "$${UI_DIGEST}" "$${HARNESS_DIGEST}" "$${CLI_DIGEST}"; do`) {
-		t.Error("deploy-dev no longer checks the harness CLI digest with the other digests")
-	}
-	for name, c := range map[string]string{"deploy-dev": dev, "deploy-prod": prod} {
-		for _, w := range []string{"s#types-set-by-pipeline#$${TYPE_IMAGES}#", "HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value:"} {
-			if !strings.Contains(c, w) {
-				t.Errorf("%s commands are missing %q", name, w)
-			}
-		}
-	}
-	if !strings.Contains(dev, `\"types\":\"$${TYPE_IMAGES}\"`) || !strings.Contains(prod, "{.data.types}") {
-		t.Error("deploy-dev must record the list in the digests ConfigMap and deploy-prod must read it back")
-	}
-}
-
-// TestTypeImagesPlaceholderInEveryApiManifest: both api manifests carry the
-// placeholder the pipelines render, once.
-func TestTypeImagesPlaceholderInEveryApiManifest(t *testing.T) {
-	for _, env := range []string{"dev", "prod"} {
-		b, err := os.ReadFile("deploy/" + env + "/api.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n := strings.Count(string(b), `HUDDLE_RUNTIME_KUBERNETES_TYPE_IMAGES, value: "types-set-by-pipeline"`); n != 1 {
-			t.Errorf("deploy/%s/api.yaml carries the type images placeholder %d times, want 1", env, n)
-		}
+		t.Errorf("publish-charts depends_on = %v, want build-harness-cli and no build-catalog-images", deps)
 	}
 }

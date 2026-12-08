@@ -159,7 +159,7 @@ An idle session with tasks live reads "Idle, waiting on 2 background tasks (1 sh
 
 ## Live fields come from one pod
 
-`waiting`, `attention`, `lost`, `stopping`, the live `status`, `state_since` while waiting, stopping or lost, and `sub_agents` come only from the sessions in flight in the API process that serves the request. Dev (`deploy/dev/api.yaml`) runs `replicas: 1` with the default RollingUpdate strategy, so during a rollout two pods serve at once, and a request answered by the pod that is not running a session shows it with its stored status and no live fields. The dashboard is then wrong in exactly the way the project listing is (`docs/sessions.md`); it recovers once the rollout ends. This is the same cross-pod limitation as the policy one in IMM-2194 (`docs/organizations.md`).
+`waiting`, `attention`, `lost`, `stopping`, the live `status`, `state_since` while waiting, stopping or lost, and `sub_agents` come only from the sessions in flight in the API process that serves the request. Dev (`charts/huddle/templates/api.yaml`) runs `replicas: 1` with the default RollingUpdate strategy, so during a rollout two pods serve at once, and a request answered by the pod that is not running a session shows it with its stored status and no live fields. The dashboard is then wrong in exactly the way the project listing is (`docs/sessions.md`); it recovers once the rollout ends. This is the same cross-pod limitation as the policy one in IMM-2194 (`docs/organizations.md`).
 
 ## Time in state in the live view
 

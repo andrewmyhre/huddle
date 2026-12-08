@@ -1,0 +1,9 @@
+{{- /* IMM-3120: refuse to render against an older huddle-platform. lookup answers
+only in a real install or upgrade; under `helm template` or Argo it returns an
+empty map and this passes, and the api's own startup check is the guard. */ -}}
+{{- $cm := lookup "v1" "ConfigMap" .Release.Namespace "huddle-go-platform" -}}
+{{- if and $cm $cm.data $cm.data.version -}}
+{{- if semverCompare (printf "< %s" .Values.platform.minVersion) $cm.data.version -}}
+{{- fail (printf "huddle-platform %s is installed in %s but this chart needs %s or newer. Upgrade the platform first: helm upgrade huddle-platform <chart> -n %s, or sync the huddle-platform Application in Argo." $cm.data.version .Release.Namespace .Values.platform.minVersion .Release.Namespace) -}}
+{{- end -}}
+{{- end -}}

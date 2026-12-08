@@ -1,0 +1,27 @@
+# The cluster-scoped half of the files broker's storage (IMM-2423): the static
+# NFS volume that holds every project's files claim. The matching claim
+# (huddle-files-root), the broker's Service and its NetworkPolicy are namespaced
+# and belong to the huddle chart; the claim names this volume in volumeName.
+# The PV is pinned to its claim with claimRef. Capacity is a label: NFS
+# enforces no quota. Retain: deleting the claim never deletes the files. The
+# folder (nfsRoot/<agents namespace>) must exist on the host before the pod
+# starts.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ .Values.agentsNamespace }}-files-root
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  capacity: { storage: 1Ti }
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: [nfsvers=4.2, hard, noatime]
+  nfs:
+    server: {{ .Values.hostIP }}
+    path: {{ .Values.nfsRoot }}/{{ .Values.agentsNamespace }}
+  claimRef:
+    namespace: {{ .Values.agentsNamespace }}
+    name: huddle-files-root

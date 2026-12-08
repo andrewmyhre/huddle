@@ -20,7 +20,7 @@ Design for Phase 6 of `docs/plan-high-level.md`, 2026-11-16. Status: proposed, n
 
 Three of the decisions differ from current behaviour in ways worth stating before the changes:
 
-- **There is no first-sign-in Admin today.** The global Admin is whoever `HUDDLE_ADMIN_SUB` names: `db.NewEnforcer` calls `bindAdmin` at startup, and the sign-in gate (`SignInGate.SignIn` in `server/signin.go`, core's `SignIn` hook; before IMM-2283 `Auth.gate` in `server/auth.go`) lets in only a subject that already has a binding (`db.HasRoleBinding`). Dev and prod both set `HUDDLE_ADMIN_SUB` in `deploy/{dev,prod}/api.yaml`. So "the first user becomes Admin" is new behaviour, not a kept one. See decision Q1.
+- **There is no first-sign-in Admin today.** The global Admin is whoever `HUDDLE_ADMIN_SUB` names: `db.NewEnforcer` calls `bindAdmin` at startup, and the sign-in gate (`SignInGate.SignIn` in `server/signin.go`, core's `SignIn` hook; before IMM-2283 `Auth.gate` in `server/auth.go`) lets in only a subject that already has a binding (`db.HasRoleBinding`). Dev and prod both set `HUDDLE_ADMIN_SUB` in `charts/huddle/templates/api.yaml`. So "the first user becomes Admin" is new behaviour, not a kept one. See decision Q1.
 - **A global binding grants everything everywhere.** `db.AuthorizeIn` checks the project's domain, its organization's, then `global`, and any one granting is enough. Admin inherits Manager, Organization Admin, Secrets Manager and Workflow Manager (`roles` in `db/rbac.go`), so a global Admin reads every session in every organization.
 - **Every install has a `default` organization.** Migration `000015_create_organizations.sql` inserts it unconditionally, fresh installs included, and `OrganizationAPI.Delete` refuses to delete it (409, always).
 
@@ -44,7 +44,7 @@ Today `providers` (migration 000002, columns added by 000004, 000005, 000024 and
 2. Uniqueness becomes per organization: drop `providers_name_key`, add `UNIQUE (organization_id, name)`. Two organizations can each have a provider called `anthropic`, as they can each have a project called `web`.
 3. Add `UNIQUE (id, organization_id)` on `providers` and on `projects`, the targets for the composite keys below. Both are implied by the primary key, so they cannot fail on existing data.
 4. `project_providers.organization_id uuid NOT NULL`, filled from `projects`. Replace its two foreign keys with `(project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE` and `(provider_id, organization_id) REFERENCES providers (id, organization_id) ON DELETE CASCADE`. Postgres then refuses a row pairing a project with another organization's provider, whatever the handler does.
-5. Replace `projects.default_provider_id`'s key with `(default_provider_id, organization_id) REFERENCES providers (id, organization_id) ON DELETE SET NULL (default_provider_id)`. The column list keeps `organization_id` from being nulled; Postgres 15 and later support it, and dev and prod run `postgres:18.6-alpine` (`deploy/{dev,prod}/postgres.yaml`). `projects_default_model_with_provider` still holds after a SET NULL.
+5. Replace `projects.default_provider_id`'s key with `(default_provider_id, organization_id) REFERENCES providers (id, organization_id) ON DELETE SET NULL (default_provider_id)`. The column list keeps `organization_id` from being nulled; Postgres 15 and later support it, and dev and prod run `postgres:18.6-alpine` (`charts/huddle/templates/postgres.yaml`). `projects_default_model_with_provider` still holds after a SET NULL.
 6. `lab_runs.organization_id uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE`, filled with the default organization, plus an index on it.
 7. **Constraint names are chosen, not left to Postgres**, because `providerForeignKeys` in `server/projects.go` maps a 23503 to "provider deleted under the write" (422) by constraint name, today `project_providers_provider_id_fkey` and `projects_default_provider_id_fkey`. The new keys are named `project_providers_provider_org_fkey` and `projects_default_provider_org_fkey`, and the map changes in the same PR as the migration; otherwise the 422 silently becomes a 500. `project_providers_project_org_fkey` is not in the map: its violation is a project deleted under the write, which is internal as now. Migration 000037 (IMM-2725) later moved both keys onto `provider_organization_id`, for install providers, and kept these names, so the map did not change (`docs/organizations.md`, *The install organization*).
 
@@ -261,7 +261,7 @@ The request queue epic is not built yet; it must respect this model when it is. 
 
 ## 3. Migration for dev and prod
 
-Dev and prod run the same steps; prod reaches each when a human fires `deploy-prod`. Each step is its own PR and leaves `main` deployable.
+Dev and prod run the same steps; prod reaches each when a homelab pull request bumps the chart versions. Each step is its own PR and leaves `main` deployable.
 
 1. **Read-only pre-check** on each database: the two precondition queries of 000028 (2.1). If either returns rows, fix those projects first.
 2. **Migration 000028** and the queries scoped by organization, with the flat provider routes still served and writing into `default`. After it, every provider is in `default` and every project there can use exactly what it could before. No visible change.
