@@ -19,7 +19,13 @@ D=sha256:0000000000000000000000000000000000000000000000000000000000000000
 # huddle-platform renders one CiliumNetworkPolicy (agents-apiserver-cnp.yaml)
 # and has no switch to drop it, so the cluster gets that one CRD, pinned.
 kubectl apply -f "$CILIUM_CRD"
-kubectl wait --for=condition=Established crd/ciliumnetworkpolicies.cilium.io --timeout=60s
+# `kubectl wait` errors while a new CRD has no status.conditions yet, so retry.
+i=0
+until kubectl wait --for=condition=Established crd/ciliumnetworkpolicies.cilium.io --timeout=60s; do
+  i=$((i + 1))
+  [ "$i" -lt 10 ] || { echo "ci-kind-install: the CRD never became Established" >&2; exit 1; }
+  sleep 3
+done
 
 helm install huddle-platform charts/huddle-platform -f charts/huddle-platform/values-dev.yaml
 
