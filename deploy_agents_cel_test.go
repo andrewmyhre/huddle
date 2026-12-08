@@ -2300,7 +2300,7 @@ func TestAgentsPolicyNetworkPolicyUpdate(t *testing.T) {
 }
 
 // injectedPod is the pod the kube driver builds for an injected launch
-// (IMM-3087): the same Driver.Pod a launch calls, with a toolbox image and
+// (IMM-3087): the same Driver.Pod a launch calls, with a catalog image and
 // spec.HarnessCLIImage set to a digest-pinned catalog image, so the policy is
 // held to what the driver really emits (the init container harness-cli, the
 // harness emptyDir, the read-only /harness mount and the packaged node).
