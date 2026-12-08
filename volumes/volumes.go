@@ -51,6 +51,12 @@ const (
 // RWX class (csi-driver-nfs).
 const DefaultFilesStorageClass = "nfs"
 
+// DefaultSessionsStorageClass is the class of a project's sessions claim and
+// of a session's repository workspace when none is configured (IMM-3134).
+// longhorn is a network class: its volumes are not pinned to one node, as the
+// node-local fast class (local-path) pins them. Its reclaim policy is Delete.
+const DefaultSessionsStorageClass = "longhorn"
+
 // DefaultFilesAccessMode is the files claim's access mode when none is
 // configured. The sessions claim is always ReadWriteOnce: one agent pod at a
 // time mounts it.
@@ -141,7 +147,7 @@ func New(client kubernetes.Interface, namespace string, cfg Config) (*Kube, erro
 	if cfg.Sessions.AccessMode != "" {
 		return nil, errors.New("volumes: the sessions claim has no access mode setting")
 	}
-	sessions, err := parseVolume("sessions", cfg.Sessions, DefaultSessionsSize, "")
+	sessions, err := parseVolume("sessions", cfg.Sessions, DefaultSessionsSize, DefaultSessionsStorageClass)
 	if err != nil {
 		return nil, err
 	}

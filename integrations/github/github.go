@@ -40,7 +40,7 @@ const globalSchema = `{
   "private_key": {"type": "string", "title": "Private key (PEM)", "writeOnly": true, "maxLength": 8192},
   "webhook_secret": {"type": "string", "title": "Webhook secret", "writeOnly": true, "minLength": 16, "maxLength": 512},
   "repo_workspace_size": {"type": "string", "title": "Repository workspace size per session (default 10Gi)", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi|Ti)$"},
-  "repo_workspace_class": {"type": "string", "title": "Repository workspace storage class (default: the cluster default class)", "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"}
+  "repo_workspace_class": {"type": "string", "title": "Repository workspace storage class (default: the install default, longhorn)", "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"}
  }
 }`
 
@@ -66,7 +66,10 @@ var (
 type GitHub struct {
 	mu     sync.RWMutex
 	global func() (integrations.Config, bool)
-	hooks  webhookSeams
+	// defaultSize and defaultClass are the install defaults (from the
+	// environment) used when the global config sets no workspace value.
+	defaultSize, defaultClass string
+	hooks                     webhookSeams
 }
 
 // New returns the integration, with no global config yet (inert).
@@ -78,6 +81,18 @@ func (g *GitHub) SetGlobal(fn func() (integrations.Config, bool)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.global = fn
+}
+
+// SetRepoWorkspaceDefaults supplies the install defaults of a session's
+// repository workspace (HUDDLE_REPO_WORKSPACE_SIZE and _CLASS, IMM-3134). The
+// global config's repo_workspace_size and repo_workspace_class win when set.
+// An empty size keeps DefaultRepoWorkspaceSize; an empty class is the cluster
+// default class.
+func (g *GitHub) SetRepoWorkspaceDefaults(size, class string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.defaultSize = strings.TrimSpace(size)
+	g.defaultClass = strings.TrimSpace(class)
 }
 
 func (g *GitHub) App() (AppConfig, bool) {
@@ -189,8 +204,9 @@ func ParseGlobal(cfg integrations.Config) (AppConfig, error) {
 const DefaultRepoWorkspaceSize = "10Gi"
 
 // RepoWorkspace is the install-level setting for a session's repository
-// workspace: the claim's size (DefaultRepoWorkspaceSize when unset) and its
-// storage class ("" is the cluster's default class). It reads the optional
+// workspace: the claim's size (the install default, else DefaultRepoWorkspaceSize)
+// and its storage class ("" is the cluster's default class). The global config
+// wins over the install default from SetRepoWorkspaceDefaults. It reads the optional
 // repo_workspace_size and repo_workspace_class of the global config, so it
 // works whether or not the App itself is configured, and a value that is not
 // usable falls back to the default rather than stopping a launch.
@@ -198,21 +214,28 @@ func (g *GitHub) RepoWorkspace() (size, class string) {
 	size = DefaultRepoWorkspaceSize
 	g.mu.RLock()
 	fn := g.global
+	defSize, defClass := g.defaultSize, g.defaultClass
 	g.mu.RUnlock()
+	if q, err := resource.ParseQuantity(defSize); err == nil && q.Sign() > 0 {
+		size = defSize
+	}
+	class = defClass
 	if fn == nil {
-		return size, ""
+		return size, class
 	}
 	cfg, ok := fn()
 	if !ok {
-		return size, ""
+		return size, class
 	}
 	if s, _ := cfg.Public["repo_workspace_size"].(string); strings.TrimSpace(s) != "" {
 		if q, err := resource.ParseQuantity(strings.TrimSpace(s)); err == nil && q.Sign() > 0 {
 			size = strings.TrimSpace(s)
 		}
 	}
-	class, _ = cfg.Public["repo_workspace_class"].(string)
-	return size, strings.TrimSpace(class)
+	if c, _ := cfg.Public["repo_workspace_class"].(string); strings.TrimSpace(c) != "" {
+		class = strings.TrimSpace(c)
+	}
+	return size, class
 }
 
 // InstallURL is where an admin starts installing the App; the base without a

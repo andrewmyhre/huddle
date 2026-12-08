@@ -214,7 +214,9 @@ func checkAPIRole(t *testing.T, e deployEnv) {
 		"HUDDLE_VOLUMES_FILES_STORAGE_CLASS":    filesClass,
 		"HUDDLE_VOLUMES_FILES_ACCESS_MODE":      filesMode,
 		"HUDDLE_VOLUMES_FILES_SIZE":             "5Gi",
-		"HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS": "fast",
+		"HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS": "longhorn",
+		"HUDDLE_REPO_WORKSPACE_CLASS":           "longhorn",
+		"HUDDLE_REPO_WORKSPACE_SIZE":            "10Gi",
 		"HUDDLE_VOLUMES_SESSIONS_SIZE":          "1Gi",
 	} {
 		if env[k] != v {

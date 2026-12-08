@@ -382,7 +382,8 @@ class, and the mismatch error stays in place.
 | files class | `HUDDLE_VOLUMES_FILES_STORAGE_CLASS` | `nfs` (empty also means `nfs`) |
 | files access mode | `HUDDLE_VOLUMES_FILES_ACCESS_MODE` | `ReadWriteMany` (or `ReadWriteOnce`) |
 | files size | `HUDDLE_VOLUMES_FILES_SIZE` | `5Gi` |
-| sessions class | `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS` | empty: the cluster default |
+| sessions class | `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS` | `longhorn` (empty: the cluster default) |
+| repo workspace class and size | `HUDDLE_REPO_WORKSPACE_CLASS`, `HUDDLE_REPO_WORKSPACE_SIZE` | `longhorn`, `10Gi` |
 | sessions size | `HUDDLE_VOLUMES_SESSIONS_SIZE` | `1Gi` |
 | namespace | `HUDDLE_AGENTS_NAMESPACE` | empty: the API's own; also where harness pods run (`docs/harness-runtime-kubernetes.md`) |
 | files broker URL | `HUDDLE_FILES_BROKER_URL` | empty: the broker is disabled, project delete skips it (IMM-2425, `docs/files-broker.md`) |
