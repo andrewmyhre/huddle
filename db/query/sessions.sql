@@ -1356,3 +1356,40 @@ SELECT session_id, branch
 FROM session_branches
 WHERE session_id = ANY (sqlc.arg(ids)::uuid[])
   AND branch <> '';
+
+-- name: ListExpiredChildSessions :many
+-- The sub-agent sessions the child sweep deletes (IMM-3115): sessions with a
+-- parent that are stopped or failed, and have been since before retention
+-- (session_ends, which triggers on sessions keep), oldest end first, at most
+-- row_limit. Top-level sessions have no session_ends row and are never listed;
+-- the status is checked here too, so a row a resume is clearing in the same
+-- moment is not taken.
+SELECT s.id
+FROM sessions s
+JOIN session_ends e ON e.session_id = s.id
+WHERE s.parent_session_id IS NOT NULL
+  AND s.status IN ('stopped', 'failed')
+  AND e.ended_at < now() - make_interval(secs => sqlc.arg(retention_seconds)::float8)
+ORDER BY e.ended_at, s.id
+LIMIT sqlc.arg(row_limit);
+
+-- name: CountUnendedSessionDescendants :one
+-- How many sessions below id, to any depth, are not ended (IMM-3115): not
+-- stopped or failed. The child sweep leaves a session with one alone, since
+-- deleting it would delete them by the cascade, an idle one waiting for a
+-- message among them.
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = sqlc.arg(id)
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT count(*) FROM sessions s JOIN below b ON b.id = s.id
+WHERE s.status NOT IN ('stopped', 'failed');
+
+-- name: ListSessionChildEnds :many
+-- When each ended direct child of id ended (IMM-3115), for the session read's
+-- dispatched_children: a child that is not ended has no row.
+SELECT e.session_id, e.ended_at
+FROM session_ends e
+JOIN sessions s ON s.id = e.session_id
+WHERE s.parent_session_id = sqlc.arg(id);

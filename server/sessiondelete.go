@@ -87,6 +87,10 @@ type bulkDelete struct {
 	// subSessions counts the sub-sessions the call's deletes removed
 	// (IMM-2652).
 	subSessions int
+	// spareRuns refuses (409) a row whose run is here rather than stopping
+	// it: the child sweep (IMM-3115) deletes only what has already ended, and
+	// a run here means it has not.
+	spareRuns bool
 }
 
 // deleteSession stops row's run here, if it has one, and deletes row.
@@ -119,7 +123,9 @@ func (a *SessionAPI) deleteSession(ctx context.Context, row sqlc.Session, bulk *
 	}
 	sctx, cancel := context.WithTimeout(storeParent, deleteStoreTimeout)
 	defer cancel()
-	if r := a.runner.activeSession(id); r != nil {
+	if r := a.runner.activeSession(id); r != nil && bulk != nil && bulk.spareRuns {
+		return huma.Error409Conflict(errSessionBusy.Error())
+	} else if r != nil {
 		// A run already ending for another reason keeps that ending; it is
 		// waited for all the same. Its slot, granted or waited for, goes
 		// back as the run ends (sessionRun.drive), so the next turn in

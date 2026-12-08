@@ -210,6 +210,11 @@ type Querier interface {
 	// How many sessions are below id, to any depth (IMM-2652): the ones a
 	// delete of id removes with it through parent_session_id's cascade.
 	CountSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
+	// How many sessions below id, to any depth, are not ended (IMM-3115): not
+	// stopped or failed. The child sweep leaves a session with one alone, since
+	// deleting it would delete them by the cascade, an idle one waiting for a
+	// message among them.
+	CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
 	// CreateSession for a session another one started (IMM-2652,
 	// IMM-2650). parent_id must be a session of the same project; the
 	// child's depth is the parent's plus one, taken in the statement so it
@@ -989,6 +994,13 @@ type Querier interface {
 	// The owner's enabled servers, for a launch (IMM-2747). The owner is the
 	// session's starter, never the caller, and a row is the owner's alone.
 	ListEnabledPersonalMCPServers(ctx context.Context, ownerUserID pgtype.Text) ([]ProjectMcpServer, error)
+	// The sub-agent sessions the child sweep deletes (IMM-3115): sessions with a
+	// parent that are stopped or failed, and have been since before retention
+	// (session_ends, which triggers on sessions keep), oldest end first, at most
+	// row_limit. Top-level sessions have no session_ends row and are never listed;
+	// the status is checked here too, so a row a resume is clearing in the same
+	// moment is not taken.
+	ListExpiredChildSessions(ctx context.Context, arg ListExpiredChildSessionsParams) ([]pgtype.UUID, error)
 	// The projects of an organization that follow one repository (IMM-2983). The
 	// name is lowercased "owner/name". external_id is GitHub's numeric repository
 	// id as text, or '' when the event had none: a link that stored an id routes
@@ -1242,6 +1254,9 @@ type Querier interface {
 	// rows. Scoping is the caller's: it passes the ids of rows it was already
 	// allowed to read.
 	ListSessionBranches(ctx context.Context, ids []pgtype.UUID) ([]ListSessionBranchesRow, error)
+	// When each ended direct child of id ended (IMM-3115), for the session read's
+	// dispatched_children: a child that is not ended has no row.
+	ListSessionChildEnds(ctx context.Context, id pgtype.UUID) ([]SessionEnd, error)
 	// The sessions id dispatched, direct children only, oldest first (IMM-2899):
 	// the parent's live view shows each as a sub-agent.
 	ListSessionChildren(ctx context.Context, id pgtype.UUID) ([]Session, error)

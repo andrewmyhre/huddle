@@ -1,14 +1,30 @@
 package server
 
-import "github.com/andrewmyhre/huddle/db/sqlc"
+import (
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
+)
 
 // dispatchedChildren is kids as the session read lists them (IMM-2899). A
-// child in flight here shows its live status, as its own read would.
-func (a *SessionAPI) dispatchedChildren(kids []sqlc.Session) []DispatchedChild {
+// child in flight here shows its live status, as its own read would. ends
+// says when each ended child ended (IMM-3115).
+func (a *SessionAPI) dispatchedChildren(kids []sqlc.Session, ends []sqlc.SessionEnd) []DispatchedChild {
+	endedAt := make(map[pgtype.UUID]time.Time, len(ends))
+	for _, e := range ends {
+		if e.EndedAt.Valid {
+			endedAt[e.SessionID] = e.EndedAt.Time
+		}
+	}
 	var out []DispatchedChild
 	for _, k := range kids {
 		id := uuidString(k.ID)
 		c := DispatchedChild{ID: id, Name: k.Title, Status: k.Status}
+		if t, ok := endedAt[k.ID]; ok && childEnded(k.Status) {
+			c.EndedAt = &t
+		}
 		if run := a.runner.activeSession(id); run != nil {
 			c.Status, _ = run.live()
 		}

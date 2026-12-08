@@ -671,6 +671,27 @@ func (q *Queries) CountSessionDescendants(ctx context.Context, id pgtype.UUID) (
 	return count, err
 }
 
+const countUnendedSessionDescendants = `-- name: CountUnendedSessionDescendants :one
+WITH RECURSIVE below AS (
+    SELECT c.id FROM sessions c WHERE c.parent_session_id = $1
+    UNION
+    SELECT c.id FROM sessions c JOIN below b ON c.parent_session_id = b.id
+)
+SELECT count(*) FROM sessions s JOIN below b ON b.id = s.id
+WHERE s.status NOT IN ('stopped', 'failed')
+`
+
+// How many sessions below id, to any depth, are not ended (IMM-3115): not
+// stopped or failed. The child sweep leaves a session with one alone, since
+// deleting it would delete them by the cascade, an idle one waiting for a
+// message among them.
+func (q *Queries) CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnendedSessionDescendants, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createChildSession = `-- name: CreateChildSession :one
 WITH child AS (
     INSERT INTO sessions (id, project_id, created_by, title, harness_kind, provider_id, provider_name, model, status, single_reply, unattended, image_id, image_reference,
@@ -1439,6 +1460,48 @@ func (q *Queries) ListDismissedSessionIDs(ctx context.Context, ids []pgtype.UUID
 			return nil, err
 		}
 		items = append(items, session_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredChildSessions = `-- name: ListExpiredChildSessions :many
+SELECT s.id
+FROM sessions s
+JOIN session_ends e ON e.session_id = s.id
+WHERE s.parent_session_id IS NOT NULL
+  AND s.status IN ('stopped', 'failed')
+  AND e.ended_at < now() - make_interval(secs => $1::float8)
+ORDER BY e.ended_at, s.id
+LIMIT $2
+`
+
+type ListExpiredChildSessionsParams struct {
+	RetentionSeconds float64
+	RowLimit         int32
+}
+
+// The sub-agent sessions the child sweep deletes (IMM-3115): sessions with a
+// parent that are stopped or failed, and have been since before retention
+// (session_ends, which triggers on sessions keep), oldest end first, at most
+// row_limit. Top-level sessions have no session_ends row and are never listed;
+// the status is checked here too, so a row a resume is clearing in the same
+// moment is not taken.
+func (q *Queries) ListExpiredChildSessions(ctx context.Context, arg ListExpiredChildSessionsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listExpiredChildSessions, arg.RetentionSeconds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2237,6 +2300,35 @@ func (q *Queries) ListSessionBranches(ctx context.Context, ids []pgtype.UUID) ([
 	for rows.Next() {
 		var i ListSessionBranchesRow
 		if err := rows.Scan(&i.SessionID, &i.Branch); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionChildEnds = `-- name: ListSessionChildEnds :many
+SELECT e.session_id, e.ended_at
+FROM session_ends e
+JOIN sessions s ON s.id = e.session_id
+WHERE s.parent_session_id = $1
+`
+
+// When each ended direct child of id ended (IMM-3115), for the session read's
+// dispatched_children: a child that is not ended has no row.
+func (q *Queries) ListSessionChildEnds(ctx context.Context, id pgtype.UUID) ([]SessionEnd, error) {
+	rows, err := q.db.Query(ctx, listSessionChildEnds, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionEnd
+	for rows.Next() {
+		var i SessionEnd
+		if err := rows.Scan(&i.SessionID, &i.EndedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

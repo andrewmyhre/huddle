@@ -601,6 +601,11 @@ type SessionDismissal struct {
 	DismissedAt pgtype.Timestamptz
 }
 
+type SessionEnd struct {
+	SessionID pgtype.UUID
+	EndedAt   pgtype.Timestamptz
+}
+
 type SessionEvent struct {
 	SessionID  pgtype.UUID
 	Seq        int64
