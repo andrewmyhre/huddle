@@ -28,6 +28,17 @@
 //     kept one is reported (WorktreeReport) so the server can say where the
 //     work is.
 //
+//   - A child killed outright (OOM, node loss, SIGKILL) runs no cleanup
+//     (IMM-2660). While it lives the child touches a heartbeat file,
+//     .huddle/worktrees/<id>.alive, every HEARTBEAT_MS. Every harness start
+//     sweeps the repository: a worktree whose heartbeat is older than
+//     STALE_MS is dead and settled by the same rule as a normal end (clean:
+//     removed with its branch; anything else kept). A worktree with no
+//     heartbeat file (made by an older harness) is never touched, because
+//     liveness cannot be told. Kept ones are listed in
+//     .huddle/worktrees/KEPT.md and on stderr. A file needs no API call,
+//     token or cluster right, and the claim is shared by every pod.
+//
 // The worktree's path and branch are keyed by the session id, so a
 // resumed container of the same session finds and reuses the one it
 // left. Several children of one project run `git worktree add` at the same
@@ -35,7 +46,7 @@
 // fails with a "could not lock" error, so the add is retried.
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
 import { create } from '@bufbuild/protobuf';
 import { WorktreeReportSchema, type WorktreeReport } from './gen/huddle/harness/v1/harness_pb.js';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -297,5 +308,124 @@ export async function endWorktree(
   } catch (err) {
     opts.onError?.(err instanceof Error ? err : new Error(String(err)));
     return undefined;
+  }
+}
+
+export const HEARTBEAT_MS = 30_000;
+/** A heartbeat older than this means the child is dead (six missed beats). */
+export const STALE_MS = 180_000;
+export const KEPT_FILE = 'KEPT.md';
+
+const heartbeatFile = (wt: Pick<Worktree, 'repo'>, id: string): string => join(wt.repo, WORKTREE_DIR, `${id}.alive`);
+
+/**
+ * Keep the child's heartbeat fresh until the returned stop function is
+ * called, which also removes the file (a clean end leaves no trace). Best
+ * effort: a failure to write is reported once and never thrown.
+ */
+export function startHeartbeat(wt: Worktree, id: string, onError?: (e: Error) => void, intervalMs = HEARTBEAT_MS): () => void {
+  const file = heartbeatFile(wt, id);
+  let warned = false;
+  const beat = (): void => {
+    try {
+      mkdirSync(resolve(file, '..'), { recursive: true });
+      if (existsSync(file)) {
+        const now = new Date();
+        utimesSync(file, now, now);
+      } else {
+        writeFileSync(file, `${process.pid}\n`);
+      }
+    } catch (err) {
+      if (!warned) onError?.(err instanceof Error ? err : new Error(String(err)));
+      warned = true;
+    }
+  };
+  beat();
+  const timer = setInterval(beat, intervalMs);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // Left behind it goes stale, which the sweep handles.
+    }
+  };
+}
+
+export interface SweepOptions extends WorktreeOptions {
+  /** The current time in ms; tests set it. */
+  now?: number;
+  staleMs?: number;
+  /** This session's own worktree id, never swept. */
+  selfId?: string;
+}
+
+export interface SweepResult {
+  removed: string[];
+  kept: Array<{ id: string; path: string; branch: string; reason: string }>;
+}
+
+/**
+ * Remove the worktrees of dead children (see the header). Never throws;
+ * returns what it did. A live child's worktree, and one with no heartbeat
+ * file, is left alone and not listed.
+ */
+export async function sweepWorktrees(workspace: string, opts: SweepOptions = {}): Promise<SweepResult> {
+  const result: SweepResult = { removed: [], kept: [] };
+  const git = opts.git ?? realGit;
+  const warn = opts.onError ?? (() => undefined);
+  try {
+    const top = await git(workspace, ['rev-parse', '--show-toplevel']);
+    if (top.code !== 0) return result;
+    const repo = top.stdout.trim();
+    const dir = join(repo, WORKTREE_DIR);
+    if (!existsSync(dir)) return result;
+    // Forget worktrees whose directory is already gone.
+    await git(repo, ['worktree', 'prune']);
+    const now = opts.now ?? Date.now();
+    const stale = opts.staleMs ?? STALE_MS;
+    for (const id of readdirSync(dir)) {
+      if (id === opts.selfId || !ID_PATTERN.test(id)) continue;
+      const path = join(dir, id);
+      const alive = `${path}.alive`;
+      try {
+        if (!statSync(path).isDirectory() || !existsSync(join(path, '.git'))) continue;
+        if (!existsSync(alive)) continue; // unknown liveness: never touch
+        if (now - statSync(alive).mtimeMs < stale) continue; // live
+      } catch {
+        continue;
+      }
+      const branch = BRANCH_PREFIX + id;
+      const base = (await readBase(git, path)) ?? '';
+      const s = await settleWorktree({ repo, path, cwd: path, branch, base }, opts);
+      if (s.removed) {
+        result.removed.push(id);
+        rmSync(alive, { force: true });
+        continue;
+      }
+      const why = [s.dirty ? 'uncommitted changes' : '', s.hasCommits ? 'commits past its start' : '', s.error].filter(Boolean).join('; ');
+      result.kept.push({ id, path, branch, reason: why || 'kept' });
+    }
+    writeKept(dir, result.kept, warn);
+  } catch (err) {
+    warn(err instanceof Error ? err : new Error(String(err)));
+  }
+  return result;
+}
+
+/** The user-visible list of worktrees a dead child left: rewritten each sweep, removed when empty. */
+function writeKept(dir: string, kept: SweepResult['kept'], warn: (e: Error) => void): void {
+  const file = join(dir, KEPT_FILE);
+  try {
+    if (kept.length === 0) {
+      rmSync(file, { force: true });
+      return;
+    }
+    const lines = ['# Worktrees kept from sub-agents that ended without cleanup', '', 'Each holds work the sweep would not delete. Merge or discard it, then run `git worktree remove --force <path>`.', ''];
+    for (const k of kept) lines.push(`- \`${k.path}\` on branch \`${k.branch}\`: ${k.reason}`);
+    writeFileSync(file, lines.join('\n') + '\n');
+  } catch (err) {
+    warn(err instanceof Error ? err : new Error(String(err)));
   }
 }
