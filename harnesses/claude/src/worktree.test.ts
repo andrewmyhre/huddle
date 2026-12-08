@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, utimesSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync as readSrc } from 'node:fs';
-import { BRANCH_PREFIX, createWorktree, endWorktree, reportSharedEarly, realGit, settleWorktree, type Git, type Settled } from './worktree.js';
+import { BRANCH_PREFIX, createWorktree, endWorktree, reportSharedEarly, realGit, settleWorktree, startHeartbeat, sweepWorktrees, type Git, type Settled } from './worktree.js';
 
 const ID_A = '11111111-1111-4111-8111-111111111111';
 const ID_B = '22222222-2222-4222-8222-222222222222';
@@ -416,5 +416,72 @@ describe('reportSharedEarly (IMM-2935)', () => {
     const src = readSrc(new URL('./main.ts', import.meta.url), 'utf8');
     expect(src).toMatch(/onShared: \(r\) => \(sharedReason = r\)/);
     expect(src).toMatch(/await reportSharedEarly\(sharedReason, \(m\) => hub\.sendWorktreeReport\(m\), \(\) => stopping\)/);
+  });
+});
+
+describe('sweepWorktrees (IMM-2660)', () => {
+  const ID_C = '33333333-3333-4333-8333-333333333333';
+  const alive = (id: string, ageMs: number): void => {
+    const f = join(repo, '.huddle/worktrees', `${id}.alive`);
+    writeFileSync(f, '1\n');
+    const t = new Date(Date.now() - ageMs);
+    utimesSync(f, t, t);
+  };
+
+  it('removes a dead clean worktree and its branch', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    alive(ID_A, 10 * 60_000);
+    const r = await sweepWorktrees(repo);
+    expect(r.removed).toEqual([ID_A]);
+    expect(existsSync(wt.path)).toBe(false);
+    expect(existsSync(`${wt.path}.alive`)).toBe(false);
+    expect(git(repo, 'branch', '--list', wt.branch)).toBe('');
+    expect(existsSync(join(repo, '.huddle/worktrees/KEPT.md'))).toBe(false);
+  });
+
+  it('keeps a dead dirty worktree and lists it in KEPT.md', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    writeFileSync(join(wt.path, 'new.txt'), 'work\n');
+    alive(ID_A, 10 * 60_000);
+    const r = await sweepWorktrees(repo);
+    expect(r.removed).toEqual([]);
+    expect(r.kept).toHaveLength(1);
+    expect(r.kept[0].path).toBe(wt.path);
+    expect(existsSync(join(wt.path, 'new.txt'))).toBe(true);
+    const kept = readFileSync(join(repo, '.huddle/worktrees/KEPT.md'), 'utf8');
+    expect(kept).toContain(wt.path);
+    expect(kept).toContain('uncommitted changes');
+  });
+
+  it('keeps a live worktree (fresh heartbeat), a self one and one with no heartbeat', async () => {
+    makeRepo();
+    const a = (await createWorktree(repo, ID_A))!;
+    const b = (await createWorktree(repo, ID_B))!;
+    const c = (await createWorktree(repo, ID_C))!;
+    alive(ID_A, 5_000);
+    alive(ID_B, 10 * 60_000);
+    const r = await sweepWorktrees(repo, { selfId: ID_B });
+    expect(r).toEqual({ removed: [], kept: [] });
+    for (const w of [a, b, c]) expect(existsSync(w.path)).toBe(true);
+  });
+
+  it('prunes a worktree whose directory is gone and does nothing outside a repository', async () => {
+    expect(await sweepWorktrees(repo)).toEqual({ removed: [], kept: [] });
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    rmSync(wt.path, { recursive: true });
+    await sweepWorktrees(repo);
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID_A);
+  });
+
+  it('startHeartbeat writes the file and its stop removes it', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    const stop = startHeartbeat(wt, ID_A, undefined, 1_000_000);
+    expect(existsSync(`${wt.path}.alive`)).toBe(true);
+    stop();
+    expect(existsSync(`${wt.path}.alive`)).toBe(false);
   });
 });
