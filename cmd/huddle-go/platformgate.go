@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -21,9 +23,28 @@ import (
 const (
 	platformMinVersionEnv = "HUDDLE_PLATFORM_MIN_VERSION"
 	platformConfigMap     = "huddle-go-platform"
-	platformLookupTimeout = 15 * time.Second
+	platformLookupTimeout = 90 * time.Second
 )
 
+// A transient API error (not NotFound, Forbidden or Unauthorized) is retried
+// with a doubling delay for up to platformRetryWindow, so a restart while the
+// API server blinks does not fail the rollout. Variables so a test needs no
+// real wait.
+var (
+	platformRetryWindow = 60 * time.Second
+	platformRetryFirst  = time.Second
+	platformSleep       = func(ctx context.Context, d time.Duration) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	}
+)
+
+// Versions are plain MAJOR.MINOR.PATCH (CI publishes <major>.<minor>.<pipeline>):
+// no "v" prefix, no pre-release and no build metadata. Anything else is refused
+// as malformed rather than guessed at.
+//
 // parsePlatformVersion reads a strict MAJOR.MINOR.PATCH version.
 func parsePlatformVersion(s string) ([3]int, error) {
 	var v [3]int
@@ -56,7 +77,7 @@ func checkPlatformVersion(ctx context.Context, client kubernetes.Interface, ns, 
 	if err != nil {
 		return fmt.Errorf("%s: %w", platformMinVersionEnv, err)
 	}
-	cm, err := client.CoreV1().ConfigMaps(ns).Get(ctx, platformConfigMap, metav1.GetOptions{})
+	cm, err := getPlatformConfigMap(ctx, client, ns)
 	if err != nil {
 		return fmt.Errorf("the app needs huddle-platform %s or newer but ConfigMap %s/%s could not be read (%v): %s", min, ns, platformConfigMap, err, platformFix(ns))
 	}
@@ -73,6 +94,23 @@ func checkPlatformVersion(ctx context.Context, client kubernetes.Interface, ns, 
 		}
 	}
 	return nil
+}
+
+// getPlatformConfigMap gets the ConfigMap, retrying only transient errors.
+func getPlatformConfigMap(ctx context.Context, client kubernetes.Interface, ns string) (*corev1.ConfigMap, error) {
+	delay, waited := platformRetryFirst, time.Duration(0)
+	for {
+		cm, err := client.CoreV1().ConfigMaps(ns).Get(ctx, platformConfigMap, metav1.GetOptions{})
+		if err == nil {
+			return cm, nil
+		}
+		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || waited+delay > platformRetryWindow || ctx.Err() != nil {
+			return nil, err
+		}
+		platformSleep(ctx, delay)
+		waited += delay
+		delay *= 2
+	}
 }
 
 // refusePlatformTooOld is serve's startup gate: it reads the env var, and only

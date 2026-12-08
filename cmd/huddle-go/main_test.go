@@ -17,6 +17,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 	"go.yaml.in/yaml/v3"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/andrewmyhre/go-web-base/core/app"
 	"github.com/andrewmyhre/go-web-base/core/redis"
@@ -211,6 +212,25 @@ func TestServeRefusesBadConfigurationBeforeConnecting(t *testing.T) {
 				t.Fatalf("serve quotes the credentials key: %v", err)
 			}
 		})
+	}
+}
+
+// TestServeRefusesWhenThePlatformIsTooOld (IMM-3120): serve's PreRunE runs the
+// platform gate, so a too-old platform stops serve before it connects to
+// anything. Deleting the call in refuseBadConfig turns this red.
+func TestServeRefusesWhenThePlatformIsTooOld(t *testing.T) {
+	cleanEnv(t)
+	old := inCluster
+	defer func() { inCluster = old }()
+	inCluster = func() (kubernetes.Interface, string, error) { return platformClient("0.1.0"), "huddle-go-dev", nil }
+	t.Setenv("HUDDLE_PLATFORM_MIN_VERSION", "0.2.0")
+	// Bounded: without the gate serve would start listening, and the test
+	// must fail by assertion rather than hang.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := runServe(ctx)
+	if err == nil || !strings.Contains(err.Error(), "0.2.0") || !strings.Contains(err.Error(), "0.1.0") {
+		t.Fatalf("serve = %v, want a refusal naming both platform versions", err)
 	}
 }
 

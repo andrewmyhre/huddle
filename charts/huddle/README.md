@@ -44,3 +44,31 @@ selector `app: postgres`, are fixed so Argo adopts the existing volumes at
 cutover; the test pins them literally. The broker image is
 `filesBroker.image`, a digest like the other images (it replaces
 `deploy/prod/files-broker.digest`).
+
+## Platform version gate (IMM-3120)
+
+The app must not run ahead of the `huddle-platform` it needs (prod's api once
+started pods with an init container the live admission policy still forbade).
+
+- `platform.minVersion` (default `0.2.0`) is the oldest platform allowed. It is
+  passed to the api as `HUDDLE_PLATFORM_MIN_VERSION`. Versions are plain
+  `MAJOR.MINOR.PATCH` (CI publishes `<major>.<minor>.<pipeline>`): no `v`
+  prefix, pre-release or build metadata.
+- `huddle-platform` renders ConfigMap `huddle-go-platform` (`data.version` is
+  the chart version) in each app namespace, and a Role
+  `huddle-go-platform-version-reader` that lets the api ServiceAccount `get`
+  only that ConfigMap. The homelab AppProject must allow namespaced `ConfigMap`.
+- At `helm install` or `upgrade`, `templates/platform-gate.yaml` looks the
+  ConfigMap up and fails the render when its version is lower, naming both
+  versions and the fix (`helm upgrade huddle-platform ...` or sync the
+  `huddle-platform` Application in Argo). Under `helm template` and Argo,
+  `lookup` returns nothing and this check passes silently.
+- At startup the api reads the ConfigMap and exits non-zero when it is lower,
+  missing, forbidden or malformed, with the same message, so a rolling update
+  keeps the old pods serving and Argo shows the app Degraded. A transient API
+  error is retried for up to about 60 seconds; NotFound, Forbidden and
+  Unauthorized fail at once. With `HUDDLE_PLATFORM_MIN_VERSION` unset (local
+  dev, tests, docker compose) the check is skipped.
+- Raise `platform.minVersion` in any change that needs a newer platform (an
+  admission policy, RBAC, a namespace object). The install-time lookup is
+  unverified on a real cluster.
