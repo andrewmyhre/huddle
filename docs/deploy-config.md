@@ -82,6 +82,32 @@ To re-apply `agents-policy.yaml` after a change, `sh scripts/owner/apply-agents-
 The catalog images' `build.sh` and `buildkitd.toml` live in huddle-containers
 (IMM-3091).
 
+## Chart publishing (IMM-3121)
+
+Every push to `main` publishes both Helm charts, `huddle-platform` and `huddle`,
+to the in-cluster OCI registry at `oci://registry.registry.svc.cluster.local:5000/charts`
+(plain HTTP). The `publish-charts` Woodpecker step runs `scripts/publish-charts.sh`.
+
+- **Versions** are `<major>.<minor>.<pipeline number>`, with major and minor read
+  from each chart's own `Chart.yaml`. The pipeline number only grows, so the version
+  needs no stored state, and a `platform.minVersion` comparison keeps working.
+- **Digests are defaults.** The script writes each image digest the same pipeline
+  built (api, ui, both harness images, the files broker, and the catalog images
+  resolved from the registry's `:main` tags) into the packaged copy of
+  `charts/huddle/values.yaml`. Installing a published `huddle` version with no
+  overrides runs exactly the images built with it. The checkout is never edited, and
+  the step fails if a digest is not `sha256:` plus 64 hex or any `set-by-pipeline`
+  placeholder is left.
+- **Published versions are immutable.** A re-run that finds its version already
+  in the registry leaves it alone.
+- **Prod never publishes.** The manual pipeline does not run the step; prod moves by
+  changing the chart version a cluster's Argo CD Application pins.
+- **List what is published:** `curl http://registry.registry.svc.cluster.local:5000/v2/charts/huddle/tags/list`
+  (and `.../charts/huddle-platform/tags/list`) from inside the cluster.
+
+The `chart-install` job in `.github/workflows/pr.yml` (`scripts/ci-kind-install.sh`)
+installs both charts into an empty kind cluster with test values.
+
 ## Not covered
 
 `settings.DefaultKubeImageRepo` is now `registry.example.com:30500/...`, a
