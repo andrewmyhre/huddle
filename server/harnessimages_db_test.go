@@ -127,8 +127,10 @@ func TestHarnessImagesOverPostgres(t *testing.T) {
 		t.Errorf("project audit = %v, want disable, default, enable", actions)
 	}
 	cat, err := a.AuditEvents(ctx, nil)
-	if err != nil || len(cat.Body.Events) == 0 || cat.Body.Events[0].Action != "create" || cat.Body.Events[0].Actor != testSub {
-		t.Errorf("catalog audit = %+v, %v; want the create", cat, err)
+	// Newest first: the retag (IMM-3113), then the create.
+	if err != nil || len(cat.Body.Events) != 2 || cat.Body.Events[0].Action != "patch" || cat.Body.Events[0].Detail != "tag main -> v2" ||
+		cat.Body.Events[1].Action != "create" || cat.Body.Events[1].Actor != testSub {
+		t.Errorf("catalog audit = %+v, %v; want the retag, then the create", cat, err)
 	}
 
 	// IMM-2619: resources round-trip through the new columns, and an empty
