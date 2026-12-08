@@ -36,7 +36,12 @@
 //     removed with its branch; anything else kept). A worktree with no
 //     heartbeat file (made by an older harness) is never touched, because
 //     liveness cannot be told. Kept ones are listed in
-//     .huddle/worktrees/KEPT.md and on stderr. A file needs no API call,
+//     .huddle/worktrees/KEPT.md and on stderr. A starting harness claims its
+//     id (writes its heartbeat) before it sweeps or creates its worktree, and a
+//     sweeper claims a dead worktree by renaming <id>.alive to <id>.sweeping
+//     (atomic: one winner), re-checks for a fresh <id>.alive right before the
+//     remove, and gives up if the child has resumed. A .sweeping marker older
+//     than STALE_MS belongs to a dead sweeper and is reclaimed. A file needs no API call,
 //     token or cluster right, and the claim is shared by every pod.
 //
 // The worktree's path and branch are keyed by the session id, so a
@@ -46,7 +51,7 @@
 // fails with a "could not lock" error, so the add is retried.
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
 import { create } from '@bufbuild/protobuf';
 import { WorktreeReportSchema, type WorktreeReport } from './gen/huddle/harness/v1/harness_pb.js';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -97,6 +102,8 @@ export interface WorktreeOptions {
   onError?: (err: Error) => void;
   /** Called with the reason when createWorktree returns undefined, so it can be shown to the user. */
   onShared?: (reason: string) => void;
+  /** Asked right before a clean worktree is removed; false aborts the removal (the child resumed). */
+  guard?: () => boolean;
 }
 
 const ID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z-]{7,63}$/;
@@ -246,12 +253,16 @@ export async function settleWorktree(wt: Worktree, opts: WorktreeOptions = {}): 
     const eg = precious.slice(0, 3).join(', ') + (precious.length > 3 ? `, and ${precious.length - 3} more` : '');
     return kept(head, false, false, `holds ignored files: ${eg}`);
   }
+  if (opts.guard && !opts.guard()) return kept(head, false, false, RESUMED);
   const rm = await git(wt.repo, ['worktree', 'remove', wt.path]);
   if (rm.code !== 0) return kept(head, false, false, `could not remove the worktree: ${(rm.stderr || 'git failed').trim()}`);
   // The branch holds nothing the main one lacks: drop it with the tree.
   await git(wt.repo, ['branch', '-D', wt.branch]);
   return { removed: true };
 }
+
+/** The error settleWorktree returns when its guard stopped the removal. */
+export const RESUMED = 'the child resumed';
 
 /** Folders a build or install recreates; ignored files under them may be deleted. */
 export const REGENERABLE_DIRS = ['node_modules', '.cache', 'dist', 'build', 'target', '__pycache__', '.venv'];
@@ -317,13 +328,26 @@ export const STALE_MS = 180_000;
 export const KEPT_FILE = 'KEPT.md';
 
 const heartbeatFile = (wt: Pick<Worktree, 'repo'>, id: string): string => join(wt.repo, WORKTREE_DIR, `${id}.alive`);
+const sweepingFile = (wt: Pick<Worktree, 'repo'>, id: string): string => join(wt.repo, WORKTREE_DIR, `${id}.sweeping`);
+
+/**
+ * Claim the id before sweeping or creating the worktree: start the heartbeat
+ * in the repository that holds the workspace. A no-op when the workspace is
+ * not a repository. Returns the stop function.
+ */
+export async function claimHeartbeat(workspace: string, id: string, onError?: (e: Error) => void, git: Git = realGit): Promise<() => void> {
+  if (!ID_PATTERN.test(id)) return () => undefined;
+  const top = await git(workspace, ['rev-parse', '--show-toplevel']);
+  if (top.code !== 0) return () => undefined;
+  return startHeartbeat({ repo: top.stdout.trim() }, id, onError);
+}
 
 /**
  * Keep the child's heartbeat fresh until the returned stop function is
  * called, which also removes the file (a clean end leaves no trace). Best
  * effort: a failure to write is reported once and never thrown.
  */
-export function startHeartbeat(wt: Worktree, id: string, onError?: (e: Error) => void, intervalMs = HEARTBEAT_MS): () => void {
+export function startHeartbeat(wt: Pick<Worktree, 'repo'>, id: string, onError?: (e: Error) => void, intervalMs = HEARTBEAT_MS): () => void {
   const file = heartbeatFile(wt, id);
   let warned = false;
   const beat = (): void => {
@@ -334,6 +358,8 @@ export function startHeartbeat(wt: Worktree, id: string, onError?: (e: Error) =>
         utimesSync(file, now, now);
       } else {
         writeFileSync(file, `${process.pid}\n`);
+        // Resumed: a sweeper's marker is moot, this fresh heartbeat wins.
+        rmSync(sweepingFile(wt, id), { force: true });
       }
     } catch (err) {
       if (!warned) onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -389,21 +415,35 @@ export async function sweepWorktrees(workspace: string, opts: SweepOptions = {})
       if (id === opts.selfId || !ID_PATTERN.test(id)) continue;
       const path = join(dir, id);
       const alive = `${path}.alive`;
+      const sweeping = `${path}.sweeping`;
       try {
         if (!statSync(path).isDirectory() || !existsSync(join(path, '.git'))) continue;
-        if (!existsSync(alive)) continue; // unknown liveness: never touch
-        if (now - statSync(alive).mtimeMs < stale) continue; // live
+        // No heartbeat and no marker: unknown liveness, never touch.
+        if (!claimDead(alive, sweeping, now, stale)) continue;
       } catch {
         continue;
       }
       const branch = BRANCH_PREFIX + id;
-      const base = (await readBase(git, path)) ?? '';
-      const s = await settleWorktree({ repo, path, cwd: path, branch, base }, opts);
+      let s: Settled | undefined;
+      try {
+        const base = (await readBase(git, path)) ?? '';
+        s = await settleWorktree({ repo, path, cwd: path, branch, base }, { ...opts, guard: () => !existsSync(alive) });
+      } finally {
+        // A kept worktree gets its stale heartbeat back so it is listed again next sweep.
+        try {
+          if (existsSync(sweeping)) {
+            if (s && !s.removed && s.error !== RESUMED && !existsSync(alive)) renameSync(sweeping, alive);
+            else rmSync(sweeping, { force: true });
+          }
+        } catch (err) {
+          warn(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
       if (s.removed) {
         result.removed.push(id);
-        rmSync(alive, { force: true });
         continue;
       }
+      if (s.error === RESUMED) continue;
       const why = [s.dirty ? 'uncommitted changes' : '', s.hasCommits ? 'commits past its start' : '', s.error].filter(Boolean).join('; ');
       result.kept.push({ id, path, branch, reason: why || 'kept' });
     }
@@ -412,6 +452,39 @@ export async function sweepWorktrees(workspace: string, opts: SweepOptions = {})
     warn(err instanceof Error ? err : new Error(String(err)));
   }
   return result;
+}
+
+/**
+ * Take the dead worktree for this sweeper, atomically: rename <id>.alive to
+ * <id>.sweeping (one rename wins), or reclaim a .sweeping marker left by a
+ * sweeper that died. False when the child is live, not ours to settle, or
+ * another sweeper holds it.
+ */
+function claimDead(alive: string, sweeping: string, now: number, stale: number): boolean {
+  try {
+    if (existsSync(alive)) {
+      if (now - statSync(alive).mtimeMs < stale) return false; // live
+      renameSync(alive, sweeping);
+      // The file taken may be a fresh beat written after the read above.
+      if (now - statSync(sweeping).mtimeMs < stale) {
+        renameSync(sweeping, alive);
+        return false;
+      }
+      return true;
+    }
+    if (existsSync(sweeping)) {
+      // ctime, because the rename that made the marker just set it.
+      if (now - statSync(sweeping).ctimeMs < stale) return false; // another sweeper is on it
+      const tmp = `${sweeping}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+      renameSync(sweeping, tmp); // one reclaimer wins
+      rmSync(tmp, { force: true });
+      writeFileSync(sweeping, `${process.pid}\n`, { flag: 'wx' });
+      return true;
+    }
+  } catch {
+    // Lost the race, or the file is gone: someone else has it.
+  }
+  return false;
 }
 
 /** The user-visible list of worktrees a dead child left: rewritten each sweep, removed when empty. */
