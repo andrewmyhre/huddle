@@ -284,7 +284,7 @@ func newStepRig(t *testing.T) *stepRig {
 	rig.store.orgs[rig.orgA], rig.store.orgs[rig.orgB] = true, true
 	rig.store.flows[rig.flowA], rig.store.flows[rig.flowA2], rig.store.flows[rig.flowB] = rig.orgA, rig.orgA, rig.orgB
 	log := zap.NewNop()
-	rig.api = &WorkflowStepAPI{store: rig.store, log: log}
+	rig.api = &WorkflowStepAPI{store: rig.store, log: log, options: fakeStepOptions{}}
 	r := NewRouter("t", "0").WithAuth(newMemStore(), rig.authz).WithLog(log)
 	a := rig.api
 	reg := func(err error) {
@@ -298,6 +298,7 @@ func newStepRig(t *testing.T) *stepRig {
 	reg(Register(r, op("ls", http.MethodGet, WorkflowStepsPath, Read, 0), a.List))
 	reg(Register(r, op("cs", http.MethodPost, WorkflowStepsPath, Create, http.StatusCreated), a.Create))
 	reg(Register(r, op("gs", http.MethodGet, WorkflowStepPath, Read, 0), a.Get))
+	reg(Register(r, op("so", http.MethodGet, WorkflowStepOptionsPath, Patch, 0), a.Options))
 	reg(Register(r, op("ps", http.MethodPatch, WorkflowStepPath, Patch, 0), a.Patch))
 	reg(Register(r, op("xs", http.MethodDelete, WorkflowStepPath, Delete, 0), a.Delete))
 	linkOp := func(id, method, path string, perm Permission, status int) Operation {

@@ -56,6 +56,8 @@ A step sends one prompt to an agent harness and returns one of the answers it de
 
 All under `/api/v1/orgs/{orgID}/workflows/{workflowID}/steps`, with the **`WorkflowSteps`** permission in the organization (the resource `docs/roles.md` already lists for the Workflow Manager). Who may do what is the same split as for workflows: Workflow Manager and Organization Owner hold every verb, the Organization Manager and Admin hold Read only, every token is refused. `cmd/huddle-go/workflows_test.go` (`TestWorkflowStepRoutesPermissionMatrix`) pins it against the real route table.
 
+The editor's Skill and Profile dropdowns read `GET /api/v1/orgs/{orgID}/workflow-step-options` (`list-workflow-step-options`, `WorkflowSteps: Patch`, IMM-3107): `{skills: [{name}], profiles: [{name}]}`, the organization's and the install's names together, sorted, each once, nothing else. It lets a Workflow Manager, who may not read the skill and profile lists, pick names instead of typing them.
+
 | route | operation | permission |
 |---|---|---|
 | `GET` | `list-workflow-steps`, in order | `WorkflowSteps: Read` |

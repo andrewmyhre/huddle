@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, createApiClient } from './index';
-import { workflowErrorText, workflowsRegistry } from './workflows';
+import { workflowErrorText, workflowStepOptions, workflowsRegistry } from './workflows';
 
 const W = '11111111-1111-4111-8111-111111111111';
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -54,6 +54,19 @@ describe('the workflows registry client (IMM-2028)', () => {
 			expect(e.status).toBe(409);
 			expect(e.problem).toMatchObject({ detail: 'taken' });
 		}
+	});
+});
+
+describe('workflowStepOptions (IMM-3107)', () => {
+	it('reads the names from the organization route and keeps nothing else', async () => {
+		const a = answering(json(200, { skills: [{ name: 'review', id: 'x' }], profiles: [{ name: 'fast' }] }));
+		expect(await workflowStepOptions(W, a.client)).toEqual({ skills: ['review'], profiles: ['fast'] });
+		expect(path(a.seen[0])).toBe(`/api/v1/orgs/${W}/workflow-step-options`);
+	});
+
+	it('throws an ApiError carrying the status on a refusal', async () => {
+		const a = answering(json(403, { title: 'Forbidden' }));
+		await expect(workflowStepOptions(W, a.client)).rejects.toMatchObject({ status: 403 });
 	});
 });
 

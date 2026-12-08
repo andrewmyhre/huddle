@@ -10311,6 +10311,49 @@
         ],
         "type": "object"
       },
+      "StepOptionName": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The skill's or profile's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "StepOptionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "profiles": {
+            "description": "The names of the organization's profiles and the install's, sorted, each once.",
+            "items": {
+              "$ref": "#/components/schemas/StepOptionName"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skills": {
+            "description": "The names of the organization's skills and the install's, sorted, each once.",
+            "items": {
+              "$ref": "#/components/schemas/StepOptionName"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "skills",
+          "profiles"
+        ],
+        "type": "object"
+      },
       "SubscriptionLoginCodeInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -19554,6 +19597,50 @@
         "summary": "Rotate an organization token",
         "tags": [
           "organization-tokens"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/workflow-step-options": {
+      "get": {
+        "description": "Names only: the organization's skills and profiles and the install's, sorted, each name once, with no id, description, bundle, model or tool. It is for the step editor's Skill and Profile fields, so the role that writes steps need not read the full lists. 404 for an organization that does not exist. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.",
+        "operationId": "list-workflow-step-options",
+        "parameters": [
+          {
+            "description": "The organization's id.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepOptionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the skill and profile names a workflow step may use",
+        "tags": [
+          "workflows"
         ]
       }
     },

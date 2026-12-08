@@ -2366,6 +2366,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/workflow-step-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the skill and profile names a workflow step may use
+         * @description Names only: the organization's skills and profiles and the install's, sorted, each name once, with no id, description, bundle, model or tool. It is for the step editor's Skill and Profile fields, so the role that writes steps need not read the full lists. 404 for an organization that does not exist. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         */
+        get: operations["list-workflow-step-options"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/workflows": {
         parameters: {
             query?: never;
@@ -9433,6 +9453,16 @@ export interface components {
             /** @description 1 to 50 characters, no leading or trailing space, never Any (in any case), unique in the step ignoring case. */
             label: string;
         };
+        StepOptionName: {
+            /** @description The skill's or profile's name. */
+            name: string;
+        };
+        StepOptionsOutputBody: {
+            /** @description The names of the organization's profiles and the install's, sorted, each once. */
+            profiles: components["schemas"]["StepOptionName"][] | null;
+            /** @description The names of the organization's skills and the install's, sorted, each once. */
+            skills: components["schemas"]["StepOptionName"][] | null;
+        };
         SubscriptionLoginCodeInputBody: {
             /** @description The code#state the sign-in page showed after the user signed in. Write-only: it is relayed to the sign-in and never logged, stored or returned. */
             code: string;
@@ -15408,6 +15438,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationTokenRotatedOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-workflow-step-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id. */
+                orgID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepOptionsOutputBody"];
                 };
             };
             /** @description Error */

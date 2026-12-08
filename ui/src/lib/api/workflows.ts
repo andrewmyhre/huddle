@@ -20,6 +20,7 @@ export type WorkflowDeclaredInput = components['schemas']['WorkflowDeclaredInput
 export type WorkflowDeclaredInputIn = components['schemas']['WorkflowDeclaredInputIn'];
 
 export const WORKFLOWS_PATH = '/api/v1/orgs/{orgID}/workflows' satisfies keyof paths;
+export const WORKFLOW_STEP_OPTIONS_PATH = '/api/v1/orgs/{orgID}/workflow-step-options' satisfies keyof paths;
 export const WORKFLOW_PATH = '/api/v1/orgs/{orgID}/workflows/{workflowID}' satisfies keyof paths;
 
 type Problem = ConstructorParameters<typeof ApiError>[2];
@@ -64,6 +65,21 @@ export function workflowsRegistry(orgID: string, client?: ApiClient): WorkflowsR
 			const { error, response } = await c.DELETE(WORKFLOW_PATH, ids(workflowID));
 			if (!response.ok) throw fail('DELETE', response, error);
 		}
+	};
+}
+
+/**
+ * The skill and profile names a step may use (IMM-3107): names only, for the
+ * roles that write steps, who may not read the skill and profile lists.
+ */
+export async function workflowStepOptions(orgID: string, client?: ApiClient): Promise<{ skills: string[]; profiles: string[] }> {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const c = (client ?? createApiClient()) as any;
+	const { data, error, response } = await c.GET(WORKFLOW_STEP_OPTIONS_PATH, { params: { path: { orgID } } });
+	if (!response.ok || !data) throw new ApiError(response.status, `GET /api/v1/orgs/${orgID}/workflow-step-options`, problemOf(error));
+	return {
+		skills: ((data.skills ?? []) as { name: string }[]).map((x) => x.name),
+		profiles: ((data.profiles ?? []) as { name: string }[]).map((x) => x.name)
 	};
 }
 
