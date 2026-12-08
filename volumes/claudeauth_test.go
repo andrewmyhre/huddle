@@ -196,7 +196,7 @@ func TestClaudeAuthRefusesANonCanonicalIDAndReportsFailures(t *testing.T) {
 
 // TestClaudeAuthClaimMatchesTheAdmissionPolicy pins the claim ProvisionClaudeAuth
 // creates (default config) against what the API's admission policy
-// (deploy/{dev,prod}/agents-policy.yaml, huddle-go-api-agents-claims, IMM-2965)
+// (charts/huddle-platform/templates/agents-policy.yaml, huddle-go-api-agents-claims, IMM-2965)
 // admits: name claude-auth-<uuid>, label huddle-go/claude-subscription=<the
 // same uuid>, class longhorn, ReadWriteMany alone, a request above 0 and at
 // most 128Mi, and no volumeName, selector or data source. The root package's

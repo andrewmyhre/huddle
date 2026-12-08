@@ -138,7 +138,7 @@ pipeline do, which accounts hold which rights). `grep -rniE
 lists the candidates; what remains should be design notes, not a map. Known
 remaining mentions (accepted, reword if you disagree): comments in
 `.woodpecker.yml` and the manifests, `docs/adr/0003-*.md` (O7), and the
-`deploy/dev/README.md` section on pinning images.
+pinning-images notes from the old `deploy/dev/README.md`, which are in git history.
 
 Also check the domains and the private repository names, which are accepted
 but should be a conscious choice:

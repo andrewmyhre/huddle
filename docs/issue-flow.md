@@ -29,7 +29,7 @@ The host's copies are untouched. Host-only paths are env-configurable, with the 
 
 ## How a project opts in
 
-Nothing is shared and nothing is on by default. A project that wants the scripts sets, as **project secrets** (they reach the session as env, `docs/harness-runtime-kubernetes.md`, "Project secrets"; names may not start with `HUDDLE_`, `ANTHROPIC_` or `CLAUDE_`):
+Nothing is shared and nothing is on by default. A project that wants the scripts sets, as **project secrets** (they reach the session as env, `docs/harness-runtime-kubernetes.md`; names may not start with `HUDDLE_`, `ANTHROPIC_` or `CLAUDE_`):
 
 1. The coding image allowed and chosen for its sessions (`docs/harness-images.md`).
 2. `FLOW_MODEL_URL`, the llama-swap server.

@@ -26,10 +26,11 @@ commit before they were removed).
 
 Removing the deploy path leaves these behind, and nothing in this repo uses them:
 
-- ConfigMap `huddle-go-image-digests` in `huddle-go-dev`, and its writer and reader
-  Roles (the `huddle-platform` 0.3.0 sync prunes the Roles).
-- The deployer token Secrets and ServiceAccounts: `huddle-go-deployer`,
-  `huddle-go-prod-deployer`, `huddle-files-deployer` (dev and prod).
+- ConfigMap `huddle-go-image-digests` in `huddle-go-dev`.
+- The deployer token Secrets: `huddle-go-deployer`,
+  `huddle-go-prod-deployer`, `huddle-files-deployer` (dev and prod). The
+  deployer ServiceAccounts and Roles are not leftovers: the `huddle-platform`
+  0.3 sync prunes them.
 - The Woodpecker repo secrets `huddle_go_host_ip`, `huddle_go_node_cidrs`,
   `huddle_go_provider_ip`, `huddle_go_admin_sub`, `huddle_go_attachment_origins`
   and the dev and prod deployer and files-deployer tokens.
