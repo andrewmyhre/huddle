@@ -18,16 +18,18 @@ WHERE id = sqlc.arg(id)
 FOR UPDATE;
 
 -- name: InsertHarnessImage :one
+-- toolbox is unused since IMM-3112 but written true, so a pod still on the
+-- older code (mid-deploy or after a rollback) injects the harness too.
 -- No rows: the catalog has an image of that name.
-INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type)
-VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type))
+INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
+VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(reference), sqlc.arg(created_by), sqlc.arg(created_by), sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit), sqlc.narg(image_type), true)
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag;
 
 -- name: UpdateHarnessImage :one
 UPDATE harness_images
 SET name = sqlc.arg(name), description = sqlc.arg(description), reference = sqlc.arg(reference),
-    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type),
+    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), image_type = sqlc.narg(image_type), toolbox = NOT builtin,
     updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE id = sqlc.arg(id)
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag;

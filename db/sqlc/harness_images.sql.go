@@ -160,8 +160,8 @@ func (q *Queries) GetHarnessImageForUpdate(ctx context.Context, id pgtype.UUID) 
 }
 
 const insertHarnessImage = `-- name: InsertHarnessImage :one
-INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type)
-VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9)
+INSERT INTO harness_images (id, name, description, reference, created_by, updated_by, memory_limit, memory_request, cpu_limit, image_type, toolbox)
+VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, true)
 ON CONFLICT ON CONSTRAINT harness_images_name_unique DO NOTHING
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
 `
@@ -178,6 +178,8 @@ type InsertHarnessImageParams struct {
 	ImageType     pgtype.Text
 }
 
+// toolbox is unused since IMM-3112 but written true, so a pod still on the
+// older code (mid-deploy or after a rollback) injects the harness too.
 // No rows: the catalog has an image of that name.
 func (q *Queries) InsertHarnessImage(ctx context.Context, arg InsertHarnessImageParams) (HarnessImage, error) {
 	row := q.db.QueryRow(ctx, insertHarnessImage,
@@ -448,7 +450,7 @@ func (q *Queries) SetProjectDefaultImage(ctx context.Context, arg SetProjectDefa
 const updateHarnessImage = `-- name: UpdateHarnessImage :one
 UPDATE harness_images
 SET name = $1, description = $2, reference = $3,
-    memory_limit = $4, memory_request = $5, cpu_limit = $6, image_type = $7,
+    memory_limit = $4, memory_request = $5, cpu_limit = $6, image_type = $7, toolbox = NOT builtin,
     updated_by = $8, updated_at = now()
 WHERE id = $9
 RETURNING id, name, description, reference, builtin, created_by, updated_by, created_at, updated_at, memory_limit, memory_request, cpu_limit, image_type, toolbox, registry, repository, tag
