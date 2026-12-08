@@ -27,7 +27,9 @@
 # networkpolicies) apply agents-policy.yaml FIRST and this file second: until
 # admission matches UPDATE, an update would be unchecked. deploy_agents_test.go pins the rules.
 #
-# Applied once by an admin (README.md); deploy-prod cannot apply it.
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

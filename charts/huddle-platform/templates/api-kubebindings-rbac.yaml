@@ -10,8 +10,9 @@
 #
 # Without it, or before it is applied, launches still work and session.md says
 # the roles could not be read; the agent then checks with kubectl auth can-i.
-# Cluster-scoped, so deploy-dev cannot apply it: an admin applies it once
-# (kubectl apply -f api-kubebindings-rbac.yaml).
+# Cluster-scoped. Rendered by the huddle-platform chart: a cluster admin
+# applies it with `helm upgrade huddle-platform`, or Sync on the
+# huddle-platform Argo Application (syncs only by hand).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

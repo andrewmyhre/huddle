@@ -7,8 +7,10 @@
 # label huddle-go/project equal to that uuid. For a delete the stored claim
 # (oldObject) is checked, so the label cannot be forged by the request.
 #
-# Applied once by an admin, after api-rbac.yaml (README.md); deploy-prod
-# cannot apply it. pipeline_deploy_test.go pins the match and the binding.
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand), after api-rbac.yaml.
+# pipeline_deploy_test.go pins the match and the binding.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

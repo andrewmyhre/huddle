@@ -89,10 +89,12 @@
 # (IMM-2424), is the exception to "matching only that ServiceAccount": it
 # matches everyone else and guards storage (see its own comment).
 #
-# Cluster-scoped; applied by an admin (README.md). On a first install apply
-# it after agents-rbac.yaml; when a change adds a verb or an operation (IMM-2770:
+# Cluster-scoped. Rendered by the huddle-platform chart: a cluster admin
+# applies it with `helm upgrade huddle-platform`, or Sync on the
+# huddle-platform Argo Application (syncs only by hand). On a first install
+# apply it after agents-rbac.yaml; when a change adds a verb or an operation (IMM-2770:
 # UPDATE and the `update` verb on networkpolicies) apply THIS file first and
-# the RBAC second, or the new verb would exist unchecked. deploy-prod cannot apply it. deploy_agents_test.go pins the
+# the RBAC second, or the new verb would exist unchecked. deploy_agents_test.go pins the
 # match and the bindings, and deploy_agents_cel_test.go evaluates every
 # validation with cel-go against the driver's real objects and a table of
 # mutants.
@@ -384,7 +386,7 @@ spec:
       expression: "variables.claim.metadata.name.matches('^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-repos$')"
     # The storage classes a project volume may use (IMM-3027), a list here
     # because the API's own account cannot be trusted to supply it. To allow
-    # another class, add it here, re-apply this policy (README.md) and add it
+    # another class, add it here, re-deploy this policy with the chart (README.md) and add it
     # to HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES.
     - name: allowedVolumeClasses
       expression: "['longhorn']"
@@ -889,7 +891,9 @@ spec:
 # Cost: an admin cannot `kubectl run` a pod with a claim or host path in this
 # namespace without removing the binding first. That is the point.
 #
-# Applied after the policies above (README.md, "Files broker"), before the
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand), after the policies above and before the
 # broker Deployment is created. deploy_agents_cel_test.go evaluates it
 # against the real files-broker.yaml and a table of mutants and bypasses.
 apiVersion: admissionregistration.k8s.io/v1
