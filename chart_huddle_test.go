@@ -258,6 +258,7 @@ func TestHuddleChartMatchesRawDeploy(t *testing.T) {
 					problems = append(problems, "chart is missing "+k)
 					continue
 				}
+				appStripPlatformGate(t, g)
 				var d []string
 				appDiff("", g, w, &d)
 				md := w["metadata"].(map[string]any)
@@ -403,4 +404,33 @@ func TestHuddleChartExternalAlternatives(t *testing.T) {
 		"-f", appValuesFile(t), "--set", "filesBroker.enabled=false"); err == nil || !strings.Contains(err.Error(), "filesBroker.external.url") {
 		t.Errorf("files broker disabled with no url must fail naming filesBroker.external.url, got %v", err)
 	}
+}
+
+// appStripPlatformGate removes the api's HUDDLE_PLATFORM_MIN_VERSION entry
+// (IMM-3120, the one env var the raw files never had) from a chart object after
+// asserting it carries the platform chart's version, so the equivalence
+// comparison stays exact on everything else.
+func appStripPlatformGate(t *testing.T, o map[string]any) {
+	t.Helper()
+	if o["kind"] != "Deployment" || o["metadata"].(map[string]any)["name"] != "huddle-go-api" {
+		return
+	}
+	c := o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	var kept []any
+	found := 0
+	for _, e := range c["env"].([]any) {
+		em := e.(map[string]any)
+		if em["name"] == "HUDDLE_PLATFORM_MIN_VERSION" {
+			found++
+			if em["value"] != platformChartVersion(t) {
+				t.Errorf("HUDDLE_PLATFORM_MIN_VERSION = %v, want the platform chart's version %s from %s/Chart.yaml", em["value"], platformChartVersion(t), platformChartDir)
+			}
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if found != 1 {
+		t.Errorf("the api env carries HUDDLE_PLATFORM_MIN_VERSION %d times, want 1", found)
+	}
+	c["env"] = kept
 }

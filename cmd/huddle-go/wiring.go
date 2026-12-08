@@ -146,6 +146,10 @@ func (w *wiring) refuseBadConfig(root *cobra.Command) {
 		if _, err := checkStartup(cfg, dsn != ""); err != nil {
 			return err
 		}
+		// IMM-3120: refuse to run ahead of the platform chart.
+		if err := refusePlatformTooOld(cmd.Context()); err != nil {
+			return err
+		}
 		if dsn == "" {
 			return nil
 		}

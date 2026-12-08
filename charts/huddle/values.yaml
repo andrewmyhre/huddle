@@ -25,6 +25,15 @@ providerIP: ""          # HUDDLE_PROVIDER_IP, the private model provider
 adminSub: ""            # HUDDLE_ADMIN_SUB, the first Admin's Google account ID
 attachmentOrigins: []   # HUDDLE_ATTACHMENT_ORIGINS, attachment store origins
 
+# ---- platform gate (IMM-3120) ----
+# The oldest huddle-platform chart version this app may run against. Passed to
+# the api as HUDDLE_PLATFORM_MIN_VERSION (it exits when ConfigMap
+# huddle-go-platform is older or missing) and checked at install time by a
+# Helm lookup of that ConfigMap. Raise it with any change that needs a newer
+# platform (an admission policy, RBAC, a namespace object).
+platform:
+  minVersion: 0.2.0
+
 # ---- environment ----
 host: ""                # the public hostname, for example huddle.example.com
 agentsNamespace: huddle-go-agents
