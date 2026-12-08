@@ -113,7 +113,7 @@ func deployYAML(t *testing.T) map[string]string {
 			return err
 		}
 		if !d.IsDir() && strings.HasSuffix(p, ".yaml") && !strings.HasPrefix(p, "deploy/test-services") {
-			b, err := readManifest(p)
+			b, err := os.ReadFile(p)
 			if err != nil {
 				return err
 			}
@@ -140,7 +140,6 @@ func newDocsAudit(t *testing.T) docsAudit {
 	metaName := regexp.MustCompile(`(?m)^  name: ([A-Za-z0-9.-]+)\s*$`)
 	nsRef := regexp.MustCompile(`(?m)^\s*namespace: (huddle[a-z0-9-]*)\s*$`)
 	hostRef := regexp.MustCompile(`(?m)^\s*- host: ([a-z0-9.-]+)\s*$`)
-	adminSub := regexp.MustCompile(`name: HUDDLE_ADMIN_SUB, value: "(\d+)"`)
 	for p, y := range deployYAML(t) {
 		for _, doc := range strings.Split(y, "\n---") {
 			if secretDoc.MatchString(doc) {
@@ -155,10 +154,17 @@ func newDocsAudit(t *testing.T) docsAudit {
 		for _, m := range hostRef.FindAllStringSubmatch(y, -1) {
 			a.literals["host "+m[1]] = m[1]
 		}
-		for _, m := range adminSub.FindAllStringSubmatch(y, -1) {
-			a.literals["the admin subject (from "+p+")"] = m[1]
+		_ = p
+	}
+	// The app chart's hosts and the fixture's admin subject: the raw manifests
+	// that used to carry them are gone (IMM-3126).
+	chartHost := regexp.MustCompile(`(?m)^host: ([a-z0-9.-]+)\s*$`)
+	for _, env := range []string{"dev", "prod"} {
+		if m := chartHost.FindStringSubmatch(readFile(t, "charts/huddle/values-"+env+".yaml")); m != nil {
+			a.literals["host "+m[1]] = m[1]
 		}
 	}
+	a.literals["the admin subject (from the test fixture)"] = deployFixture["HUDDLE_ADMIN_SUB"]
 	// The derivation must have found each kind, or the audit would pass empty.
 	for _, want := range []string{"secret name huddle-go-credentials-key", "namespace huddle-go-dev", "namespace huddle-go-agents"} {
 		if _, ok := a.literals[want]; !ok {

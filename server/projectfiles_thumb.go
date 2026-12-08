@@ -53,7 +53,7 @@ const (
 	// within it. A bigger file is 413 and the client keeps the original.
 	maxThumbSourceBytes = maxAttachmentBytes
 	// The decode caps, read from the header before any pixel is decoded and
-	// sized to the API pod's 256 MiB memory limit (deploy/{dev,prod}/api.yaml).
+	// sized to the API pod's 256 MiB memory limit (charts/huddle/templates/api.yaml).
 	// Pixels: 6M for a PNG, GIF or WebP (4 bytes a pixel, 8 for a 16-bit PNG:
 	// 48 MiB worst) and 16M for a JPEG. A JPEG is also held to a byte budget
 	// worked out from its frame header (jpegDecodeBytes): the image planes

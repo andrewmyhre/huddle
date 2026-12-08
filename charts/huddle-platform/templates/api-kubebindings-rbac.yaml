@@ -6,7 +6,7 @@
 # Exactly list on rolebindings and clusterrolebindings, and nothing else. A
 # list returns each binding's subjects and roleRef (names), which is all the
 # API reads. No roles or clusterroles, no secrets, no get, watch or write verb.
-# pipeline_deploy_test.go pins that.
+# TestAPIKubeBindingsRole in pipeline_deploy_test.go pins that.
 #
 # Without it, or before it is applied, launches still work and session.md says
 # the roles could not be read; the agent then checks with kubectl auth can-i.

@@ -15,7 +15,7 @@ import (
 // Derived from, and pinned against, these places by
 // TestReservedSlugsCoverTheTopLevelPaths:
 //
-//   - deploy/dev/ingress.yaml: the prefixes sent to the API (api, auth,
+//   - charts/huddle/templates/ingress.yaml: the prefixes sent to the API (api, auth,
 //     health, files, view), which the browser never reaches as UI pages at all, and the
 //     same list as the UI keeps it (API_PREFIXES in ui/src/lib/sw-policy.ts,
 //     the proxy list in ui/vite.config.ts);

@@ -110,110 +110,6 @@ type rbacRule struct {
 	Verbs         []string `yaml:"verbs"`
 }
 
-// TestDeployerRole pins the deployer Role (charts/huddle-platform rbac.yaml)'s Role to exactly what
-// deploy-dev needs: read and create on Deployments, Services and Ingresses,
-// patch only on the named app objects (create cannot take resourceNames),
-// read on ReplicaSets and Pods, and nothing else (no Secrets, PVCs, Roles,
-// RoleBindings or Namespaces, no delete, no wildcard).
-func TestDeployerRole(t *testing.T) { forEachEnv(t, checkDeployerRole) }
-
-func checkDeployerRole(t *testing.T, e deployEnv) {
-	data, err := chartManifest(e.dir + "/rbac.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules []rbacRule
-	roles := 0
-	type ref struct {
-		Kind      string `yaml:"kind"`
-		Name      string `yaml:"name"`
-		Namespace string `yaml:"namespace"`
-	}
-	var kinds []string
-	dec := yaml.NewDecoder(strings.NewReader(string(data)))
-	for {
-		var doc struct {
-			Kind     string     `yaml:"kind"`
-			Metadata ref        `yaml:"metadata"`
-			Rules    []rbacRule `yaml:"rules"`
-			RoleRef  ref        `yaml:"roleRef"`
-			Subjects []ref      `yaml:"subjects"`
-		}
-		if err := dec.Decode(&doc); err != nil {
-			break
-		}
-		kinds = append(kinds, doc.Kind)
-		// The account where it lives; its Role and binding in the app's
-		// namespace only, so it has no rights in woodpecker or anywhere else.
-		wantNS := e.ns
-		if doc.Kind == "ServiceAccount" {
-			wantNS = e.deployNS
-		}
-		if doc.Metadata.Name != e.deployer || doc.Metadata.Namespace != wantNS {
-			t.Errorf("%s is %s/%s, want %s/%s", doc.Kind, doc.Metadata.Namespace, doc.Metadata.Name, wantNS, e.deployer)
-		}
-		switch doc.Kind {
-		case "Role":
-			roles++
-			rules = doc.Rules
-		case "RoleBinding":
-			if want := []ref{{Kind: "ServiceAccount", Name: e.deployer, Namespace: e.deployNS}}; !reflect.DeepEqual(doc.Subjects, want) {
-				t.Errorf("RoleBinding subjects = %+v, want %+v", doc.Subjects, want)
-			}
-			if doc.RoleRef.Kind != "Role" || doc.RoleRef.Name != e.deployer {
-				t.Errorf("RoleBinding roleRef = %+v, want Role %s", doc.RoleRef, e.deployer)
-			}
-		}
-	}
-	if want := []string{"ServiceAccount", "Role", "RoleBinding"}; !reflect.DeepEqual(kinds, want) {
-		t.Errorf("%s/rbac.yaml kinds = %v, want %v (no ClusterRole or ClusterRoleBinding)", e.dir, kinds, want)
-	}
-	if roles != 1 {
-		t.Fatalf("%s/rbac.yaml has %d Roles, want 1", e.dir, roles)
-	}
-
-	// group/resource -> verb -> names ("" for any name).
-	got := map[string]map[string][]string{}
-	for _, r := range rules {
-		for _, g := range r.APIGroups {
-			for _, res := range r.Resources {
-				k := g + "/" + res
-				if got[k] == nil {
-					got[k] = map[string][]string{}
-				}
-				for _, v := range r.Verbs {
-					if len(r.ResourceNames) == 0 {
-						got[k][v] = append(got[k][v], "")
-					} else {
-						got[k][v] = append(got[k][v], r.ResourceNames...)
-					}
-				}
-			}
-		}
-	}
-	read := []string{"get", "list", "watch"}
-	want := map[string]map[string][]string{}
-	for k, patch := range map[string][]string{
-		"apps/deployments":            {"huddle-go-api", "huddle-go-ui"},
-		"/services":                   {"huddle-go-api", "huddle-go-ui"},
-		"networking.k8s.io/ingresses": {"huddle-go", "huddle-go-files-upload"},
-	} {
-		want[k] = map[string][]string{"create": {""}, "patch": patch}
-		for _, v := range read {
-			want[k][v] = []string{""}
-		}
-	}
-	for _, k := range []string{"apps/replicasets", "/pods"} {
-		want[k] = map[string][]string{}
-		for _, v := range read {
-			want[k][v] = []string{""}
-		}
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("deployer Role grants\n  %v\nwant exactly\n  %v", got, want)
-	}
-}
-
 // TestAPIRole pins the API RBAC (charts/huddle-platform api-rbac.yaml): a ServiceAccount huddle-go-api
 // in huddle-go-dev, bound by a RoleBinding to a Role granting create, get,
 // list and delete on persistentvolumeclaims and nothing else; and api.yaml
@@ -318,7 +214,9 @@ func checkAPIRole(t *testing.T, e deployEnv) {
 		"HUDDLE_VOLUMES_FILES_STORAGE_CLASS":    filesClass,
 		"HUDDLE_VOLUMES_FILES_ACCESS_MODE":      filesMode,
 		"HUDDLE_VOLUMES_FILES_SIZE":             "5Gi",
-		"HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS": "fast",
+		"HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS": "longhorn",
+		"HUDDLE_REPO_WORKSPACE_CLASS":           "longhorn",
+		"HUDDLE_REPO_WORKSPACE_SIZE":            "10Gi",
 		"HUDDLE_VOLUMES_SESSIONS_SIZE":          "1Gi",
 	} {
 		if env[k] != v {
@@ -687,71 +585,6 @@ func checkMainIngressRoutesFileLinks(t *testing.T, e deployEnv) {
 	}
 	if root >= 0 && files > root {
 		t.Errorf("/files/ (%d) is listed after / (%d)", files, root)
-	}
-}
-
-// TestDevDigestRecordRBAC pins the digest record's Roles, as
-// charts/huddle-platform renders them (image-digests-rbac.yaml): a Role letting
-// the dev deployer get and patch only the record, and a Role letting only the
-// prod deployer get only it. No create, no delete, no other object. The
-// ConfigMap itself is pipeline data in neither chart, so its "empty, no data
-// committed" check went with the raw file (IMM-3125).
-func TestDevDigestRecordRBAC(t *testing.T) {
-	type obj struct {
-		Kind     string `yaml:"kind"`
-		Metadata struct {
-			Name      string `yaml:"name"`
-			Namespace string `yaml:"namespace"`
-		} `yaml:"metadata"`
-		Data    map[string]any `yaml:"data"`
-		Rules   []rbacRule     `yaml:"rules"`
-		RoleRef struct {
-			Kind string `yaml:"kind"`
-			Name string `yaml:"name"`
-		} `yaml:"roleRef"`
-		Subjects []struct {
-			Kind      string `yaml:"kind"`
-			Name      string `yaml:"name"`
-			Namespace string `yaml:"namespace"`
-		} `yaml:"subjects"`
-	}
-	var docs []obj
-	for _, d := range decodeAll(t, "dev/image-digests.yaml") {
-		b, _ := yaml.Marshal(d)
-		var o obj
-		if err := yaml.Unmarshal(b, &o); err != nil {
-			t.Fatal(err)
-		}
-		docs = append(docs, o)
-	}
-	var kinds []string
-	for _, d := range docs {
-		kinds = append(kinds, d.Kind)
-		if d.Metadata.Namespace != "huddle-go-dev" {
-			t.Errorf("%s %s is in %q, want huddle-go-dev", d.Kind, d.Metadata.Name, d.Metadata.Namespace)
-		}
-	}
-	if want := []string{"Role", "RoleBinding", "Role", "RoleBinding"}; !reflect.DeepEqual(kinds, want) {
-		t.Fatalf("kinds = %v, want %v", kinds, want)
-	}
-	for i, c := range []struct {
-		role      string
-		verbs     []string
-		subject   string
-		subjectNS string
-	}{
-		{"huddle-go-image-digests-writer", []string{"get", "patch"}, "huddle-go-deployer", "huddle-go-dev"},
-		{"huddle-go-image-digests-reader", []string{"get"}, "huddle-go-prod-deployer", "huddle-go-prod"},
-	} {
-		role, bind := docs[2*i], docs[1+2*i]
-		wantRules := []rbacRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"huddle-go-image-digests"}, Verbs: c.verbs}}
-		if role.Metadata.Name != c.role || !reflect.DeepEqual(role.Rules, wantRules) {
-			t.Errorf("Role %s rules = %+v, want exactly %+v", role.Metadata.Name, role.Rules, wantRules)
-		}
-		if bind.Metadata.Name != c.role || bind.RoleRef.Kind != "Role" || bind.RoleRef.Name != c.role || len(bind.Subjects) != 1 ||
-			bind.Subjects[0].Kind != "ServiceAccount" || bind.Subjects[0].Name != c.subject || bind.Subjects[0].Namespace != c.subjectNS {
-			t.Errorf("RoleBinding %s = %+v, want Role %s for ServiceAccount %s/%s only", bind.Metadata.Name, bind, c.role, c.subjectNS, c.subject)
-		}
 	}
 }
 

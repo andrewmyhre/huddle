@@ -112,6 +112,51 @@ describe('the agent switcher (IMM-3104)', () => {
 	});
 });
 
+describe('the agent switcher folds finished sub-agents (IMM-3115)', () => {
+	const endedAt = (m: number) => new Date(Date.UTC(2026, 11, 8, 10, m)).toISOString();
+	const many = [
+		{ id: 'd1', name: 'done-1', status: 'stopped', ended_at: endedAt(1) },
+		{ id: 'r1', name: 'live', status: 'running' },
+		...[2, 3, 4, 5, 6, 7].map((m) => ({ id: `d${m}`, name: `done-${m}`, status: m === 4 ? 'failed' : 'stopped', ended_at: endedAt(m) }))
+	];
+	const names = (menu: HTMLElement) =>
+		within(menu)
+			.getAllByRole('button')
+			.map((b) => (b.dataset.testid === 'agent-switcher-more' ? `[${b.textContent?.replace(/[▸▾]/g, '').trim()}]` : (b.firstChild?.nextSibling?.textContent ?? b.textContent ?? '').trim()));
+
+	it('lists live agents first, then the five most recently ended, and the rest behind "N finished"', async () => {
+		narrow.current = true;
+		const ctrl = session({ dispatched_children: many });
+		thread(ctrl);
+		render(AgentSwitcher);
+		await fireEvent.click(screen.getByTestId('agent-switcher-button'));
+		const menu = screen.getByTestId('agent-switcher-menu');
+		expect(names(menu)).toEqual(['Main', 'live', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', '[2 finished]']);
+		const more = screen.getByTestId('agent-switcher-more');
+		expect(more.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(more);
+		expect(more.getAttribute('aria-expanded')).toBe('true');
+		expect(names(menu)).toEqual(['Main', 'live', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', '[2 finished]', 'done-2', 'done-1']);
+		// Picking a folded one shows it, and it stays reachable when the menu opens again.
+		await fireEvent.click(within(menu).getByRole('button', { name: /^done-1\s*, stopped$/ }));
+		expect(screen.getByRole('button', { name: 'Agent: done-1, 1 running' })).toBeTruthy();
+		await fireEvent.click(screen.getByTestId('agent-switcher-button'));
+		const again = screen.getByTestId('agent-switcher-menu');
+		expect(within(again).getByRole('button', { name: /^done-1\s*, stopped$/ }).getAttribute('aria-current')).toBe('true');
+		ctrl.destroy();
+	});
+
+	it('has no expander with five or fewer finished', async () => {
+		narrow.current = true;
+		const ctrl = session({ dispatched_children: many.slice(0, 6) });
+		thread(ctrl);
+		render(AgentSwitcher);
+		await fireEvent.click(screen.getByTestId('agent-switcher-button'));
+		expect(screen.queryByTestId('agent-switcher-more')).toBeNull();
+		ctrl.destroy();
+	});
+});
+
 describe('the toolbar folds into the composer (IMM-3104)', () => {
 	it('shows Stop in the ringed action slot while a turn runs and the field is empty', () => {
 		const ctrl = session();

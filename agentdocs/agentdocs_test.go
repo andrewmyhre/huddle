@@ -409,10 +409,8 @@ func TestKubernetesPageAgreesWithItsSources(t *testing.T) {
 		t.Error("the stock harness image now has kubectl: update the page's No kubectl line")
 	}
 	// The policy the page names is the one the deploy files carry.
-	for _, env := range []string{"dev", "prod"} {
-		if !strings.Contains(read("../deploy/"+env+"/agents-apiserver-cnp.yaml"), "name: harness-apiserver-egress") {
-			t.Errorf("deploy/%s/agents-apiserver-cnp.yaml no longer defines harness-apiserver-egress", env)
-		}
+	if !strings.Contains(read("../charts/huddle-platform/templates/agents-apiserver-cnp.yaml"), "name: harness-apiserver-egress") {
+		t.Error("the platform chart's agents-apiserver-cnp.yaml no longer defines harness-apiserver-egress")
 	}
 	kube := read("../harness/runtime/kube/kubeaccess.go")
 	if !strings.Contains(page, KubeTokenDir) || !strings.Contains(kube, KubeTokenDir) {

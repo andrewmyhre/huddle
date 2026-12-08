@@ -28,7 +28,7 @@ Each item below was read from the charts, not assumed.
 | A CNI that enforces NetworkPolicy, and Cilium | The agents namespace is deny-all (`default-deny`) and every allowance is a `NetworkPolicy`, so a CNI that ignores NetworkPolicy leaves agents unfenced. The platform chart also renders one `CiliumNetworkPolicy` (`harness-apiserver-egress`, which lets harness pods reach the Kubernetes API server through the `kube-apiserver` entity). There is no switch to leave it out. Without the Cilium CRDs, `helm install huddle-platform` fails on that object with an unknown kind error and installs nothing. Cilium is therefore required today. Running on another CNI is **unverified** and would need that template removed. |
 | An image registry the cluster can pull from | The charts build every image reference as `<registry>/<repository>@<digest>`. `registry` is `host:port`. The images are `huddle-go-api`, `huddle-go-ui`, `huddle-go-files`, `huddle-go-harness-claude`, `huddle-go-harness-cli` and one `huddle-go-harness-<type>` per catalog image (`browser`, `coding`, `media`, `ops`). Postgres and Redis come from the public images named in `postgres.image` and `redis.image`. |
 | The harness image prefix | The api sets `HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX` to `<registry>/<api.harnessImagePrefix>`. The admission policy hardcodes `<registry>/huddle-go-harness-` for the same thing, and admits a catalog image only if it starts with that prefix, then one lowercase name, then `@sha256:<digest>` (never a tag). Leave `api.harnessImagePrefix` at its default, and push every catalog image as `<registry>/huddle-go-harness-<type>`. Changing the value in the app chart alone makes the policy refuse every catalog pod. |
-| StorageClasses | Three names appear. `fast` is Postgres's volume (`postgres.persistence.storageClass`) and each session's volume (`api.volumes.sessionsStorageClass`). `nfs` is the class of each project's files claim (`api.volumes.filesStorageClass`). `longhorn` is hardcoded in the admission policies: only that class is admitted for a Claude subscription's auth claim and for extra project volumes. Either create classes with these names or change the values, and change the `longhorn` literal in the policy templates if you do not run Longhorn. The files claim must be ReadWriteMany. |
+| StorageClasses | Three names appear. `fast` is Postgres's volume (`postgres.persistence.storageClass`). `longhorn` is also the default class of each project's sessions claim (`api.volumes.sessionsStorageClass`) and of each session's repository workspace (`api.volumes.repoWorkspaceClass`). `nfs` is the class of each project's files claim (`api.volumes.filesStorageClass`). `longhorn` is hardcoded in the admission policies: only that class is admitted for a Claude subscription's auth claim and for extra project volumes. Either create classes with these names or change the values, and change the `longhorn` literal in the policy templates if you do not run Longhorn. The files claim must be ReadWriteMany. |
 | An NFS server for the files volume | The platform chart renders one static PersistentVolume, `<agentsNamespace>-files-root`: 1Ti label (NFS enforces no quota), ReadWriteMany, reclaim policy `Retain`, mount options `nfsvers=4.2,hard,noatime`, server `hostIP`, path `<nfsRoot>/<agentsNamespace>`. It is pinned to the claim `huddle-files-root` in the agents namespace. That folder must exist and be writable on the NFS server before the files broker starts, and the broker runs as uid and gid 10001. |
 | An ingress controller | Both Ingresses use `ingress.className` (default `nginx`) and nginx annotations (`use-regex`, body size and timeout limits). The platform's admission policy also treats the namespace `ingress-nginx` as one agents may never reach. The chart renders no `tls:` block, so terminate TLS in front of the controller (a tunnel or load balancer), or add TLS yourself. Google sign-in needs an https redirect URI. |
 | A public hostname | `host`, for example `huddle.example.com`, resolving to the ingress controller. |
@@ -102,7 +102,7 @@ Create a values file, `platform.yaml`. Every value here is required in
 practice, but **the platform chart has no `required` checks** (only an empty
 `nodeCIDRs` fails the render). Leaving `registry`, `hostIP`, `providerIP` or
 `policyPrefix` empty renders silently wrong policies, and leaving
-`appNamespace`, `agentsNamespace`, `filesGuardName` or `deployerGuard.name`
+`appNamespace`, `agentsNamespace` or `filesGuardName`
 empty renders objects with empty names. `helm template` and `helm lint` will not
 warn you, so check the values by eye before installing.
 
@@ -124,24 +124,12 @@ appNamespace: huddle
 agentsNamespace: huddle-agents
 policyPrefix: huddle-api       # prefix of every cluster-scoped policy and role name
 filesGuardName: huddle-agents-files-guard
-deployerGuard:                 # see "deployerGuard" below
-  name: huddle-deployer-guard
-  serviceAccount: huddle-deployer
-  step: deploy
-  readme: docs/install.md
 ```
 
 ```sh
 helm install huddle-platform <chart> -f platform.yaml \
   -n huddle-platform --create-namespace
 ```
-
-`deployerGuard` exists because the maintainers' pipeline deploys with a
-dedicated ServiceAccount, and the chart renders that account, a small Role for
-it and a policy refusing any pod that runs as it. You will not use a
-deployer, but the chart still renders the objects, so give the four values
-non-empty names. The account has no token and nothing runs as it. Leave
-`woodpeckerDeployerGuard.enabled` and `imageDigestsRbac.enabled` at false.
 
 The release namespace (`huddle-platform` above) only holds Helm's release
 record. The chart renders the app and agents Namespaces itself.
@@ -204,7 +192,7 @@ default.
 ### Upgrade order and the version gate
 
 Always upgrade the platform chart first, then the app chart. The platform chart
-(0.2.0) stamps its version on every object it installs (the label
+(0.3.0) stamps its version on every object it installs (the label
 `huddle-go/platform-version`) and records it in ConfigMap `huddle-go-platform`,
 key `version`, in the app namespace. The app chart's `platform.minVersion`
 (default `0.2.0`) names the oldest platform it accepts. Versions are plain
@@ -235,6 +223,31 @@ run the platform upgrade it names:
 helm upgrade huddle-platform <chart> -f platform.yaml -n huddle-platform
 helm upgrade huddle <chart> -f app.yaml -n huddle
 ```
+
+### Ordering inside the platform chart (IMM-3126)
+
+The chart's own comments say an admission policy must exist before the RBAC it
+guards, so there is never a moment when an account has rights its policy does not
+yet constrain. How that holds depends on the installer:
+
+- **ArgoCD.** The `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
+  objects carry `argocd.argoproj.io/sync-wave: "-1"`. Argo applies a lower wave
+  first and waits for it to be healthy, so the policies and their bindings land
+  before the Roles, RoleBindings and ClusterRoles (wave 0). Argo's default kind
+  order alone would not do this: it puts unknown kinds such as the admission
+  policies after the RBAC kinds.
+- **Plain `helm install` or `helm upgrade`.** Helm applies the kinds in its own
+  fixed order, which also puts the admission policies after the RBAC, and it
+  ignores `sync-wave`. On a **first install** there is therefore a short window,
+  inside the one install, in which the Roles exist and their policies do not yet.
+  It is harmless when you follow the order on this page: the app chart is not
+  installed yet, so no pod runs as the API's ServiceAccount and nothing can use
+  the rights. Do not install the app chart until the platform install has
+  finished. On an **upgrade** that adds rights, the same window applies to the
+  changed objects: the new right is live for the moment before the changed policy
+  is. If that matters to you, apply the changed policies first with
+  `helm template huddle-platform <chart> -f platform.yaml` and `kubectl apply`
+  of just the admission policy and binding objects, then run the upgrade.
 
 The platform chart also marks both Namespaces and the files PersistentVolume
 with `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so an Argo
@@ -341,7 +354,6 @@ spec:
         agentsNamespace: huddle-agents
         policyPrefix: huddle-api
         filesGuardName: huddle-agents-files-guard
-        deployerGuard: { name: huddle-deployer-guard, serviceAccount: huddle-deployer, step: deploy, readme: docs/install.md }
   destination:
     server: https://kubernetes.default.svc
     namespace: huddle
@@ -409,15 +421,6 @@ differences and are not needed for an install.
 | `policyPrefix` | empty | Prefix of every cluster-scoped policy and role name. |
 | `filesGuardName` | empty | Name of the files guard policy. |
 | `providerEndpointLabel` | `llama-swap` | How the netpols policy's message names the provider. |
-| `deployerGuard.name` | empty | Name of the policy refusing pods that run as the deployer account. |
-| `deployerGuard.serviceAccount` | empty | The deployer ServiceAccount this chart renders in the app namespace. |
-| `deployerGuard.step` | empty | The pipeline step named in the refusal message. |
-| `deployerGuard.readme` | empty | The document named in the refusal messages. |
-| `woodpeckerDeployerGuard.enabled` | `false` | Maintainers' prod only: also refuse pods running as the deployer in namespace `woodpecker`. Leave false. |
-| `woodpeckerDeployerGuard.serviceAccount` | `huddle-deployer` | The account that policy names. |
-| `imageDigestsRbac.enabled` | `false` | Maintainers' dev only: the Roles around the image-digest record that their pipeline writes. Leave false. |
-| `imageDigestsRbac.readerServiceAccount.name` | `huddle-go-prod-deployer` | The account that may read that record. |
-| `imageDigestsRbac.readerServiceAccount.namespace` | `huddle-go-prod` | Its namespace. |
 
 ### Values reference: huddle
 
@@ -450,7 +453,9 @@ differences and are not needed for an install.
 | `api.volumes.filesStorageClass` | `nfs` | StorageClass of project files claims. |
 | `api.volumes.filesAccessMode` | `ReadWriteMany` | Access mode of those claims. |
 | `api.volumes.filesSize` | `5Gi` | Size of each project's files claim. |
-| `api.volumes.sessionsStorageClass` | `fast` | StorageClass of each session's volume. |
+| `api.volumes.sessionsStorageClass` | `longhorn` | StorageClass of each project's sessions claim. |
+| `api.volumes.repoWorkspaceClass` | `longhorn` | Default StorageClass of each session's repository workspace. |
+| `api.volumes.repoWorkspaceSize` | `10Gi` | Default size of each session's repository workspace. |
 | `api.volumes.sessionsSize` | `1Gi` | Size of each session's volume. |
 | `api.harnessImagePrefix` | `huddle-go-harness-` | Prefix of the harness image repositories. Keep the default: the platform policy hardcodes it. |
 | `api.imageRegistryScheme` | `http` | `http` or `https`, how the api talks to the registry to resolve digests. |

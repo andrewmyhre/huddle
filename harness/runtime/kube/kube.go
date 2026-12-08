@@ -20,7 +20,7 @@
 // (writable: the two claims and an in-memory /tmp), every capability
 // dropped, no privilege escalation, seccomp RuntimeDefault, no
 // automounted ServiceAccount token (it runs as its project's ServiceAccount
-// with one explicit one-hour token volume, IMM-2763) and bounded resources. deploy/dev/agents-policy.yaml
+// with one explicit one-hour token volume, IMM-2763) and bounded resources. charts/huddle-platform/templates/agents-policy.yaml
 // enforces the same at admission, so a bug here cannot widen it.
 package kube
 
@@ -160,7 +160,7 @@ type HubPeer struct {
 // under Cilium, so an in-cluster provider would need a pod/namespace
 // selector rule, which the driver does not build. New refuses a block that
 // is private, loopback, link-local or wider than /16 (IPv4) or /32 (IPv6),
-// as deploy/dev/agents-policy.yaml does at admission.
+// as charts/huddle-platform/templates/agents-policy.yaml does at admission.
 type Endpoint struct {
 	CIDR string
 	Port int32
@@ -433,7 +433,7 @@ var nonExternalV4 = []netip.Prefix{
 // is the mirror of externalCIDR: an external provider belongs in Providers,
 // a wider block would open the LAN or the cluster, and loopback, link-local
 // (169.254.169.254 is the metadata endpoint) and "this network" are never a
-// provider. Admission (deploy/dev/agents-policy.yaml) is narrower still: it
+// provider. Admission (charts/huddle-platform/templates/agents-policy.yaml) is narrower still: it
 // admits only the literal entries it names.
 func PrivateHostCIDR(cidr string) error {
 	ip, n, err := net.ParseCIDR(cidr)

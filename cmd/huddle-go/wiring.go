@@ -474,7 +474,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	if err != nil {
 		return fmt.Errorf("attachments: %w", err)
 	}
-	d.sessionAPI = server.NewSessionAPI(pool, d.planner, log).WithPermissionTimeout(cfg.PermissionTimeout).WithStartDeadline(cfg.KubeStartDeadline).WithAttachmentPolicy(attachments).WithActivityAccess(server.ActivityAccess{Authorizer: authz, Roles: authz}).WithProjectFiles(fileReaderOf(folders, log), server.ProjectFileAccess{Authorizer: authz, Roles: authz})
+	d.sessionAPI = server.NewSessionAPI(pool, d.planner, log).WithPermissionTimeout(cfg.PermissionTimeout).WithChildRetention(cfg.SessionsChildRetention).WithStartDeadline(cfg.KubeStartDeadline).WithAttachmentPolicy(attachments).WithActivityAccess(server.ActivityAccess{Authorizer: authz, Roles: authz}).WithProjectFiles(fileReaderOf(folders, log), server.ProjectFileAccess{Authorizer: authz, Roles: authz})
 	d.projects.WithListingWake(d.sessionAPI.WakeListings)
 	d.organizations.WithListingWake(d.sessionAPI.WakeListings)
 	d.projectTokens = server.NewProjectTokenAPI(pool, log).WithAuthorizer(authz)
@@ -593,6 +593,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// config; a missing or refused config never stops startup.
 	if i, err := integrationKinds.Get(integrations.KindGitHub); err == nil {
 		if gh, ok := i.(*github.GitHub); ok {
+			gh.SetRepoWorkspaceDefaults(cfg.RepoWorkspaceSize, cfg.RepoWorkspaceClass)
 			gh.SetGlobal(func() (integrations.Config, bool) { return integrationGlobal.Config(integrations.KindGitHub) })
 			// The webhook (IMM-2982) clears or flags an installation GitHub
 			// reports deleted or suspended; the project links (IMM-2983) say

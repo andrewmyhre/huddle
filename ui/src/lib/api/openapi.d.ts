@@ -6796,6 +6796,11 @@ export interface components {
         };
         DispatchedChild: {
             /**
+             * Format: date-time
+             * @description When the child ended, stopped or failed (IMM-3115); absent while it has not. An ended child is deleted HUDDLE_SESSIONS_CHILD_RETENTION after this (an hour by default), and is then no longer listed.
+             */
+            ended_at?: string;
+            /**
              * Format: uuid
              * @description The child's session id: its own events are read from that session.
              */

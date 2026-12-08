@@ -5,7 +5,7 @@ drift guard (IMM-3120) reads to tell which platform chart version is applied. */
 {{- end }}
 
 {{/* The node addresses as quoted CEL list items: 'a', 'b'. Fails when the
-list is empty, as scripts/render-deploy.sh does for an empty value. */}}
+list is empty, as the old deploy script did for an empty value. */}}
 {{- define "huddle-platform.nodeCIDRsCEL" -}}
 {{- $items := list -}}
 {{- range (required "nodeCIDRs must list every node address as a /32" .Values.nodeCIDRs) -}}

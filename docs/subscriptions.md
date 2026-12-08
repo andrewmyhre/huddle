@@ -163,16 +163,16 @@ subscription `active`.
 
 The API creates and deletes `claude-auth-<uuid>` claims in the agents
 namespace, and admission (`huddle-go-api-agents-claims`, in
-`deploy/{dev,prod}/agents-policy.yaml`) admits exactly the shape IMM-2956
+`charts/huddle-platform/templates/agents-policy.yaml`) admits exactly the shape IMM-2956
 makes: labelled `huddle-go/claude-subscription=<the same uuid>` (note: the
 claim's label, not the `huddle-go/subscription` label a pod carries), class
 `longhorn`, ReadWriteMany alone (a `local-path` or ReadWriteOnce claim is refused), at most 128Mi, and no volumeName, selector
 or data source. The class literal is pinned in the policy; to use another
 class (reclaim policy Delete), change `HUDDLE_CLAUDE_AUTH_STORAGE_CLASS` and
 that literal together and re-apply the policy. The API's startup class check
-needs `get` on `storageclasses`: `deploy/{dev,prod}/api-storageclass-rbac.yaml`
+needs `get` on `storageclasses`: `charts/huddle-platform/templates/api-storageclass-rbac.yaml`
 (a ClusterRole holding only that). Both are admin applies, before the API with
-IMM-2956 deploys (`deploy/*/README.md`, "Claude subscriptions"). Tests:
+IMM-2956 deploys. Tests:
 `deploy_authclaim_cel_test.go`.
 
 **Session pods mounting the claim (built by IMM-2958, see "Sessions on a subscription"):** the harness-pods rule
@@ -221,7 +221,7 @@ The login relay (IMM-2961) moves these through the `Mark*` methods. Any method m
 
 **Existing `local-path` volumes.** A subscription created before IMM-2969 keeps its `local-path` claim, so its sessions stay pinned to the login node and nothing in the UI hints at it. Nothing converts the claim in place (a copy would hold a rotated refresh token, so it is never copied), and `ProvisionClaudeAuth` refuses it as `ErrClaimMismatch`. Dev and prod data are disposable: delete each existing subscription, add it again, then sign in.
 
-**Rollout order.** Merge, wait for the dev deploy, then the owner applies `deploy/dev/agents-policy.yaml`. For prod, apply `deploy/prod/agents-policy.yaml` at the prod deploy. Adding a subscription fails for the minutes in between (admission refuses the new class until the policy is applied); existing subscriptions and sessions are unaffected.
+**Rollout order.** Merge, then wait for the chart version to publish. The policy is in the huddle-platform chart (`charts/huddle-platform/templates/agents-policy.yaml`), so a cluster admin applies a change by syncing `huddle-platform-dev` in ArgoCD; for prod, the admin syncs `huddle-platform-prod` at the prod deploy. Adding a subscription fails for the minutes in between (admission refuses the new class until the policy is applied); existing subscriptions and sessions are unaffected.
 
 **File ownership and atomicity, measured 2026-12-03.** A probe made a fresh 64Mi `longhorn` ReadWriteMany claim and ran two pods on different nodes (required anti-affinity) as uid and gid 10001 with fsGroup 10001. From both pods: the volume root is `drwxrwxrwx 0 0`, because the Longhorn share-manager exports it world-writable (0777); write plus rename of `.credentials.json` worked; mkdir and rmdir of a lock directory worked; the claim was Bound at 64Mi. The kubelet's `fsGroup` does NOT apply to this volume (the driver's `fsGroupPolicy` is `ReadWriteOnceWithFSType`), and it is not needed: access comes from the 0777 export. The pods still run as one uid (`TestSubscriptionPodMountsItsAuthVolume`), which keeps the files readable if the class ever changes.
 

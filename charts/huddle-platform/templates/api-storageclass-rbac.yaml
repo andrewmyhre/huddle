@@ -14,7 +14,7 @@
 # applies it with `helm upgrade huddle-platform`, or Sync on the
 # huddle-platform Argo Application (syncs only by hand), before IMM-2956's
 # API deploys.
-# pipeline_deploy_test.go pins it.
+# TestAPIStorageClassRole in deploy_authclaim_cel_test.go pins it.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

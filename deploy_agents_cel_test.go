@@ -3,8 +3,8 @@ package huddle
 import (
 	"context"
 	"fmt"
+	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1883,25 +1883,31 @@ func TestAgentsPolicyAdmitsCatalogImages(t *testing.T) {
 	})
 }
 
-// TestAgentImageTypesAreCatalogNames (IMM-2482): every agent image type
-// deploy-dev resolves (CATALOG_TYPES; huddle-containers pushes each as
-// huddle-go-harness-<type>, IMM-3091) gives a reference the catalog, the
-// driver and admission accept, so a new type whose name breaks the rule
-// fails here rather than at the Admin's POST.
+// TestAgentImageTypesAreCatalogNames (IMM-2482): every agent image type the
+// huddle chart carries (values.yaml catalogImages, which publish-charts
+// resolves from huddle-go-harness-<type>:main, IMM-3091) gives a reference
+// the catalog, the driver and admission accept, so a new type whose name
+// breaks the rule fails here rather than at the Admin's POST.
 func TestAgentImageTypesAreCatalogNames(t *testing.T) {
-	cmds := strings.Join(pipelineStepNamed(t, "deploy-dev").Commands, "\n")
-	m := regexp.MustCompile(`(?m)^\s*CATALOG_TYPES="([^"]*)"$`).FindStringSubmatch(cmds)
-	if m == nil {
-		t.Fatal("deploy-dev sets no CATALOG_TYPES; the control is broken")
+	b, err := os.ReadFile("charts/huddle/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		CatalogImages []struct {
+			Name string `yaml:"name"`
+		} `yaml:"catalogImages"`
+	}
+	if err := yaml.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
 	}
 	prefix := apiEnv(t, devEnv)["HUDDLE_RUNTIME_KUBERNETES_IMAGE_PREFIX"]
-	types := strings.Fields(m[1])
-	if len(types) == 0 {
-		t.Fatal("CATALOG_TYPES is empty; the control is broken")
+	if len(v.CatalogImages) == 0 {
+		t.Fatal("values.yaml has no catalogImages; the control is broken")
 	}
-	for _, ty := range types {
-		if err := runtime.CheckCatalogImage(prefix, prefix+ty+"@sha256:"+celDigestHex); err != nil {
-			t.Errorf("catalog type %s: %v", ty, err)
+	for _, ci := range v.CatalogImages {
+		if err := runtime.CheckCatalogImage(prefix, prefix+ci.Name+"@sha256:"+celDigestHex); err != nil {
+			t.Errorf("catalog type %s: %v", ci.Name, err)
 		}
 	}
 }
