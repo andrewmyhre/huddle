@@ -17,7 +17,7 @@ import (
 	"github.com/andrewmyhre/huddle/settings"
 )
 
-// devAPI is the part of a deploy/<env>/api.yaml these tests read.
+// devAPI is the part of the api Deployment and Service charts/huddle renders for an environment, which these tests read.
 type devAPI struct {
 	Env []struct {
 		Name      string    `yaml:"name"`
@@ -35,7 +35,7 @@ func readDevAPI(t *testing.T) devAPI { t.Helper(); return readAPI(t, devEnv) }
 
 func readAPI(t *testing.T, e deployEnv) devAPI {
 	t.Helper()
-	data, err := readManifest(e.dir + "/api.yaml")
+	data, err := chartManifest(e.dir + "/api.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +139,9 @@ func checkAPIEnvNamesAreConfigKeys(t *testing.T, d deployEnv) {
 			keys[integrations.EnvName(kind, suffix)] = true
 		}
 	}
+	// The platform gate's minimum version (IMM-3120, charts/huddle only) is read
+	// straight from the environment by cmd/huddle-go/platformgate.go, not by viper.
+	keys["HUDDLE_PLATFORM_MIN_VERSION"] = true
 	seen := map[string]bool{}
 	for _, e := range readAPI(t, d).Env {
 		if seen[e.Name] {
