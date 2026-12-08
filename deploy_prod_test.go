@@ -296,7 +296,7 @@ func TestProdSubstitutionsTakeHold(t *testing.T) {
 }
 
 // TestWorkflowWhen pins the workflow-level filter: pushes to main, and a
-// manual event on main (IMM-2226) for deploy-prod. Nothing else (IMM-2984:
+// manual event on main (IMM-3138) for bump-prod-pins. Nothing else (IMM-2984:
 // pull requests run on GitHub Actions only).
 func TestWorkflowWhen(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
@@ -309,14 +309,15 @@ func TestWorkflowWhen(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := []map[string]string{{"event": "push", "branch": "main"}}
+	want := []map[string]string{{"event": "push", "branch": "main"}, {"event": "manual", "branch": "main"}}
 	if !reflect.DeepEqual(doc.When, want) {
 		t.Errorf("workflow when = %v, want %v", doc.When, want)
 	}
 }
 
 // TestNothingRunsOnManual: since IMM-3126 there is no deploy step, so no step
-// runs on a manual event. Every step has a `when:` with no manual entry.
+// but bump-prod-pins (IMM-3138, which touches no cluster) runs on a manual
+// event. Every other step has a `when:` with no manual entry.
 func TestNothingRunsOnManual(t *testing.T) {
 	data, err := os.ReadFile(".woodpecker.yml")
 	if err != nil {
@@ -333,7 +334,7 @@ func TestNothingRunsOnManual(t *testing.T) {
 		if len(s.When) == 0 {
 			t.Errorf("step %s has no when:", s.Name)
 		}
-		if manual {
+		if manual && s.Name != "bump-prod-pins" {
 			t.Errorf("step %s when = %v, runs on a manual event", s.Name, s.When)
 		}
 	}

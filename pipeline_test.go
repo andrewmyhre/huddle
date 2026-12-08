@@ -124,7 +124,7 @@ func TestCloneKeepsHistoryForManual(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string]any{"push": {"depth": 0}}
+	want := map[string]map[string]any{"push": {"depth": 0}, "manual": {"depth": 0}}
 	seen := map[string]int{}
 	for _, c := range doc.Clone {
 		if c.Image != "docker.io/woodpeckerci/plugin-git:2.12.1" || len(c.Commands) != 0 {

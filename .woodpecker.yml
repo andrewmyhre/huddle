@@ -38,6 +38,11 @@
 # the build and deploy steps that carry one come after them.
 # pipeline_test.go pins all of this.
 #
+# IMM-3138: the only manual step, bump-prod-pins, moves prod. It commits the
+# exact chart versions the push pipeline of the same commit published to the
+# `deploy` branch, which the homelab prod Applications track; it never touches
+# a cluster. A push to `deploy` runs no pipeline (workflow when: main only).
+#
 # There is no deploy step (IMM-3126): dev and prod deploy through ArgoCD, which
 # follows the charts publish-charts pushes (docs/deploy-config.md). The
 # workflow runs on pushes to main only; nothing here applies to a cluster.
@@ -54,6 +59,10 @@
 when:
   - event: push
     branch: main
+  # IMM-3138: the manual bump-prod-pins step, run by a person on main. It is
+  # the only step that admits it.
+  - event: manual
+    branch: main
 
 # The push clone is Woodpecker's default spelled out (pipeline_test.go pins it).
 clone:
@@ -62,7 +71,7 @@ clone:
     settings:
       depth: 0
     when:
-      - event: push
+      - event: [push, manual]
 
 steps:
   # IMM-2525: the Go tests run as four steps side by side so no one of them
@@ -716,3 +725,63 @@ steps:
       # The same pinned helm as the test step (IMM-3118), built beside the go cache.
       - export GOBIN=/ci-cache/tools/helm-v3.20.0 && export PATH="$GOBIN:$PATH" && { [ -x "$GOBIN/helm" ] || go install helm.sh/helm/v3/cmd/helm@v3.20.0; } && helm version --short
       - sh scripts/publish-charts.sh
+
+  # IMM-3138: the prod gate. A person fires a manual pipeline on main (Woodpecker
+  # UI, Run pipeline, branch main); this step pins prod's two charts to the
+  # versions the push pipeline of this same commit published, by committing
+  # them to the `deploy` branch, which the homelab Applications huddle-prod
+  # and huddle-platform-prod track. ArgoCD then rolls prod; nothing here talks
+  # to a cluster. scripts/bump-prod-pins.sh holds the logic and fails, with
+  # nothing pushed, if a version is not published or was built from another
+  # commit. Optional pipeline variables PIN_HUDDLE_VERSION and
+  # PIN_PLATFORM_VERSION name exact versions instead (a rollback).
+  # The push credential is a write deploy key for this repository only, repo
+  # secret huddle_go_deploy_key (docs/deploy-config.md, "Deploying prod"). The
+  # push is to `deploy`, never main, and the workflow runs on main only, so
+  # the bump triggers no pipeline.
+  - name: bump-prod-pins
+    image: golang:1.26
+    depends_on: []
+    when:
+      - event: manual
+        branch: main
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            cpu: "50m"
+            memory: 64Mi
+          limits:
+            cpu: "500m"
+            memory: 256Mi
+    environment:
+      DEPLOY_KEY:
+        from_secret: huddle_go_deploy_key
+    commands:
+      - |
+        set -eu
+        if [ -z "$${DEPLOY_KEY:-}" ]; then
+          echo "bump-prod-pins: repo secret huddle_go_deploy_key is empty or missing: add the write deploy key, manual events only (docs/deploy-config.md, Deploying prod)" >&2
+          exit 1
+        fi
+        install -d -m 700 "$HOME/.ssh"
+        printf '%s\n' "$${DEPLOY_KEY}" > "$HOME/.ssh/deploy_key"
+        chmod 600 "$HOME/.ssh/deploy_key"
+        # GitHub's published ssh-ed25519 host key (api.github.com/meta), so the
+        # push never trusts a key learned on the wire.
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$HOME/.ssh/known_hosts"
+        export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+        if ! git clone --quiet --branch deploy --single-branch git@github.com:andrewmyhre/huddle.git /tmp/deploy; then
+          echo "bump-prod-pins: could not clone the deploy branch: it must exist and the deploy key must be added to the repository (docs/deploy-config.md, Deploying prod)" >&2
+          exit 1
+        fi
+        sh scripts/bump-prod-pins.sh /tmp/deploy
+        cd /tmp/deploy
+        git add -A deploy/argocd/prod
+        if git diff --cached --quiet; then
+          echo "bump-prod-pins: prod is already pinned to these versions; nothing to push"
+          exit 0
+        fi
+        git -c user.name='huddle-go prod pins' -c user.email='noreply@users.noreply.github.com' commit --quiet -m "Pin prod to the charts built from $${CI_COMMIT_SHA}" -m "Woodpecker pipeline $${CI_PIPELINE_NUMBER}."
+        git push origin HEAD:deploy
+        git log --stat -1

@@ -21,6 +21,8 @@
 #   CI_PIPELINE_NUMBER   required
 #   REGISTRY             the image registry host:port (secret huddle_go_registry),
 #                        used only to resolve the catalog image tags
+#   CI_COMMIT_SHA        optional; written into the packaged Chart.yaml as the
+#                        annotation huddle-go/commit (read by bump-prod-pins.sh)
 #   CHART_REGISTRY       default registry.registry.svc.cluster.local:5000
 #   PUBLISH_DRY_RUN=1    package only: no registry reads, no push. The catalog
 #                        digests come from TYPE_DIGEST_<name> variables and the
@@ -106,6 +108,19 @@ done
 
 mkdir -p "$WORK/src" "$WORK/out"
 cp -R charts/huddle-platform charts/huddle "$WORK/src/"
+
+# Record the commit on the PACKAGED chart (not the checkout) so the manual
+# prod-pin pipeline (scripts/bump-prod-pins.sh) can prove a version was
+# published from the commit it runs on.
+if [ -n "${CI_COMMIT_SHA:-}" ]; then
+  for C in huddle-platform huddle; do
+    if grep -q '^annotations:' "$WORK/src/$C/Chart.yaml"; then
+      echo "publish-charts: charts/$C/Chart.yaml already has annotations; add the commit annotation by hand" >&2
+      exit 1
+    fi
+    printf 'annotations:\n  huddle-go/commit: "%s"\n' "$CI_COMMIT_SHA" >> "$WORK/src/$C/Chart.yaml"
+  done
+fi
 
 # Fill the digests: a top-level key's image: block, and the catalogImages rows.
 awk -v map="$MAP" '

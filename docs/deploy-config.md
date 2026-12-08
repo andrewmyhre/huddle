@@ -12,31 +12,82 @@ environment's real addresses are not in this repository: they are the Applicatio
 `charts/<chart>/values-dev.yaml` and `values-prod.yaml`. `docs/install.md` lists
 which values an installer must set. There is no `deploy-dev` step.
 
-**Prod deploys through ArgoCD too.** There is no kubectl deploy path left:
+**Prod deploys through ArgoCD too** (IMM-3138: its version pins are in this repository, moved by a manual pipeline; see "Deploying prod"). There is no kubectl deploy path left:
 no `deploy-dev` or `deploy-prod` step, no `scripts/render-deploy.sh`, no
 deployer ServiceAccount or token, and no `huddle-go-image-digests` record. The
 tests read what `helm template` renders from the charts (`chart_render_test.go`).
 
-## Moving prod (ongoing flow)
+## Deploying prod (IMM-3138)
 
-Prod follows exact chart versions, set in the homelab repo:
+Prod is moved by a manual Woodpecker pipeline in this repository, not by a
+homelab pull request. The prod version pins live here, on the `deploy` branch;
+the Argo CD Applications stay in the homelab repo, so write access to this repo
+can never widen what the restricted `huddle` and `huddle-platform` projects
+allow (destinations, cluster scope, kinds).
 
-1. Pick the published `huddle` and `huddle-platform` versions (see "Chart
-   publishing"; a push to `main` publishes a pair).
-2. Open a homelab pull request that bumps the exact versions in
-   `huddle-prod.yaml` and `huddle-platform-prod.yaml`.
-3. Merge it. **Platform before app**: a human Syncs `huddle-platform-prod` first
-   (it holds the RBAC, admission policies and namespaces, so it is never
-   auto-synced), then `huddle-prod` adopts the new app chart. The app chart
-   refuses to install on a platform older than its `platform.minVersion`.
-4. Check the site and the API after the sync.
+**How it fits together**
 
-**Rollback** is a homelab pull request that sets the previous exact versions,
-then the same Syncs, platform first if the platform chart moved.
+- The homelab Applications `huddle-prod` and `huddle-platform-prod` take their
+  source from this repo's `deploy` branch, paths `deploy/argocd/prod/huddle` and
+  `deploy/argocd/prod/huddle-platform`. Each path is a wrapper chart (`Chart.yaml`
+  plus `values-prod.yaml`) with one dependency: the published chart at one EXACT
+  version from `oci://registry.registry.svc.cluster.local:5000/charts`. The
+  dependency version is the prod pin. Argo CD v3.5.6 builds it with
+  `helm dependency build --plain-http` because the registry's repository Secret
+  sets `insecureOCIForceHttp`.
+- `values-prod.yaml` in the pin path is `charts/<chart>/values-prod.yaml` of the
+  commit that was deployed, nested under the chart name (a wrapper passes
+  values to its dependency only under that key). The real addresses stay in the
+  Applications' `helm.valuesObject` in the homelab repo, nested the same way.
+- `huddle-platform-prod` and `huddle-prod` both auto-sync. The api refuses to
+  serve until the platform ConfigMap reports a version at or above
+  `platform.minVersion` and retries for about a minute, so the rollout converges
+  whichever Application syncs first.
+- `deploy` holds only those pin paths. A push to it triggers no pipeline: the
+  workflow admits `push` on `main` and `manual` on `main` only.
 
-A platform sync prunes objects the new chart no longer renders. When a platform
-chart version removes objects (0.3.0 removed the deployer objects), the sync
-shows them as pruned.
+**To deploy prod**
+
+1. Merge to `main` and wait for the push pipeline to finish: its `publish-charts`
+   step publishes the pair and records the commit in each packaged chart as the
+   annotation `huddle-go/commit`.
+2. In Woodpecker, open the repository, choose *Run pipeline*, branch `main`, and
+   run it. Only the `bump-prod-pins` step runs. A person pressing that button is
+   the prod gate.
+3. The step resolves the newest published `huddle` and `huddle-platform`
+   versions in this commit's `major.minor` series and requires their
+   `huddle-go/commit` to equal the commit the pipeline runs on. It checks they
+   exist in the registry, writes the pins and pushes one commit to `deploy`. If a
+   version is missing or came from another commit it stops with a message and
+   pushes nothing. If prod is already pinned to those versions it pushes nothing.
+4. Argo CD rolls prod. Check the site and the API afterwards.
+
+**Rollback**: run the manual pipeline with the variables `PIN_HUDDLE_VERSION` and
+`PIN_PLATFORM_VERSION` set to previous exact versions (name both; each must
+exist in the registry; ranges are refused). Migrations are
+forward-only, so an older api against a newer schema is a risk a rollback does
+not remove. The script's `values-prod.yaml` is still the one from the commit the
+pipeline runs on, so for a rollback run it on the `main` commit of that version
+(or edit `deploy` by hand in an emergency).
+
+**One-time setup (the repository owner)**
+
+1. Create the `deploy` branch with the pin paths: it must exist before the
+   homelab Applications are changed. It is created from the output of
+   `scripts/bump-prod-pins.sh` at the versions prod runs (it holds nothing else).
+2. Generate a key with no passphrase and no use elsewhere:
+   `ssh-keygen -t ed25519 -N '' -C huddle-go-prod-pins -f deploy_key`.
+3. In the repository's *Settings, Deploy keys*, add `deploy_key.pub` with
+   *Allow write access*. A deploy key is scoped to this one repository.
+4. In Woodpecker, add the repo secret `huddle_go_deploy_key` with the contents of
+   `deploy_key`, event `manual` only (never `push` or `pull_request`), then delete
+   the local key files.
+5. Optional: protect `deploy` against force pushes and deletion. Do not require
+   pull requests on it: the pipeline pushes directly.
+
+The deploy key can push to any branch of this repository, including `main` if
+`main` is not protected by a branch ruleset. Keep main's protection on and
+bypass-free for deploy keys; the step itself only ever pushes `HEAD:deploy`.
 
 ## Deploy-time values
 
@@ -48,13 +99,14 @@ image list is `catalogImages` and the harness CLI image is `harnessCli.image` in
 
 ## Woodpecker repo secrets
 
-Create each with the `push` event only, never `pull_request` (a fork's pull
+Create each with the events in the last column, never `pull_request` (a fork's pull
 request must not see them; `TestNoWoodpeckerPullRequestTrigger` pins that no
 step runs on a PR).
 
 | secret | variable | read by | events |
 |---|---|---|---|
 | `huddle_go_registry` | `REGISTRY` (`HUDDLE_REGISTRY`) | `build-api`, `build-ui`, `build-harness-claude`, `build-harness-cli`, `build-files`, `publish-charts` | push |
+| `huddle_go_deploy_key` | `DEPLOY_KEY` | `bump-prod-pins` | manual |
 
 Every other secret the old deploy steps read is read by no step now and can be
 deleted in Woodpecker: `huddle_go_host_ip`, `huddle_go_node_cidrs`,
@@ -117,8 +169,10 @@ to the in-cluster OCI registry at `oci://registry.registry.svc.cluster.local:500
 - **Dev follows it.** `huddle-dev` tracks `huddle` `0.*` with auto-sync, so a
   merge to `main` reaches dev when the pipeline publishes. `huddle-platform-dev`
   is synced by a human.
-- **Prod never publishes.** Prod moves by changing the chart version a cluster's
-  Argo CD Application pins (see "Moving prod").
+- **Prod never publishes.** Prod moves by the manual `bump-prod-pins` pipeline,
+  which changes the pinned chart versions on the `deploy` branch (see "Deploying
+  prod"). Each packaged chart carries the annotation `huddle-go/commit`, the
+  commit it was built from, which that step checks.
 - **List what is published:** `curl http://registry.registry.svc.cluster.local:5000/v2/charts/huddle/tags/list`
   (and `.../charts/huddle-platform/tags/list`) from inside the cluster.
 
