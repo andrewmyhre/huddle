@@ -48,7 +48,7 @@ Everything below needs a role that holds the `ProjectFiles` permissions. The Con
 
 The full table, with `HUDDLE_FILES_LOG_LEVEL`, is "Configuration" in `docs/files-broker.md`. Lower `HUDDLE_FILES_MAX_CONCURRENT_ZIPS` if zips load the export; the next zip then gets 503 with `Retry-After: 1`.
 
-**Upload Ingress.** ingress-nginx defaults (1m body, buffering, 60s timeouts) would break uploads and slow zips, so `charts/huddle/templates/ingress-upload.yaml` adds a second Ingress, `huddle-go-files-upload`, for the `files/content` and `files/zip` paths only. An admin creates it once and the deploy step only patches it (`deploy/dev/README.md`, "The upload Ingress").
+**Upload Ingress.** ingress-nginx defaults (1m body, buffering, 60s timeouts) would break uploads and slow zips, so `charts/huddle/templates/ingress-upload.yaml` adds a second Ingress, `huddle-go-files-upload`, for the `files/content` and `files/zip` paths only. An admin creates it once and the deploy step only patches it.
 
 **Its host-wide side effect.** The upload Ingress sets `use-regex`, and ingress-nginx applies that to every path of the host, not only this Ingress. The main Ingress's Prefix paths then become case-insensitive regex prefixes: `/API/v1/me` and `/apiary` reach the API. That is harmless today (the UI has no `/api*` routes and the API's router is case-sensitive, so both answer 404), but a new Prefix path on the main Ingress must be written with that in mind. `/files/` ends in a slash for that reason, so it cannot match `/filesystem`. After the first apply, check `/`, `/health` and `/api/v1/me`.
 

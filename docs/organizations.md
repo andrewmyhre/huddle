@@ -245,7 +245,7 @@ A startup job gives every existing user a personal organization and General proj
 - **Once per environment.** After every user is covered it writes a row in `backfills` (name `personal_organization`, migration 000052). Later starts see the row and do nothing, so an organization an Admin deleted is never recreated. A run in which any user failed writes no row and reruns at the next start; a failure is logged and does not stop the API.
 - **Who is skipped.** Blocked users. In invite-only mode, users with no binding granted outside a personal organization (`HasBinding`), who could not sign in again; the ensure route creates theirs when they first ask.
 - **Safe to repeat.** Each user is one ensure transaction under the binding lock; a user who has an organization is a no-op, so a rerun after a partial failure finishes the rest. It logs counts, never subjects.
-- **Rolling out.** Dev first (set `personalOrgBackfill` to `"true"` in `charts/huddle/values-dev.yaml`, sync the app, watch the `personal organization backfill` log line), then prod the same way. Setting it back to `"false"` afterwards is optional.
+- **Rolling out.** Dev first: set `personalOrgBackfill` to `"true"` in `charts/huddle/values-dev.yaml`. It reaches dev when the chart publishes and Argo syncs the app, so watch the `personal organization backfill` log line then. Prod is the same in `charts/huddle/values-prod.yaml`. Setting it back to `"false"` afterwards is optional.
 
 ## Policy sync across API pods (IMM-2194)
 

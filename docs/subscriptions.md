@@ -172,7 +172,7 @@ class (reclaim policy Delete), change `HUDDLE_CLAUDE_AUTH_STORAGE_CLASS` and
 that literal together and re-apply the policy. The API's startup class check
 needs `get` on `storageclasses`: `charts/huddle-platform/templates/api-storageclass-rbac.yaml`
 (a ClusterRole holding only that). Both are admin applies, before the API with
-IMM-2956 deploys (`deploy/*/README.md`, "Claude subscriptions"). Tests:
+IMM-2956 deploys. Tests:
 `deploy_authclaim_cel_test.go`.
 
 **Session pods mounting the claim (built by IMM-2958, see "Sessions on a subscription"):** the harness-pods rule

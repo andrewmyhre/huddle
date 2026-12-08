@@ -42,8 +42,7 @@ renders (`filesBroker.volumeName`, default `<agentsNamespace>-files-root`).
 The claim names `postgres-data` and `huddle-files-root`, and Postgres's
 selector `app: postgres`, are fixed so Argo adopts the existing volumes at
 cutover; the test pins them literally. The broker image is
-`filesBroker.image`, a digest like the other images (it replaces
-`deploy/prod/files-broker.digest`).
+`filesBroker.image`, a digest like the other images (it is set per published chart version: `scripts/publish-charts.sh` writes the digest from `.files-image-digest` into `filesBroker.image.digest` in the published values, so there is no digest file in `deploy/`).
 
 ## Platform version gate (IMM-3120)
 
