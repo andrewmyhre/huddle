@@ -146,7 +146,7 @@ func (r *sessionRun) setSessionNetwork(ctx context.Context, rules []runtime.Serv
 func describeEndpoint(r runtime.ServiceEndpoint) string {
 	switch {
 	case r.Cluster:
-		return fmt.Sprintf("whole cluster except %d protected namespaces", len(r.Except))
+		return "the whole network (no restrictions)"
 	case r.Whole:
 		return "namespace " + r.Namespace + " (all ports)"
 	}

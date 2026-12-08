@@ -62,10 +62,11 @@ func TestReachServiceRows(t *testing.T) {
 	}
 }
 
-// TestReachWholeCluster: a cluster row reaches every Service outside the
-// floor and the hidden namespaces. Kills: skipping the Except list (private,
-// kube-system, huddle-go-dev appear), listing a Service without a selectable
-// port (monitoring/grafana, upstream appear).
+// TestReachWholeCluster: a cluster row (the whole network, IMM-3114) reaches
+// everything, but session.md lists only discovery's own list: every Service
+// outside the floor and the hidden namespaces. Kills: listing the floor or a
+// hidden namespace (private, kube-system, huddle-go-dev appear), listing a
+// Service without a selectable port (monitoring/grafana, upstream appear).
 func TestReachWholeCluster(t *testing.T) {
 	d := started(t, fixture()...)
 	res, err := d.Resolve([]Entry{clusterEntry(), svcEntry("media", "tv", 0)})
@@ -76,7 +77,7 @@ func TestReachWholeCluster(t *testing.T) {
 	for _, bad := range []string{"private/", "kube-system/", "ingress-nginx/", "huddle-go-dev/", "media/admin", "media/jellyfin", "media/upstream", "monitoring/grafana", "monitoring/dns"} {
 		for _, g := range got {
 			if strings.HasPrefix(g, bad) {
-				t.Errorf("reach lists %q, which the policy does not allow", g)
+				t.Errorf("reach lists %q, which discovery does not list", g)
 			}
 		}
 	}
@@ -139,10 +140,10 @@ func TestReachMergesPorts(t *testing.T) {
 }
 
 // TestReachRuleDirect: reach is a function of the rule, over the same
-// snapshot: a cluster rule honours its own Except list, and a Service rule
-// lists only the port it came from when the Service has several selectable
-// ones. Kills: ignoring Except (media listed), ignoring ServicePort (both
-// ports listed).
+// snapshot: a cluster rule lists every namespace discovery lists, and a
+// Service rule lists only the port it came from when the Service has several
+// selectable ones. Kills: a cluster rule leaving a namespace out, ignoring
+// ServicePort (both ports listed).
 func TestReachRuleDirect(t *testing.T) {
 	yes := ptr(true)
 	two := svc("media", "two", appSel("two"), sport("a", 80, intstr.FromInt32(8080)), sport("b", 81, intstr.FromInt32(8081)))
@@ -152,9 +153,9 @@ func TestReachRuleDirect(t *testing.T) {
 		svc("tools", "wiki", appSel("wiki"), sport("http", 80, intstr.FromInt32(80))),
 		slice("tools", "wiki", "wiki-a", "http", 80, yes, "10.244.0.42"))
 	var cache []Namespace
-	got := s.reach(Rule{Cluster: true, Except: []string{"media"}}, &cache)
-	if len(got) != 1 || got[0].Name != "wiki" {
-		t.Errorf("cluster reach with media excepted = %+v", got)
+	got := s.reach(Rule{Cluster: true}, &cache)
+	if len(got) != 2 || got[0].Name != "two" || got[1].Name != "wiki" {
+		t.Errorf("cluster reach = %+v, want media/two and tools/wiki", got)
 	}
 	got = s.reach(Rule{Namespace: "media", Service: "two", ServicePort: 81, Port: 8081}, &cache)
 	if len(got) != 1 || len(got[0].Ports) != 1 || got[0].Ports[0].Port != 81 {

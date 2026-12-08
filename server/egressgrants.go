@@ -25,8 +25,8 @@ import (
 //
 // A grant is a project_egress row with floor_grant true, a namespace or a
 // Service row otherwise like any other, built into the launch as an ordinary
-// namespace or Service rule (the whole-cluster rule keeps leaving the whole
-// floor out; a grant is its own extra rule). Only the global Admin sets or
+// namespace or Service rule (beside the whole-network rule, which already
+// allows everything, IMM-3114, a grant adds nothing and is not built). Only the global Admin sets or
 // removes one, with InstallEgressGrants (held by no one else, and no token),
 // and each change is audited in the instance's audit (kind egress_grant) and
 // the project's (kind egress, action enable or disable), in one transaction.

@@ -869,9 +869,9 @@ func TestLaunchServiceEgressStoreFailure(t *testing.T) {
 	}
 }
 
-// TestProjectEgressWholeCluster (IMM-2761): the whole-cluster entry is added
-// with no namespace, stored with kind cluster, listed, audited as "whole
-// cluster", refused a second time, and read back as a cluster entry for
+// TestProjectEgressWholeCluster (IMM-2761, IMM-3114): the whole-network entry
+// is added with no namespace, stored with kind cluster, listed, audited as
+// "whole network", refused a second time, and read back as a cluster entry for
 // discovery.
 func TestProjectEgressWholeCluster(t *testing.T) {
 	t.Parallel()
@@ -890,8 +890,8 @@ func TestProjectEgressWholeCluster(t *testing.T) {
 	if got := rig.targets.checked; len(got) != 1 || !got[0].Cluster {
 		t.Errorf("discovery checked %+v, want one cluster entry", got)
 	}
-	if lines := rig.auditLines(); len(lines) != 1 || !strings.Contains(lines[0], "whole cluster") {
-		t.Errorf("audit = %v, want one line naming the whole cluster", lines)
+	if lines := rig.auditLines(); len(lines) != 1 || !strings.Contains(lines[0], "whole network") {
+		t.Errorf("audit = %v, want one line naming the whole network", lines)
 	}
 	if rec := rig.add(t, "cluster", "", "", 0); rec.Code != http.StatusConflict {
 		t.Errorf("second cluster entry = %d: %s, want 409", rec.Code, rec.Body)
@@ -904,14 +904,13 @@ func TestProjectEgressWholeCluster(t *testing.T) {
 	}
 }
 
-// TestLaunchServiceEgressNewShapes: a whole-namespace and a whole-cluster
+// TestLaunchServiceEgressNewShapes: a whole-namespace and a whole-network
 // rule reach the launch as such, and one over the cap is named in its notice.
 func TestLaunchServiceEgressNewShapes(t *testing.T) {
 	t.Parallel()
 	a, _, targets, project := launchRig(t, egress.Entry{Namespace: "media"}, egress.Entry{Cluster: true})
-	except := []string{"kube-system", "pai"}
 	targets.set(egress.Resolution{
-		Rules: []egress.Rule{{Cluster: true, Except: except}, {Namespace: "media", Whole: true}},
+		Rules: []egress.Rule{{Cluster: true}, {Namespace: "media", Whole: true}},
 		OverCap: []egress.Rule{{Cluster: true}, {Namespace: "zz", Whole: true}, {Namespace: "kube-system", Whole: true, Floor: true},
 			{Namespace: "kube-system", Service: "kube-dns", ServicePort: 53, Floor: true}},
 	}, nil)
@@ -919,11 +918,11 @@ func TestLaunchServiceEgressNewShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []runtime.ServiceEndpoint{{Cluster: true, Except: except}, {Namespace: "media", Whole: true}}
+	want := []runtime.ServiceEndpoint{{Cluster: true}, {Namespace: "media", Whole: true}}
 	if !reflect.DeepEqual(rules, want) {
 		t.Errorf("rules = %+v, want %+v", rules, want)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0].Text, "the whole cluster; namespace zz; floor namespace kube-system; floor kube-system/kube-dns:53") {
-		t.Errorf("notices = %+v, want an over-cap notice naming the whole cluster and namespace zz", notices)
+	if len(notices) != 1 || !strings.Contains(notices[0].Text, "the whole network; namespace zz; floor namespace kube-system; floor kube-system/kube-dns:53") {
+		t.Errorf("notices = %+v, want an over-cap notice naming the whole network and namespace zz", notices)
 	}
 }

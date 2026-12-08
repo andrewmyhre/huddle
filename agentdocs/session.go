@@ -120,7 +120,7 @@ type PortFact struct {
 // counted in an "and N more" line. 60 Services is about 6 KiB of text, a tenth
 // of the 64 KiB the hub accepts and a few thousand tokens the agent reads once,
 // and it holds the largest allow-list measured so far (the homelab's 75 Service
-// ports, which are fewer Services). A whole-cluster row on a big cluster
+// ports, which are fewer Services). A whole-network (cluster) row on a big cluster
 // would otherwise list hundreds.
 const MaxListedServices = 60
 

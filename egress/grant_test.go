@@ -173,36 +173,18 @@ func TestResolveFloorGrants(t *testing.T) {
 	}
 }
 
-// TestResolveFloorGrantBesideTheCluster: the whole-cluster rule leaves the
-// whole floor out, and a grant is its own extra rule beside it, not dropped as
-// covered. Kills: dropCovered dropping a rule inside the cluster's Except
-// list, the Except list losing a granted namespace.
+// TestResolveFloorGrantBesideTheCluster: the whole-network rule (IMM-3114)
+// allows everything, the floor included, so a grant beside it adds nothing
+// and is dropped as covered, as is any other rule. Kills: dropCovered keeping
+// a rule beside the whole-network rule.
 func TestResolveFloorGrantBesideTheCluster(t *testing.T) {
 	d := started(t, grantFixture()...)
 	got, err := d.Resolve([]Entry{clusterEntry(), floorNS("huddle"), floorSvc("kube-system", "kube-dns", 0), svcEntry("media", "tv", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cluster *Rule
-	var names []string
-	for i, r := range got.Rules {
-		if r.Cluster {
-			cluster = &got.Rules[i]
-			continue
-		}
-		names = append(names, r.Namespace+"/"+r.Service)
-	}
-	if cluster == nil {
-		t.Fatalf("no cluster rule in %+v", got.Rules)
-	}
-	for _, n := range []string{"huddle", "kube-system", "huddle-go-dev", "registry", "proj-media", "cilium-secrets", "private"} {
-		if !slices.Contains(cluster.Except, n) {
-			t.Errorf("the cluster rule's Except list lacks %s: %v", n, cluster.Except)
-		}
-	}
-	// The Service entry in media is inside the cluster rule's reach: dropped.
-	if want := []string{"huddle/", "kube-system/kube-dns"}; !reflect.DeepEqual(names, want) {
-		t.Errorf("rules beside the cluster rule = %v, want %v", names, want)
+	if want := []Rule{{Cluster: true}}; !reflect.DeepEqual(got.Rules, want) || len(got.Skipped) != 0 {
+		t.Errorf("rules = %+v skipped = %+v, want only %+v", got.Rules, got.Skipped, want)
 	}
 }
 

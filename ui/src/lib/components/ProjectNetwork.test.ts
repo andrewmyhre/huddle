@@ -170,30 +170,32 @@ describe('ProjectNetwork (IMM-2465)', () => {
 		expect(screen.getByText('Allow every pod and port in media')).toBeTruthy();
 	});
 
-	it('offers the whole cluster, adds it with no namespace, and removes it by unticking (IMM-2761)', async () => {
+	it('offers the whole network with its warning, adds it with no namespace, and removes it by unticking (IMM-2761, IMM-3114)', async () => {
 		render(ProjectNetwork, { projectID: PROJECT, canEdit: true });
-		const whole = await box('Whole cluster');
+		const whole = await box('Whole network');
 		expect(whole.checked).toBe(false);
-		expect(screen.getByText('Whole cluster (except Huddle’s own and system namespaces)')).toBeTruthy();
+		expect(screen.getByText('Whole network (no restrictions)')).toBeTruthy();
+		expect(screen.getByText(/Agents can then reach everything, including Huddle’s own services, other projects’ sessions and the control plane/)).toBeTruthy();
+		expect(screen.queryByText(/Whole cluster/)).toBeNull();
 		fireEvent.click(whole);
 		await waitFor(() => expect(addMock).toHaveBeenCalledWith(undefined, PROJECT, { kind: 'cluster' }));
 		cleanup();
 		listMock.mockResolvedValue([entry('c1', { kind: 'cluster', namespace: '' })]);
 		render(ProjectNetwork, { projectID: PROJECT, canEdit: true });
-		const ticked = await box('Whole cluster');
+		const ticked = await box('Whole network');
 		expect(ticked.checked).toBe(true);
 		// A cluster row is listed by its words and is never "not found".
 		const list = screen.getByRole('list', { name: 'Allow-list' });
-		expect(within(list).getByText('Whole cluster (except Huddle’s own and system namespaces)')).toBeTruthy();
+		expect(within(list).getByText('Whole network (no restrictions)')).toBeTruthy();
 		expect(screen.queryByText(/not found/)).toBeNull();
 		fireEvent.click(ticked);
 		await waitFor(() => expect(deleteMock).toHaveBeenCalledWith(undefined, PROJECT, 'c1'));
 	});
 
-	it('puts the whole-cluster box back when the server refuses it', async () => {
+	it('puts the whole-network box back when the server refuses it', async () => {
 		addMock.mockRejectedValue(problem(403, 'no'));
 		render(ProjectNetwork, { projectID: PROJECT, canEdit: true });
-		const whole = await box('Whole cluster');
+		const whole = await box('Whole network');
 		fireEvent.click(whole);
 		await waitFor(() => expect(whole.checked).toBe(false));
 	});
@@ -514,7 +516,7 @@ describe('ProjectNetwork custom CIDR rules (IMM-2762)', () => {
 		expect(within(list).getByText('192.168.77.29/32 (TCP 8123)')).toBeTruthy();
 		expect(within(list).getByText('192.168.78.0/24 (UDP, every port)')).toBeTruthy();
 		expect(within(list).getByText('192.168.2.0/24 (every protocol and port)')).toBeTruthy();
-		await box('Whole cluster');
+		await box('Whole network');
 		expect(screen.queryByText(/not found/)).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: 'Remove 192.168.77.29/32 (TCP 8123)' }));
 		await waitFor(() => expect(deleteMock).toHaveBeenCalledWith(undefined, PROJECT, 'c1'));

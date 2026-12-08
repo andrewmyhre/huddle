@@ -100,14 +100,10 @@ var prodOnly = []string{"deployer-guard-policy.yaml"}
 var devOnly = []string{"dev-deployer-guard-policy.yaml", "image-digests.yaml"}
 
 // prodFileValueOverrides are whole-value differences that hold in one file
-// only, so a dev value elsewhere is not touched. Since the prod files
-// cutover (IMM-2437) put both environments on nfs and ReadWriteMany, its one
-// entry is an identity: the netpol policy's hard floor (IMM-2462) is the
-// same list in both environments, naming huddle-go-dev and huddle-go-agents
-// in prod too, so the substitutions must leave it alone.
-var prodFileValueOverrides = map[string]map[string]string{
-	"agents-policy.yaml": {floorLiteral(): floorLiteral(), floorPrefixesLiteral(): floorPrefixesLiteral()},
-}
+// only, so a dev value elsewhere is not touched. Empty since IMM-3114 took
+// the netpol policy's floor literals out (the one value that named both
+// environments' namespaces alike).
+var prodFileValueOverrides = map[string]map[string]string{}
 
 // prodEnvOverrides names the container env vars whose prod value rightly
 // differs from dev's, by variable name, so no other value is touched. Empty
@@ -138,15 +134,6 @@ func setEnvValue(v any, name, value string) int {
 	return n
 }
 
-// dropFloor blanks the floor literal, the one place prod rightly names dev's
-// namespaces, for the checks that prod holds none of them.
-func dropFloor(s string) string {
-	if s == floorLiteral() || s == knownPrefixedLiteral() {
-		return ""
-	}
-	return s
-}
-
 func toProdFile(file string) func(string) string {
 	return func(s string) string {
 		if v, ok := prodFileValueOverrides[file][s]; ok {
@@ -154,12 +141,6 @@ func toProdFile(file string) func(string) string {
 		}
 		if _, ok := prodValueOverrides[s]; ok {
 			return toProd(s)
-		}
-		// The list of namespaces matching a floor prefix names both
-		// environments' own (huddle-go-dev and huddle-go-prod): the same
-		// literal in dev and prod, so the substitutions must not touch it.
-		if s == knownPrefixedLiteral() {
-			return s
 		}
 		s = toProd(s)
 		for _, r := range prodFileSubstitutions[file] {
@@ -309,11 +290,11 @@ func TestProdSubstitutionsTakeHold(t *testing.T) {
 	var dev, prod strings.Builder
 	for _, f := range devPlain {
 		for _, d := range decodeAll(t, filepath.Join(devEnv.dir, f)) {
-			b, _ := yaml.Marshal(mapStrings(d, dropFloor))
+			b, _ := yaml.Marshal(mapStrings(d, func(s string) string { return s }))
 			dev.Write(b)
 		}
 		for _, d := range decodeAll(t, filepath.Join(prodEnv.dir, f)) {
-			b, _ := yaml.Marshal(mapStrings(d, dropFloor))
+			b, _ := yaml.Marshal(mapStrings(d, func(s string) string { return s }))
 			prod.Write(b)
 		}
 	}

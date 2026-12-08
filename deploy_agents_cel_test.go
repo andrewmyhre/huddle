@@ -1480,18 +1480,6 @@ func TestAPICannotMakeABrokerPod(t *testing.T) {
 	mustRefuse(t, "API creating a harness pod on the root claim", pods.eval(t, "CREATE", celAPIUser, h, nil))
 }
 
-// floorLiteral is the egress package's hard floor written as the CEL list
-// literal the netpol policy's variables.floorNamespaces holds (IMM-2462).
-func floorLiteral() string {
-	return "['" + strings.Join(egress.Floor(), "', '") + "']"
-}
-
-// floorPrefixesLiteral is egress.FloorPrefixes as variables.floorPrefixes
-// holds it.
-func floorPrefixesLiteral() string {
-	return "['" + strings.Join(egress.FloorPrefixes(), "', '") + "']"
-}
-
 // coreLiteral and corePrefixesLiteral are egress.Core and egress.CorePrefixes
 // as variables.coreNamespaces and variables.corePrefixes hold them (IMM-2914).
 func coreLiteral() string { return "['" + strings.Join(egress.Core(), "', '") + "']" }
@@ -1538,20 +1526,6 @@ func netpolVariable(t *testing.T, e deployEnv, name string) string {
 		}
 		return ""
 	}
-}
-
-// TestNetpolFloorIsTheAPIs pins variables.floorNamespaces in both
-// environments' netpol policy to egress.Floor, so the API and admission
-// refuse the same namespaces.
-func TestNetpolFloorIsTheAPIs(t *testing.T) {
-	forEachEnv(t, func(t *testing.T, e deployEnv) {
-		if got := netpolVariable(t, e, "floorNamespaces"); got != floorLiteral() {
-			t.Errorf("%s floorNamespaces = %q, want egress.Floor as %q", e.dir, got, floorLiteral())
-		}
-		if got := netpolVariable(t, e, "floorPrefixes"); got != floorPrefixesLiteral() {
-			t.Errorf("%s floorPrefixes = %q, want egress.FloorPrefixes as %q", e.dir, got, floorPrefixesLiteral())
-		}
-	})
 }
 
 // TestNetpolCoreIsTheAPIs pins variables.coreNamespaces and
@@ -1614,68 +1588,10 @@ func wholeNamespaceRule(namespace string) networkingv1.NetworkPolicyEgressRule {
 	}}}
 }
 
-// clusterRule is the egress rule the API builds for the whole-cluster entry
-// (IMM-2761): every namespace except the list.
-func clusterRule(except ...string) networkingv1.NetworkPolicyEgressRule {
-	return networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{
-		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
-			{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: except},
-			{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpExists},
-		}},
-	}}}
-}
-
-// knownPrefixedNamespaces are the live namespaces matching a floor prefix on
-// 2026-11-24 (IMM-2761 review F2), the literal variables.floorKnownPrefixed
-// holds: admission cannot match a prefix against a NotIn list, so a
-// whole-cluster rule must name each of these, and a compromised API cannot
-// submit just the exact floor names to reach them.
-var knownPrefixedNamespaces = []string{
-	"huddle", "huddle-1812", "huddle-test", "huddle-go-dev", "huddle-go-prod", "huddle-go-agents", "huddle-go-prod-agents", "huddle-go-test",
-	"proj-example-a", "proj-example-b",
-}
-
-// knownPrefixedLiteral is knownPrefixedNamespaces as variables.floorKnownPrefixed holds it.
-func knownPrefixedLiteral() string {
-	return "['" + strings.Join(knownPrefixedNamespaces, "', '") + "']"
-}
-
-// clusterAdmitted is a whole-cluster except list admission takes: the exact
-// floor, the known prefixed namespaces, and extra.
-func clusterAdmitted(extra ...string) []string {
-	return slices.Concat(egress.Floor(), knownPrefixedNamespaces, extra)
-}
-
-// TestNetpolKnownPrefixedIsPinned: variables.floorKnownPrefixed holds exactly
-// knownPrefixedNamespaces in both environments, every entry is in the floor
-// by prefix, and every namespace a deploy manifest creates that is in the
-// floor by prefix is in the list, so adding a Huddle namespace without
-// updating the literal fails here.
-func TestNetpolKnownPrefixedIsPinned(t *testing.T) {
-	want := knownPrefixedLiteral()
-	forEachEnv(t, func(t *testing.T, e deployEnv) {
-		if got := netpolVariable(t, e, "floorKnownPrefixed"); got != want {
-			t.Errorf("%s floorKnownPrefixed = %q, want %q", e.dir, got, want)
-		}
-	})
-	for _, n := range knownPrefixedNamespaces {
-		if !egress.InFloor(n) || slices.Contains(egress.Floor(), n) {
-			t.Errorf("%s is not a prefix-matching floor namespace", n)
-		}
-	}
-	for _, f := range []string{"deploy/dev/namespace.yaml", "deploy/dev/agents-namespace.yaml", "deploy/prod/namespace.yaml",
-		"deploy/prod/agents-namespace.yaml", "deploy/test-services/namespace.yaml"} {
-		for _, d := range decodeAll(t, f) {
-			m, _ := d.(map[string]any)
-			if m["kind"] != "Namespace" {
-				continue
-			}
-			name, _ := m["metadata"].(map[string]any)["name"].(string)
-			if egress.InFloor(name) && !slices.Contains(knownPrefixedNamespaces, name) && !slices.Contains(egress.Floor(), name) {
-				t.Errorf("%s creates namespace %s, in the floor by prefix but not in floorKnownPrefixed", f, name)
-			}
-		}
-	}
+// clusterRule is the egress rule the API builds for the whole-network entry
+// (IMM-3114): no peers and no ports, every destination on every port.
+func clusterRule() networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{}
 }
 
 // TestNetpolAdmitsServiceRules: the in-cluster Service branch (IMM-2462)
@@ -2013,16 +1929,21 @@ func TestAgentsPolicyAdmitsProviderRangeEdges(t *testing.T) {
 	}
 }
 
-// existsFirst puts a cluster rule's Exists expression before its NotIn.
-func existsFirst(r networkingv1.NetworkPolicyEgressRule) networkingv1.NetworkPolicyEgressRule {
-	me := r.To[0].NamespaceSelector.MatchExpressions
-	r.To[0].NamespaceSelector.MatchExpressions = []metav1.LabelSelectorRequirement{me[1], me[0]}
-	return r
+// legacyClusterRule is the whole-cluster rule the driver built before
+// IMM-3114: every namespace with a name label except a NotIn list. Nothing
+// emits it now, and admission refuses it.
+func legacyClusterRule(except ...string) networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: except},
+			{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpExists},
+		}},
+	}}}
 }
 
-// TestNetpolAdmitsWholeNamespaceAndClusterRules (IMM-2761): both new shapes
-// are admitted in both environments, and the cluster rule's list may hold
-// more than the floor (the live prefix matches, hidden namespaces).
+// TestNetpolAdmitsWholeNamespaceAndClusterRules (IMM-2761, IMM-3114): a
+// whole-namespace rule and the whole-network rule (no peers, no ports) are
+// admitted in both environments, alone and together with the other shapes.
 func TestNetpolAdmitsWholeNamespaceAndClusterRules(t *testing.T) {
 	forEachEnv(t, func(t *testing.T, e deployEnv) {
 		nps := loadPolicies(t, e.dir+"/agents-policy.yaml")[e.policy+"harness-netpols"]
@@ -2036,21 +1957,20 @@ func TestNetpolAdmitsWholeNamespaceAndClusterRules(t *testing.T) {
 					}
 				}
 			}),
-			"near misses":        {wholeNamespaceRule("huddl"), wholeNamespaceRule("my-huddle"), wholeNamespaceRule("proj"), wholeNamespaceRule("pai-media"), wholeNamespaceRule("kube-systems")},
-			"the cluster":        {clusterRule(clusterAdmitted()...)},
-			"the cluster, extra": {clusterRule(clusterAdmitted("proj-abc", "private")...)},
-			"the cluster, order": {clusterRule(slices.Sorted(slices.Values(clusterAdmitted()))...)},
-			"all shapes":         {tv(), wholeNamespaceRule("media"), clusterRule(clusterAdmitted()...)},
-			"Exists first":       {existsFirst(clusterRule(clusterAdmitted()...))},
+			"near misses":       {wholeNamespaceRule("huddl"), wholeNamespaceRule("my-huddle"), wholeNamespaceRule("proj"), wholeNamespaceRule("pai-media"), wholeNamespaceRule("kube-systems")},
+			"the whole network": {clusterRule()},
+			"all shapes":        {tv(), wholeNamespaceRule("media"), clusterRule()},
 		} {
 			mustAllow(t, name, nps.eval(t, "CREATE", e.apiUser(), netpolWith(t, e, rules...), nil))
 		}
 	})
 }
 
-// TestNetpolRefusesWholeNamespaceAndClusterMutants (IMM-2761): each term of
-// both new branches refuses its mutant by a false validation, and anything
-// that could reach the floor is refused.
+// TestNetpolRefusesWholeNamespaceAndClusterMutants (IMM-2761, IMM-3114):
+// each term of the whole-namespace branch refuses its mutant, and only the
+// exact whole-network spelling (no `to`, no `ports`) is admitted: a rule
+// with ports and no peers, an empty peer, an empty namespace selector, the
+// world as an ipBlock and the old NotIn rule are all refused.
 func TestNetpolRefusesWholeNamespaceAndClusterMutants(t *testing.T) {
 	tcp := corev1.ProtocolTCP
 	port80 := intstr.FromInt32(80)
@@ -2061,11 +1981,6 @@ func TestNetpolRefusesWholeNamespaceAndClusterMutants(t *testing.T) {
 	podSel := &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}
 	mutW := func(f func(r *networkingv1.NetworkPolicyEgressRule)) networkingv1.NetworkPolicyEgressRule {
 		r := wholeNamespaceRule("media")
-		f(&r)
-		return r
-	}
-	mutC := func(f func(r *networkingv1.NetworkPolicyEgressRule)) networkingv1.NetworkPolicyEgressRule {
-		r := clusterRule(clusterAdmitted()...)
 		f(&r)
 		return r
 	}
@@ -2095,117 +2010,60 @@ func TestNetpolRefusesWholeNamespaceAndClusterMutants(t *testing.T) {
 		"whole: a port with no protocol": mutW(func(r *networkingv1.NetworkPolicyEgressRule) {
 			r.Ports = []networkingv1.NetworkPolicyPort{{Port: &port80}}
 		}),
-		// The whole-cluster branch.
-		"cluster: with ports": withPorts(clusterRule(clusterAdmitted()...)),
-		"cluster: no list":    clusterRule(),
-		"cluster: In, not NotIn": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[0].Operator = metav1.LabelSelectorOpIn
-		}),
-		"cluster: Exists": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[0].Operator = metav1.LabelSelectorOpExists
-			r.To[0].NamespaceSelector.MatchExpressions[0].Values = nil
-		}),
-		"cluster: DoesNotExist": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[0].Operator = metav1.LabelSelectorOpDoesNotExist
-			r.To[0].NamespaceSelector.MatchExpressions[0].Values = nil
-		}),
-		"cluster: another key": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[0].Key = "team"
-		}),
-		// The Exists expression keeps the rule off identities with no namespace
-		// (host, remote nodes, the kube-apiserver): Cilium adds its own only to
-		// an empty selector. Exactly two expressions, nothing else.
-		"cluster: no Exists (bare NotIn)": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions = r.To[0].NamespaceSelector.MatchExpressions[:1]
-		}),
-		"cluster: Exists only": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions = r.To[0].NamespaceSelector.MatchExpressions[1:]
-		}),
-		"cluster: Exists on another key": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[1].Key = "team"
-		}),
-		"cluster: DoesNotExist in place of Exists": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[1].Operator = metav1.LabelSelectorOpDoesNotExist
-		}),
-		"cluster: Exists with values": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[1].Values = []string{"media"}
-		}),
-		"cluster: two NotIn, no Exists": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[1] = r.To[0].NamespaceSelector.MatchExpressions[0]
-		}),
-		"cluster: In plus Exists": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions[0].Operator = metav1.LabelSelectorOpIn
-		}),
-		"cluster: three expressions": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions = append(r.To[0].NamespaceSelector.MatchExpressions,
-				metav1.LabelSelectorRequirement{Key: "x", Operator: metav1.LabelSelectorOpExists})
-		}),
-		"cluster: three expressions, extra NotIn": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions = append(r.To[0].NamespaceSelector.MatchExpressions,
-				metav1.LabelSelectorRequirement{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"a"}})
-		}),
-		"cluster: two expressions": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchExpressions = append(r.To[0].NamespaceSelector.MatchExpressions,
-				metav1.LabelSelectorRequirement{Key: "x", Operator: metav1.LabelSelectorOpExists})
-		}),
-		"cluster: plus matchLabels": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector.MatchLabels = map[string]string{"kubernetes.io/metadata.name": "media"}
-		}),
-		"cluster: plus pod selector": mutC(func(r *networkingv1.NetworkPolicyEgressRule) { r.To[0].PodSelector = podSel }),
-		"cluster: plus ipBlock": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].IPBlock = &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}
-		}),
-		"cluster: two peers": mutC(func(r *networkingv1.NetworkPolicyEgressRule) { r.To = append(r.To, r.To[0]) }),
-		"cluster: no namespace selector": mutC(func(r *networkingv1.NetworkPolicyEgressRule) {
-			r.To[0].NamespaceSelector = nil
-		}),
+		// The whole-network branch admits only the empty rule.
+		"network: a port, no peers":          withPorts(clusterRule()),
+		"network: a protocol only, no peers": {Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp}}},
+		"network: an empty peer":             {To: []networkingv1.NetworkPolicyPeer{{}}},
+		"network: every namespace":           {To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{}}}},
+		"network: every pod":                 {To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{}, PodSelector: &metav1.LabelSelector{}}}},
+		"network: the world as an ipBlock":   {To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}}},
+		"network: IPv6 world as an ipBlock":  {To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "::/0"}}}},
+		"network: a pod selector only":       {To: []networkingv1.NetworkPolicyPeer{{PodSelector: podSel}}},
+		// The pre-IMM-3114 shapes: nothing emits them, so they are refused.
+		"legacy cluster: the floor":   legacyClusterRule(slices.Concat(egress.Floor(), []string{"huddle-go-dev", "huddle-go-agents", "proj-a"})...),
+		"legacy cluster: bare NotIn":  {To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchExpressions: legacyClusterRule("kube-system").To[0].NamespaceSelector.MatchExpressions[:1]}}}},
+		"legacy cluster: Exists only": {To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchExpressions: legacyClusterRule().To[0].NamespaceSelector.MatchExpressions[1:]}}}},
+		"legacy cluster: empty NotIn": legacyClusterRule(),
 	}
 	// The core is refused as a namespace-only peer, by name and by prefix.
 	for _, ns := range coreNamespacesSample {
 		mutants["whole: core "+ns] = wholeNamespaceRule(ns)
 	}
-	for _, ns := range egress.Floor() {
-		// The list lacking exactly one floor name.
-		mutants["cluster: without "+ns] = clusterRule(slices.DeleteFunc(clusterAdmitted(), func(n string) bool { return n == ns })...)
-	}
-	// The list lacking one known prefix-matching namespace (F2).
-	for _, ns := range knownPrefixedNamespaces {
-		mutants["cluster: without known "+ns] = clusterRule(slices.DeleteFunc(clusterAdmitted(), func(n string) bool { return n == ns })...)
-	}
-	mutants["cluster: exact floor names only"] = clusterRule(egress.Floor()...)
-	// Prefix names alone do not cover the exact floor names, and a list of
-	// almost the floor (a name's near miss in place of it) is not the floor.
-	mutants["cluster: prefix names only"] = clusterRule("huddle-go-dev", "huddle-go-agents", "proj-abc")
-	mutants["cluster: a near miss of kube-system"] = clusterRule(append(slices.DeleteFunc(clusterAdmitted(), func(n string) bool { return n == "kube-system" }), "kube-systems")...)
-	mutants["cluster: In the list in a different case"] = clusterRule(slices.Collect(func(yield func(string) bool) {
-		for _, n := range clusterAdmitted() {
-			if !yield(strings.ToUpper(n)) {
-				return
-			}
-		}
-	})...)
 	forEachEnv(t, func(t *testing.T, e deployEnv) {
 		nps := loadPolicies(t, e.dir+"/agents-policy.yaml")[e.policy+"harness-netpols"]
 		for name, r := range mutants {
 			mustRefuse(t, name, nps.eval(t, "CREATE", e.apiUser(), netpolWith(t, e, r), nil))
 		}
-		// An explicit empty ports list on each new rule, written into the
-		// bound object by hand, as the whole-namespace one is above (the
-		// converter drops an empty list).
-		for name, r := range map[string]networkingv1.NetworkPolicyEgressRule{
-			"cluster": clusterRule(clusterAdmitted()...), "whole": wholeNamespaceRule("media"),
+		// Explicit empty lists, written into the bound object by hand (the
+		// converter drops an empty list): Kubernetes reads `to: []` and
+		// `ports: []` as "all", the same as absent, but admission admits only
+		// the driver's spelling, the absent fields.
+		for name, set := range map[string]map[string]any{
+			"whole: explicit empty ports":          {"ports": []any{}},
+			"network: explicit empty to":           {"to": []any{}},
+			"network: explicit empty ports":        {"ports": []any{}},
+			"network: explicit empty to and ports": {"to": []any{}, "ports": []any{}},
 		} {
+			r := clusterRule()
+			if strings.HasPrefix(name, "whole") {
+				r = wholeNamespaceRule("media")
+			}
 			obj := toMap(t, netpolWith(t, e, r))
 			egressRules := obj["spec"].(map[string]any)["egress"].([]any)
-			egressRules[len(egressRules)-1].(map[string]any)["ports"] = []any{}
-			mustRefuse(t, name+": explicit empty ports", nps.eval(t, "CREATE", e.apiUser(), rawObject(obj), nil))
+			last := egressRules[len(egressRules)-1].(map[string]any)
+			for k, v := range set {
+				last[k] = v
+			}
+			mustRefuse(t, name, nps.eval(t, "CREATE", e.apiUser(), rawObject(obj), nil))
 		}
 	})
 }
 
 // TestNetpolAdmitsTheDriversWholeNamespaceAndClusterEgress: the policy the
 // kube driver really builds is admitted, one rule each against the limit,
-// and the driver's output for a floor namespace is refused.
+// for a project holding the whole-network row (alone, with the internet
+// toggle, and as an UPDATE of a running session's policy), and the driver's
+// output for a core namespace is refused.
 func TestNetpolAdmitsTheDriversWholeNamespaceAndClusterEgress(t *testing.T) {
 	forEachEnv(t, func(t *testing.T, e deployEnv) {
 		nps := loadPolicies(t, e.dir+"/agents-policy.yaml")[e.policy+"harness-netpols"]
@@ -2214,11 +2072,14 @@ func TestNetpolAdmitsTheDriversWholeNamespaceAndClusterEgress(t *testing.T) {
 		for i := range full {
 			full[i] = runtime.ServiceEndpoint{Namespace: fmt.Sprintf("ns-%02d", i), Whole: true}
 		}
-		full[0] = runtime.ServiceEndpoint{Cluster: true, Except: clusterAdmitted()}
+		full[0] = runtime.ServiceEndpoint{Cluster: true}
 		s := celSpec()
 		s.ServiceEgress = full
 		np := d.NetworkPolicy(celLaunch, s)
 		base := len(np.Spec.Egress) - len(full)
+		if got, want := np.Spec.Egress[base], clusterRule(); !reflect.DeepEqual(got, want) {
+			t.Errorf("whole-network rule = %+v, want %+v", got, want)
+		}
 		if got, want := np.Spec.Egress[base+1], wholeNamespaceRule("ns-01"); !reflect.DeepEqual(got, want) {
 			t.Errorf("whole rule = %+v, want %+v", got, want)
 		}
@@ -2227,10 +2088,15 @@ func TestNetpolAdmitsTheDriversWholeNamespaceAndClusterEgress(t *testing.T) {
 		if v.cost == 0 || v.cost > celPerCallLimit/10 {
 			t.Errorf("a validation cost %d, want 1 to %d", v.cost, celPerCallLimit/10)
 		}
-		// A cluster rule the driver would refuse is refused here as well, were
-		// it to be sent past the driver's own check.
-		s.ServiceEgress = []runtime.ServiceEndpoint{{Cluster: true, Except: []string{"huddle-go-dev"}}}
-		mustRefuse(t, "driver output for a short cluster list", nps.eval(t, "CREATE", e.apiUser(), d.NetworkPolicy(celLaunch, s), nil))
+		// What the API sends for a project with the row: the whole-network
+		// rule alone (it covers every other row), with and without internet.
+		s = celSpec()
+		s.ServiceEgress = []runtime.ServiceEndpoint{{Cluster: true}}
+		mustAllow(t, "driver output for the whole network", nps.eval(t, "CREATE", e.apiUser(), d.NetworkPolicy(celLaunch, s), nil))
+		mustAllow(t, "driver output for the whole network, as an update", nps.eval(t, "UPDATE", e.apiUser(), d.NetworkPolicy(celLaunch, s), d.NetworkPolicy(celLaunch, celSpec())))
+		s.InternetEgress = true
+		mustAllow(t, "driver output for the whole network and the internet", nps.eval(t, "CREATE", e.apiUser(), d.NetworkPolicy(celLaunch, s), nil))
+		s.InternetEgress = false
 		for _, ns := range []string{"huddle-go-dev", "huddle-go-prod-agents", "proj-media", "cilium-secrets"} {
 			s.ServiceEgress = []runtime.ServiceEndpoint{{Namespace: ns, Whole: true}}
 			mustRefuse(t, "driver output for the core "+ns, nps.eval(t, "CREATE", e.apiUser(), d.NetworkPolicy(celLaunch, s), nil))
@@ -2243,10 +2109,6 @@ func TestNetpolAdmitsTheDriversWholeNamespaceAndClusterEgress(t *testing.T) {
 			}
 			mustAllow(t, "driver output for the floor grant "+ns, nps.eval(t, "CREATE", e.apiUser(), np, nil))
 		}
-		// A grant sits beside the whole-cluster rule, which keeps the whole
-		// floor out: both are admitted together.
-		s.ServiceEgress = []runtime.ServiceEndpoint{{Cluster: true, Except: clusterAdmitted()}, {Namespace: "kube-system", Whole: true, Floor: true}}
-		mustAllow(t, "the cluster rule beside a grant", nps.eval(t, "CREATE", e.apiUser(), d.NetworkPolicy(celLaunch, s), nil))
 	})
 }
 

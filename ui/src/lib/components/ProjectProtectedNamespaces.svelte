@@ -13,8 +13,9 @@
 
 	/**
 	 * The "Protected namespaces" section of a project's Network tab (IMM-2915,
-	 * ADR 0002 D1): the system and infrastructure namespaces "Whole cluster"
-	 * leaves out, which the global Admin may grant this project one at a time.
+	 * ADR 0002 D1): the system and infrastructure namespaces the allow-list
+	 * cannot name, which the global Admin may grant this project one at a time
+	 * ("Whole network" reaches them anyway, IMM-3114).
 	 * Mounted for the global Admin only; the API is the authority and refuses
 	 * everyone else, and its refusal text (403, 422) is shown as it comes.
 	 * `grants` are the project's floor entries from the normal allow-list;
@@ -136,8 +137,8 @@
 <section class="protected" aria-labelledby="protected-heading">
 	<h3 id="protected-heading">Protected namespaces</h3>
 	<p class="meta">
-		Only the global Admin sees this. “Whole cluster” leaves these out; here one can be granted to this project, a namespace or a
-		single Service at a time.
+		Only the global Admin sees this. The allow-list cannot name these; here one can be granted to this project, a namespace or a
+		single Service at a time. “Whole network” already reaches them.
 	</p>
 
 	{#if error}
