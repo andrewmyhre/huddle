@@ -476,6 +476,71 @@ describe('sweepWorktrees (IMM-2660)', () => {
     expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID_A);
   });
 
+  it('keeps a worktree whose heartbeat turns fresh between the liveness read and the removal', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    alive(ID_A, 10 * 60_000);
+    // The child resumes while the slow status scan runs.
+    const slow: Git = async (cwd, args) => {
+      const r = await realGit(cwd, args);
+      if (args[0] === 'status') writeFileSync(`${wt.path}.alive`, '2\n');
+      return r;
+    };
+    const r = await sweepWorktrees(repo, { git: slow });
+    expect(r).toEqual({ removed: [], kept: [] });
+    expect(existsSync(wt.path)).toBe(true);
+    expect(git(repo, 'branch', '--list', wt.branch)).toContain(wt.branch);
+    expect(existsSync(`${wt.path}.alive`)).toBe(true);
+    expect(existsSync(`${wt.path}.sweeping`)).toBe(false);
+    expect(existsSync(join(repo, '.huddle/worktrees/KEPT.md'))).toBe(false);
+  });
+
+  it('settles a worktree once when two sweeps race on it, with no error entry', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    alive(ID_A, 10 * 60_000);
+    const [x, y] = await Promise.all([sweepWorktrees(repo), sweepWorktrees(repo)]);
+    expect(x.removed.length + y.removed.length).toBe(1);
+    expect(x.kept).toEqual([]);
+    expect(y.kept).toEqual([]);
+    expect(existsSync(wt.path)).toBe(false);
+    expect(existsSync(`${wt.path}.sweeping`)).toBe(false);
+    expect(existsSync(join(repo, '.huddle/worktrees/KEPT.md'))).toBe(false);
+  });
+
+  it('leaves a fresh .sweeping claim alone and reclaims a stale one', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    writeFileSync(`${wt.path}.sweeping`, '1\n');
+    // Another sweeper holds it now.
+    expect(await sweepWorktrees(repo)).toEqual({ removed: [], kept: [] });
+    expect(existsSync(wt.path)).toBe(true);
+    // That sweeper died: the claim is older than the stale threshold.
+    const r = await sweepWorktrees(repo, { now: Date.now() + 10 * 60_000 });
+    expect(r.removed).toEqual([ID_A]);
+    expect(existsSync(wt.path)).toBe(false);
+    expect(existsSync(`${wt.path}.sweeping`)).toBe(false);
+  });
+
+  it('keeps a dead dirty worktree listed on every sweep', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    writeFileSync(join(wt.path, 'new.txt'), 'work\n');
+    alive(ID_A, 10 * 60_000);
+    await sweepWorktrees(repo);
+    expect(existsSync(`${wt.path}.sweeping`)).toBe(false);
+    expect((await sweepWorktrees(repo)).kept).toHaveLength(1);
+  });
+
+  it('a resumed child clears a stale .sweeping marker with its first heartbeat', async () => {
+    makeRepo();
+    const wt = (await createWorktree(repo, ID_A))!;
+    writeFileSync(`${wt.path}.sweeping`, '1\n');
+    const stop = startHeartbeat(wt, ID_A, undefined, 1_000_000);
+    expect(existsSync(`${wt.path}.sweeping`)).toBe(false);
+    stop();
+  });
+
   it('startHeartbeat writes the file and its stop removes it', async () => {
     makeRepo();
     const wt = (await createWorktree(repo, ID_A))!;
