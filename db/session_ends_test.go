@@ -127,16 +127,54 @@ func TestListExpiredChildSessions(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET updated_at = now() - interval '5 hours' WHERE id = $1`, root); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.q.ListExpiredChildSessions(ctx, sqlc.ListExpiredChildSessionsParams{RetentionSeconds: time.Hour.Seconds(), RowLimit: 10})
-	if err != nil {
-		t.Fatal(err)
+	list := func(limit int32, after *sqlc.ListExpiredChildSessionsRow) []pgtype.UUID {
+		t.Helper()
+		arg := sqlc.ListExpiredChildSessionsParams{
+			RetentionSeconds: time.Hour.Seconds(), RowLimit: limit,
+			AfterEndedAt: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true},
+			AfterID:      pgtype.UUID{Valid: true},
+		}
+		if after != nil {
+			arg.AfterEndedAt, arg.AfterID = after.EndedAt, after.ID
+		}
+		rows, err := f.q.ListExpiredChildSessions(ctx, arg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []pgtype.UUID
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		return ids
 	}
-	if !slices.Equal(got, []pgtype.UUID{older, old}) {
+	if got := list(10, nil); !slices.Equal(got, []pgtype.UUID{older, old}) {
 		t.Errorf("expired = %v, want the 3-hour then the 2-hour child", got)
 	}
-	one, err := f.q.ListExpiredChildSessions(ctx, sqlc.ListExpiredChildSessionsParams{RetentionSeconds: time.Hour.Seconds(), RowLimit: 1})
-	if err != nil || !slices.Equal(one, []pgtype.UUID{older}) {
-		t.Errorf("limit 1 = %v, %v; want the oldest", one, err)
+	if one := list(1, nil); !slices.Equal(one, []pgtype.UUID{older}) {
+		t.Errorf("limit 1 = %v; want the oldest", one)
+	}
+	// The next page starts after the last row's key.
+	var olderAt time.Time
+	if err := f.pool.QueryRow(ctx, `SELECT ended_at FROM session_ends WHERE session_id = $1`, older).Scan(&olderAt); err != nil {
+		t.Fatal(err)
+	}
+	key := &sqlc.ListExpiredChildSessionsRow{ID: older, EndedAt: pgtype.Timestamptz{Time: olderAt, Valid: true}}
+	if next := list(10, key); !slices.Equal(next, []pgtype.UUID{old}) {
+		t.Errorf("page after the oldest = %v; want the 2-hour child", next)
+	}
+	// A child whose result was not delivered is never listed; marking one
+	// already deleted records nothing.
+	if err := f.q.MarkSessionResultUndelivered(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.MarkSessionResultUndelivered(ctx, old); err != nil {
+		t.Fatalf("marking twice: %v", err)
+	}
+	if err := f.q.MarkSessionResultUndelivered(ctx, testUUID(t, "dddddddd-dddd-4ddd-8ddd-dddddddddddd")); err != nil {
+		t.Fatalf("marking a missing session: %v", err)
+	}
+	if got := list(10, nil); !slices.Equal(got, []pgtype.UUID{older}) {
+		t.Errorf("expired with an undelivered child = %v, want only the 3-hour child", got)
 	}
 	// The unended count the sweep holds a child for.
 	grand, err := f.child(t, 6, f.pa1, older, "idle", "")
@@ -153,5 +191,53 @@ func TestListExpiredChildSessions(t *testing.T) {
 	ends, err := f.q.ListSessionChildEnds(ctx, root)
 	if err != nil || len(ends) != 4 {
 		t.Errorf("child ends = %d rows, %v; want 4 (three ended children and the stale idle one)", len(ends), err)
+	}
+}
+
+// TestSessionEndsBackfill (IMM-3115, migration 000114): children that had
+// already ended when the migration runs are stamped with the time it ran, not
+// their last write, so the first sweep after the rollout gives them a whole
+// retention; children that have not ended and top-level sessions get no row.
+func TestSessionEndsBackfill(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newActivityFixture(t)
+	root := f.add(t, 1, f.pa1, "stopped", "m", 1)
+	mk := func(n int, status string) pgtype.UUID {
+		c, err := f.child(t, n, f.pa1, root, status, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	stopped, failed, idle := mk(2, "stopped"), mk(3, "failed"), mk(4, "idle")
+	if _, err := f.pool.Exec(ctx, migrationSection(t, "000114_session_ends.sql", false)); err != nil {
+		t.Fatalf("down 000114: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE sessions SET updated_at = now() - interval '5 days'`); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Add(-time.Minute)
+	if _, err := f.pool.Exec(ctx, migrationSection(t, "000114_session_ends.sql", true)); err != nil {
+		t.Fatalf("up 000114: %v", err)
+	}
+	for name, id := range map[string]pgtype.UUID{"stopped": stopped, "failed": failed} {
+		at, ok := f.endedAt(t, id)
+		if !ok || at.Before(before) {
+			t.Errorf("%s child backfilled at %v (row %v), want stamped when the migration ran", name, at, ok)
+		}
+	}
+	for name, id := range map[string]pgtype.UUID{"idle child": idle, "top-level": root} {
+		if _, ok := f.endedAt(t, id); ok {
+			t.Errorf("%s was backfilled, want no row", name)
+		}
+	}
+	rows, err := f.q.ListExpiredChildSessions(ctx, sqlc.ListExpiredChildSessionsParams{
+		RetentionSeconds: time.Hour.Seconds(), RowLimit: 10,
+		AfterEndedAt: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true},
+		AfterID:      pgtype.UUID{Valid: true},
+	})
+	if err != nil || len(rows) != 0 {
+		t.Errorf("expired right after the backfill = %v, %v; want none", rows, err)
 	}
 }

@@ -283,6 +283,11 @@ type sessionRunner struct {
 	// wait between attempts (zero: the default).
 	deliverSubagent       func(ctx context.Context, parentID, childID, text string) error
 	subagentDeliveryDelay time.Duration
+	// subagentUndelivered records that a child's result was not delivered, so
+	// the child sweep keeps its session, the only copy of the reply (IMM-3115,
+	// SessionAPI.markResultUndelivered); the API sets it. Nil: nothing is
+	// recorded.
+	subagentUndelivered func(ctx context.Context, childID string)
 	// agents holds the children each session dispatched, for its list_agents,
 	// read_agent and stop_agent tools (IMM-3097, sessionagents.go).
 	agents agentRegistry

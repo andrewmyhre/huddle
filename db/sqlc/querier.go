@@ -997,10 +997,14 @@ type Querier interface {
 	// The sub-agent sessions the child sweep deletes (IMM-3115): sessions with a
 	// parent that are stopped or failed, and have been since before retention
 	// (session_ends, which triggers on sessions keep), oldest end first, at most
-	// row_limit. Top-level sessions have no session_ends row and are never listed;
-	// the status is checked here too, so a row a resume is clearing in the same
-	// moment is not taken.
-	ListExpiredChildSessions(ctx context.Context, arg ListExpiredChildSessionsParams) ([]pgtype.UUID, error)
+	// row_limit, after the page key (after_ended_at, after_id): pass -infinity and
+	// the zero uuid for the first page, then the last row's. A pass pages past
+	// children it could not delete, so a run of held or refused ones never hides
+	// the expired children behind them. Top-level sessions have no session_ends
+	// row and are never listed; nor is a child whose result was not delivered
+	// (session_undelivered_results). The status is checked here too, so a row a
+	// resume is clearing in the same moment is not taken.
+	ListExpiredChildSessions(ctx context.Context, arg ListExpiredChildSessionsParams) ([]ListExpiredChildSessionsRow, error)
 	// The projects of an organization that follow one repository (IMM-2983). The
 	// name is lowercased "owner/name". external_id is GitHub's numeric repository
 	// id as text, or '' when the event had none: a link that stored an id routes
@@ -1530,6 +1534,10 @@ type Querier interface {
 	// not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 	// by one holding only the reason, so no stored value can fail the sweep.
 	MarkRunningSessionsInterrupted(ctx context.Context) (int64, error)
+	// Records that the sub-agent session id's result was not delivered to its
+	// parent (IMM-3115), so the child sweep keeps it. A session already deleted
+	// records nothing.
+	MarkSessionResultUndelivered(ctx context.Context, id pgtype.UUID) error
 	// pending to running. 0 rows: the run is already final (a cancel won).
 	MarkWorkflowRunRunning(ctx context.Context, id pgtype.UUID) (int64, error)
 	// Gives the step's answers their id as a label, so the next statement may

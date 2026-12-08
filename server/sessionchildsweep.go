@@ -23,9 +23,10 @@ import (
 // Delete takes (deleteSession): its pods' harness check, its rows, its
 // messages and events, its repository workspace and the sessions below it.
 // Idle (waiting for a message), interrupted, queued and running children are
-// never taken, nor is one with such a session below it, nor a top-level
-// session. When a child ended is session_ends, which triggers on sessions
-// keep (migration 000114).
+// never taken, nor is one with such a session below it, nor one whose result
+// was not delivered to its parent (session_undelivered_results: its session is
+// then the only copy of the reply), nor a top-level session. When a child
+// ended is session_ends, which triggers on sessions keep (migration 000114).
 //
 // Each pass lists by age and deletes through the store's own fences, so any
 // number of API replicas may run it at once: a row another replica deleted
@@ -89,19 +90,28 @@ func (a *SessionAPI) sweepEndedChildrenOnce(ctx context.Context) childSweepResul
 	}
 	work, cancel := context.WithTimeout(ctx, childSweepPassTimeout)
 	defer cancel()
+	// The page key: each batch lists the expired children after the last one
+	// the pass saw, so a batch of children it could not delete (held by an
+	// unended session below, or refused) does not stop it reaching the later
+	// ones. A child deleted or left behind the key is the next pass's again.
+	after := sqlc.ListExpiredChildSessionsParams{
+		RetentionSeconds: a.childRetention.Seconds(), RowLimit: childSweepBatch,
+		AfterEndedAt: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true},
+		AfterID:      pgtype.UUID{Valid: true},
+	}
 	for range childSweepMaxBatches {
-		ids, err := a.q.ListExpiredChildSessions(work, sqlc.ListExpiredChildSessionsParams{
-			RetentionSeconds: a.childRetention.Seconds(), RowLimit: childSweepBatch,
-		})
+		rows, err := a.q.ListExpiredChildSessions(work, after)
 		if err != nil {
 			if ctx.Err() == nil {
 				a.log.Warn("sessions: list ended sub-agent sessions to delete failed", zap.String("scope", logging.ScopeAPI), zap.Error(err))
 			}
 			break
 		}
-		if len(ids) == 0 {
+		if len(rows) == 0 {
 			break
 		}
+		last := rows[len(rows)-1]
+		after.AfterEndedAt, after.AfterID = last.EndedAt, last.ID
 		// One listing of the driver's harnesses per batch, as a bulk delete
 		// takes; a listing that fails deletes nothing this pass.
 		bulk := &bulkDelete{spareRuns: true}
@@ -115,20 +125,18 @@ func (a *SessionAPI) sweepEndedChildrenOnce(ctx context.Context) childSweepResul
 		if ok {
 			bulk.live = live
 		}
-		progress := 0
-		for _, id := range ids {
-			switch a.sweepChild(work, id, bulk) {
+		for _, row := range rows {
+			switch a.sweepChild(work, row.ID, bulk) {
 			case childDeleted:
 				res.deleted++
-				progress++
 			case childHeld:
 				res.held++
 			case childSkipped:
 				res.skipped++
 			}
 		}
-		res.subSessions = bulk.subSessions
-		if len(ids) < childSweepBatch || progress == 0 || work.Err() != nil {
+		res.subSessions += bulk.subSessions
+		if len(rows) < childSweepBatch || work.Err() != nil {
 			break
 		}
 	}
@@ -193,4 +201,18 @@ func (a *SessionAPI) sweepChild(ctx context.Context, id pgtype.UUID, bulk *bulkD
 // stopped or failed. Idle waits for a message, interrupted can be resumed.
 func childEnded(status string) bool {
 	return status == SessionStopped || status == SessionFailed
+}
+
+// markResultUndelivered records that the child childID's result was not
+// delivered to its parent (session_undelivered_results), so the child sweep
+// never deletes its session, the only copy of the reply. A write that fails is
+// logged at warn: the child is then collected after the retention as usual.
+func (a *SessionAPI) markResultUndelivered(ctx context.Context, childID string) {
+	id, err := parseUUID(childID)
+	if err == nil {
+		err = a.q.MarkSessionResultUndelivered(ctx, id)
+	}
+	if err != nil {
+		a.log.Warn("sessions: record an undelivered sub-agent result failed", zap.String("scope", logging.ScopeAPI), zap.String("session_id", childID), zap.Error(err))
+	}
 }

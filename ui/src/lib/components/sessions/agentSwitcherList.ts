@@ -3,9 +3,12 @@ import type { ChromeAgent } from './sessionChrome.svelte';
 /** How many ended sub-agents the switcher lists before the rest fold behind "N finished" (IMM-3115). */
 export const RECENT_ENDED = 5;
 
-/** Whether a sub-agent in status has ended: it will not run again (a dispatched child is single-reply). */
+/**
+ * Whether a sub-agent in status has ended: stopped or failed, as the server's sweep counts it (a dispatched child is
+ * single-reply). Interrupted is not ended: the server resumes it and never stamps an end for it.
+ */
 export function agentEnded(status: string): boolean {
-	return status === 'stopped' || status === 'failed' || status === 'interrupted';
+	return status === 'stopped' || status === 'failed';
 }
 
 /**

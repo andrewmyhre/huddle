@@ -22,11 +22,13 @@ func (a *SessionAPI) dispatchedChildren(kids []sqlc.Session, ends []sqlc.Session
 	for _, k := range kids {
 		id := uuidString(k.ID)
 		c := DispatchedChild{ID: id, Name: k.Title, Status: k.Status}
-		if t, ok := endedAt[k.ID]; ok && childEnded(k.Status) {
-			c.EndedAt = &t
-		}
 		if run := a.runner.activeSession(id); run != nil {
 			c.Status, _ = run.live()
+		}
+		// After the live status: a child running here again (resumed before
+		// its stored status moved) has no end, whatever session_ends says.
+		if t, ok := endedAt[k.ID]; ok && childEnded(c.Status) {
+			c.EndedAt = &t
 		}
 		if k.ParentToolCallID.Valid {
 			c.ParentToolCallID = k.ParentToolCallID.String

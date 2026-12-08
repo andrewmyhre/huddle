@@ -63,6 +63,8 @@ type memConvDB struct {
 	// ends is session_ends (IMM-3115): when each ended child ended, as the
 	// triggers of migration 000114 stamp it; a test sets it.
 	ends map[pgtype.UUID]time.Time
+	// undelivered is session_undelivered_results (IMM-3115).
+	undelivered map[pgtype.UUID]bool
 	// branches are the stored branches (IMM-2952); failBranches fails the read.
 	branches     map[pgtype.UUID]string
 	failBranches bool

@@ -24,8 +24,21 @@ CREATE TABLE session_ends (
     CONSTRAINT session_ends_session_fkey FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
 );
 
--- What the sweep scans, oldest first.
-CREATE INDEX session_ends_ended_at_idx ON session_ends (ended_at);
+-- What the sweep scans, oldest first, a page at a time by (ended_at,
+-- session_id).
+CREATE INDEX session_ends_ended_at_idx ON session_ends (ended_at, session_id);
+
+-- The children whose result could not be delivered to their parent (the
+-- parent could not take it within the attempts, or this server stopped first):
+-- the child's own session is then the only copy of the reply, so the sweep
+-- never deletes one listed here; a person's delete still does. A row is
+-- written once and never cleared. Deleting the session deletes its row.
+CREATE TABLE session_undelivered_results (
+    session_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT session_undelivered_results_pkey PRIMARY KEY (session_id),
+    CONSTRAINT session_undelivered_results_session_fkey FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
+);
 
 -- +goose StatementBegin
 CREATE FUNCTION session_ends_track() RETURNS trigger
@@ -54,10 +67,12 @@ CREATE TRIGGER sessions_ends_update
     WHEN (NEW.parent_session_id IS NOT NULL AND OLD.status IS DISTINCT FROM NEW.status)
     EXECUTE FUNCTION session_ends_track();
 
--- The children that ended before this migration: their last write is the best
--- record of when, and the retention counts from it.
+-- The children that ended before this migration are stamped now, not with
+-- their last write: the retention then counts from the rollout, so the first
+-- sweep after it gives them one retention of grace instead of deleting every
+-- old child at once.
 INSERT INTO session_ends (session_id, ended_at)
-SELECT id, updated_at FROM sessions
+SELECT id, now() FROM sessions
 WHERE parent_session_id IS NOT NULL AND status IN ('stopped', 'failed');
 
 -- +goose Down
@@ -65,4 +80,5 @@ WHERE parent_session_id IS NOT NULL AND status IN ('stopped', 'failed');
 DROP TRIGGER sessions_ends_update ON sessions;
 DROP TRIGGER sessions_ends_insert ON sessions;
 DROP FUNCTION session_ends_track();
+DROP TABLE session_undelivered_results;
 DROP TABLE session_ends;

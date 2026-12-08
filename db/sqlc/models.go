@@ -737,6 +737,11 @@ type SessionSubscriptionShare struct {
 	SharedAt  pgtype.Timestamptz
 }
 
+type SessionUndeliveredResult struct {
+	SessionID pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+}
+
 type Skill struct {
 	ID             pgtype.UUID
 	ProjectID      pgtype.UUID

@@ -13,16 +13,26 @@ describe('switcherSections (IMM-3115)', () => {
 			{ id: 'e3', label: 'e3', status: 'stopped', endedAt: at(3) },
 			{ id: 'e4', label: 'e4', status: 'stopped', endedAt: at(7) },
 			{ id: 'q1', label: 'q1', status: 'queued' },
-			{ id: 'e5', label: 'e5', status: 'interrupted', endedAt: at(5) },
+			{ id: 'e5', label: 'e5', status: 'stopped', endedAt: at(5) },
+			{ id: 'i1', label: 'i1', status: 'interrupted' },
 			{ id: 'e6', label: 'e6', status: 'stopped', endedAt: at(8) },
 			{ id: 'e7', label: 'e7', status: 'stopped', endedAt: at(2) },
 			{ id: 't1', label: 't1', status: '' }
 		];
 		const s = switcherSections(agents);
-		expect(s.live.map((a) => a.id)).toEqual(['l1', 'w1', 'q1', 't1']);
+		expect(s.live.map((a) => a.id)).toEqual(['l1', 'w1', 'q1', 'i1', 't1']);
 		expect(s.recent.map((a) => a.id)).toEqual(['e2', 'e6', 'e4', 'e5', 'e3']);
 		expect(s.recent).toHaveLength(RECENT_ENDED);
 		expect(s.older.map((a) => a.id)).toEqual(['e7', 'e1']);
+	});
+
+	it('counts an interrupted sub-agent as live: the server resumes it and never stamps an end', () => {
+		const s = switcherSections([
+			{ id: 'i', label: 'i', status: 'interrupted' },
+			{ id: 's', label: 's', status: 'stopped', endedAt: at(1) }
+		]);
+		expect(s.live.map((a) => a.id)).toEqual(['i']);
+		expect(s.recent.map((a) => a.id)).toEqual(['s']);
 	});
 
 	it('folds nothing with five or fewer ended, and puts an ended agent with no end time last', () => {

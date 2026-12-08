@@ -1361,17 +1361,31 @@ WHERE session_id = ANY (sqlc.arg(ids)::uuid[])
 -- The sub-agent sessions the child sweep deletes (IMM-3115): sessions with a
 -- parent that are stopped or failed, and have been since before retention
 -- (session_ends, which triggers on sessions keep), oldest end first, at most
--- row_limit. Top-level sessions have no session_ends row and are never listed;
--- the status is checked here too, so a row a resume is clearing in the same
--- moment is not taken.
-SELECT s.id
+-- row_limit, after the page key (after_ended_at, after_id): pass -infinity and
+-- the zero uuid for the first page, then the last row's. A pass pages past
+-- children it could not delete, so a run of held or refused ones never hides
+-- the expired children behind them. Top-level sessions have no session_ends
+-- row and are never listed; nor is a child whose result was not delivered
+-- (session_undelivered_results). The status is checked here too, so a row a
+-- resume is clearing in the same moment is not taken.
+SELECT s.id, e.ended_at
 FROM sessions s
 JOIN session_ends e ON e.session_id = s.id
 WHERE s.parent_session_id IS NOT NULL
   AND s.status IN ('stopped', 'failed')
   AND e.ended_at < now() - make_interval(secs => sqlc.arg(retention_seconds)::float8)
-ORDER BY e.ended_at, s.id
+  AND (e.ended_at, e.session_id) > (sqlc.arg(after_ended_at)::timestamptz, sqlc.arg(after_id)::uuid)
+  AND NOT EXISTS (SELECT 1 FROM session_undelivered_results u WHERE u.session_id = s.id)
+ORDER BY e.ended_at, e.session_id
 LIMIT sqlc.arg(row_limit);
+
+-- name: MarkSessionResultUndelivered :exec
+-- Records that the sub-agent session id's result was not delivered to its
+-- parent (IMM-3115), so the child sweep keeps it. A session already deleted
+-- records nothing.
+INSERT INTO session_undelivered_results (session_id)
+SELECT s.id FROM sessions s WHERE s.id = sqlc.arg(id)
+ON CONFLICT (session_id) DO NOTHING;
 
 -- name: CountUnendedSessionDescendants :one
 -- How many sessions below id, to any depth, are not ended (IMM-3115): not

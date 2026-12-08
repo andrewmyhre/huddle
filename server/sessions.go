@@ -65,7 +65,8 @@ type sessionQueries interface {
 	// IMM-3115, sessionchildsweep.go: when each ended child ended, and the
 	// ended children past the retention the sweep deletes.
 	ListSessionChildEnds(ctx context.Context, id pgtype.UUID) ([]sqlc.SessionEnd, error)
-	ListExpiredChildSessions(ctx context.Context, arg sqlc.ListExpiredChildSessionsParams) ([]pgtype.UUID, error)
+	ListExpiredChildSessions(ctx context.Context, arg sqlc.ListExpiredChildSessionsParams) ([]sqlc.ListExpiredChildSessionsRow, error)
+	MarkSessionResultUndelivered(ctx context.Context, id pgtype.UUID) error
 	CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
 	ListSessionParentLinks(ctx context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionParentLinksRow, error)
 	// IMM-2952, sessionbranch.go: the branch of each session of a page.
@@ -571,6 +572,7 @@ func (a *SessionAPI) Start(ctx context.Context, launcher LabLauncher) error {
 	// before the runner can launch anything, so no run reads it unsynchronised.
 	a.runner.launchChild = a.dispatchChild
 	a.runner.deliverSubagent = a.deliverSubagentResult
+	a.runner.subagentUndelivered = a.markResultUndelivered
 	if err := a.runner.Start(ctx, launcher); err != nil {
 		return err
 	}
