@@ -1,0 +1,80 @@
+# Refuses every pod that would run as the environment's deployer
+# ServiceAccount, in `woodpecker` or the app namespace, whoever asks (IMM-2226,
+# IMM-2444). Nothing legitimate runs a pod as the deployer: the deploy step
+# uses its token rather than running as it, so this rule only makes that a
+# refusal rather than a convention. Pods only, not workloads: every workload
+# runs through Pods, and a pod's serviceAccountName cannot change after
+# creation. `serviceAccount` is the deprecated alias the API server copies into
+# serviceAccountName; both are checked.
+#
+# Apply BEFORE the deployer's namespaced RBAC (the huddle chart), so the
+# account never exists without this rule. deploy_prod_test.go evaluates the
+# same validation with cel-go against the raw files; chart_platform_test.go
+# proves this render equal to them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Values.deployerGuard.name }}
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: kubernetes.io/metadata.name, operator: In, values: [woodpecker, {{ .Values.appNamespace }}] }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: |-
+        !(has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '{{ .Values.deployerGuard.serviceAccount }}') &&
+        !(has(object.spec.serviceAccount) && object.spec.serviceAccount == '{{ .Values.deployerGuard.serviceAccount }}')
+      message: no pod may run as ServiceAccount {{ .Values.deployerGuard.serviceAccount }}; {{ .Values.deployerGuard.step }} uses its token ({{ .Values.deployerGuard.readme }})
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Values.deployerGuard.name }}
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  policyName: {{ .Values.deployerGuard.name }}
+  validationActions: [Deny]
+{{- if .Values.woodpeckerDeployerGuard.enabled }}
+---
+# Refuses every pod in namespace `woodpecker` that would run as ServiceAccount
+# {{ .Values.woodpeckerDeployerGuard.serviceAccount }}, whoever asks (IMM-2226 re-review). Its token, used through a
+# kubeconfig, is unaffected: this rule is about pods, not API requests.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: woodpecker-huddle-deployer-guard
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: woodpecker }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: |-
+        !(has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '{{ .Values.woodpeckerDeployerGuard.serviceAccount }}') &&
+        !(has(object.spec.serviceAccount) && object.spec.serviceAccount == '{{ .Values.woodpeckerDeployerGuard.serviceAccount }}')
+      message: no pod in woodpecker may run as ServiceAccount {{ .Values.woodpeckerDeployerGuard.serviceAccount }} ({{ .Values.deployerGuard.readme }})
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: woodpecker-huddle-deployer-guard
+  labels: {{ include "huddle-platform.labels" . }}
+spec:
+  policyName: woodpecker-huddle-deployer-guard
+  validationActions: [Deny]
+{{- end }}

@@ -1,0 +1,49 @@
+# The identity the API itself runs as in prod (api.yaml's serviceAccountName),
+# so it can provision and remove each project's two PersistentVolumeClaims
+# (volumes/, HUDDLE_VOLUMES_ENABLED). The Role allows create, get, list and
+# delete on persistentvolumeclaims in {{ .Values.appNamespace }} and nothing else: no
+# update or patch (a claim is never changed after it is made), no watch, no
+# other resource. pipeline_deploy_test.go pins that.
+#
+# `create` and `delete` cannot usefully be limited by resourceNames (the
+# names are per project), so by RBAC alone the API could delete any claim in
+# {{ .Values.appNamespace }}, Postgres's included. api-pvc-policy.yaml narrows it to
+# project claims; apply it right after this file.
+#
+# deploy-prod cannot apply this file (its deployer may not create
+# ServiceAccounts or RBAC), so an admin applies it once, and it must exist
+# before an api.yaml naming the ServiceAccount is rolled out: without the
+# ServiceAccount the new pod is never created and the rollout times out
+# (README.md, one-time setup).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: huddle-go-api
+  namespace: {{ .Values.appNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-go-api
+  namespace: {{ .Values.appNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-go-api
+  namespace: {{ .Values.appNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-go-api
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-api
+    namespace: {{ .Values.appNamespace }}
