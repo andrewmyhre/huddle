@@ -11,7 +11,7 @@
 # `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
 # Application (syncs only by hand). Sync wave -1: Argo applies it before
 # api-rbac.yaml, so the API's ServiceAccount never has the right unconstrained.
-# pipeline_deploy_test.go pins the match and the binding.
+# TestAPIClaimPolicy in pipeline_deploy_test.go pins the match and the binding.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

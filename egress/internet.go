@@ -18,7 +18,7 @@ import "slices"
 // any ::/0 rule. Offering IPv6 needs its own except list, decided then.
 //
 // The except list is fixed, not configured: admission
-// (deploy/{dev,prod}/agents-policy.yaml, variables.internetExceptV4) admits
+// (charts/huddle-platform/templates/agents-policy.yaml, variables.internetExceptV4) admits
 // exactly this list in this order, and deploy_internet_cel_test.go pins the
 // two together.
 //

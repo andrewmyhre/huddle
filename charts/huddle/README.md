@@ -20,7 +20,7 @@ placeholder `sha256:set-by-pipeline`; CI fills them in each published chart
 version (IMM-3121).
 
 `chart_huddle_test.go` (repository root) proves the chart renders the same
-objects as `deploy/<env>/{api,ui,ingress,ingress-upload}.yaml` for dev and
+objects as `charts/huddle/templates/{api,ui,ingress,ingress-upload}.yaml` for dev and
 prod, and needs `helm` on PATH.
 
 ## Postgres, Redis and the files broker

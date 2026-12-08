@@ -3,7 +3,7 @@
 # (volumes/, HUDDLE_VOLUMES_ENABLED). The Role allows create, get, list and
 # delete on persistentvolumeclaims in {{ .Values.appNamespace }} and nothing else: no
 # update or patch (a claim is never changed after it is made), no watch, no
-# other resource. pipeline_deploy_test.go pins that.
+# other resource. TestAPIRole in pipeline_deploy_test.go pins that.
 #
 # `create` and `delete` cannot usefully be limited by resourceNames (the
 # names are per project), so by RBAC alone the API could delete any claim in

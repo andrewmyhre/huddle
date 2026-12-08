@@ -125,7 +125,7 @@ func TestAgentsPolicyAuthClaims(t *testing.T) {
 	}
 }
 
-// TestAPIStorageClassRole pins deploy/{dev,prod}/api-storageclass-rbac.yaml
+// TestAPIStorageClassRole pins charts/huddle-platform/templates/api-storageclass-rbac.yaml
 // (IMM-2965): a ClusterRole granting exactly get on storageclasses, bound to
 // the API's ServiceAccount and nothing else.
 func TestAPIStorageClassRole(t *testing.T) { forEachEnv(t, checkAPIStorageClassRole) }

@@ -151,7 +151,7 @@ const (
 	// Unlike KubeProviderEgressKey each must be one private host (an IPv4
 	// /32 or IPv6 /128), e.g. the dev llama-swap model gateway
 	// (192.168.77.11/32:9100). The agents admission policy
-	// (deploy/dev/agents-policy.yaml) admits only the exact entries it
+	// (charts/huddle-platform/templates/agents-policy.yaml) admits only the exact entries it
 	// names, so adding one here also means adding it there.
 	KubePrivateProviderEgressKey = "runtime_kubernetes_private_provider_egress"
 	// KubeAPIServerEgressKey is the kube-apiserver endpoint every launch may
@@ -190,7 +190,7 @@ const (
 	// 3.1): the API watches the cluster's namespaces, Services,
 	// EndpointSlices and nodes so a project's Network tab can offer them.
 	// Off by default, so an install opts in to the read-only ClusterRole
-	// (deploy/dev/api-egress-discovery-rbac.yaml) an admin applies first.
+	// (charts/huddle-platform/templates/api-egress-discovery-rbac.yaml) an admin applies first.
 	// Needs the kubernetes driver.
 	KubeEgressDiscoveryKey = "runtime_kubernetes_egress_discovery"
 	// LabClaudeImageKey is the full image reference (repository plus :tag

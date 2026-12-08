@@ -20,7 +20,7 @@ A UI path starts with the project slug or the organization slug (see UI paths), 
 
 `api`, `auth`, `health`, `activity`, `sessions`, `lab`, `orgs`, `projects`, `providers`, `icons`, `me`
 
-`TestReservedSlugsCoverTheTopLevelPaths` reads the API prefixes in `deploy/dev/ingress.yaml`, `API_PREFIXES` in `ui/src/lib/sw-policy.ts`, the proxy list in `ui/vite.config.ts`, the top-level routes in `ui/src/routes` and the directories in `ui/static`, and fails if a new top-level path is not reserved. There is no database constraint, so no migration can fail on existing data. Instead `WarnReservedSlugs` logs, at startup, each existing organization or project whose slug is reserved.
+`TestReservedSlugsCoverTheTopLevelPaths` reads the API prefixes in `charts/huddle/templates/ingress.yaml`, `API_PREFIXES` in `ui/src/lib/sw-policy.ts`, the proxy list in `ui/vite.config.ts`, the top-level routes in `ui/src/routes` and the directories in `ui/static`, and fails if a new top-level path is not reserved. There is no database constraint, so no migration can fail on existing data. Instead `WarnReservedSlugs` logs, at startup, each existing organization or project whose slug is reserved.
 
 ## The API
 
@@ -245,7 +245,7 @@ A startup job gives every existing user a personal organization and General proj
 - **Once per environment.** After every user is covered it writes a row in `backfills` (name `personal_organization`, migration 000052). Later starts see the row and do nothing, so an organization an Admin deleted is never recreated. A run in which any user failed writes no row and reruns at the next start; a failure is logged and does not stop the API.
 - **Who is skipped.** Blocked users. In invite-only mode, users with no binding granted outside a personal organization (`HasBinding`), who could not sign in again; the ensure route creates theirs when they first ask.
 - **Safe to repeat.** Each user is one ensure transaction under the binding lock; a user who has an organization is a no-op, so a rerun after a partial failure finishes the rest. It logs counts, never subjects.
-- **Rolling out.** Dev first (set the variable to `"true"` in `deploy/dev/api.yaml`, apply, watch the `personal organization backfill` log line), then prod the same way. Setting it back to `"false"` afterwards is optional.
+- **Rolling out.** Dev first (set `personalOrgBackfill` to `"true"` in `charts/huddle/values-dev.yaml`, sync the app, watch the `personal organization backfill` log line), then prod the same way. Setting it back to `"false"` afterwards is optional.
 
 ## Policy sync across API pods (IMM-2194)
 
@@ -271,7 +271,7 @@ Creating an invitation emails the invitee once, through Amazon SES (the `mail` p
 
 A failed send never fails the invitation. Its outcome is stored on the row (migration `000078`): `email_status` is `sent`, `failed`, `not_configured` (the instance has no sender) or `none` (made before emails existed), and `email_attempted_at` is the last attempt. The invitations tab shows "Email sent.", "The email could not be sent." or "Email not configured." on each row, with a Resend button. The send is one attempt (the SES client does not retry, a retry could mail twice) bounded by 10 seconds.
 
-**Configuration** (`settings/settings.go`; the manifests in `deploy/dev/api.yaml` and `deploy/prod/api.yaml` set the first two and read the credential from a Secret with `optional: true`, so the API starts without it):
+**Configuration** (`settings/settings.go`; the api template, `charts/huddle/templates/api.yaml`, sets the first two and read the credential from a Secret with `optional: true`, so the API starts without it):
 
 | setting | environment | notes |
 |---|---|---|

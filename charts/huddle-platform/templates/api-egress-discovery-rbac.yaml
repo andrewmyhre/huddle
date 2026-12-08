@@ -11,7 +11,7 @@
 #   - nodes: node addresses, to tell a hostNetwork backend from a pod.
 # No get (the informers do not need it), no pods (a pod's spec carries its
 # env, which can hold secrets), no secrets or configmaps, and no write verb.
-# pipeline_deploy_test.go pins that.
+# TestAPIEgressDiscoveryRole in pipeline_deploy_test.go pins that.
 #
 # Discovery grants nothing: a project's harness reaches only the targets an
 # Organization Admin puts on its allow-list (IMM-2464), and admission
