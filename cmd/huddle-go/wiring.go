@@ -582,6 +582,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	if r, ok := vols.(volumes.SessionRepoRemover); ok {
 		d.sessionAPI.WithRepoWorkspaces(r)
 	}
+	// Claims nothing mounts are released after the retention (IMM-3136).
+	if l, ok := vols.(volumes.SessionRepoLister); ok {
+		d.sessionAPI.WithReposRetention(cfg.SessionsReposRetention, l)
+	}
 	// An organization's integrations (IMM-2995): the table of compiled-in
 	// integrations is empty until a story registers one, and their secrets are
 	// sealed with the same credentials key.

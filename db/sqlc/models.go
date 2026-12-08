@@ -724,6 +724,11 @@ type SessionReadCutoff struct {
 	Cutoff  pgtype.Timestamptz
 }
 
+type SessionReposReleased struct {
+	SessionID  pgtype.UUID
+	ReleasedAt pgtype.Timestamptz
+}
+
 type SessionResource struct {
 	SessionID     pgtype.UUID
 	MemoryLimit   pgtype.Text

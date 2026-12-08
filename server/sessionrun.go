@@ -25,6 +25,7 @@ import (
 	"github.com/andrewmyhre/huddle/harness/runtime"
 	"github.com/andrewmyhre/huddle/settings"
 	"github.com/andrewmyhre/huddle/skills"
+	"github.com/andrewmyhre/huddle/volumes"
 )
 
 // A session (IMM-2009) is a harness session that belongs to a
@@ -229,6 +230,9 @@ type sessionRunner struct {
 	// The bounds and clocks, as the harness lab had them, and fields for the same
 	// reason: a test controls them.
 	now func() time.Time
+	// repoQuotaText words the notice of a launch whose repository workspace
+	// the storage quota refused (IMM-3136); nil words none.
+	repoQuotaText func() string
 	// There is no max run (IMM-2201): a session's harness runs for as
 	// long as it is alive. lostTimeout is how long its live view may read
 	// lost (no message, heartbeats included, for the hub's liveness
@@ -1397,6 +1401,9 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		senders:       map[string]string{},
 		toolAttempted: map[string]bool{},
 		turnViolated:  map[string]string{},
+	}
+	if w := r.spec.RepoWorkspace; w != nil {
+		w.Result = r.repoWorkspaceResult
 	}
 	if resume != nil {
 		r.resumedFrom, r.seq, r.seqBase = resume.from, resume.lastSeq, resume.lastSeq
@@ -2953,6 +2960,35 @@ func (r *sessionRun) notice(n SessionNotice) {
 	defer r.mu.Unlock()
 	r.seq++
 	r.pending = append(r.pending, sessionEvent{seq: r.seq, receivedAt: now, kind: noticeEventKind, event: body})
+}
+
+// NoticeRepoWorkspaceQuota is the notice of a launch whose repository
+// workspace the agents namespace's storage quota refused (IMM-3136), so /repos
+// is not mounted.
+const NoticeRepoWorkspaceQuota = "repo_workspace_quota"
+
+// repoWorkspaceResult is what the driver made of the launch's repository
+// workspace claim (runtime.RepoWorkspace.Result). A claim mounted is not
+// released any more, so the released mark is cleared (a resume after the sweep
+// released it made a fresh one); one the storage quota refused gets a notice
+// that names the quota rather than leaving only the harness's generic report
+// that /repos is not mounted.
+func (r *sessionRun) repoWorkspaceResult(mounted bool, err error) {
+	if mounted {
+		if s, ok := r.c.store.(interface {
+			ClearSessionReposReleased(ctx context.Context, id pgtype.UUID) error
+		}); ok {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), labWriteTimeout)
+			defer cancel()
+			if cerr := s.ClearSessionReposReleased(ctx, r.id); cerr != nil {
+				r.log.Warn("session: clear the released repository workspace mark failed", zap.Error(cerr))
+			}
+		}
+		return
+	}
+	if volumes.IsQuotaExceeded(err) && r.c.repoQuotaText != nil {
+		r.notice(SessionNotice{Code: NoticeRepoWorkspaceQuota, Text: r.c.repoQuotaText()})
+	}
 }
 
 // NoticeLaunchFailed is the notice of a launch whose harness never said

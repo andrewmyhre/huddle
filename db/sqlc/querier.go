@@ -132,6 +132,9 @@ type Querier interface {
 	// Clears the key of a create that was refused after its row was written
 	// (its harness could not launch), so a retry with the key is a new create.
 	ClearSessionKey(ctx context.Context, id pgtype.UUID) (int64, error)
+	// A launch mounted a repository workspace for session id (IMM-3136): it is not
+	// released any more.
+	ClearSessionReposReleased(ctx context.Context, id pgtype.UUID) error
 	// Removes the link of one output of a step: its answer, or Any when answer_id is NULL.
 	ClearWorkflowStepLinkOutput(ctx context.Context, arg ClearWorkflowStepLinkOutputParams) error
 	// Renumbers the workflow's steps 0, 1, 2 ... in their current order, closing
@@ -675,6 +678,9 @@ type Querier interface {
 	// The launch profile a child was dispatched under, as it was resolved then
 	// (IMM-2892). No rows: the session runs the default launch.
 	GetSessionProfile(ctx context.Context, sessionID pgtype.UUID) (SessionProfile, error)
+	// When session id's repository workspace was released (IMM-3136); no rows when
+	// it has not been.
+	GetSessionReposReleased(ctx context.Context, id pgtype.UUID) (pgtype.Timestamptz, error)
 	// The pod limits a session was launched with, as they were resolved then
 	// (IMM-3094): its profile's, overridden by its step's. No rows: the session
 	// has none of its own and runs its image's.
@@ -1534,6 +1540,10 @@ type Querier interface {
 	// not a JSON object (SQL NULL, JSON null, a scalar or an array) is replaced
 	// by one holding only the reason, so no stored value can fail the sweep.
 	MarkRunningSessionsInterrupted(ctx context.Context) (int64, error)
+	// Records that the retention sweep released session id's repository workspace
+	// (IMM-3136). A session that is gone, or running or queued (a resume claimed it
+	// since the sweep read it), records nothing.
+	MarkSessionReposReleased(ctx context.Context, id pgtype.UUID) error
 	// Records that the sub-agent session id's result was not delivered to its
 	// parent (IMM-3115), so the child sweep keeps it. A session already deleted
 	// records nothing.

@@ -45,6 +45,8 @@ type memConvDB struct {
 	listCalls int
 	// shares are the sessions the owner shared a subscription of (IMM-2958).
 	shares map[pgtype.UUID]sqlc.SessionSubscriptionShare
+	// released are when each session's repository workspace was released (IMM-3136).
+	released map[pgtype.UUID]time.Time
 	// goals are the sessions' goals (IMM-3057).
 	goals map[pgtype.UUID]sqlc.SessionGoal
 	// proposals are the sessions' pending goal proposals (IMM-3060).

@@ -124,6 +124,11 @@ type RepoWorkspace struct {
 	// the driver deletes the claim it just made and refuses the launch, so a
 	// delete that raced the launch cannot leave a claim behind.
 	StillWanted func(context.Context) bool
+	// Result, when set, is told what the driver made of the claim (IMM-3136):
+	// mounted true when the claim exists and is mounted (made now or found), or
+	// false with the error that stopped it being made. The launch goes on
+	// either way; the caller uses it to say why /repos is missing.
+	Result func(mounted bool, err error)
 }
 
 // LaunchKindClaudeLogin is a login relay (IMM-2961): the harness image in its
