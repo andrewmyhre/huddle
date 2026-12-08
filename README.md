@@ -395,9 +395,9 @@ class, and the mismatch error stays in place.
 It is off by default, so `serve` and the tests run without a cluster;
 switched on, `serve` uses the pod's ServiceAccount and refuses to start
 outside a cluster. Off, projects have no storage and create and delete touch
-only the database (`serve` logs that once at startup). The dev setup is in
-`deploy/dev/README.md`, and prod's (IMM-2226, a copy of dev's in
-`huddle-go-prod`) in `deploy/prod/README.md`.
+only the database (`serve` logs that once at startup). Dev deploys through ArgoCD
+from the Helm charts (`deploy/dev/README.md`, `docs/install.md`); prod (IMM-2226)
+still uses `deploy/prod/README.md` until its cutover (`docs/prod-cutover.md`).
 
 ### Project files
 

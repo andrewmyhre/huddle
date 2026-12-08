@@ -50,7 +50,7 @@ func fixtureWith(mut func(map[string]string)) map[string]string {
 // here, in the script's own refusal.
 func TestEveryDeployFileRendersWithTheFixture(t *testing.T) {
 	files, err := filepath.Glob("deploy/*/*.yaml")
-	if err != nil || len(files) < 30 {
+	if err != nil || len(files) < 20 {
 		t.Fatalf("found %d deploy manifests (%v), expected many", len(files), err)
 	}
 	placeholders := 0
@@ -70,7 +70,7 @@ func TestEveryDeployFileRendersWithTheFixture(t *testing.T) {
 	}
 	// The control: the glob does reach files that carry placeholders, so a
 	// clean pass above is not "nothing to render".
-	if placeholders < 30 {
+	if placeholders < 15 {
 		t.Errorf("only %d placeholders across the deploy files, expected many", placeholders)
 	}
 }
@@ -85,19 +85,19 @@ func TestRenderFailsLoudlyOnMissingConfig(t *testing.T) {
 		mut  func(map[string]string)
 		want string
 	}{
-		{"registry absent", "deploy/dev/ui.yaml", func(m map[string]string) { delete(m, "HUDDLE_REGISTRY") }, "HUDDLE_REGISTRY is empty or unset"},
-		{"registry empty", "deploy/dev/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "" }, "HUDDLE_REGISTRY is empty or unset"},
-		{"registry is the secret placeholder", "deploy/dev/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "unset" }, "HUDDLE_REGISTRY is empty or unset"},
+		{"registry absent", "deploy/prod/ui.yaml", func(m map[string]string) { delete(m, "HUDDLE_REGISTRY") }, "HUDDLE_REGISTRY is empty or unset"},
+		{"registry empty", "deploy/prod/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "" }, "HUDDLE_REGISTRY is empty or unset"},
+		{"registry is the secret placeholder", "deploy/prod/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "unset" }, "HUDDLE_REGISTRY is empty or unset"},
 		{"admin subject empty", "deploy/prod/api.yaml", func(m map[string]string) { m["HUDDLE_ADMIN_SUB"] = "" }, "HUDDLE_ADMIN_SUB is empty or unset"},
-		{"node list absent", "deploy/dev/api.yaml", func(m map[string]string) { delete(m, "HUDDLE_NODE_CIDRS") }, "HUDDLE_NODE_CIDRS is empty or unset"},
-		{"node list absent, policy", "deploy/dev/agents-policy.yaml", func(m map[string]string) { delete(m, "HUDDLE_NODE_CIDRS") }, "HUDDLE_NODE_CIDRS is empty or unset"},
+		{"node list absent", "deploy/prod/api.yaml", func(m map[string]string) { delete(m, "HUDDLE_NODE_CIDRS") }, "HUDDLE_NODE_CIDRS is empty or unset"},
+		{"node list absent, policy", "deploy/prod/agents-policy.yaml", func(m map[string]string) { delete(m, "HUDDLE_NODE_CIDRS") }, "HUDDLE_NODE_CIDRS is empty or unset"},
 		{"host ip absent, nfs", "deploy/prod/files-broker-infra.yaml", func(m map[string]string) { delete(m, "HUDDLE_HOST_IP") }, "HUDDLE_HOST_IP is empty or unset"},
-		{"a quote in a value", "deploy/dev/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = `a"b` }, "outside"},
-		{"a sed delimiter in a value", "deploy/dev/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "a#b" }, "outside"},
-		{"a leading comma in the node list", "deploy/dev/api.yaml", func(m map[string]string) { m["HUDDLE_NODE_CIDRS"] = ",10.0.0.1/32" }, "empty list element"},
-		{"a doubled comma in the node list", "deploy/dev/api.yaml", func(m map[string]string) { m["HUDDLE_NODE_CIDRS"] = "10.0.0.1/32,,10.0.0.2/32" }, "empty list element"},
-		{"a trailing comma in the node list, policy", "deploy/dev/agents-policy.yaml", func(m map[string]string) { m["HUDDLE_NODE_CIDRS"] = "10.0.0.1/32," }, "empty list element"},
-		{"a newline in a value", "deploy/dev/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "a\nb" }, "outside"},
+		{"a quote in a value", "deploy/prod/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = `a"b` }, "outside"},
+		{"a sed delimiter in a value", "deploy/prod/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "a#b" }, "outside"},
+		{"a leading comma in the node list", "deploy/prod/api.yaml", func(m map[string]string) { m["HUDDLE_NODE_CIDRS"] = ",10.0.0.1/32" }, "empty list element"},
+		{"a doubled comma in the node list", "deploy/prod/api.yaml", func(m map[string]string) { m["HUDDLE_NODE_CIDRS"] = "10.0.0.1/32,,10.0.0.2/32" }, "empty list element"},
+		{"a trailing comma in the node list, policy", "deploy/prod/agents-policy.yaml", func(m map[string]string) { m["HUDDLE_NODE_CIDRS"] = "10.0.0.1/32," }, "empty list element"},
+		{"a newline in a value", "deploy/prod/ui.yaml", func(m map[string]string) { m["HUDDLE_REGISTRY"] = "a\nb" }, "outside"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "out.yaml")
@@ -112,13 +112,13 @@ func TestRenderFailsLoudlyOnMissingConfig(t *testing.T) {
 	}
 }
 
-// TestRenderOnlyNeedsWhatTheFileUses: the app manifests deploy-dev renders
+// TestRenderOnlyNeedsWhatTheFileUses: the app manifests deploy-prod renders
 // that do not name the provider address render without it, so a missing
 // HUDDLE_PROVIDER_IP (a value only api.yaml and the admin's agents-policy
 // apply use) does not stop them.
 func TestRenderOnlyNeedsWhatTheFileUses(t *testing.T) {
 	env := fixtureWith(func(m map[string]string) { delete(m, "HUDDLE_PROVIDER_IP") })
-	for _, f := range []string{"deploy/dev/ui.yaml", "deploy/dev/files-broker.yaml", "deploy/prod/files-broker.yaml"} {
+	for _, f := range []string{"deploy/prod/ui.yaml", "deploy/prod/files-broker.yaml"} {
 		if out, code := runRender(t, env, f); code != 0 {
 			t.Errorf("%s: exit %d: %s", f, code, out)
 		}
@@ -142,7 +142,7 @@ func TestRenderRefusesAnUnknownPlaceholder(t *testing.T) {
 // the exact values, so a placeholder in the wrong place, or a derived list
 // built wrongly, fails here and not on a cluster.
 func TestRenderFillsEachValueWhereItBelongs(t *testing.T) {
-	for _, env := range []string{"dev", "prod"} {
+	for _, env := range []string{"prod"} {
 		api := mustReadManifest(t, "deploy/"+env+"/api.yaml")
 		for _, w := range []string{
 			`name: HUDDLE_ADMIN_SUB, value: "` + deployFixture["HUDDLE_ADMIN_SUB"] + `"`,

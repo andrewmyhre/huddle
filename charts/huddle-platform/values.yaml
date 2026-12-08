@@ -41,7 +41,8 @@ woodpeckerDeployerGuard:
   serviceAccount: huddle-deployer
 
 # dev only: the Roles and bindings around ConfigMap huddle-go-image-digests,
-# the record deploy-dev writes and deploy-prod reads (IMM-2444). The ConfigMap
+# the record the old deploy-dev step wrote and deploy-prod still reads (IMM-2444;
+# frozen since IMM-3126 removed deploy-dev). The ConfigMap
 # is pipeline data and in neither chart. The reader is the prod deployer.
 imageDigestsRbac:
   enabled: false

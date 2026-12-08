@@ -1,11 +1,24 @@
 # Prod environment
 
+> **Status (IMM-3126): this raw path is on its way out.** Dev deploys through
+> ArgoCD now and its raw manifests are gone (the old dev README (`git show 6b9437c3:deploy/dev/README.md`)). Prod has
+> not moved yet: until the owner runs the cutover in `docs/prod-cutover.md`,
+> this directory, `scripts/render-deploy.sh` and the manual `deploy-prod` step
+> remain the way prod is deployed. **`deploy-prod` now deploys a frozen build:**
+> the digests record it reads (ConfigMap `huddle-go-image-digests` in
+> `huddle-go-dev`) was last written by the old `deploy-dev` step, which no
+> longer exists. Do not fire `deploy-prod` expecting the head of `main`; move
+> prod through the cutover runbook instead.
+>
+> Where this page sends you to the dev README for a step, read the old one:
+> `git show 6b9437c3:deploy/dev/README.md`.
+
 The huddle-go API and UI in namespace `huddle-go-prod`, served at
-`https://huddle.immutablesoftware.dev` (IMM-2226). It is a copy of
-`deploy/dev`, and `TestProdMirrorsDev` (`deploy_prod_test.go`) keeps it one:
-every manifest here, parsed, must equal dev's after the substitutions in the
-table below, so a change made to one environment and not the other fails CI.
-Read `deploy/dev/README.md` for what each file does; this page covers what
+`https://huddle.immutablesoftware.dev` (IMM-2226). Its manifests were a copy of
+the dev ones, and `TestProdMirrorsDev` (`deploy_prod_test.go`) keeps prod's
+charts rendering the same as dev's after the substitutions in the table
+below, so a change made to one environment and not the other fails CI.
+The old dev README (see above) says what each file does; this page covers what
 differs and the one-time prod setup.
 
 > **Never apply `agents-policy.yaml` or `files-broker-infra.yaml` unrendered.** `kubectl apply -f agents-policy.yaml` is accepted for most of its policies, with the literal text `${HUDDLE_REGISTRY}` as the allowed image registry, so every harness pod is then refused, and only `harness-netpols` fails loudly. Every command below therefore renders first; run them from this directory, with the `HUDDLE_*` variables of `docs/deploy-config.md` in the environment. The script writes nothing when a value is missing, so `kubectl` then applies nothing.
@@ -23,7 +36,7 @@ run builds nothing and runs no other step. It **deploys the latest build that
 reached dev** (IMM-2827), whatever commit the run was started on: the commit
 and the digests of `huddle-go-api`, `huddle-go-ui` and
 `huddle-go-harness-claude` that the last `main` push recorded in ConfigMap
-`huddle-go-image-digests` in `huddle-go-dev` (`deploy-dev` writes it once the
+`huddle-go-image-digests` in `huddle-go-dev` (the old `deploy-dev` wrote it once the
 images rolled out and answered the smoke checks; IMM-2444). Woodpecker starts
 a manual run on the head of `main`, whose own build may still be running or
 may have gone red; that does not matter, because prod gets the record, not
@@ -48,7 +61,7 @@ commit as the images (the manual clone keeps full history for this; see
 applies them at startup. It checks the registry holds each digest at
 `192.168.77.10:30500`. A tag is never used, only digests. The
 record is only as trustworthy as the dev deployer token that writes it (see
-`deploy/dev/README.md`, "Deploy by digest"),
+the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Deploy by digest"),
 so this is not a proof that prod runs what `main` built. The normal path can
 deploy only the latest recorded commit; an older one goes back by hand (see
 "Rolling back"). Then it renders those digests into copies of
@@ -269,7 +282,7 @@ deploy after that.
    `huddle-deployer` exists in `woodpecker`, so that second refusal comes
    from the guard and not from a missing account.
 
-   The API identity checks in `deploy/dev/README.md` (step 4 and "Harness
+   The API identity checks in the old dev README (`git show 6b9437c3:deploy/dev/README.md`) (step 4 and "Harness
    pods") apply with `huddle-go-prod` and `huddle-go-prod-agents` in place
    of `huddle-go-dev` and `huddle-go-agents`.
 
@@ -302,7 +315,7 @@ deploy after that.
 Every later deploy is step 8 alone. A change to any file other than
 `api.yaml`, `ui.yaml` and `ingress.yaml` reaches prod only when an admin
 applies it by hand. Re-apply `api.yaml` or `ui.yaml` by hand only through the
-render in `deploy/dev/README.md` step 3 (with `huddle-go-prod`), never plain,
+render in the old dev README (`git show 6b9437c3:deploy/dev/README.md`) step 3 (with `huddle-go-prod`), never plain,
 or the placeholder digest takes prod down.
 
 ## Project secrets: the harness pod Secret rule (IMM-2461, owner step)
@@ -390,15 +403,15 @@ To undo: re-apply the previous `agents-policy.yaml`, `api-pvc-policy.yaml` and `
 
 ## Internet egress (IMM-2486, owner step)
 
-Same as dev (`deploy/dev/README.md`, "Internet egress on dev"), after dev has passed it: `agents-policy.yaml` now admits the IPv4 internet rule in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking`) before any prod project's toggle is turned on. Until then a prod project with the toggle on cannot launch.
+Same as dev (the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Internet egress on dev"), after dev has passed it: `agents-policy.yaml` now admits the IPv4 internet rule in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking`) before any prod project's toggle is turned on. Until then a prod project with the toggle on cannot launch.
 
 ## Kubernetes API access (IMM-2763, owner steps)
 
-Same as dev (`deploy/dev/README.md`, "Kubernetes API access on dev"), after dev has passed it: an admin applies `agents-rbac.yaml` and `agents-policy.yaml` (`kubectl apply -f ...`, then check `.status.typeChecking` on `huddle-go-prod-api-harness-pods`, `huddle-go-prod-api-harness-netpols`, the new `huddle-go-prod-api-agents-serviceaccounts` and the new `huddle-go-prod-api-agents-secrets`) **before the new API image deploys to prod**. For this release the pods policy admits two shapes (the old default-account pod and the new `proj-<uuid>` pod with its token volume), so applying it first never leaves a gap, and a later release tightens it to the new shape alone (the follow-up note in the dev section). The accounts live in `huddle-go-prod-agents` (subject `system:serviceaccount:huddle-go-prod-agents:proj-<project id>`). Prod's `api.yaml` carries the same `HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS` (`192.168.77.10/32:6443`); the per-launch `ipBlock` does not reach the API server under Cilium, so an admin also applies `agents-apiserver-cnp.yaml` (IMM-2912; a `CiliumNetworkPolicy` `harness-apiserver-egress` allowing harness pods the `kube-apiserver` entity on TCP 6443, no `policy-cidr-match-mode` change needed). Apply and verify it as step 3 of the dev section (`kubectl apply -f agents-apiserver-cnp.yaml`, then in a prod session `curl -sk -m 10 https://kubernetes.default.svc/api` must return 401 or 200, with the Hubble check against `huddle-go-prod-agents`); undo, and turn API server access off, with `kubectl delete ciliumnetworkpolicy harness-apiserver-egress -n huddle-go-prod-agents` (emptying `HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS` is no longer the off switch: it only drops the per-launch rule). Verifying the deployed env, removing RoleBindings when a project is deleted and the rollback (API first, then the policies; delete the accounts with `-l huddle-go/project`, never a broader selector) are steps 2, 7 and 8 of the dev section (with the `huddle-go-prod*` names). Every session carries a token that can reach the sealed-secrets controller's service proxy through the cluster's own binding; see the dev section's opening paragraph before applying.
+Same as dev (the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Kubernetes API access on dev"), after dev has passed it: an admin applies `agents-rbac.yaml` and `agents-policy.yaml` (`kubectl apply -f ...`, then check `.status.typeChecking` on `huddle-go-prod-api-harness-pods`, `huddle-go-prod-api-harness-netpols`, the new `huddle-go-prod-api-agents-serviceaccounts` and the new `huddle-go-prod-api-agents-secrets`) **before the new API image deploys to prod**. For this release the pods policy admits two shapes (the old default-account pod and the new `proj-<uuid>` pod with its token volume), so applying it first never leaves a gap, and a later release tightens it to the new shape alone (the follow-up note in the dev section). The accounts live in `huddle-go-prod-agents` (subject `system:serviceaccount:huddle-go-prod-agents:proj-<project id>`). Prod's `api.yaml` carries the same `HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS` (`192.168.77.10/32:6443`); the per-launch `ipBlock` does not reach the API server under Cilium, so an admin also applies `agents-apiserver-cnp.yaml` (IMM-2912; a `CiliumNetworkPolicy` `harness-apiserver-egress` allowing harness pods the `kube-apiserver` entity on TCP 6443, no `policy-cidr-match-mode` change needed). Apply and verify it as step 3 of the dev section (`kubectl apply -f agents-apiserver-cnp.yaml`, then in a prod session `curl -sk -m 10 https://kubernetes.default.svc/api` must return 401 or 200, with the Hubble check against `huddle-go-prod-agents`); undo, and turn API server access off, with `kubectl delete ciliumnetworkpolicy harness-apiserver-egress -n huddle-go-prod-agents` (emptying `HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS` is no longer the off switch: it only drops the per-launch rule). Verifying the deployed env, removing RoleBindings when a project is deleted and the rollback (API first, then the policies; delete the accounts with `-l huddle-go/project`, never a broader selector) are steps 2, 7 and 8 of the dev section (with the `huddle-go-prod*` names). Every session carries a token that can reach the sealed-secrets controller's service proxy through the cluster's own binding; see the dev section's opening paragraph before applying.
 
 ## Files broker (huddle-go-prod-agents)
 
-Same as dev (`deploy/dev/README.md`, "Files broker"), run after dev has passed steps 1 to 9. Differences: the namespaces, the PV name and NFS folder, the digest (committed, below) and the Woodpecker secret (manual events only). `deploy-prod` is the manual step, so a broker change reaches prod only when a human fires it.
+Same as dev (the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Files broker"), run after dev has passed steps 1 to 9. Differences: the namespaces, the PV name and NFS folder, the digest (committed, below) and the Woodpecker secret (manual events only). `deploy-prod` is the manual step, so a broker change reaches prod only when a human fires it.
 
 The files broker (`cmd/huddle-files`, `docs/files-broker.md`) is one pod, `huddle-files`, in `huddle-go-prod-agents`. It mounts the folder `/data/k8s-nfs/huddle-go-prod-agents` on node-a as `/data`; the `nfs` StorageClass puts every project's files claim in that folder (`project-<id>-files`), so the broker sees all projects and confines each request to one. The API's client for it is `files/brokerclient` (IMM-2425), used once the API's `HUDDLE_FILES_BROKER_URL` and `HUDDLE_FILES_TOKEN` are set, which `api.yaml` now does (IMM-2450), the token optionally until step 5; the files claims stay `fast` and ReadWriteOnce until the prod cutover below (dev was cut over in IMM-2437).
 
@@ -746,15 +759,15 @@ To undo: re-apply the previous `agents-rbac.yaml` first, then the previous `agen
 
 ## Custom CIDR egress (IMM-2762, owner step)
 
-Same as dev (`deploy/dev/README.md`, "Custom CIDR egress on dev"), after dev has passed it: `agents-policy.yaml` now admits the custom CIDR rule in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking`) before any prod project adds a custom rule. Until then a prod project with a custom rule cannot launch. The API's `HUDDLE_RUNTIME_KUBERNETES_EGRESS_FLOOR_CIDRS` ships in `api.yaml`.
+Same as dev (the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Custom CIDR egress on dev"), after dev has passed it: `agents-policy.yaml` now admits the custom CIDR rule in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking`) before any prod project adds a custom rule. Until then a prod project with a custom rule cannot launch. The API's `HUDDLE_RUNTIME_KUBERNETES_EGRESS_FLOOR_CIDRS` ships in `api.yaml`.
 
 ## Floor grants (IMM-2914, owner step)
 
-Same as dev (`deploy/dev/README.md`, "Floor grants on dev"), after dev has passed it: `agents-policy.yaml` now admits a namespace-only or Service peer in any namespace outside the core (`huddle-go*`, `proj-*`, `ingress-nginx`, `cilium-secrets`, `common-secrets`) in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking` and that `variables.corePrefixes` reads `['huddle-go', 'proj-']`) before any project is granted a floor namespace. Until then a launch of a project holding a grant fails (admission refuses the NetworkPolicy); every other project is unaffected. Only the global Admin grants, on `/api/v1/admin/projects/<project id>/egress-grants`; prod's Admin should grant a floor namespace only to a project it trusts with everything in that namespace, and prod's whole-cluster entry still leaves the whole floor out.
+Same as dev (the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Floor grants on dev"), after dev has passed it: `agents-policy.yaml` now admits a namespace-only or Service peer in any namespace outside the core (`huddle-go*`, `proj-*`, `ingress-nginx`, `cilium-secrets`, `common-secrets`) in `huddle-go-prod-api-harness-netpols`, so an admin re-applies it (`kubectl apply -f agents-policy.yaml`, then check `.status.typeChecking` and that `variables.corePrefixes` reads `['huddle-go', 'proj-']`) before any project is granted a floor namespace. Until then a launch of a project holding a grant fails (admission refuses the NetworkPolicy); every other project is unaffected. Only the global Admin grants, on `/api/v1/admin/projects/<project id>/egress-grants`; prod's Admin should grant a floor namespace only to a project it trusts with everything in that namespace, and prod's whole-cluster entry still leaves the whole floor out.
 
 ## Whole network egress (IMM-3114, owner step)
 
-Same as dev (`deploy/dev/README.md`, "Whole network egress on dev"), alongside the prod deploy that ships it: `sh scripts/owner/apply-agents-policy.sh prod` right after the deploy. Until then a prod launch of a project holding the `cluster` row is refused; every other project is unaffected. Run the same SQL against the prod database first to see which projects widen.
+Same as dev (the old dev README (`git show 6b9437c3:deploy/dev/README.md`), "Whole network egress on dev"), alongside the prod deploy that ships it: `sh scripts/owner/apply-agents-policy.sh prod` right after the deploy. Until then a prod launch of a project holding the `cluster` row is refused; every other project is unaffected. Run the same SQL against the prod database first to see which projects widen.
 
 ## Invitation email: the SES Secret (IMM-2690, owner action)
 

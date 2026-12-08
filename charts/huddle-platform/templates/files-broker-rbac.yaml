@@ -13,7 +13,7 @@
 # woodpecker/huddle-go-deployer would let a pull request push an image and
 # patch the broker to it. A step can only name an account in its own
 # namespace, so this one is out of its reach; deploy-prod uses its token, held
-# in the Woodpecker secret huddle_go_prod_files_deployer_token (deploy/dev/README.md
+# in the Woodpecker secret huddle_go_prod_files_deployer_token (deploy/prod/README.md
 # says which events may read it). The deployer in rbac.yaml has no right in
 # this namespace, which TestFilesBrokerDeployerRole pins.
 #

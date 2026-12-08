@@ -1,7 +1,11 @@
 {{- if .Values.imageDigestsRbac.enabled }}
 # The record of what dev runs, which deploy-prod deploys (IMM-2444).
 #
-# deploy-dev, once the images it rolled out answer the smoke checks, patches
+# STATUS (IMM-3126): the deploy-dev step is gone, so nothing writes this record
+# any more; it is frozen, and deploy-prod reads it until the prod follow-up
+# (docs/prod-cutover.md).
+#
+# The old deploy-dev, once the images it rolled out answered the smoke checks, patched
 # ConfigMap huddle-go-image-digests with the commit and the digests of the
 # API, UI and Claude harness images the main push pipeline built. deploy-prod
 # reads it and deploys that commit, the latest build that reached dev

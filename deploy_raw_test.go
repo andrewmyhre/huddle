@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -68,13 +67,13 @@ func mustRead(t *testing.T, path string) string {
 // applies (deploy/dev/README.md).
 var appManifests = []string{"api.yaml", "ui.yaml", "ingress.yaml"}
 
-// TestDeployDevAppliesOnlyTheAppManifests pins the apply: deploy-dev renders
+// TestDeployProdAppliesOnlyTheAppManifests pins the apply: deploy-prod renders
 // exactly the app manifests and applies exactly those rendered copies, never
 // deploy/dev itself (which would apply the placeholder tag, the RBAC and the
 // secrets) and never `set image` alone, which would leave env and spec
 // changes off the cluster.
-func TestDeployDevAppliesOnlyTheAppManifests(t *testing.T) {
-	forEachEnv(t, checkDeployAppliesOnlyTheAppManifests)
+func TestDeployProdAppliesOnlyTheAppManifests(t *testing.T) {
+	checkDeployAppliesOnlyTheAppManifests(t, prodEnv)
 }
 
 func checkDeployAppliesOnlyTheAppManifests(t *testing.T, e deployEnv) {
@@ -142,7 +141,7 @@ func uploadIngressBlock(t *testing.T, e deployEnv) string {
 // message and exit 0, and any other error fails the step. The deployer cannot
 // create the object, so a deploy before the admin's one-time create must
 // still pass, and a forbidden or a broken API must not be mistaken for it.
-func TestDeployUploadIngressStep(t *testing.T) { forEachEnv(t, checkDeployUploadIngressStep) }
+func TestDeployUploadIngressStep(t *testing.T) { checkDeployUploadIngressStep(t, prodEnv) }
 
 func checkDeployUploadIngressStep(t *testing.T, e deployEnv) {
 	block := uploadIngressBlock(t, e)
@@ -344,7 +343,7 @@ esac
 	return r
 }
 
-func TestFilesBrokerDeployStep(t *testing.T) { forEachEnv(t, checkFilesBrokerDeployStep) }
+func TestFilesBrokerDeployStep(t *testing.T) { checkFilesBrokerDeployStep(t, prodEnv) }
 
 func checkFilesBrokerDeployStep(t *testing.T, e deployEnv) {
 	step := pipelineStepNamed(t, e.step)
@@ -764,10 +763,6 @@ func TestDeployProdStep(t *testing.T) {
 // data of its own.
 func TestProdDeployerToken(t *testing.T) { checkDeployerToken(t, prodEnv) }
 
-// TestDevDeployerToken pins deploy/dev/deployer-token.yaml (IMM-2444): the
-// same, for the dev deployer, in huddle-go-dev.
-func TestDevDeployerToken(t *testing.T) { checkDeployerToken(t, devEnv) }
-
 func checkDeployerToken(t *testing.T, e deployEnv) {
 	docs := decodeRaw(t, e.rawDir()+"/deployer-token.yaml")
 	if len(docs) != 1 {
@@ -803,7 +798,7 @@ func checkDeployerToken(t *testing.T, e deployEnv) {
 // namespace. The Secret is in neither chart (the deployer goes with the
 // pipeline's kubectl steps), so only the raw file has it.
 func TestFilesBrokerDeployerTokenSecret(t *testing.T) {
-	forEachEnv(t, func(t *testing.T, e deployEnv) {
+	for _, e := range []deployEnv{prodEnv} {
 		var found int
 		for _, d := range decodeRaw(t, e.rawDir()+"/files-broker-rbac.yaml") {
 			m, _ := d.(map[string]any)
@@ -820,104 +815,13 @@ func TestFilesBrokerDeployerTokenSecret(t *testing.T) {
 		if found != 1 {
 			t.Errorf("%d token Secrets, want 1", found)
 		}
-	})
-}
-
-// TestDeployDevStep pins the dev rollout: deploy-dev must run only on a push
-// to main (the filter keeps every other branch and event from deploying), wait for build-api and build-ui
-// so the images it rolls out exist, run as the narrow huddle-go-deployer
-// ServiceAccount rather than the namespace default, render the commit's tag
-// into the app manifests and apply them, wait for both rollouts, and fail
-// the pipeline (exit non-zero) unless the smoke checks return 200.
-// TestDeployDevAppliesOnlyTheAppManifests pins the apply itself.
-func TestDeployDevStep(t *testing.T) {
-	step := pipelineStepNamed(t, "deploy-dev")
-
-	want := []map[string]string{{"event": "push", "branch": "main"}}
-	if !reflect.DeepEqual(step.When, want) {
-		t.Errorf("deploy-dev when = %v, want exactly %v (push to main only)", step.When, want)
-	}
-
-	// IMM-2531: the builds run beside the checks, so deploy-dev is the one
-	// step that waits for both. A red check must still block the deploy.
-	for _, d := range []string{"test", "test-db-1", "test-db-2", "test-server-1", "test-server-2", "test-race", "lint", "sqlc-drift", "ui-test-1", "ui-test-2", "ui-check", "harness-claude", "build-api", "build-ui", "build-harness-claude", "build-harness-cli", "build-files"} {
-		if !slices.Contains(step.DependsOn, d) {
-			t.Errorf("deploy-dev depends_on = %v, missing %q", step.DependsOn, d)
-		}
-	}
-
-	// No ServiceAccount (IMM-2444): any step may name one in woodpecker, so
-	// the step authenticates with the deployer's token, which a pull request
-	// is never given (TestDeployerTokensNeverReachAPullRequest).
-	if got := step.Backend.Kubernetes.ServiceAccountName; got != "" {
-		t.Errorf("deploy-dev serviceAccountName = %q, want none (it uses the deployer's token)", got)
-	}
-	tok, _ := step.Environment["DEV_DEPLOYER_TOKEN"].(map[string]any)
-	if len(tok) != 1 || tok["from_secret"] != "huddle_go_deployer_token" {
-		t.Errorf("deploy-dev DEV_DEPLOYER_TOKEN = %v, want from_secret huddle_go_deployer_token", step.Environment["DEV_DEPLOYER_TOKEN"])
-	}
-	if got := step.Environment["DEPLOYER"]; got != "system:serviceaccount:huddle-go-dev:huddle-go-deployer" {
-		t.Errorf("deploy-dev DEPLOYER = %v", got)
-	}
-
-	wantDeploySecret(t, "deploy-dev", step, "REGISTRY", "huddle_go_registry")
-	wantDeployConfigSecrets(t, "deploy-dev", step)
-	if got := step.Environment["NAMESPACE"]; got != "huddle-go-dev" {
-		t.Errorf("deploy-dev NAMESPACE = %q, want huddle-go-dev", got)
-	}
-	if got := step.Environment["AGENTS_NAMESPACE"]; got != "huddle-go-agents" {
-		t.Errorf("deploy-dev AGENTS_NAMESPACE = %q, want huddle-go-agents", got)
-	}
-
-	cmds := strings.Join(step.Commands, "\n")
-	for _, w := range []string{
-		"set -eu",
-		`TAG="$${CI_COMMIT_SHA}"`,
-		"set +x",
-		"umask 077",
-		`printf '%s' "$${DEV_DEPLOYER_TOKEN}" > "$${KDIR}/token"`,
-		"unset DEV_DEPLOYER_TOKEN",
-		"tokenFile: $${KDIR}/token",
-		`export KUBECONFIG="$${KDIR}/config"`,
-		"kubectl auth whoami",
-		`if [ "$${WHO}" != "$${DEPLOYER}" ]; then`,
-		`API_DIGEST=$(cat .api-image-digest || true)`,
-		`UI_DIGEST=$(cat .ui-image-digest || true)`,
-		`HARNESS_DIGEST=$(cat .harness-image-digest || true)`,
-		`CLI_DIGEST=$(cat .harness-cli-image-digest || true)`,
-		`s#huddle-go-harness-cli@sha256:set-by-pipeline#huddle-go-harness-cli@$${CLI_DIGEST}#`,
-		`HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE, value: \"$${REGISTRY}/huddle-go-harness-cli@$${CLI_DIGEST}\"`,
-		`s#huddle-go-api@sha256:set-by-pipeline#huddle-go-api@$${API_DIGEST}#`,
-		`s#huddle-go-ui@sha256:set-by-pipeline#huddle-go-ui@$${UI_DIGEST}#`,
-		`s#huddle-go-harness-claude@sha256:set-by-pipeline#huddle-go-harness-claude@$${HARNESS_DIGEST}#`,
-		`grep -q "image: $${REGISTRY}/huddle-go-api@$${API_DIGEST}"`,
-		`grep -q "image: $${REGISTRY}/huddle-go-ui@$${UI_DIGEST}"`,
-		"patch configmap huddle-go-image-digests --type merge",
-		"rollout status deployment/huddle-go-api --timeout=",
-		"rollout status deployment/huddle-go-ui --timeout=",
-		"huddle-go-api.$${NAMESPACE}.svc.cluster.local/health",
-		"huddle-go-ui.$${NAMESPACE}.svc.cluster.local/",
-		`!= "200"`,
-		"exit 1",
-		"BROKER=apply",
-		`get deployment huddle-files -o name`,
-		`deploy/dev/files-broker.yaml "$${SRCD}/files-broker.yaml"`,
-		`cat .files-image-digest`,
-		`huddle-go-files@$${DIGEST}`,
-		"files broker: huddle-files did not finish rolling out in 120s",
-		"is still the placeholder unset",
-		"IMM-2425",
-	} {
-		if !strings.Contains(cmds, w) {
-			t.Errorf("deploy-dev commands are missing %q", w)
-		}
 	}
 }
 
 // TestTypeImagesPlaceholderInEveryApiManifest: both api manifests carry the
 // placeholder the pipelines render, once.
 func TestTypeImagesPlaceholderInEveryApiManifest(t *testing.T) {
-	for _, env := range []string{"dev", "prod"} {
+	for _, env := range []string{"prod"} {
 		b, err := os.ReadFile("deploy/" + env + "/api.yaml")
 		if err != nil {
 			t.Fatal(err)

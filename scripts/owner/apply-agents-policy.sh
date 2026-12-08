@@ -1,5 +1,9 @@
 #!/bin/sh
-# apply-agents-policy.sh dev|prod [--dry-run]
+# apply-agents-policy.sh prod [--dry-run]
+#
+# Prod only since IMM-3126: dev's policies come from the huddle-platform chart,
+# synced through the Argo Application huddle-platform-dev. This script and
+# deploy/prod go in the prod follow-up listed in docs/prod-cutover.md.
 #
 # Re-applies deploy/<env>/agents-policy.yaml (the admission policies for
 # harness pods, which the pipeline never applies) with the deploy values the
@@ -7,7 +11,7 @@
 # change with one command and no environment to set up. Run it from a huddle
 # checkout at the commit to apply, as a cluster admin:
 #
-#   git pull && sh scripts/owner/apply-agents-policy.sh dev
+#   git pull && sh scripts/owner/apply-agents-policy.sh prod
 #
 # It reads HUDDLE_REGISTRY, HUDDLE_HOST_IP, HUDDLE_PROVIDER_IP and
 # HUDDLE_NODE_CIDRS from the live
@@ -23,9 +27,9 @@ die() { echo "apply-agents-policy: $*" >&2; exit 1; }
 
 ENV=${1:-}
 case "$ENV" in
-dev) POL=huddle-go-api ;;
+dev) die "dev has no raw manifests any more: sync the Argo Application huddle-platform-dev (docs/deploy-config.md)" ;;
 prod) POL=huddle-go-prod-api ;;
-*) die "usage: apply-agents-policy.sh dev|prod [--dry-run]" ;;
+*) die "usage: apply-agents-policy.sh prod [--dry-run]" ;;
 esac
 DRY=${2:-}
 cd "$(dirname "$0")/../.."

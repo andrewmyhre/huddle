@@ -16,8 +16,8 @@
 # `woodpecker` only (ClusterRole woodpecker-manager is bound there for
 # several agent accounts), though not from the agent accounts that read
 # Secrets cluster-wide (deployer-token.yaml). deployer-guard-policy.yaml refuses any pod that
-# runs as this account, in either namespace, and is applied before this
-# file.
+# runs as this account, in either namespace, and is in sync wave -1, so Argo
+# applies it before this file.
 #
 # The grant is the smallest that `kubectl apply` of the three app manifests
 # (api.yaml, ui.yaml, ingress.yaml) and `kubectl rollout status` need: read

@@ -117,8 +117,9 @@ those steps are removed. Kept as the record of what they could reach
   `HUDDLE_TEST_REDIS_PASSWORD` (throwaway test services,
   `deploy/test-services`). The deployer tokens are limited to `push` and
   `manual` secret events on the server.
-- They mounted the shared `ci-cache` volume read-write; `build-*`, `deploy-dev`
-  and `deploy-prod` do not.
+- They mounted the shared `ci-cache` volume read-write; `build-*`, `publish-charts`
+  and `deploy-prod` do not. (There is no `deploy-dev` step since IMM-3126; dev
+  deploys through ArgoCD from the published charts.)
 - Read on 2026-11-26 through the API: `require_approval: "forks"`,
   `trusted: {network: false, volumes: true, security: false}`. Keep approval on
   while any outside PR can arrive; an approver must read the PR's

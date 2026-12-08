@@ -1,5 +1,8 @@
 #!/bin/sh
 # render-deploy.sh SRC [DST] (IMM-2829)
+# Prod only since IMM-3126: dev deploys through ArgoCD from the Helm charts and
+# has no raw manifests. This script and deploy/prod go in the prod follow-up
+# (docs/prod-cutover.md).
 #
 # Fills the deploy-time placeholders of a manifest or config file. The
 # repository names no registry, host address, node address, provider address,
@@ -7,8 +10,8 @@
 # ${HUDDLE_...} placeholders and the deploy step (or the admin applying a
 # one-time manifest by hand) supplies the values in the environment.
 #
-#   scripts/render-deploy.sh deploy/dev/api.yaml out/api.yaml
-#   scripts/render-deploy.sh deploy/dev/agents-policy.yaml | kubectl apply -f -
+#   scripts/render-deploy.sh deploy/prod/api.yaml out/api.yaml
+#   scripts/render-deploy.sh deploy/prod/agents-policy.yaml | kubectl apply -f -
 #
 # It fails, writing nothing, when a placeholder the file uses has no value,
 # an empty value, the placeholder value `unset`, or a character outside

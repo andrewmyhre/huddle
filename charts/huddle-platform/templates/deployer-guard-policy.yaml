@@ -7,14 +7,16 @@
 # creation. `serviceAccount` is the deprecated alias the API server copies into
 # serviceAccountName; both are checked.
 #
-# Apply BEFORE the deployer's namespaced RBAC (the huddle chart), so the
-# account never exists without this rule. deploy_prod_test.go evaluates the
-# same validation with cel-go against the raw files; chart_platform_test.go
-# proves this render equal to them.
+# Sync wave -1: Argo applies this before the deployer's RBAC (rbac.yaml, wave 0),
+# so the account never exists without this rule (plain helm: docs/install.md,
+# "Ordering inside the platform chart"). deploy_prod_test.go evaluates the same
+# validation with cel-go against the rendered chart.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.deployerGuard.name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -38,6 +40,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.deployerGuard.name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.deployerGuard.name }}
@@ -51,6 +55,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: woodpecker-huddle-deployer-guard
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -73,6 +79,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: woodpecker-huddle-deployer-guard
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: woodpecker-huddle-deployer-guard

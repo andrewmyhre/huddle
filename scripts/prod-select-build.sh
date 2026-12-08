@@ -2,8 +2,8 @@
 # prod-select-build.sh TRIGGER RECORDED [DEPLOYED] (IMM-2827)
 #
 # deploy-prod deploys the latest build that reached dev: RECORDED, the commit
-# deploy-dev wrote into ConfigMap huddle-go-image-digests after its images
-# rolled out on dev and answered the smoke checks. TRIGGER is the commit the
+# the old deploy-dev step (removed in IMM-3126, so the record is frozen)
+# wrote into ConfigMap huddle-go-image-digests after its images rolled out on dev and answered the smoke checks. TRIGGER is the commit the
 # manual run was started on (the head of main when it was fired). It may be
 # newer than RECORDED, because its own build is still running or went red,
 # and that is fine: prod gets RECORDED, never TRIGGER's untested manifests.
@@ -15,7 +15,7 @@
 # deploying means to ship. When set, RECORDED must equal it. It is also the
 # only way to deploy a RECORDED that is older than DEPLOYED (a rollback): the
 # record moves backwards when an old main push pipeline is re-run or an older
-# deploy-dev finishes late, and without DEPLOY_COMMIT that is refused.
+# deploy finishes late, and without DEPLOY_COMMIT that is refused.
 #
 # Run it in the pipeline's clone, which must hold TRIGGER's full history (the
 # manual clone in .woodpecker.yml is not partial). It exits 0 and logs which
@@ -43,7 +43,7 @@ if [ -n "${WANT}" ] && ! is_sha "${WANT}"; then
   exit 1
 fi
 if [ -z "${REC}" ]; then
-  echo "build: no build has reached dev yet (configmap huddle-go-image-digests records no commit); push to main and let deploy-dev finish first" >&2
+  echo "build: no build has reached dev yet (configmap huddle-go-image-digests records no commit); the old deploy-dev step that wrote it is gone (IMM-3126): move prod through docs/prod-cutover.md" >&2
   exit 1
 fi
 if ! is_sha "${REC}"; then

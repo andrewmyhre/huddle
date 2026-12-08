@@ -91,17 +91,23 @@
 #
 # Cluster-scoped. Rendered by the huddle-platform chart: a cluster admin
 # applies it with `helm upgrade huddle-platform`, or Sync on the
-# huddle-platform Argo Application (syncs only by hand). On a first install
-# apply it after agents-rbac.yaml; when a change adds a verb or an operation (IMM-2770:
-# UPDATE and the `update` verb on networkpolicies) apply THIS file first and
-# the RBAC second, or the new verb would exist unchecked. deploy_agents_test.go pins the
-# match and the bindings, and deploy_agents_cel_test.go evaluates every
+# huddle-platform Argo Application (syncs only by hand). Ordering: a policy must
+# exist before the RBAC it constrains, so a new verb or operation (IMM-2770:
+# UPDATE and the `update` verb on networkpolicies) never exists unchecked. Every
+# policy and binding here carries argocd.argoproj.io/sync-wave "-1", so Argo
+# applies them before the Roles and bindings (wave 0); Argo's default kind order
+# would put them after. Plain helm ignores sync waves and applies its own kind
+# order, so a first helm install has a short window; docs/install.md ("Ordering
+# inside the platform chart") says why it is harmless and how to close it. The
+# chart tests pin the match and the bindings (deploy_agents_test.go), and deploy_agents_cel_test.go evaluates every
 # validation with cel-go against the driver's real objects and a table of
 # mutants.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.policyPrefix }}-harness-pods
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -348,6 +354,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.policyPrefix }}-harness-pods
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.policyPrefix }}-harness-pods
@@ -357,6 +365,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.policyPrefix }}-agents-claims
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -481,6 +491,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.policyPrefix }}-agents-claims
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.policyPrefix }}-agents-claims
@@ -496,6 +508,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.policyPrefix }}-agents-serviceaccounts
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -539,6 +553,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.policyPrefix }}-agents-serviceaccounts
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.policyPrefix }}-agents-serviceaccounts
@@ -553,6 +569,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.policyPrefix }}-agents-secrets
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -576,6 +594,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.policyPrefix }}-agents-secrets
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.policyPrefix }}-agents-secrets
@@ -585,6 +605,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.policyPrefix }}-harness-netpols
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -838,6 +860,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.policyPrefix }}-harness-netpols
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.policyPrefix }}-harness-netpols
@@ -893,13 +917,15 @@ spec:
 #
 # Rendered by the huddle-platform chart: a cluster admin applies it with
 # `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
-# Application (syncs only by hand), after the policies above and before the
-# broker Deployment is created. deploy_agents_cel_test.go evaluates it
+# Application (syncs only by hand). It is in sync wave -1 with the policies
+# above, so Argo applies it before the broker Deployment (the huddle chart). deploy_agents_cel_test.go evaluates it
 # against the real files-broker.yaml and a table of mutants and bypasses.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ .Values.filesGuardName }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   failurePolicy: Fail
@@ -1008,6 +1034,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ .Values.filesGuardName }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
   labels: {{ include "huddle-platform.labels" . }}
 spec:
   policyName: {{ .Values.filesGuardName }}

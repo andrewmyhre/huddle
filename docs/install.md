@@ -236,6 +236,31 @@ helm upgrade huddle-platform <chart> -f platform.yaml -n huddle-platform
 helm upgrade huddle <chart> -f app.yaml -n huddle
 ```
 
+### Ordering inside the platform chart (IMM-3126)
+
+The chart's own comments say an admission policy must exist before the RBAC it
+guards, so there is never a moment when an account has rights its policy does not
+yet constrain. How that holds depends on the installer:
+
+- **ArgoCD.** The `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`
+  objects carry `argocd.argoproj.io/sync-wave: "-1"`. Argo applies a lower wave
+  first and waits for it to be healthy, so the policies and their bindings land
+  before the Roles, RoleBindings and ClusterRoles (wave 0). Argo's default kind
+  order alone would not do this: it puts unknown kinds such as the admission
+  policies after the RBAC kinds.
+- **Plain `helm install` or `helm upgrade`.** Helm applies the kinds in its own
+  fixed order, which also puts the admission policies after the RBAC, and it
+  ignores `sync-wave`. On a **first install** there is therefore a short window,
+  inside the one install, in which the Roles exist and their policies do not yet.
+  It is harmless when you follow the order on this page: the app chart is not
+  installed yet, so no pod runs as the API's ServiceAccount and nothing can use
+  the rights. Do not install the app chart until the platform install has
+  finished. On an **upgrade** that adds rights, the same window applies to the
+  changed objects: the new right is live for the moment before the changed policy
+  is. If that matters to you, apply the changed policies first with
+  `helm template huddle-platform <chart> -f platform.yaml` and `kubectl apply`
+  of just the admission policy and binding objects, then run the upgrade.
+
 The platform chart also marks both Namespaces and the files PersistentVolume
 with `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so an Argo
 prune or delete of the platform Application never removes them or the files

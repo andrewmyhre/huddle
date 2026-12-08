@@ -16,9 +16,10 @@ import (
 )
 
 // IMM-3125: every deploy test reads what `helm template` renders from
-// charts/huddle-platform and charts/huddle, not the raw deploy/<env> files
-// (which IMM-3126 deletes). The two chart equivalence tests are the only ones
-// that still read both sides.
+// charts/huddle-platform and charts/huddle, not the raw deploy/<env> files.
+// IMM-3126 deleted the dev raw files and the two equivalence tests that
+// compared the charts with them; the prod raw files stay until the prod
+// cutover (docs/prod-cutover.md).
 //
 // The tests were written against files, so the loader keeps their vocabulary:
 // chartManifest("dev/agents-policy.yaml") is the objects that raw file held,
@@ -26,10 +27,11 @@ import (
 // values (deployFixture) and every image digest set to the placeholder
 // sha256:set-by-pipeline, as the raw files carried it.
 //
-// The chart adds the platform-version label and the Argo keep annotation to
-// what it renders; the loader strips both, so a test sees the object as the
-// raw file wrote it. The equivalence tests prove the label and annotation are
-// the only difference, and that they are on every object.
+// The chart adds the platform-version label, the Argo keep annotation and the
+// admission policies' sync-wave annotation (IMM-3126) to
+// what it renders; the loader strips all three, so a test sees the object as the
+// raw file wrote it. chart_platform_pins_test.go pins that they are
+// on the objects they belong on.
 
 // chartObjs is one environment's rendered objects in render order.
 type chartObjs []map[string]any
@@ -112,6 +114,7 @@ func stripChartMetadata(o map[string]any) {
 	}
 	if a, _ := md["annotations"].(map[string]any); a != nil {
 		delete(a, platformKeepAnnotation)
+		delete(a, platformSyncWaveAnnotation)
 		if len(a) == 0 {
 			delete(md, "annotations")
 		}
@@ -353,11 +356,9 @@ func TestChartFileMapCoversEveryRenderedObject(t *testing.T) {
 // rawPathAllowlist is every test source that may still name a raw manifest
 // path (a file under the deploy/<env> directories), and why. Everything else reads the charts.
 var rawPathAllowlist = map[string]string{
-	"chart_huddle_test.go":   "equivalence test: compares charts/huddle with the raw files",
-	"chart_platform_test.go": "equivalence test: compares charts/huddle-platform with the raw files",
-	"deploy_raw_test.go":     "tests of the raw path (deploy-step scripts, sealed secrets, deployer token); IMM-3126 deletes it with the raw files",
-	"render_deploy_test.go":  "tests scripts/render-deploy.sh itself; deleted with it",
-	"deploy_digests_test.go": "runs the deploy-dev and deploy-prod step scripts against copies of the raw manifests; deleted with those steps",
+	"deploy_raw_test.go":     "tests of the prod raw path (deploy-prod step scripts, prod deployer token) and the sealed secrets, which stay; the prod tests go with the prod follow-up (docs/prod-cutover.md)",
+	"render_deploy_test.go":  "tests scripts/render-deploy.sh itself; deleted with it in the prod follow-up",
+	"deploy_digests_test.go": "runs the deploy-prod step script against copies of the prod raw manifests; deleted with that step in the prod follow-up",
 	"docs_public_test.go":    "walks whatever is under deploy/ for private data, whatever it holds",
 	"chart_render_test.go":   "", // this file: it builds the needles from pieces, so it never names a raw path (checked below)
 }

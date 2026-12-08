@@ -1,6 +1,6 @@
 # The huddle app chart (IMM-3118). Every value scripts/render-deploy.sh
 # substitutes into deploy/<env>/*.yaml today is a value here, and so is each
-# thing that differs between deploy/dev and deploy/prod. values-dev.yaml and
+# thing that differed between the old deploy/dev and deploy/prod. values-dev.yaml and
 # values-prod.yaml hold only that difference.
 #
 # The release namespace is the app namespace (huddle-go-dev or huddle-go-prod):
