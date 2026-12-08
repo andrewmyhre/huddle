@@ -452,6 +452,21 @@ The global Admin can grant one project one namespace or Service of the protected
 3. Start a session in the test project and read its policy, read-only: `kubectl -n huddle-go-agents get networkpolicy -l huddle-go/project=<project uuid> -o yaml` ends with a rule whose `namespaceSelector` is `kubernetes.io/metadata.name: kube-system` and no `podSelector`.
 4. Remove the grant (`DELETE .../egress-grants/<entry id>`) and check that a running session's policy loses the rule at once.
 
+### Whole network egress on dev (IMM-3114, owner step)
+
+The Network tab's `cluster` entry is now "Whole network (no restrictions)": one egress rule with no `to` and no `ports`, every destination on every port, Huddle Go's own namespaces, other projects', the nodes, the kube-apiserver, the LAN and the internet included (ADR 0002 3.1, amendment 2026-12-08). Existing rows widen on deploy. Find them first:
+
+```sql
+SELECT p.id, p.slug, p.name, e.created_by, e.created_at
+FROM project_egress e JOIN projects p ON p.id = e.project_id
+WHERE e.kind = 'cluster' ORDER BY e.created_at;
+```
+
+`agents-policy.yaml` is cluster-scoped, so `deploy-dev` cannot apply it. **Between the API deploy and the policy apply, launches (and live policy updates) of projects holding the row are refused by admission**; every other project is unaffected. Apply it right after the dev deploy that ships IMM-3114:
+
+1. From the repository root at that commit, with an admin kubeconfig: `sh scripts/owner/apply-agents-policy.sh dev` (it no longer reads or needs `HUDDLE_PROJECT_NAMESPACES`). Then `kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.status.typeChecking}'` shows no `expressionWarnings`, and `kubectl get validatingadmissionpolicy huddle-go-api-harness-netpols -o jsonpath='{.spec.variables[*].name}'` no longer lists `floorKnownPrefixed`.
+2. Probe what Cilium does with the rule (the ADR's unverified item), from a session of a test project holding the row, each with `curl -m 5 -sS -o /dev/null -w '%{http_code}\n'` (any answer, even an error status, means reachable; a timeout means blocked): the API in `huddle-go-dev` (`http://huddle-go-api.huddle-go-dev.svc.cluster.local/`, port 80, not the hub port every session already reaches), a node address and NodePort (`http://<node ip>:30500/v2/`), the kube-apiserver (`https://<host ip>:6443/version`, with `-k`), a LAN host, and a public host on a port other than 80 and 443. All five should answer. Say on IMM-3114 which did not.
+
 ## Files broker (huddle-go-agents)
 
 The files broker (`cmd/huddle-files`, `docs/files-broker.md`) is one pod, `huddle-files`, in `huddle-go-agents`. It mounts the folder `/data/k8s-nfs/huddle-go-agents` on node-a as `/data`; the `nfs` StorageClass puts every project's files claim in that folder (`project-<id>-files`), so the broker sees all projects and confines each request to one. The API's client for it is `files/brokerclient` (IMM-2425), used once the API's `HUDDLE_FILES_BROKER_URL` and `HUDDLE_FILES_TOKEN` are set, which `api.yaml` now does (IMM-2450), the token optionally until step 5; the files claims moved to `nfs` and ReadWriteMany in IMM-2437 (cutover below).
