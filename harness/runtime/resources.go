@@ -84,9 +84,15 @@ func (r Resources) Check(defaultMemoryLimit string) error {
 
 // IsOutOfMemory reports whether err is a harness exit status for a container
 // the kernel killed for memory: the kube driver words it "kube: harness pod
-// failed: OOMKilled exit 137" (IMM-2619).
+// failed: OOMKilled exit 137" (IMM-2619). An init container killed for memory
+// ("... failed: init harness-cli: OOMKilled exit 137", IMM-3142) is not: the
+// agent never ran, so its memory limit is not the cause.
 func IsOutOfMemory(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "OOMKilled")
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "OOMKilled") && !strings.Contains(s, "failed: init ")
 }
 
 // ErrQuotaExceeded marks a launch the cluster refused for lack of quota

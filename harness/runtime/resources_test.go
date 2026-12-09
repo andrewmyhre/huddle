@@ -44,4 +44,8 @@ func TestIsOutOfMemory(t *testing.T) {
 	if IsOutOfMemory(nil) || IsOutOfMemory(errors.New("kube: harness pod failed: Error exit 1")) {
 		t.Error("a non-OOM exit is out of memory")
 	}
+	// IMM-3142: the init container's OOM is not the agent running out of memory.
+	if IsOutOfMemory(errors.New("kube: harness pod failed: init harness-cli: OOMKilled exit 137")) {
+		t.Error("an init container OOM is classified as the agent's")
+	}
 }
