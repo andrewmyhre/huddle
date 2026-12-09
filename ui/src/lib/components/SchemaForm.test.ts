@@ -156,3 +156,68 @@ describe('storage class option source', () => {
 		await expect(optionLoader({})('other')).rejects.toThrow();
 	});
 });
+
+describe('SchemaForm nested objects (IMM-3151)', () => {
+	const builtinSchema = {
+		type: 'object',
+		properties: {
+			builtin: {
+				type: 'object',
+				description: 'Built-in volumes.',
+				properties: {
+					sessions: {
+						type: 'object',
+						properties: {
+							class: { type: 'string', 'x-options': 'storage-classes' },
+							access_mode: { type: 'string', enum: ['ReadWriteMany', 'ReadWriteOnce'] },
+							size: { type: 'string', examples: ['1Gi'] }
+						}
+					},
+					repos: {
+						type: 'object',
+						properties: { class: { type: 'string', 'x-options': 'storage-classes' }, size: { type: 'string', examples: ['10Gi'] } }
+					},
+					max_size: { type: 'string', examples: ['1Ti'] }
+				}
+			},
+			odd: { type: 'object', properties: { secret: { type: 'string', writeOnly: true } } }
+		}
+	};
+	const mountB = (over: Record<string, unknown> = {}) => {
+		const onsave = vi.fn();
+		render(SchemaForm, { props: { schema: builtinSchema, idPrefix: 'b', label: 'Volumes', onsave, ...over } });
+		return onsave;
+	};
+
+	it('draws fieldsets of typed inputs, prefilled, with placeholders and pickers', async () => {
+		mountB({ optionLoader: vi.fn(async () => items), config: { builtin: { sessions: { class: 'longhorn', size: '2Gi' } } } });
+		const sessions = screen.getByRole('group', { name: 'sessions' });
+		const repos = screen.getByRole('group', { name: 'repos' });
+		await waitFor(() => expect((within(sessions).getByLabelText('class') as HTMLSelectElement).tagName).toBe('SELECT'));
+		expect((within(sessions).getByLabelText('size') as HTMLInputElement).value).toBe('2Gi');
+		expect((within(repos).getByLabelText('size') as HTMLInputElement).placeholder).toBe('10Gi');
+		expect((within(sessions).getByLabelText('access_mode') as HTMLSelectElement).tagName).toBe('SELECT');
+		// a nested object holding a secret keeps the JSON box
+		expect(screen.getByLabelText('odd (JSON)')).toBeTruthy();
+	});
+
+	it('sends only what is set, nested, and omits empty optional values and empty objects', async () => {
+		const onsave = mountB();
+		await fireEvent.input(within(screen.getByRole('group', { name: 'repos' })).getByLabelText('size'), { target: { value: '20Gi' } });
+		await fireEvent.change(within(screen.getByRole('group', { name: 'sessions' })).getByLabelText('access_mode'), { target: { value: 'ReadWriteOnce' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		expect(onsave).toHaveBeenCalledWith({ config: { builtin: { sessions: { access_mode: 'ReadWriteOnce' }, repos: { size: '20Gi' } } } });
+	});
+
+	it('sends no builtin at all when nothing is set', async () => {
+		const onsave = mountB();
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		expect(onsave).toHaveBeenCalledWith({ config: {} });
+	});
+
+	it('shows a server error under the nested input it names', async () => {
+		mountB({ serverError: 'validation failed: /builtin/sessions/size: pattern; /builtin/repos/class: minLength' });
+		expect(within(screen.getByRole('group', { name: 'sessions' })).getByText('This is not in the expected format.')).toBeTruthy();
+		expect(within(screen.getByRole('group', { name: 'repos' })).getByText('This cannot be empty.')).toBeTruthy();
+	});
+});
