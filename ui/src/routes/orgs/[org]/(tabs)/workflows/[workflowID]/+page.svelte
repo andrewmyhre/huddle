@@ -4,7 +4,7 @@
 	import { ApiError, organizationAccess } from '$lib/api';
 	import { getOrgContext } from '$lib/components/orgContext';
 	import { organizationHref } from '$lib/routing';
-	import { workflowsRegistry, workflowStepOptions, type Workflow } from '$lib/api/workflows';
+	import { workflowsRegistry, workflowStepOptions, type Workflow, type WorkflowDeclaredInput } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
 	import { profilesRegistry } from '$lib/api/profiles';
 	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
@@ -61,6 +61,8 @@
 
 	type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; message: string } | { kind: 'ready'; workflow: Workflow };
 	let view: View = $state({ kind: 'loading' });
+	/** The inputs as last saved on this page, so the prompt suggestions follow an edit without a reload. */
+	let savedInputs: WorkflowDeclaredInput[] | null = $state(null);
 
 	onMount(async () => {
 		if (!canRead) return;
@@ -93,11 +95,11 @@
 		<h2>{view.workflow.name}</h2>
 		{#if view.workflow.description}<p class="description">{view.workflow.description}</p>{/if}
 
-		<WorkflowInputs orgID={org.id} workflowID={view.workflow.id} inputs={view.workflow.inputs ?? []} {canManage} />
+		<WorkflowInputs orgID={org.id} workflowID={view.workflow.id} inputs={view.workflow.inputs ?? []} {canManage} onsaved={(saved) => (savedInputs = saved)} />
 
 		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
 			<h3 id="workflow-steps-heading">Steps</h3>
-			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} {loadSkills} {loadProfiles} />
+			<WorkflowEditor orgID={org.id} workflowID={view.workflow.id} {canManage} inputs={savedInputs ?? view.workflow.inputs ?? []} {loadSkills} {loadProfiles} />
 		</section>
 	</div>
 {/if}

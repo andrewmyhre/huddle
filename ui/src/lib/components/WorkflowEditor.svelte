@@ -2,6 +2,7 @@
 	import WorkflowCanvas from '$lib/components/WorkflowCanvas.svelte';
 	import type { NameList } from '$lib/components/NamePicker.svelte';
 	import WorkflowSteps from '$lib/components/WorkflowSteps.svelte';
+	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 
 	/**
 	 * A workflow's steps and links (IMM-3038): the canvas is the default view, and the list editor stays one tap
@@ -12,8 +13,9 @@
 		workflowID,
 		canManage = false,
 		loadSkills = async () => null,
-		loadProfiles = async () => null
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<NameList | null>; loadProfiles?: () => Promise<NameList | null> } = $props();
+		loadProfiles = async () => null,
+		inputs = []
+	}: { orgID: string; workflowID: string; canManage?: boolean; inputs?: WorkflowDeclaredInput[]; loadSkills?: () => Promise<NameList | null>; loadProfiles?: () => Promise<NameList | null> } = $props();
 
 	let view: 'graph' | 'list' = $state('graph');
 </script>
@@ -28,9 +30,9 @@
 		</button>
 	</div>
 	{#if view === 'graph'}
-		<WorkflowCanvas {orgID} {workflowID} {canManage} {loadSkills} {loadProfiles} />
+		<WorkflowCanvas {orgID} {workflowID} {canManage} {inputs} {loadSkills} {loadProfiles} />
 	{:else}
-		<div class="list"><WorkflowSteps {orgID} {workflowID} {canManage} {loadSkills} {loadProfiles} /></div>
+		<div class="list"><WorkflowSteps {orgID} {workflowID} {canManage} {inputs} {loadSkills} {loadProfiles} /></div>
 	{/if}
 </div>
 
