@@ -116,7 +116,7 @@ secret a build step stops with `REGISTRY is empty or the placeholder unset`.
 
 ## Session and project volume storage class (IMM-3134)
 
-Two settings choose the class of the volumes that hold session data:
+Two settings choose the class of the volumes that hold session data. **From IMM-3151 they are seed only:** the first start copies them into the Volumes integration's `builtin` settings (Settings, Integrations, Volumes), which then win; edit them there, no deploy needed. A change applies to claims made after it.
 
 - Project sessions claim: `api.volumes.sessionsStorageClass` (env `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS`), default `longhorn`. Its access mode is `api.volumes.sessionsAccessMode` (env `HUDDLE_VOLUMES_SESSIONS_ACCESS_MODE`), default `ReadWriteMany` (Longhorn serves it through a share-manager pod over NFS, as it does the Claude auth volume), so a project's driver, coder and reviewer sessions can run on different nodes. `ReadWriteOnce` is allowed but attaches the volume to one node at a time.
 - Session repository workspace (`session-<uuid>-repos`): `api.volumes.repoWorkspaceClass` and `repoWorkspaceSize` (env `HUDDLE_REPO_WORKSPACE_CLASS`, `HUDDLE_REPO_WORKSPACE_SIZE`), defaults `longhorn` and `10Gi`. The GitHub integration's global config values `repo_workspace_class` and `repo_workspace_size` win when set.

@@ -39,8 +39,8 @@ const globalSchema = `{
   "client_secret": {"type": "string", "title": "OAuth client secret", "writeOnly": true, "minLength": 8, "maxLength": 512},
   "private_key": {"type": "string", "title": "Private key (PEM)", "writeOnly": true, "maxLength": 8192},
   "webhook_secret": {"type": "string", "title": "Webhook secret", "writeOnly": true, "minLength": 16, "maxLength": 512},
-  "repo_workspace_size": {"type": "string", "title": "Repository workspace size per session (default 10Gi)", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi|Ti)$"},
-  "repo_workspace_class": {"type": "string", "title": "Repository workspace storage class (default: the install default, longhorn)", "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"}
+  "repo_workspace_size": {"type": "string", "title": "Deprecated, ignored once Volumes has its builtin settings: set the repository workspace size in the Volumes integration", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi|Ti)$"},
+  "repo_workspace_class": {"type": "string", "title": "Deprecated, ignored once Volumes has its builtin settings: set the repository workspace class in the Volumes integration", "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"}
  }
 }`
 

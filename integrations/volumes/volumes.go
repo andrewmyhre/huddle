@@ -76,6 +76,8 @@ type Integration struct {
 	// admission says which classes the platform's claim policy admits; nil
 	// means every class is taken as admitted (tests, no cluster).
 	admission Admission
+	// builtinState is the deployment's own built-in settings (builtin.go).
+	builtinState builtinState
 }
 
 // Admission reports the storage classes the platform's admission policy
@@ -171,9 +173,35 @@ const globalSchema = `{
       }
     },
     "org_cap": {"type": "string", "minLength": 1, "examples": ["200Gi"], "description": "The total size of all an organization's volumes, kept ones included, a Kubernetes quantity."},
-    "max_volumes": {"type": "integer", "minimum": 1, "description": "The most volumes one project may hold, kept ones included. Defaults to 10."}
-  },
-  "required": ["enabled", "classes", "org_cap"]
+    "max_volumes": {"type": "integer", "minimum": 1, "description": "The most volumes one project may hold, kept ones included. Defaults to 10."},
+    "builtin": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The built-in volumes every project and session gets. A change applies to claims made after the save; a claim that exists is reused as it is.",
+      "properties": {
+        "sessions": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A project's sessions volume (the agent's own state), mounted at /sessions.",
+          "properties": {
+            "class": {"type": "string", "minLength": 1, "x-options": "storage-classes", "description": "A storage class the platform admits."},
+            "access_mode": {"type": "string", "enum": ["ReadWriteMany", "ReadWriteOnce"], "default": "ReadWriteMany", "description": "ReadWriteMany lets a project's sessions run on different nodes."},
+            "size": {"type": "string", "minLength": 1, "examples": ["1Gi", "5Gi"], "description": "A whole number of bytes such as 1Gi, at most max_size."}
+          }
+        },
+        "repos": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A session's repository workspace, mounted at /repos. It is ReadWriteOnce.",
+          "properties": {
+            "class": {"type": "string", "minLength": 1, "x-options": "storage-classes", "description": "A storage class the platform admits."},
+            "size": {"type": "string", "minLength": 1, "examples": ["10Gi", "20Gi"], "description": "A whole number of bytes such as 10Gi, at most max_size."}
+          }
+        },
+        "max_size": {"type": "string", "minLength": 1, "examples": ["1Ti"], "description": "The largest size a built-in volume may be. Defaults to 1Ti."}
+      }
+    }
+  }
 }`
 
 const projectSchema = `{
@@ -234,6 +262,26 @@ type globalCfg struct {
 	// MaxVolumes is the most volumes one project holds, kept ones included.
 	MaxVolumes int `json:"max_volumes,omitempty"`
 }
+
+// builtinCfg is the stored built-in volume settings (IMM-3151). Every field is
+// optional: a missing one is the seed from the environment, then the code
+// default.
+type builtinCfg struct {
+	Sessions struct {
+		Class      string `json:"class,omitempty"`
+		AccessMode string `json:"access_mode,omitempty"`
+		Size       string `json:"size,omitempty"`
+	} `json:"sessions"`
+	Repos struct {
+		Class string `json:"class,omitempty"`
+		Size  string `json:"size,omitempty"`
+	} `json:"repos"`
+	MaxSize string `json:"max_size,omitempty"`
+}
+
+// DefaultBuiltinMaxSize is the largest built-in volume when the global config
+// sets no max_size: the repository workspace admission policy's own ceiling.
+const DefaultBuiltinMaxSize = "1Ti"
 
 // Defaults for the settings the global config may leave out.
 const (
@@ -297,8 +345,12 @@ func parseGlobal(public map[string]any) (limits, error) {
 		l.maxVols = DefaultMaxVolumes
 	}
 	var err error
-	if l.cap, err = parseQuantity("org_cap", g.OrgCap); err != nil {
-		return limits{}, err
+	// The global config also carries the built-in settings (IMM-3151), so a
+	// config that only sets those is valid and leaves extra volumes off.
+	if g.Enabled || strings.TrimSpace(g.OrgCap) != "" {
+		if l.cap, err = parseQuantity("org_cap", g.OrgCap); err != nil {
+			return limits{}, err
+		}
 	}
 	for _, c := range g.Classes {
 		if _, dup := l.classes[c.Name]; dup {
@@ -344,11 +396,13 @@ func (i *Integration) limits() (limits, bool, error) {
 
 // Validate checks a level's own rules: for global, the sizes and class names;
 // for a project, the names, sizes and that no name is listed twice.
-func (i *Integration) Validate(_ context.Context, level integrations.Level, cfg integrations.Config) error {
+func (i *Integration) Validate(ctx context.Context, level integrations.Level, cfg integrations.Config) error {
 	switch level {
 	case integrations.LevelGlobal:
-		_, err := parseGlobal(cfg.Public)
-		return err
+		if _, err := parseGlobal(cfg.Public); err != nil {
+			return err
+		}
+		return i.validateBuiltin(ctx, cfg.Public)
 	case integrations.LevelProject:
 		vols, err := volsOf(cfg.Public, "volumes")
 		if err != nil {

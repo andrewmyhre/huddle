@@ -133,7 +133,29 @@ type Kube struct {
 	extraClasses map[string]bool
 	// warn reports a volume read the storage view could not make (IMM-3153).
 	warn func(volume string, err error)
+	// builtin, when set, says what a NEW sessions claim and a NEW session
+	// repository workspace are made with (IMM-3151). Nil keeps the claims'
+	// configuration from Config.
+	builtin BuiltinResolver
 }
+
+// Builtin is the settings of the built-in volumes the Volumes integration
+// owns (IMM-3151, ADR 0004 section B): the sessions claim (class, access mode,
+// size) and a session's repository workspace (class, size).
+type Builtin struct {
+	Sessions Volume
+	Repos    SessionRepos
+}
+
+// BuiltinResolver returns the current built-in settings. It is called at every
+// launch that makes a claim, so a saved change applies from the next NEW claim
+// with no restart; an existing claim is reused as it is. false means "no
+// settings", and the Config the Kube was built with applies.
+type BuiltinResolver func() (Builtin, bool)
+
+// SetBuiltin sets where the sessions and repository workspace settings are read
+// from. Call it before the Kube is used.
+func (k *Kube) SetBuiltin(r BuiltinResolver) { k.builtin = r }
 
 // New returns a Provisioner creating claims in namespace through client. It
 // fails on an empty namespace or a size that is not a Kubernetes quantity,
@@ -266,7 +288,11 @@ func (k *Kube) Provision(ctx context.Context, projectID string) error {
 		return ErrProjectID
 	}
 	pvcs := k.client.CoreV1().PersistentVolumeClaims(k.namespace)
-	for _, c := range k.claims(projectID) {
+	claims, err := k.provisionClaims(projectID)
+	if err != nil {
+		return err
+	}
+	for _, c := range claims {
 		_, err := pvcs.Create(ctx, k.object(projectID, c), metav1.CreateOptions{})
 		if err == nil {
 			continue
@@ -282,6 +308,27 @@ func (k *Kube) Provision(ctx context.Context, projectID string) error {
 		}
 	}
 	return nil
+}
+
+// provisionClaims is claims with the sessions claim made as the built-in
+// settings say now (IMM-3151). The settings only decide a claim that does not
+// exist yet: an existing sessions claim is never compared.
+func (k *Kube) provisionClaims(projectID string) ([]claim, error) {
+	cs := k.claims(projectID)
+	if k.builtin == nil {
+		return cs, nil
+	}
+	b, ok := k.builtin()
+	if !ok {
+		return cs, nil
+	}
+	sessions, err := parseVolume("sessions", b.Sessions, DefaultSessionsSize, DefaultSessionsStorageClass)
+	if err != nil {
+		return nil, err
+	}
+	sessions.name = SessionsClaim(projectID)
+	cs[1] = sessions
+	return cs, nil
 }
 
 // checkFiles reads an existing files claim and compares its immutable
