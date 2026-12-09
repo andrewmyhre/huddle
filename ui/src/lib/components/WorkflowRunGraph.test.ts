@@ -86,3 +86,50 @@ describe('WorkflowRunGraph', () => {
 		expect(card('b').querySelectorAll('.end-mark.lit').length).toBe(0);
 	});
 });
+
+describe('WorkflowRunGraph with parallel branches and the new kinds (IMM-3169)', () => {
+	const snap = {
+		...snapshot,
+		steps: [
+			{ id: 'p', name: 'Plan', kind: 'prompt', prompt: 'plan', answers: [] },
+			{ id: 'x', name: 'Build', kind: 'prompt', prompt: 'build', answers: [] },
+			{ id: 'y', name: 'Fan out', kind: 'for_each', call_workflow_name: 'Leaf flow', list_path: 'steps.plan.output', concurrency: 2, answers: [] },
+			{ id: 'j', name: 'Wait', kind: 'join', answers: [] },
+			{ id: 's', name: 'Call', kind: 'sub_workflow', call_workflow_name: 'Other', answers: [] }
+		],
+		links: [
+			{ from_step_id: 'p', to_step_id: 'x' },
+			{ from_step_id: 'p', to_step_id: 'y' },
+			{ from_step_id: 'x', to_step_id: 'j' },
+			{ from_step_id: 'y', to_step_id: 'j' },
+			{ from_step_id: 'j', to_step_id: 's' }
+		]
+	};
+	const showSplit = (status: string, steps: unknown[]) => render(WorkflowRunGraph, { props: { run: { status, snapshot: snap, steps } as any } });
+
+	it('says how many steps run at once, and names them', async () => {
+		showSplit('running', [ex('p', 'finished'), ex('x', 'running'), ex('y', 'running')]);
+		await screen.findByText('Plan');
+		expect(screen.getByTestId('run-parallel').textContent).toBe('2 steps running in parallel: Build, Fan out.');
+		expect(card('x').dataset.runState).toBe('running');
+		expect(card('y').dataset.runState).toBe('running');
+	});
+
+	it('does not claim parallelism for a single running step', async () => {
+		showSplit('running', [ex('p', 'finished'), ex('x', 'running')]);
+		await screen.findByText('Plan');
+		expect(screen.queryByTestId('run-parallel')).toBeNull();
+	});
+
+	it('shows the branch of a step, and a card per kind, with the called workflow on a call step', async () => {
+		showSplit('running', [ex('p', 'finished'), ex('x', 'running')]);
+		await screen.findByText('Plan');
+		expect(card('x').querySelector('[data-branch]')?.textContent).toBe('Branch 1 of 2');
+		expect(card('y').querySelector('[data-branch]')?.textContent).toBe('Branch 2 of 2');
+		expect(card('p').querySelector('[data-branch]')).toBeNull();
+		expect(card('j').dataset.kind).toBe('join');
+		expect(card('y').dataset.kind).toBe('for_each');
+		expect(card('s').dataset.kind).toBe('sub_workflow');
+		expect(card('j').querySelectorAll('[data-node="out"]').length).toBe(1);
+	});
+});

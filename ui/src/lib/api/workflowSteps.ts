@@ -35,8 +35,21 @@ export const ANY_ANSWER = 'Any';
 type Problem = ConstructorParameters<typeof ApiError>[2];
 const problemOf = (error: unknown): Problem => (error && typeof error === 'object' ? (error as Problem) : undefined);
 
+/** What a step is (IMM-3164): fixed when it is created. */
+export type StepKind = NonNullable<WorkflowStep['kind']>;
+
 export interface StepFields {
 	name: string;
+	/** On create only: a patch may repeat the step's own kind but not change it. Omitted is a prompt step. */
+	kind: StepKind;
+	/** sub_workflow and for_each: the workflow to run. On patch null clears it. */
+	call_workflow_id: string | null;
+	/** sub_workflow and for_each: each input of the called workflow mapped to a template. On patch it is the whole new mapping. */
+	input_map: Record<string, string>;
+	/** for_each: the bare path of the list to run over. */
+	list_path: string;
+	/** for_each: how many items run at once, 1 to 4. */
+	concurrency: number;
 	prompt: string;
 	answers: AnswerInput[];
 	skill: string;

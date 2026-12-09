@@ -13,7 +13,7 @@ import type { components, paths } from './openapi';
  * The GET also carries the server's advice on the whole graph (`validation`,
  * `{ok, warnings}`): an unreachable step or a loop with no way out. An output with
  * no link ends the run. The advice never blocks a write. Creating a link
- * for an output that already has one replaces it.
+ * for an output replaces its links, unless `add` is sent: an output may then hold up to 10 links, which all run in parallel.
  */
 export type WorkflowStepLink = components['schemas']['WorkflowStepLink'];
 export type WorkflowValidation = components['schemas']['WorkflowValidation'];
@@ -29,8 +29,11 @@ export interface WorkflowGraphLinks {
 
 export interface WorkflowLinksRegistry {
 	list(): Promise<WorkflowGraphLinks>;
-	/** Links an output: answerID null is Any, toStepID null is End. Replaces the output's link. */
-	set(fromStepID: string, answerID: string | null, toStepID: string | null): Promise<WorkflowStepLink>;
+	/**
+	 * Links an output: answerID null is Any, toStepID null is End. By default it replaces every link of the output;
+	 * with `add` it adds one more target (a parallel split, IMM-3164), 409 if that target is already linked.
+	 */
+	set(fromStepID: string, answerID: string | null, toStepID: string | null, add?: boolean): Promise<WorkflowStepLink>;
 	remove(linkID: string): Promise<void>;
 }
 
@@ -49,8 +52,8 @@ export function workflowLinksRegistry(orgID: string, workflowID: string, client?
 			if (!response.ok || !data) throw fail('GET', response, error);
 			return { links: (data.links ?? []) as WorkflowStepLink[], validation: data.validation as WorkflowValidation };
 		},
-		async set(fromStepID, answerID, toStepID) {
-			const body = { from_step_id: fromStepID, ...(answerID ? { answer_id: answerID } : {}), ...(toStepID ? { to_step_id: toStepID } : {}) };
+		async set(fromStepID, answerID, toStepID, add = false) {
+			const body = { from_step_id: fromStepID, ...(answerID ? { answer_id: answerID } : {}), ...(toStepID ? { to_step_id: toStepID } : {}), ...(add ? { add: true } : {}) };
 			const { data, error, response } = await c.POST(WORKFLOW_LINKS_PATH, { ...ids(), body });
 			if (!response.ok || !data) throw fail('POST', response, error);
 			return data.link as WorkflowStepLink;

@@ -14,6 +14,11 @@ import { ANY_HANDLE } from '$lib/workflowCanvas';
  *   cancelled the latest execution was cancelled
  *
  * A step that ran more than once (a review loop) takes the state of its latest execution and shows its count.
+ *
+ * Parallel branches (IMM-3169, ADR 0005 4.2): several steps may be running at once (`running` lists them), an output
+ * with several links follows all of them, and a step inside a split carries a branch label, worked out from the
+ * snapshot's links alone. Child runs of a sub-workflow or for-each step are NOT derived here: the run read does not
+ * carry them yet (engine issues IMM-3165 to IMM-3167); that is a follow-up.
  */
 export type StepRunState = 'pending' | 'skipped' | 'running' | 'finished' | 'failed' | 'cancelled';
 /** taken: the run followed it; dim: the run decided the step and went elsewhere (or ended); open: not decided yet. */
@@ -30,6 +35,8 @@ export interface StepRunView {
 	sessionID?: string;
 	/** Output handle ids the run chose: an answer's id, or the Any handle. */
 	chosen: string[];
+	/** Which branch of a parallel split the step sits in, such as "Branch 2 of 3"; absent outside any split. */
+	branch?: string;
 }
 
 export interface RunGraphState {
@@ -40,16 +47,54 @@ export interface RunGraphState {
 	start: LinkRunState;
 	/** The run has reached a final status. */
 	ended: boolean;
+	/** The steps whose latest execution is running or pending, in the snapshot's order: several at once means parallel branches are live. */
+	running: string[];
 	/** The outputs (`stepID:handle`) whose explicit "ends the run" link the run ended through. */
 	endedThrough: string[];
 }
 
 export const runEnded = (status: WorkflowRunDetail['status']) => status === 'finished' || status === 'failed' || status === 'cancelled';
 
-/** The link the engine follows out of an execution: the chosen answer's, else Any's. */
-function followed<L extends { from_step_id: string; answer_id?: string; to_step_id?: string }>(links: L[], e: WorkflowRunStep): L | undefined {
+type Linkish = { from_step_id: string; answer_id?: string | null; to_step_id?: string | null };
+
+/** The links the engine follows out of an execution: every link of the chosen answer, else every link of Any (a split follows all of them). */
+function followedAll<L extends Linkish>(links: L[], e: WorkflowRunStep): L[] {
 	const out = links.filter((l) => l.from_step_id === e.step_id);
-	return (e.answer_id ? out.find((l) => l.answer_id === e.answer_id) : undefined) ?? out.find((l) => !l.answer_id);
+	const own = e.answer_id ? out.filter((l) => l.answer_id === e.answer_id) : [];
+	return own.length > 0 ? own : out.filter((l) => !l.answer_id);
+}
+
+/**
+ * The branch label of each step inside a split (ADR 0005 4.2): an output with several step links starts a branch at
+ * each target, in the snapshot's order, and a branch reaches on through the links until a join (which belongs to the
+ * parent). A step in nested splits takes the innermost, the smallest branch that holds it.
+ */
+export function branchLabels(steps: { id: string; kind?: string }[], links: Linkish[]): Record<string, string> {
+	const isJoin = new Set(steps.filter((s) => s.kind === 'join').map((s) => s.id));
+	const best: Record<string, { label: string; size: number }> = {};
+	const outputs = new Map<string, Linkish[]>();
+	for (const l of links) {
+		if (!l.to_step_id) continue;
+		const k = `${l.from_step_id}:${l.answer_id ?? ''}`;
+		outputs.set(k, [...(outputs.get(k) ?? []), l]);
+	}
+	for (const group of outputs.values()) {
+		if (group.length < 2) continue;
+		const source = group[0].from_step_id;
+		group.forEach((first, i) => {
+			const seen = new Set<string>();
+			const todo = [first.to_step_id as string];
+			while (todo.length > 0) {
+				const id = todo.pop() as string;
+				if (seen.has(id) || id === source || isJoin.has(id)) continue;
+				seen.add(id);
+				for (const l of links) if (l.from_step_id === id && l.to_step_id) todo.push(l.to_step_id);
+			}
+			const label = `Branch ${i + 1} of ${group.length}`;
+			for (const id of seen) if (!best[id] || seen.size < best[id].size) best[id] = { label, size: seen.size };
+		});
+	}
+	return Object.fromEntries(Object.entries(best).map(([id, b]) => [id, b.label]));
 }
 
 export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'>): RunGraphState {
@@ -57,11 +102,12 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 	const execs = run.steps ?? [];
 	const links = run.snapshot?.links ?? [];
 	const steps: Record<string, StepRunView> = {};
+	const labels = branchLabels((run.snapshot?.steps ?? []) as { id: string; kind?: string }[], links);
 	for (const s of run.snapshot?.steps ?? []) {
 		const mine = execs.filter((e) => e.step_id === s.id);
 		const last = mine[mine.length - 1];
 		if (!last) {
-			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [] };
+			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [], branch: labels[s.id] };
 			continue;
 		}
 		const state: StepRunState = last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' || (ended && (last.status === 'pending' || last.status === 'running')) ? 'cancelled' : 'running';
@@ -71,7 +117,8 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 			answer: last.answer ?? '',
 			error: last.error ?? '',
 			sessionID: last.session_id || undefined,
-			chosen: [...new Set(mine.filter((e) => e.status === 'finished').map((e) => followed(links, e)?.answer_id || (followed(links, e) ? ANY_HANDLE : e.answer_id || ANY_HANDLE)))]
+			chosen: [...new Set(mine.filter((e) => e.status === 'finished').map((e) => followedAll(links, e)[0]?.answer_id || (followedAll(links, e).length > 0 ? ANY_HANDLE : e.answer_id || ANY_HANDLE)))],
+			branch: labels[s.id]
 		};
 	}
 
@@ -82,16 +129,18 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 	execs.forEach((e, i) => {
 		if (e.status !== 'finished') return;
 		decided.add(e.step_id);
-		const l = followed(links, e);
-		const next = execs[i + 1];
-		if (l && next && l.to_step_id === next.step_id) taken.add(links.indexOf(l));
-		else if (l && !next) pending.add(links.indexOf(l));
-		if (l && !l.to_step_id && ended && i === execs.length - 1) endedThrough.push(`${e.step_id}:${l.answer_id || ANY_HANDLE}`);
+		// Every link a finished step follows is taken once its target has run after it, and open until then.
+		for (const l of followedAll(links, e)) {
+			if (l.to_step_id && execs.slice(i + 1).some((x) => x.step_id === l.to_step_id)) taken.add(links.indexOf(l));
+			else if (l.to_step_id) pending.add(links.indexOf(l));
+			else if (ended) endedThrough.push(`${e.step_id}:${l.answer_id || ANY_HANDLE}`);
+		}
 	});
 	const state = (i: number): LinkRunState => (taken.has(i) ? 'taken' : ended || (decided.has(links[i].from_step_id) && !pending.has(i)) ? 'dim' : 'open');
 	const firstID = run.snapshot?.steps?.[0]?.id;
 	const start: LinkRunState = firstID && execs.some((e) => e.step_id === firstID) ? 'taken' : ended ? 'dim' : 'open';
-	return { steps, links: links.map((_, i) => state(i)), start, ended, endedThrough };
+	const running = (run.snapshot?.steps ?? []).filter((s) => steps[s.id]?.state === 'running').map((s) => s.id);
+	return { steps, links: links.map((_, i) => state(i)), start, ended, running, endedThrough };
 }
 
 /** Plain words for a state, for the card and the list. */

@@ -10,6 +10,10 @@
 	import WorkflowLinkEdge from './WorkflowLinkEdge.svelte';
 	import WorkflowStartNode from './WorkflowStartNode.svelte';
 	import WorkflowStepNode from './WorkflowStepNode.svelte';
+	import WorkflowJoinNode from './WorkflowJoinNode.svelte';
+	import WorkflowSubWorkflowNode from './WorkflowSubWorkflowNode.svelte';
+	import WorkflowForEachNode from './WorkflowForEachNode.svelte';
+	import { kindOf } from '$lib/workflowKinds';
 	import { setCanvasContext, type CanvasContext, type LinkEdgeData, type StartFlowNode, type StepFlowNode } from './workflowCanvasContext';
 
 	/**
@@ -24,7 +28,7 @@
 	let flow: FlowApi | undefined = $state();
 	let nodes: Node[] = $state.raw([]);
 	let edges: Edge[] = $state.raw([]);
-	const nodeTypes = { step: WorkflowStepNode, start: WorkflowStartNode };
+	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, start: WorkflowStartNode };
 	const edgeTypes = { link: WorkflowLinkEdge };
 
 	const graph = $derived(deriveRunGraph(run));
@@ -47,6 +51,7 @@
 		tapRemove: () => {},
 		rename: () => {},
 		openPrompt: () => {},
+		openDetails: () => {},
 		openOutput: () => {},
 		tapOutput: () => {},
 		openNewAnswer: () => {},
@@ -62,7 +67,7 @@
 		const startAt = defaultStartAt(snapSteps[0] ? places[snapSteps[0].id] : undefined);
 		const obstacles: Rect[] = [{ x: startAt.x, y: startAt.y, w: START_W, h: START_H }, ...snapSteps.map((s) => cardRect(s, places[s.id], 0))];
 		const n: Node[] = [{ id: START_ID, type: 'start', position: startAt, data: {}, width: START_W, height: START_H, draggable: false, connectable: false, selectable: false, deletable: false, focusable: false } satisfies StartFlowNode];
-		snapSteps.forEach((s, index) => n.push({ id: s.id, type: 'step', position: places[s.id], data: { step: s, index, warnings: [], run: graph.steps[s.id] }, width: CARD_W, height: cardHeight(s, 0), draggable: false, connectable: false, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode));
+		snapSteps.forEach((s, index) => n.push({ id: s.id, type: kindOf(s), position: places[s.id], data: { step: s, index, warnings: [], callee: (s as { call_workflow_name?: string }).call_workflow_name, run: graph.steps[s.id] }, width: CARD_W, height: cardHeight(s, 0), draggable: false, connectable: false, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode));
 		nodes = n;
 
 		const base = { type: 'link', interactionWidth: 0, selectable: false, deletable: false, focusable: false, ariaRole: 'img' } as const;
@@ -84,6 +89,9 @@
 	});
 </script>
 
+{#if graph.running.length > 1}
+	<p class="parallel" role="status" data-testid="run-parallel">{graph.running.length} steps running in parallel: {graph.running.map((id) => snapSteps.find((x) => x.id === id)?.name ?? 'a step').join(', ')}.</p>
+{/if}
 <div class="viewport" data-testid="run-graph" role="group" aria-label="Graph of the run. The list of step executions below has the same information.">
 	<SvelteFlow
 		bind:nodes
@@ -118,6 +126,10 @@
 </div>
 
 <style>
+	.parallel {
+		margin: 0 0 var(--space-xs, 0.25rem);
+		color: var(--ink-dim);
+	}
 	.viewport {
 		position: relative;
 		overflow: hidden;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveRunGraph } from './workflowRunState';
+import { branchLabels, deriveRunGraph } from './workflowRunState';
 
 const A = 'step-a';
 const B = 'step-b';
@@ -103,5 +103,67 @@ describe('deriveRunGraph', () => {
 		const snap = { steps: snapshot.steps, links: [{ from_step_id: A, answer_id: ok }] };
 		const g = deriveRunGraph({ status: 'finished', snapshot: snap, steps: [ex(A, 'finished', { answer: 'ok', answer_id: ok })] } as any);
 		expect(g.endedThrough).toEqual([`${A}:${ok}`]);
+	});
+});
+
+describe('parallel branches (IMM-3169)', () => {
+	// Plan splits on Any into Build and Docs, which both meet at Wait; Wait goes on to Ship.
+	const split = {
+		steps: [
+			{ id: 'plan', name: 'Plan', answers: [] },
+			{ id: 'build', name: 'Build', answers: [] },
+			{ id: 'docs', name: 'Docs', answers: [] },
+			{ id: 'wait', name: 'Wait', kind: 'join', answers: [] },
+			{ id: 'ship', name: 'Ship', answers: [] }
+		],
+		links: [
+			{ from_step_id: 'plan', to_step_id: 'build' },
+			{ from_step_id: 'plan', to_step_id: 'docs' },
+			{ from_step_id: 'build', to_step_id: 'wait' },
+			{ from_step_id: 'docs', to_step_id: 'wait' },
+			{ from_step_id: 'wait', to_step_id: 'ship' }
+		]
+	};
+	const runOf = (status: string, steps: unknown[]) => ({ status, snapshot: split, steps }) as any;
+
+	it('labels the steps of each branch, and leaves the join and what follows it to the parent', () => {
+		expect(branchLabels(split.steps, split.links)).toEqual({ build: 'Branch 1 of 2', docs: 'Branch 2 of 2' });
+		const g = deriveRunGraph(runOf('running', [ex('plan', 'finished')]));
+		expect(g.steps.build.branch).toBe('Branch 1 of 2');
+		expect(g.steps.plan.branch).toBeUndefined();
+		expect(g.steps.wait.branch).toBeUndefined();
+	});
+
+	it('shows several steps running at once, and takes every link of the split', () => {
+		const g = deriveRunGraph(runOf('running', [ex('plan', 'finished'), ex('build', 'running'), ex('docs', 'running')]));
+		expect(g.running).toEqual(['build', 'docs']);
+		expect(g.links.slice(0, 2)).toEqual(['taken', 'taken']);
+		// Neither branch has finished, so the links into the join are still open.
+		expect(g.links.slice(2)).toEqual(['open', 'open', 'open']);
+	});
+
+	it('keeps a finished branch taken while its sibling still runs', () => {
+		const g = deriveRunGraph(runOf('running', [ex('plan', 'finished'), ex('build', 'finished'), ex('docs', 'running')]));
+		expect(g.running).toEqual(['docs']);
+		expect(g.steps.build.state).toBe('finished');
+		expect(g.links[2]).toBe('open');
+	});
+
+	it('numbers branches from the snapshot order of the output’s links', () => {
+		const answers = [{ id: 'ok', label: 'ok', condition: '' }];
+		const steps = [{ id: 'a', answers }, { id: 'b', answers: [] }, { id: 'c', answers: [] }, { id: 'd', answers: [] }];
+		const links = [{ from_step_id: 'a', answer_id: 'ok', to_step_id: 'b' }, { from_step_id: 'a', answer_id: 'ok', to_step_id: 'c' }, { from_step_id: 'a', answer_id: 'ok', to_step_id: 'd' }, { from_step_id: 'b', to_step_id: 'a' }];
+		expect(branchLabels(steps, links)).toEqual({ b: 'Branch 1 of 3', c: 'Branch 2 of 3', d: 'Branch 3 of 3' });
+	});
+
+	it('gives a step in nested splits its innermost branch', () => {
+		const steps = ['r', 'x', 'y', 'p', 'q'].map((id) => ({ id }));
+		const links = [
+			{ from_step_id: 'r', to_step_id: 'x' },
+			{ from_step_id: 'r', to_step_id: 'y' },
+			{ from_step_id: 'x', to_step_id: 'p' },
+			{ from_step_id: 'x', to_step_id: 'q' }
+		];
+		expect(branchLabels(steps, links)).toEqual({ x: 'Branch 1 of 2', y: 'Branch 2 of 2', p: 'Branch 1 of 2', q: 'Branch 2 of 2' });
 	});
 });
