@@ -15,6 +15,7 @@
 	import StateIcon from '$lib/components/StateIcon.svelte';
 	import { DEFAULT_ROW_FIELDS, type RowField } from '$lib/sessionViewOptions.svelte';
 	import type { SessionSelection } from '$lib/sessionSelection.svelte';
+	import { groupByRun, runHeading, runHref } from '$lib/workflowSessionGroups';
 
 	/**
 	 * The sessions list in the left pane (IMM-2939, from the Sessions accordion of IMM-2846): the caller's active
@@ -119,6 +120,8 @@
 		return fields.includes('branch') ? (r.branch ?? '') : '';
 	}
 	const picking = $derived(!!selection?.on);
+	// A workflow run's step sessions sit under one line with the run's name and status (IMM-3173).
+	const entries = $derived(groupByRun(rows));
 	// Projects with a queued session among the rows, once each, where the caller may delete (IMM-2449).
 	const queuedIn = $derived.by(() => {
 		const seen = new Map<string, { id: string; name: string; org: string }>();
@@ -166,44 +169,59 @@
 			{/each}
 		</ul>
 	{/if}
+	{#snippet sessionRow(r: DashboardSession)}
+		{@const label = `${r.title || 'Untitled'} - ${r.project.name}`}
+		{@const why = picking ? (reasonFor?.(r) ?? null) : null}
+		{@const line2 = details(r)}
+		{@const branch = branchOf(r)}
+		<li data-id={r.id} data-state={sessionState(r)} class:picking>
+			{#if picking}
+				<label class="pick" title={why ?? undefined}>
+					<input type="checkbox" checked={!!selection?.picked[r.id] && !why} disabled={!!why} aria-label="Select {r.title || 'Untitled'}" onchange={(e) => selection!.pick(r.id, e.currentTarget.checked)} />
+				</label>
+			{/if}
+			<a class="row" data-acc-item href={hrefOf(r.id)} aria-current={r.id === selectedID ? 'true' : undefined} onclick={(e) => onRowClick(e, r)}>
+				<span class="pip" role="img" aria-label={sessionStateText(r)}>{#if sessionState(r) === 'working' || sessionState(r) === 'starting'}<StateIcon state="running" size={12} stroke={3} />{/if}</span>
+				<span class="text">
+					<span class="line1" title={label}><span class="name">{r.title || 'Untitled'}</span></span>
+					{#if line2 || branch}
+						<span class="line2">
+							{#if line2}<span class="orgname" data-testid="row-details">{line2}</span>{/if}
+							{#if branch}<span class="branch" data-testid="row-branch" title={branch}>{branch}</span>{/if}
+						</span>
+					{/if}
+				</span>
+				<span class="when" data-testid="row-time">{formatSince(r.updated_at, now)}</span>
+				<SharedGlyph count={r.participant_count} />
+			</a>
+			<!-- Outside the row's link: a link may not nest in a link (IMM-2954). -->
+			{#if r.parent_session_id}
+				{@const parent = rows.find((x) => x.id === r.parent_session_id)}
+				<span class="prline subof" data-testid="row-sub-agent-of">sub-agent of <a href={hrefOf(r.parent_session_id)}>{parent ? parent.title || 'Untitled' : 'its parent session'}</a></span>
+			{/if}
+			{#if r.pull_request}<span class="prline"><PullRequestChip pr={r.pull_request} /></span>{/if}
+		</li>
+	{/snippet}
 	{#if !loaded}
 		<p class="dim" role="status">Loading sessions…</p>
 	{:else if rows.length === 0}
 		<p class="dim">{empty}</p>
 	{:else}
 		<ul class="rows" data-testid="sessions-rows">
-			{#each rows as r (r.id)}
-				{@const label = `${r.title || 'Untitled'} - ${r.project.name}`}
-				{@const why = picking ? (reasonFor?.(r) ?? null) : null}
-				{@const line2 = details(r)}
-				{@const branch = branchOf(r)}
-				<li data-id={r.id} data-state={sessionState(r)} class:picking>
-					{#if picking}
-						<label class="pick" title={why ?? undefined}>
-							<input type="checkbox" checked={!!selection?.picked[r.id] && !why} disabled={!!why} aria-label="Select {r.title || 'Untitled'}" onchange={(e) => selection!.pick(r.id, e.currentTarget.checked)} />
-						</label>
-					{/if}
-					<a class="row" data-acc-item href={hrefOf(r.id)} aria-current={r.id === selectedID ? 'true' : undefined} onclick={(e) => onRowClick(e, r)}>
-						<span class="pip" role="img" aria-label={sessionStateText(r)}>{#if sessionState(r) === 'working' || sessionState(r) === 'starting'}<StateIcon state="running" size={12} stroke={3} />{/if}</span>
-						<span class="text">
-							<span class="line1" title={label}><span class="name">{r.title || 'Untitled'}</span></span>
-							{#if line2 || branch}
-								<span class="line2">
-									{#if line2}<span class="orgname" data-testid="row-details">{line2}</span>{/if}
-									{#if branch}<span class="branch" data-testid="row-branch" title={branch}>{branch}</span>{/if}
-								</span>
-							{/if}
-						</span>
-						<span class="when" data-testid="row-time">{formatSince(r.updated_at, now)}</span>
-						<SharedGlyph count={r.participant_count} />
-					</a>
-					<!-- Outside the row's link: a link may not nest in a link (IMM-2954). -->
-					{#if r.parent_session_id}
-						{@const parent = rows.find((x) => x.id === r.parent_session_id)}
-						<span class="prline subof" data-testid="row-sub-agent-of">sub-agent of <a href={hrefOf(r.parent_session_id)}>{parent ? parent.title || 'Untitled' : 'its parent session'}</a></span>
-					{/if}
-					{#if r.pull_request}<span class="prline"><PullRequestChip pr={r.pull_request} /></span>{/if}
-				</li>
+			{#each entries as e (e.kind === 'run' ? `run-${e.run.run_id}` : e.row.id)}
+				{#if e.kind === 'run'}
+					{@const head = e.rows[0]}
+					<li class="run" data-run={e.run.run_id}>
+						<a class="runhead" data-acc-item data-testid="run-heading" href={runHref(e.run, { slug: head.project.slug, organization_slug: head.organization.slug })} title="Open the run">{runHeading(e.run)}</a>
+						<ul class="steps" aria-label="Steps of {e.run.workflow_name}">
+							{#each e.rows as r (r.id)}
+								{@render sessionRow(r)}
+							{/each}
+						</ul>
+					</li>
+				{:else}
+					{@render sessionRow(e.row)}
+				{/if}
 			{/each}
 		</ul>
 	{/if}
@@ -270,6 +288,24 @@
 		display: grid;
 		gap: 0.1rem;
 		min-width: 0;
+	}
+
+	/* A workflow run's line and its step sessions beneath it, indented (IMM-3173). */
+	.runhead {
+		display: block;
+		min-height: var(--touch, 44px);
+		padding: 0.6rem 0.75rem 0.1rem;
+		font-weight: var(--font-semibold);
+		color: var(--ink);
+		overflow-wrap: anywhere;
+	}
+
+	.steps {
+		display: grid;
+		gap: 0.25rem;
+		margin-left: 1rem;
+		padding-left: 0.5rem;
+		border-left: var(--edge-control) solid var(--border);
 	}
 
 	/* The pull request chip (IMM-2954), under the row, in line with its text. */

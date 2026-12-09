@@ -5669,6 +5669,8 @@ export interface components {
             updated_at: string;
             /** @description The root agent holds an unanswered permission prompt or question. A sub-agent's are on its sub_agents row. Only a conversation in flight on this server can be waiting; never while lost, when nothing can answer it. */
             waiting: boolean;
+            /** @description IMM-3173. The workflow run the session is a step of: absent for an ordinary session, and for a caller who does not hold WorkflowRuns: Read in the session's project. */
+            workflow_run?: components["schemas"]["SessionWorkflowRun"];
         };
         ActivityStateCounts: {
             /**
@@ -6193,6 +6195,8 @@ export interface components {
              * @description When the status last changed; the list is ordered by it.
              */
             updated_at: string;
+            /** @description IMM-3173. Present on the project listing only, for a session that is a step of a workflow run, and only when the caller holds WorkflowRuns: Read in the project; absent otherwise, so a caller who cannot read runs sees an ordinary session. */
+            workflow_run?: components["schemas"]["SessionWorkflowRun"];
         };
         ConversationAttachment: {
             /** @description The type the caller gave; absent when none was. */
@@ -9223,6 +9227,27 @@ export interface components {
             state?: "open" | "closed" | "merged";
             /** @description https://github.com/<owner>/<name>/pull/<number>. */
             url: string;
+        };
+        SessionWorkflowRun: {
+            /**
+             * Format: uuid
+             * @description The run the session is a step of. Its page is the run's own.
+             */
+            run_id: string;
+            /**
+             * Format: int64
+             * @description The step's place in the run, 0-based, in the order the steps ran: the order of the steps under the run's line.
+             */
+            seq: number;
+            /**
+             * @description The run's status.
+             * @enum {string}
+             */
+            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            /** @description The step the session runs, as the run's snapshot names it. */
+            step_name: string;
+            /** @description The workflow's name when the run started (a run keeps it after the workflow is renamed or deleted). */
+            workflow_name: string;
         };
         SessionsRouteAlwaysAllowInputBody: {
             /** @description The request's suggestion to store, by id, from its always_allow options. Empty stores the rule built from the call (the option whose suggestion_id is empty). No other rule can be sent: the rule is the server's, not the client's. */

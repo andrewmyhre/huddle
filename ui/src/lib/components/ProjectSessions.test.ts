@@ -366,3 +366,26 @@ describe('an idle session whose last turn failed (IMM-2867)', () => {
 		expect(rowText('Delta')).not.toContain('last turn failed');
 	});
 });
+
+describe('workflow step sessions (IMM-3173)', () => {
+	const stepOf = (id: string, seq: number, title: string): Session =>
+		({ ...conv(id, 'idle', title), workflow_run: { run_id: 'run-1', workflow_name: 'Issue flow', status: 'running', step_name: `s${seq}`, seq } }) as Session;
+
+	it('groups a run under a line with its name and status, linking to the run, steps in run order', async () => {
+		vi.mocked(listSessionPage).mockResolvedValue({ sessions: [stepOf(B, 1, 'Second'), conv(C, 'idle', 'Ordinary'), stepOf(A, 0, 'First')] });
+		render(ProjectSessions, { project });
+		const head = await screen.findByTestId('run-heading');
+		expect(head.textContent).toBe('Issue flow - Running');
+		expect(head.getAttribute('href')).toBe('/projects/research?tab=workflows&run=run-1&org=default');
+		const group = head.closest('li')!;
+		expect(group.textContent!.indexOf('First')).toBeLessThan(group.textContent!.indexOf('Second'));
+		expect(group.textContent).not.toContain('Ordinary');
+	});
+
+	it('lists a session without workflow_run as an ordinary row', async () => {
+		vi.mocked(listSessionPage).mockResolvedValue({ sessions: [conv(A, 'idle', 'Alpha')] });
+		render(ProjectSessions, { project });
+		await screen.findByText('Alpha');
+		expect(screen.queryByTestId('run-heading')).toBeNull();
+	});
+});

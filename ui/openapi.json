@@ -229,6 +229,10 @@
           "waiting": {
             "description": "The root agent holds an unanswered permission prompt or question. A sub-agent's are on its sub_agents row. Only a conversation in flight on this server can be waiting; never while lost, when nothing can answer it.",
             "type": "boolean"
+          },
+          "workflow_run": {
+            "$ref": "#/components/schemas/SessionWorkflowRun",
+            "description": "IMM-3173. The workflow run the session is a step of: absent for an ordinary session, and for a caller who does not hold WorkflowRuns: Read in the session's project."
           }
         },
         "required": [
@@ -1431,6 +1435,10 @@
             "description": "When the status last changed; the list is ordered by it.",
             "format": "date-time",
             "type": "string"
+          },
+          "workflow_run": {
+            "$ref": "#/components/schemas/SessionWorkflowRun",
+            "description": "IMM-3173. Present on the project listing only, for a session that is a step of a workflow run, and only when the caller holds WorkflowRuns: Read in the project; absent otherwise, so a caller who cannot read runs sees an ordinary session."
           }
         },
         "required": [
@@ -9537,6 +9545,48 @@
           "number",
           "url",
           "repository"
+        ],
+        "type": "object"
+      },
+      "SessionWorkflowRun": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "description": "The run the session is a step of. Its page is the run's own.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "seq": {
+            "description": "The step's place in the run, 0-based, in the order the steps ran: the order of the steps under the run's line.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "description": "The run's status.",
+            "enum": [
+              "pending",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "step_name": {
+            "description": "The step the session runs, as the run's snapshot names it.",
+            "type": "string"
+          },
+          "workflow_name": {
+            "description": "The workflow's name when the run started (a run keeps it after the workflow is renamed or deleted).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "workflow_name",
+          "status",
+          "step_name",
+          "seq"
         ],
         "type": "object"
       },

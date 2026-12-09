@@ -58,6 +58,10 @@ storage-specific lives in `server/lab.go`, `server/labrun.go` and `server/labenv
 writes through a small `sessionStore` interface that `*sqlc.Queries`
 satisfies. The HTTP handlers are in `server/sessions.go` (below).
 
+## Workflow step sessions in the lists (IMM-3173)
+
+Both the project listing (`GET .../conversations`, `Conversation.workflow_run`) and the Activity listing (`ActivitySession.workflow_run`) say which workflow run a session is a step of: `run_id`, `workflow_name`, `status` (the run's), `step_name` and `seq`. It is one extra read for the page (`ListSessionWorkflowRuns`), made only when the caller is a signed-in person, and filled only for sessions in a project where they hold `WorkflowRuns: Read`; otherwise the field is absent. The UI groups such rows under a line with the workflow name and run status that links to the run. See `docs/workflows.md`.
+
 ## Statuses
 
 | status | when |
