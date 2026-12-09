@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	"github.com/andrewmyhre/huddle/integrations"
+	"github.com/andrewmyhre/huddle/integrations/github"
 	intvolumes "github.com/andrewmyhre/huddle/integrations/volumes"
 	"github.com/andrewmyhre/huddle/secretbox"
 	kv "github.com/andrewmyhre/huddle/volumes"
@@ -36,8 +37,14 @@ func newSeedRig(t *testing.T, env map[string]string) (*InstallIntegrationsAPI, *
 	if err := reg.Register(k); err != nil {
 		t.Fatal(err)
 	}
+	if err := reg.Register(github.New()); err != nil {
+		t.Fatal(err)
+	}
 	global = integrations.LoadGlobal(context.Background(), reg, func(k string) string { return env[k] }, func(string) ([]byte, error) { return nil, http.ErrMissingFile })
-	return NewInstallIntegrationsAPI(pool, box, reg, global, "", zap.NewNop()), global, sqlc.New(pool)
+	api := NewInstallIntegrationsAPI(pool, box, reg, global, "", zap.NewNop())
+	// Startup order: Load settles legacy rows and stores the environment's seeds first.
+	api.Load(context.Background())
+	return api, global, sqlc.New(pool)
 }
 
 var seedBuiltin = map[string]any{
@@ -57,7 +64,7 @@ func TestSeedVolumesBuiltinCreatesTheRowWhenThereIsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub, _ := publicOf(row.Config)
-	if !intvolumes.HasBuiltin(pub) || row.UpdatedBy != BuiltinSeedActor {
+	if !intvolumes.HasBuiltin(pub) || row.UpdatedBy != systemSeedActor || row.Source != installSourceSeed {
 		t.Errorf("row = %s by %q", row.Config, row.UpdatedBy)
 	}
 	if cfg, ok := global.Config(intvolumes.Kind); !ok || !intvolumes.HasBuiltin(cfg.Public) {
@@ -82,7 +89,7 @@ func TestSeedVolumesBuiltinKeepsAnExistingRow(t *testing.T) {
 	a, _, q := newSeedRig(t, nil)
 	ctx := context.Background()
 	existing := `{"enabled":true,"classes":[{"name":"longhorn","largest":"20Gi"}],"org_cap":"50Gi"}`
-	if _, err := q.UpsertInstallIntegration(ctx, sqlc.UpsertInstallIntegrationParams{Kind: integrations.KindVolumes, Config: []byte(existing), SecretsVersion: integrationSecretsVersion, UpdatedBy: "admin"}); err != nil {
+	if _, err := q.UpsertInstallIntegration(ctx, sqlc.UpsertInstallIntegrationParams{Kind: integrations.KindVolumes, Config: []byte(existing), SecretsVersion: integrationSecretsVersion, UpdatedBy: "admin", Source: installSourceUI}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := a.SeedVolumesBuiltin(ctx, seedBuiltin); err != nil || got != SeedWritten {
@@ -94,8 +101,8 @@ func TestSeedVolumesBuiltinKeepsAnExistingRow(t *testing.T) {
 	if pub["org_cap"] != "50Gi" || pub["enabled"] != true || !intvolumes.HasBuiltin(pub) {
 		t.Errorf("config = %s", row.Config)
 	}
-	if row.UpdatedBy != "admin" {
-		t.Errorf("updated_by = %q, the seed must not take over an Admin's row", row.UpdatedBy)
+	if row.UpdatedBy != "admin" || row.Source != installSourceUI {
+		t.Errorf("updated_by = %q, source = %q, the seed must not take over an Admin's row", row.UpdatedBy, row.Source)
 	}
 }
 
@@ -112,14 +119,40 @@ func TestSeedVolumesBuiltinRefusesAnInvalidSeed(t *testing.T) {
 	}
 }
 
-// While the environment supplies the kind nothing can be written.
-func TestSeedVolumesBuiltinIsLeftToTheEnvironment(t *testing.T) {
+// An environment value is stored as a seed row by Load first; the builtin is
+// added to it and nothing else in it changes.
+func TestSeedVolumesBuiltinAddsToTheEnvironmentsSeedRow(t *testing.T) {
 	a, _, q := newSeedRig(t, map[string]string{integrations.EnvName(integrations.KindVolumes, "CONFIG"): `{"enabled":false}`})
 	got, err := a.SeedVolumesBuiltin(context.Background(), seedBuiltin)
-	if err != nil || got != SeedSetByDeployment {
+	if err != nil || got != SeedWritten {
 		t.Fatalf("outcome = %q, err = %v", got, err)
 	}
-	if _, err := q.GetInstallIntegration(context.Background(), integrations.KindVolumes); err == nil {
-		t.Error("a row was written while the deployment supplies the kind")
+	row, _ := q.GetInstallIntegration(context.Background(), integrations.KindVolumes)
+	var pub map[string]any
+	_ = json.Unmarshal(row.Config, &pub)
+	if pub["enabled"] != false || !intvolumes.HasBuiltin(pub) || row.Source != installSourceSeed {
+		t.Errorf("config = %s, source = %s", row.Config, row.Source)
+	}
+}
+
+// The GitHub row loses repo_workspace_* in the same seed, and keeps the rest.
+func TestSeedVolumesBuiltinStripsTheGitHubKeys(t *testing.T) {
+	a, _, q := newSeedRig(t, nil)
+	ctx := context.Background()
+	cfg := `{"app_id":"1","repo_workspace_size":"5Gi","repo_workspace_class":"nfs"}`
+	if _, err := q.UpsertInstallIntegration(ctx, sqlc.UpsertInstallIntegrationParams{Kind: integrations.KindGitHub, Config: []byte(cfg), SecretsVersion: integrationSecretsVersion, UpdatedBy: "admin", Source: installSourceUI}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.SeedVolumesBuiltin(ctx, seedBuiltin); err != nil || got != SeedWritten {
+		t.Fatalf("outcome = %q, err = %v", got, err)
+	}
+	row, _ := q.GetInstallIntegration(ctx, integrations.KindGitHub)
+	var pub map[string]any
+	_ = json.Unmarshal(row.Config, &pub)
+	if _, ok := pub["repo_workspace_size"]; ok || pub["app_id"] != "1" || row.UpdatedBy != "admin" {
+		t.Errorf("github config = %s by %q", row.Config, row.UpdatedBy)
+	}
+	if _, ok := pub["repo_workspace_class"]; ok {
+		t.Error("repo_workspace_class was not removed")
 	}
 }

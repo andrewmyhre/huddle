@@ -72,10 +72,8 @@ func startBuiltinVolumes(ctx context.Context, cfg settings.Config, kinds *integr
 	case err != nil:
 		log.Warn("the built-in volume settings were not seeded; the environment's values stay in use", zap.Error(err))
 	case outcome == server.SeedWritten:
-		log.Info("built-in volume settings seeded from the environment; edit them in Settings, Integrations, Volumes (the HUDDLE_VOLUMES_SESSIONS_* and HUDDLE_REPO_WORKSPACE_* values are now seed only)")
+		log.Info("built-in volume settings seeded from the environment; edit them in Settings, Integrations, Volumes (the HUDDLE_VOLUMES_SESSIONS_* and HUDDLE_REPO_WORKSPACE_* values are now seed only, and the GitHub repo_workspace_* keys were moved out of its stored config)")
 	case outcome == server.SeedPresent:
 		log.Info("built-in volume settings come from Settings, Integrations, Volumes; the HUDDLE_VOLUMES_SESSIONS_* and HUDDLE_REPO_WORKSPACE_* values are ignored")
-	case outcome == server.SeedSetByDeployment:
-		log.Warn("the deployment supplies the Volumes global config, so the built-in volume settings cannot be stored: the environment's values stay in use (a builtin in HUDDLE_INTEGRATION_VOLUMES_CONFIG wins)")
 	}
 }
