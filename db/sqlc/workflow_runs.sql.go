@@ -178,6 +178,59 @@ func (q *Queries) InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunPa
 	return i, err
 }
 
+const listSessionWorkflowRuns = `-- name: ListSessionWorkflowRuns :many
+SELECT DISTINCT ON (st.session_id) st.session_id, s.project_id, r.id AS run_id, r.workflow_name,
+    r.status AS run_status, st.step_name, st.seq
+FROM workflow_run_steps st
+JOIN workflow_runs r ON r.id = st.run_id
+JOIN sessions s ON s.id = st.session_id AND s.project_id = r.project_id
+WHERE st.session_id = ANY($1::uuid[])
+ORDER BY st.session_id, st.seq DESC
+`
+
+type ListSessionWorkflowRunsRow struct {
+	SessionID    pgtype.UUID
+	ProjectID    pgtype.UUID
+	RunID        pgtype.UUID
+	WorkflowName string
+	RunStatus    string
+	StepName     string
+	Seq          int32
+}
+
+// IMM-3173: the workflow run each of ids is a step session of, one row at most
+// per session (the latest execution that used it), for the sessions lists. The
+// run must be in the session's own project. Whether the caller may read runs is
+// the handler's check, per project: this returns the project id to check.
+// Served by workflow_run_steps_session.
+func (q *Queries) ListSessionWorkflowRuns(ctx context.Context, ids []pgtype.UUID) ([]ListSessionWorkflowRunsRow, error) {
+	rows, err := q.db.Query(ctx, listSessionWorkflowRuns, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionWorkflowRunsRow
+	for rows.Next() {
+		var i ListSessionWorkflowRunsRow
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.ProjectID,
+			&i.RunID,
+			&i.WorkflowName,
+			&i.RunStatus,
+			&i.StepName,
+			&i.Seq,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkflowRunSteps = `-- name: ListWorkflowRunSteps :many
 SELECT s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at FROM workflow_run_steps s
 WHERE s.run_id = $1

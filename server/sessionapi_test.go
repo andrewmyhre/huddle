@@ -72,6 +72,8 @@ type memConvDB struct {
 	failBranches bool
 	// pullRequests are what ListSessionPullRequests answers by session (IMM-2954).
 	pullRequests map[pgtype.UUID]sqlc.ListSessionPullRequestsRow
+	// workflowRuns are what ListSessionWorkflowRuns answers by session (IMM-3173).
+	workflowRuns map[pgtype.UUID]sqlc.ListSessionWorkflowRunsRow
 	reportedPRs  map[pgtype.UUID]sqlc.SetSessionPullRequestParams
 	// failBranchWrite fails SetSessionBranch.
 	failBranchWrite bool
@@ -2367,4 +2369,17 @@ func (m *memConvDB) ProjectSettingsChangedAt(_ context.Context, _ sqlc.ProjectSe
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return pgtype.Timestamptz{Time: m.settingsChangedAt, Valid: !m.settingsChangedAt.IsZero()}, nil
+}
+
+// ListSessionWorkflowRuns answers the rows a test set for ids (IMM-3173).
+func (m *memConvDB) ListSessionWorkflowRuns(_ context.Context, ids []pgtype.UUID) ([]sqlc.ListSessionWorkflowRunsRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []sqlc.ListSessionWorkflowRunsRow
+	for _, id := range ids {
+		if r, ok := m.workflowRuns[id]; ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }

@@ -249,6 +249,13 @@ func (a *SessionAPI) Activity(ctx context.Context, in *ListActivityInput) (*List
 		for i := range out.Body.Sessions {
 			out.Body.Sessions[i].PullRequest = prs[out.Body.Sessions[i].ID]
 		}
+		runs, err := a.workflowRunsOf(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out.Body.Sessions {
+			out.Body.Sessions[i].WorkflowRun = runs[out.Body.Sessions[i].ID]
+		}
 		links, err := a.q.ListSessionParentLinks(ctx, ids)
 		if err != nil {
 			return nil, a.internal(ctx, "list session parent links", err)
@@ -869,6 +876,7 @@ type ActivitySession struct {
 	ParentToolCallID     *string             `json:"parent_tool_call_id,omitempty" required:"false" doc:"IMM-2652. The tool call of the parent's that started this one. Absent on a root session, and on a child whose starter recorded none."`
 	BackgroundTasks      []BackgroundTask    `json:"background_tasks,omitempty" required:"false" doc:"IMM-2926. The root agent's live background tasks: shell commands, monitors, workflows and background sub-agents, with a kind each. Absent when none is live and while the session is lost, stopping or not in flight on this server. A session that is idle with some is waiting on them: the UI says so and sorts it with the working sessions. sub_agents still lists sub-agents only; a shell task is no openable session."`
 	PullRequest          *SessionPullRequest `json:"pull_request,omitempty" required:"false" doc:"IMM-2954. The same value as the session's own read."`
+	WorkflowRun          *SessionWorkflowRun `json:"workflow_run,omitempty" required:"false" doc:"IMM-3173. The workflow run the session is a step of: absent for an ordinary session, and for a caller who does not hold WorkflowRuns: Read in the session's project."`
 	Branch               string              `json:"branch,omitempty" required:"false" doc:"IMM-2952. The git branch the session's workspace is on, as its harness last reported it; the same value as the session's own read. Absent when it has none or has not reported."`
 	Depth                int                 `json:"depth,omitempty" required:"false" doc:"IMM-2652. How many parents are above this session: absent (0) on a root, 1 on a child of a root, 2 on its child."`
 }

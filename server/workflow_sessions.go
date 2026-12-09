@@ -223,6 +223,8 @@ func (s *SessionStepRunner) NoticeStep(ctx context.Context, session pgtype.UUID,
 	if err != nil {
 		return
 	}
+	// A notice marks a change of the run (a step began, the run ended): wake the lists that group by run status (IMM-3173).
+	defer s.api.listingChanged(row.ProjectID)
 	if r := s.api.runner.activeSession(uuidString(session)); r != nil {
 		r.notice(n.scrubbed(r.scrub))
 		return

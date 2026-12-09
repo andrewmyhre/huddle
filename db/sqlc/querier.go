@@ -1334,6 +1334,12 @@ type Querier interface {
 	// when it is the very pull request the branch names. Its state is '' when no
 	// webhook has delivered it.
 	ListSessionPullRequests(ctx context.Context, ids []pgtype.UUID) ([]ListSessionPullRequestsRow, error)
+	// IMM-3173: the workflow run each of ids is a step session of, one row at most
+	// per session (the latest execution that used it), for the sessions lists. The
+	// run must be in the session's own project. Whether the caller may read runs is
+	// the handler's check, per project: this returns the project id to check.
+	// Served by workflow_run_steps_session.
+	ListSessionWorkflowRuns(ctx context.Context, ids []pgtype.UUID) ([]ListSessionWorkflowRunsRow, error)
 	// Newest first by updated_at; ties on updated_at order by id so pages are
 	// stable. A non-null created_by lists only that creator's sessions
 	// (a caller with ReadOwn only, IMM-2149), filtered before the page is cut.

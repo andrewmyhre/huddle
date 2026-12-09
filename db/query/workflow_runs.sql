@@ -61,3 +61,17 @@ RETURNING *;
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
 WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running')
   AND run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id));
+
+-- name: ListSessionWorkflowRuns :many
+-- IMM-3173: the workflow run each of ids is a step session of, one row at most
+-- per session (the latest execution that used it), for the sessions lists. The
+-- run must be in the session's own project. Whether the caller may read runs is
+-- the handler's check, per project: this returns the project id to check.
+-- Served by workflow_run_steps_session.
+SELECT DISTINCT ON (st.session_id) st.session_id, s.project_id, r.id AS run_id, r.workflow_name,
+    r.status AS run_status, st.step_name, st.seq
+FROM workflow_run_steps st
+JOIN workflow_runs r ON r.id = st.run_id
+JOIN sessions s ON s.id = st.session_id AND s.project_id = r.project_id
+WHERE st.session_id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY st.session_id, st.seq DESC;

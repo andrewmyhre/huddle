@@ -8,6 +8,7 @@
 	import { failureReason, inFailedWindow, lastTurnFailedSuffix, newSessionHref } from '$lib/sessions';
 	import DismissAllConfirm from '$lib/components/DismissAllConfirm.svelte';
 	import { dismissFailureText } from '$lib/sessionsController.svelte';
+	import { groupByRun, runHeading, runHref } from '$lib/workflowSessionGroups';
 
 	/**
 	 * A project's sessions, active and closed (IMM-2553), newest first: the Sessions tab of the project's page
@@ -149,6 +150,24 @@
 	}
 </script>
 
+{#snippet sessionRow(c: Session, group: string)}
+	<li>
+		<button type="button" class="row" disabled={opening !== null || !canOpen(c)} onclick={() => open(c)}>
+			<span class="title">{label(c)}</span>
+			<span class="meta">
+				{opening === c.id ? 'Opening…' : stateText(c)} · {new Date(c.updated_at).toLocaleString()}{c.status === 'failed' ? ' · read only' : !canOpen(c) ? ' · you cannot resume sessions here' : ''}
+			</span>
+		</button>
+		{#if group === 'Active' && isDismissable(c.status) && mayDismiss}
+			<button type="button" class="button dismiss" disabled={dismissing.includes(c.id)} aria-label="Dismiss {label(c)}" title="Move to Closed" onclick={() => dismiss(c)}>
+				{dismissing.includes(c.id) ? 'Dismissing…' : 'Dismiss'}
+			</button>
+		{/if}
+		{#if dismissErrors[c.id]}<p class="error" role="alert">{dismissErrors[c.id]}</p>{/if}
+		{#if openErrors[c.id]}<p class="error" role="alert">{openErrors[c.id]}</p>{/if}
+	</li>
+{/snippet}
+
 <div class="stack">
 	{#if !loading && !error && mayResume}
 		<!-- IMM-2795: starts a session here: the form opens with this project preselected. -->
@@ -172,22 +191,19 @@
 					<p class="empty">None.</p>
 				{:else}
 					<ul class="rows">
-						{#each g.list as c (c.id)}
-							<li>
-								<button type="button" class="row" disabled={opening !== null || !canOpen(c)} onclick={() => open(c)}>
-									<span class="title">{label(c)}</span>
-									<span class="meta">
-										{opening === c.id ? 'Opening…' : stateText(c)} · {new Date(c.updated_at).toLocaleString()}{c.status === 'failed' ? ' · read only' : !canOpen(c) ? ' · you cannot resume sessions here' : ''}
-									</span>
-								</button>
-								{#if g.name === 'Active' && isDismissable(c.status) && mayDismiss}
-									<button type="button" class="button dismiss" disabled={dismissing.includes(c.id)} aria-label="Dismiss {label(c)}" title="Move to Closed" onclick={() => dismiss(c)}>
-										{dismissing.includes(c.id) ? 'Dismissing…' : 'Dismiss'}
-									</button>
-								{/if}
-								{#if dismissErrors[c.id]}<p class="error" role="alert">{dismissErrors[c.id]}</p>{/if}
-								{#if openErrors[c.id]}<p class="error" role="alert">{openErrors[c.id]}</p>{/if}
-							</li>
+						{#each groupByRun(g.list) as e (e.kind === 'run' ? `run-${e.run.run_id}` : e.row.id)}
+							{#if e.kind === 'run'}
+								<li class="run" data-run={e.run.run_id}>
+									<a class="runhead" data-testid="run-heading" href={runHref(e.run, project)} title="Open the run">{runHeading(e.run)}</a>
+									<ul class="steps" aria-label="Steps of {e.run.workflow_name}">
+										{#each e.rows as c (c.id)}
+											{@render sessionRow(c, g.name)}
+										{/each}
+									</ul>
+								</li>
+							{:else}
+								{@render sessionRow(e.row, g.name)}
+							{/if}
 						{/each}
 					</ul>
 				{/if}
@@ -235,6 +251,23 @@
 	}
 	.new {
 		justify-self: start;
+	}
+	/* A workflow run's line and its step sessions beneath it (IMM-3173). */
+	.runhead {
+		font-weight: var(--font-semibold);
+		color: var(--ink);
+		overflow-wrap: anywhere;
+	}
+	.run {
+		display: grid;
+		gap: var(--space-xs);
+	}
+	.steps {
+		list-style: none;
+		display: grid;
+		gap: var(--space-xs);
+		margin: 0 0 0 var(--space-l);
+		padding: 0;
 	}
 
 	.dismiss {
