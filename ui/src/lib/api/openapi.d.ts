@@ -2430,6 +2430,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/workflows/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import a workflow from YAML
+         * @description Creates a NEW workflow from a version 1 YAML file (the request body, at most 1 MiB), with its steps, answers, links, inputs and canvas places, in one transaction. A called workflow (sub_workflow, for_each) is found by name in this organization; the file's own name means the new workflow itself. 400 with every problem and its YAML path when the file is not valid, and nothing is written. A name the organization already has gets a suffix: "Name (2)", "Name (3)". Needs Workflows: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
+         */
+        post: operations["import-workflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/workflows/{workflowID}": {
         parameters: {
             query?: never;
@@ -2456,6 +2476,26 @@ export interface paths {
          * @description Changes the name, the description or both; a field left out is kept. 422 and 409 as for create. Needs Workflows: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         patch: operations["patch-workflow"];
+        trace?: never;
+    };
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export a workflow as YAML
+         * @description The workflow as a version 1 YAML file (application/yaml, Content-Disposition attachment, filename <slug>.yaml): inputs, steps with their kinds and fields, answers, links and canvas places, by step key and never by id. Run history, ids and who changed it are not in the file. 404 as for read. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
+         */
+        get: operations["export-workflow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/orgs/{orgID}/workflows/{workflowID}/links": {
@@ -6704,6 +6744,8 @@ export interface components {
             memory_request?: string;
             /** @description The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case. */
             name: string;
+            /** @description Prompt steps only (422 on the other kinds): the structured output the step declares, at most 20 fields; see the field's own rules. Omitted is none, which keeps the free output. */
+            output_fields?: components["schemas"]["OutputField"][] | null;
             /** @description The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default. */
             profile?: string;
             /** @description At most 20000 characters. Omitted is empty. */
@@ -7142,10 +7184,10 @@ export interface components {
         };
         GraphWarning: {
             /**
-             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input.
+             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input.
              * @enum {string}
              */
-            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input";
+            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list";
             /** @description A sentence a person can read. */
             message: string;
             /**
@@ -8063,6 +8105,34 @@ export interface components {
             /** @description The replacement: the old token's role and permissions, named <name>-2 (or the first free <name>-N). */
             token: components["schemas"]["OrganizationToken"];
         };
+        OutputField: {
+            /** @description Tells the agent what to put in the field: at most 500 characters. Empty when there is none. */
+            description?: string;
+            /** @description object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list. */
+            fields?: components["schemas"]["OutputSubField"][] | null;
+            /** @description What the field is called to a person: 1 to 100 characters once trimmed. */
+            label: string;
+            /** @description The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the step. Later steps read it as steps.<step>.output.<name>. */
+            name: string;
+            /**
+             * @description text (a string), number, yes_no (true or false), text_list (a list of strings) or object_list (a list of objects with the fields below). Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value.
+             * @enum {string}
+             */
+            type: "text" | "number" | "yes_no" | "text_list" | "object_list";
+        };
+        OutputSubField: {
+            /** @description Tells the agent what to put in the field: at most 500 characters. Empty when there is none. */
+            description?: string;
+            /** @description What the field is called to a person: 1 to 100 characters once trimmed. */
+            label: string;
+            /** @description The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the object. */
+            name: string;
+            /**
+             * @description text (a string), number, yes_no (true or false) or text_list (a list of strings).
+             * @enum {string}
+             */
+            type: "text" | "number" | "yes_no" | "text_list";
+        };
         Participant: {
             /**
              * Format: date-time
@@ -8260,6 +8330,8 @@ export interface components {
             memory_request?: string | null;
             /** @description Omit to keep. Not null; the same rules as on create. */
             name?: string;
+            /** @description Omit to keep. Not null; the whole new declaration, in order (an empty list goes back to free output). Otherwise as on create. It applies to runs started afterwards. */
+            output_fields?: components["schemas"]["OutputField"][] | null;
             /**
              * Format: int64
              * @description Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places.
@@ -9196,6 +9268,8 @@ export interface components {
             memory_limit?: string;
             memory_request?: string;
             name: string;
+            /** @description The structured output a prompt step declared when the run started; absent for free output, and in a run stored before declared outputs. */
+            output_fields?: components["schemas"]["OutputField"][] | null;
             /** Format: int64 */
             position: number;
             profile: string;
@@ -10156,6 +10230,8 @@ export interface components {
             memory_request: string;
             /** @description The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case. */
             name: string;
+            /** @description For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. Always empty on the other kinds. */
+            output_fields: components["schemas"]["OutputField"][] | null;
             /**
              * Format: int64
              * @description The step's place in the workflow, counting from 0 with no gaps.
@@ -15855,6 +15931,42 @@ export interface operations {
             };
         };
     };
+    "import-workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/yaml": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-workflow": {
         parameters: {
             query?: never;
@@ -15946,6 +16058,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "export-workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The workflow as a version 1 YAML file. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: string;
+                    "Content-Type"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/yaml": string;
                 };
             };
             /** @description Error */

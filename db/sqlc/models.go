@@ -898,6 +898,7 @@ type WorkflowStep struct {
 	InputMap       []byte
 	ListPath       string
 	Concurrency    int16
+	OutputFields   []byte
 }
 
 type WorkflowStepAnswer struct {

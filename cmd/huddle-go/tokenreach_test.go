@@ -261,7 +261,7 @@ func TestTokenReachOverTheRealRouter(t *testing.T) {
 	// no project, organization or install token does.
 	for _, tok := range tokens {
 		isManage, isRun := tok.name == "personal manage_workflows", tok.name == "personal run_workflows"
-		for _, op := range []string{"list-workflows", "create-workflow", "get-workflow", "patch-workflow", "delete-workflow", "list-workflow-steps", "list-workflow-step-options", "create-workflow-step", "get-workflow-step", "patch-workflow-step", "set-workflow-layout", "delete-workflow-step", "list-workflow-links", "create-workflow-link", "delete-workflow-link"} {
+		for _, op := range []string{"list-workflows", "create-workflow", "get-workflow", "patch-workflow", "delete-workflow", "export-workflow", "import-workflow", "list-workflow-steps", "list-workflow-step-options", "create-workflow-step", "get-workflow-step", "patch-workflow-step", "set-workflow-layout", "delete-workflow-step", "list-workflow-links", "create-workflow-link", "delete-workflow-link"} {
 			must(tok.name, op, isManage)
 		}
 		for _, op := range []string{"list-project-workflows", "list-workflow-runs", "start-workflow-run", "get-workflow-run", "cancel-workflow-run"} {

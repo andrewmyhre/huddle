@@ -1,11 +1,17 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
+	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepKind, type WorkflowStep } from '$lib/api/workflowSteps';
+	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
+	import { ADDABLE_KINDS, callSummary, callsWorkflow, kindLabel, kindOf, listPathOptions, referenceSuggestions, takesAnswers } from '$lib/workflowKinds';
+	import { END, linksOfOutput } from '$lib/workflowLinkPlan';
+	import WorkflowKindFields from './WorkflowKindFields.svelte';
 	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import StepOutputs from './StepOutputs.svelte';
+	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import PromptField from './PromptField.svelte';
 	import { promptSuggestions } from '$lib/promptPlaceholders';
 	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
@@ -59,8 +65,6 @@
 	const reg = $derived(workflowStepsRegistry(orgID, workflowID));
 	const linkReg = $derived(workflowLinksRegistry(orgID, workflowID));
 
-	/** The picker value for End. A step id is a uuid, so it cannot clash. */
-	const END = 'end';
 	/** What an output with no link does, and what a reader is told. */
 	const ENDS_THE_RUN = 'Ends the run';
 
@@ -89,6 +93,13 @@
 	let answers: { id?: string; label: string; condition: string }[] = $state([]);
 	let skill = $state('');
 	let profile = $state('');
+	// The kind (fixed when the step is created) and a sub-workflow or for-each step's own fields (IMM-3169).
+	let kind: StepKind = $state('prompt');
+	let callID = $state('');
+	let inputMap: Record<string, string> = $state({});
+	let listPath = $state('');
+	let concurrency = $state(1);
+	let outputRows: FieldRow[] = $state([]);
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -126,7 +137,11 @@
 		}
 	}
 
-	const linkOf = (stepID: string, answerID: string | null) => links.find((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID);
+	/** Every link of an output: more than one is a parallel split (IMM-3164). */
+	const linksOf = (stepID: string, answerID: string | null) => linksOfOutput(links, stepID, answerID);
+	const linkOf = (stepID: string, answerID: string | null) => linksOf(stepID, answerID)[0];
+	let workflows: Workflow[] = $state([]);
+	const workflowName = (id: string | null | undefined) => (id ? workflows.find((w) => w.id === id)?.name : undefined);
 	const stepName = (id: string) => steps.find((s) => s.id === id)?.name ?? 'a deleted step';
 	const targetValue = (stepID: string, answerID: string | null) => {
 		const l = linkOf(stepID, answerID);
@@ -134,22 +149,23 @@
 	};
 	/** The target in words, for a reader. An answer with no link of its own follows the step's Any link. */
 	function targetText(stepID: string, answerID: string | null): string {
-		const l = linkOf(stepID, answerID);
-		if (l) return l.to_step_id ? stepName(l.to_step_id) : 'End';
-		const any = answerID === null ? undefined : linkOf(stepID, null);
-		if (!any) return ENDS_THE_RUN;
-		return `${any.to_step_id ? stepName(any.to_step_id) : 'End'} (follows Any)`;
+		const own = linksOf(stepID, answerID);
+		if (own.length > 0) return own.map((l) => (l.to_step_id ? stepName(l.to_step_id) : 'End')).join(' and ') + (own.length > 1 ? ' (in parallel)' : '');
+		const anyLinks = answerID === null ? [] : linksOf(stepID, null);
+		if (anyLinks.length === 0) return ENDS_THE_RUN;
+		return `${anyLinks.map((a) => (a.to_step_id ? stepName(a.to_step_id) : 'End')).join(' and ')} (follows Any)`;
 	}
 	const warningCount = $derived.by(() => validation?.warnings?.length ?? 0);
 	const warningsOf = (stepID: string): GraphWarning[] => (validation?.warnings ?? []).filter((p) => p.step_id === stepID);
 
+	/** The single picker: it replaces the output's link (and, cleared, removes it). It is shown for an output with at most one link. */
 	async function setTarget(s: WorkflowStep, answerID: string | null, value: string) {
 		busy = true;
 		clearMessages();
 		try {
-			const have = linkOf(s.id, answerID);
+			const have = linksOf(s.id, answerID);
 			if (value === '') {
-				if (have) await linkReg.remove(have.id);
+				for (const l of have) await linkReg.remove(l.id);
 			} else {
 				await linkReg.set(s.id, answerID, value === END ? null : value);
 			}
@@ -162,7 +178,42 @@
 		}
 	}
 
+	/** Adds one more target to an output: a parallel branch (`add: true`), the others stay. */
+	async function addTarget(s: WorkflowStep, answerID: string | null, value: string) {
+		if (value === '') return;
+		busy = true;
+		clearMessages();
+		try {
+			await linkReg.set(s.id, answerID, value, true);
+			await loadLinks();
+		} catch (e) {
+			actionError = workflowLinkErrorText(e, 'change');
+			await load();
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** Removes one link of an output by its own id; the other branches of a split stay. */
+	async function removeBranch(l: WorkflowStepLink) {
+		busy = true;
+		clearMessages();
+		try {
+			await linkReg.remove(l.id);
+			await loadLinks();
+		} catch (e) {
+			actionError = workflowLinkErrorText(e, 'change');
+			await load();
+		} finally {
+			busy = false;
+		}
+	}
+
 	onMount(async () => {
+		void workflowsRegistry(orgID)
+			.list()
+			.then((w) => (workflows = w))
+			.catch(() => (workflows = []));
 		void loadSkills()
 			.then((names) => (names ? ((skillNames = [...new Set(names.names)].sort()), (skillComplete = names.complete), (skillStatus = 'ready')) : (skillStatus = 'unknown')))
 			.catch(() => (skillStatus = 'error'));
@@ -185,6 +236,12 @@
 		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label, condition: a.condition ?? '' }));
 		skill = s?.skill ?? '';
 		profile = s?.profile ?? '';
+		kind = s ? kindOf(s) : 'prompt';
+		callID = s?.call_workflow_id ?? '';
+		inputMap = { ...(s?.input_map ?? {}) };
+		listPath = s?.list_path ?? '';
+		concurrency = s?.concurrency ?? 1;
+		outputRows = toRows(s?.output_fields);
 		limits = { memory_limit: s?.memory_limit ?? '', memory_request: s?.memory_request ?? '', cpu_limit: s?.cpu_limit ?? '' };
 		form = { id: s?.id ?? null };
 		await tick();
@@ -209,8 +266,19 @@
 			return;
 		}
 		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
-		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
-		const limitsProblem = validateResourceLimits(limits, limitsCeiling);
+		const answerBody = answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== '');
+		// What a kind may send (the server refuses a prompt on a join, answers on a for-each, and so on).
+		const map = Object.fromEntries(Object.entries(inputMap).filter(([, v]) => v.trim() !== ''));
+		const adding = form.id === null;
+		const call = { call_workflow_id: callID === '' ? (adding ? undefined : null) : callID, input_map: map };
+		const declared = toFields(outputRows);
+		const was0 = steps.find((x) => x.id === form?.id);
+		const body: Record<string, unknown> = { name: name.trim() };
+		if (adding && kind !== 'prompt') body.kind = kind;
+		if (kind === 'prompt') Object.assign(body, { prompt, answers: answerBody, skill: skill.trim(), profile: profile.trim(), ...(declared.length > 0 || was0?.output_fields?.length ? { output_fields: declared } : {}) });
+		if (kind === 'sub_workflow') Object.assign(body, { answers: answerBody, ...call });
+		if (kind === 'for_each') Object.assign(body, { ...call, list_path: listPath.trim(), concurrency });
+		const limitsProblem = kind === 'prompt' ? (validateResourceLimits(limits, limitsCeiling) ?? outputsProblem(outputRows)) : null;
 		if (limitsProblem) {
 			formError = limitsProblem;
 			return;
@@ -219,10 +287,10 @@
 		// A field emptied on an edit that had a value is cleared with null; one never set is left out.
 		const was = steps.find((x) => x.id === id);
 		const lim = (k: keyof ResourceLimits) => (limits[k].trim() !== '' ? limits[k].trim() : was?.[k] ? null : undefined);
-		const withLimits = { ...body, ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) };
+		const withLimits = { ...body, ...(kind === 'prompt' ? Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) : {}) };
 		busy = true;
 		try {
-			const saved = id === null ? await reg.create(withLimits) : await reg.patch(id, withLimits);
+			const saved = id === null ? await reg.create(withLimits as Parameters<typeof reg.create>[0]) : await reg.patch(id, withLimits as Parameters<typeof reg.patch>[1]);
 			form = null;
 			notice = id === null ? `${saved.name} added.` : `${saved.name} saved.`;
 			await load();
@@ -273,7 +341,18 @@
 
 {#snippet target(s: WorkflowStep, answerID: string | null, label: string)}
 	<span class="arrow" aria-hidden="true">→</span>
-	{#if canManage}
+	{#if canManage && linksOf(s.id, answerID).length > 1}
+		<!-- A parallel split: every branch has its own remove control, and one more can be added. -->
+		<ul class="branches" aria-label="Parallel next steps after {label} of {s.name}">
+			{#each linksOf(s.id, answerID) as l (l.id)}
+				<li>
+					<span class="target-text">{l.to_step_id ? stepName(l.to_step_id) : 'End'}</span>
+					<button type="button" class="button" disabled={busy} onclick={() => removeBranch(l)} aria-label="Remove the link from {label} of {s.name} to {l.to_step_id ? stepName(l.to_step_id) : 'End'}">Remove</button>
+				</li>
+			{/each}
+		</ul>
+		{@render addBranch(s, answerID, label)}
+	{:else if canManage}
 		<select
 			class="target"
 			aria-label="Next step after {label} of {s.name}"
@@ -285,8 +364,19 @@
 			{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
 			<option value={END}>End</option>
 		</select>
+		{@render addBranch(s, answerID, label)}
 	{:else}
 		<span class="target-text">{targetText(s.id, answerID)}</span>
+	{/if}
+{/snippet}
+
+{#snippet addBranch(s: WorkflowStep, answerID: string | null, label: string)}
+	{@const have = linksOf(s.id, answerID)}
+	{#if have.length > 0 && !have.some((l) => !l.to_step_id)}
+		<select class="target" aria-label="Add a parallel next step after {label} of {s.name}" disabled={busy} value="" onchange={(e) => { const el = e.currentTarget; void addTarget(s, answerID, el.value).finally(() => (el.value = '')); }}>
+			<option value="">Add a parallel next step…</option>
+			{#each steps.filter((t) => !have.some((l) => l.to_step_id === t.id)) as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+		</select>
 	{/if}
 {/snippet}
 
@@ -320,11 +410,14 @@
 					<div class="row-head">
 						<span class="place" aria-hidden="true">{i + 1}</span>
 						<span class="name">{s.name}</span>
+						{#if kindOf(s) !== 'prompt'}<span class="skill">{kindLabel(kindOf(s))}</span>{/if}
 						{#if s.skill}<span class="skill">Skill: {s.skill}</span>{/if}
 						{#if s.profile}<span class="skill">Profile: {s.profile}</span>{/if}
 						{#if limitsSummary(s)}<span class="skill">Limits: {limitsSummary(s)}</span>{/if}
 					</div>
 					{#if s.prompt}<p class="prompt">{s.prompt}</p>{/if}
+					{#if callsWorkflow(kindOf(s))}<p class="prompt">{callSummary(s, workflowName(s.call_workflow_id))}</p>{/if}
+					{#if kindOf(s) === 'join'}<p class="prompt">Waits for every branch of the split before it.</p>{/if}
 					<ul class="answers" aria-label="Answers of {s.name}">
 						{#each s.answers ?? [] as a (a.id)}
 							<li class="output">
@@ -391,10 +484,26 @@
 				</div>
 
 				<div class="field">
+					<label for="step-kind">Kind</label>
+					<select id="step-kind" value={kind} onchange={(e) => (kind = e.currentTarget.value as StepKind)} disabled={busy || form.id !== null} aria-describedby="step-kind-note">
+						{#each ADDABLE_KINDS as k (k.kind)}<option value={k.kind}>{k.label}</option>{/each}
+					</select>
+					<p class="field-note" id="step-kind-note">{form.id === null ? 'A prompt step runs an agent. A join waits for parallel branches. A sub-workflow runs another workflow; a for-each runs it once per item of a list.' : 'The kind of a step cannot change. Delete the step and add a new one to change it.'}</p>
+				</div>
+
+				{#if kind === 'prompt'}
+				<div class="field">
 					<label for="step-prompt">Prompt</label>
 					<PromptField id="step-prompt" rows={5} bind:value={prompt} disabled={busy} maxlength={20000} suggestions={promptSuggestions(inputs)} />
 				</div>
 
+				{/if}
+
+				{#if callsWorkflow(kind)}
+					<WorkflowKindFields idPrefix="step-call" {kind} {workflows} bind:callID bind:inputMap bind:listPath bind:concurrency suggestions={referenceSuggestions(inputs, steps, form.id ?? undefined)} listOptions={listPathOptions(steps, form.id ?? undefined)} disabled={busy} />
+				{/if}
+
+				{#if takesAnswers(kind)}
 				<fieldset class="field" aria-describedby="step-answers-note">
 					<legend>Answers</legend>
 					<p class="field-note" id="step-answers-note">
@@ -420,7 +529,9 @@
 						<button type="button" class="button" disabled={busy || answers.length >= 20} onclick={addAnswer}>Add an answer</button>
 					</div>
 				</fieldset>
+				{/if}
 
+				{#if kind === 'prompt'}
 				<div class="field">
 					<label for="step-skill">Skill (optional)</label>
 					<NamePicker id="step-skill" label="Skill (optional)" bind:value={skill} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} describedby="step-skill-note" resetKey={form?.id ?? 'new'} />
@@ -440,6 +551,9 @@
 				</div>
 
 				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} bind:ceiling={limitsCeiling} />
+				{/if}
+
+				<StepOutputs idPrefix="step" bind:rows={outputRows} disabled={busy} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">
@@ -562,6 +676,18 @@
 		box-sizing: border-box;
 	}
 
+	.branches {
+		display: grid;
+		gap: var(--space-xs, 0.25rem);
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.branches li {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs, 0.25rem);
+	}
 	.target-text {
 		overflow-wrap: anywhere;
 	}

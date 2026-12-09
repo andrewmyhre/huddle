@@ -3,10 +3,20 @@
 	import { Panel, SvelteFlow, ConnectionLineType, type Connection, type Edge, type Node, type OnConnectEnd, type Viewport } from '@xyflow/svelte';
 	import '@xyflow/svelte/dist/base.css';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepAnswer, type WorkflowStep } from '$lib/api/workflowSteps';
+	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepAnswer, type StepKind, type WorkflowStep } from '$lib/api/workflowSteps';
+	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
+	import { ADDABLE_KINDS, kindLabel, kindOf, listPathOptions, referenceSuggestions } from '$lib/workflowKinds';
+	import { linksOfOutput, planTargets, targetValues } from '$lib/workflowLinkPlan';
+	import LinkTargetsPicker from './LinkTargetsPicker.svelte';
+	import WorkflowKindFields from './WorkflowKindFields.svelte';
+	import WorkflowJoinNode from './WorkflowJoinNode.svelte';
+	import WorkflowSubWorkflowNode from './WorkflowSubWorkflowNode.svelte';
+	import WorkflowForEachNode from './WorkflowForEachNode.svelte';
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
+	import StepOutputs from './StepOutputs.svelte';
+	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
 	import PromptField from './PromptField.svelte';
 	import { promptSuggestions } from '$lib/promptPlaceholders';
@@ -73,7 +83,13 @@
 	const auto = $derived(autoLayout(steps, links, (id) => warningsOf(id).length));
 	const at = (id: string): Point => moved[id] ?? auto[id] ?? { x: 0, y: 0 };
 	const stepByID = (id: string) => steps.find((s) => s.id === id);
-	const linkOf = (stepID: string, answerID: string | null) => links.find((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID);
+	/** Every link of an output: more than one is a parallel split (IMM-3164). */
+	const linksOf = (stepID: string, answerID: string | null) => linksOfOutput(links, stepID, answerID);
+	/** The output's first link, for the places that only need to know whether it goes anywhere. */
+	const linkOf = (stepID: string, answerID: string | null) => linksOf(stepID, answerID)[0];
+	/** The organization's workflows, for the target picker of a sub-workflow or for-each step. */
+	let workflows: Workflow[] = $state([]);
+	const calleeName = (s: WorkflowStep) => (s.call_workflow_id ? workflows.find((w) => w.id === s.call_workflow_id)?.name : undefined);
 
 	/** The Start node's saved place (this browser, per workflow); until it is moved it sits left of the first step. */
 	let startSaved: Point | null = $state(null);
@@ -136,6 +152,10 @@
 
 	onMount(async () => {
 		loadStart();
+		void workflowsRegistry(orgID)
+			.list()
+			.then((w) => (workflows = w))
+			.catch(() => (workflows = []));
 		void loadSkills()
 			.then((n) => (n ? ((skillNames = [...new Set(n.names)].sort()), (skillComplete = n.complete), (skillStatus = 'ready')) : (skillStatus = 'unknown')))
 			.catch(() => (skillStatus = 'error'));
@@ -158,7 +178,7 @@
 	let flow: FlowApi | undefined = $state();
 	let nodes: Node[] = $state.raw([]);
 	let edges: Edge[] = $state.raw([]);
-	const nodeTypes = { step: WorkflowStepNode, start: WorkflowStartNode };
+	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, start: WorkflowStartNode };
 	const edgeTypes = { link: WorkflowLinkEdge };
 	const START_EDGE = 'edge-start';
 
@@ -172,7 +192,7 @@
 		];
 		steps.forEach((s, index) => {
 			const warnings = warningsOf(s.id).map((w) => w.message);
-			out.push({ id: s.id, type: 'step', position: at(s.id), data: { step: s, index, warnings }, width: CARD_W, height: cardHeight(s, warnings.length), dragHandle: '.handle', draggable: canManage, connectable: canManage, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode);
+			out.push({ id: s.id, type: kindOf(s), position: at(s.id), data: { step: s, index, warnings, callee: calleeName(s) }, width: CARD_W, height: cardHeight(s, warnings.length), dragHandle: '.handle', draggable: canManage, connectable: canManage, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode);
 		});
 		nodes = out;
 	});
@@ -229,10 +249,10 @@
 		void createFrom(from.nodeId, from.id === ANY_HANDLE ? null : (from.id ?? null), endPoint(st));
 	}
 	/** Where a link dragged to empty canvas leads: a new step there, linked from that output (Start's makes it first). */
-	async function createFrom(nodeID: string, answerID: string | null, p: Point) {
+	async function createFrom(nodeID: string, answerID: string | null, p: Point, moving?: WorkflowStepLink) {
 		if (nodeID === START_ID) return createFirstAt(p);
 		const from = stepByID(nodeID);
-		if (from) await createFromOutput(from, answerID, p);
+		if (from) await createFromOutput(from, answerID, p, moving);
 	}
 
 	/** A drop on an input: the link is made here, and no edge is added behind the editor's back (returning nothing cancels Svelte Flow's own add). */
@@ -241,7 +261,9 @@
 		if (c.source === START_ID) void makeFirst(c.target);
 		else {
 			const from = stepByID(c.source);
-			if (from) void connect(from, c.sourceHandle === ANY_HANDLE ? null : (c.sourceHandle ?? null), c.target);
+			const answerID = c.sourceHandle === ANY_HANDLE ? null : (c.sourceHandle ?? null);
+			// A second link from an output is another branch, not a replacement; an output already linked there stays as it is.
+			if (from && !linksOf(from.id, answerID).some((l) => l.to_step_id === c.target)) void connect(from, answerID, c.target);
 		}
 		return null;
 	}
@@ -272,11 +294,12 @@
 		if (n.source === l.from_step_id && answerID === (l.answer_id ?? null)) {
 			const from = stepByID(l.from_step_id);
 			if (!from || n.target === l.to_step_id) return;
-			return drop(() => connect(from, answerID, n.target));
+			if (l.to_step_id && linksOf(from.id, answerID).length > 1) return drop(() => rerouteBranch(l, from, n.target));
+			return drop(() => connect(from, answerID, n.target, false));
 		}
-		const have = linkOf(n.source, answerID);
+		const have = linksOf(n.source, answerID);
 		// Say so before replacing a link that goes somewhere else, or before moving Any's link (which changes what the answers follow).
-		if ((have && (have.to_step_id ?? null) !== (l.to_step_id ?? null)) || l.answer_id == null) {
+		if (have.some((x) => (x.to_step_id ?? null) !== (l.to_step_id ?? null)) || l.answer_id == null) {
 			confirmMove = { link: l, stepID: n.source, answerID };
 			return;
 		}
@@ -294,7 +317,7 @@
 		if (edge.id === START_EDGE) void createFirstAt(p);
 		else {
 			const l = links.find((x) => x.id === edge.id);
-			if (l) void createFrom(l.from_step_id, l.answer_id ?? null, p);
+			if (l) void createFrom(l.from_step_id, l.answer_id ?? null, p, l);
 		}
 	}
 
@@ -348,9 +371,11 @@
 	function moveNotes(m: { link: WorkflowStepLink; stepID: string; answerID: string | null }): string[] {
 		const l = m.link;
 		const notes: string[] = [];
-		const have = linkOf(m.stepID, m.answerID);
-		if (have && (have.to_step_id ?? null) !== (l.to_step_id ?? null)) notes.push(`${outputName(m.stepID, m.answerID)} already goes to ${targetName(have.to_step_id)}; that link is replaced.`);
+		const have = linksOf(m.stepID, m.answerID).filter((x) => x.id !== l.id && (x.to_step_id ?? null) !== (l.to_step_id ?? null));
+		if (have.length > 0) notes.push(`${outputName(m.stepID, m.answerID)} already goes to ${have.map((x) => targetName(x.to_step_id)).join(' and ')}; ${have.length === 1 ? 'that link is' : 'those links are'} replaced.`);
 		const from = stepByID(l.from_step_id);
+		// One branch of a split moves and its siblings stay, so the old output goes on as before.
+		if (linksOf(l.from_step_id, l.answer_id ?? null).length > 1) return notes;
 		if (l.answer_id != null) {
 			const sameAny = m.stepID === l.from_step_id && m.answerID === null;
 			const any = sameAny ? l : linkOf(l.from_step_id, null);
@@ -438,9 +463,27 @@
 		}
 	}
 
-	async function connect(from: WorkflowStep, answerID: string | null, target: string | null) {
+	/** Does a new link from this output add a branch? Yes when the output already goes to steps; End and an empty output are replaced or set. */
+	const addsBranch = (stepID: string, answerID: string | null) => linksOf(stepID, answerID).some((l) => l.to_step_id);
+
+	/** Writes a link: `add` makes it another branch of the output, otherwise it replaces the output's links. */
+	const setLink = (stepID: string, answerID: string | null, to: string | null, add: boolean) => (add ? linkReg.set(stepID, answerID, to, true) : linkReg.set(stepID, answerID, to));
+
+	/** `add` defaults to a new branch when the output already goes to steps; a reroute of the output's only link passes false to replace it. */
+	async function connect(from: WorkflowStep, answerID: string | null, target: string | null, add = target !== null && addsBranch(from.id, answerID)) {
 		await run(async () => {
-			await linkReg.set(from.id, answerID, target);
+			await setLink(from.id, answerID, target, add);
+			await loadLinks();
+		}, 'link');
+	}
+
+	/** One link of a split is dragged to another step: that link alone moves (an add, then a remove), the other branches stay. */
+	async function rerouteBranch(l: WorkflowStepLink, from: WorkflowStep, target: string) {
+		await run(async () => {
+			if (!linksOf(from.id, l.answer_id ?? null).some((x) => x.to_step_id === target)) await setLink(from.id, l.answer_id ?? null, target, true);
+			partialMove = true;
+			await linkReg.remove(l.id);
+			partialMove = false;
 			await loadLinks();
 		}, 'link');
 	}
@@ -463,11 +506,14 @@
 		if (cur) input.value = cur.name;
 	}
 
-	/** A name no step has: Step N. */
-	function nextName() {
+	/** The kind the toolbar's Add creates (IMM-3169). A double-click on the canvas and a drag to empty canvas always make a prompt step. */
+	let newKind: StepKind = $state('prompt');
+	/** A name no step has: Step N (Join N, Sub-workflow N, For each N for the other kinds). */
+	function nextName(kind: StepKind = 'prompt') {
+		const word = kind === 'prompt' ? 'Step' : kindLabel(kind);
 		let n = steps.length + 1;
-		while (steps.some((s) => s.name === `Step ${n}`)) n++;
-		return `Step ${n}`;
+		while (steps.some((s) => s.name.toLowerCase() === `${word} ${n}`.toLowerCase())) n++;
+		return `${word} ${n}`;
 	}
 
 	/** Creates a step with its input node at a world point: one create and one layout write. Call inside run(). */
@@ -481,16 +527,23 @@
 
 	async function addStep() {
 		await run(async () => {
-			await reg.create({ name: nextName() });
+			await reg.create({ name: nextName(newKind), ...(newKind !== 'prompt' ? { kind: newKind } : {}) });
 			await load(true);
 		});
 	}
 
 	/** An output dragged to empty canvas: a new step there, linked from that output (one create, one link, one layout write). */
-	async function createFromOutput(from: WorkflowStep, answerID: string | null, p: Point) {
+	async function createFromOutput(from: WorkflowStep, answerID: string | null, p: Point, moving?: WorkflowStepLink) {
 		await run(async () => {
 			const made = await createAt(p);
-			await linkReg.set(from.id, answerID, made.id);
+			// A new gesture adds a branch; the end of an existing link dragged here moves that link: it replaces the output's only link, or (in a split) swaps just that one.
+			const siblings = moving ? linksOf(from.id, answerID).length > 1 : false;
+			await setLink(from.id, answerID, made.id, moving ? siblings : addsBranch(from.id, answerID));
+			if (moving && siblings) {
+				partialMove = true;
+				await linkReg.remove(moving.id);
+				partialMove = false;
+			}
 			partialCreate = false;
 			await load(true);
 		}, 'link');
@@ -534,6 +587,7 @@
 	let promptText = $state('');
 	let skillText = $state('');
 	let profileText = $state('');
+	let outputRows: FieldRow[] = $state([]);
 	let limitsText: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -543,12 +597,13 @@
 		promptText = s.prompt ?? '';
 		skillText = s.skill ?? '';
 		profileText = s.profile ?? '';
+		outputRows = toRows(s.output_fields);
 		limitsText = { memory_limit: s.memory_limit ?? '', memory_request: s.memory_request ?? '', cpu_limit: s.cpu_limit ?? '' };
 	}
 	async function savePrompt() {
 		const s = promptFor;
 		if (!s) return;
-		const problem = validateResourceLimits(limitsText, limitsCeiling);
+		const problem = validateResourceLimits(limitsText, limitsCeiling) ?? ((s.kind ?? 'prompt') === 'prompt' ? outputsProblem(outputRows) : null);
 		if (problem) {
 			actionError = problem;
 			return;
@@ -556,8 +611,34 @@
 		// A field emptied that had a value is cleared with null; one never set is left out.
 		const lim = (k: keyof ResourceLimits) => (limitsText[k].trim() !== '' ? limitsText[k].trim() : s[k] ? null : undefined);
 		await run(async () => {
-			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
+			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...((s.kind ?? 'prompt') === 'prompt' && (outputRows.length > 0 || s.output_fields?.length) ? { output_fields: toFields(outputRows) } : {}), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
 			promptFor = null;
+			await load(true);
+		});
+	}
+
+	/** The workflow, mapping, list and concurrency of a sub-workflow or for-each step being edited (IMM-3169). */
+	let detailsFor: WorkflowStep | null = $state(null);
+	let callID = $state('');
+	let inputMap: Record<string, string> = $state({});
+	let listPath = $state('');
+	let concurrency = $state(1);
+	function openDetails(s: WorkflowStep) {
+		actionError = null;
+		detailsFor = s;
+		callID = s.call_workflow_id ?? '';
+		inputMap = { ...(s.input_map ?? {}) };
+		listPath = s.list_path ?? '';
+		concurrency = s.concurrency ?? 1;
+	}
+	async function saveDetails() {
+		const s = detailsFor;
+		if (!s) return;
+		// A mapping left blank is left out, so an optional input of the called workflow stays unset.
+		const map = Object.fromEntries(Object.entries(inputMap).filter(([, v]) => v.trim() !== ''));
+		await run(async () => {
+			await reg.patch(s.id, { call_workflow_id: callID === '' ? null : callID, input_map: map, ...(kindOf(s) === 'for_each' ? { list_path: listPath.trim(), concurrency } : {}) });
+			detailsFor = null;
 			await load(true);
 		});
 	}
@@ -566,7 +647,8 @@
 	let output: { step: WorkflowStep; answer: StepAnswer | null; isNew: boolean } | null = $state(null);
 	let label = $state('');
 	let condition = $state('');
-	let target = $state('');
+	/** The picked next steps of the output being edited: step ids, or End alone. */
+	let targets: string[] = $state([]);
 	let outputError: string | null = $state(null);
 	function openOutput(s: WorkflowStep, answerID: string | null) {
 		const a = answerID === null ? null : ((s.answers ?? []).find((x) => x.id === answerID) ?? null);
@@ -574,8 +656,7 @@
 		output = { step: s, answer: a, isNew: false };
 		label = a?.label ?? ANY_ANSWER;
 		condition = a?.condition ?? '';
-		const l = linkOf(s.id, answerID);
-		target = l === undefined ? '' : (l.to_step_id ?? 'end');
+		targets = targetValues(linksOf(s.id, answerID));
 		outputError = null;
 	}
 	/** The answer just added, so its output node shows where to drag from. Cleared after a moment. */
@@ -592,7 +673,7 @@
 		output = { step: s, answer: null, isNew: true };
 		label = '';
 		condition = '';
-		target = '';
+		targets = [];
 		outputError = null;
 	}
 	const keepAll = (s: WorkflowStep) => (s.answers ?? []).map((a) => ({ id: a.id, label: a.label }));
@@ -618,21 +699,35 @@
 				const a = o.answer;
 				const changed = label.trim() !== a.label || condition.trim() !== (a.condition ?? '');
 				if (changed) await reg.patch(s.id, { answers: (s.answers ?? []).map((x) => (x.id === a.id ? { id: x.id, label: label.trim(), condition: condition.trim() } : { id: x.id, label: x.label })) });
-				await applyTarget(s, a.id, target);
-			} else {
-				await applyTarget(s, null, target);
-			}
+				if (!(await saveTargets(s, a.id))) return;
+			} else if (!(await saveTargets(s, null))) return;
 			output = null;
 			await load(true);
 		});
 	}
-	async function applyTarget(s: WorkflowStep, answerID: string | null, value: string) {
-		const have = linkOf(s.id, answerID);
-		const now = have === undefined ? '' : (have.to_step_id ?? 'end');
-		if (value === now) return;
-		if (value === '') {
-			if (have) await linkReg.remove(have.id);
-		} else await linkReg.set(s.id, answerID, value === 'end' ? null : value);
+	/**
+	 * Saves the picked targets. A refusal part-way through a multi-write save (409, 5xx) leaves some links changed, so
+	 * on any failure the links and steps are read again, the picker is rebuilt from them, the server's words are shown
+	 * and the dialog stays open. Returns whether it all went through.
+	 */
+	async function saveTargets(s: WorkflowStep, answerID: string | null): Promise<boolean> {
+		try {
+			await applyTargets(s, answerID, targets);
+			return true;
+		} catch (e) {
+			const words = workflowLinkErrorText(e, 'change');
+			await load(true);
+			targets = targetValues(linksOf(s.id, answerID));
+			actionError = words;
+			return false;
+		}
+	}
+	/** Takes the output from its links to the picked targets with the fewest writes (see `planTargets`): each dropped link is removed by its own id, so the others stay. */
+	async function applyTargets(s: WorkflowStep, answerID: string | null, picked: string[]) {
+		for (const op of planTargets(linksOf(s.id, answerID), picked)) {
+			if (op.op === 'remove') await linkReg.remove(op.id);
+			else await setLink(s.id, answerID, op.to, op.op === 'add');
+		}
 	}
 	async function removeAnswerOf(step: WorkflowStep, answerID: string) {
 		await run(async () => {
@@ -710,6 +805,7 @@
 		tapRemove,
 		rename: (s, input) => void rename(s, input),
 		openPrompt,
+		openDetails,
 		openOutput,
 		tapOutput: (s, answerID) => {
 			if (linkDragged) linkDragged = false;
@@ -724,7 +820,7 @@
 	setCanvasContext(ctx);
 
 	/** A dialog hides the page behind it, so a refused write is shown inside it. */
-	const dialogOpen = $derived(promptFor !== null || output !== null || confirmDelete !== null || confirmMove !== null);
+	const dialogOpen = $derived(promptFor !== null || detailsFor !== null || output !== null || confirmDelete !== null || confirmMove !== null);
 </script>
 <svelte:window onblur={() => selecting(false)} onpointerup={() => !relinkingId && !reconnecting && selecting(false)} />
 
@@ -795,6 +891,9 @@
 				<Panel position="top-right">
 					<div class="toolbar" role="toolbar" aria-label="Editor tools">
 						{#if canManage}
+							<select class="kind-select" aria-label="Kind of step to add" value={newKind} onchange={(e) => (newKind = e.currentTarget.value as StepKind)} disabled={busy}>
+								{#each ADDABLE_KINDS as k (k.kind)}<option value={k.kind}>{k.label}</option>{/each}
+							</select>
 							<button type="button" class="glyph" aria-label="Add a step" title="Add a step" disabled={busy} onclick={addStep}>
 								<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="3.5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M13 1.5v5M10.5 4h5" stroke="currentColor" stroke-width="1.4" /></svg>
 							</button>
@@ -817,6 +916,15 @@
 			<div class="field"><label for="graph-profile">Profile (optional)</label><NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="graph-profile-note" resetKey={promptFor.id} /></div>
 			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>
 			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} bind:ceiling={limitsCeiling} />
+			{#if (promptFor.kind ?? 'prompt') === 'prompt'}<StepOutputs idPrefix="graph" bind:rows={outputRows} disabled={busy} />{/if}
+			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
+		</ConfirmDialog>
+	{/if}
+
+	{#if detailsFor}
+		{@const d = detailsFor}
+		<ConfirmDialog title="{kindLabel(kindOf(d))} {d.name}" confirmLabel="Save" busyLabel="Saving…" danger={false} {busy} oncancel={() => (detailsFor = null)} onconfirm={saveDetails}>
+			<WorkflowKindFields idPrefix="graph-call" kind={kindOf(d)} {workflows} bind:callID bind:inputMap bind:listPath bind:concurrency suggestions={referenceSuggestions(inputs, steps, d.id)} listOptions={listPathOptions(steps, d.id)} disabled={busy} />
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}
@@ -829,14 +937,7 @@
 				<label class="field">Condition: when to choose it<textarea rows="3" maxlength="1000" bind:value={condition}></textarea></label>
 			{/if}
 			{#if !o.isNew}
-				<label class="field">
-					Next step
-					<select value={target} onchange={(e) => (target = e.currentTarget.value)}>
-						<option value="">{o.answer ? 'Follows Any' : 'No link (the run ends)'}</option>
-						{#each steps as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-						<option value="end">Ends the run</option>
-					</select>
-				</label>
+				<LinkTargetsPicker {steps} bind:value={targets} disabled={busy} noLink={o.answer ? 'No link: this answer follows Any.' : 'No link: the run ends.'} />
 			{:else}
 				{@const any = linkOf(o.step.id, null)}
 				<p class="field-note">Drag from the new output to a step to link it. Until then {any ? `it follows Any (${targetName(any.to_step_id)}).` : 'the run ends here.'}</p>
@@ -985,6 +1086,11 @@
 		gap: var(--space-xs, 0.25rem);
 		cursor: default;
 	}
+	.kind-select {
+		font: inherit;
+		min-height: 28px;
+		max-width: 9rem;
+	}
 	.glyph {
 		position: relative;
 		display: inline-grid;
@@ -1029,8 +1135,7 @@
 		font-weight: var(--font-semibold);
 	}
 	.field input,
-	.field textarea,
-	.field select {
+	.field textarea {
 		font: inherit;
 		min-height: 44px;
 		width: 100%;

@@ -107,14 +107,14 @@ var personalRoutes = func() map[string]string {
 	add(db.PersonalScopeReadSessions, http.MethodGet, both(ConversationEventsStreamPath)...)
 	add(db.PersonalScopeReadSessions, http.MethodGet, ProjectFilesPath, ProjectFileContentPath, ProjectFileDownloadPath, ProjectFileThumbPath, ProjectFileLinkPath)
 	add(db.PersonalScopeSendMessages, http.MethodPost, both(ConversationMessagesPath)...)
-	// IMM-3079. manage_workflows: an organization's workflows, their steps,
-	// links and inputs, and the step editor's option lists. run_workflows: a
+	// IMM-3079. manage_workflows: an organization's workflows (and, IMM-3082,
+	// their YAML export and import), their steps, links and inputs, and the step editor's option lists. run_workflows: a
 	// project's workflow list and its runs. The user's own role still decides
 	// every call (Workflow Manager to manage, Workflows: Run in the project to
 	// run). The handlers' refuseToken calls do not apply: a personal token is
 	// never a Token, and its user is the run's started_by.
-	add(db.PersonalScopeManageWorkflows, http.MethodGet, OrganizationWorkflowsPath, OrganizationWorkflowPath, WorkflowStepsPath, WorkflowStepPath, WorkflowStepOptionsPath, WorkflowLinksPath)
-	add(db.PersonalScopeManageWorkflows, http.MethodPost, OrganizationWorkflowsPath, WorkflowStepsPath, WorkflowLinksPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodGet, OrganizationWorkflowsPath, OrganizationWorkflowPath, WorkflowExportPath, WorkflowStepsPath, WorkflowStepPath, WorkflowStepOptionsPath, WorkflowLinksPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodPost, OrganizationWorkflowsPath, OrganizationWorkflowImportPath, WorkflowStepsPath, WorkflowLinksPath)
 	add(db.PersonalScopeManageWorkflows, http.MethodPatch, OrganizationWorkflowPath, WorkflowStepPath)
 	add(db.PersonalScopeManageWorkflows, http.MethodPut, WorkflowStepsPath+"/layout")
 	add(db.PersonalScopeManageWorkflows, http.MethodDelete, OrganizationWorkflowPath, WorkflowStepPath, WorkflowLinkPath)

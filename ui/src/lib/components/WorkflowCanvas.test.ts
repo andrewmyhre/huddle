@@ -32,6 +32,10 @@ vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowStepsRegistry: vi.fn() };
 });
+vi.mock('$lib/api/workflows', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowsRegistry: vi.fn(() => ({ list: vi.fn(async () => workflowList) })) };
+});
 vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowLinksRegistry: vi.fn() };
@@ -85,6 +89,7 @@ const two = () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: 
 
 const linkRow = (over: Partial<WorkflowStepLink>): WorkflowStepLink => ({ id: 'l1', workflow_id: WF, from_step_id: 's1', answer_id: 'a-done', to_step_id: 's2', ...over }) as WorkflowStepLink;
 let linkList: WorkflowStepLink[];
+let workflowList: unknown[] = [];
 function stub(over: Partial<WorkflowStepsRegistry> = {}, linkOver: Partial<WorkflowLinksRegistry> = {}, validation: { ok: boolean; warnings: { kind: string; step_id: string; message: string }[] } = { ok: true, warnings: [] }) {
 	const links: WorkflowLinksRegistry = {
 		list: vi.fn(async () => ({ links: linkList, validation: validation as never })),
@@ -143,6 +148,7 @@ function dragEnd(linkId: string, end: 'source' | 'target', to: { source: string;
 beforeEach(() => {
 	vi.clearAllMocks();
 	linkList = [];
+	workflowList = [];
 	flowSpy.props = null;
 });
 afterEach(cleanup);
@@ -171,7 +177,7 @@ describe('rendering', () => {
 		stub();
 		mount(true);
 		await ready();
-		expect(flow().nodes.map((n: any) => [n.id, n.type])).toEqual([['__start', 'start'], ['s1', 'step'], ['s2', 'step']]);
+		expect(flow().nodes.map((n: any) => [n.id, n.type])).toEqual([['__start', 'start'], ['s1', 'prompt'], ['s2', 'prompt']]);
 		expect(flow().edges.map((e: any) => [e.id, e.source, e.sourceHandle, e.target, e.targetHandle, e.type])).toEqual([
 			['edge-start', '__start', 'out', 's1', 'in', 'link'],
 			['l1', 's1', 'a-done', 's2', 'in', 'link'],
@@ -263,12 +269,13 @@ describe('answers', () => {
 		expect(screen.getByText(/Until then it follows Any \(Check\)\./)).toBeTruthy();
 	});
 
-	it('an existing output keeps its Next step select in its own dialog', async () => {
+	it('an existing output keeps its Next steps picker in its own dialog', async () => {
 		stub();
 		mount(true);
 		await ready();
 		await fireEvent.click(node('[data-answer="a-done"]'));
-		expect(screen.getByLabelText(/Next step/)).toBeTruthy();
+		expect(screen.getByRole('group', { name: 'Next steps' })).toBeTruthy();
+		expect(screen.getByRole('checkbox', { name: 'Check' })).toBeTruthy();
 	});
 
 	it('tapping an output opens its label, condition and delete; removing sends the other answers only', async () => {
@@ -354,7 +361,7 @@ describe('links', () => {
 		mount(true);
 		await ready();
 		await fireEvent.click(node('[data-answer="a-done"]'));
-		await fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 's2' } });
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Check' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's2'));
 	});
@@ -450,6 +457,25 @@ describe('steps', () => {
 		await fireEvent.input(screen.getByLabelText('Profile (optional) name'), { target: { value: ' reviewer ' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { prompt: 'new prompt', skill: '', profile: 'reviewer' }));
+	});
+
+	it('declares the outputs of a step in the prompt dialog, with a type menu and no JSON (IMM-3176)', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[0]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an output' }));
+		await fireEvent.input(screen.getByLabelText('Output 1 label'), { target: { value: 'Issue ids' } });
+		await fireEvent.change(screen.getByLabelText('Output 1 type'), { target: { value: 'text_list' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an output' }));
+		await fireEvent.input(screen.getByLabelText('Output 2 label'), { target: { value: 'Ready' } });
+		await fireEvent.change(screen.getByLabelText('Output 2 type'), { target: { value: 'yes_no' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([
+			{ name: 'issue_ids', label: 'Issue ids', type: 'text_list', description: '' },
+			{ name: 'ready', label: 'Ready', type: 'yes_no', description: '' }
+		]);
 	});
 
 	it('offers the workflow inputs when {{ is typed in the prompt dialog, and Escape closes the list before the dialog', async () => {
@@ -737,8 +763,7 @@ describe('End', () => {
 		mount(true);
 		await ready();
 		await fireEvent.click(node('[data-answer="a-stuck"]'));
-		await fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 'end' } });
-		expect((screen.getByRole('option', { name: 'Ends the run' }) as HTMLOptionElement).value).toBe('end');
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Ends the run' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', null));
 	});
@@ -1306,5 +1331,227 @@ describe('guards and clean-up', () => {
 		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('s1'));
 		await new Promise((r) => setTimeout(r, 600));
 		expect(reg.setLayout).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: 's1' })]));
+	});
+});
+
+// ---- IMM-3169: step kinds and parallel links ---------------------------------------------------------------------------
+const kindSteps = () => [
+	step(),
+	step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 700, canvas_y: 100 }),
+	step({ id: 'j1', name: 'Wait', kind: 'join', prompt: '', answers: [], position: 2, canvas_x: 1000, canvas_y: 100 } as Partial<WorkflowStep>),
+	step({ id: 'w1', name: 'Run child', kind: 'sub_workflow', call_workflow_id: 'wf-child', input_map: { topic: '{{subject}}' }, prompt: '', answers: [{ id: 'a-pass', label: 'pass', condition: '' }], position: 3, canvas_x: 1300, canvas_y: 100 } as Partial<WorkflowStep>),
+	step({ id: 'f1', name: 'Each leaf', kind: 'for_each', call_workflow_id: 'wf-child', list_path: 'steps.split.output', concurrency: 3, prompt: '', answers: [], position: 4, canvas_x: 1600, canvas_y: 100 } as Partial<WorkflowStep>)
+];
+const outsOf = (id: string) => [...document.querySelectorAll(`[data-card="${id}"] [data-node="out"]`)].map((n) => (n as HTMLElement).dataset.answer);
+
+describe('step kinds on the canvas (IMM-3169)', () => {
+	it('draws a node component per kind: Any only on a join and a for-each, answers and Any on a sub-workflow', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'topic', label: 'Topic', required: true }] }];
+		stub({ list: vi.fn(async () => kindSteps()) });
+		mount(true);
+		await ready();
+		expect(flow().nodes.map((n: any) => [n.id, n.type])).toEqual([['__start', 'start'], ['s1', 'prompt'], ['s2', 'prompt'], ['j1', 'join'], ['w1', 'sub_workflow'], ['f1', 'for_each']]);
+		expect(outsOf('j1')).toEqual(['any']);
+		expect(outsOf('f1')).toEqual(['any']);
+		expect(outsOf('w1')).toEqual(['a-pass', 'any']);
+		expect(document.querySelector('[data-card="j1"] .plus')).toBeNull();
+		expect(document.querySelector('[data-card="f1"] .plus')).toBeNull();
+		expect(document.querySelector('[data-card="w1"] .plus')).toBeTruthy();
+		expect(document.querySelector('[data-card="j1"]')?.textContent).toContain('Waits for every branch');
+		await waitFor(() => expect(document.querySelector('[data-card="w1"]')?.textContent).toContain('Runs Child flow.'));
+		expect(document.querySelector('[data-card="f1"]')?.textContent).toContain('Runs Child flow for each item of steps.split.output, 3 at a time.');
+		expect(document.querySelector('[data-card="j1"] [data-kind-label="join"]')).toBeTruthy();
+		// The card is as tall as its rows: a join has the Any row only.
+		expect(flowNode('j1').height).toBe(52 + 84 + 44);
+	});
+
+	it('adds a step of the chosen kind from the toolbar', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.change(screen.getByLabelText('Kind of step to add'), { target: { value: 'for_each' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'For each 3', kind: 'for_each' }));
+		await fireEvent.change(screen.getByLabelText('Kind of step to add'), { target: { value: 'prompt' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await waitFor(() => expect(reg.create).toHaveBeenLastCalledWith({ name: 'Step 3' }));
+	});
+
+	it('edits a sub-workflow: the workflow picker, one mapping field per input of the chosen workflow', async () => {
+		workflowList = [
+			{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'topic', label: 'Topic', required: true }, { name: 'depth', label: 'Depth', required: false }] },
+			{ id: 'wf-other', name: 'Other flow', inputs: [] }
+		];
+		const { reg } = stub({ list: vi.fn(async () => kindSteps()) });
+		mount(true, { inputs: [{ name: 'subject', label: 'Subject', description: '', required: true }] });
+		await ready();
+		await waitFor(() => expect(document.querySelector('[data-card="w1"]')?.textContent).toContain('Runs Child flow.'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit workflow of Run child' }));
+		const pick = screen.getByLabelText('Workflow to run') as HTMLSelectElement;
+		expect([...pick.options].map((o) => o.text)).toEqual(['None chosen', 'Child flow', 'Other flow']);
+		expect((screen.getByLabelText('Topic (required)') as HTMLTextAreaElement).value).toBe('{{subject}}');
+		await fireEvent.input(screen.getByLabelText('Depth'), { target: { value: 'two' } });
+		expect(screen.queryByLabelText('List to go over')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('w1', { call_workflow_id: 'wf-child', input_map: { topic: '{{subject}}', depth: 'two' } }));
+	});
+
+	it('edits a for-each: the list, concurrency 1 to 4, and its own mapping', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'issue', label: 'Issue', required: true }] }];
+		const { reg } = stub({ list: vi.fn(async () => kindSteps()) });
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit loop of Each leaf' }));
+		const conc = screen.getByLabelText('Items at once') as HTMLSelectElement;
+		expect([...conc.options].map((o) => o.value)).toEqual(['1', '2', '3', '4']);
+		expect(conc.value).toBe('3');
+		await fireEvent.change(conc, { target: { value: '4' } });
+		await fireEvent.input(screen.getByLabelText('List to go over'), { target: { value: 'steps.check.output' } });
+		await fireEvent.input(screen.getByLabelText('Issue (required)'), { target: { value: '{{item}}' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('f1', { call_workflow_id: 'wf-child', input_map: { issue: '{{item}}' }, list_path: 'steps.check.output', concurrency: 4 }));
+	});
+
+	it('shows the server’s warnings on the card of a new kind', async () => {
+		stub({ list: vi.fn(async () => kindSteps()) }, {}, { ok: false, warnings: [{ kind: 'no_callee', step_id: 'w1', message: 'Run child has no workflow to run' }] });
+		mount(false);
+		await ready();
+		expect(document.querySelector('[data-card="w1"]')?.textContent).toContain('Run child has no workflow to run');
+	});
+});
+
+describe('parallel links on the canvas (IMM-3169)', () => {
+	const threeSteps = () => [...two(), step({ id: 's3', name: 'Docs', prompt: '', answers: [], position: 2, canvas_x: 700, canvas_y: 500 })];
+
+	it('a second link drawn from an output adds a branch instead of replacing the first', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) });
+		mount(true);
+		await ready();
+		connect('s1', 'a-done', 's3');
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3', true));
+	});
+
+	it('drawing a link to a step the output already reaches changes nothing', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub();
+		mount(true);
+		await ready();
+		connect('s1', 'a-done', 's2');
+		await new Promise((r) => setTimeout(r, 50));
+		expect(links.set).not.toHaveBeenCalled();
+	});
+
+	it('the first link of an output is still a plain set (no add)', async () => {
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) });
+		mount(true);
+		await ready();
+		connect('s1', 'a-done', 's3');
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3'));
+	});
+
+	it('draws one edge per link of a split', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', to_step_id: 's3' })];
+		stub({ list: vi.fn(async () => threeSteps()) });
+		mount(true);
+		await ready();
+		expect(flow().edges.filter((e: any) => e.sourceHandle === 'a-done').map((e: any) => [e.id, e.target])).toEqual([['l1', 's2'], ['l2', 's3']]);
+	});
+
+	it('removing one link of a split removes only that link', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', to_step_id: 's3' })];
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) });
+		mount(true);
+		await ready();
+		flow().onedgeclick({ edge: flowEdge('l2'), event: mouse() });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Remove link' }));
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l2'));
+		expect(links.remove).toHaveBeenCalledTimes(1);
+	});
+
+	it('moving one end of a split link swaps that branch: an add, then a remove of that link only', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', to_step_id: 's3' })];
+		const four = [...threeSteps(), step({ id: 's4', name: 'Lint', prompt: '', answers: [], position: 3, canvas_x: 1000, canvas_y: 500 })];
+		const { links } = stub({ list: vi.fn(async () => four) });
+		mount(true);
+		await ready();
+		dragEnd('l2', 'target', { source: 's1', sourceHandle: 'a-done', target: 's4' });
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l2'));
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's4', true);
+	});
+
+	it('the output dialog picks several next steps: the first is a set, the rest add, and End is exclusive', async () => {
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) });
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-answer="a-done"]'));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Check' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		expect(screen.getByText('These steps run in parallel.')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Ends the run' }));
+		expect((screen.getByRole('checkbox', { name: 'Check' }) as HTMLInputElement).checked).toBe(false);
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Check' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		expect((screen.getByRole('checkbox', { name: 'Ends the run' }) as HTMLInputElement).checked).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledTimes(2));
+		expect(links.set).toHaveBeenNthCalledWith(1, 's1', 'a-done', 's2');
+		expect(links.set).toHaveBeenNthCalledWith(2, 's1', 'a-done', 's3', true);
+	});
+
+	it('unchecking one next step in the dialog removes only that link', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', to_step_id: 's3' })];
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) });
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-answer="a-done"]'));
+		expect((screen.getByRole('checkbox', { name: 'Docs' }) as HTMLInputElement).checked).toBe(true);
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l2'));
+		expect(links.remove).toHaveBeenCalledTimes(1);
+		expect(links.set).not.toHaveBeenCalled();
+	});
+
+	it('a failure part-way through a multi-write save reloads the links, rebuilds the picker and keeps the dialog', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', to_step_id: 's3' })];
+		const four = [...threeSteps(), step({ id: 's4', name: 'Lint', prompt: '', answers: [], position: 3, canvas_x: 1000, canvas_y: 500 })];
+		const { links } = stub({ list: vi.fn(async () => four) }, {
+			set: vi.fn(async (from, answer, to) => {
+				linkList = [...linkList, linkRow({ id: 'l3', from_step_id: from, answer_id: answer, to_step_id: to })];
+				return linkRow({ id: 'l3' });
+			}),
+			remove: vi.fn(async () => Promise.reject(problem(500, 'boom')))
+		});
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-answer="a-done"]'));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Lint' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		// The add ran first and succeeded; the remove then failed.
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l2'));
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's4', true);
+		await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Lint' }) as HTMLInputElement).checked).toBe(true));
+		// Rebuilt from the reload: Docs is still linked on the server, so it is checked again.
+		await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Docs' }) as HTMLInputElement).checked).toBe(true));
+		expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+		expect((await screen.findAllByRole('alert')).length).toBeGreaterThan(0);
+	});
+
+	it('a refused add keeps the dialog open with the picker rebuilt from the reload and the server’s words', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) }, { set: vi.fn(async () => Promise.reject(problem(409, 'that target is already linked'))) });
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-answer="a-done"]'));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3', true));
+		expect((await screen.findAllByText(/that target is already linked/)).length).toBeGreaterThan(0);
+		// The dialog is still open and the picker shows what the server has: Check only.
+		expect((screen.getByRole('checkbox', { name: 'Check' }) as HTMLInputElement).checked).toBe(true);
+		expect((screen.getByRole('checkbox', { name: 'Docs' }) as HTMLInputElement).checked).toBe(false);
+		expect(links.remove).not.toHaveBeenCalled();
 	});
 });

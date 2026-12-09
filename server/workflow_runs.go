@@ -107,6 +107,7 @@ type RunSnapshotStep struct {
 	InputMap         map[string]string `json:"input_map,omitempty" required:"false" doc:"The callee's inputs mapped to templates."`
 	ListPath         string            `json:"list_path,omitempty" required:"false" doc:"A for_each step's list path."`
 	Concurrency      int               `json:"concurrency,omitempty" required:"false" doc:"A for_each step's concurrency, 1 to 4."`
+	OutputFields     []OutputField     `json:"output_fields,omitempty" required:"false" doc:"The structured output a prompt step declared when the run started; absent for free output, and in a run stored before declared outputs."`
 	// The step card's place on the canvas when the run started (IMM-3164), so
 	// the run page can draw the graph as the editor does. Absent when the step
 	// had not been placed, and in a run stored before this.
@@ -270,6 +271,9 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		if len(out.InputMap) > 0 {
 			rs.InputMap = out.InputMap
 		}
+		if len(out.OutputFields) > 0 {
+			rs.OutputFields = out.OutputFields
+		}
 		if rs.Kind == kindForEach {
 			rs.Concurrency = out.Concurrency
 		}
@@ -319,7 +323,7 @@ func snapshotWarnings(s WorkflowRunSnapshot) []GraphWarning {
 func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnapshot) []GraphWarning {
 	steps := make([]graphStep, 0, len(s.Steps))
 	for _, st := range s.Steps {
-		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath}
+		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: st.OutputFields}
 		if c, ok := called[st.CallWorkflowID]; ok && st.CallWorkflowID != "" {
 			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs}
 		}

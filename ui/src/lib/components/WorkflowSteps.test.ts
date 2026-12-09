@@ -19,6 +19,11 @@ vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowStepsRegistry: vi.fn() };
 });
+let workflowList: unknown[] = [];
+vi.mock('$lib/api/workflows', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowsRegistry: vi.fn(() => ({ list: vi.fn(async () => workflowList) })) };
+});
 vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowLinksRegistry: vi.fn() };
@@ -89,7 +94,10 @@ const problem = (status: number, detail?: string) => new ApiError(status, 'x', d
 const submit = () => fireEvent.click(screen.getByRole('button', { name: /^(Add|Save) step$/ }));
 const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+	vi.clearAllMocks();
+	workflowList = [];
+});
 afterEach(cleanup);
 
 describe('prompt suggestions', () => {
@@ -733,3 +741,202 @@ describe('the Advanced limits (IMM-3094)', () => {
 	});
 });
 
+
+describe('step kinds in the list editor (IMM-3169)', () => {
+	const link = (over: Partial<WorkflowStepLink>): WorkflowStepLink =>
+		({ id: 'l1', workflow_id: WF, from_step_id: 's1', answer_id: null, to_step_id: null, created_by: 'u', created_at: '2026-12-01T00:00:00Z', ...over }) as WorkflowStepLink;
+	const kinds = () => [
+		step(),
+		step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', profile: '', position: 1 }),
+		step({ id: 'j1', name: 'Wait', kind: 'join', prompt: '', answers: [], skill: '', profile: '', position: 2 } as Partial<WorkflowStep>),
+		step({ id: 'w1', name: 'Run child', kind: 'sub_workflow', call_workflow_id: 'wf-child', input_map: { topic: 'x' }, prompt: '', answers: [], skill: '', profile: '', position: 3 } as Partial<WorkflowStep>),
+		step({ id: 'f1', name: 'Each leaf', kind: 'for_each', call_workflow_id: 'wf-child', list_path: 'steps.check.output', concurrency: 2, prompt: '', answers: [], skill: '', profile: '', position: 4 } as Partial<WorkflowStep>)
+	];
+
+	it('shows the kind of each step and what a call step runs', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [] }];
+		stub({ list: vi.fn(async () => kinds()) });
+		mount(false);
+		const wait = await row('Wait');
+		expect(wait.textContent).toContain('Join');
+		expect(wait.textContent).toContain('Waits for every branch');
+		await waitFor(async () => expect((await row('Each leaf')).textContent).toContain('Runs Child flow for each item of steps.check.output, 2 at a time.'));
+		expect((await row('Run child')).textContent).toContain('Runs Child flow.');
+	});
+
+	it('adds a join: only a name and the kind are sent', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'join' } });
+		expect(screen.queryByLabelText('Prompt')).toBeNull();
+		expect(screen.queryByRole('group', { name: 'Answers' })).toBeNull();
+		await fireEvent.input(field('Name'), { target: { value: 'Wait' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Wait', kind: 'join' }));
+	});
+
+	it('adds a sub-workflow with its workflow, mapping and answers', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'topic', label: 'Topic', required: true }] }];
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'sub_workflow' } });
+		await fireEvent.input(field('Name'), { target: { value: 'Run child' } });
+		await waitFor(() => expect(within(field('Workflow to run')).getByRole('option', { name: 'Child flow' })).toBeTruthy());
+		await fireEvent.change(field('Workflow to run'), { target: { value: 'wf-child' } });
+		await fireEvent.input(field('Topic (required)'), { target: { value: 'the {{' + 'issue}}' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 1'), { target: { value: 'pass' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Run child', kind: 'sub_workflow', answers: [{ label: 'pass', condition: '' }], call_workflow_id: 'wf-child', input_map: { topic: 'the {{issue}}' } }));
+	});
+
+	it('adds a for-each with a list and a concurrency, and cannot change the kind of an existing step', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [] }];
+		const reg = stub({ list: vi.fn(async () => kinds()) });
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'for_each' } });
+		await fireEvent.input(field('Name'), { target: { value: 'Every leaf' } });
+		await waitFor(() => expect(within(field('Workflow to run for each item')).getByRole('option', { name: 'Child flow' })).toBeTruthy());
+		await fireEvent.change(field('Workflow to run for each item'), { target: { value: 'wf-child' } });
+		await fireEvent.input(field('List to go over'), { target: { value: 'steps.check.output' } });
+		await fireEvent.change(field('Items at once'), { target: { value: '4' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Every leaf', kind: 'for_each', call_workflow_id: 'wf-child', input_map: {}, list_path: 'steps.check.output', concurrency: 4 }));
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /^Edit/ }));
+		expect((field('Kind') as unknown as HTMLSelectElement).disabled).toBe(true);
+	});
+
+	it('adds a parallel next step to an output with one link, with add true', async () => {
+		stub({ list: vi.fn(async () => kinds()) });
+		const reg = stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' })] });
+		mount(true);
+		const code = await row('Code');
+		const add = within(code).getByLabelText('Add a parallel next step after done of Code') as HTMLSelectElement;
+		expect([...add.options].map((o) => o.textContent)).not.toContain('Check');
+		await fireEvent.change(add, { target: { value: 'j1' } });
+		await waitFor(() => expect(reg.set).toHaveBeenCalledWith('s1', 'a-done', 'j1', true));
+	});
+
+	it('lists the branches of a split, each with its own remove, and removes only that one', async () => {
+		stub({ list: vi.fn(async () => kinds()) });
+		const reg = stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' }), link({ id: 'l2', answer_id: 'a-done', to_step_id: 'j1' })] });
+		mount(true);
+		const code = await row('Code');
+		expect(within(code).getByRole('list', { name: 'Parallel next steps after done of Code' }).textContent).toContain('Check');
+		expect(within(code).queryByLabelText('Next step after done of Code')).toBeNull();
+		await fireEvent.click(within(code).getByRole('button', { name: 'Remove the link from done of Code to Wait' }));
+		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('l2'));
+		expect(reg.remove).toHaveBeenCalledTimes(1);
+	});
+
+	it('tells a reader every target of a split', async () => {
+		stub({ list: vi.fn(async () => kinds()) });
+		stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' }), link({ id: 'l2', answer_id: 'a-done', to_step_id: 'j1' })] });
+		mount(false);
+		expect((await row('Code')).textContent).toContain('Check and Wait (in parallel)');
+	});
+});
+
+describe('step outputs (IMM-3176)', () => {
+	const select = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
+	const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+	it('adds a list of text with a label and a type, without typing JSON or a name, and saves it', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		expect(screen.queryByLabelText('Output 1 label')).toBeNull();
+		await click('Add an output');
+		await fireEvent.input(field('Output 1 label'), { target: { value: 'Issue ids' } });
+		await fireEvent.change(select('Output 1 type'), { target: { value: 'text_list' } });
+		expect(screen.getByText('output.issue_ids')).toBeTruthy();
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ output_fields: [{ name: 'issue_ids', label: 'Issue ids', type: 'text_list', description: '' }] }));
+	});
+
+	it('nests rows for a list of objects, and refuses one with no fields', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await click('Add an output');
+		await fireEvent.input(field('Output 1 label'), { target: { value: 'Leaves' } });
+		await fireEvent.change(select('Output 1 type'), { target: { value: 'object_list' } });
+		// A first item field is offered, and a list of objects is not a choice inside it.
+		expect(field('Output 1 item field 1 label')).toBeTruthy();
+		expect([...select('Output 1 item field 1 type').options].map((o) => o.value)).toEqual(['text', 'number', 'yes_no', 'text_list']);
+		await click('Remove item field 1 of output 1');
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toContain('at least one field');
+		expect(reg.patch).not.toHaveBeenCalled();
+		await click('Add a field to each item');
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: 'Id' } });
+		await click('Add a field to each item');
+		await fireEvent.input(field('Output 1 item field 2 label'), { target: { value: 'Size' } });
+		await fireEvent.change(select('Output 1 item field 2 type'), { target: { value: 'number' } });
+		await click('Move item field 2 of output 1 up');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		const body = (reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+		expect(body.output_fields).toEqual([
+			{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [
+				{ name: 'size', label: 'Size', type: 'number', description: '' },
+				{ name: 'id', label: 'Id', type: 'text', description: '' }
+			] }
+		]);
+	});
+
+	it('shows what a step declares, keeps a saved name when the label changes, and reorders and removes rows', async () => {
+		const reg = stub({
+			list: vi.fn(async () => [step({ output_fields: [
+				{ name: 'a', label: 'A', type: 'text', description: '' },
+				{ name: 'b', label: 'B', type: 'yes_no', description: 'ok?' }
+			] })])
+		});
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		expect(field('Output 1 label').value).toBe('A');
+		expect(select('Output 2 type').value).toBe('yes_no');
+		expect(field('Output 2 description').value).toBe('ok?');
+		await fireEvent.input(field('Output 1 label'), { target: { value: 'Alpha' } });
+		expect(screen.getByText('output.a')).toBeTruthy();
+		await click('Move output 2 up');
+		expect(field('Output 1 label').value).toBe('B');
+		await click('Remove output 1');
+		expect(field('Output 1 label').value).toBe('Alpha');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([{ name: 'a', label: 'Alpha', type: 'text', description: '' }]);
+	});
+
+	it('edits an item field description and refuses to drop a saved field whose label was cleared', async () => {
+		const reg = stub({ list: vi.fn(async () => [step({ output_fields: [{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [{ name: 'id', label: 'Id', type: 'text', description: '' }] }] })]) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('Output 1 item field 1 description'), { target: { value: 'The issue id' } });
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: '' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toContain('a label');
+		expect(reg.patch).not.toHaveBeenCalled();
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: 'Id' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields[0].fields).toEqual([{ name: 'id', label: 'Id', type: 'text', description: 'The issue id' }]);
+	});
+
+	it('clears the declaration with an empty list when every row is removed', async () => {
+		const reg = stub({ list: vi.fn(async () => [step({ output_fields: [{ name: 'a', label: 'A', type: 'text', description: '' }] })]) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await click('Remove output 1');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([]);
+	});
+});
