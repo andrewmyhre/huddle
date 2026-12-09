@@ -162,7 +162,8 @@ func (a *SessionAPI) ListProviders(ctx context.Context, in *ListProjectProviders
 	if err != nil {
 		return nil, err
 	}
-	subs, subDefault, err := a.subscriptionChoices(ctx, project)
+	caller, _ := actorFromContext(ctx)
+	subs, subDefault, err := a.subscriptionChoices(ctx, project, caller)
 	if err != nil {
 		return nil, err
 	}
@@ -204,10 +205,14 @@ func subscriptionLabel(r sqlc.UserClaudeSubscription) string {
 // listed, and only the caller's rows are read (every query is keyed by owner).
 // The default decides only with the personal setting on, and only if the
 // user's default subscription is among the choices.
-func (a *SessionAPI) subscriptionChoices(ctx context.Context, project sqlc.Project) ([]ProjectSubscriptionChoice, *UsableDefaultSubscription, error) {
+//
+// by is named by the caller, not read from ctx (IMM-3175): a workflow step
+// runs on the engine's own context, which has no actor, so it passes the
+// person who started the run. An HTTP caller passes actorFromContext, so a
+// token (or no actor) still gets none.
+func (a *SessionAPI) subscriptionChoices(ctx context.Context, project sqlc.Project, by string) ([]ProjectSubscriptionChoice, *UsableDefaultSubscription, error) {
 	none := []ProjectSubscriptionChoice{}
-	by, ok := actorFromContext(ctx)
-	if !ok || by == "" || strings.HasPrefix(by, "token:") || a.subscriptions == nil || a.planSubscription == nil {
+	if by == "" || strings.HasPrefix(by, "token:") || a.subscriptions == nil || a.planSubscription == nil {
 		return none, nil, nil
 	}
 	if err := a.subscriptionAllowed(ctx, project); err != nil {
