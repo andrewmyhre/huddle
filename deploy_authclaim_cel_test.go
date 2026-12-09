@@ -191,3 +191,70 @@ func checkAPIStorageClassRole(t *testing.T, e deployEnv) {
 		t.Errorf("ClusterRoleBinding subjects = %+v, want %+v", subjects, want)
 	}
 }
+
+// TestAPIPersistentVolumeRole pins charts/huddle-platform/templates/api-pv-rbac.yaml
+// (IMM-3153): a ClusterRole granting exactly get on persistentvolumes, bound to
+// the API's ServiceAccount and nothing else.
+func TestAPIPersistentVolumeRole(t *testing.T) { forEachEnv(t, checkAPIPersistentVolumeRole) }
+
+func checkAPIPersistentVolumeRole(t *testing.T, e deployEnv) {
+	data, err := chartManifest(e.dir + "/api-pv-rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type ref struct {
+		APIGroup  string `yaml:"apiGroup"`
+		Kind      string `yaml:"kind"`
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+	}
+	name := e.policy + "pv-read"
+	var (
+		kinds    []string
+		grants   = map[string][]string{}
+		roleRef  ref
+		subjects []ref
+	)
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	for {
+		var doc struct {
+			Kind     string     `yaml:"kind"`
+			Metadata ref        `yaml:"metadata"`
+			Rules    []rbacRule `yaml:"rules"`
+			RoleRef  ref        `yaml:"roleRef"`
+			Subjects []ref      `yaml:"subjects"`
+		}
+		if err := dec.Decode(&doc); err != nil {
+			break
+		}
+		kinds = append(kinds, doc.Kind)
+		if doc.Metadata.Name != name || doc.Metadata.Namespace != "" {
+			t.Errorf("%s is %q in %q, want cluster-scoped %s", doc.Kind, doc.Metadata.Name, doc.Metadata.Namespace, name)
+		}
+		for _, r := range doc.Rules {
+			if len(r.ResourceNames) != 0 {
+				t.Errorf("rule %+v names resources", r)
+			}
+			for _, g := range r.APIGroups {
+				for _, res := range r.Resources {
+					grants[g+"/"+res] = append(grants[g+"/"+res], r.Verbs...)
+				}
+			}
+		}
+		if doc.Kind == "ClusterRoleBinding" {
+			roleRef, subjects = doc.RoleRef, doc.Subjects
+		}
+	}
+	if want := []string{"ClusterRole", "ClusterRoleBinding"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("api-pv-rbac.yaml kinds = %v, want %v", kinds, want)
+	}
+	if want := map[string][]string{"/persistentvolumes": {"get"}}; !reflect.DeepEqual(grants, want) {
+		t.Errorf("persistent volume ClusterRole grants %v, want exactly %v", grants, want)
+	}
+	if want := (ref{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: name}); roleRef != want {
+		t.Errorf("ClusterRoleBinding roleRef = %+v, want %+v", roleRef, want)
+	}
+	if want := []ref{{Kind: "ServiceAccount", Name: "huddle-go-api", Namespace: e.ns}}; !reflect.DeepEqual(subjects, want) {
+		t.Errorf("ClusterRoleBinding subjects = %+v, want %+v", subjects, want)
+	}
+}

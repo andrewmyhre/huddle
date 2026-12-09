@@ -6,6 +6,7 @@
 	import { ParticipantsController } from '$lib/components/sessions/participants.svelte';
 	import { orgSelection } from '$lib/orgSelection.svelte';
 	import SessionThread from '$lib/components/sessions/SessionThread.svelte';
+	import SessionStoragePanel from '$lib/components/sessions/SessionStoragePanel.svelte';
 
 	/**
 	 * The Sessions dashboard's main area (IMM-2496): the selected session, shown with the session page's own
@@ -125,6 +126,7 @@
 		<p role="status">Loading the session…</p>
 	{:else}
 		<SessionThread ctrl={c} s={c.session} {meID} projectFiles={{ projectID, organization, slug: projectSlug, sessionID: id }} {tab} participants={people} {projectName} childCtrl={() => new SessionController(projectID, organization, meID)} />
+		<SessionStoragePanel {projectID} sessionID={id} {organization} />
 	{/if}
 </div>
 
