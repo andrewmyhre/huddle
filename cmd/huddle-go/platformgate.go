@@ -133,10 +133,16 @@ func refusePlatformTooOld(ctx context.Context) error {
 	return checkPlatformVersion(ctx, client, own, min)
 }
 
-// platformVolumeClassesKey is the huddle-go-platform ConfigMap key that lists
-// the storage classes the platform's claim policies admit for project volumes,
-// comma separated (IMM-3146). A platform older than that lacks it.
-const platformVolumeClassesKey = "projectVolumeClasses"
+// platformAdmittedClassesKey is the huddle-go-platform ConfigMap key that lists
+// the storage classes the platform's claim policies admit (the platform cap:
+// sessions, repository workspaces and extra volumes), comma separated
+// (IMM-3152). platformVolumeClassesKey is its IMM-3146 name, still published
+// for one release and read when the new key is absent. A platform older than
+// both lacks them.
+const (
+	platformAdmittedClassesKey = "admittedStorageClasses"
+	platformVolumeClassesKey   = "projectVolumeClasses"
+)
 
 // platformAdmissionTTL is how long a read of the ConfigMap is reused, so a
 // picker that lists classes does not read it once per class.
@@ -176,7 +182,11 @@ func (p *platformAdmission) AdmittedClasses(ctx context.Context) ([]string, bool
 	case err != nil:
 		return nil, false, err
 	default:
-		if raw, ok := cm.Data[platformVolumeClassesKey]; ok {
+		raw, ok := cm.Data[platformAdmittedClassesKey]
+		if !ok {
+			raw, ok = cm.Data[platformVolumeClassesKey]
+		}
+		if ok {
 			known = true
 			for _, c := range strings.Split(raw, ",") {
 				if c = strings.TrimSpace(c); c != "" {

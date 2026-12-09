@@ -29,10 +29,12 @@ filesGuardName: ""
 # "dev llama-swap").
 providerEndpointLabel: llama-swap
 
-# The storage classes a project volume claim (project-<uuid>-vol-<name>) may
-# use. Both claim admission policies allow exactly these, and the list is
-# published in the huddle-go-platform ConfigMap so the API can mark a class
-# admitted and refuse a volumes config naming any other (IMM-3146). To admit
-# another class, add it here and sync the platform; also add it to the API's
-# HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES and the volumes global config.
-projectVolumeClasses: [longhorn]
+# The platform cap (IMM-3152): the storage classes a project's sessions claim,
+# a session's repository workspace and an extra project volume
+# (project-<uuid>-vol-<name>) may use. Both claim admission policies allow
+# exactly these on CREATE, and the list is published in the huddle-go-platform
+# ConfigMap so the API can mark a class admitted and refuse a volumes config
+# naming any other. The files claim keeps its own rule (any class) and a
+# Claude auth claim stays longhorn only. Replaces projectVolumeClasses
+# (IMM-3146), which defaulted to [longhorn].
+admittedStorageClasses: [longhorn, nfs]
