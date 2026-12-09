@@ -14,7 +14,8 @@
 		type ProjectConfigurableIntegration,
 		type ProjectIntegrationLink,
 		type ProjectIntegrationResource,
-		type ProjectLinkableIntegration
+		type ProjectLinkableIntegration,
+		optionLoader
 	} from '$lib/api/integrations';
 
 	/**
@@ -42,6 +43,8 @@
 	let { projectID, canManage = false }: { projectID: string; canManage?: boolean } = $props();
 
 	let loading = $state(true);
+	// The storage class list for a form's x-options pickers: the project's own route; a text input when it fails.
+	const loadOptions = $derived(optionLoader({ projectID }));
 	let loadError: string | null = $state(null);
 	let links = $state<ProjectIntegrationLink[]>([]);
 	let linkable = $state<ProjectLinkableIntegration[]>([]);
@@ -227,6 +230,8 @@
 									label="{c.configured ? 'Edit' : 'Configure'} {c.name}"
 									{busy}
 									onsave={(body) => saveConfig(c, body)}
+									optionLoader={loadOptions}
+									serverError={actionError}
 									oncancel={() => (editingConfig = null)}
 								/>
 							{/if}
