@@ -9,5 +9,5 @@ type: application
 version: 0.0.0
 dependencies:
   - name: huddle
-    version: "0.1.126"
+    version: "0.1.128"
     repository: oci://registry.registry.svc.cluster.local:5000/charts
