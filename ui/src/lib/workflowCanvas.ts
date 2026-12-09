@@ -42,9 +42,14 @@ export interface Point {
 }
 
 /** The number of output rows: the declared answers, the `+` row and Any. */
-export const outputRows = (s: Pick<WorkflowStep, 'answers'>) => (s.answers?.length ?? 0) + 2;
+export type CardShape = Pick<WorkflowStep, 'answers'> & { kind?: WorkflowStep['kind'] };
 
-export function cardHeight(s: Pick<WorkflowStep, 'answers'>, warnings: number): number {
+/** A join and a for-each have the Any output only (no declared answers, so no `+` row either). */
+const anyOnly = (s: CardShape) => s.kind === 'join' || s.kind === 'for_each';
+
+export const outputRows = (s: CardShape) => (anyOnly(s) ? 1 : (s.answers?.length ?? 0) + 2);
+
+export function cardHeight(s: CardShape, warnings: number): number {
 	return HEAD_H + BODY_H + outputRows(s) * OUT_H + warnings * WARN_H;
 }
 
@@ -55,7 +60,8 @@ export const INPUT_Y = HEAD_H / 2;
 export const outputY = (row: number): number => HEAD_H + BODY_H + row * OUT_H + OUT_H / 2;
 
 /** The row of an output: a declared answer's index, or the last row for Any (answerID null). */
-export function outputRow(s: Pick<WorkflowStep, 'answers'>, answerID: string | null): number {
+export function outputRow(s: CardShape, answerID: string | null): number {
+	if (anyOnly(s)) return 0;
 	const n = s.answers?.length ?? 0;
 	if (answerID === null) return n + 1;
 	const i = (s.answers ?? []).findIndex((a) => a.id === answerID);
@@ -70,7 +76,7 @@ export interface Rect {
 }
 
 /** A card's rectangle in the world. */
-export const cardRect = (s: Pick<WorkflowStep, 'answers'>, at: Point, warnings: number): Rect => ({ x: at.x, y: at.y, w: CARD_W, h: cardHeight(s, warnings) });
+export const cardRect = (s: CardShape, at: Point, warnings: number): Rect => ({ x: at.x, y: at.y, w: CARD_W, h: cardHeight(s, warnings) });
 
 /** Where the Start node goes when no place was saved: left of the first step, level with its input node. */
 export const defaultStartAt = (firstAt: Point | undefined): Point => (firstAt ? { x: firstAt.x - START_W - STUB * 2 - 24, y: firstAt.y + INPUT_Y - START_H / 2 } : { x: 0, y: 0 });

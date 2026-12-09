@@ -31,6 +31,8 @@ export interface CanvasContext {
 	openOutput(step: WorkflowStep, answerID: string | null): void;
 	/** A click on an output handle: a tap opens its dialog, but the click that ends a link drag does not. */
 	tapOutput(step: WorkflowStep, answerID: string | null): void;
+	/** The details of a sub-workflow or for-each step: its workflow, mapping, list and concurrency. */
+	openDetails(step: WorkflowStep): void;
 	openNewAnswer(step: WorkflowStep): void;
 	askDelete(step: WorkflowStep): void;
 	selectLink(id: string): void;
@@ -47,10 +49,13 @@ export interface StepNodeData extends Record<string, unknown> {
 	/** The step's place in the order, for the name field's label. */
 	index: number;
 	warnings: string[];
+	/** The called workflow's name, for a sub-workflow or for-each card. */
+	callee?: string;
 	/** Set on a run's graph (IMM-3174): the step's state in the run. The card then shows it in place of the prompt. */
 	run?: StepRunView;
 }
-export type StepFlowNode = Node<StepNodeData, 'step'>;
+/** The node type of a step is its kind, so each kind has its own card component. */
+export type StepFlowNode = Node<StepNodeData, 'prompt' | 'join' | 'sub_workflow' | 'for_each'>;
 export type StartFlowNode = Node<Record<string, unknown>, 'start'>;
 
 export interface LinkEdgeData extends Record<string, unknown> {
