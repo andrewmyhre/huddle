@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"mime"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -341,6 +343,17 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 	}
 	if len(probs) > 0 {
 		return nil, probs, nil
+	}
+	// Links are listed by created_at, then id, and one transaction gives
+	// every row the same created_at: hand the ids out in ascending order so
+	// the order of a parallel split's targets in the file is kept.
+	ids := make([]pgtype.UUID, len(plan.Links))
+	for i, l := range plan.Links {
+		ids[i] = l.ID
+	}
+	sort.Slice(ids, func(i, j int) bool { return bytes.Compare(ids[i].Bytes[:], ids[j].Bytes[:]) < 0 })
+	for i := range plan.Links {
+		plan.Links[i].ID = ids[i]
 	}
 	return plan, nil, nil
 }
