@@ -947,7 +947,7 @@ func (a *SessionAPI) resolveChoice(ctx context.Context, project sqlc.Project, pr
 		// IMM-2959: with nothing named, the caller's own default subscription
 		// decides first when they asked for that, exactly as GET .../providers
 		// shows (default_source subscription).
-		if _, def, err := a.subscriptionChoices(ctx, project); err != nil {
+		if _, def, err := a.subscriptionChoices(ctx, project, owner); err != nil {
 			return sessionChoice{}, err
 		} else if def != nil {
 			return subscriptionChoice("", def.Model, def.SubscriptionID, owner)
