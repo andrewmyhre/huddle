@@ -365,4 +365,3 @@ func TestWorkflowExportOfADeletedCalleeImportsWithoutAnEmptyName(t *testing.T) {
 		t.Fatalf("problems %v", probs)
 	}
 }
-}
