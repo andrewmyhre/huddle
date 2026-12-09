@@ -26,7 +26,7 @@ CREATE TABLE workflow_step_groups (
     CONSTRAINT workflow_step_groups_pkey PRIMARY KEY (id),
     CONSTRAINT workflow_step_groups_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE,
     CONSTRAINT workflow_step_groups_id_workflow_key UNIQUE (id, workflow_id),
-    CONSTRAINT workflow_step_groups_label_check CHECK (label = btrim(label) AND char_length(label) BETWEEN 1 AND 100 AND position(chr(0) in label) = 0),
+    CONSTRAINT workflow_step_groups_label_check CHECK (label = btrim(label) AND char_length(label) BETWEEN 1 AND 100),
     CONSTRAINT workflow_step_groups_color_check CHECK (color IN ('gray', 'blue', 'green', 'amber', 'red', 'purple', 'teal', 'pink')),
     CONSTRAINT workflow_step_groups_created_by_check CHECK (created_by <> ''),
     CONSTRAINT workflow_step_groups_updated_by_check CHECK (updated_by <> '')
