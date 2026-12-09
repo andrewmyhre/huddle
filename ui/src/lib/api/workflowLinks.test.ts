@@ -34,6 +34,17 @@ describe('the workflow links registry client (IMM-2030)', () => {
 		expect(await a.seen[1].json()).toEqual({ from_step_id: S, answer_id: A, to_step_id: T });
 	});
 
+	it('sends add: true to add a parallel target, and never sends it otherwise', async () => {
+		const a = answering(json(201, { link: { id: 'l2' } }));
+		const reg = workflowLinksRegistry('acme', W, a.client);
+		await reg.set(S, A, T, true);
+		await reg.set(S, A, T, false);
+		await reg.set(S, A, T);
+		expect(await a.seen[0].json()).toEqual({ from_step_id: S, answer_id: A, to_step_id: T, add: true });
+		expect(await a.seen[1].json()).toEqual({ from_step_id: S, answer_id: A, to_step_id: T });
+		expect(await a.seen[2].json()).toEqual({ from_step_id: S, answer_id: A, to_step_id: T });
+	});
+
 	it('omits the answer for Any and the target for End', async () => {
 		const a = answering(json(201, { link: { id: 'l1' } }));
 		const reg = workflowLinksRegistry('acme', W, a.client);

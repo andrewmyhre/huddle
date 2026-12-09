@@ -20,6 +20,11 @@ vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowStepsRegistry: vi.fn() };
 });
+let workflowList: unknown[] = [];
+vi.mock('$lib/api/workflows', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowsRegistry: vi.fn(() => ({ list: vi.fn(async () => workflowList) })) };
+});
 vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowLinksRegistry: vi.fn() };
@@ -111,7 +116,10 @@ const problem = (status: number, detail?: string) => new ApiError(status, 'x', d
 const submit = () => fireEvent.click(screen.getByRole('button', { name: /^(Add|Save) step$/ }));
 const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+	vi.clearAllMocks();
+	workflowList = [];
+});
 afterEach(cleanup);
 
 describe('prompt suggestions', () => {
@@ -867,6 +875,107 @@ describe('step groups', () => {
 		await fireEvent.input(screen.getByLabelText('Name of the new group'), { target: { value: 'One more' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a group' }));
 		expect((await screen.findByRole('alert')).textContent).toContain('a workflow may have at most 50 groups');
+	});
+});
+
+describe('step kinds in the list editor (IMM-3169)', () => {
+	const link = (over: Partial<WorkflowStepLink>): WorkflowStepLink =>
+		({ id: 'l1', workflow_id: WF, from_step_id: 's1', answer_id: null, to_step_id: null, created_by: 'u', created_at: '2026-12-01T00:00:00Z', ...over }) as WorkflowStepLink;
+	const kinds = () => [
+		step(),
+		step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', profile: '', position: 1 }),
+		step({ id: 'j1', name: 'Wait', kind: 'join', prompt: '', answers: [], skill: '', profile: '', position: 2 } as Partial<WorkflowStep>),
+		step({ id: 'w1', name: 'Run child', kind: 'sub_workflow', call_workflow_id: 'wf-child', input_map: { topic: 'x' }, prompt: '', answers: [], skill: '', profile: '', position: 3 } as Partial<WorkflowStep>),
+		step({ id: 'f1', name: 'Each leaf', kind: 'for_each', call_workflow_id: 'wf-child', list_path: 'steps.check.output', concurrency: 2, prompt: '', answers: [], skill: '', profile: '', position: 4 } as Partial<WorkflowStep>)
+	];
+
+	it('shows the kind of each step and what a call step runs', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [] }];
+		stub({ list: vi.fn(async () => kinds()) });
+		mount(false);
+		const wait = await row('Wait');
+		expect(wait.textContent).toContain('Join');
+		expect(wait.textContent).toContain('Waits for every branch');
+		await waitFor(async () => expect((await row('Each leaf')).textContent).toContain('Runs Child flow for each item of steps.check.output, 2 at a time.'));
+		expect((await row('Run child')).textContent).toContain('Runs Child flow.');
+	});
+
+	it('adds a join: only a name and the kind are sent', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'join' } });
+		expect(screen.queryByLabelText('Prompt')).toBeNull();
+		expect(screen.queryByRole('group', { name: 'Answers' })).toBeNull();
+		await fireEvent.input(field('Name'), { target: { value: 'Wait' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Wait', kind: 'join' }));
+	});
+
+	it('adds a sub-workflow with its workflow, mapping and answers', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'topic', label: 'Topic', required: true }] }];
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'sub_workflow' } });
+		await fireEvent.input(field('Name'), { target: { value: 'Run child' } });
+		await waitFor(() => expect(within(field('Workflow to run')).getByRole('option', { name: 'Child flow' })).toBeTruthy());
+		await fireEvent.change(field('Workflow to run'), { target: { value: 'wf-child' } });
+		await fireEvent.input(field('Topic (required)'), { target: { value: 'the {{' + 'issue}}' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer' }));
+		await fireEvent.input(field('Answer 1'), { target: { value: 'pass' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Run child', kind: 'sub_workflow', answers: [{ label: 'pass', condition: '' }], call_workflow_id: 'wf-child', input_map: { topic: 'the {{issue}}' } }));
+	});
+
+	it('adds a for-each with a list and a concurrency, and cannot change the kind of an existing step', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [] }];
+		const reg = stub({ list: vi.fn(async () => kinds()) });
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'for_each' } });
+		await fireEvent.input(field('Name'), { target: { value: 'Every leaf' } });
+		await waitFor(() => expect(within(field('Workflow to run for each item')).getByRole('option', { name: 'Child flow' })).toBeTruthy());
+		await fireEvent.change(field('Workflow to run for each item'), { target: { value: 'wf-child' } });
+		await fireEvent.input(field('List to go over'), { target: { value: 'steps.check.output' } });
+		await fireEvent.change(field('Items at once'), { target: { value: '4' } });
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Every leaf', kind: 'for_each', call_workflow_id: 'wf-child', input_map: {}, list_path: 'steps.check.output', concurrency: 4 }));
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /^Edit/ }));
+		expect((field('Kind') as unknown as HTMLSelectElement).disabled).toBe(true);
+	});
+
+	it('adds a parallel next step to an output with one link, with add true', async () => {
+		stub({ list: vi.fn(async () => kinds()) });
+		const reg = stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' })] });
+		mount(true);
+		const code = await row('Code');
+		const add = within(code).getByLabelText('Add a parallel next step after done of Code') as HTMLSelectElement;
+		expect([...add.options].map((o) => o.textContent)).not.toContain('Check');
+		await fireEvent.change(add, { target: { value: 'j1' } });
+		await waitFor(() => expect(reg.set).toHaveBeenCalledWith('s1', 'a-done', 'j1', true));
+	});
+
+	it('lists the branches of a split, each with its own remove, and removes only that one', async () => {
+		stub({ list: vi.fn(async () => kinds()) });
+		const reg = stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' }), link({ id: 'l2', answer_id: 'a-done', to_step_id: 'j1' })] });
+		mount(true);
+		const code = await row('Code');
+		expect(within(code).getByRole('list', { name: 'Parallel next steps after done of Code' }).textContent).toContain('Check');
+		expect(within(code).queryByLabelText('Next step after done of Code')).toBeNull();
+		await fireEvent.click(within(code).getByRole('button', { name: 'Remove the link from done of Code to Wait' }));
+		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('l2'));
+		expect(reg.remove).toHaveBeenCalledTimes(1);
+	});
+
+	it('tells a reader every target of a split', async () => {
+		stub({ list: vi.fn(async () => kinds()) });
+		stubLinks({ links: [link({ id: 'l1', answer_id: 'a-done', to_step_id: 's2' }), link({ id: 'l2', answer_id: 'a-done', to_step_id: 'j1' })] });
+		mount(false);
+		expect((await row('Code')).textContent).toContain('Check and Wait (in parallel)');
 	});
 });
 

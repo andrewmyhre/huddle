@@ -61,7 +61,7 @@ const flow: Workflow = {
 };
 
 function stub(get: () => Promise<Workflow>): WorkflowsRegistry {
-	const reg = { get: vi.fn(get) } as unknown as WorkflowsRegistry;
+	const reg = { get: vi.fn(get), list: vi.fn(async () => []) } as unknown as WorkflowsRegistry;
 	registryMock.mockReturnValue(reg);
 	return reg;
 }
