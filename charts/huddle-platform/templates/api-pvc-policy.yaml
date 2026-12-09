@@ -35,9 +35,9 @@ spec:
   variables:
     - name: claim
       expression: "request.operation == 'DELETE' ? oldObject : object"
-    # IMM-3027: the same allow-list as agents-policy.yaml.
+    # IMM-3027, IMM-3152: the same platform cap as agents-policy.yaml.
     - name: allowedVolumeClasses
-      expression: "[{{ include "huddle-platform.projectVolumeClassesCEL" . }}]"
+      expression: "[{{ include "huddle-platform.admittedStorageClassesCEL" . }}]"
   validations:
     - expression: |-
         variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions|vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?)$') &&
@@ -49,12 +49,13 @@ spec:
         ' project claims (project-<uuid>-files, -sessions or -vol-<name>, labelled huddle-go/project=<uuid>), not ' +
         variables.claim.metadata.name
       reason: Forbidden
-    # Create only: a project volume's class is on the allow-list (IMM-3027).
+    # Create only: a sessions or extra volume claim's class is on the platform
+    # cap (IMM-3027, IMM-3152). The files claim keeps its current rule.
     - expression: |-
-        request.operation != 'CREATE' || !variables.claim.metadata.name.contains('-vol-') || (
+        request.operation != 'CREATE' || !(variables.claim.metadata.name.contains('-vol-') || variables.claim.metadata.name.endsWith('-sessions')) || (
           has(object.spec.storageClassName) &&
           object.spec.storageClassName in variables.allowedVolumeClasses)
-      message: a project volume claim must use an allowed storage class
+      message: a sessions or project volume claim must use an admitted storage class
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

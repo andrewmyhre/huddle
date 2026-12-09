@@ -52,6 +52,10 @@ func TestVolumeClaimsAdmission(t *testing.T) {
 				t.Run(polName, func(t *testing.T) {
 					base := celVolClaim(celProject, "data")
 					mustAllow(t, "create", pol.eval(t, "CREATE", e.apiUser(), base, nil))
+					nfs := base.DeepCopy()
+					nfsClass := "nfs"
+					nfs.Spec.StorageClassName = &nfsClass
+					mustAllow(t, "create on nfs, the other admitted class", pol.eval(t, "CREATE", e.apiUser(), nfs, nil))
 					mustAllow(t, "create 14-char name", pol.eval(t, "CREATE", e.apiUser(), celVolClaim(celProject, "abcdefghijklmn"), nil))
 					mustAllow(t, "create 1-char name", pol.eval(t, "CREATE", e.apiUser(), celVolClaim(celProject, "a"), nil))
 					mustAllow(t, "create hyphenated name", pol.eval(t, "CREATE", e.apiUser(), celVolClaim(celProject, "a-b-1"), nil))
@@ -87,7 +91,7 @@ func TestVolumeClaimsAdmission(t *testing.T) {
 						"underscore name": func(c *corev1.PersistentVolumeClaim) { c.Name = "project-" + celProject + "-vol-da_ta" },
 						"dotted name":     func(c *corev1.PersistentVolumeClaim) { c.Name = "project-" + celProject + "-vol-da.ta" },
 						"class outside the list": func(c *corev1.PersistentVolumeClaim) {
-							other := "nfs"
+							other := "fast"
 							c.Spec.StorageClassName = &other
 						},
 						"no class": func(c *corev1.PersistentVolumeClaim) { c.Spec.StorageClassName = nil },
@@ -160,6 +164,46 @@ func TestPodMountsOnlyItsOwnProjectVolumes(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					mustRefuse(t, name, pods.eval(t, "CREATE", e.apiUser(), mk(claim), nil))
 				})
+			}
+		})
+	}
+}
+
+// TestPlatformCapAppliesToSessionsAndNotToFiles (IMM-3152, MVP): the cap
+// (admittedStorageClasses) governs the sessions claim, the repository
+// workspace and extra volumes; the files claim keeps its own rule (any class)
+// until the files broker rework. Every claim volumes.Kube really makes today
+// is admitted in dev and prod. (TestClaimPoliciesAreCreateAndDeleteOnly shows
+// the policies never see an UPDATE.)
+func TestPlatformCapAppliesToSessionsAndNotToFiles(t *testing.T) {
+	for _, e := range []deployEnv{devEnv, prodEnv} {
+		t.Run(e.name, func(t *testing.T) {
+			agents := loadPolicies(t, e.dir+"/agents-policy.yaml")[e.policy+"agents-claims"]
+			apins := loadPolicies(t, e.dir+"/api-pvc-policy.yaml")[e.policy+"project-claims"]
+			with := func(c corev1.PersistentVolumeClaim, class string) *corev1.PersistentVolumeClaim {
+				c = *c.DeepCopy()
+				if class == "" {
+					c.Spec.StorageClassName = nil
+				} else {
+					c.Spec.StorageClassName = &class
+				}
+				return &c
+			}
+			for _, c := range celClaims(t) {
+				isFiles := strings.HasSuffix(c.Name, "-files")
+				for polName, pol := range map[string]*compiled{"agents": agents, "api-ns": apins} {
+					mustAllow(t, polName+" live shape "+c.Name, pol.eval(t, "CREATE", e.apiUser(), c.DeepCopy(), nil))
+					mustAllow(t, polName+" longhorn "+c.Name, pol.eval(t, "CREATE", e.apiUser(), with(c, "longhorn"), nil))
+					mustAllow(t, polName+" nfs "+c.Name, pol.eval(t, "CREATE", e.apiUser(), with(c, "nfs"), nil))
+					for _, class := range []string{"fast", ""} {
+						v := pol.eval(t, "CREATE", e.apiUser(), with(c, class), nil)
+						if isFiles {
+							mustAllow(t, polName+" files keeps its own rule, class "+class, v)
+						} else {
+							mustRefuse(t, polName+" sessions outside the cap, class "+class, v)
+						}
+					}
+				}
 			}
 		})
 	}

@@ -14,14 +14,14 @@ list is empty, as the old deploy script did for an empty value. */}}
 {{- join ", " $items -}}
 {{- end }}
 
-{{/* The storage classes a project volume claim may use, as quoted CEL list
-items: 'longhorn'. Every class must be a DNS subdomain name, so a value cannot
+{{/* The platform cap: the storage classes a sessions, repository workspace or
+extra volume claim may use, as quoted CEL list items: 'longhorn'. Every class must be a DNS subdomain name, so a value cannot
 break out of the CEL string. */}}
-{{- define "huddle-platform.projectVolumeClassesCEL" -}}
+{{- define "huddle-platform.admittedStorageClassesCEL" -}}
 {{- $items := list -}}
-{{- range (required "projectVolumeClasses must list at least one storage class" .Values.projectVolumeClasses) -}}
+{{- range (required "admittedStorageClasses must list at least one storage class" .Values.admittedStorageClasses) -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" .) -}}
-{{- fail (printf "projectVolumeClasses: %q is not a storage class name" .) -}}
+{{- fail (printf "admittedStorageClasses: %q is not a storage class name" .) -}}
 {{- end -}}
 {{- $items = append $items (printf "'%s'" .) -}}
 {{- end -}}

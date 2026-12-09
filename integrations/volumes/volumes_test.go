@@ -688,7 +688,7 @@ func TestSaveRefusesAClassThePlatformDoesNotAdmit(t *testing.T) {
 	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn"}, known: true})
 	_, err := r.save(nil, volList(v("data", "1Gi", "nfs")))
 	refusal(t, err, `storage class "nfs" cannot be used`)
-	refusal(t, err, "projectVolumeClasses")
+	refusal(t, err, "admittedStorageClasses")
 	if r.claimExists(t, "data") {
 		t.Error("a refused save created a claim")
 	}
@@ -744,7 +744,7 @@ func TestClusterClassesMarkAdmission(t *testing.T) {
 	if lh := by["longhorn"]; !lh.Admitted || lh.Reason != "" || !lh.Default {
 		t.Errorf("longhorn = %+v, want admitted, no reason, default", lh)
 	}
-	if n := by["nfs"]; n.Admitted || !strings.Contains(n.Reason, `"nfs"`) || !strings.Contains(n.Reason, "projectVolumeClasses") {
+	if n := by["nfs"]; n.Admitted || !strings.Contains(n.Reason, `"nfs"`) || !strings.Contains(n.Reason, "admittedStorageClasses") {
 		t.Errorf("nfs = %+v, want not admitted with a reason naming the class and the value", n)
 	}
 	// Older platform: the reason says why only longhorn is admitted.
