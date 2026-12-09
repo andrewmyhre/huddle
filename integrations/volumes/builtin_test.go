@@ -18,7 +18,7 @@ func builtinRig(t *testing.T, builtin map[string]any) *rig {
 }
 
 func validate(r *rig, builtin map[string]any) error {
-	return r.k.Validate(context.Background(), integrations.LevelGlobal, integrations.Config{Public: map[string]any{"builtin": builtin}})
+	return r.k.Validate(integrations.WithAdmissionCheck(context.Background()), integrations.LevelGlobal, integrations.Config{Public: map[string]any{"builtin": builtin}})
 }
 
 func TestBuiltinOnlyGlobalConfigIsValid(t *testing.T) {
@@ -139,5 +139,35 @@ func TestBuiltinPublicLeavesEmptyFieldsOut(t *testing.T) {
 	}
 	if r := m["repos"].(map[string]any); len(r) != 1 || r["size"] != "10Gi" {
 		t.Errorf("repos = %v", r)
+	}
+}
+
+// Loading a stored row (no admission mark) does not read the cluster's list for
+// refusal: an unreadable list, or a class that left the cap, still loads, and
+// the second only warns.
+func TestLoadAcceptsAStoredBuiltinWhateverTheClusterSays(t *testing.T) {
+	r := builtinRig(t, nil)
+	cfg := integrations.Config{Public: map[string]any{"builtin": map[string]any{"sessions": map[string]any{"class": "nfs"}}}}
+	r.k.SetAdmission(fakeAdmission{err: errors.New("boom")})
+	if err := r.k.Validate(context.Background(), integrations.LevelGlobal, cfg); err != nil {
+		t.Fatalf("an unreadable admitted list refused a stored row: %v", err)
+	}
+	var warned string
+	r.k.OnWarning(func(m string) { warned = m })
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn"}, known: true})
+	if err := r.k.Validate(context.Background(), integrations.LevelGlobal, cfg); err != nil {
+		t.Fatalf("a class outside the cap refused a stored row: %v", err)
+	}
+	if !strings.Contains(warned, "no longer admitted") {
+		t.Errorf("warning = %q", warned)
+	}
+	// Schema-level checks still apply at load.
+	bad := integrations.Config{Public: map[string]any{"builtin": map[string]any{"sessions": map[string]any{"size": "lots"}}}}
+	if err := r.k.Validate(context.Background(), integrations.LevelGlobal, bad); err == nil {
+		t.Error("an invalid size loaded")
+	}
+	// A save is still refused.
+	if err := r.k.Validate(integrations.WithAdmissionCheck(context.Background()), integrations.LevelGlobal, cfg); err == nil {
+		t.Error("a save of a class outside the cap was accepted")
 	}
 }

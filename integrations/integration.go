@@ -390,3 +390,19 @@ type RouteManaged interface {
 	// ManagedPath names the route that edits the kind, for the refusal text.
 	ManagedPath() string
 }
+
+type admissionCheckKey struct{}
+
+// WithAdmissionCheck marks ctx as a save by the Admin (not a load of a stored
+// row or a seed), so a kind may refuse what the platform's admission policy
+// would refuse. Loading a stored config must not depend on the cluster being
+// readable at that moment, so a kind only warns without this mark (IMM-3151).
+func WithAdmissionCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, admissionCheckKey{}, true)
+}
+
+// AdmissionCheckRequested reports whether ctx carries WithAdmissionCheck.
+func AdmissionCheckRequested(ctx context.Context) bool {
+	v, _ := ctx.Value(admissionCheckKey{}).(bool)
+	return v
+}

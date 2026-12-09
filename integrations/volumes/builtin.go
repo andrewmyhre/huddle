@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/andrewmyhre/huddle/integrations"
 	kv "github.com/andrewmyhre/huddle/volumes"
 )
 
@@ -128,6 +129,7 @@ func (i *Integration) validateBuiltin(ctx context.Context, public map[string]any
 	if err != nil {
 		return err
 	}
+	save := integrations.AdmissionCheckRequested(ctx)
 	var admitted func(string) (bool, string)
 	checkClass := func(what, class string, present bool) error {
 		if !present {
@@ -140,10 +142,23 @@ func (i *Integration) validateBuiltin(ctx context.Context, public map[string]any
 		if admitted == nil {
 			var err error
 			if admitted, err = i.admittedSet(ctx); err != nil {
+				// Loading a stored row must not depend on the cluster being
+				// readable now: only a save is refused for it.
+				if !save {
+					return nil
+				}
 				return err
 			}
 		}
 		if ok, why := admitted(class); !ok {
+			if !save {
+				// A stored class that left the cap still loads; creating a claim
+				// of it is refused by admission with a clear error.
+				if i.warn != nil {
+					i.warn(fmt.Sprintf("the stored Volumes %s is no longer admitted by the platform: %s", what, why))
+				}
+				return nil
+			}
 			return fmt.Errorf("%s: %s", what, why)
 		}
 		return nil

@@ -545,6 +545,7 @@ func (a *InstallIntegrationsAPI) Set(ctx context.Context, in *SetInstallIntegrat
 // never a value), stores it with its audit row in one transaction and then
 // hands it to the live config.
 func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, req levelRequest, keepStored bool, detail string) error {
+	ctx = integrations.WithAdmissionCheck(ctx)
 	integ, sc, err := a.globalKind(kind)
 	if err != nil {
 		return err
