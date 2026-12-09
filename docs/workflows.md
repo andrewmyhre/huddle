@@ -20,7 +20,7 @@ All under `/api/v1/orgs/{orgID}/workflows`. Each needs the permission in the org
 | `PATCH .../{workflowID}` | `patch-workflow` | `Workflows: Patch` |
 | `DELETE .../{workflowID}` (204) | `delete-workflow` | `Workflows: Delete` |
 
-`PATCH` takes `name` and `description`, each kept when omitted; a null or empty `description` clears it, a null `name` is 422. A workflow of another organization is 404 on every route. No project, organization or install token holds a workflow permission and every handler refuses one. A personal token (IMM-3079, `docs/project-tokens.md`) is the exception: it is not a token to the handlers, so with the `manage_workflows` scope it reaches the organization workflow, step, link and step-options routes, and with `run_workflows` the project workflow list and run routes. In both cases the user's own role decides each call, and a run it starts or cancels is the user's (`started_by` is the user's subject, not a token name).
+`PATCH` takes `name` and `description`, each kept when omitted; a null or empty `description` clears it, a null `name` is 422. A workflow of another organization is 404 on every route. No project, organization or install token holds a workflow permission and every handler refuses one. A personal token (IMM-3079, `docs/project-tokens.md`) is the exception: it is not a token to the handlers, so with the `manage_workflows` scope it reaches the organization workflow (including export and import), step, link and step-options routes, and with `run_workflows` the project workflow list and run routes. In both cases the user's own role decides each call, and a run it starts or cancels is the user's (`started_by` is the user's subject, not a token name).
 
 ## Who may do what
 
@@ -400,7 +400,7 @@ The UI (`ui/src/lib/components/sessions/WorkflowNotice.svelte`, picked by `workf
 
 ## YAML format, version 1 (IMM-3081, part of IMM-3080)
 
-A workflow can be written as a YAML file: to keep it in git, copy it between organizations, or write it by hand or by an agent. This is the format and its checks (`server/workflow_yaml.go`, pure Go, no HTTP or database). The export and import routes (IMM-3082) and the buttons (IMM-3083) build on it. `ExportWorkflowYAML` turns a workflow read from the store into bytes; `ImportWorkflowYAML` turns bytes into a validated `WorkflowDoc`, or a list of `Problem`s, each with a YAML path (`steps[2].answers[0].next[1]`) and, where known, a line.
+A workflow can be written as a YAML file: to keep it in git, copy it between organizations, or write it by hand or by an agent. This is the format and its checks (`server/workflow_yaml.go`, pure Go, no HTTP or database). The export and import routes (IMM-3082, below) and the buttons (IMM-3083) build on it. `ExportWorkflowYAML` turns a workflow read from the store into bytes; `ImportWorkflowYAML` turns bytes into a validated `WorkflowDoc`, or a list of `Problem`s, each with a YAML path (`steps[2].answers[0].next[1]`) and, where known, a line.
 
 ```yaml
 version: 1
@@ -436,11 +436,23 @@ steps:
 
 - **Keys** are lowercase letters, digits and underscores (the step-slug rule), unique among steps; an answer key is unique in its step. The exporter uses the step name's slug (so keys match `steps.<step>` paths) and the answer label's slug, with `_2`, `_3` added on a clash.
 - **`next`** is a key or a list of keys, on an answer and on the step (the Any output). Absent is no link; `next: []` is an explicit End link. At most 10 keys, none twice, each the key of a step.
-- **`workflow`** is a name. The package keeps it; the import route resolves it in the importing organization (or the workflow itself, for a recursive call). Not resolved here, so a name with no match is the route's 400.
+- **`workflow`** is a name. The package keeps it; the import route resolves it in the importing organization (or the workflow itself, for a recursive call). Not resolved here, so a name with no match is the route's 400 (see *Export and import routes*).
 - **Not in the file**: ids, created and updated by and at, run history, pod limits. A prompt step's `kind` and a for-each `concurrency` of 1 are left out on export and filled in on import.
 - **Version stays 1.** Additions are optional fields. Decoding is strict: an unknown field is a problem at its path, so a server that does not know a field refuses the file instead of dropping it.
-- **Checks** call the handlers' own functions (`cleanStepName`, `cleanStepPrompt`, `cleanStepAnswers`, `cleanWorkflowInputs`, `cleanInputMap`, `cleanListPath`, `checkKindFields`, `stepKinds`, `maxCanvas`, `maxLinksPerOutput`), so the limits and the which-kind-has-which-field rules are the API's. All problems are returned at once. The file is at most 2 MiB.
-- **For IMM-3171**: declared step and workflow `outputs`, `groups` (with a step's `group`) and the `approval` kind add optional fields to `WorkflowDoc` or `DocStep` and checks in `validateDoc` or `validateDocStep`; the strict reader learns a field from its `yaml` tag.
+- **Checks** call the handlers' own functions (`cleanStepName`, `cleanStepPrompt`, `cleanStepAnswers`, `cleanWorkflowInputs`, `cleanInputMap`, `cleanListPath`, `checkKindFields`, `stepKinds`, `maxCanvas`, `maxLinksPerOutput`), so the limits and the which-kind-has-which-field rules are the API's. All problems are returned at once. The file is at most 1 MiB (also the route's body limit, so the same cap holds at the API).
+- **`output_fields`** (IMM-3082, from IMM-3176) on a prompt step lists its declared structured output: `name`, `label`, `type` (text, number, yes_no, text_list, object_list), optional `description`, and for object_list the `fields` of its objects (same keys, no further list of objects). It is checked by `cleanOutputFields`, which names the field that is wrong; the problem is at `steps[i].output_fields`. On a step of another kind it is a problem.
+- **For IMM-3171**: declared workflow `outputs`, `groups` (with a step's `group`) and the `approval` kind add optional fields to `WorkflowDoc` or `DocStep` and checks in `validateDoc` or `validateDocStep`; the strict reader learns a field from its `yaml` tag.
+
+### Export and import routes (IMM-3082)
+
+- `GET /api/v1/orgs/{orgID}/workflows/{workflowID}/export` answers `application/yaml` with `Content-Disposition: attachment; filename=<slug>.yaml` (the slug is the workflow name written as a key, `workflow` when empty). Needs `Workflows: Read`. A workflow of another organization is 404.
+- `POST /api/v1/orgs/{orgID}/workflows/import` takes the YAML as the request body (`Content-Type: application/yaml`, at most 1 MiB, the server's body limit) and creates a NEW workflow: 201 with the workflow as `POST .../workflows` returns it. Needs `Workflows: Create`. There is no update in place.
+- **Refusal.** An invalid file is 400 with a problem body: `detail` says how many problems, and `errors` lists each as `{location, message}`, the location being `body.` plus the YAML path (`body.steps[2].answers[0].next[1]`; `body` alone for the document), the message ending in `(line N)` where a line is known. The format's checks (above) come first; then the called workflows are resolved. Nothing is written.
+- **Called workflows** (`workflow:` of a `sub_workflow` or `for_each` step) are found by name, ignoring case, among the organization's workflows. The name the file itself carries means the NEW workflow, a self-call (ADR 0005 D14), even when the new workflow is renamed for a clash. Any other name that is not a workflow of the organization is a problem at `steps[i].workflow`. Graph advice (a mapped input the callee does not declare, a missing exit) is not checked on import: read it from `GET .../links` as for any workflow.
+- **One transaction.** The workflow, its steps in file order, their answers, links (including parallel links and the explicit End), declared inputs, kinds and kind fields, and canvas places are written together; a failure leaves nothing. A step without `canvas` has no stored place, so the editor lays it out. The importing person is `created_by`.
+- **Name clash.** A name the organization already has (ignoring case) gets ` (2)`, ` (3)` and so on, the base cut so the whole stays within 100 characters. Two imports at once that choose the same suffix: the loser chooses again, three times, then 409.
+- **Personal tokens.** A personal token with `manage_workflows` (IMM-3079) reaches both routes, decided as its user. No project, organization or install token does.
+- Export then import round-trips every field of the format: the copy exports to the same file but for its name.
 
 ## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
 

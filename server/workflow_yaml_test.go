@@ -308,7 +308,7 @@ func TestWorkflowYAMLProblemLine(t *testing.T) {
 
 func TestWorkflowYAMLTooLarge(t *testing.T) {
 	_, probs := ImportWorkflowYAML(make([]byte, maxWorkflowYAMLBytes+1))
-	if len(probs) != 1 || !strings.Contains(probs[0].Message, "2 MiB") {
+	if len(probs) != 1 || !strings.Contains(probs[0].Message, "1 MiB") {
 		t.Errorf("%v", probs)
 	}
 }

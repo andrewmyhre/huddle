@@ -125,6 +125,9 @@ func patchSpec(doc []byte) ([]byte, error) {
 			if strings.HasPrefix(id, "download-") && strings.HasSuffix(id, "-skill") {
 				restoreZipDownload(op)
 			}
+			if id == "export-workflow" {
+				restoreYAMLDownload(op)
+			}
 			if strings.Contains(path, "{"+ProjectIDParam+"}") {
 				params, _ := op["parameters"].([]any)
 				op["parameters"] = append([]any{organizationHeaderParam()}, params...)
@@ -175,6 +178,18 @@ func restoreZipDownload(op map[string]any) {
 	}
 	ok["description"] = "The skill's bundle, a zip."
 	ok["content"] = map[string]any{"application/zip": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}
+}
+
+// restoreYAMLDownload documents the 200 of the workflow export as
+// application/yaml (IMM-3082), as restoreZipDownload does for a skill.
+func restoreYAMLDownload(op map[string]any) {
+	responses, _ := op["responses"].(map[string]any)
+	ok, found := responses["200"].(map[string]any)
+	if !found {
+		return
+	}
+	ok["description"] = "The workflow as a version 1 YAML file."
+	ok["content"] = map[string]any{"application/yaml": map[string]any{"schema": map[string]any{"type": "string"}}}
 }
 
 // restoreFileBody documents a file upload route: the request body is the

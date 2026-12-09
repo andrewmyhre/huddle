@@ -360,6 +360,9 @@ const (
 	// An organization's workflows (IMM-2028).
 	OrganizationWorkflowsPath = OrganizationPath + "/workflows"
 	OrganizationWorkflowPath  = OrganizationWorkflowsPath + "/{workflowID}"
+	// A workflow as a YAML file (IMM-3082).
+	OrganizationWorkflowImportPath = OrganizationWorkflowsPath + "/import"
+	WorkflowExportPath             = OrganizationWorkflowPath + "/export"
 	// A project's runs of its organization's workflows (IMM-3034).
 	ProjectWorkflowsPath         = ProjectPath + "/workflows"
 	ProjectWorkflowRunsPath      = ProjectPath + "/workflow-runs"
