@@ -20,8 +20,8 @@ var (
 )
 
 const (
-	workflowReadNeeds  = " in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused."
-	workflowWriteNeeds = " in the organization (a Workflow Manager or Organization Owner); every token is refused."
+	workflowReadNeeds  = " in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user)."
+	workflowWriteNeeds = " in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user)."
 )
 
 // registerWorkflows registers the workflow routes.

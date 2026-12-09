@@ -156,6 +156,8 @@ func TestTokenReachOverTheRealRouter(t *testing.T) {
 		{"personal read_sessions", mintPersonal("u-read", db.PersonalScopeReadSessions)},
 		{"personal send_messages", mintPersonal("u-send", db.PersonalScopeSendMessages)},
 		{"personal read_sessions and send_messages", mintPersonal("u-both", db.PersonalScopeReadSessions, db.PersonalScopeSendMessages)},
+		{"personal manage_workflows", mintPersonal("u-manage", db.PersonalScopeManageWorkflows)},
+		{"personal run_workflows", mintPersonal("u-run", db.PersonalScopeRunWorkflows)},
 	}
 	routes := router.Routes()
 	pathOf := func(p string) string {
@@ -255,6 +257,17 @@ func TestTokenReachOverTheRealRouter(t *testing.T) {
 	must("project project-agent-client", "list-organizations", false)
 	must("project project-agent-client", "create-organization-project", false)
 	must("project project-agent-client", "list-projects", true)
+	// Workflows (IMM-3079): only a personal token with the scope reaches them;
+	// no project, organization or install token does.
+	for _, tok := range tokens {
+		isManage, isRun := tok.name == "personal manage_workflows", tok.name == "personal run_workflows"
+		for _, op := range []string{"list-workflows", "create-workflow", "get-workflow", "patch-workflow", "delete-workflow", "list-workflow-steps", "list-workflow-step-options", "create-workflow-step", "get-workflow-step", "patch-workflow-step", "set-workflow-layout", "delete-workflow-step", "list-workflow-links", "create-workflow-link", "delete-workflow-link"} {
+			must(tok.name, op, isManage)
+		}
+		for _, op := range []string{"list-project-workflows", "list-workflow-runs", "start-workflow-run", "get-workflow-run", "cancel-workflow-run"} {
+			must(tok.name, op, isRun)
+		}
+	}
 	must(installTok, "list-projects", false)
 	must(installTok, "list-organizations", false)
 	must(installTok, "list-activity", false)
@@ -342,8 +355,17 @@ func TestPersonalRoutesAreRegisteredRoutes(t *testing.T) {
 		}
 		// A personal token reads and sends messages: never a route of the
 		// global domain, an organization, or the token and settings routes.
-		if !r.Permission.IsAuthenticated() && !server.IsProjectScoped(r.Permission) && r.Method != http.MethodGet {
+		// The one exception is manage_workflows (IMM-3079): the organization's
+		// workflow routes, which are organization-scoped and write.
+		orgWorkflow := scope == db.PersonalScopeManageWorkflows && server.IsOrganizationScoped(r.Permission)
+		if !r.Permission.IsAuthenticated() && !server.IsProjectScoped(r.Permission) && !orgWorkflow && r.Method != http.MethodGet {
 			t.Errorf("personal route %q opens a %v route", key, r.Permission)
+		}
+		if scope == db.PersonalScopeManageWorkflows && !strings.Contains(r.Path, "/workflow") {
+			t.Errorf("manage_workflows opens %q, which is not a workflow route", key)
+		}
+		if scope == db.PersonalScopeRunWorkflows && !strings.Contains(r.Path, "/workflow") {
+			t.Errorf("run_workflows opens %q, which is not a workflow route", key)
 		}
 		if scope == db.PersonalScopeReadSessions && r.Method != http.MethodGet {
 			t.Errorf("read_sessions opens the write %q", key)

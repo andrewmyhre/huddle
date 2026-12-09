@@ -219,6 +219,22 @@ describe('the run view under concurrency (IMM-3036 review)', () => {
 		expect(screen.queryByText('running')).toBeNull();
 	});
 
+	it('never lets a poll that was in flight overwrite a run just cancelled', async () => {
+		vi.useFakeTimers();
+		const slow = deferred<unknown>();
+		runs.get.mockResolvedValueOnce(done('running')).mockReturnValueOnce(slow.promise).mockResolvedValue(done('cancelled'));
+		runs.cancel.mockResolvedValue(done('cancelled'));
+		render(WorkflowRunView, { props: { projectID: 'p-1', runID: 'r-1', back: '/b', pollMs: 1000, canRun: true } });
+		await vi.advanceTimersByTimeAsync(1000);
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }));
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel run' }));
+		await vi.advanceTimersByTimeAsync(0);
+		slow.resolve(done('running'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen.getByText('cancelled')).toBeTruthy();
+		expect(screen.queryByText('running')).toBeNull();
+	});
+
 	it('refetches and resets for another run, ignoring a late answer for the old id', async () => {
 		vi.useFakeTimers();
 		const late = deferred<unknown>();

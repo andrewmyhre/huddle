@@ -10,7 +10,7 @@ import (
 // /orgs/{orgID}/workflows/{workflowID}/steps. WorkflowSteps is organization-
 // scoped here, as Workflows is (IMM-2028): the Workflow Manager and the
 // Organization Owner hold every verb, the Organization Manager and Admin hold
-// Read only (inherited from Contributor), and no token holds any of it.
+// Read only (inherited from Contributor), and no project, organization or install token holds any of it (a personal token with manage_workflows reaches it, as its user, IMM-3079).
 var (
 	workflowStepsRead   = server.InOrganization(server.Permission{Resource: server.WorkflowSteps, Verb: server.Read})
 	workflowStepsCreate = server.InOrganization(server.Permission{Resource: server.WorkflowSteps, Verb: server.Create})

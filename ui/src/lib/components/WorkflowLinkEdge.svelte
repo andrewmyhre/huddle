@@ -23,7 +23,7 @@
 	const sizes = $derived(anchorSizes(Math.hypot(tx - sx, b.y - a.y), ctx.zoom));
 </script>
 
-<BaseEdge {id} path={pathD(pts)} interactionWidth={28} class="wf-line {ctx.selectedLink === id ? 'on' : ''}" data-link={id} />
+<BaseEdge {id} path={pathD(pts)} interactionWidth={28} class="wf-line {ctx.selectedLink === id ? 'on' : ''} {d.run ? `run-${d.run}` : ''}" data-link={id} />
 {#if shown}
 	{#if !d.start && sizes.source > 0}
 		<EdgeReconnectAnchor type="source" position={{ x: sx, y: a.y }} size={sizes.source} class="wf-anchor" onpointerenter={() => ctx.hoverLink(id)} onpointerleave={() => ctx.hoverLink(null)} data-relink="source" data-link-id={id} aria-label="Reroute the source end of the link from {d.label}">

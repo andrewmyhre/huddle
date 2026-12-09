@@ -3,6 +3,7 @@ import type { Node } from '@xyflow/svelte';
 import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { Rect } from '$lib/workflowCanvas';
 import type { GroupColor, WorkflowGroup } from '$lib/api/workflowGroups';
+import type { LinkRunState, StepRunView } from '$lib/workflowRunState';
 
 /**
  * What the canvas hands to its Svelte Flow node and edge components (IMM-3168). The writes, the dialogs and the
@@ -22,6 +23,8 @@ export interface CanvasContext {
 	readonly zoom: number;
 	endsRun(stepID: string, answerID: string | null): boolean;
 	anyLinked(stepID: string): boolean;
+	/** On a run's graph: did the run end through this output's "ends the run" link? */
+	endedThrough?(stepID: string, answerID: string | null): boolean;
 	reveal(key: string | null): void;
 	tapRemove(e: MouseEvent, step: WorkflowStep, answerID: string): void;
 	rename(step: WorkflowStep, input: HTMLInputElement): void;
@@ -50,6 +53,8 @@ export interface StepNodeData extends Record<string, unknown> {
 	/** The step's place in the order, for the name field's label. */
 	index: number;
 	warnings: string[];
+	/** Set on a run's graph (IMM-3174): the step's state in the run. The card then shows it in place of the prompt. */
+	run?: StepRunView;
 }
 export type StepFlowNode = Node<StepNodeData, 'step'>;
 export interface GroupNodeData extends Record<string, unknown> {
@@ -73,4 +78,6 @@ export interface LinkEdgeData extends Record<string, unknown> {
 	grouped?: boolean;
 	/** The link's mid point is drawn by the edge from its own route. */
 	canManage: boolean;
+	/** Set on a run's graph (IMM-3174): taken is highlighted, dim is faded. */
+	run?: LinkRunState;
 }

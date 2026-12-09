@@ -3369,7 +3369,17 @@ export const PERSONAL_TOKEN_SCOPES: readonly { scope: PersonalTokenScope; label:
 		label: 'Read sessions',
 		help: 'The session and activity lists, sessions, events, messages, attachments and the files a session shows.'
 	},
-	{ scope: 'send_messages', label: 'Send messages', help: 'Post a message or prompt to a session you can reach.' }
+	{ scope: 'send_messages', label: 'Send messages', help: 'Post a message or prompt to a session you can reach.' },
+	{
+		scope: 'manage_workflows',
+		label: 'Manage workflows',
+		help: 'List, read, create, change and delete an organization\'s workflows, with their steps, links and inputs. Only where your own role lets you.'
+	},
+	{
+		scope: 'run_workflows',
+		label: 'Run workflows',
+		help: 'List a project\'s workflows, start and cancel runs, and list and read them. Only where your own role lets you.'
+	}
 ];
 /** A personal token lasts 30 days unless the form says otherwise, and at most a year. */
 export const PERSONAL_TOKEN_DEFAULT_DAYS = 30;
