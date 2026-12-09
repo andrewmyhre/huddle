@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -279,5 +280,60 @@ func TestCreateFollowsTheSubscriptionDefault(t *testing.T) {
 	created = ConversationCreatedOutput{}
 	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &created.Body) != nil || created.Body.Conversation.SubscriptionID != nil || created.Body.Conversation.Model != "claude-test" {
 		t.Errorf("create with the setting off = %d %s, want the project's default", rec.Code, rec.Body)
+	}
+}
+
+// TestStepChoiceFollowsTheStarterSubscription (IMM-3175): a workflow step with
+// no profile model resolves on the engine's own context, which has no actor, so
+// the starter is named explicitly. The starter's default subscription decides
+// exactly as it would for a session they created by hand; setting off, no
+// active subscription, a project restricted away from Anthropic, or a token
+// owner all fall through to the provider default.
+func TestStepChoiceFollowsTheStarterSubscription(t *testing.T) {
+	t.Parallel()
+	rig, _ := newSubRig(t)
+	pid := mustUUID(t, rig.project)
+	rig.db.mu.Lock()
+	p := rig.db.projects[pid]
+	p.DefaultProviderID, p.DefaultModel = mustUUID(t, rig.provider), pgtype.Text{String: "claude-test", Valid: true}
+	rig.db.projects[pid] = p
+	rig.db.mu.Unlock()
+	project := func() sqlc.Project {
+		rig.db.mu.Lock()
+		defer rig.db.mu.Unlock()
+		return rig.db.projects[pid]
+	}
+	// The engine's context: no token, no login session.
+	resolve := func(owner string) sessionChoice {
+		t.Helper()
+		c, err := rig.api.resolveChoice(context.Background(), project(), "", "", "", owner)
+		if err != nil {
+			t.Fatalf("resolveChoice: %v", err)
+		}
+		return c
+	}
+
+	rig.withSubscriptions(boolp(true), subRow(t, subMine, testSub, "work", SubscriptionActive, true))
+	if c := resolve(testSub); c.subscription != subMine || c.provider != "" || c.model != DefaultSubscriptionModel || c.owner != testSub {
+		t.Errorf("setting on, active default: %+v, want the starter's subscription and no provider", c)
+	}
+	if c := resolve("token:ci"); c.subscription != "" || c.provider == "" {
+		t.Errorf("token owner: %+v, want the provider default", c)
+	}
+
+	rig.withSubscriptions(boolp(false), subRow(t, subMine, testSub, "work", SubscriptionActive, true))
+	if c := resolve(testSub); c.subscription != "" || c.provider == "" {
+		t.Errorf("setting off: %+v, want the provider default", c)
+	}
+
+	rig.withSubscriptions(boolp(true), subRow(t, subMine, testSub, "work", SubscriptionSignedOut, true))
+	if c := resolve(testSub); c.subscription != "" || c.provider == "" {
+		t.Errorf("no active subscription: %+v, want the provider default", c)
+	}
+
+	rig.withSubscriptions(boolp(true), subRow(t, subMine, testSub, "work", SubscriptionActive, true))
+	rig.restrictTo(t, string(KindOllama), true)
+	if c := resolve(testSub); c.subscription != "" || c.provider == "" {
+		t.Errorf("project restricted away from Anthropic: %+v, want the provider default", c)
 	}
 }

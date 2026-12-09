@@ -425,6 +425,23 @@ does the same (`resolveChoice`), so what GET shows is what a create does. Any ot
 case falls through to the tiers: setting off, never saved, default signed out,
 default not set, project restricted without Anthropic.
 
+**Workflow steps (IMM-3175).** A step with no profile model resolves its provider
+the same way, for the person who started the run: the engine runs on its own
+context, which has no login session, so `subscriptionChoices` takes the user id
+explicitly (`resolveChoice` passes the step's `StartedBy`) instead of reading it
+from the context. The starter's default subscription therefore decides a step
+when their setting is on, the subscription is active and the project allows
+Anthropic; any other case falls through to the project, organization or install
+provider default, as before. Every launch re-reads the subscription, so one that
+has signed out since refuses the step with its reason and fails the run. A step
+whose profile names a model keeps the profile's provider. HTTP callers are
+unchanged (a project token still gets no subscription).
+
+**Why a project default cannot be a subscription.** A subscription belongs to one
+user, while a project's default applies to everyone who starts a session there,
+so a project, organization or install default naming one would run other people's
+sessions on someone's plan. The per-user setting above is the way.
+
 **New Session.** `NewSession.svelte` lists the subscriptions in the provider select
 after the providers (value `subscription:<id>`); choosing one narrows the model
 select to its Claude models, hides nothing else, takes no temperature (as the
