@@ -47,6 +47,14 @@ type persTokIn struct {
 	TokenID string `path:"tokenID"`
 }
 type persNone struct{}
+type persWorkflowIn struct {
+	OrgID      string `path:"orgID"`
+	WorkflowID string `path:"workflowID"`
+}
+type persRunIn struct {
+	ProjectID string `path:"projectID"`
+	RunID     string `path:"runID"`
+}
 
 func persHandler[I any](_ context.Context, _ *I) (*probeOut, error) { return &probeOut{}, nil }
 
@@ -82,6 +90,20 @@ func persRoutes() []persRoute {
 	// send_messages
 	add(http.MethodPost, ConversationMessagesPath, inProj(AgentMessages, Create), persReg[persConvIn])
 	add(http.MethodPost, SessionsPathOf(ConversationMessagesPath), inProj(AgentMessages, Create), persReg[persSessIn])
+	// manage_workflows and run_workflows (IMM-3079), with the real permissions.
+	wf := func(v Verb) Permission { return orgPerm(Workflows, v) }
+	add(http.MethodGet, OrganizationWorkflowsPath, wf(Read), persReg[persOrgIn])
+	add(http.MethodPost, OrganizationWorkflowsPath, wf(Create), persReg[persOrgIn])
+	add(http.MethodGet, OrganizationWorkflowPath, wf(Read), persReg[persWorkflowIn])
+	add(http.MethodPatch, OrganizationWorkflowPath, wf(Patch), persReg[persWorkflowIn])
+	add(http.MethodDelete, OrganizationWorkflowPath, wf(Delete), persReg[persWorkflowIn])
+	add(http.MethodGet, WorkflowStepOptionsPath, orgPerm(WorkflowSteps, Patch), persReg[persOrgIn])
+	add(http.MethodPost, WorkflowStepsPath, orgPerm(WorkflowSteps, Create), persReg[persWorkflowIn])
+	add(http.MethodGet, ProjectWorkflowsPath, inProj(Workflows, Read), persReg[persProjIn])
+	add(http.MethodGet, ProjectWorkflowRunsPath, inProj(WorkflowRuns, Read), persReg[persProjIn])
+	add(http.MethodPost, ProjectWorkflowRunsPath, inProj(Workflows, Run), persReg[persProjIn])
+	add(http.MethodGet, ProjectWorkflowRunPath, inProj(WorkflowRuns, Read), persReg[persRunIn])
+	add(http.MethodPost, ProjectWorkflowRunCancelPath, inProj(Workflows, Run), persReg[persRunIn])
 	// Everything below must stay refused, whatever the user holds.
 	add(http.MethodPost, SessionsPath, inProj(AgentConversations, Create), persReg[persProjIn])
 	add(http.MethodDelete, SessionPath, inProj(AgentConversations, Delete), persReg[persSessIn])
@@ -156,7 +178,7 @@ func (rig *persRig) mint(t *testing.T, user, name string, scopes []string, life 
 
 // fill makes a route pattern a request path in project proj.
 func persPath(pattern, proj string) string {
-	r := strings.NewReplacer("{projectID}", proj, "{conversationID}", "c1", "{sessionID}", "s1", "{orgID}", persOrgA, "{tokenID}", "t1")
+	r := strings.NewReplacer("{projectID}", proj, "{conversationID}", "c1", "{sessionID}", "s1", "{orgID}", persOrgA, "{tokenID}", "t1", "{workflowID}", "w1", "{runID}", "r1")
 	return r.Replace(pattern)
 }
 
@@ -200,6 +222,9 @@ func TestPersonalTokenReachFollowsItsScopes(t *testing.T) {
 		{"read", []string{db.PersonalScopeReadSessions}},
 		{"send", []string{db.PersonalScopeSendMessages}},
 		{"both", []string{db.PersonalScopeReadSessions, db.PersonalScopeSendMessages}},
+		{"manage", []string{db.PersonalScopeManageWorkflows}},
+		{"run", []string{db.PersonalScopeRunWorkflows}},
+		{"all", db.PersonalTokenScopes()},
 	} {
 		secret := rig.mint(t, persUser, c.name, c.scopes, time.Hour)
 		reached, status := rig.reach(secret, persProjA)

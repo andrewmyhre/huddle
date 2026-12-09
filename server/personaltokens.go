@@ -26,7 +26,7 @@ import (
 // can never mint or rotate a token.
 //
 // Rules, from the owner's decisions on IMM-2871: the scopes are chosen at
-// creation from read_sessions and send_messages; expiry is always set, 30 days
+// creation from the personal scopes (db.PersonalTokenScopes); expiry is always set, 30 days
 // when the request names none and at most 365 days; the secret is in exactly
 // one answer; only its hash is stored. Every insert goes through
 // db.MintTokenWith, which owns those bounds. Create, rotate and revoke are
@@ -49,7 +49,7 @@ var _ PersonalTokenStore = (*sqlc.Queries)(nil)
 type PersonalTokenOut struct {
 	ID         string     `json:"id" format:"uuid"`
 	Name       string     `json:"name" doc:"Unique among your tokens, revoked ones included."`
-	Scopes     []string   `json:"scopes" nullable:"false" doc:"What the token may do as you: read_sessions, send_messages. Chosen when it was created and never changed."`
+	Scopes     []string   `json:"scopes" nullable:"false" doc:"What the token may do as you: read_sessions, send_messages, manage_workflows, run_workflows. Chosen when it was created and never changed."`
 	Status     string     `json:"status" enum:"active,expired,revoked" doc:"revoked once revoked (whatever its expiry), expired once expires_at has passed, active otherwise."`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at" doc:"Its last authenticated request, recorded at most once a minute. Null if never used."`
@@ -70,7 +70,7 @@ type CreatePersonalTokenInput struct {
 	Body struct {
 		// The name pattern is the migration's CHECK expression.
 		Name      string     `json:"name" minLength:"1" maxLength:"64" pattern:"^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$" doc:"1-64 lowercase letters, digits, '.', '_' or '-', starting and ending with a letter or digit. Unique among your tokens, revoked ones included."`
-		Scopes    []string   `json:"scopes" minItems:"1" enum:"read_sessions,send_messages" doc:"read_sessions: the session and activity lists, sessions, events, messages, attachments and the files a session shows. send_messages: post a message or prompt to a session. Either way the token reaches only what you can see, and never an admin, token or settings route."`
+		Scopes    []string   `json:"scopes" minItems:"1" enum:"read_sessions,send_messages,manage_workflows,run_workflows" doc:"read_sessions: the session and activity lists, sessions, events, messages, attachments and the files a session shows. send_messages: post a message or prompt to a session. manage_workflows: list, read, create, change and delete an organization's workflows, their steps, links and inputs. run_workflows: list a project's workflows, start and cancel runs, and list and read them. Each call is still decided by your own role. Either way the token reaches only what you can see, and never an admin, token or settings route."`
 		ExpiresAt *time.Time `json:"expires_at,omitempty" required:"false" doc:"When the token stops working. Defaults to 30 days from now; must be in the future and at most 365 days from now (422 otherwise)."`
 	}
 }

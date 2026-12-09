@@ -1473,7 +1473,7 @@ export interface paths {
         put?: never;
         /**
          * Create a personal API token
-         * @description A personal token acts as you: it reaches what you can see in every organization and project (the personal organization's General project included) and loses access when you lose it. scopes chooses what it may do: read_sessions (the session and activity lists, sessions, events, messages, attachments and the files a session shows) and send_messages (post a message or prompt to a session). It never reaches an admin route, token management or your settings. expires_at defaults to 30 days from now, must be in the future and at most 365 days away (422 otherwise). Answers 201 with the token and its secret, the only time the secret is shown. A name you already have (revoked tokens included) is 409. Send it as `Authorization: Bearer <secret>`. Every use is logged under you with the token's name. Any signed-in user, for their own tokens only (another user's id is 404); every token, a personal one included, is refused.
+         * @description A personal token acts as you: it reaches what you can see in every organization and project (the personal organization's General project included) and loses access when you lose it. scopes chooses what it may do: read_sessions (the session and activity lists, sessions, events, messages, attachments and the files a session shows) send_messages (post a message or prompt to a session), manage_workflows (an organization's workflows, steps, links and inputs) and run_workflows (a project's workflow list and runs: start, cancel, list, read). It never reaches an admin route, token management or your settings. expires_at defaults to 30 days from now, must be in the future and at most 365 days away (422 otherwise). Answers 201 with the token and its secret, the only time the secret is shown. A name you already have (revoked tokens included) is 409. Send it as `Authorization: Bearer <secret>`. Every use is logged under you with the token's name. Any signed-in user, for their own tokens only (another user's id is 404); every token, a personal one included, is refused.
          */
         post: operations["create-personal-token"];
         delete?: never;
@@ -2395,7 +2395,7 @@ export interface paths {
         };
         /**
          * List the skill and profile names a workflow step may use
-         * @description Names only: the organization's skills and profiles and the install's, sorted, each name once, with no id, description, bundle, model or tool. It is for the step editor's Skill and Profile fields, so the role that writes steps need not read the full lists. 404 for an organization that does not exist. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Names only: the organization's skills and profiles and the install's, sorted, each name once, with no id, description, bundle, model or tool. It is for the step editor's Skill and Profile fields, so the role that writes steps need not read the full lists. 404 for an organization that does not exist. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         get: operations["list-workflow-step-options"];
         put?: never;
@@ -2415,13 +2415,13 @@ export interface paths {
         };
         /**
          * List an organization's workflows
-         * @description The organization's workflows, by name. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused.
+         * @description The organization's workflows, by name. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         get: operations["list-workflows"];
         put?: never;
         /**
          * Create a workflow
-         * @description Creates an empty workflow: a name and an optional description. Steps and links are added by their own routes. 422 for a blank or over-long name or description, 409 for a name the organization already has (ignoring case). Needs Workflows: Create in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Creates an empty workflow: a name and an optional description. Steps and links are added by their own routes. 422 for a blank or over-long name or description, 409 for a name the organization already has (ignoring case). Needs Workflows: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         post: operations["create-workflow"];
         delete?: never;
@@ -2439,21 +2439,21 @@ export interface paths {
         };
         /**
          * Read one workflow
-         * @description The workflow. 404 for one that another organization has. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused.
+         * @description The workflow. 404 for one that another organization has. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         get: operations["get-workflow"];
         put?: never;
         post?: never;
         /**
          * Delete a workflow
-         * @description Removes the workflow. 404 as for read. Needs Workflows: Delete in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Removes the workflow. 404 as for read. Needs Workflows: Delete in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         delete: operations["delete-workflow"];
         options?: never;
         head?: never;
         /**
          * Rename a workflow or change its description
-         * @description Changes the name, the description or both; a field left out is kept. 422 and 409 as for create. Needs Workflows: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Changes the name, the description or both; a field left out is kept. 422 and 409 as for create. Needs Workflows: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         patch: operations["patch-workflow"];
         trace?: never;
@@ -2467,13 +2467,13 @@ export interface paths {
         };
         /**
          * List a workflow's step links and check its graph
-         * @description The links between the workflow's steps, and advice on the graph: validation.ok is true when there is nothing to warn about, and validation.warnings lists an empty workflow (no_steps), steps no path from the first step reaches (unreachable) and loops with no way out (no_exit). An output with no link of its own follows the step's Any link, and when Any is not linked the output ends the run, like an explicit End link, so there is no dead-end warning. Warnings never block a write. Computed on each read. 404 for a workflow another organization has. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused.
+         * @description The links between the workflow's steps, and advice on the graph: validation.ok is true when there is nothing to warn about, and validation.warnings lists an empty workflow (no_steps), steps no path from the first step reaches (unreachable) and loops with no way out (no_exit). An output with no link of its own follows the step's Any link, and when Any is not linked the output ends the run, like an explicit End link, so there is no dead-end warning. Warnings never block a write. Computed on each read. 404 for a workflow another organization has. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         get: operations["list-workflow-links"];
         put?: never;
         /**
          * Link a step's output to the next step or to End
-         * @description Links one output of a step, a declared answer or the implicit Any (omit answer_id), to a step of the same workflow or to End (omit to_step_id). An output has at most one link: linking it again replaces the old one. Any graph is accepted; the list route returns advice (warnings) on it. 422 for a step or answer that is not of this workflow. Needs WorkflowLink: Create in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Links one output of a step, a declared answer or the implicit Any (omit answer_id), to a step of the same workflow or to End (omit to_step_id). An output has at most one link: linking it again replaces the old one. Any graph is accepted; the list route returns advice (warnings) on it. 422 for a step or answer that is not of this workflow. Needs WorkflowLink: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         post: operations["create-workflow-link"];
         delete?: never;
@@ -2494,7 +2494,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a link between workflow steps
-         * @description Removes the link, leaving its output unlinked. 404 for a link of another workflow or organization. Needs WorkflowLink: Delete in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Removes the link, leaving its output unlinked. 404 for a link of another workflow or organization. Needs WorkflowLink: Delete in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         delete: operations["delete-workflow-link"];
         options?: never;
@@ -2511,13 +2511,13 @@ export interface paths {
         };
         /**
          * List a workflow's steps
-         * @description The workflow's steps in order. 404 for a workflow another organization has. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused.
+         * @description The workflow's steps in order. 404 for a workflow another organization has. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         get: operations["list-workflow-steps"];
         put?: never;
         /**
          * Add a step to a workflow
-         * @description Adds a step after the last one: a name, a prompt, the answers it declares and optionally the name of a skill. Every step also has an implicit Any output, so an answer named Any is refused. 422 for a blank or over-long name, a prompt over 20000 characters, a blank, over-long, repeated or reserved answer, more than 20 answers or a skill that is not a skill name; 409 for a name the workflow already has (ignoring case). Needs WorkflowSteps: Create in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Adds a step after the last one: a name, a prompt, the answers it declares and optionally the name of a skill. Every step also has an implicit Any output, so an answer named Any is refused. 422 for a blank or over-long name, a prompt over 20000 characters, a blank, over-long, repeated or reserved answer, more than 20 answers or a skill that is not a skill name; 409 for a name the workflow already has (ignoring case). Needs WorkflowSteps: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         post: operations["create-workflow-step"];
         delete?: never;
@@ -2536,7 +2536,7 @@ export interface paths {
         get?: never;
         /**
          * Place steps on the graph editor's canvas
-         * @description Sets the canvas x and y of the listed steps (1 to 500, each once, from -100000 to 100000) in one request, for a drag of one card or many. It changes nothing else: not the order, and not updated_at or updated_by of the workflow or the steps, so it is not a content edit and takes no lock. All or nothing: 422 if a step is not in this workflow. Returns the workflow's steps in order. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Sets the canvas x and y of the listed steps (1 to 500, each once, from -100000 to 100000) in one request, for a drag of one card or many. It changes nothing else: not the order, and not updated_at or updated_by of the workflow or the steps, so it is not a content edit and takes no lock. All or nothing: 422 if a step is not in this workflow. Returns the workflow's steps in order. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         put: operations["set-workflow-layout"];
         post?: never;
@@ -2555,21 +2555,21 @@ export interface paths {
         };
         /**
          * Read one workflow step
-         * @description The step. 404 for one of another workflow or organization. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused.
+         * @description The step. 404 for one of another workflow or organization. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         get: operations["get-workflow-step"];
         put?: never;
         post?: never;
         /**
          * Delete a workflow step
-         * @description Removes the step; the steps after it move up one place. 404 as for read. Needs WorkflowSteps: Delete in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Removes the step; the steps after it move up one place. 404 as for read. Needs WorkflowSteps: Delete in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         delete: operations["delete-workflow-step"];
         options?: never;
         head?: never;
         /**
          * Change a workflow step or move it
-         * @description Changes the name, prompt, answers or skill, and moves the step with position; a field left out is kept. 422 and 409 as for create, and 422 for a position that is not one of the workflow's places. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         * @description Changes the name, prompt, answers or skill, and moves the step with position; a field left out is kept. 422 and 409 as for create, and 422 for a position that is not one of the workflow's places. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         patch: operations["patch-workflow-step"];
         trace?: never;
@@ -5401,13 +5401,13 @@ export interface paths {
         };
         /**
          * List a project's workflow runs
-         * @description The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.
+         * @description The project's runs, newest first, without their snapshots; workflow_id narrows it to one workflow and status to one status, limit (1 to 200, default 50) bounds it, and before (the next_before of the last page) pages to older runs. Everyone who may read runs in the project sees every run, not only their own. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
          */
         get: operations["list-workflow-runs"];
         put?: never;
         /**
          * Start a run of a workflow in the project
-         * @description Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. Needs Workflows: Run in the project (every member: a Contributor and above); every token is refused.
+         * @description Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. Needs Workflows: Run in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
          */
         post: operations["start-workflow-run"];
         delete?: never;
@@ -5425,7 +5425,7 @@ export interface paths {
         };
         /**
          * Read one workflow run
-         * @description The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every token is refused.
+         * @description The run with its snapshot and the executions of its steps in the order they ran, each with its answer, structured output and session id. 404 for a run of another project. Needs WorkflowRuns: Read in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
          */
         get: operations["get-workflow-run"];
         put?: never;
@@ -5447,7 +5447,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel a workflow run
-         * @description Marks a pending or running run, and its unfinished step executions, cancelled, and tells the engine to stop the current step. 409 for a run that has already finished, failed or been cancelled. 404 for a run of another project. Needs Workflows: Run in the project (every member: a Contributor and above); every token is refused.
+         * @description Marks a pending or running run, and its unfinished step executions, cancelled, and tells the engine to stop the current step. 409 for a run that has already finished, failed or been cancelled. 404 for a run of another project. Needs Workflows: Run in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
          */
         post: operations["cancel-workflow-run"];
         delete?: never;
@@ -5465,7 +5465,7 @@ export interface paths {
         };
         /**
          * List the workflows a project can run
-         * @description The project's organization's workflows by name, each with its declared inputs and without its steps, for the project's Run form. This is the project-scoped counterpart of the organization's list: a person bound in the project only (a Contributor) reaches this and not that. Needs Workflows: Read in the project (every member: a Contributor and above); every token is refused.
+         * @description The project's organization's workflows by name, each with its declared inputs and without its steps, for the project's Run form. This is the project-scoped counterpart of the organization's list: a person bound in the project only (a Contributor) reaches this and not that. Needs Workflows: Read in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
          */
         get: operations["list-project-workflows"];
         put?: never;
@@ -6548,8 +6548,8 @@ export interface components {
             expires_at?: string;
             /** @description 1-64 lowercase letters, digits, '.', '_' or '-', starting and ending with a letter or digit. Unique among your tokens, revoked ones included. */
             name: string;
-            /** @description read_sessions: the session and activity lists, sessions, events, messages, attachments and the files a session shows. send_messages: post a message or prompt to a session. Either way the token reaches only what you can see, and never an admin, token or settings route. */
-            scopes: ("read_sessions" | "send_messages")[] | null;
+            /** @description read_sessions: the session and activity lists, sessions, events, messages, attachments and the files a session shows. send_messages: post a message or prompt to a session. manage_workflows: list, read, create, change and delete an organization's workflows, their steps, links and inputs. run_workflows: list a project's workflows, start and cancel runs, and list and read them. Each call is still decided by your own role. Either way the token reaches only what you can see, and never an admin, token or settings route. */
+            scopes: ("read_sessions" | "send_messages" | "manage_workflows" | "run_workflows")[] | null;
         };
         CreateProjectIntegrationLinkInputBody: {
             /** @description The integration kind. */
@@ -8267,7 +8267,7 @@ export interface components {
              * @description When the token was rotated (its replacement was minted and it entered its 24 hour grace), null if never. A token is rotated once.
              */
             rotated_at: string | null;
-            /** @description What the token may do as you: read_sessions, send_messages. Chosen when it was created and never changed. */
+            /** @description What the token may do as you: read_sessions, send_messages, manage_workflows, run_workflows. Chosen when it was created and never changed. */
             scopes: string[];
             /**
              * @description revoked once revoked (whatever its expiry), expired once expires_at has passed, active otherwise.

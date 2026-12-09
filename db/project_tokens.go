@@ -75,12 +75,19 @@ const (
 	PersonalScopeReadSessions = "read_sessions"
 	// PersonalScopeSendMessages posts a message or prompt to a session.
 	PersonalScopeSendMessages = "send_messages"
+	// PersonalScopeManageWorkflows manages an organization's workflows: list,
+	// read, create, change and delete them, and their steps, links and
+	// inputs (IMM-3079).
+	PersonalScopeManageWorkflows = "manage_workflows"
+	// PersonalScopeRunWorkflows lists a project's workflows, starts and
+	// cancels runs, and lists and reads them (IMM-3079).
+	PersonalScopeRunWorkflows = "run_workflows"
 )
 
 // PersonalTokenScopes lists every scope a personal token may hold, in the
 // order the UI shows them.
 func PersonalTokenScopes() []string {
-	return []string{PersonalScopeReadSessions, PersonalScopeSendMessages}
+	return []string{PersonalScopeReadSessions, PersonalScopeSendMessages, PersonalScopeManageWorkflows, PersonalScopeRunWorkflows}
 }
 
 // PersonalTokenMaxLifetime is the longest a personal token may live from the
