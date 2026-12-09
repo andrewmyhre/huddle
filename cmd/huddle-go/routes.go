@@ -204,6 +204,9 @@ type deps struct {
 	// adminVolumeClasses lists the cluster's StorageClasses for the volumes
 	// pickers (IMM-3146); nil while the volumes kind is not built.
 	adminVolumeClasses *server.AdminVolumeClassesAPI
+	// storage is the read-only view of a project's and a session's claims
+	// (IMM-3153); nil while project volumes are off.
+	storage *server.StorageAPI
 	// adminUsers is the Admin's user list and block routes (IMM-2256).
 	adminUsers *server.AdminUserAPI
 	// directory is the Admin's read-only directory of organizations,
@@ -310,6 +313,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.githubInstall != nil, func() error { return registerGitHubInstall(router, d.githubInstall) }},
 		{d.installIntegrations != nil, func() error { return registerInstallIntegrations(router, d.installIntegrations) }},
 		{d.projectIntegrations != nil, func() error { return registerProjectIntegrations(router, d.projectIntegrations) }},
+		{d.storage != nil, func() error { return registerStorage(router, d.storage) }},
 		{d.userIntegrations != nil, func() error { return registerUserIntegrations(router, d.userIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.resourceCeiling != nil, func() error { return registerResourceCeiling(router, d.resourceCeiling) }},
@@ -660,7 +664,7 @@ func registerOrganizations(router *server.Router, o *server.OrganizationAPI) err
 		{server.Operation{
 			OperationID: "create-organization", Method: http.MethodPost, Path: server.OrganizationsPath,
 			Summary:     "Create an organization",
-			Description: "Any signed-in user may call it, and becomes the organization's Owner, in the same transaction as the create. In invite-only mode the caller must also hold a role binding somewhere, else 403. The slug is unique across the instance and fixed; a duplicate is 409. Every token (project, organization and install) is refused.",
+			Description: "Any signed-in user may call it, and becomes the organization's Owner, in the same transaction as the create. In invite-only mode the caller must also hold a role binding somewhere, else 403. The slug is unique across the instance and fixed; a duplicate is 409.",
 			Permission:  server.Authenticated, DefaultStatus: http.StatusCreated,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, o.Create) }},
 		{server.Operation{
@@ -729,6 +733,26 @@ func registerAdmin(router *server.Router, a *server.AdminAPI) error {
 		Tags:        []string{"admin"},
 		Permission:  adminOrganizationsRead,
 	}, a.ListOrganizations)
+}
+
+// registerStorage registers the storage view routes (IMM-3153).
+func registerStorage(router *server.Router, a *server.StorageAPI) error {
+	if err := server.Register(router, server.Operation{
+		OperationID: "get-project-storage", Method: http.MethodGet, Path: server.ProjectStoragePath,
+		Summary:     "List a project's volumes with class, size, phase, node pin and mounting pods",
+		Description: "Read-only, from the cluster at request time: the project's files and sessions claims and its extra volumes, each with its storage class, access modes, requested size, phase (Pending, Bound or Lost), the node its volume is pinned to (from the bound volume's node affinity; empty when it is not node-local, and node_pin_known is false when the API cannot read the volume) and the pods that mount it. differs_from_settings is absent until the migration work fills it. 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member).",
+		Tags:        []string{"projects", "integrations"},
+		Permission:  projectIntegrationsRead,
+	}, a.Project); err != nil {
+		return err
+	}
+	return server.Register(router, server.Operation{
+		OperationID: "get-session-storage", Method: http.MethodGet, Path: server.SessionStoragePath,
+		Summary:     "List the volumes a session uses",
+		Description: "Read-only, like the project's storage: the session's repository claim first, then the project's files, sessions and extra volume claims, each with class, access modes, size, phase, node pin and mounting pods. A session of another project answers 404. Needs Conversations: Read in the project, as reading the session does.",
+		Tags:        []string{"sessions"},
+		Permission:  sessionsRead,
+	}, a.Session)
 }
 
 // registerAdminVolumeClasses registers the cluster StorageClass list (IMM-3146).
@@ -1382,7 +1406,7 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 		{server.Operation{
 			OperationID: "list-organization-integration-kinds", Method: http.MethodGet, Path: server.OrganizationIntegrationKindsPath,
 			Summary:     "List the integration kinds an organization can install",
-			Description: "The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.",
+			Description: "The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).",
 			Permission:  organizationIntegrationsRead,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Kinds) }},
 		{server.Operation{
@@ -1394,7 +1418,7 @@ func registerOrganizationIntegrations(router *server.Router, a *server.Organizat
 		{server.Operation{
 			OperationID: "delete-organization-integration", Method: http.MethodDelete, Path: server.OrganizationIntegrationPath,
 			Summary:     "Remove an organization's integration of one kind",
-			Description: "Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete). Every token (project, organization and install) is refused.",
+			Description: "Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete).",
 			Permission:  organizationIntegrationsDelete,
 		}, func(r *server.Router, op server.Operation) error { return server.Register(r, op, a.Delete) }},
 	} {
@@ -1806,7 +1830,7 @@ func registerSessions(router *server.Router, c *server.SessionAPI, sessions serv
 				Method:      http.MethodGet,
 				Path:        server.RequestsPath,
 				Summary:     "List the request queue, per provider",
-				Description: "The request queue (IMM-2024): the session messages that are queued (the agent has not taken them in) or in progress (their turn is running), each with its project, session, sender, prompt (cut to 200 characters), provider, model, state (queued or running) and position in its provider's queue (running first, then queued in the order accepted). Any signed-in user may call it; it lists only the requests in projects where the caller holds Requests: Read, in the project's organization or in the project, plus the requests the caller sent itself where it holds Requests: ReadOwn. Filter by project_id and provider_id. The queue is in memory per server: queued rows come from the database and the state of sessions in flight on the serving server is overlaid. Every token (project, organization and install) is refused.",
+				Description: "The request queue (IMM-2024): the session messages that are queued (the agent has not taken them in) or in progress (their turn is running), each with its project, session, sender, prompt (cut to 200 characters), provider, model, state (queued or running) and position in its provider's queue (running first, then queued in the order accepted). Any signed-in user may call it; it lists only the requests in projects where the caller holds Requests: Read, in the project's organization or in the project, plus the requests the caller sent itself where it holds Requests: ReadOwn. Filter by project_id and provider_id. The queue is in memory per server: queued rows come from the database and the state of sessions in flight on the serving server is overlaid.",
 				Tags:        []string{"requests"},
 				Permission:  server.Authenticated,
 			}, c.Requests)

@@ -294,6 +294,9 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/projects/{projectID}/integrations/candidates/{kind}": true,
 		"/api/v1/projects/{projectID}/integrations/config/{kind}":     true,
 		"/api/v1/projects/{projectID}/integrations/volumes/classes":   true,
+		// A project's and a session's storage view (IMM-3153).
+		"/api/v1/projects/{projectID}/storage":                      true,
+		"/api/v1/projects/{projectID}/sessions/{sessionID}/storage": true,
 		// A project's workflow runs (IMM-3034).
 		"/api/v1/projects/{projectID}/workflows":                    true,
 		"/api/v1/projects/{projectID}/workflow-runs":                true,

@@ -2,6 +2,8 @@
 	import { onMount } from 'svelte';
 	import { ApiError } from '$lib/api';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import StorageTable from '$lib/components/StorageTable.svelte';
+	import { getProjectStorage, storageErrorText, type StorageClaim } from '$lib/api/storage';
 	import {
 		integrationErrorText,
 		listProjectIntegrations,
@@ -83,8 +85,20 @@
 		);
 	}
 
+	// The read-only storage view (IMM-3153): every claim of the project, built-in and extra, as the cluster reports it.
+	let storage = $state<StorageClaim[] | null>(null);
+	let storageError: string | null = $state(null);
+	function loadStorage() {
+		storageError = null;
+		getProjectStorage(undefined, projectID).then(
+			(got) => (storage = got),
+			(e) => (storageError = storageErrorText(e))
+		);
+	}
+
 	onMount(() => {
 		if (canManage) loadClasses();
+		loadStorage();
 	});
 
 	/** The version this view last read; the zero time says nothing was saved. */
@@ -199,6 +213,21 @@
 		<p class="meta">Removed volumes keep their data until the project is deleted, and still count toward the organization's storage cap.</p>
 	{/if}
 
+	<section class="storage" aria-labelledby="pvol-storage-heading">
+		<h5 id="pvol-storage-heading">Storage</h5>
+		<p class="lede">What the cluster holds for this project, read-only: the built-in volumes and the ones above.</p>
+		{#if storageError}
+			<p class="error" role="alert">{storageError}</p>
+			<button type="button" class="button" onclick={loadStorage}>Retry<span class="sr-only"> reading storage</span></button>
+		{:else if storage === null}
+			<p role="status">Reading storage…</p>
+		{:else if storage.length === 0}
+			<p class="empty">No volumes exist for this project yet.</p>
+		{:else}
+			<StorageTable claims={storage} caption="Storage of this project" />
+		{/if}
+	</section>
+
 	{#if canManage}
 		<form class="set" onsubmit={add} aria-label="Add a volume">
 			<h5>Add a volume</h5>
@@ -311,6 +340,12 @@
 
 	.row .button {
 		margin-left: auto;
+	}
+
+	.storage {
+		display: grid;
+		gap: var(--space-s, 0.5rem);
+		min-width: 0;
 	}
 
 	.set {

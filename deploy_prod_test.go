@@ -73,6 +73,7 @@ var prodFromDev = []struct{ dev, prod string }{
 	{"huddle-go-api-egress-discovery", "huddle-go-prod-api-egress-discovery"},
 	{"huddle-go-api-kube-bindings", "huddle-go-prod-api-kube-bindings"},
 	{"huddle-go-api-storageclass-read", "huddle-go-prod-api-storageclass-read"},
+	{"huddle-go-api-pv-read", "huddle-go-prod-api-pv-read"},
 	// The netpol policy's refusal message names the endpoint without "dev".
 	{"and the dev llama-swap endpoint", "and the llama-swap endpoint"},
 }

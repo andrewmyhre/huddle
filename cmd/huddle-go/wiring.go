@@ -249,6 +249,7 @@ func specDeps(cd app.Deps) deps {
 		users:                    server.NewUserAPI(nil, nil, nil, nil),
 		adminUsers:               server.NewAdminUserAPI(nil, nil, nil, nil),
 		adminVolumeClasses:       server.NewAdminVolumeClassesAPI(nil, nil),
+		storage:                  server.NewStorageAPI(nil, nil, nil),
 		directory:                server.NewDirectoryAPI(nil, nil),
 		filesWrite:               server.NewFilesWriteAPI(nil, nil),
 	}
@@ -591,6 +592,10 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	d.sessionAPI.WithSessionMounters(integrationKinds, nil)
 	// session.md lists the integrations the launch has (IMM-3054).
 	d.sessionAPI.WithSessionIntegrations(server.NewSessionIntegrations(integrationKinds, q, log).WithGlobal(func() *integrations.GlobalConfig { return integrationGlobal }))
+	// The read-only storage view (IMM-3153).
+	if si, ok := vols.(volumes.StorageInspector); ok {
+		d.storage = server.NewStorageAPI(si, q, log)
+	}
 	// A session's repository workspace claim goes with the session (IMM-3041).
 	if r, ok := vols.(volumes.SessionRepoRemover); ok {
 		d.sessionAPI.WithRepoWorkspaces(r)
