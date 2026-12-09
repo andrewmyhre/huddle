@@ -1487,8 +1487,11 @@ func TestInjectedPod(t *testing.T) {
 			t.Errorf("init has no %s limit", r)
 		}
 	}
-	if lim := init.Resources.Limits[corev1.ResourceMemory]; lim.Cmp(resource.MustParse("256Mi")) > 0 {
-		t.Errorf("init memory limit %s is not small", lim.String())
+	// IMM-3142: the copy's page cache is charged to the init container, and
+	// 128Mi was OOMKilled on prod. At least 512Mi, and still well under the
+	// agent container's limit so it adds no quota.
+	if lim := init.Resources.Limits[corev1.ResourceMemory]; lim.Cmp(resource.MustParse("512Mi")) < 0 || lim.Cmp(resource.MustParse("1Gi")) > 0 {
+		t.Errorf("init memory limit %s, want 512Mi to 1Gi", lim.String())
 	}
 	// The writable paths of the agent container are still only these.
 	writable := map[string]bool{}
@@ -1555,5 +1558,27 @@ func TestInjectedLaunchRefusals(t *testing.T) {
 	d2, _, _ := newDriver(t)
 	if _, err := d2.Start(context.Background(), launch, s, dial()); err == nil {
 		t.Error("an injected launch ran with no ImagePrefix set")
+	}
+}
+
+// IMM-3142: a pod whose harness-cli init container was OOMKilled fails with the
+// agent container still waiting; its reason names the init container.
+func TestStatusOfFailedInitContainer(t *testing.T) {
+	t.Parallel()
+	pod := &corev1.Pod{Status: corev1.PodStatus{
+		Phase: corev1.PodFailed,
+		InitContainerStatuses: []corev1.ContainerStatus{{Name: HarnessCLIContainerName, State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}},
+		ContainerStatuses: []corev1.ContainerStatus{{Name: "harness", State: corev1.ContainerState{
+			Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}},
+	}}
+	if got, want := statusOf(pod).Reason, "init harness-cli: OOMKilled exit 137"; got != want {
+		t.Errorf("reason = %q, want %q", got, want)
+	}
+	// An init container that completed does not mask the agent's own exit.
+	pod.Status.InitContainerStatuses[0].State.Terminated = &corev1.ContainerStateTerminated{Reason: "Completed"}
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}
+	if got, want := statusOf(pod).Reason, "Error exit 1"; got != want {
+		t.Errorf("reason = %q, want %q", got, want)
 	}
 }

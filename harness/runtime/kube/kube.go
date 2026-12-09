@@ -1105,13 +1105,20 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 }
 
 // harnessInitResources are the init container's fixed requests and limits: it
-// only copies files. The limit covers the page cache the copy fills.
+// only copies files. The memory limit covers the page cache the copy fills,
+// which the kernel charges to the container: at 128Mi the copy of the CLI
+// image's /harness (about 209MB) was OOMKilled whenever writeback fell behind
+// (IMM-3142), so every launch failed. The pod's quota charge is the larger of
+// this and the agent container's limit, so raising it costs no quota.
 func harnessInitResources() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse(HarnessInitMemoryLimit)},
 	}
 }
+
+// HarnessInitMemoryLimit is the harness-cli init container's memory limit.
+const HarnessInitMemoryLimit = "512Mi"
 
 // injectHarness turns pod, built for a stock launch, into an injected one
 // (IMM-3087): the image runs as a toolbox. An init container runs the CLI
@@ -1576,10 +1583,18 @@ func pendingReason(pod *corev1.Pod) string {
 	return join("pending", string(pod.Status.Phase), pod.Status.Message)
 }
 
+// terminatedReason names why a pod ended: the agent container's termination,
+// else a failed init container's (IMM-3142: an OOMKilled harness-cli left the
+// agent container waiting, so the reason used to be empty), else the pod's.
 func terminatedReason(pod *corev1.Pod) string {
 	for _, cs := range pod.Status.ContainerStatuses {
 		if t := cs.State.Terminated; t != nil {
 			return t.Reason + " exit " + strconv.Itoa(int(t.ExitCode))
+		}
+	}
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+			return "init " + cs.Name + ": " + t.Reason + " exit " + strconv.Itoa(int(t.ExitCode))
 		}
 	}
 	return pod.Status.Reason
