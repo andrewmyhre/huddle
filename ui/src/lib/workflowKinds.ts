@@ -11,7 +11,7 @@ import type { WorkflowDeclaredInput } from '$lib/api/workflows';
  *   sub_workflow  runs another workflow as one step; declared answers (matched by label) plus Any
  *   for_each      runs another workflow once per item of a list; Any only
  */
-export const kindOf = (s: Pick<WorkflowStep, 'kind'>): StepKind => s.kind ?? 'prompt';
+export const kindOf = (s: { kind?: StepKind }): StepKind => s.kind ?? 'prompt';
 
 /** The kinds a person can add, in the order the add menu lists them. */
 export const ADDABLE_KINDS: { kind: StepKind; label: string }[] = [
