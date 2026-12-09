@@ -91,7 +91,7 @@ func (q *Queries) DeleteInstallIntegration(ctx context.Context, kind string) (in
 }
 
 const getInstallIntegration = `-- name: GetInstallIntegration :one
-SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at
+SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at, source
 FROM install_integrations
 WHERE kind = $1
 `
@@ -108,12 +108,13 @@ func (q *Queries) GetInstallIntegration(ctx context.Context, kind string) (Insta
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
 	)
 	return i, err
 }
 
 const listInstallIntegrations = `-- name: ListInstallIntegrations :many
-SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at
+SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at, source
 FROM install_integrations
 ORDER BY kind
 `
@@ -136,6 +137,7 @@ func (q *Queries) ListInstallIntegrations(ctx context.Context) ([]InstallIntegra
 			&i.UpdatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Source,
 		); err != nil {
 			return nil, err
 		}
@@ -160,13 +162,43 @@ func (q *Queries) LockInstallIntegration(ctx context.Context, kind string) (inte
 	return locked, err
 }
 
+const seedInstallIntegration = `-- name: SeedInstallIntegration :execrows
+INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by, source)
+VALUES ($1, $2, $3, $4, $5, 'seed')
+ON CONFLICT (kind) DO NOTHING
+`
+
+type SeedInstallIntegrationParams struct {
+	Kind              string
+	Config            []byte
+	SecretsCiphertext []byte
+	SecretsVersion    int32
+	UpdatedBy         string
+}
+
+// The first start's seed from the environment: only when no row exists (zero
+// rows affected means one does, and it wins).
+func (q *Queries) SeedInstallIntegration(ctx context.Context, arg SeedInstallIntegrationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, seedInstallIntegration,
+		arg.Kind,
+		arg.Config,
+		arg.SecretsCiphertext,
+		arg.SecretsVersion,
+		arg.UpdatedBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertInstallIntegration = `-- name: UpsertInstallIntegration :one
-INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by, source)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (kind) DO UPDATE
 SET config = excluded.config, secrets_ciphertext = excluded.secrets_ciphertext,
-    secrets_version = excluded.secrets_version, updated_by = excluded.updated_by, updated_at = now()
-RETURNING kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at
+    secrets_version = excluded.secrets_version, updated_by = excluded.updated_by, source = excluded.source, updated_at = now()
+RETURNING kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at, source
 `
 
 type UpsertInstallIntegrationParams struct {
@@ -175,6 +207,7 @@ type UpsertInstallIntegrationParams struct {
 	SecretsCiphertext []byte
 	SecretsVersion    int32
 	UpdatedBy         string
+	Source            string
 }
 
 func (q *Queries) UpsertInstallIntegration(ctx context.Context, arg UpsertInstallIntegrationParams) (InstallIntegration, error) {
@@ -184,6 +217,7 @@ func (q *Queries) UpsertInstallIntegration(ctx context.Context, arg UpsertInstal
 		arg.SecretsCiphertext,
 		arg.SecretsVersion,
 		arg.UpdatedBy,
+		arg.Source,
 	)
 	var i InstallIntegration
 	err := row.Scan(
@@ -194,6 +228,7 @@ func (q *Queries) UpsertInstallIntegration(ctx context.Context, arg UpsertInstal
 		&i.UpdatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Source,
 	)
 	return i, err
 }

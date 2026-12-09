@@ -1694,6 +1694,9 @@ type Querier interface {
 	// Revokes a user's personal token. One already revoked keeps its first
 	// revoked_at, and another user's token is not touched.
 	RevokeUserToken(ctx context.Context, arg RevokeUserTokenParams) (int64, error)
+	// The first start's seed from the environment: only when no row exists (zero
+	// rows affected means one does, and it wins).
+	SeedInstallIntegration(ctx context.Context, arg SeedInstallIntegrationParams) (int64, error)
 	// The bytes of the attachments one session keeps (IMM-2220): those of
 	// messages still queued, and any not deleted yet. A send is refused while
 	// they exceed the per-session cap, since a run holds a queued

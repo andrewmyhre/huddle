@@ -560,16 +560,20 @@ func (a *OrganizationIntegrationsAPI) refuseWhileRequired(ctx context.Context, t
 
 // IntegrationLevel is one level a kind is configured at.
 type IntegrationLevel struct {
-	Level  string         `json:"level" enum:"global,org,project,user" doc:"global is deploy config (never stored or returned); org, project and user are stored per organization, project and person."`
+	Level  string         `json:"level" enum:"global,org,project,user" doc:"global is the install-wide config (stored sealed, never returned; the deployment environment only seeds it); org, project and user are stored per organization, project and person."`
 	Schema map[string]any `json:"schema" doc:"A JSON Schema (draft 2020-12) object for the level's config. A property with writeOnly true is a secret: send it in secrets, it is stored sealed and never returned. A property with readOnly true is set by the server only."`
 }
 
 // IntegrationGlobalStatus is all the API says about a kind's global config.
 type IntegrationGlobalStatus struct {
-	Present bool   `json:"present" doc:"Whether any global config or secrets were supplied for the kind (by the deployment or on the install Integrations page)."`
+	Present bool   `json:"present" doc:"Whether any global config or secrets were supplied for the kind (seeded from the deployment or set on the install Integrations page)."`
 	Valid   bool   `json:"valid" doc:"Whether what was supplied passed the kind's global schema and rules. The values are never returned."`
-	Source  string `json:"source,omitempty" enum:"env,stored," doc:"Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (the Admin's Integrations page)."`
+	Source  string `json:"source,omitempty" enum:"seed,stored," doc:"Where the config in use (or refused) came from: seed (the deployment's environment, stored on the first start) or stored (the Admin's Integrations page). The stored value always wins."`
 	Reason  string `json:"reason,omitempty" doc:"Why a supplied global config was refused: each property and the keyword it failed on, such as /app_id: pattern, or the kind's own message. Never a value."`
+	// EnvIgnored: the deployment also supplies a value for the kind and it is not used.
+	EnvIgnored bool       `json:"env_ignored,omitempty" doc:"True when the deployment also supplies a value for this kind and it is not used, because the stored value wins."`
+	UpdatedAt  *time.Time `json:"updated_at,omitempty" doc:"When the stored value was last written."`
+	UpdatedBy  string     `json:"updated_by,omitempty" doc:"Who last wrote the stored value: an Admin's id, or system:seed."`
 }
 
 // IntegrationKind is one kind this build can install.
@@ -627,7 +631,11 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 			k.Levels = append(k.Levels, IntegrationLevel{Level: string(l), Schema: doc})
 			if l == integrations.LevelGlobal {
 				st := a.global.Status(kind)
-				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid, Source: st.Source, Reason: st.Reason}
+				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid, Source: st.Source, Reason: st.Reason, EnvIgnored: st.EnvIgnored, UpdatedBy: st.UpdatedBy}
+				if !st.UpdatedAt.IsZero() {
+					t := st.UpdatedAt
+					k.Global.UpdatedAt = &t
+				}
 			}
 		}
 		_, k.Linkable = i.(integrations.Linker)

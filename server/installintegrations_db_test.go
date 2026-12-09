@@ -158,7 +158,7 @@ func TestInstallIntegrationSaveTakesEffectLive(t *testing.T) {
 		t.Fatal("the App is configured before any save")
 	}
 	got, err := r.api.Get(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub})
-	if err != nil || got.Body.Status.State != "not_configured" || got.Body.Status.Locked || len(got.Body.SecretsSet) != 0 {
+	if err != nil || got.Body.Status.State != "not_configured" || got.Body.Status.EnvIgnored || len(got.Body.SecretsSet) != 0 {
 		t.Fatalf("initial = %+v %v", got, err)
 	}
 	out, err := r.api.Set(ctx, r.validPut())
@@ -169,7 +169,7 @@ func TestInstallIntegrationSaveTakesEffectLive(t *testing.T) {
 	if !ok || app.AppID != "4242" || app.Slug != "huddle-test" {
 		t.Fatalf("the save did not reach the live config: %+v %v", app, ok)
 	}
-	if st := out.Body.Status; st.State != "configured" || st.Source != "stored" || st.Locked {
+	if st := out.Body.Status; st.State != "configured" || st.Source != "stored" || st.EnvIgnored {
 		t.Errorf("status = %+v", st)
 	}
 	if want := []string{"client_secret", "private_key", "webhook_secret"}; strings.Join(out.Body.SecretsSet, ",") != strings.Join(want, ",") {
@@ -247,48 +247,112 @@ func TestInstallIntegrationLoadAtStartup(t *testing.T) {
 	}
 }
 
-// The environment wins: while it supplies a kind, the UI shows it as set by
-// the deployment, refuses every edit with 409 and writes nothing.
-func TestInstallIntegrationEnvironmentWins(t *testing.T) {
-	t.Parallel()
+// newEnvInstRig is a rig whose deployment supplies a valid GitHub config.
+func newEnvInstRig(t *testing.T) *instRig {
+	t.Helper()
 	r0 := newInstRig(t, nil)
 	cfg := `{"app_id":"777","app_slug":"from-env","client_id":"Iv1.env"}`
 	secrets, _ := json.Marshal(map[string]string{"private_key": r0.pem, "webhook_secret": instWebhookValue, "client_secret": instClientSecret})
-	r := newInstRig(t, map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": cfg, "HUDDLE_INTEGRATION_GITHUB_SECRETS": string(secrets)})
-	ctx := r.ctx(instAdmin)
+	return newInstRig(t, map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": cfg, "HUDDLE_INTEGRATION_GITHUB_SECRETS": string(secrets)})
+}
 
-	got, err := r.api.Get(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub})
-	if err != nil || got.Body.Status.State != "set_by_deployment" || !got.Body.Status.Locked || got.Body.Status.Source != "env" {
-		t.Fatalf("status = %+v %v", got, err)
-	}
-	if len(got.Body.Config) != 0 || len(got.Body.SecretsSet) != 0 {
-		t.Errorf("a deployment-set kind shows config %v secrets %v", got.Body.Config, got.Body.SecretsSet)
-	}
-	for name, call := range map[string]func() error{
-		"set": func() error { _, err := r.api.Set(ctx, r.validPut()); return err },
-		"delete": func() error {
-			_, err := r.api.Delete(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub})
-			return err
-		},
-		"manifest": func() error { _, err := r.api.ManifestStart(ctx, &GitHubManifestInput{}); return err },
-	} {
-		if err := call(); err == nil || !strings.Contains(err.Error(), "set by the deployment") {
-			t.Errorf("%s = %v, want 409 set by the deployment", name, err)
-		}
-	}
-	if n := r.count(`SELECT count(*) FROM install_integrations`) + r.count(`SELECT count(*) FROM instance_audit_events WHERE kind = 'integration'`) + r.count(`SELECT count(*) FROM integration_manifest_states`); n != 0 {
-		t.Errorf("a refused edit wrote %d rows", n)
-	}
-	if app, ok := r.gh.App(); !ok || app.AppID != "777" {
-		t.Errorf("the deployment's App was replaced: %+v %v", app, ok)
-	}
-	// A stored row left from before the deployment took over is ignored.
-	if _, err := r.api.pool.Exec(ctx, `INSERT INTO install_integrations (kind, config, updated_by) VALUES ('github', '{"app_id":"1"}', 'x')`); err != nil {
-		t.Fatal(err)
+// IMM-3150: the environment only seeds. On a first start with no row the
+// value is stored with source seed and an audit row; a second start changes
+// nothing; a differing environment is ignored once a row exists.
+func TestInstallIntegrationSeedsOnceThenRowWins(t *testing.T) {
+	t.Parallel()
+	r := newEnvInstRig(t)
+	ctx := r.ctx(instAdmin)
+	if r.count(`SELECT count(*) FROM install_integrations`) != 0 {
+		t.Fatal("a row existed before the seed")
 	}
 	r.api.Load(ctx)
+	if n := r.count(`SELECT count(*) FROM install_integrations WHERE kind = 'github' AND source = 'seed' AND updated_by = 'system:seed'`); n != 1 {
+		t.Fatalf("seed rows = %d, want 1", n)
+	}
+	if n := r.count(`SELECT count(*) FROM instance_audit_events WHERE kind = 'integration' AND action = 'seed' AND actor = 'system:seed' AND subject = 'github'`); n != 1 {
+		t.Fatalf("seed audit rows = %d, want 1", n)
+	}
+	var sealed []byte
+	if err := r.api.pool.QueryRow(ctx, `SELECT secrets_ciphertext FROM install_integrations WHERE kind = 'github'`).Scan(&sealed); err != nil || len(sealed) == 0 || strings.Contains(string(sealed), instWebhookValue) {
+		t.Fatalf("the seeded secrets are not sealed: %v", err)
+	}
+	got, err := r.api.Get(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub})
+	if err != nil || got.Body.Status.State != "configured" || got.Body.Status.Source != "seed" || got.Body.Status.EnvIgnored || got.Body.Config["app_id"] != "777" || len(got.Body.SecretsSet) != 3 {
+		t.Fatalf("seeded status = %+v %v", got, err)
+	}
+	r.api.Load(ctx)
+	if n := r.count(`SELECT count(*) FROM instance_audit_events WHERE kind = 'integration' AND action = 'seed'`); n != 1 {
+		t.Errorf("a second start seeded again: %d audit rows", n)
+	}
+
+	// An edit wins over the environment: no 409, source ui, env_ignored.
+	put := r.validPut()
+	if _, err := r.api.Set(ctx, put); err != nil {
+		t.Fatalf("save over a seeded kind = %v", err)
+	}
+	if app, ok := r.gh.App(); !ok || app.AppID != "4242" {
+		t.Errorf("the saved App is not live: %+v %v", app, ok)
+	}
+	got, _ = r.api.Get(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub})
+	if got.Body.Status.Source != "stored" || !got.Body.Status.EnvIgnored {
+		t.Errorf("status after save = %+v", got.Body.Status)
+	}
+	if n := r.count(`SELECT count(*) FROM install_integrations WHERE source = 'ui'`); n != 1 {
+		t.Errorf("the saved row is not source ui")
+	}
+
+	// A fresh process with the same environment: the row wins, the log says so
+	// and names what differs, never a value.
+	r.api.Load(ctx)
+	if app, _ := r.gh.App(); app.AppID != "4242" {
+		t.Errorf("the environment overrode the stored row: %+v", app)
+	}
+	var said bool
+	for _, e := range r.logs.All() {
+		if strings.Contains(e.Message, "the stored value (source ui") && strings.Contains(e.Message, "ignored") && strings.Contains(e.Message, "differs: config") &&
+			!strings.Contains(e.Message, instWebhookValue) {
+			said = true
+		}
+	}
+	if !said {
+		t.Error("no log line says the stored value wins over the environment")
+	}
+
+	// DELETE removes the row and seeds the environment's value again at once.
+	if _, err := r.api.Delete(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub}); err != nil {
+		t.Fatal(err)
+	}
 	if app, _ := r.gh.App(); app.AppID != "777" {
-		t.Errorf("a stored row overrode the environment: %+v", app)
+		t.Errorf("after delete the environment's App is not in use: %+v", app)
+	}
+	if n := r.count(`SELECT count(*) FROM install_integrations WHERE kind = 'github' AND source = 'seed'`); n != 1 {
+		t.Errorf("delete did not re-seed")
+	}
+	if n := r.count(`SELECT count(*) FROM instance_audit_events WHERE kind = 'integration' AND action = 'reset'`); n != 1 {
+		t.Errorf("reset audit rows = %d, want 1", n)
+	}
+}
+
+// An environment value that fails the checks writes no row and holds the kind
+// invalid; an Admin's save then fixes it.
+func TestInstallIntegrationInvalidEnvironmentWritesNoRow(t *testing.T) {
+	t.Parallel()
+	r := newInstRig(t, map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": `{"app_id":"x"}`})
+	ctx := r.ctx(instAdmin)
+	r.api.Load(ctx)
+	if r.count(`SELECT count(*) FROM install_integrations`) != 0 {
+		t.Error("an invalid environment value was seeded")
+	}
+	got, err := r.api.Get(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub})
+	if err != nil || got.Body.Status.State != "invalid" {
+		t.Fatalf("status = %+v %v", got, err)
+	}
+	if _, err := r.api.Set(ctx, r.validPut()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = r.api.Get(ctx, &InstallIntegrationInput{Kind: integrations.KindGitHub}); got.Body.Status.State != "configured" {
+		t.Errorf("status after a valid save = %+v", got.Body.Status)
 	}
 }
 
@@ -669,23 +733,22 @@ func TestGitHubManifestReplaceKeepsInstallSettings(t *testing.T) {
 	}
 }
 
-// The callback refuses to store over a deployment-supplied GitHub config.
-func TestGitHubManifestCallbackRefusesWhenEnvironmentSupplies(t *testing.T) {
+// A seeded App is an App like any other: the callback replaces it only when
+// the Admin confirmed replacing it when the flow began.
+func TestGitHubManifestCallbackOverASeededAppNeedsConfirmation(t *testing.T) {
 	t.Parallel()
-	r0 := newInstRig(t, nil)
-	secrets, _ := json.Marshal(map[string]string{"private_key": r0.pem, "webhook_secret": instWebhookValue, "client_secret": instClientSecret})
-	r := newInstRig(t, map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": `{"app_id":"777","app_slug":"from-env","client_id":"Iv1.env"}`, "HUDDLE_INTEGRATION_GITHUB_SECRETS": string(secrets)})
-	// A state issued directly, as if started before the deployment took over.
+	r := newEnvInstRig(t)
+	r.api.Load(context.Background())
 	state := "env-state-0123456789"
 	if err := r.q.CreateIntegrationManifestState(context.Background(), sqlc.CreateIntegrationManifestStateParams{StateHash: hashState(state), UserID: instAdmin,
 		Kind: integrations.KindGitHub, ExpiresAt: pgTime(r.now.Add(time.Hour))}); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := r.callback(instAdmin, state, instManifestCode); err != nil || code != GitHubManifestDeployment {
-		t.Fatalf("callback = %q %v, want 303 ?github=set_by_deployment", code, err)
+	if code, err := r.callback(instAdmin, state, instManifestCode); err != nil || code != GitHubManifestNotConfirmed {
+		t.Fatalf("callback = %q %v, want 303 ?github=%s", code, err, GitHubManifestNotConfirmed)
 	}
-	if r.conversions() != 0 || r.count(`SELECT count(*) FROM install_integrations`) != 0 {
-		t.Error("the callback acted on a deployment-supplied kind")
+	if r.conversions() != 0 {
+		t.Error("the callback acted on a seeded App without confirmation")
 	}
 }
 
