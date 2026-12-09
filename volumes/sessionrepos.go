@@ -79,6 +79,13 @@ func (k *Kube) ProvisionSessionRepos(ctx context.Context, projectID, sessionID s
 	if !canonicalUUID.MatchString(sessionID) {
 		return false, errors.New("volumes: session id is not a canonical lowercase uuid")
 	}
+	// The built-in settings, when there are any, decide a workspace made now
+	// (IMM-3151); the caller's v is the fallback for a Kube without them.
+	if k.builtin != nil {
+		if b, ok := k.builtin(); ok {
+			v = b.Repos
+		}
+	}
 	size := strings.TrimSpace(v.Size)
 	if size == "" {
 		size = DefaultSessionReposSize

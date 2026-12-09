@@ -25,6 +25,8 @@
 	 * and an empty one keeps the stored value; a `readOnly` property is shown, never
 	 * an input. `onsave` gets the request body; the server validates it again.
 	 *
+	 * An object property of plain properties (or of objects of them) is a labelled
+	 * fieldset of typed inputs; empty optional values are left out of the body.
 	 * An array of objects is a row editor (add, remove, one input per item
 	 * property) with a "view as JSON" toggle that is validated as you type. A
 	 * property with `x-options` is a select fed by `optionLoader`; with no loader,
@@ -135,6 +137,56 @@
 	}
 </script>
 
+{#snippet node(f: FormField, path: string)}
+	{@const nid = `${idPrefix}-${path.replaceAll('/', '-')}`}
+	{#if f.kind === 'object'}
+		<fieldset class="rows" aria-describedby={f.description ? `${nid}-note` : undefined}>
+			<legend>{f.label}</legend>
+			{#if f.description}<p class="field-note" id="{nid}-note">{f.description}</p>{/if}
+			{#each f.children ?? [] as c (c.name)}
+				{@render node(c, `${path}/${c.name}`)}
+			{/each}
+		</fieldset>
+	{:else}
+		<div class="cell">
+			{#if f.kind === 'boolean'}
+				<label class="check" for={nid}>
+					<input id={nid} type="checkbox" checked={values[path] === true} onchange={(e) => (values[path] = e.currentTarget.checked)} />
+					<span>{f.label}</span>
+				</label>
+			{:else}
+				<label class="sub" for={nid}>{f.label}</label>
+				{#if f.kind === 'select'}
+					<select id={nid} required={f.required} value={String(values[path] ?? '')} onchange={(e) => (values[path] = e.currentTarget.value)} aria-invalid={serverErrors[path] ? true : undefined} aria-describedby="{nid}-err">
+						{#if !f.required}<option value="">Not set</option>{/if}
+						{#each f.options as o (o)}<option value={o}>{o}</option>{/each}
+					</select>
+				{:else if f.optionSource}
+					<OptionSelect id={nid} value={String(values[path] ?? '')} load={loaderFor(f)} required={f.required} placeholder={f.examples[0] ?? ''} invalid={!!serverErrors[path]} describedby="{nid}-err" onchange={(v) => (values[path] = v)} />
+				{:else}
+					<input
+						id={nid}
+						type={f.kind === 'text' ? 'text' : 'number'}
+						step={f.kind === 'integer' ? '1' : 'any'}
+						autocomplete="off"
+						value={String(values[path] ?? '')}
+						oninput={(e) => (values[path] = e.currentTarget.value)}
+						placeholder={f.examples[0] ?? ''}
+						aria-invalid={serverErrors[path] ? true : undefined}
+						aria-describedby="{nid}-err"
+						required={f.required}
+						maxlength={f.maxLength}
+						min={f.minimum}
+						max={f.maximum}
+					/>
+				{/if}
+			{/if}
+			{#if f.description}<p class="field-note">{f.description}</p>{/if}
+			<p class="field-error" id="{nid}-err">{serverErrors[path] ?? ''}</p>
+		</div>
+	{/if}
+{/snippet}
+
 <form class="schema-form" onsubmit={submit} aria-label={label}>
 	{#each fields as f (f.name)}
 		<div class="field">
@@ -166,6 +218,8 @@
 					{#if !f.required}<option value="">Not set</option>{/if}
 					{#each f.options as o (o)}<option value={o}>{o}</option>{/each}
 				</select>
+			{:else if f.kind === 'object'}
+				{@render node(f, f.name)}
 			{:else if f.kind === 'rows'}
 				<fieldset class="rows" aria-describedby={f.description ? `${idPrefix}-${f.name}-note` : undefined}>
 					<legend>{f.label}</legend>
@@ -267,7 +321,7 @@
 					max={f.maximum}
 				/>
 			{/if}
-			{#if f.description}<p class="field-note" id="{idPrefix}-{f.name}-note">{f.description}</p>{/if}
+			{#if f.description && f.kind !== 'object'}<p class="field-note" id="{idPrefix}-{f.name}-note">{f.description}</p>{/if}
 			<p class="field-error" id="{idPrefix}-{f.name}-err" role={toggleProblem[f.name] || jsonProblem(f) ? 'alert' : undefined}>{fieldProblem(f) ?? ''}</p>
 		</div>
 	{/each}

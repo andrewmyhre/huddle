@@ -67,6 +67,9 @@ api:
   mcpOAuthCallbackPath: /api/v1/mcp/oauth/callback
   filesBrokerURL: ""    # default http://huddle-files.<agentsNamespace>.svc.cluster.local
   # Project volumes, provisioned in the agents namespace through the API.
+  # sessions* and repoWorkspace* are SEED ONLY: used on first start (and kept as
+  # the fallback for a field the stored settings leave out), then edit them in
+  # Settings, Integrations, Volumes. files* is still read at every start.
   volumes:
     enabled: "true"
     filesStorageClass: nfs
@@ -75,8 +78,8 @@ api:
     sessionsStorageClass: longhorn
     sessionsAccessMode: ReadWriteMany
     sessionsSize: 1Gi
-    # Default class and size of a session's repository workspace claim; the
-    # GitHub integration's repo_workspace_class and repo_workspace_size win.
+    # Seed of a session's repository workspace claim (the stored Volumes
+    # builtin.repos wins once it exists).
     repoWorkspaceClass: longhorn
     repoWorkspaceSize: 10Gi
   # Harness pods. The prefix names the harness image repositories

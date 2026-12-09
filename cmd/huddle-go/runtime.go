@@ -118,6 +118,7 @@ func kubeDriver(client kubernetes.Interface, own string, cfg settings.Config, lo
 	if err != nil {
 		return nil, err
 	}
+	vols.SetBuiltin(resolveBuiltin)
 	d, err := kube.New(kube.Options{
 		Client:           client,
 		Namespace:        ns,

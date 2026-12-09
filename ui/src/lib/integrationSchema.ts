@@ -9,7 +9,7 @@
  * again on every write, so nothing here is a security check: it only shapes
  * the inputs and the body.
  */
-export type FormFieldKind = 'text' | 'select' | 'integer' | 'number' | 'boolean' | 'json' | 'rows';
+export type FormFieldKind = 'text' | 'select' | 'integer' | 'number' | 'boolean' | 'json' | 'rows' | 'object';
 
 /** One row of a row editor, as the form holds it: every value a string, a boolean for a toggle. */
 export type RowDraft = Record<string, string | boolean>;
@@ -36,6 +36,8 @@ export type FormField = {
 	defaultValue?: string;
 	/** For kind "rows": the inputs of one row, one per item property. */
 	items?: FormField[];
+	/** For kind "object": one field per property of a nested object (a labelled fieldset). */
+	children?: FormField[];
 };
 
 type Schema = Record<string, unknown>;
@@ -43,18 +45,27 @@ const obj = (v: unknown): Schema => (v && typeof v === 'object' && !Array.isArra
 
 const SIMPLE: FormFieldKind[] = ['text', 'select', 'integer', 'number', 'boolean'];
 
-function fieldOf(name: string, p: Schema, required: boolean): FormField {
+function fieldOf(name: string, p: Schema, required: boolean, depth = 0): FormField {
 	const type = typeof p.type === 'string' ? p.type : '';
 	const options = Array.isArray(p.enum) ? (p.enum as unknown[]).map(String) : [];
 	const secret = p.writeOnly === true;
 	const serverSet = p.readOnly === true;
 	let kind: FormFieldKind = 'json';
 	let items: FormField[] | undefined;
+	let children: FormField[] | undefined;
 	if (type === 'string') kind = options.length > 0 ? 'select' : 'text';
 	else if (type === 'integer') kind = 'integer';
 	else if (type === 'number') kind = 'number';
 	else if (type === 'boolean') kind = 'boolean';
-	else if (type === 'array') {
+	else if (type === 'object' && Object.keys(obj(p.properties)).length > 0 && depth < 2) {
+		const childRequired = new Set(Array.isArray(p.required) ? (p.required as unknown[]).map(String) : []);
+		const inner = Object.entries(obj(p.properties)).map(([n, v]) => fieldOf(n, obj(v), childRequired.has(n), depth + 1));
+		// A fieldset draws plain inputs and objects of them (one level more); anything else keeps the JSON box.
+		if (inner.every((f) => (SIMPLE.includes(f.kind) || f.kind === 'object') && !f.secret && !f.serverSet)) {
+			kind = 'object';
+			children = [...inner.filter((f) => f.required), ...inner.filter((f) => !f.required)];
+		}
+	} else if (type === 'array') {
 		const it = obj(p.items);
 		if (it.type === 'object' && Object.keys(obj(it.properties)).length > 0) {
 			const itemRequired = new Set(Array.isArray(it.required) ? (it.required as unknown[]).map(String) : []);
@@ -82,7 +93,8 @@ function fieldOf(name: string, p: Schema, required: boolean): FormField {
 		examples: Array.isArray(p.examples) ? (p.examples as unknown[]).map(String) : [],
 		optionSource: typeof p['x-options'] === 'string' && p['x-options'] !== '' ? (p['x-options'] as string) : undefined,
 		defaultValue: p.default === undefined || p.default === null || typeof p.default === 'object' ? undefined : String(p.default),
-		items
+		items,
+		children
 	};
 }
 
@@ -95,11 +107,33 @@ export function fieldsOf(schema: unknown): FormField[] {
 	return out.sort((a, b) => Number(b.required) - Number(a.required) || a.name.localeCompare(b.name));
 }
 
+/** A nested object's inputs, flattened: each leaf with its path ("builtin/sessions/class") from the form's top level. */
+export function leavesOf(f: FormField, prefix = f.name): { path: string; field: FormField }[] {
+	if (f.kind !== 'object') return [{ path: prefix, field: f }];
+	return (f.children ?? []).flatMap((c) => leavesOf(c, `${prefix}/${c.name}`));
+}
+
+function pick(v: unknown, segs: string[]): unknown {
+	let cur = v;
+	for (const sg of segs) {
+		if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
+		cur = (cur as Record<string, unknown>)[sg];
+	}
+	return cur;
+}
+
 /** The form's string/boolean state for the stored public values; a secret is never filled in. */
 export function initialValues(fields: FormField[], config: Record<string, unknown> | undefined): Record<string, string | boolean> {
 	const out: Record<string, string | boolean> = {};
 	for (const f of fields) {
 		if (f.secret || f.serverSet) continue;
+		if (f.kind === 'object') {
+			for (const l of leavesOf(f)) {
+				const lv = pick(config, l.path.split('/'));
+				out[l.path] = l.field.kind === 'boolean' ? lv === true : lv === undefined || lv === null ? '' : String(lv);
+			}
+			continue;
+		}
 		const v = config?.[f.name];
 		if (f.kind === 'boolean') out[f.name] = v === true;
 		else if (v === undefined || v === null) out[f.name] = '';
@@ -128,6 +162,32 @@ export function toBody(
 		if (f.serverSet) continue;
 		if (f.secret) {
 			if (secrets[f.name]) sec[f.name] = secrets[f.name];
+			continue;
+		}
+		if (f.kind === 'object') {
+			const built: Record<string, unknown> = {};
+			for (const l of leavesOf(f)) {
+				const raw = values[l.path];
+				let val: unknown;
+				if (l.field.kind === 'boolean') val = raw === true ? true : undefined;
+				else {
+					const text = typeof raw === 'string' ? raw.trim() : '';
+					if (text === '') continue;
+					if (l.field.kind === 'integer' || l.field.kind === 'number') {
+						const n = Number(text);
+						if (!Number.isFinite(n) || (l.field.kind === 'integer' && !Number.isInteger(n)))
+							throw new SchemaFormError(`${f.label}, ${l.field.label} must be ${l.field.kind === 'integer' ? 'a whole number' : 'a number'}.`);
+						val = n;
+					} else val = text;
+				}
+				if (val === undefined) continue;
+				const segs = l.path.split('/').slice(1);
+				let cur = built;
+				for (const sg of segs.slice(0, -1)) cur = (cur[sg] ??= {}) as Record<string, unknown>;
+				cur[segs[segs.length - 1]] = val;
+			}
+			// An object with nothing set is left out, not sent as {}.
+			if (Object.keys(built).length > 0) config[f.name] = built;
 			continue;
 		}
 		const raw = values[f.name];
@@ -290,6 +350,13 @@ export function fieldErrorsFrom(text: string | null | undefined, fields: FormFie
 		}
 		field = segs[0];
 		if (!known.has(field)) continue;
+		// A failure inside a nested object lands on the input it names.
+		const leaf = fields.flatMap((f) => (f.kind === 'object' ? leavesOf(f) : [])).find((l) => l.path === segs.join('/'));
+		if (leaf) {
+			const text = kw === 'required' ? 'This is required.' : `This ${KEYWORD_TEXT[kw] ?? 'is not valid'}.`;
+			out[leaf.path] = out[leaf.path] ? `${out[leaf.path]} ${text}` : text;
+			continue;
+		}
 		const what = KEYWORD_TEXT[kw] ?? 'is not valid';
 		if (kw === 'required') {
 			msg = segs.length > 1 ? `Row ${Number(segs[1]) + 1}: ${rest} is required.` : 'This is required.';

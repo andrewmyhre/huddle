@@ -325,6 +325,9 @@ func (w *wiring) buildServing(cd app.Deps) error {
 			return fmt.Errorf("HUDDLE_VOLUMES_ENABLED is true: %w", err)
 		}
 		vols = k
+		if b, ok := vols.(builtinSetter); ok {
+			b.SetBuiltin(resolveBuiltin)
+		}
 		// A class that retains its volumes would leave a deleted
 		// subscription's credential on disk (IMM-2956): refuse it. A class
 		// that cannot be read or does not exist is only warned about, so a
@@ -650,6 +653,9 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	// sealed, loaded here and live on every save. The environment still wins.
 	d.installIntegrations = server.NewInstallIntegrationsAPI(pool, box, integrationKinds, integrationGlobal, cfg.PublicURL, log)
 	d.installIntegrations.Load(context.Background())
+	// The sessions and repository workspace settings are the Volumes kind's
+	// builtin (IMM-3151), seeded from the environment when it has none.
+	startBuiltinVolumes(context.Background(), cfg, integrationKinds, d.installIntegrations, log)
 	// The project links (IMM-2999) read the same registry.
 	d.projectIntegrations = server.NewProjectIntegrationsAPI(pool, box, integrationKinds, log)
 	// A person's own connections to them (IMM-3002), sealed with the same key.
