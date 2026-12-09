@@ -118,10 +118,22 @@ secret a build step stops with `REGISTRY is empty or the placeholder unset`.
 
 Two settings choose the class of the volumes that hold session data:
 
-- Project sessions claim: `api.volumes.sessionsStorageClass` (env `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS`), default `longhorn`.
+- Project sessions claim: `api.volumes.sessionsStorageClass` (env `HUDDLE_VOLUMES_SESSIONS_STORAGE_CLASS`), default `longhorn`. Its access mode is `api.volumes.sessionsAccessMode` (env `HUDDLE_VOLUMES_SESSIONS_ACCESS_MODE`), default `ReadWriteMany` (Longhorn serves it through a share-manager pod over NFS, as it does the Claude auth volume), so a project's driver, coder and reviewer sessions can run on different nodes. `ReadWriteOnce` is allowed but attaches the volume to one node at a time.
 - Session repository workspace (`session-<uuid>-repos`): `api.volumes.repoWorkspaceClass` and `repoWorkspaceSize` (env `HUDDLE_REPO_WORKSPACE_CLASS`, `HUDDLE_REPO_WORKSPACE_SIZE`), defaults `longhorn` and `10Gi`. The GitHub integration's global config values `repo_workspace_class` and `repo_workspace_size` win when set.
 
-Class notes: `fast` is node-local (local-path) and pins every pod that mounts the volume to one node. `nfs` is a network class with reclaim policy Retain. `longhorn` is a network class with reclaim policy Delete, ReadWriteOnce, not node-pinned; it must exist in the cluster (it is also the class the agents admission policy allows). Existing volumes keep their class; only new claims (new projects, new sessions) get the new default.
+Class notes: `fast` is node-local (local-path) and pins every pod that mounts the volume to one node. `nfs` is a network class with reclaim policy Retain. `longhorn` is a network class with reclaim policy Delete, not node-pinned (RWX through its share-manager); it must exist in the cluster (it is also the class the agents admission policy allows). Existing volumes keep their class and access mode (both are immutable on a claim); only new claims (new projects, new sessions) get the new default. The admission policies do not constrain the class or access mode of a sessions claim, so no platform chart change is needed for `ReadWriteMany` on `longhorn`.
+
+### Replacing existing node-pinned claims
+
+A project that was created before this change still has a `project-<uuid>-sessions` claim (and its sessions a `session-<uuid>-repos` claim) on the node-local class, so every session of it stays pinned to one node. Dev and prod data are disposable, so the claims are replaced, not migrated. With an admin kubeconfig:
+
+```sh
+KUBECONFIG=~/admin.conf scripts/owner/replace-node-pinned-sessions-claims.sh huddle-go-prod-agents
+```
+
+The script lists the `project-*-sessions` and `session-*-repos` claims whose StorageClass uses the `rancher.io/local-path` provisioner (read from the StorageClass, no name is hardcoded), skips any claim a pod mounts, shows the rest and asks before deleting. `-y` skips the question; with no terminal and no `-y` it prints the rerun command and exits nonzero. It touches no other claim. The next launch of each project or session recreates the claim on the configured class.
+
+A session whose claim is replaced loses its SDK transcript (the conversation messages in the database are kept) and resumes fresh. Stop running sessions first: a mounted claim is skipped, and the script can be run again.
 
 ## Harness CLI image (IMM-3086)
 

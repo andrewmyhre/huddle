@@ -80,6 +80,11 @@ const (
 	// (the mode the claims were made in before IMM-2422). It is immutable on
 	// a claim, so changing it needs each existing files claim deleted once.
 	FilesAccessModeKey = "volumes_files_access_mode"
+	// SessionsAccessModeKey is the sessions claim's access mode (IMM-3134):
+	// ReadWriteMany by default, so the sessions of one project can run on
+	// different nodes, or ReadWriteOnce. Immutable on a claim: changing it
+	// needs each existing sessions claim replaced once.
+	SessionsAccessModeKey = "volumes_sessions_access_mode"
 	// FilesSizeKey and SessionsSizeKey are the claims' sizes, as Kubernetes
 	// quantities (5Gi and 1Gi by default).
 	FilesSizeKey    = "volumes_files_size"
@@ -308,7 +313,7 @@ var CoreKeys = []string{
 // AppKeys are the settings declared here, in declaration order.
 var AppKeys = []string{
 	SignupKey, CredentialsKeyKey, VolumesEnabledKey, FilesStorageClassKey, SessionsStorageClassKey,
-	FilesAccessModeKey, FilesSizeKey, SessionsSizeKey, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
+	FilesAccessModeKey, SessionsAccessModeKey, FilesSizeKey, SessionsSizeKey, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
 	KubeHubNamespaceKey, KubeHubPodLabelsKey, KubeHubPortKey, HubListenAddrKey, HubAdvertiseAddrKey,
 	KubeProviderEgressKey, KubePrivateProviderEgressKey, KubeAPIServerEgressKey, KubeEgressFloorCIDRsKey, KubeStartDeadlineKey, KubeLaunchEgressKey,
 	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, SessionsChildRetentionKey, AttachmentOriginsKey,
@@ -395,6 +400,9 @@ type Config struct {
 	// FilesAccessMode is the files claim's access mode: FilesAccessModeRWX
 	// or FilesAccessModeRWO.
 	FilesAccessMode string
+	// SessionsAccessMode is the sessions claim's access mode, the same two
+	// values.
+	SessionsAccessMode string
 	// CredentialsKey is the base64 key provider credentials are sealed
 	// with. Never log it.
 	CredentialsKey string
@@ -507,6 +515,7 @@ func Default() Config {
 		InviteEmailFrom:        DefaultInviteEmailFrom,
 		FilesStorageClass:      "nfs",
 		FilesAccessMode:        DefaultFilesAccessMode,
+		SessionsAccessMode:     DefaultFilesAccessMode,
 		FilesSize:              "5Gi",
 		SessionsSize:           "1Gi",
 		SessionsStorageClass:   "longhorn",
@@ -545,6 +554,7 @@ func (st *Set) Declare(i *app.Installer) error {
 		{VolumesEnabledKey, strconv.FormatBool(d.VolumesEnabled), "provision a files and a sessions PersistentVolumeClaim per project; needs in-cluster credentials (true or false)"},
 		{FilesStorageClassKey, d.FilesStorageClass, "storage class of a project's files claim (nfs by default, the RWX class)"},
 		{FilesAccessModeKey, d.FilesAccessMode, "access mode of a project's files claim: ReadWriteMany or ReadWriteOnce"},
+		{SessionsAccessModeKey, d.SessionsAccessMode, "access mode of a project's sessions claim: ReadWriteMany (default, sessions of a project can run on different nodes) or ReadWriteOnce"},
 		{SessionsStorageClassKey, d.SessionsStorageClass, "storage class of a project's sessions claim; longhorn by default (a network class, not pinned to one node); empty is the cluster default"},
 		{FilesSizeKey, d.FilesSize, "size of a project's files claim, as a Kubernetes quantity"},
 		{SessionsSizeKey, d.SessionsSize, "size of a project's sessions claim, as a Kubernetes quantity"},
@@ -633,6 +643,7 @@ func (st *Set) Load() (Config, error) {
 		CredentialsKey:            s.String(CredentialsKeyKey),
 		FilesStorageClass:         s.String(FilesStorageClassKey),
 		FilesAccessMode:           s.String(FilesAccessModeKey),
+		SessionsAccessMode:        s.String(SessionsAccessModeKey),
 		SessionsStorageClass:      s.String(SessionsStorageClassKey),
 		FilesSize:                 s.String(FilesSizeKey),
 		SessionsSize:              s.String(SessionsSizeKey),
@@ -775,6 +786,13 @@ func (cfg *Config) validate() error {
 	case FilesAccessModeRWX, FilesAccessModeRWO:
 	default:
 		return fmt.Errorf("load config: %s %q is not ReadWriteMany or ReadWriteOnce", Env(FilesAccessModeKey), cfg.FilesAccessMode)
+	}
+	switch cfg.SessionsAccessMode {
+	case "":
+		cfg.SessionsAccessMode = DefaultFilesAccessMode
+	case FilesAccessModeRWX, FilesAccessModeRWO:
+	default:
+		return fmt.Errorf("load config: %s %q is not ReadWriteMany or ReadWriteOnce", Env(SessionsAccessModeKey), cfg.SessionsAccessMode)
 	}
 	switch cfg.RuntimeDriver {
 	case "":

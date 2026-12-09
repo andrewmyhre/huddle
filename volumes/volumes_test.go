@@ -58,7 +58,7 @@ func TestClaimNamesFitADNSLabel(t *testing.T) {
 
 // TestProvisionCreatesBothClaims pins each claim's name, namespace, labels,
 // access mode, size and class. The files claim is ReadWriteMany and defaults
-// to the nfs class; the sessions claim is ReadWriteOnce and defaults to the
+// to the nfs class; the sessions claim is ReadWriteMany and defaults to the
 // longhorn class (IMM-3134). Configured sizes and
 // classes are used when set; a configured files class does not change the
 // files access mode.
@@ -88,7 +88,7 @@ func TestProvisionCreatesBothClaims(t *testing.T) {
 				mode  corev1.PersistentVolumeAccessMode
 			}{
 				{FilesClaim(pid), tc.filesSize, tc.filesClass, corev1.ReadWriteMany},
-				{SessionsClaim(pid), tc.sessionSize, tc.sessClass, corev1.ReadWriteOnce},
+				{SessionsClaim(pid), tc.sessionSize, tc.sessClass, corev1.ReadWriteMany},
 			} {
 				pvc, ok := getClaim(t, client, w.name)
 				if !ok {
@@ -365,14 +365,37 @@ func TestFilesAccessModeIsConfigured(t *testing.T) {
 	})
 }
 
+// TestSessionsAccessModeIsConfigured: the sessions claim is ReadWriteMany by
+// default and ReadWriteOnce when configured (IMM-3134).
+func TestSessionsAccessModeIsConfigured(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  Config
+		want corev1.PersistentVolumeAccessMode
+	}{
+		"default":  {Config{}, corev1.ReadWriteMany},
+		"explicit": {Config{Sessions: Volume{AccessMode: "ReadWriteOnce"}}, corev1.ReadWriteOnce},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, client := newKube(t, tc.cfg)
+			if err := k.Provision(context.Background(), pid); err != nil {
+				t.Fatal(err)
+			}
+			pvc, _ := getClaim(t, client, SessionsClaim(pid))
+			if m := pvc.Spec.AccessModes; len(m) != 1 || m[0] != tc.want {
+				t.Errorf("sessions access modes = %v, want [%s]", m, tc.want)
+			}
+		})
+	}
+}
+
 // TestNewRefusesBadAccessModes: a files access mode other than the two
-// Kubernetes names fails New, and so does any mode on the sessions claim.
+// Kubernetes names fails New, on the files and the sessions claim alike.
 func TestNewRefusesBadAccessModes(t *testing.T) {
 	for _, cfg := range []Config{
 		{Files: Volume{AccessMode: "ReadOnlyMany"}},
 		{Files: Volume{AccessMode: "readwritemany"}},
 		{Files: Volume{AccessMode: "ReadWriteOncePod"}},
-		{Sessions: Volume{AccessMode: "ReadWriteOnce"}},
+		{Sessions: Volume{AccessMode: "ReadOnlyMany"}},
 	} {
 		if _, err := New(fake.NewClientset(), ns, cfg); err == nil {
 			t.Errorf("New(%+v) succeeded, want an error", cfg)
