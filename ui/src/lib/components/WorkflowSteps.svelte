@@ -367,7 +367,7 @@
 {#snippet addBranch(s: WorkflowStep, answerID: string | null, label: string)}
 	{@const have = linksOf(s.id, answerID)}
 	{#if have.length > 0 && !have.some((l) => !l.to_step_id)}
-		<select class="target" aria-label="Add a parallel next step after {label} of {s.name}" disabled={busy} value="" onchange={(e) => addTarget(s, answerID, e.currentTarget.value)}>
+		<select class="target" aria-label="Add a parallel next step after {label} of {s.name}" disabled={busy} value="" onchange={(e) => { const el = e.currentTarget; void addTarget(s, answerID, el.value).finally(() => (el.value = '')); }}>
 			<option value="">Add a parallel next step…</option>
 			{#each steps.filter((t) => !have.some((l) => l.to_step_id === t.id)) as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
 		</select>

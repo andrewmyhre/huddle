@@ -24,7 +24,7 @@
 		<label class="check"><input type="checkbox" checked={picked(t.id)} disabled={disabled || (full && !picked(t.id))} onchange={(e) => toggle(t.id, e.currentTarget.checked)} />{t.name}</label>
 	{/each}
 	<label class="check"><input type="checkbox" checked={picked(END)} {disabled} onchange={(e) => toggle(END, e.currentTarget.checked)} />Ends the run</label>
-	<p class="note">{value.length === 0 ? noLink : value.length > 1 ? 'These steps run in parallel.' : ''}</p>
+	<p class="note" aria-live="polite">{value.length === 0 ? noLink : value.length > 1 ? 'These steps run in parallel.' : ''}</p>
 </fieldset>
 
 <style>

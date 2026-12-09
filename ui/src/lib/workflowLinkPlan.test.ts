@@ -12,6 +12,14 @@ describe('planTargets (IMM-3169)', () => {
 	it('keeps the links that stay and removes only the dropped one by its own id', () => {
 		expect(planTargets([link('l1', 'x'), link('l2', 'y')], ['x'])).toEqual([{ op: 'remove', id: 'l2' }]);
 	});
+	it('does adds before removes on a partial keep, so a failed add leaves the old branches', () => {
+		expect(planTargets([link('l1', 'x'), link('l2', 'y')], ['x', 'z'])).toEqual([{ op: 'add', to: 'z' }, { op: 'remove', id: 'l2' }]);
+	});
+	it('does removes first when adding first would pass the 10-link cap', () => {
+		const ten = Array.from({ length: 10 }, (_, i) => link(`l${i}`, `t${i}`));
+		expect(planTargets(ten, ['t0', 'new'])[0]).toEqual({ op: 'remove', id: 'l1' });
+		expect(planTargets(ten, ['t0', 'new']).at(-1)).toEqual({ op: 'add', to: 'new' });
+	});
 	it('adds a branch next to the ones it keeps', () => {
 		expect(planTargets([link('l1', 'x')], ['x', 'y'])).toEqual([{ op: 'add', to: 'y' }]);
 	});

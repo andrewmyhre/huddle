@@ -695,13 +695,28 @@
 				const a = o.answer;
 				const changed = label.trim() !== a.label || condition.trim() !== (a.condition ?? '');
 				if (changed) await reg.patch(s.id, { answers: (s.answers ?? []).map((x) => (x.id === a.id ? { id: x.id, label: label.trim(), condition: condition.trim() } : { id: x.id, label: x.label })) });
-				await applyTargets(s, a.id, targets);
-			} else {
-				await applyTargets(s, null, targets);
-			}
+				if (!(await saveTargets(s, a.id))) return;
+			} else if (!(await saveTargets(s, null))) return;
 			output = null;
 			await load(true);
 		});
+	}
+	/**
+	 * Saves the picked targets. A refusal part-way through a multi-write save (409, 5xx) leaves some links changed, so
+	 * on any failure the links and steps are read again, the picker is rebuilt from them, the server's words are shown
+	 * and the dialog stays open. Returns whether it all went through.
+	 */
+	async function saveTargets(s: WorkflowStep, answerID: string | null): Promise<boolean> {
+		try {
+			await applyTargets(s, answerID, targets);
+			return true;
+		} catch (e) {
+			const words = workflowLinkErrorText(e, 'change');
+			await load(true);
+			targets = targetValues(linksOf(s.id, answerID));
+			actionError = words;
+			return false;
+		}
 	}
 	/** Takes the output from its links to the picked targets with the fewest writes (see `planTargets`): each dropped link is removed by its own id, so the others stay. */
 	async function applyTargets(s: WorkflowStep, answerID: string | null, picked: string[]) {

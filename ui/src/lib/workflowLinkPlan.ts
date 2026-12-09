@@ -2,6 +2,8 @@ import type { WorkflowStepLink } from '$lib/api/workflowLinks';
 
 /** The picker value for End. A step id is a uuid, so it cannot clash. */
 export const END = 'end';
+/** The most links one output may hold (ADR 0005 4.2). */
+export const MAX_LINKS = 10;
 
 /** The links of one output, in the order the server returned them. */
 export const linksOfOutput = (links: WorkflowStepLink[], stepID: string, answerID: string | null): WorkflowStepLink[] => links.filter((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID);
@@ -30,5 +32,7 @@ export function planTargets(current: WorkflowStepLink[], picked: string[]): Link
 		const [first, ...rest] = fresh;
 		return [{ op: 'set', to: first }, ...rest.map((to): LinkOp => ({ op: 'add', to }))];
 	}
-	return [...ops, ...fresh.map((to): LinkOp => ({ op: 'add', to }))];
+	const adds = fresh.map((to): LinkOp => ({ op: 'add', to }));
+	// Adds first, so a failed add leaves the old branches intact; removes first only when adding first would pass the 10-link cap.
+	return current.length + fresh.length > MAX_LINKS ? [...ops, ...adds] : [...adds, ...ops];
 }

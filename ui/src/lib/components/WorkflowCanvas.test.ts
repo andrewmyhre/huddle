@@ -1493,4 +1493,46 @@ describe('parallel links on the canvas (IMM-3169)', () => {
 		expect(links.remove).toHaveBeenCalledTimes(1);
 		expect(links.set).not.toHaveBeenCalled();
 	});
+
+	it('a failure part-way through a multi-write save reloads the links, rebuilds the picker and keeps the dialog', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', to_step_id: 's3' })];
+		const four = [...threeSteps(), step({ id: 's4', name: 'Lint', prompt: '', answers: [], position: 3, canvas_x: 1000, canvas_y: 500 })];
+		const { links } = stub({ list: vi.fn(async () => four) }, {
+			set: vi.fn(async (from, answer, to) => {
+				linkList = [...linkList, linkRow({ id: 'l3', from_step_id: from, answer_id: answer, to_step_id: to })];
+				return linkRow({ id: 'l3' });
+			}),
+			remove: vi.fn(async () => Promise.reject(problem(500, 'boom')))
+		});
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-answer="a-done"]'));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Lint' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		// The add ran first and succeeded; the remove then failed.
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l2'));
+		expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's4', true);
+		await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Lint' }) as HTMLInputElement).checked).toBe(true));
+		// Rebuilt from the reload: Docs is still linked on the server, so it is checked again.
+		await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Docs' }) as HTMLInputElement).checked).toBe(true));
+		expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+		expect((await screen.findAllByRole('alert')).length).toBeGreaterThan(0);
+	});
+
+	it('a refused add keeps the dialog open with the picker rebuilt from the reload and the server’s words', async () => {
+		linkList = [linkRow({})];
+		const { links } = stub({ list: vi.fn(async () => threeSteps()) }, { set: vi.fn(async () => Promise.reject(problem(409, 'that target is already linked'))) });
+		mount(true);
+		await ready();
+		await fireEvent.click(node('[data-answer="a-done"]'));
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Docs' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3', true));
+		expect((await screen.findAllByText(/that target is already linked/)).length).toBeGreaterThan(0);
+		// The dialog is still open and the picker shows what the server has: Check only.
+		expect((screen.getByRole('checkbox', { name: 'Check' }) as HTMLInputElement).checked).toBe(true);
+		expect((screen.getByRole('checkbox', { name: 'Docs' }) as HTMLInputElement).checked).toBe(false);
+		expect(links.remove).not.toHaveBeenCalled();
+	});
 });
