@@ -28,3 +28,10 @@ filesGuardName: ""
 # How the netpols policy's message names the provider ("llama-swap", or
 # "dev llama-swap").
 providerEndpointLabel: llama-swap
+
+# ServiceAccount names (in agentsNamespace) that may read harness pods, their
+# logs and events there (templates/agents-observer-rbac.yaml, IMM-3141), so
+# agents can diagnose failed sub-agent launches. The default grants nothing.
+# Logs can contain anything a command printed, so list only trusted projects'
+# accounts (proj-<project id>).
+agentsObservers: []

@@ -191,3 +191,81 @@ func contains(s []string, v string) bool {
 	}
 	return false
 }
+
+// TestAgentsObserverRole pins IMM-3141 (agents-observer-rbac.yaml): dev lists
+// no observer and renders nothing; prod renders a read-only Role (pods, pod
+// logs, events) bound to the Huddle project's account only.
+func TestAgentsObserverRole(t *testing.T) {
+	if _, err := chartManifest("dev/agents-observer-rbac.yaml"); err == nil {
+		t.Error("dev renders agents-observer-rbac.yaml objects, want none")
+	}
+	data, err := chartManifest("prod/agents-observer-rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type ref struct {
+		Kind      string `yaml:"kind"`
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+	}
+	var (
+		kinds    []string
+		rules    []rbacRule
+		roleRef  ref
+		subjects []ref
+	)
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	for {
+		var doc struct {
+			Kind     string     `yaml:"kind"`
+			Metadata ref        `yaml:"metadata"`
+			Rules    []rbacRule `yaml:"rules"`
+			RoleRef  ref        `yaml:"roleRef"`
+			Subjects []ref      `yaml:"subjects"`
+		}
+		if err := dec.Decode(&doc); err != nil {
+			break
+		}
+		if doc.Metadata.Name != "huddle-agents-observer" || doc.Metadata.Namespace != prodEnv.agentsNS {
+			t.Errorf("%s is %s/%s, want %s/huddle-agents-observer", doc.Kind, doc.Metadata.Namespace, doc.Metadata.Name, prodEnv.agentsNS)
+		}
+		kinds = append(kinds, doc.Kind)
+		switch doc.Kind {
+		case "Role":
+			rules = doc.Rules
+		case "RoleBinding":
+			roleRef, subjects = doc.RoleRef, doc.Subjects
+		}
+	}
+	if want := []string{"Role", "RoleBinding"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("kinds = %v, want %v", kinds, want)
+	}
+	want := []rbacRule{
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch"}},
+		{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"", "events.k8s.io"}, Resources: []string{"events"}, Verbs: []string{"get", "list", "watch"}},
+	}
+	if !reflect.DeepEqual(rules, want) {
+		t.Errorf("rules = %+v, want exactly %+v", rules, want)
+	}
+	for _, r := range rules {
+		for _, res := range r.Resources {
+			if strings.Contains(res, "secrets") || strings.Contains(res, "exec") || res == "*" {
+				t.Errorf("rule grants %q", res)
+			}
+		}
+		for _, v := range r.Verbs {
+			switch v {
+			case "get", "list", "watch":
+			default:
+				t.Errorf("rule grants verb %q on %v", v, r.Resources)
+			}
+		}
+	}
+	if roleRef.Kind != "Role" || roleRef.Name != "huddle-agents-observer" {
+		t.Errorf("roleRef = %+v", roleRef)
+	}
+	if w := []ref{{Kind: "ServiceAccount", Name: "proj-37a2fa50-7351-4313-ad6a-f330a4ae1813", Namespace: prodEnv.agentsNS}}; !reflect.DeepEqual(subjects, w) {
+		t.Errorf("subjects = %+v, want %+v", subjects, w)
+	}
+}

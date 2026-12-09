@@ -1,0 +1,54 @@
+{{- if .Values.agentsObservers }}
+# Lets the listed ServiceAccounts (values agentsObservers, the Huddle project's
+# proj-<uuid> accounts in {{ .Values.agentsNamespace }}, IMM-3141) read harness pods, their
+# logs and events there, so an agent can diagnose a failed sub-agent launch.
+# Exactly:
+#
+# - pods: get, list, watch.
+# - pods/log: get.
+# - events (core and events.k8s.io): get, list, watch.
+#
+# No secrets, no pods/exec, no write verb, nothing else. Pod logs can hold
+# anything a command printed, so list only trusted projects' accounts. The
+# default (an empty list) renders nothing.
+# agents-policy.yaml does not touch these objects: its policies match only the
+# API's ServiceAccount (huddle-go-api), which does not create them; an admin
+# applies this file.
+#
+# Rendered by the huddle-platform chart: a cluster admin applies it with
+# `helm upgrade huddle-platform`, or Sync on the huddle-platform Argo
+# Application (syncs only by hand).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huddle-agents-observer
+  namespace: {{ .Values.agentsNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: ["", events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huddle-agents-observer
+  namespace: {{ .Values.agentsNamespace }}
+  labels: {{ include "huddle-platform.labels" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huddle-agents-observer
+subjects:
+{{- range .Values.agentsObservers }}
+  - kind: ServiceAccount
+    name: {{ . }}
+    namespace: {{ $.Values.agentsNamespace }}
+{{- end }}
+{{- end }}

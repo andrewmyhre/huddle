@@ -421,6 +421,7 @@ differences and are not needed for an install.
 | `policyPrefix` | empty | Prefix of every cluster-scoped policy and role name. |
 | `filesGuardName` | empty | Name of the files guard policy. |
 | `providerEndpointLabel` | `llama-swap` | How the netpols policy's message names the provider. |
+| `agentsObservers` | `[]` | ServiceAccount names in `agentsNamespace` that may read harness pods, logs and events there (Role `huddle-agents-observer`). Grants nothing when empty; logs can contain anything a command printed, so list only trusted projects' accounts. |
 
 ### Values reference: huddle
 

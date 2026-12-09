@@ -13,3 +13,5 @@ agentsNamespace: huddle-go-prod-agents
 policyPrefix: huddle-go-prod-api
 filesGuardName: huddle-go-prod-agents-files-guard
 providerEndpointLabel: llama-swap
+# The Huddle project's own account (IMM-3141).
+agentsObservers: [proj-37a2fa50-7351-4313-ad6a-f330a4ae1813]
