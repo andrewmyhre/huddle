@@ -332,6 +332,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/integrations/volumes/storage-classes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the cluster's storage classes and which the platform admits for volumes
+         * @description Global Admin only (Organizations: Read, checked globally). Every StorageClass the cluster has, with its provisioner, reclaim policy, binding mode and whether it is the default, and admitted: whether the platform's admission policy accepts a project volume claim of that class (the projectVolumeClasses value of the huddle-platform chart). A class that is not admitted carries a reason, and a volumes config naming it is refused at save. 502 when the cluster cannot be asked. Where the platform does not publish its list (an older platform) only longhorn is taken as admitted, and the reason says so.
+         */
+        get: operations["list-admin-volume-storage-classes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/integrations/{kind}": {
         parameters: {
             query?: never;
@@ -5772,6 +5792,25 @@ export interface components {
             /** @description The name of that organization. */
             organizationName: string;
         };
+        AdminStorageClass: {
+            /** @description Whether the platform's admission policy accepts a project volume claim of this class. */
+            admitted: boolean;
+            /** @description Immediate or WaitForFirstConsumer. */
+            binding_mode: string;
+            /** @description Whether it is the cluster's default class. */
+            default: boolean;
+            name: string;
+            /** @description The storage driver behind the class, such as driver.longhorn.io. */
+            provisioner: string;
+            /** @description Why the class is not admitted; empty when it is. */
+            reason: string;
+            /** @description Delete or Retain: what happens to the data when a claim is deleted. */
+            reclaim_policy: string;
+        };
+        AdminStorageClassesOutputBody: {
+            /** @description Every StorageClass of the cluster, by name. */
+            classes: components["schemas"]["AdminStorageClass"][] | null;
+        };
         AdminUser: {
             /** @description Whether the user is the global Admin, who cannot be blocked. */
             admin: boolean;
@@ -10596,6 +10635,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-admin-volume-storage-classes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStorageClassesOutputBody"];
+                };
             };
             /** @description Error */
             default: {
