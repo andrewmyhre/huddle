@@ -2,6 +2,7 @@ import { getContext, setContext } from 'svelte';
 import type { Node } from '@xyflow/svelte';
 import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { Rect } from '$lib/workflowCanvas';
+import type { LinkRunState, StepRunView } from '$lib/workflowRunState';
 
 /**
  * What the canvas hands to its Svelte Flow node and edge components (IMM-3168). The writes, the dialogs and the
@@ -44,6 +45,8 @@ export interface StepNodeData extends Record<string, unknown> {
 	/** The step's place in the order, for the name field's label. */
 	index: number;
 	warnings: string[];
+	/** Set on a run's graph (IMM-3174): the step's state in the run. The card then shows it in place of the prompt. */
+	run?: StepRunView;
 }
 export type StepFlowNode = Node<StepNodeData, 'step'>;
 export type StartFlowNode = Node<Record<string, unknown>, 'start'>;
@@ -58,4 +61,6 @@ export interface LinkEdgeData extends Record<string, unknown> {
 	start: boolean;
 	/** The link's mid point is drawn by the edge from its own route. */
 	canManage: boolean;
+	/** Set on a run's graph (IMM-3174): taken is highlighted, dim is faded. */
+	run?: LinkRunState;
 }

@@ -4,12 +4,14 @@
 	import { ApiError } from '$lib/api';
 	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 	import { sessionHref } from '$lib/sessions';
+	import WorkflowRunGraph from './WorkflowRunGraph.svelte';
 
 	/**
 	 * One run (IMM-3036): its status, the inputs it was given, and each step execution in the order it ran, with
 	 * the answer chosen, the structured output (collapsed JSON) and a link to the step's own session. While the run
 	 * is pending or running the view re-reads it every few seconds, stops once it is final and stops on destroy.
-	 * Cancel (confirmed) is for someone who may run workflows.
+	 * The run's graph (IMM-3174) is drawn from its snapshot with each step's state and the path taken; the executions
+	 * list stays below it. Cancel (confirmed) is for someone who may run workflows.
 	 */
 	let {
 		projectID,
@@ -111,6 +113,10 @@
 					<dd>{value}</dd>
 				{/each}
 			</dl>
+		{/if}
+		{#if (run.snapshot?.steps ?? []).length > 0}
+			<h3>Graph</h3>
+			<WorkflowRunGraph {run} />
 		{/if}
 		<h3>Steps</h3>
 		{#if (run.steps ?? []).length === 0}
