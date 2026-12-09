@@ -724,3 +724,75 @@ func TestWorkflowEnginePromptContextCapAndFence(t *testing.T) {
 		t.Fatal(fenceFor(""))
 	}
 }
+
+// A Split step declares issue_ids as a list of text (IMM-3176): the agent is
+// asked for exactly that, the stored output keeps only the declared field, the
+// next step sees it, and a wrong reply fails the step naming the field.
+func TestWorkflowEngineDeclaredOutputs(t *testing.T) {
+	t.Parallel()
+	declare := func(snap WorkflowRunSnapshot) WorkflowRunSnapshot {
+		snap.Steps[0].OutputFields = []OutputField{{Name: "issue_ids", Label: "Issue ids", Type: fieldTextList, Description: "In dependency order."}}
+		return snap
+	}
+	spec := flowSpec{names: []string{"Split", "Build"}, answers: map[string][]string{"Split": {"Split", "Ready"}}, links: []string{"Split:Split>Build"}}
+
+	f := newEngineFix(t, func(l StepLaunch) StepResult {
+		if strings.HasSuffix(l.Title, "Split") {
+			return StepResult{Succeeded: true, Output: []byte(`{"answer":"Split","output":{"issue_ids":["IMM-1","IMM-2"],"chatter":"dropped"}}`)}
+		}
+		return answerWith("Done")
+	})
+	id := f.insertRun(declare(f.snapshot(spec)), nil, RunPending)
+	f.run(id)
+	okRun(t, f.get(id), RunFinished)
+	eq(t, f.trail(id), []string{"Split:finished:Split", "Build:finished:Any"})
+	rows, err := f.q.ListWorkflowRunStepsForEngine(f.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Postgres writes jsonb with spaces after : and ,.
+	squash := strings.NewReplacer(" ", "", "\n", "")
+	if got := squash.Replace(string(rows[0].Output)); strings.Contains(got, "chatter") || !strings.Contains(got, `"issue_ids":["IMM-1","IMM-2"]`) {
+		t.Errorf("stored output = %s", got)
+	}
+	var split, build StepLaunch
+	for _, l := range f.fake.launches {
+		if strings.HasSuffix(l.Title, "Split") {
+			split = l
+		} else {
+			build = l
+		}
+	}
+	if !strings.Contains(string(split.Schema), `"issue_ids"`) || !strings.Contains(split.Prompt, `"issue_ids" (a list of text)`) {
+		t.Errorf("the Split step was not asked for issue_ids:\nschema %s\nprompt %s", split.Schema, split.Prompt)
+	}
+	if !strings.Contains(squash.Replace(build.Prompt), `"issue_ids":["IMM-1","IMM-2"]`) {
+		t.Errorf("the next step does not see the declared output:\n%s", build.Prompt)
+	}
+
+	// An empty list is a value: a Ready answer with no children finishes.
+	f = newEngineFix(t, func(StepLaunch) StepResult {
+		return StepResult{Succeeded: true, Output: []byte(`{"answer":"Ready","output":{"issue_ids":[]}}`)}
+	})
+	id = f.insertRun(declare(f.snapshot(spec)), nil, RunPending)
+	f.run(id)
+	okRun(t, f.get(id), RunFinished)
+	eq(t, f.trail(id), []string{"Split:finished:Ready"})
+
+	// A missing field and a field of the wrong type fail the step and the run.
+	for name, reply := range map[string]string{
+		"missing":    `{"answer":"Split","output":{"other":1}}`,
+		"wrong type": `{"answer":"Split","output":{"issue_ids":"IMM-1"}}`,
+		"bad item":   `{"answer":"Split","output":{"issue_ids":["IMM-1",2]}}`,
+	} {
+		f = newEngineFix(t, func(StepLaunch) StepResult { return StepResult{Succeeded: true, Output: []byte(reply)} })
+		id = f.insertRun(declare(f.snapshot(spec)), nil, RunPending)
+		f.run(id)
+		r := f.get(id)
+		okRun(t, r, RunFailed)
+		if !strings.Contains(r.Error, "issue_ids") {
+			t.Errorf("%s: error %q does not name the field", name, r.Error)
+		}
+		eq(t, f.trail(id), []string{"Split:failed:"})
+	}
+}

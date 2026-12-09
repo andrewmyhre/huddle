@@ -1,0 +1,299 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
+)
+
+func fld(name, typ string) OutputField {
+	return OutputField{Name: name, Label: strings.ToUpper(name), Type: typ}
+}
+
+func objList(name string, subs ...OutputSubField) OutputField {
+	f := fld(name, fieldObjectList)
+	f.Fields = subs
+	return f
+}
+
+func sub(name, typ string) OutputSubField { return OutputSubField{Name: name, Label: name, Type: typ} }
+
+var allTypes = []OutputField{
+	fld("title", fieldText), fld("count", fieldNumber), fld("ready", fieldYesNo), fld("issue_ids", fieldTextList),
+	objList("leaves", sub("id", fieldText), sub("size", fieldNumber), sub("tags", fieldTextList), sub("done", fieldYesNo)),
+}
+
+func TestValidateOutput(t *testing.T) {
+	t.Parallel()
+	good := `{"answer":"Split","output":{"title":"T","count":3,"ready":false,"issue_ids":["a","b"],"leaves":[{"id":"x","size":1.5,"tags":["p"],"done":true}]}}`
+	got, err := validateOutput(allTypes, json.RawMessage(good))
+	if err != nil {
+		t.Fatalf("a good reply: %v", err)
+	}
+	var back struct {
+		Answer string         `json:"answer"`
+		Output map[string]any `json:"output"`
+	}
+	if json.Unmarshal(got, &back) != nil || back.Answer != "Split" || len(back.Output) != 5 {
+		t.Errorf("stored = %s", got)
+	}
+	// Empty values are valid.
+	if _, err := validateOutput(allTypes, json.RawMessage(`{"answer":"Ready","output":{"title":"","count":0,"ready":false,"issue_ids":[],"leaves":[]}}`)); err != nil {
+		t.Errorf("empty values: %v", err)
+	}
+	// Undeclared properties are dropped, at the top and inside objects, and the
+	// answer and anything else outside output stay.
+	got, err = validateOutput(allTypes[3:], json.RawMessage(`{"answer":"A","extra":1,"output":{"issue_ids":["a"],"junk":"x","leaves":[{"id":"1","size":2,"tags":[],"done":true,"more":1}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(got); strings.Contains(s, "junk") || strings.Contains(s, "more") || !strings.Contains(s, `"extra":1`) || !strings.Contains(s, `"issue_ids":["a"]`) {
+		t.Errorf("extras = %s", s)
+	}
+
+	for _, c := range []struct{ name, reply, want string }{
+		{"no output at all", `{"answer":"A"}`, "output field `title` is missing"},
+		{"output not an object", `{"answer":"A","output":[1]}`, "not an object"},
+		{"output null", `{"answer":"A","output":null}`, "not an object"},
+		{"missing field", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[]}}`, "output field `leaves` is missing"},
+		{"null field", `{"answer":"A","output":{"title":null,"count":1,"ready":true,"issue_ids":[],"leaves":[]}}`, "output field `title` must be text"},
+		{"text given a number", `{"answer":"A","output":{"title":5,"count":1,"ready":true,"issue_ids":[],"leaves":[]}}`, "output field `title` must be text"},
+		{"number given text", `{"answer":"A","output":{"title":"","count":"3","ready":true,"issue_ids":[],"leaves":[]}}`, "output field `count` must be a number"},
+		{"yes_no given text", `{"answer":"A","output":{"title":"","count":1,"ready":"yes","issue_ids":[],"leaves":[]}}`, "output field `ready` must be yes or no"},
+		{"list given text", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":"a","leaves":[]}}`, "output field `issue_ids` must be a list of text"},
+		{"list item of the wrong type", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":["a",2],"leaves":[]}}`, "output field `issue_ids` item 2 must be text"},
+		{"objects given a string", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[],"leaves":"x"}}`, "output field `leaves` must be a list of objects"},
+		{"object item not an object", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[],"leaves":[{"id":"1","size":1,"tags":[],"done":true},3]}}`, "output field `leaves` item 2 must be an object"},
+		{"object field missing", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[],"leaves":[{},{"id":"1"}]}}`, "output field `leaves` item 1: `id` is missing"},
+		{"object field of the wrong type", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[],"leaves":[{"id":"1","size":"big","tags":[],"done":true}]}}`, "output field `leaves` item 1: `size` must be a number"},
+		{"nested list item of the wrong type", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[],"leaves":[{"id":"1","size":1,"tags":[true],"done":true}]}}`, "output field `leaves` item 1: `tags` item 1 must be text"},
+	} {
+		_, err := validateOutput(allTypes, json.RawMessage(c.reply))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want it to contain %q", c.name, err, c.want)
+		}
+	}
+	// No declared fields: the reply is untouched.
+	free := json.RawMessage(`{"answer":"A","output":{"anything":[1]}}`)
+	if got, err := validateOutput(nil, free); err != nil || string(got) != string(free) {
+		t.Errorf("free output = %s, %v", got, err)
+	}
+}
+
+func TestDeclaredOutputSchema(t *testing.T) {
+	t.Parallel()
+	raw, err := stepSchema(&RunSnapshotStep{Answers: []StepAnswer{{Label: "Split"}}, OutputFields: allTypes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkOutputSchema(context.Background(), raw); err != nil {
+		t.Fatalf("the server refuses the schema: %v", err)
+	}
+	var s struct {
+		Required   []string `json:"required"`
+		Properties struct {
+			Output struct {
+				Required             []string       `json:"required"`
+				AdditionalProperties bool           `json:"additionalProperties"`
+				Properties           map[string]any `json:"properties"`
+			} `json:"output"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	o := s.Properties.Output
+	if strings.Join(s.Required, ",") != "answer,output" || strings.Join(o.Required, ",") != "title,count,ready,issue_ids,leaves" || o.AdditionalProperties || len(o.Properties) != 5 {
+		t.Errorf("schema = %s", raw)
+	}
+	ids, _ := json.Marshal(o.Properties["issue_ids"])
+	if string(ids) != `{"description":"ISSUE_IDS","items":{"type":"string"},"type":"array"}` {
+		t.Errorf("issue_ids = %s", ids)
+	}
+	// A step with no fields keeps today's free output.
+	free, _ := stepSchema(&RunSnapshotStep{Answers: []StepAnswer{{Label: "A"}}})
+	if strings.Contains(string(free), `"required":["answer","output"]`) || !strings.Contains(string(free), "Anything the next steps should know") {
+		t.Errorf("free schema = %s", free)
+	}
+	// The prompt lists each field and its type.
+	p := buildStepPrompt(&RunSnapshotStep{Prompt: "go", Answers: []StepAnswer{{Label: "Split"}}, OutputFields: allTypes}, nil, nil, nil)
+	for _, want := range []string{`"issue_ids" (a list of text)`, `"leaves" (a list of objects)`, `each item has "size" (a number)`, "exactly the fields listed below"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, p)
+		}
+	}
+}
+
+func TestCleanOutputFields(t *testing.T) {
+	t.Parallel()
+	if got, err := cleanOutputFields([]OutputField{{Name: " a ", Label: " A ", Type: fieldText, Description: " d "}}); err != nil || got[0].Name != "a" || got[0].Label != "A" || got[0].Description != "d" {
+		t.Errorf("trim = %+v, %v", got, err)
+	}
+	if got, err := cleanOutputFields(nil); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("nil = %#v, %v", got, err)
+	}
+	many := make([]OutputField, 21)
+	for i := range many {
+		many[i] = fld("f"+strings.Repeat("a", i), fieldText)
+	}
+	bad := func(name string, in []OutputField) {
+		t.Helper()
+		if _, err := cleanOutputFields(in); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	bad("21 fields", many)
+	bad("bad name", []OutputField{fld("Bad", fieldText)})
+	bad("name starts with a digit", []OutputField{fld("1a", fieldText)})
+	bad("name too long", []OutputField{fld("a"+strings.Repeat("b", 40), fieldText)})
+	bad("no label", []OutputField{{Name: "a", Label: " ", Type: fieldText}})
+	bad("label too long", []OutputField{{Name: "a", Label: strings.Repeat("x", 101), Type: fieldText}})
+	bad("description too long", []OutputField{{Name: "a", Label: "A", Type: fieldText, Description: strings.Repeat("x", 501)}})
+	bad("NUL", []OutputField{{Name: "a", Label: "A\x00", Type: fieldText}})
+	bad("duplicate", []OutputField{fld("a", fieldText), fld("a", fieldNumber)})
+	bad("unknown type", []OutputField{fld("a", "date")})
+	bad("fields on a text", []OutputField{{Name: "a", Label: "A", Type: fieldText, Fields: []OutputSubField{sub("x", fieldText)}}})
+	bad("object list with no fields", []OutputField{objList("a")})
+	bad("list of objects in a list of objects", []OutputField{objList("a", sub("b", fieldObjectList))})
+	bad("duplicate nested", []OutputField{objList("a", sub("b", fieldText), sub("b", fieldText))})
+	bad("nested bad type", []OutputField{objList("a", sub("b", "date"))})
+}
+
+func TestOutputPathType(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		path string
+		want string
+	}{
+		{"title", fieldText}, {"issue_ids", fieldTextList}, {"issue_ids.0", fieldText}, {"leaves", fieldObjectList},
+		{"leaves.2", "object"}, {"leaves.2.id", fieldText}, {"leaves.0.tags", fieldTextList}, {"leaves.0.tags.1", fieldText},
+		{"ghost", ""}, {"title.0", ""}, {"issue_ids.x", ""}, {"leaves.0.ghost", ""}, {"leaves.id", ""}, {"leaves.0.id.0", ""},
+	} {
+		got, ok := outputPathType(allTypes, strings.Split(c.path, "."))
+		if (c.want != "") != ok || got != c.want {
+			t.Errorf("%s = %q, %v; want %q", c.path, got, ok, c.want)
+		}
+	}
+}
+
+func TestTypedGraphWarnings(t *testing.T) {
+	t.Parallel()
+	split := graphStep{ID: "s", Name: "Split", OutputFields: allTypes}
+	free := graphStep{ID: "f", Name: "Free"}
+	each := func(list string, m map[string]string) graphStep {
+		return graphStep{ID: "e", Name: "Each", Kind: kindForEach, CallWorkflow: "w", ListPath: list, InputMap: m,
+			Callee: &graphCallee{Name: "Build", Inputs: []WorkflowDeclaredInput{{Name: "issue"}}}}
+	}
+	for _, c := range []struct {
+		name string
+		step graphStep
+		want string
+	}{
+		{"a declared list", each("steps.split.output.issue_ids", map[string]string{"issue": "{{item}}"}), ""},
+		{"a list of objects with an item field", each("steps.split.output.leaves", map[string]string{"issue": "{{item.id}}"}), ""},
+		{"a field that is not declared in the list", each("steps.split.output.ghost", nil), "unknown_field/e"},
+		{"a text field is not a list", each("steps.split.output.title", nil), "not_a_list/e"},
+		{"an item of a list is not a list", each("steps.split.output.issue_ids.0", nil), "not_a_list/e"},
+		{"a mapping reads a declared field", each("", map[string]string{"issue": "{{steps.split.output.title}}"}), "no_list_path/e"},
+		{"a mapping reads an undeclared field", each("steps.split.output.issue_ids", map[string]string{"issue": "{{steps.split.output.ghost}} {{steps.split.output.ghost}}"}), "unknown_field/e"},
+		{"a mapping reads a nested undeclared field", each("steps.split.output.issue_ids", map[string]string{"issue": "{{steps.split.output.leaves.0.ghost}}"}), "unknown_field/e"},
+		{"the answer is not checked", each("steps.split.output.issue_ids", map[string]string{"issue": "{{steps.split.answer}}"}), ""},
+		{"the whole output is not checked", each("steps.split.output.issue_ids", map[string]string{"issue": "{{steps.split.output}}"}), ""},
+		{"a free output is not checked", each("steps.free.output.anything", map[string]string{"issue": "{{steps.free.output.x.y}}"}), ""},
+	} {
+		w := validateGraph([]graphStep{split, free, c.step}, nil)
+		var got []string
+		for _, x := range w {
+			if x.Kind == warnUnknownField || x.Kind == warnNotAList || x.Kind == warnNoListPath {
+				got = append(got, x.Kind+"/"+x.StepID)
+			}
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s: warnings %v, want %q", c.name, got, c.want)
+		}
+	}
+	// Two steps sharing a slug is the ambiguity check's, not a field check.
+	dup := graphStep{ID: "d", Name: "split", OutputFields: allTypes}
+	e := each("steps.split.output.ghost", nil)
+	for _, x := range validateGraph([]graphStep{split, dup, e}, nil) {
+		if x.Kind == warnUnknownField {
+			t.Errorf("an ambiguous slug was field-checked: %+v", x)
+		}
+	}
+}
+
+func TestStepOutputFieldsOverTheAPI(t *testing.T) {
+	rig := newStepRig(t)
+	fields := []map[string]any{
+		{"name": "issue_ids", "label": "Issue ids", "type": "text_list", "description": "In dependency order."},
+		{"name": "leaves", "label": "Leaves", "type": "object_list", "fields": []map[string]any{{"name": "id", "label": "Id", "type": "text"}}},
+	}
+	p := rig.add(rig.flowA, map[string]any{"name": "Split", "answers": lab("Split", "Ready"), "output_fields": fields})
+	if len(p.OutputFields) != 2 || p.OutputFields[0].Name != "issue_ids" || p.OutputFields[0].Description != "In dependency order." || p.OutputFields[1].Fields[0].Name != "id" {
+		t.Errorf("created = %+v", p.OutputFields)
+	}
+	plain := rig.add(rig.flowA, map[string]any{"name": "Plain"})
+	if plain.OutputFields == nil || len(plain.OutputFields) != 0 {
+		t.Errorf("a step with none returns an empty list: %#v", plain.OutputFields)
+	}
+	// A list returns what was stored, in order.
+	rec := rig.send(http.MethodGet, rig.path(rig.orgA, rig.flowA, p.ID), nil)
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 2 || got.OutputFields[1].Name != "leaves" {
+		t.Errorf("read back = %+v", got.OutputFields)
+	}
+	patch := func(id string, body map[string]any) *httptest.ResponseRecorder {
+		return rig.send(http.MethodPatch, rig.path(rig.orgA, rig.flowA, id), body)
+	}
+	// Omitted keeps, a new list replaces, an empty one clears.
+	rec = patch(p.ID, map[string]any{"name": "Split it"})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 2 {
+		t.Errorf("omitted should keep: %+v", got.OutputFields)
+	}
+	rec = patch(p.ID, map[string]any{"output_fields": []map[string]any{{"name": "n", "label": "N", "type": "number"}, {"name": "ok", "label": "Ok", "type": "yes_no"}}})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 2 || got.OutputFields[0].Name != "n" || got.OutputFields[1].Type != "yes_no" {
+		t.Errorf("replaced = %+v", got.OutputFields)
+	}
+	rec = patch(p.ID, map[string]any{"output_fields": []any{}})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 0 {
+		t.Errorf("cleared = %+v", got.OutputFields)
+	}
+	for name, code := range map[string]int{
+		"null":         codeOf(patch(p.ID, map[string]any{"output_fields": nil})),
+		"a bad type":   codeOf(patch(p.ID, map[string]any{"output_fields": []map[string]any{{"name": "a", "label": "A", "type": "date"}}})),
+		"a duplicate":  codeOf(patch(p.ID, map[string]any{"output_fields": []map[string]any{{"name": "a", "label": "A", "type": "text"}, {"name": "a", "label": "B", "type": "text"}}})),
+		"on a join":    rig.send(http.MethodPost, rig.path(rig.orgA, rig.flowA, ""), map[string]any{"name": "J", "kind": "join", "output_fields": fields[:1]}).Code,
+		"nested lists": rig.send(http.MethodPost, rig.path(rig.orgA, rig.flowA, ""), map[string]any{"name": "N", "output_fields": []map[string]any{{"name": "a", "label": "A", "type": "object_list", "fields": []map[string]any{{"name": "b", "label": "B", "type": "object_list"}}}}}).Code,
+	} {
+		if code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status %d, want 422", name, code)
+		}
+	}
+	j := rig.add(rig.flowA, map[string]any{"name": "Wait", "kind": "join"})
+	if code := codeOf(patch(j.ID, map[string]any{"output_fields": fields[:1]})); code != http.StatusUnprocessableEntity {
+		t.Errorf("output_fields on a join by patch: %d, want 422", code)
+	}
+	// The snapshot carries them, and a step with none carries none.
+	snap := snapshotOf(sqlc.Workflow{}, workflowGraph{Steps: []stepRow{rig.store.rows[0], rig.store.rows[1]}})
+	if len(snap.Steps[0].OutputFields) != 0 || len(snap.Steps[1].OutputFields) != 0 {
+		t.Errorf("snapshot = %+v", snap.Steps)
+	}
+	if out := patch(p.ID, map[string]any{"output_fields": fields}); out.Code != http.StatusOK {
+		t.Fatal(out.Body.String())
+	}
+	snap = snapshotOf(sqlc.Workflow{}, workflowGraph{Steps: []stepRow{rig.store.rows[0]}})
+	raw, _ := json.Marshal(snap.Steps[0])
+	if len(snap.Steps[0].OutputFields) != 2 || !strings.Contains(string(raw), `"output_fields":[{"name":"issue_ids"`) {
+		t.Errorf("snapshot = %s", raw)
+	}
+}
+
+func codeOf(r *httptest.ResponseRecorder) int { return r.Code }
