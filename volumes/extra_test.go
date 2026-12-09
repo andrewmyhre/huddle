@@ -8,9 +8,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -359,5 +361,42 @@ func TestProvisionExtraEquivalentQuantitiesExistingClaim(t *testing.T) {
 	k, _ := newKube(t, Config{}, existing)
 	if err := k.ProvisionExtra(context.Background(), pid, []ExtraVolume{{Name: "a", Size: "1Gi"}}); err != nil {
 		t.Errorf("equivalent quantity: %v", err)
+	}
+}
+
+// IMM-3146: ClusterStorageClasses lists every class with its reclaim policy
+// and binding mode, allow-listed or not.
+func TestClusterStorageClassesListsEveryClass(t *testing.T) {
+	del, retain := corev1.PersistentVolumeReclaimDelete, corev1.PersistentVolumeReclaimRetain
+	imm := storagev1.VolumeBindingImmediate
+	lh := class("longhorn", "driver.longhorn.io", nil, false)
+	lh.ReclaimPolicy, lh.VolumeBindingMode = &del, &imm
+	slow := class("slow", "x.example", nil, true)
+	slow.ReclaimPolicy = &retain
+	k, _ := newKube(t, Config{ExtraStorageClasses: []string{"longhorn"}}, slow, lh)
+	got, err := k.ClusterStorageClasses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []StorageClass{
+		{Name: "longhorn", Provisioner: "driver.longhorn.io", ReclaimPolicy: "Delete", BindingMode: "Immediate"},
+		{Name: "slow", Provisioner: "x.example", Default: true, ReclaimPolicy: "Retain"},
+	}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// Without the list verb (a platform older than IMM-3146) the answer falls back
+// to the allow-listed classes instead of failing.
+func TestClusterStorageClassesFallsBackWhenListIsForbidden(t *testing.T) {
+	k, client := newKube(t, Config{ExtraStorageClasses: []string{"longhorn"}},
+		class("longhorn", "driver.longhorn.io", nil, false), class("other", "x", nil, false))
+	client.PrependReactor("list", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "storage.k8s.io", Resource: "storageclasses"}, "", errors.New("no"))
+	})
+	got, err := k.ClusterStorageClasses(context.Background())
+	if err != nil || len(got) != 1 || got[0].Name != "longhorn" {
+		t.Fatalf("got %+v, %v; want only the allow-listed longhorn", got, err)
 	}
 }

@@ -11,6 +11,10 @@ metadata:
   labels: {{ include "huddle-platform.labels" . }}
 data:
   version: {{ .Chart.Version | quote }}
+  # IMM-3146: the storage classes the claim policies admit for project
+  # volumes, comma separated. An older platform lacks this key and the API
+  # then treats only longhorn as admitted.
+  projectVolumeClasses: {{ join "," .Values.projectVolumeClasses | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

@@ -37,7 +37,7 @@ spec:
       expression: "request.operation == 'DELETE' ? oldObject : object"
     # IMM-3027: the same allow-list as agents-policy.yaml.
     - name: allowedVolumeClasses
-      expression: "['longhorn']"
+      expression: "[{{ include "huddle-platform.projectVolumeClassesCEL" . }}]"
   validations:
     - expression: |-
         variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(files|sessions|vol-[a-z0-9]([a-z0-9-]{0,12}[a-z0-9])?)$') &&

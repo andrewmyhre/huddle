@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,6 +78,26 @@ type StorageClass struct {
 	Provisioner          string
 	AllowVolumeExpansion bool
 	Default              bool
+	// ReclaimPolicy is Delete or Retain, BindingMode Immediate or
+	// WaitForFirstConsumer; empty when the cluster leaves them unset.
+	ReclaimPolicy string
+	BindingMode   string
+}
+
+func storageClassOf(sc *storagev1.StorageClass) StorageClass {
+	out := StorageClass{
+		Name:                 sc.Name,
+		Provisioner:          sc.Provisioner,
+		AllowVolumeExpansion: sc.AllowVolumeExpansion != nil && *sc.AllowVolumeExpansion,
+		Default:              sc.Annotations[defaultClassAnnotation] == "true" || sc.Annotations[defaultClassBetaAnnotation] == "true",
+	}
+	if sc.ReclaimPolicy != nil {
+		out.ReclaimPolicy = string(*sc.ReclaimPolicy)
+	}
+	if sc.VolumeBindingMode != nil {
+		out.BindingMode = string(*sc.VolumeBindingMode)
+	}
+	return out
 }
 
 // defaultClassAnnotation marks the cluster's default StorageClass.
@@ -278,12 +299,28 @@ func (k *Kube) StorageClasses(ctx context.Context) ([]StorageClass, error) {
 		if err != nil {
 			return nil, fmt.Errorf("get storage class %s: %w", name, err)
 		}
-		out = append(out, StorageClass{
-			Name:                 sc.Name,
-			Provisioner:          sc.Provisioner,
-			AllowVolumeExpansion: sc.AllowVolumeExpansion != nil && *sc.AllowVolumeExpansion,
-			Default:              sc.Annotations[defaultClassAnnotation] == "true" || sc.Annotations[defaultClassBetaAnnotation] == "true",
-		})
+		out = append(out, storageClassOf(sc))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// ClusterStorageClasses lists every StorageClass the cluster has, allow-listed
+// or not, sorted by name (IMM-3146), so an admin can see what could be offered.
+// It needs the list verb on storageclasses. Where the API's role only has get
+// (a platform older than IMM-3146), it answers the allow-listed classes alone,
+// which is what StorageClasses returns.
+func (k *Kube) ClusterStorageClasses(ctx context.Context) ([]StorageClass, error) {
+	list, err := k.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	if apierrors.IsForbidden(err) {
+		return k.StorageClasses(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list storage classes: %w", err)
+	}
+	out := make([]StorageClass, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, storageClassOf(&list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

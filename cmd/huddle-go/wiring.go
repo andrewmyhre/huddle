@@ -22,6 +22,7 @@ import (
 	"github.com/andrewmyhre/huddle/integrations"
 	emailkind "github.com/andrewmyhre/huddle/integrations/email"
 	"github.com/andrewmyhre/huddle/integrations/github"
+	intvolumes "github.com/andrewmyhre/huddle/integrations/volumes"
 	huddlemail "github.com/andrewmyhre/huddle/mail"
 	"github.com/andrewmyhre/huddle/mcpclient"
 	"github.com/andrewmyhre/huddle/roles"
@@ -247,6 +248,7 @@ func specDeps(cd app.Deps) deps {
 		projectFiles:             server.NewProjectFilesAPI(nil, nil),
 		users:                    server.NewUserAPI(nil, nil, nil, nil),
 		adminUsers:               server.NewAdminUserAPI(nil, nil, nil, nil),
+		adminVolumeClasses:       server.NewAdminVolumeClassesAPI(nil, nil),
 		directory:                server.NewDirectoryAPI(nil, nil),
 		filesWrite:               server.NewFilesWriteAPI(nil, nil),
 	}
@@ -570,6 +572,17 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	integrationKinds, err := newIntegrationKinds(extraKinds...)
 	if err != nil {
 		return fmt.Errorf("integration kinds: %w", err)
+	}
+	// IMM-3146: the platform says which storage classes its claim policy
+	// admits; the volumes kind refuses a save naming any other, and the
+	// admin's class list marks them. Outside a cluster nothing is checked.
+	if vk, err := integrationKinds.Get(intvolumes.Kind); err == nil {
+		if k, ok := vk.(*intvolumes.Integration); ok {
+			if client, own, cerr := inCluster(); cerr == nil {
+				k.SetAdmission(newPlatformAdmission(client, own))
+			}
+			d.adminVolumeClasses = server.NewAdminVolumeClassesAPI(volumeClassCatalog{k: k}, log)
+		}
 	}
 	d.integrationEvents = server.NewIntegrationEventsAPI(integrationKinds, q, nil, log)
 	// Every launch and resume mounts what the kinds that implement

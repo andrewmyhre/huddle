@@ -434,7 +434,7 @@ func checkAPIClaimPolicy(t *testing.T, e deployEnv) {
 		t.Errorf("matchConditions = %+v, want the huddle-go-api ServiceAccount only", pol.MatchConditions)
 	}
 	if len(pol.Variables) != 2 || pol.Variables[0].Expression != "request.operation == 'DELETE' ? oldObject : object" ||
-		pol.Variables[1].Expression != "['longhorn']" {
+		pol.Variables[1].Expression != "['longhorn']" { // the chart's default projectVolumeClasses
 		t.Errorf("variables = %+v, want the stored claim on DELETE, then the allowed volume classes", pol.Variables)
 	}
 	if len(pol.Validations) != 2 {

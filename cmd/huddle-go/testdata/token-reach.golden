@@ -349,10 +349,11 @@ GET /api/v1/activity
 GET /api/v1/orgs
 GET /api/v1/projects
 
-## install (the six operator reads) (11)
+## install (the six operator reads) (12)
 GET /api/v1/activity/counts
 GET /api/v1/admin/images
 GET /api/v1/admin/images/audit-events
+GET /api/v1/admin/integrations/volumes/storage-classes
 GET /api/v1/admin/mcp-servers
 GET /api/v1/admin/mcp-servers/{serverID}
 GET /api/v1/admin/organizations

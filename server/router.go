@@ -212,6 +212,9 @@ const (
 	AdminEgressFloorPath         = APIPrefix + "/admin/egress/floor"
 	AdminProjectEgressGrantsPath = APIPrefix + "/admin/projects/{targetProjectID}/egress-grants"
 	AdminProjectEgressGrantPath  = AdminProjectEgressGrantsPath + "/{entryID}"
+	// AdminVolumeStorageClassesPath lists (GET) the cluster's StorageClasses
+	// with whether the platform admits each for project volumes (IMM-3146).
+	AdminVolumeStorageClassesPath = APIPrefix + "/admin/integrations/volumes/storage-classes"
 	// AdminProjectsPath lists every project, for the Admin's picker (IMM-2930).
 	AdminProjectsPath = APIPrefix + "/admin/projects"
 	// ProjectInstructionsPath reads (GET) and replaces (PUT) a project's agent

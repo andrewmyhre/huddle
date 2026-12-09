@@ -2,6 +2,7 @@ package volumes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -666,5 +667,147 @@ func TestOfferedClassesEmptyWhileOff(t *testing.T) {
 	r := newRig(t, map[string]any{"enabled": false, "org_cap": "50Gi", "classes": []any{map[string]any{"name": "longhorn", "largest": "20Gi"}}})
 	if got, err := r.k.OfferedClasses(context.Background()); err != nil || len(got) != 0 {
 		t.Errorf("classes while off = %v %v", got, err)
+	}
+}
+
+// fakeAdmission is the platform's published list.
+type fakeAdmission struct {
+	classes []string
+	known   bool
+	err     error
+}
+
+func (f fakeAdmission) AdmittedClasses(context.Context) ([]string, bool, error) {
+	return f.classes, f.known, f.err
+}
+
+// IMM-3146: a class the cluster has and the config allows, but the platform
+// policy does not admit, is refused at save with a 422 text naming it.
+func TestSaveRefusesAClassThePlatformDoesNotAdmit(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn"}, known: true})
+	_, err := r.save(nil, volList(v("data", "1Gi", "nfs")))
+	refusal(t, err, `storage class "nfs" cannot be used`)
+	refusal(t, err, "projectVolumeClasses")
+	if r.claimExists(t, "data") {
+		t.Error("a refused save created a claim")
+	}
+	if _, err := r.save(nil, volList(v("data", "1Gi", "longhorn"))); err != nil {
+		t.Fatalf("an admitted class was refused: %v", err)
+	}
+	// Once the platform admits it, the same save goes through.
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn", "nfs"}, known: true})
+	if _, err := r.save(nil, volList(v("web", "1Gi", "nfs"))); err != nil {
+		t.Fatalf("a newly admitted class was refused: %v", err)
+	}
+}
+
+// An unpublished list (older platform) admits only longhorn and says so.
+func TestSaveWithAnUnpublishedAdmittedListTakesOnlyLonghorn(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn"}, known: false})
+	_, err := r.save(nil, volList(v("data", "1Gi", "nfs")))
+	refusal(t, err, `storage class "nfs"`)
+	refusal(t, err, "does not publish its admitted storage classes")
+	refusal(t, err, "only longhorn")
+	if _, err := r.save(nil, volList(v("data", "1Gi", "longhorn"))); err != nil {
+		t.Fatalf("longhorn was refused: %v", err)
+	}
+}
+
+// A platform that cannot be read is a failure of the backend, not a refusal
+// of the user's request.
+func TestSaveWhenTheAdmittedListCannotBeReadIsNotARefusal(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.SetAdmission(fakeAdmission{err: errors.New("boom")})
+	_, err := r.save(nil, volList(v("data", "1Gi", "longhorn")))
+	var ref integrations.Refusal
+	if err == nil || errors.As(err, &ref) {
+		t.Fatalf("err = %v, want a non-refusal error", err)
+	}
+}
+
+func TestClusterClassesMarkAdmission(t *testing.T) {
+	r := newRig(t, nil)
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn"}, known: true})
+	got, err := r.k.ClusterClasses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]ClusterClass{}
+	for _, c := range got {
+		by[c.Name] = c
+	}
+	if len(got) != 3 || got[0].Name != "ebs" || got[1].Name != "longhorn" || got[2].Name != "nfs" {
+		t.Fatalf("classes = %+v, want ebs, longhorn, nfs", got)
+	}
+	if lh := by["longhorn"]; !lh.Admitted || lh.Reason != "" || !lh.Default {
+		t.Errorf("longhorn = %+v, want admitted, no reason, default", lh)
+	}
+	if n := by["nfs"]; n.Admitted || !strings.Contains(n.Reason, `"nfs"`) || !strings.Contains(n.Reason, "projectVolumeClasses") {
+		t.Errorf("nfs = %+v, want not admitted with a reason naming the class and the value", n)
+	}
+	// Older platform: the reason says why only longhorn is admitted.
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn"}, known: false})
+	got, _ = r.k.ClusterClasses(context.Background())
+	for _, c := range got {
+		if c.Name == "nfs" && (c.Admitted || !strings.Contains(c.Reason, "does not publish")) {
+			t.Errorf("nfs on an older platform = %+v", c)
+		}
+	}
+}
+
+// Without an admission source (no cluster to ask) everything is admitted.
+func TestClusterClassesWithoutAdmissionAdmitAll(t *testing.T) {
+	r := newRig(t, nil)
+	got, err := r.k.ClusterClasses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range got {
+		if !c.Admitted {
+			t.Errorf("%s not admitted with no admission source", c.Name)
+		}
+	}
+}
+
+// The contract with the UI (IMM-3147): the schema marks the class fields as
+// storage-classes pickers and the size fields carry examples.
+func TestSchemasCarryTheUIMarkers(t *testing.T) {
+	var g, p map[string]any
+	if err := json.Unmarshal((*Integration)(nil).Schema(integrations.LevelGlobal), &g); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal((*Integration)(nil).Schema(integrations.LevelProject), &p); err != nil {
+		t.Fatal(err)
+	}
+	prop := func(doc map[string]any, path ...string) map[string]any {
+		cur := doc
+		for _, k := range path {
+			if next, ok := cur["properties"].(map[string]any); ok {
+				cur, _ = next[k].(map[string]any)
+			} else if items, ok := cur["items"].(map[string]any); ok && k == "items" {
+				cur = items
+			}
+			if cur == nil {
+				t.Fatalf("no %v in the schema", path)
+			}
+		}
+		return cur
+	}
+	classes := prop(g, "classes")
+	itemProps := classes["items"].(map[string]any)["properties"].(map[string]any)
+	if itemProps["name"].(map[string]any)["x-options"] != "storage-classes" {
+		t.Error("global classes[].name lacks x-options storage-classes")
+	}
+	if ex, _ := itemProps["largest"].(map[string]any)["examples"].([]any); len(ex) != 1 || ex[0] != "50Gi" {
+		t.Errorf("global largest examples = %v, want [50Gi]", ex)
+	}
+	vols := prop(p, "volumes")["items"].(map[string]any)["properties"].(map[string]any)
+	if vols["class"].(map[string]any)["x-options"] != "storage-classes" {
+		t.Error("project volumes[].class lacks x-options storage-classes")
+	}
+	if ex, _ := vols["size"].(map[string]any)["examples"].([]any); len(ex) != 1 || ex[0] != "10Gi" {
+		t.Errorf("project size examples = %v, want [10Gi]", ex)
 	}
 }

@@ -126,7 +126,7 @@ func TestAgentsPolicyAuthClaims(t *testing.T) {
 }
 
 // TestAPIStorageClassRole pins charts/huddle-platform/templates/api-storageclass-rbac.yaml
-// (IMM-2965): a ClusterRole granting exactly get on storageclasses, bound to
+// (IMM-2965): a ClusterRole granting exactly get and list on storageclasses (list: IMM-3146), bound to
 // the API's ServiceAccount and nothing else.
 func TestAPIStorageClassRole(t *testing.T) { forEachEnv(t, checkAPIStorageClassRole) }
 
@@ -181,7 +181,7 @@ func checkAPIStorageClassRole(t *testing.T, e deployEnv) {
 	if want := []string{"ClusterRole", "ClusterRoleBinding"}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("api-storageclass-rbac.yaml kinds = %v, want %v", kinds, want)
 	}
-	if want := map[string][]string{"storage.k8s.io/storageclasses": {"get"}}; !reflect.DeepEqual(grants, want) {
+	if want := map[string][]string{"storage.k8s.io/storageclasses": {"get", "list"}}; !reflect.DeepEqual(grants, want) {
 		t.Errorf("storage class ClusterRole grants %v, want exactly %v", grants, want)
 	}
 	if want := (ref{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: name}); roleRef != want {
