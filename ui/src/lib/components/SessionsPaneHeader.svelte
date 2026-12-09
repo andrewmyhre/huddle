@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { CHIPS, STATE_LABELS, UPDATED_WINDOWS, type Chip } from '$lib/activity';
@@ -187,6 +187,11 @@
 		add.close(false);
 		picking = true;
 	}
+	/** The run form closed without a run: focus goes back to the + button, as the dialogs do. */
+	async function backToPlus() {
+		await tick();
+		add.trigger?.focus();
+	}
 	function started(r: WorkflowRunDetail) {
 		const p = running?.project;
 		running = null;
@@ -343,7 +348,7 @@
 	/>
 {/if}
 {#if running}
-	<WorkflowRunForm projectID={running.project.id} workflow={running.workflow} onstarted={started} oncancel={() => (running = null)} />
+	<WorkflowRunForm projectID={running.project.id} workflow={running.workflow} onstarted={started} oncancel={() => ((running = null), void backToPlus())} />
 {/if}
 
 <style>

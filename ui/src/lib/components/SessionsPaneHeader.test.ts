@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { ApiError } from '$lib/api';
 import { goto } from '$app/navigation';
 import { parseListFilters } from '$lib/sessionFilters';
 import { SessionSelection } from '$lib/sessionSelection.svelte';
@@ -87,5 +88,49 @@ describe('the + button', () => {
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Run workflow' }));
 		await fireEvent.change(await screen.findByLabelText('Project'), { target: { value: 'p-2' } });
 		await waitFor(() => expect(workflowRunsRegistry).toHaveBeenCalledWith('p-2'));
+	});
+
+	it('starts on the page’s project filter when it is a runnable project', async () => {
+		show({
+			filters: { ...parseListFilters(new URLSearchParams()), project: 'p-2' },
+			projects: [{ id: 'p-2', name: 'Docs', slug: 'docs', organization_id: 'o-1', organization_slug: 'acme' }],
+			runnable: [...runnable, { id: 'p-2', name: 'Docs', slug: 'docs', organization_slug: 'acme' }]
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'New' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Run workflow' }));
+		await waitFor(() => expect(workflowRunsRegistry).toHaveBeenCalledWith('p-2'));
+		expect(workflowRunsRegistry).not.toHaveBeenCalledWith('p-1');
+	});
+
+	it('keeps a refused start (422) in the form as an alert and goes nowhere', async () => {
+		runs.start.mockRejectedValue(new ApiError(422, 'POST x', { type: 'about:blank', detail: 'workflow cannot start' }));
+		show({ runnable });
+		await fireEvent.click(screen.getByRole('button', { name: 'New' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Run workflow' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Issue flow' }));
+		const form = await screen.findByRole('alertdialog');
+		await fireEvent.input(within(form).getByLabelText(/Issue id/), { target: { value: 'IMM-7' } });
+		await fireEvent.click(within(form).getByRole('button', { name: 'Start run' }));
+		expect(await within(form).findByRole('alert')).toBeTruthy();
+		expect(goto).not.toHaveBeenCalled();
+	});
+
+	it('Escape closes the menu and returns focus to +', async () => {
+		show({ runnable });
+		const plus = screen.getByRole('button', { name: 'New' });
+		await fireEvent.click(plus);
+		await fireEvent.keyDown(screen.getByRole('menu', { name: 'New' }), { key: 'Escape' });
+		expect(screen.queryByRole('menu', { name: 'New' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(plus));
+	});
+
+	it('cancelling the run form returns focus to +', async () => {
+		show({ runnable });
+		const plus = screen.getByRole('button', { name: 'New' });
+		await fireEvent.click(plus);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Run workflow' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Issue flow' }));
+		await fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(document.activeElement).toBe(plus));
 	});
 });

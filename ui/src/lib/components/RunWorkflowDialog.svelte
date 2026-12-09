@@ -36,6 +36,11 @@
 	let error: string | null = $state(null);
 	let loading = $state(false);
 
+	// Each opening starts on the page's current project filter, not on an earlier pick.
+	$effect(() => {
+		if (open) chosen = '';
+	});
+
 	// Read the workflows each time the dialog opens or the project changes.
 	$effect(() => {
 		const id = open ? project?.id : undefined;
@@ -70,7 +75,7 @@
 	{:else if loading}
 		<p role="status">Loading workflows…</p>
 	{:else if workflows.length === 0}
-		<p>The organization has no workflows yet.</p>
+		<p>No workflows for this project.</p>
 	{:else}
 		<ul aria-label="Workflows">
 			{#each workflows as w (w.id)}
