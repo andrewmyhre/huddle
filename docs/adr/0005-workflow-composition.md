@@ -1,6 +1,6 @@
 # ADR 0005: Workflow composition
 
-Status: Proposed 2026-12-09 (IMM-3163, epic IMM-3162). The owner reviews the pull request. Section 11 lists the questions left for the owner, each with the default this ADR builds on.
+Status: Proposed 2026-12-09 (IMM-3163, epic IMM-3162). The owner reviews the pull request. The owner answered the four open questions the same day (D6 to D9 in section 2; section 11 keeps what was asked).
 
 Every claim about the code was read on `main` at `857f15f35`. Anything not measured is marked **unverified**.
 
@@ -23,6 +23,10 @@ A workflow run follows one path: one step at a time, one session per step, the c
 | D3 | **A failed branch at a join: wait for all, then fail.** Sibling branches and fanned-out child runs run to completion; then the join fails the run with every branch's result recorded. Nothing is cut off mid-commit. |
 | D4 | **Run another workflow as a step**, with mapped inputs; its outcome and final output become the step's result. |
 | D5 | **Editor library**: a maintained graph library that fits Svelte 5 (no React). Svelte Flow (`@xyflow/svelte`) expected; this ADR confirms it (section 9). It supersedes the "no library" choice in `docs/workflows.md`. |
+| D6 | **Called workflows are snapshotted when the run starts** (answer to Q1), recursively through sub-workflow and for-each targets, bounded by the depth cap. An edit made during a run never reaches it, and a target deleted after the start still runs from the snapshot (5.4). |
+| D7 | **After a for-each child fails, launch no further items** (answer to Q2): running ones finish, the rest are recorded as `skipped`, then the step fails (7). |
+| D8 | **The caps as proposed** (answer to Q3): 50 items, 4 children at once per for-each, 100 child runs and 8 sessions at once per run tree, depth 3, 10 links per output (6.3). |
+| D9 | **A sub-workflow step may branch on the called workflow's final answer** (answer to Q4), matched by label as a prompt step's answer is (6.4). |
 
 ## 3. What exists, measured
 
@@ -35,7 +39,7 @@ A workflow run follows one path: one step at a time, one session per step, the c
 | Loop cap | `maxStepExecutions` = 3, counted over every execution of the step in the run | needs a rule with branches (section 5.5) |
 | Cancel | `cancelled` stops the **last** execution's session only, then `CancelOpenWorkflowRunSteps` | must stop every open execution and every child run |
 | Stored output | `runStep` stores the whole reply object `{answer, output}` in `workflow_run_steps.output`, capped at 64 KiB by a CHECK | a path `steps.<step>.output.<field>` reads it as it is stored |
-| Snapshot | `WorkflowRunSnapshot` (`server/workflow_runs.go`): inputs, steps, links; read in one repeatable-read transaction at start | gains the new step fields; groups stay out (D1) |
+| Snapshot | `WorkflowRunSnapshot` (`server/workflow_runs.go`): inputs, steps, links; read in one repeatable-read transaction at start | gains the new step fields and the called workflows (D6); groups stay out (D1) |
 | Graph advice | `validateGraph` (`server/workflow_graph.go`) keeps one target per `(from, answer)` in a map | must take several targets per output |
 | Inputs | `{{name}}` of a declared input, `[a-z][a-z0-9_]*`, values are strings (`substitute`) | the mapping syntax extends this |
 | Postgres | `postgres:18.6-alpine` in CI and deploy | `ON DELETE SET NULL (column)` (PG 15+) is available |
@@ -59,7 +63,7 @@ New columns: `call_workflow_id uuid NULL REFERENCES workflows(id) ON DELETE SET 
 
 **The kind is fixed at create.** A PATCH that sends a different kind is 422. Changing a kind in place would have to drop answers, links and fields of the old kind; deleting and re-adding the step is explicit about that.
 
-**A deleted callee sets `call_workflow_id` to null**, it does not block the delete (the other option, `RESTRICT`, would make deleting any called workflow a 409 hunt). A null callee is a blocking warning (section 8) and fails the run at start.
+**A deleted callee sets `call_workflow_id` to null**, it does not block the delete (the other option, `RESTRICT`, would make deleting any called workflow a 409 hunt). A null callee is a blocking warning (section 8), so a run cannot start with one. A run already started is not affected: it runs the callee from its snapshot (D6, 5.4).
 
 ### 4.2 Parallel split: several links on one output
 
@@ -105,7 +109,7 @@ The engine keeps **one goroutine per run** that owns every decision and every wr
 
 ### 5.3 Child runs
 
-A sub-workflow or for-each execution creates **child runs**: ordinary `workflow_runs` rows, in the same project, `started_by` the root run's starter, each walked by its own goroutine. New columns on `workflow_runs` (IMM-3166):
+A sub-workflow or for-each execution creates **child runs**: ordinary `workflow_runs` rows, in the same project, `started_by` the root run's starter, each walked by its own goroutine. A child's `snapshot` is copied from the top run's snapshot (5.4), never read from the live workflow tables. New columns on `workflow_runs` (IMM-3166):
 
 - `parent_run_id uuid NULL` (FK to `workflow_runs`, cascade), `parent_step_execution_id uuid NULL` (FK to `workflow_run_steps`, cascade), `root_run_id uuid NULL` (the top run; null on a top run), `depth integer NOT NULL DEFAULT 0` (CHECK 0 to 3), `item_index integer NULL` (0 for a sub-workflow, the item's index for a for-each);
 - a CHECK that the four parent columns are all null (top run, depth 0) or all set (depth ≥ 1);
@@ -114,15 +118,21 @@ A sub-workflow or for-each execution creates **child runs**: ordinary `workflow_
 
 The parent's goroutine waits for its children through an in-process signal the engine sends when any run ends, with a poll every 15 seconds as a backstop (another server may have ended it). The runs list shows top runs only by default (`parent_run_id IS NULL`); `get-workflow-run` returns a `children` summary (id, `parent_step_execution_id`, `item_index`, status) so the run view can draw them.
 
-### 5.4 Where the callee's snapshot comes from
+### 5.4 Where the callee's snapshot comes from (D6)
 
-Options: (1) snapshot every callee, transitively, into the parent's snapshot at start; (2) snapshot the callee when the step runs, as the child run's own `snapshot`. **Pick (2).** A child run is then an ordinary run: the existing snapshot code, the existing walk, the existing run view, and the parent snapshot stays small. The cost: an edit to the callee between the parent's start and the step reaches that run. One sub-workflow or for-each execution takes the callee's snapshot **once** (with the first child) and copies it into every sibling, so all items of one fan-out run the same definition; after a restart it copies from an existing child. This is question Q1 for the owner.
+Owner decision D6: **every called workflow is snapshotted when the run starts.** The start route, in the same repeatable-read transaction that reads the workflow, follows every `call_workflow_id` of every sub-workflow and for-each step, recursively, and adds each callee once to the snapshot:
+
+- `WorkflowRunSnapshot` gains `called: {<workflow id>: <WorkflowRunSnapshot without its own called>}`, keyed by workflow id, each callee once however many steps or levels call it. Each step's `call_workflow_id` resolves through this map.
+- The walk stops at the depth cap (3): a callee that would sit at depth 4 is a 422 at start ("workflows nest deeper than 3"), and so is a cycle that a race between two saves let through (6.5). A null callee is `missing_workflow`, also a 422 (section 8).
+- A child run's `snapshot` is its callee's entry, copied from the **top** run's snapshot with the same `called` map, so a grandchild resolves from the same frozen set. Nothing in the run tree reads the live workflow tables after the start.
+- So an edit to a callee during a run never reaches it, a callee deleted after the start still runs from the snapshot, and every item of a fan-out runs the same definition.
+- The cost is size: each callee is a few KB of jsonb, once per callee, stored once per child run as well. The 100-child cap bounds it.
 
 ### 5.5 Recovery on restart
 
 `Begin` already lists every open run; child runs are open runs, so each resumes in its own goroutine. A parent rebuilds its frontier from its rows alone:
 
-- for each branch, its last execution decides: pending or running is in flight (a prompt step is awaited as today; a sub-workflow or for-each is awaited through its child runs, creating any item that has no row yet); finished with one next step is a branch at that step (waiting, if it is a join); with two or more it is split (its child branches are rebuilt the same way, starting at their link targets if they have no row yet); with none it has ended; failed is failed;
+- for each branch, its last execution decides: pending or running is in flight (a prompt step is awaited as today; a sub-workflow or for-each is awaited through its child runs, creating any item that has no row yet from the top run's snapshot); finished with one next step is a branch at that step (waiting, if it is a join); with two or more it is split (its child branches are rebuilt the same way, starting at their link targets if they have no row yet); with none it has ended; failed is failed;
 - a split is closed once its parent branch has an execution after the splitting one (the join's).
 
 An insert that loses on `(run_id, seq)` means another engine is walking the run (a rolling update): the goroutine re-reads the rows and rebuilds. A lease stays the follow-up `docs/workflows.md` already names.
@@ -163,7 +173,7 @@ Expressions are for `input_map` and `list_path` only. Prompts keep `{{name}}` an
 | child runs of one for-each running at once | 4 | the rest wait; children are created in item order as slots free |
 | child runs in one run tree (all depths) | 100 | the step that would create the 101st fails |
 | prompt sessions running at once in one run tree | 8 | further steps wait for a slot (an in-memory semaphore keyed by `root_run_id`; one replica, as today) |
-| depth | 3 | a sub-workflow or for-each step at depth 3 fails |
+| depth | 3 | the start route refuses (422) a call chain deeper than 3 while it snapshots (5.4); the engine keeps the check as a guard |
 | links on one output | 10 | 422 at write |
 
 Only prompt steps hold a session slot; a waiting sub-workflow, for-each or join holds none, so the caps cannot deadlock. Fixed constants in the engine, not settings; one per-step concurrency field can follow if a real workflow needs it.
@@ -178,13 +188,13 @@ Only prompt steps hold a session slot; a waiting sub-workflow, for-each or join 
 ### 6.5 Recursion
 
 - **At save**: setting a callee (create or PATCH of a sub-workflow or for-each step) walks the organization's call graph (every step with a `call_workflow_id`) and is 422 if the callee can reach the workflow being edited, itself included.
-- **At run**: the depth cap (3) catches what a race between two saves let through.
+- **At start**: the recursive snapshot (5.4) refuses a cycle or a chain deeper than 3 (422), which catches what a race between two saves let through.
 
 ## 7. Permissions and failure (d, e)
 
 **Permissions.**
 
-- The callee must be in the same organization as the calling workflow: checked at save (the query names the organization, 422 otherwise) and again when a child run is created (the query joins the workflow to the project's organization, as `start-workflow-run` does).
+- The callee must be in the same organization as the calling workflow: checked at save (the query names the organization, 422 otherwise) and again when the start route snapshots each callee (the query joins the workflow to the project's organization, as `start-workflow-run` does). Child runs use only the snapshot, so nothing later can swap in another organization's workflow.
 - Every child run is `started_by` the root's starter. Before creating a child run and before every step of every run in the tree, the engine checks that the starter still holds `Workflows: Run`, `AgentMessages: Create` and `AgentConversations: Create` in the project (today's `missingPermission`). A failed check fails that step's branch.
 - Setting a callee needs `WorkflowSteps: Create` or `Patch`, as any step field; no new permission.
 - A child run is read with `WorkflowRuns: Read` in the project like any run. **Cancel on a child run is 409** ("cancel the run that started it"): a child cancelled alone would look like a failure to its parent.
@@ -192,7 +202,7 @@ Only prompt steps hold a session slot; a waiting sub-workflow, for-each or join 
 **Failure (D3).**
 
 - A failed step fails its **branch**; sibling branches carry on, including starting their next steps, until they settle. When the split settles, its join (or, with no join, the split itself) fails the parent branch with every branch's result recorded in the join's row. The failure climbs split by split; the run fails when the root branch fails. With no split this is today's behaviour: a failed step fails the run.
-- A for-each waits for every running child. After a child fails it **starts no further items**; those are recorded as `skipped` in its output (Q2). Then the step fails.
+- A for-each waits for every running child. After a child fails it **starts no further items** (D7); those are recorded as `skipped` in its output. Then the step fails.
 - A sub-workflow step fails when its child fails.
 - The run's `error` names each failed branch or item and its reason.
 - **Cancel cascades.** Cancelling a top run marks it, every open run with that `root_run_id`, and their open executions `cancelled`, and stops the session of **every** open execution in the tree (not only the last one, as `cancelled` does today), and ends their goroutines.
@@ -210,10 +220,10 @@ Advice computed on read by `validateGraph`, as today. It must accept several tar
 | `joins_disagree` | no | branches of one split can reach two different joins (fails at run if they do) |
 | `unknown_step_ref` | no | an `input_map` template or `list_path` names a step slug that is not in the workflow |
 | `ambiguous_step_ref` | no | two steps share the slug a template uses |
-| `missing_input` | no | a required input of the callee, as it is now, has no mapping |
-| `undeclared_input` | no | the map names an input the callee does not declare |
+| `missing_input` | yes | a required input of the callee has no mapping |
+| `undeclared_input` | yes | the map names an input the callee does not declare |
 
-The last two are advice only because the callee is read at the step (5.4) and may change before then; the run checks again. `no_exit` and `unreachable` keep their meaning, with every link of a split followed.
+The last two are blocking because the start route snapshots the callees (D6) and checks the maps against the very definitions the run will use. A mapped value that resolves blank at run time still fails the step (6.1). `no_exit` and `unreachable` keep their meaning, with every link of a split followed.
 
 ## 9. The graph library (g)
 
@@ -272,12 +282,14 @@ steps:
 - `groups` lists groups by key; a step's `group` names one.
 - The exporter uses the step's name slug (6.1) as its `key` when the slugs are unique, so the keys match the `steps.<step>` paths in templates.
 
-## 11. Questions for the owner (defaults in force until answered)
+## 11. Questions the owner answered (2026-12-09)
 
-- **Q1. Callee snapshot at the step, not at start** (5.4). Default: at the step, once per sub-workflow or for-each execution. An edit to the callee during a long run reaches the steps that have not started it yet. The alternative is a larger snapshot and a transitive copy at start.
-- **Q2. After a for-each child fails, start no further items** (7). Default: stop launching; the remaining items are `skipped`, the running ones finish, then the step fails. The literal alternative runs every item to its end even when the first failure is systemic.
-- **Q3. The caps** (6.3): 50 items, 4 children at once per for-each, 100 child runs per tree, 8 sessions at once per tree, depth 3, 10 links per output. Defaults as listed; all are constants and cheap to change.
-- **Q4. A sub-workflow step may branch on the callee's final answer** (4.1, 6.4). Default: yes, by label, as a prompt step does. The alternative is Any only.
+All four were answered the day they were asked; none is open. Recorded as D6 to D9 in section 2.
+
+- **Q1. When are called workflows snapshotted?** Proposed: when the step runs. **Answered: when the run starts**, recursively, bounded by the depth cap (D6, 5.4).
+- **Q2. After a for-each child fails, start further items?** Proposed: no. **Answered: no**; running ones finish, the rest are `skipped`, then the step fails (D7).
+- **Q3. The caps** (6.3). **Accepted as proposed** (D8).
+- **Q4. May a sub-workflow step branch on the callee's final answer?** Proposed: yes. **Accepted** (D9).
 
 ## 12. What each issue must build
 
@@ -287,7 +299,7 @@ Migrations take `main`'s highest number plus one when they land (goose refuses o
 - Migration: `workflow_steps.kind`, `call_workflow_id`, `input_map`, `list_path` and their CHECKs (4.1); the link unique indexes replaced (4.2).
 - Step routes: `kind` on create (immutable after), the new fields with the PATCH conventions of `profile`; answers refused on `join` and `for_each`; same-organization callee check and the recursion check (6.5).
 - Link routes: `add: true`, at most 10 links per output, no End beside step links (4.2).
-- Snapshot: `kind`, `call_workflow_id`, the callee's name, `input_map`, `list_path` on `RunSnapshotStep`; links in the order of 4.2; groups excluded.
+- Snapshot: `kind`, `call_workflow_id`, the callee's name, `input_map`, `list_path` on `RunSnapshotStep`; links in the order of 4.2; groups excluded. The start route snapshots every called workflow recursively into `called`, keyed by workflow id, each once, in the same transaction, and refuses (422) a nesting deeper than 3, a cycle, and the blocking warnings of section 8 on any workflow in the set (5.4, D6).
 - `validateGraph`: several targets per output and the warnings of section 8; `start-workflow-run` refuses the blocking ones.
 - A template parser and path resolver (6.1) as a pure function with unit tests, used by validation here and by the engine issues.
 - OpenAPI, generated client, `docs/workflows.md`.
@@ -300,11 +312,11 @@ Migrations take `main`'s highest number plus one when they land (goose refuses o
 
 **IMM-3166: sub-workflow step**
 - Migration: the `workflow_runs` columns of 5.3, including `output`.
-- Child creation (idempotent), the snapshot taken at the step (5.4), input mapping through the shared resolver (6.1), permissions and same-organization check at creation (7), depth cap, the sub-workflow result and answer matching (6.4).
+- Child creation (idempotent), the child's snapshot copied from the top run's `called` map, with that map (5.4, D6; never from the live tables), input mapping through the shared resolver (6.1), the permission check at creation (7), the depth guard, the sub-workflow result and answer matching (6.4).
 - Waiting through the in-process signal plus the 15 second poll (5.3); recovery of children (5.5); cancel cascade over `root_run_id` and 409 on cancelling a child (7); the runs list hides children by default and `get-workflow-run` returns `children`.
 - The tree-wide session semaphore (6.3), since the first child runs make it reachable.
 
 **IMM-3167: for-each**
-- `list_path` resolution and the item variable (6.2), the item, concurrency and tree caps (6.3), children created in item order as slots free, the skip-after-failure rule (7, Q2), the for-each result and truncation (6.4).
+- `list_path` resolution and the item variable (6.2), the item, concurrency and tree caps (6.3), children created in item order as slots free, each with the callee's snapshot from the top run's `called` map (5.4, D6), the skip-after-failure rule (7, D7), the for-each result and truncation (6.4).
 
 **IMM-3168** ports the canvas to Svelte Flow at parity (section 9). **IMM-3169** draws the new node kinds, parallel links, branches and child runs from the fields above. **IMM-3170** builds groups (4.4). **IMM-3171** extends the YAML (section 10).
