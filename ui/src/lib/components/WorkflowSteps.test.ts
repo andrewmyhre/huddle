@@ -733,3 +733,101 @@ describe('the Advanced limits (IMM-3094)', () => {
 	});
 });
 
+
+describe('step outputs (IMM-3176)', () => {
+	const select = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
+	const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+	it('adds a list of text with a label and a type, without typing JSON or a name, and saves it', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		expect(screen.queryByLabelText('Output 1 label')).toBeNull();
+		await click('Add an output');
+		await fireEvent.input(field('Output 1 label'), { target: { value: 'Issue ids' } });
+		await fireEvent.change(select('Output 1 type'), { target: { value: 'text_list' } });
+		expect(screen.getByText('output.issue_ids')).toBeTruthy();
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ output_fields: [{ name: 'issue_ids', label: 'Issue ids', type: 'text_list', description: '' }] }));
+	});
+
+	it('nests rows for a list of objects, and refuses one with no fields', async () => {
+		const reg = stub();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await click('Add an output');
+		await fireEvent.input(field('Output 1 label'), { target: { value: 'Leaves' } });
+		await fireEvent.change(select('Output 1 type'), { target: { value: 'object_list' } });
+		// A first item field is offered, and a list of objects is not a choice inside it.
+		expect(field('Output 1 item field 1 label')).toBeTruthy();
+		expect([...select('Output 1 item field 1 type').options].map((o) => o.value)).toEqual(['text', 'number', 'yes_no', 'text_list']);
+		await click('Remove item field 1 of output 1');
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toContain('at least one field');
+		expect(reg.patch).not.toHaveBeenCalled();
+		await click('Add a field to each item');
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: 'Id' } });
+		await click('Add a field to each item');
+		await fireEvent.input(field('Output 1 item field 2 label'), { target: { value: 'Size' } });
+		await fireEvent.change(select('Output 1 item field 2 type'), { target: { value: 'number' } });
+		await click('Move item field 2 of output 1 up');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		const body = (reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+		expect(body.output_fields).toEqual([
+			{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [
+				{ name: 'size', label: 'Size', type: 'number', description: '' },
+				{ name: 'id', label: 'Id', type: 'text', description: '' }
+			] }
+		]);
+	});
+
+	it('shows what a step declares, keeps a saved name when the label changes, and reorders and removes rows', async () => {
+		const reg = stub({
+			list: vi.fn(async () => [step({ output_fields: [
+				{ name: 'a', label: 'A', type: 'text', description: '' },
+				{ name: 'b', label: 'B', type: 'yes_no', description: 'ok?' }
+			] })])
+		});
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		expect(field('Output 1 label').value).toBe('A');
+		expect(select('Output 2 type').value).toBe('yes_no');
+		expect(field('Output 2 description').value).toBe('ok?');
+		await fireEvent.input(field('Output 1 label'), { target: { value: 'Alpha' } });
+		expect(screen.getByText('output.a')).toBeTruthy();
+		await click('Move output 2 up');
+		expect(field('Output 1 label').value).toBe('B');
+		await click('Remove output 1');
+		expect(field('Output 1 label').value).toBe('Alpha');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([{ name: 'a', label: 'Alpha', type: 'text', description: '' }]);
+	});
+
+	it('edits an item field description and refuses to drop a saved field whose label was cleared', async () => {
+		const reg = stub({ list: vi.fn(async () => [step({ output_fields: [{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [{ name: 'id', label: 'Id', type: 'text', description: '' }] }] })]) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('Output 1 item field 1 description'), { target: { value: 'The issue id' } });
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: '' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toContain('a label');
+		expect(reg.patch).not.toHaveBeenCalled();
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: 'Id' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields[0].fields).toEqual([{ name: 'id', label: 'Id', type: 'text', description: 'The issue id' }]);
+	});
+
+	it('clears the declaration with an empty list when every row is removed', async () => {
+		const reg = stub({ list: vi.fn(async () => [step({ output_fields: [{ name: 'a', label: 'A', type: 'text', description: '' }] })]) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await click('Remove output 1');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([]);
+	});
+});

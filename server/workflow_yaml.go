@@ -37,7 +37,8 @@ import (
 // Strict: an unknown field is a problem with its path, so a server that does
 // not know a newer addition refuses the file instead of dropping it.
 //
-// Extension points for IMM-3171: step `outputs`, workflow `outputs`, `groups`
+// A step's declared `output_fields` (IMM-3176) are in the format since IMM-3082.
+// Extension points for IMM-3171: workflow `outputs`, `groups`
 // (with a step's `group`) and the `approval` kind each add an optional field
 // to WorkflowDoc or DocStep, a decode-time schema entry (the strict walker
 // reads the struct tags, so a new tagged field is known automatically) and a
@@ -81,6 +82,8 @@ type DocStep struct {
 	Skill   string     `yaml:"skill,omitempty"`
 	Profile string     `yaml:"profile,omitempty"`
 	Canvas  *DocCanvas `yaml:"canvas,omitempty"`
+	// OutputFields are the structured output a prompt step declares (IMM-3176).
+	OutputFields []DocOutputField `yaml:"output_fields,omitempty"`
 	// Workflow is the called workflow's name (sub_workflow and for_each).
 	Workflow string `yaml:"workflow,omitempty"`
 	// Inputs is the step's input_map (sub_workflow and for_each).
@@ -91,6 +94,50 @@ type DocStep struct {
 	Answers     []DocAnswer `yaml:"answers,omitempty"`
 	// Next is the link of the implicit Any output.
 	Next *Targets `yaml:"next,omitempty"`
+}
+
+// DocOutputField is one declared output field of a prompt step
+// (OutputField); an object_list field holds the fields of its objects.
+type DocOutputField struct {
+	Name        string         `yaml:"name"`
+	Label       string         `yaml:"label"`
+	Type        string         `yaml:"type"`
+	Description string         `yaml:"description,omitempty"`
+	Fields      []DocOutputSub `yaml:"fields,omitempty"`
+}
+
+// DocOutputSub is a field of the objects of an object_list field.
+type DocOutputSub struct {
+	Name        string `yaml:"name"`
+	Label       string `yaml:"label"`
+	Type        string `yaml:"type"`
+	Description string `yaml:"description,omitempty"`
+}
+
+// outputFieldsOfDoc and docOutputFields convert between the file's form and
+// the API's, which cleanOutputFields checks.
+func outputFieldsOfDoc(in []DocOutputField) []OutputField {
+	out := make([]OutputField, 0, len(in))
+	for _, f := range in {
+		o := OutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description}
+		for _, s := range f.Fields {
+			o.Fields = append(o.Fields, OutputSubField{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+func docOutputFields(in []OutputField) []DocOutputField {
+	var out []DocOutputField
+	for _, f := range in {
+		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description}
+		for _, s := range f.Fields {
+			o.Fields = append(o.Fields, DocOutputSub{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
+		}
+		out = append(out, o)
+	}
+	return out
 }
 
 // DocAnswer is one declared answer and its link.
@@ -227,6 +274,7 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 				d.Inputs = nil
 			}
 		}
+		d.OutputFields = docOutputFields(outputFieldsOf(s.OutputFields))
 		if s.Kind == kindForEach {
 			d.List = s.ListPath
 			if c := int(s.Concurrency); c > 1 {
@@ -500,7 +548,7 @@ func validateDocInputs(d *WorkflowDoc, p *problems) {
 var kindFieldPaths = []struct{ what, field string }{
 	{"has no prompt", "prompt"}, {"has no skill", "skill"}, {"has no profile", "profile"},
 	{"has no called workflow", "workflow"}, {"has no input_map", "inputs"},
-	{"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
+	{"has no output_fields", "output_fields"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
 }
 
 func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
@@ -575,6 +623,14 @@ func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
 			p.add(at+".concurrency", fmt.Sprintf("concurrency must be 1 to %d", maxConcurrency))
 		} else {
 			kf.Concurrency = *c
+		}
+	}
+	if len(s.OutputFields) > 0 {
+		if of, err := cleanOutputFields(outputFieldsOfDoc(s.OutputFields)); err != nil {
+			p.addErr(at+".output_fields", err)
+			kf.OutputFields = outputFieldsOfDoc(s.OutputFields)
+		} else {
+			s.OutputFields, kf.OutputFields = docOutputFields(of), of
 		}
 	}
 	if err := checkKindFields(kind, s.Prompt, s.Skill, s.Profile, runtime.Resources{}, kf, len(s.Answers)); err != nil {

@@ -47,7 +47,7 @@ func (m *memWorkflowStore) Import(_ context.Context, p importPlan) (sqlc.Workflo
 	for i, st := range p.Steps {
 		row := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: st.In.ID, WorkflowID: w.ID, Kind: st.In.Kind, Name: st.In.Name,
 			Prompt: st.In.Prompt, SkillName: st.In.Skill, ProfileName: st.In.Profile, Position: int32(i), CallWorkflowID: st.In.CallWorkflow,
-			InputMap: inputMapJSON(st.In.InputMap), ListPath: st.In.ListPath, Concurrency: concurrencyOf(st.In.Concurrency)}}
+			OutputFields: outputFieldsJSON(st.In.OutputFields), InputMap: inputMapJSON(st.In.InputMap), ListPath: st.In.ListPath, Concurrency: concurrencyOf(st.In.Concurrency)}}
 		if st.Canvas != nil {
 			row.CanvasX = pgtype.Float8{Float64: st.Canvas[0], Valid: true}
 			row.CanvasY = pgtype.Float8{Float64: st.Canvas[1], Valid: true}
@@ -101,6 +101,18 @@ steps:
     canvas:
       x: 120
       "y": 80
+    output_fields:
+      - name: summary
+        label: Summary
+        type: text
+        description: One line.
+      - name: tasks
+        label: Tasks
+        type: object_list
+        fields:
+          - name: title
+            label: Title
+            type: text
     answers:
       - key: looks_fine
         label: Looks fine
@@ -303,4 +315,28 @@ func TestWorkflowExportAndImportPermissions(t *testing.T) {
 	rig.grant(rig.orgB, Read, Create)
 	rig.want(rig.importYAML(rig.orgA, "version: 1\nname: C\nsteps: []\n"), http.StatusForbidden)
 	rig.want(rig.export(rig.orgB, w.ID), http.StatusNotFound)
+}
+
+func TestWorkflowYAMLOutputFieldProblems(t *testing.T) {
+	_, probs := ImportWorkflowYAML([]byte(`version: 1
+name: X
+steps:
+  - key: a
+    name: A
+    prompt: p
+    output_fields:
+      - {name: Bad Name, label: L, type: text}
+  - key: b
+    name: B
+    kind: join
+    output_fields:
+      - {name: ok, label: L, type: text}
+`))
+	got := []string{}
+	for _, p := range probs {
+		got = append(got, p.Path)
+	}
+	if strings.Join(got, ",") != "steps[0].output_fields,steps[1].output_fields" {
+		t.Fatalf("problems %v", probs)
+	}
 }

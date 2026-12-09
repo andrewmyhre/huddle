@@ -578,6 +578,15 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 	if len(bytes.TrimSpace(output)) == 0 {
 		output = replyObject(res.Reply)
 	}
+	if len(step.OutputFields) > 0 {
+		// The reply is checked here, whatever the schema asked: a missing or
+		// mistyped field fails the step, and what was not declared is dropped.
+		cleaned, err := validateOutput(step.OutputFields, output)
+		if err != nil {
+			return fail("its output is not what the step declares: " + err.Error())
+		}
+		output = cleaned
+	}
 	answerID, label := chooseAnswer(step, output)
 	if len(output) > 0 {
 		size, err := e.q.WorkflowOutputSize(ctx, output)
@@ -673,10 +682,19 @@ func stepSchema(step *RunSnapshotStep) (json.RawMessage, error) {
 		labels = append(labels, a.Label)
 	}
 	labels = append(labels, anyAnswer)
+	answer := map[string]any{"enum": labels, "description": "Which output of this step applies."}
+	if len(step.OutputFields) > 0 {
+		// Declared fields (IMM-3176): the output is required and has exactly them.
+		return json.Marshal(map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"answer": answer, "output": declaredOutputSchema(step.OutputFields)},
+			"required":   []string{"answer", "output"},
+		})
+	}
 	return json.Marshal(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"answer": map[string]any{"enum": labels, "description": "Which output of this step applies."},
+			"answer": answer,
 			"output": map[string]any{"type": "object", "description": "Anything the next steps should know."},
 		},
 		"required": []string{"answer"},
@@ -743,7 +761,11 @@ func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared [
 		}
 	}
 	b.WriteString("\n\n## How to finish this step\n")
-	b.WriteString("Finish with a JSON object whose \"answer\" names exactly one of these outputs, and whose optional \"output\" object carries what the next steps need:\n")
+	if len(step.OutputFields) > 0 {
+		b.WriteString("Finish with a JSON object whose \"answer\" names exactly one of these outputs, and whose \"output\" object has exactly the fields listed below:\n")
+	} else {
+		b.WriteString("Finish with a JSON object whose \"answer\" names exactly one of these outputs, and whose optional \"output\" object carries what the next steps need:\n")
+	}
 	for _, a := range step.Answers {
 		if a.Condition != "" {
 			fmt.Fprintf(&b, "- %q: %s\n", a.Label, a.Condition)
@@ -752,6 +774,15 @@ func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared [
 		}
 	}
 	fmt.Fprintf(&b, "- %q: none of the above applies\n", anyAnswer)
+	if len(step.OutputFields) > 0 {
+		b.WriteString("\nThe \"output\" object must have every one of these fields, and no others. An empty string or an empty list is fine when there is nothing to say:\n")
+		for _, f := range step.OutputFields {
+			fmt.Fprintf(&b, "- %q (%s): %s\n", f.Name, typeName(f.Type), fieldHint(f.Label, f.Description))
+			for _, sf := range f.Fields {
+				fmt.Fprintf(&b, "  - each item has %q (%s): %s\n", sf.Name, typeName(sf.Type), fieldHint(sf.Label, sf.Description))
+			}
+		}
+	}
 	return b.String()
 }
 

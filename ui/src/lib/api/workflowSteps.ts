@@ -1,5 +1,6 @@
 import { ApiError, createApiClient, problemText, type ApiClient } from './index';
 import type { components, paths } from './openapi';
+import type { OutputField } from './outputFields';
 
 /**
  * A workflow's steps (IMM-2029, epic IMM-1997): the client the step editor
@@ -45,6 +46,8 @@ export interface StepFields {
 	memory_limit: string | null;
 	memory_request: string | null;
 	cpu_limit: string | null;
+	/** The structured output a prompt step declares (IMM-3176). Omit to keep, an empty list goes back to free output. */
+	output_fields: OutputField[];
 }
 
 export interface WorkflowStepsRegistry {

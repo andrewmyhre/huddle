@@ -90,9 +90,37 @@ Migration 000118 gives every step a `kind`: `prompt` (the default, and every ste
 | `list_path` | `for_each` | a bare path, `steps.<step>.<path>`, no braces, at most 500 characters. Empty is a draft (`no_list_path`). |
 | `concurrency` | `for_each` | 1 to 4, default 1. |
 
-A template is text with `{{ ... }}` expressions: `{{name}}` (an input of the calling run), `{{steps.<step>.<path>}}` where `<step>` is the step's name as a slug (lowercase, every run of other characters becomes `_`: "Assess size" is `assess_size`) and `<path>` is dot-separated keys and array indexes into the step's stored `{answer, output}`, and in a for-each `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. Save checks only that a template and a list path are **well formed** (422 otherwise) and, as warnings, that the step they name exists; any field path is accepted, since nothing declares fields yet (typed checks come with declared outputs, IMM-3176). The parser and resolver are pure functions in `server/workflow_templates.go` (`parseTemplate`, `templateRefs`, `parseListPath`, `renderTemplate`, `resolveListPath`) that the engine issues reuse: a string value is inserted as it is, a number, boolean, object or array as compact JSON, a missing path or null as the empty string, and a value is not expanded again.
+A template is text with `{{ ... }}` expressions: `{{name}}` (an input of the calling run), `{{steps.<step>.<path>}}` where `<step>` is the step's name as a slug (lowercase, every run of other characters becomes `_`: "Assess size" is `assess_size`) and `<path>` is dot-separated keys and array indexes into the step's stored `{answer, output}`, and in a for-each `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. Save checks only that a template and a list path are **well formed** (422 otherwise) and, as warnings, that the step they name exists; a path into a step that declares output fields is also checked against them (*Declared step outputs*), and a path into a free output is not. The parser and resolver are pure functions in `server/workflow_templates.go` (`parseTemplate`, `templateRefs`, `parseListPath`, `renderTemplate`, `resolveListPath`) that the engine issues reuse: a string value is inserted as it is, a number, boolean, object or array as compact JSON, a missing path or null as the empty string, and a value is not expanded again.
 
 The engine does not run join, sub-workflow or for-each steps, or parallel links, yet (IMM-3165 to IMM-3167): see *Runs*.
+
+### Declared step outputs (IMM-3176)
+
+Migration 000119 adds `workflow_steps.output_fields jsonb NOT NULL DEFAULT '[]'`: the structured output a **prompt** step declares (ADR 0005 section 4.5, D11). The step routes take it as `output_fields` on create and PATCH (PATCH replaces the whole list, omitted keeps it, null is 422, an empty list goes back to free output) and return it on every step; a non-prompt step with fields is 422, and a table CHECK holds the same. A run's snapshot carries it on the step (`output_fields`, absent for free output).
+
+Each field is `{name, label, type, description, fields?}`:
+
+| type | the reply holds | notes |
+|---|---|---|
+| `text` | a string | |
+| `number` | a JSON number | |
+| `yes_no` | `true` or `false` | |
+| `text_list` | an array of strings | |
+| `object_list` | an array of objects | `fields` declares each object's fields (type `text`, `number`, `yes_no` or `text_list`): one level, no list of objects inside one |
+
+`name` is `[a-z][a-z0-9_]*`, at most 40 characters, unique in the step (or the object); `label` is 1 to 100 characters, `description` at most 500 (it is what the agent reads, the label when empty); at most 20 fields per step and per object; an object list needs at least one field; NUL is refused. All 422 with the field named.
+
+**What the engine does** (`server/workflow_output_fields.go`):
+
+- It builds the reply schema from the fields: `output` becomes a required object with one required property per field and no others, alongside `answer`. The prompt's closing section lists each field, its type and what it holds. A step with no fields keeps today's free, optional `output` object.
+- It **validates the reply in Go** before storing it (the schema is a request, not a check): every declared field must be present with a value of its type. An empty string, an empty list and `false` are valid values, so a Ready answer with no children returns `[]`. A mismatch fails the step and the run naming the field, for example ``output field `leaves` item 3: `id` must be text``.
+- Properties that were not declared, at the top of `output` and inside list objects, are **dropped** before the output is stored, which stays `{answer, output}`, so `steps.<step>.output.<field>` reads a declared field exactly as it reads a free one. Other keys of the reply are kept.
+
+**Typed checks.** For a step that declares fields, a `sub_workflow` or `for_each` step's input mapping and list path are checked against them: `unknown_field` when `steps.<step>.output.<path>` names a field (or an item field, or an index into a list) the step does not declare, and `not_a_list` when a for-each list path names a declared field that is not a list. Both are advice, never a gate. Free output, an ambiguous step name, and paths outside `output` (`answer`, `run_id`) are not checked. `outputPathType` also gives the type of a path, for the pickers of IMM-3178.
+
+**UI.** The prompt dialog of the graph editor and the step form of the list editor have an **Outputs** section (`StepOutputs.svelte`, helpers in `ui/src/lib/api/outputFields.ts`): add, edit, move up or down and remove rows; each row has a label, a type menu and an optional description, and a list of objects has nested rows for the fields of each item. The name later steps read it by is made from the label (`Issue ids` is `issue_ids`) and shown under the row; a saved row keeps its name when its label changes, so references do not break. No JSON or identifier is typed. Controls are 44px and stack at 390px. A row with no label is left out when saving.
+
+Not built here (IMM-3178): prompt placeholders for declared fields and the pickers that choose a path by type.
 
 ### The implicit Any output
 
@@ -204,8 +232,10 @@ The issue's "a workflow whose branch does not reach End cannot be saved" was rel
 | `joins_disagree` | the branches of one split can reach joins with none in common, so they never meet |
 | `unknown_step_ref` | an input mapping or list path names a step that is not in the workflow |
 | `ambiguous_step_ref` | it names a step name that two steps share as a slug |
+| `unknown_field` | an input mapping or list path reads a field a prompt step that declares outputs does not declare (IMM-3176) |
+| `not_a_list` | a for-each list path names a declared field that is not a list (IMM-3176) |
 
-A split is an output with two or more links. The warnings of the kinds are computed against the live called workflows on the links list, and against the snapshot's called workflows at start (below). The typed warnings (`unknown_field`, `not_a_list`, `missing_output_source`, `gate_without_answers`) come with the issues that add what they check.
+A split is an output with two or more links. The warnings of the kinds are computed against the live called workflows on the links list, and against the snapshot's called workflows at start (below). The typed warnings `unknown_field` and `not_a_list` came with declared step outputs (IMM-3176); `missing_output_source` and `gate_without_answers` come with the issues that add what they check.
 
 An output "ends the run" when it has an explicit End link, or has no link of its own and Any is unlinked or Any is End. A cycle is fine as soon as one output leaves it, whether by an End link or by being unlinked: the review loop of the issue-flow example (a blocking-findings answer links back to the fix step, and Any is left unlinked or linked to End). The **loop cap** (for example 3 review rounds) is a run-time concern and is not built or checked here.
 
@@ -399,7 +429,8 @@ steps:
 - **Not in the file**: ids, created and updated by and at, run history, pod limits. A prompt step's `kind` and a for-each `concurrency` of 1 are left out on export and filled in on import.
 - **Version stays 1.** Additions are optional fields. Decoding is strict: an unknown field is a problem at its path, so a server that does not know a field refuses the file instead of dropping it.
 - **Checks** call the handlers' own functions (`cleanStepName`, `cleanStepPrompt`, `cleanStepAnswers`, `cleanWorkflowInputs`, `cleanInputMap`, `cleanListPath`, `checkKindFields`, `stepKinds`, `maxCanvas`, `maxLinksPerOutput`), so the limits and the which-kind-has-which-field rules are the API's. All problems are returned at once. The file is at most 2 MiB.
-- **For IMM-3171**: declared step and workflow `outputs`, `groups` (with a step's `group`) and the `approval` kind add optional fields to `WorkflowDoc` or `DocStep` and checks in `validateDoc` or `validateDocStep`; the strict reader learns a field from its `yaml` tag.
+- **`output_fields`** (IMM-3082, from IMM-3176) on a prompt step lists its declared structured output: `name`, `label`, `type` (text, number, yes_no, text_list, object_list), optional `description`, and for object_list the `fields` of its objects (same keys, no further list of objects). It is checked by `cleanOutputFields`, which names the field that is wrong; the problem is at `steps[i].output_fields`. On a step of another kind it is a problem.
+- **For IMM-3171**: declared workflow `outputs`, `groups` (with a step's `group`) and the `approval` kind add optional fields to `WorkflowDoc` or `DocStep` and checks in `validateDoc` or `validateDocStep`; the strict reader learns a field from its `yaml` tag.
 
 ### Export and import routes (IMM-3082)
 
@@ -414,7 +445,7 @@ steps:
 
 ## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
 
-Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162). The ADR is the authority; this is the short form. **Built so far (IMM-3164):** the schema, step and link routes, snapshot, template parser and graph warnings for step kinds, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and parallel links (*Step kinds* and *Links* above); a run of a workflow that uses one is refused with a 422 until the engine issues land. Not built: the engine (IMM-3165 to IMM-3167), declared step and workflow outputs, groups, the approval gate and the editor changes.
+Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162). The ADR is the authority; this is the short form. **Built so far (IMM-3164, IMM-3176):** the schema, step and link routes, snapshot, template parser and graph warnings for step kinds, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and parallel links (*Step kinds* and *Links* above), and declared step outputs with their engine check and editor (*Declared step outputs*); a run of a workflow that uses one is refused with a 422 until the engine issues land. Not built: the engine (IMM-3165 to IMM-3167), declared workflow outputs, groups, the approval gate and the editor changes.
 
 - **Step kinds.** `workflow_steps.kind` is `prompt` (today's step), `join`, `sub_workflow`, `for_each` or `approval`, fixed at create. Only a prompt step runs a session. A sub-workflow step names a callee in the same organization (`call_workflow_id`, null once the callee is deleted) and maps its inputs (`input_map`); a for-each step also names a list (`list_path`). Answers are refused on join and for-each steps.
 - **Parallel links.** One output may link to up to 10 steps, which run as parallel branches. An End link may not share an output with step links. `POST links` still replaces an output's links unless the body says `"add": true`.
