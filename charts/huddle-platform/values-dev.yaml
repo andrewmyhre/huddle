@@ -13,3 +13,5 @@ agentsNamespace: huddle-go-agents
 policyPrefix: huddle-go-api
 filesGuardName: huddle-go-agents-files-guard
 providerEndpointLabel: dev llama-swap
+# No observers: the dev Huddle project id is not known (IMM-3141).
+agentsObservers: []

@@ -202,7 +202,10 @@ var chartFiles = map[string][]chartItem{
 // chartEnvFiles holds the files only one environment has. The deployer guard
 // policies and the digests Roles were the only such files; the charts no longer
 // render them (IMM-3126).
-var chartEnvFiles = map[string]map[string][]chartItem{}
+var chartEnvFiles = map[string]map[string][]chartItem{
+	// IMM-3141: only prod lists an observer; dev renders nothing for this file.
+	"prod": {"agents-observer-rbac.yaml": {{"Role", "huddle-agents-observer", "{agents}"}, {"RoleBinding", "huddle-agents-observer", "{agents}"}}},
+}
 
 // chartFileNames lists the logical files an environment has, sorted.
 func chartFileNames(env string) []string {
