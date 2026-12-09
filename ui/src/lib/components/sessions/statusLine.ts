@@ -42,6 +42,33 @@ const ENDS_COMPACTION: ReadonlySet<string> = new Set(['turn_started', 'turn_comp
 /** The agent an event belongs to; empty when the body names none. */
 const agentOf = (e: LabEvent): string => (e.event as { agent_event?: { agent_id?: string } } | null)?.agent_event?.agent_id ?? '';
 
+/** Root-agent states that say the turn is over (IMM-3137): waiting for input, or ended. */
+const SETTLED_STATES: ReadonlySet<string> = new Set(['AGENT_STATE_IDLE', 'AGENT_STATE_STOPPED', 'AGENT_STATE_FAILED', 'AGENT_STATE_LOST', 'IDLE', 'STOPPED', 'FAILED', 'LOST']);
+
+/** Events that begin work: a new prompt taken in, a turn starting, or a state change back to working. */
+const ARMING_KINDS: ReadonlySet<string> = new Set(['prompt_consumed', 'turn_started']);
+
+/**
+ * Whether the root agent's latest lifecycle event says it is no longer working (IMM-3137): a `state_changed` to
+ * idle (or stopped, failed, lost) with no later prompt, turn start or working state. The messages frame says a turn is
+ * open until the server stores its completion, which can lag or never come, so the stream's own idle event settles it
+ * at once. Late events of the finished turn (a message, a tool result, usage) are neither arming nor settling, so
+ * they cannot bring Working back. Sub-agents' events do not count.
+ */
+export function settledByEvents(events: readonly LabEvent[], rootIDs: ReadonlySet<string> = new Set()): boolean {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const e = events[i];
+		const id = agentOf(e);
+		if (id !== '' && rootIDs.size > 0 && !rootIDs.has(id)) continue;
+		if (ARMING_KINDS.has(e.kind)) return false;
+		if (e.kind === 'state_changed') {
+			const state = (e.event as { agent_event?: { state_changed?: { state?: string } } } | null)?.agent_event?.state_changed?.state ?? '';
+			return SETTLED_STATES.has(state);
+		}
+	}
+	return false;
+}
+
 /**
  * Whether a compaction is running (IMM-2865): the latest compaction event is its STARTED phase and nothing
  * since has ended it. A finish ends it; so does the turn ending, an error, the agent ending or a later turn
@@ -128,7 +155,8 @@ export function streamStatus(s: Conv | null, agentID: string | null = null): Str
 	if (!s || s.gone) return null;
 	if (waitingFor(s.view).total > 0) return null;
 	const pickedUp = live(s) && s.messages.some((m) => !m.queued && m.completed_at === null);
-	if (runningTurnID(s) || pickedUp) {
+	const settled = settledByEvents(s.events, new Set((s.view?.roots ?? []).map((r) => r.id)));
+	if ((runningTurnID(s) || pickedUp) && !settled) {
 		if (s.view?.lost) return { kind: 'lost', label: 'Not responding' };
 		if (compacting(s, agentID)) return { kind: 'compacting', label: 'Compacting...' };
 		return activityLabel(s.events);
