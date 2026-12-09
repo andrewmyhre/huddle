@@ -156,12 +156,12 @@ func TestWorkflowLinksOverPostgres(t *testing.T) {
 		err  error
 		want string
 	}{
-		"second link of an answer":    {mk(flowA, u(code.ID), u(code.Answers[0].ID), u(fix.ID)), "23505"},
-		"second Any link":             {mk(flowA, u(code.ID), null, u(fix.ID)), "23505"},
-		"target of another workflow":  {mk(flowA, u(code.ID), u(code.Answers[1].ID), u(foreign.ID)), "23503"},
-		"from of another workflow":    {mk(flowA2, u(review.ID), null, null), "23503"},
-		"answer of another step":      {mk(flowA, u(review.ID), u(code.Answers[1].ID), null), "23503"},
-		"workflow of another org too": {mk(flowB, u(review.ID), null, null), "23503"},
+		"second End link of an answer": {mk(flowA, u(code.ID), u(code.Answers[0].ID), null), "23505"},
+		"same target twice from Any":   {mk(flowA, u(code.ID), null, u(fix.ID)), "23505"},
+		"target of another workflow":   {mk(flowA, u(code.ID), u(code.Answers[1].ID), u(foreign.ID)), "23503"},
+		"from of another workflow":     {mk(flowA2, u(review.ID), null, null), "23503"},
+		"answer of another step":       {mk(flowA, u(review.ID), u(code.Answers[1].ID), null), "23503"},
+		"workflow of another org too":  {mk(flowB, u(review.ID), null, null), "23503"},
 	} {
 		if sqlState(c.err) != c.want {
 			t.Errorf("%s: %v, want SQLSTATE %s", name, c.err, c.want)
@@ -201,6 +201,27 @@ func TestWorkflowLinksOverPostgres(t *testing.T) {
 	}
 	if n := len(listed(orgA, flowA).Body.Links); n != 4 {
 		t.Errorf("wrong-pair calls changed the links: %d, want 4", n)
+	}
+	// IMM-3164: add: true adds a target to an output (a parallel split); the
+	// unique index refuses the same target twice and a second End.
+	addIn := &CreateWorkflowLinkInput{OrgID: uuidString(orgA), WorkflowID: uuidString(flowA)}
+	addIn.Body.FromStepID, addIn.Body.ToStepID, addIn.Body.Add = code.ID, review.ID, true
+	added, err := api.CreateLink(sctx, addIn)
+	if err != nil {
+		t.Fatalf("add a second target: %v", err)
+	}
+	if n := len(listed(orgA, flowA).Body.Links); n != 5 {
+		t.Errorf("links after an add = %d, want 5", n)
+	}
+	if _, err := api.CreateLink(sctx, addIn); status(err) != http.StatusConflict {
+		t.Errorf("the same target again: %v, want 409", err)
+	}
+	addIn.Body.ToStepID = ""
+	if _, err := api.CreateLink(sctx, addIn); status(err) != http.StatusUnprocessableEntity {
+		t.Errorf("End beside step links: %v, want 422", err)
+	}
+	if err := api.store.DeleteLink(ctx, orgA, flowA, u(added.Body.Link.ID), testSub); err != nil {
+		t.Fatal(err)
 	}
 	// Deleting a link touches the workflow as well.
 	if _, err := pool.Exec(ctx, `UPDATE workflows SET updated_by = 'someone-else', updated_at = now() - interval '1 hour' WHERE id = $1`, flowA); err != nil {

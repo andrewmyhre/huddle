@@ -6708,6 +6708,8 @@ export interface components {
             name: string;
         };
         CreateWorkflowLinkInputBody: {
+            /** @description Omitted or false: the link replaces every link of the output (today's meaning). True: it adds one more target to the output, a parallel split. 409 if the output already links to that target, 422 if the output would hold more than 10 links, or if End would share an output with step links. */
+            add?: boolean;
             /**
              * Format: uuid
              * @description One of the from step's declared answers. Omit for the step's implicit Any output, which is the fall-through when no answer link applies. 422 if it is not an answer of the from step.
@@ -6727,8 +6729,29 @@ export interface components {
         CreateWorkflowStepInputBody: {
             /** @description The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none. */
             answers?: components["schemas"]["AnswerInput"][] | null;
+            /**
+             * Format: uuid
+             * @description sub_workflow and for_each only: the workflow to run. It must be a workflow of this organization (422 otherwise). It may be this workflow itself or any other; nothing refuses a cycle, a run-time depth cap of 5 bounds it.
+             */
+            call_workflow_id?: string;
+            /**
+             * Format: int64
+             * @description for_each only: how many items run at once, 1 to 4. Omitted is 1.
+             */
+            concurrency?: number;
             /** @description Optional cpu limit of the step's pod, a Kubernetes quantity at most 4. */
             cpu_limit?: string;
+            /** @description sub_workflow and for_each only: at most 20 entries, each key an input name (a lowercase letter, then lowercase letters, digits and underscores), each value a template of at most 2000 characters. 422 for a template that is not well formed. */
+            input_map?: {
+                [key: string]: string;
+            };
+            /**
+             * @description The step's kind, fixed from now on. Omitted is prompt. A join and a for_each step take no prompt, skill, profile, resources or answers; a join takes no called workflow, mapping or list either.
+             * @enum {string}
+             */
+            kind?: "prompt" | "join" | "sub_workflow" | "for_each";
+            /** @description for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces. */
+            list_path?: string;
             /** @description Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those. */
             memory_limit?: string;
             /** @description Optional memory request of the step's pod, a Kubernetes quantity no more than the memory limit (the driver's default, 2Gi, when none is set on the step). */
@@ -7173,10 +7196,10 @@ export interface components {
         };
         GraphWarning: {
             /**
-             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning.
+             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input.
              * @enum {string}
              */
-            kind: "no_steps" | "unreachable" | "no_exit";
+            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input";
             /** @description A sentence a person can read. */
             message: string;
             /**
@@ -8271,6 +8294,16 @@ export interface components {
         PatchWorkflowStepInputBody: {
             /** @description Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create. */
             answers?: components["schemas"]["AnswerInput"][] | null;
+            /**
+             * Format: uuid
+             * @description Omit to keep. Null clears it (the step then blocks a run). Otherwise as on create.
+             */
+            call_workflow_id?: string | null;
+            /**
+             * Format: int64
+             * @description Omit to keep. Not null. Otherwise as on create.
+             */
+            concurrency?: number;
             /** @description Omit to keep. Null or an empty string clears it. */
             cpu_limit?: string | null;
             /**
@@ -8278,6 +8311,17 @@ export interface components {
              * @description Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170).
              */
             group_id?: string | null;
+            /** @description Omit to keep. Not null; the whole new mapping. Otherwise as on create. */
+            input_map?: {
+                [key: string]: string;
+            };
+            /**
+             * @description Omit to keep. A kind cannot change: sending the step's own kind is accepted, any other is 422 (delete the step and add a new one).
+             * @enum {string}
+             */
+            kind?: "prompt" | "join" | "sub_workflow" | "for_each";
+            /** @description Omit to keep. Null or an empty string clears it. Otherwise as on create. */
+            list_path?: string | null;
             /** @description Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards. */
             memory_limit?: string | null;
             /** @description Omit to keep. Null or an empty string clears it. */
@@ -9181,9 +9225,42 @@ export interface components {
         };
         RunSnapshotStep: {
             answers: components["schemas"]["StepAnswer"][] | null;
+            /**
+             * Format: uuid
+             * @description The workflow a sub_workflow or for_each step runs; a key of the run's called map.
+             */
+            call_workflow_id?: string;
+            /** @description That workflow's name when the run started. */
+            call_workflow_name?: string;
+            /**
+             * Format: double
+             * @description The step card's x on the editor's canvas when the run started; absent when unplaced or in an older run.
+             */
+            canvas_x?: number;
+            /**
+             * Format: double
+             * @description The step card's y; absent exactly when canvas_x is.
+             */
+            canvas_y?: number;
+            /**
+             * Format: int64
+             * @description A for_each step's concurrency, 1 to 4.
+             */
+            concurrency?: number;
             cpu_limit?: string;
             /** Format: uuid */
             id: string;
+            /** @description The callee's inputs mapped to templates. */
+            input_map?: {
+                [key: string]: string;
+            };
+            /**
+             * @description The step's kind; absent in a run stored before kinds, which is a prompt step.
+             * @enum {string}
+             */
+            kind?: "prompt" | "join" | "sub_workflow" | "for_each";
+            /** @description A for_each step's list path. */
+            list_path?: string;
             memory_limit?: string;
             memory_request?: string;
             name: string;
@@ -10064,8 +10141,13 @@ export interface components {
             run: components["schemas"]["WorkflowRunDetail"];
         };
         WorkflowRunSnapshot: {
+            /** @description The workflows this run can call, by workflow id, each once; the top workflow too when something calls it back. An entry has no called map of its own. */
+            called?: {
+                [key: string]: components["schemas"]["WorkflowRunSnapshot"];
+            };
             description: string;
             inputs: components["schemas"]["WorkflowDeclaredInput"][] | null;
+            /** @description Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. */
             links: components["schemas"]["RunSnapshotLink"][] | null;
             name: string;
             /** @description In the workflow's order; the first is where the run starts. */
@@ -10115,6 +10197,11 @@ export interface components {
             /** @description The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared. */
             answers: components["schemas"]["StepAnswer"][] | null;
             /**
+             * Format: uuid
+             * @description The workflow a sub_workflow or for_each step runs; null when none is set, or when the workflow it called was deleted (the step then blocks a run). Always null on the other kinds.
+             */
+            call_workflow_id: string | null;
+            /**
              * Format: double
              * @description The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step.
              */
@@ -10124,6 +10211,11 @@ export interface components {
              * @description The step card's y on the canvas; null exactly when canvas_x is.
              */
             canvas_y: number | null;
+            /**
+             * Format: int64
+             * @description For for_each: how many items run at once, 1 to 4 (1 runs them in list order); 1 on the other kinds.
+             */
+            concurrency: number;
             /** @description The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default). */
             cpu_limit: string;
             /** Format: date-time */
@@ -10137,6 +10229,17 @@ export interface components {
             group_id: string | null;
             /** Format: uuid */
             id: string;
+            /** @description For sub_workflow and for_each: each input name of the called workflow mapped to a template, text with {{input}}, {{steps.<step>.<path>}}, and in a for_each {{item}}, {{item.<path>}} and {{item_index}} expressions. Empty on the other kinds. */
+            input_map: {
+                [key: string]: string;
+            };
+            /**
+             * @description What the step does: prompt (a session sends the prompt to an agent), join (waits for the parallel branches of a split), sub_workflow (runs the called workflow as a step) or for_each (runs the called workflow once per item of a list). Fixed when the step is created.
+             * @enum {string}
+             */
+            kind: "prompt" | "join" | "sub_workflow" | "for_each";
+            /** @description For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds. */
+            list_path: string;
             /** @description The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default). */
             memory_limit: string;
             /** @description The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default). */

@@ -9,6 +9,9 @@
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import PromptField from './PromptField.svelte';
+	import { promptSuggestions } from '$lib/promptPlaceholders';
+	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 	import WorkflowFlowBridge, { type FlowApi } from './WorkflowFlowBridge.svelte';
 	import WorkflowGroupNode from './WorkflowGroupNode.svelte';
 	import WorkflowLinkEdge from './WorkflowLinkEdge.svelte';
@@ -45,8 +48,9 @@
 		workflowID,
 		canManage = false,
 		loadSkills = async () => null,
-		loadProfiles = async () => null
-	}: { orgID: string; workflowID: string; canManage?: boolean; loadSkills?: () => Promise<NameList | null>; loadProfiles?: () => Promise<NameList | null> } = $props();
+		loadProfiles = async () => null,
+		inputs = []
+	}: { orgID: string; workflowID: string; canManage?: boolean; inputs?: WorkflowDeclaredInput[]; loadSkills?: () => Promise<NameList | null>; loadProfiles?: () => Promise<NameList | null> } = $props();
 
 	/** How long a drag must be quiet before its places are saved. */
 	const SAVE_MS = 400;
@@ -983,7 +987,7 @@
 
 	{#if promptFor}
 		<ConfirmDialog title="Prompt of {promptFor.name}" confirmLabel="Save prompt" busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
-			<label class="field">Prompt<textarea rows="12" maxlength="20000" bind:value={promptText}></textarea></label>
+			<div class="field"><label for="graph-prompt">Prompt</label><PromptField id="graph-prompt" rows={12} maxlength={20000} bind:value={promptText} suggestions={promptSuggestions(inputs)} /></div>
 			<div class="field"><label for="graph-skill">Skill (optional)</label><NamePicker id="graph-skill" label="Skill (optional)" bind:value={skillText} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} resetKey={promptFor.id} /></div>
 			<div class="field"><label for="graph-profile">Profile (optional)</label><NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="graph-profile-note" resetKey={promptFor.id} /></div>
 			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>

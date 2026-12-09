@@ -875,23 +875,28 @@ type WorkflowRunStep struct {
 }
 
 type WorkflowStep struct {
-	ID            pgtype.UUID
-	WorkflowID    pgtype.UUID
-	Name          string
-	Prompt        string
-	SkillName     string
-	Position      int32
-	CreatedBy     string
-	UpdatedBy     string
-	CreatedAt     pgtype.Timestamptz
-	UpdatedAt     pgtype.Timestamptz
-	CanvasX       pgtype.Float8
-	CanvasY       pgtype.Float8
-	ProfileName   string
-	MemoryLimit   pgtype.Text
-	MemoryRequest pgtype.Text
-	CpuLimit      pgtype.Text
-	GroupID       pgtype.UUID
+	ID             pgtype.UUID
+	WorkflowID     pgtype.UUID
+	Name           string
+	Prompt         string
+	SkillName      string
+	Position       int32
+	CreatedBy      string
+	UpdatedBy      string
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	CanvasX        pgtype.Float8
+	CanvasY        pgtype.Float8
+	ProfileName    string
+	MemoryLimit    pgtype.Text
+	MemoryRequest  pgtype.Text
+	CpuLimit       pgtype.Text
+	Kind           string
+	CallWorkflowID pgtype.UUID
+	InputMap       []byte
+	ListPath       string
+	Concurrency    int16
+	GroupID        pgtype.UUID
 }
 
 type WorkflowStepAnswer struct {

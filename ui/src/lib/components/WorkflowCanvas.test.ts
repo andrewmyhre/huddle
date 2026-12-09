@@ -474,6 +474,26 @@ describe('steps', () => {
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { prompt: 'new prompt', skill: '', profile: 'reviewer' }));
 	});
 
+	it('offers the workflow inputs when {{ is typed in the prompt dialog, and Escape closes the list before the dialog', async () => {
+		const { reg } = stub();
+		mount(true, { inputs: [{ name: 'issue', label: 'Issue id', required: true, description: '' }] });
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[0]);
+		const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement;
+		box.value = 'Fix {{';
+		box.setSelectionRange(6, 6);
+		await fireEvent.input(box);
+		await fireEvent.keyDown(box, { key: 'Escape' });
+		expect(box.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.getByRole('button', { name: 'Save prompt' })).toBeTruthy();
+		box.setSelectionRange(6, 6);
+		await fireEvent.input(box);
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(box.value).toBe('Fix {{issue}}');
+		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ prompt: 'Fix {{issue}}' })));
+	});
+
 	it('adds a step from an empty workflow', async () => {
 		const { reg } = stub({ list: vi.fn(async () => []) });
 		mount(true);

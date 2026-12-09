@@ -27,6 +27,10 @@ import (
 //
 // Creating a link for an output that already has one REPLACES it, in one
 // transaction under the workflow's lock, so changing a target is one request.
+// With add: true (IMM-3164, ADR 0005 section 4.2) it ADDS one more target to the
+// output instead: a parallel split. An output holds at most 10 links, a target
+// is linked from an output once, and an End link never shares an output with
+// step links.
 
 var (
 	errLinkNotFound = errors.New("workflow link not found")
@@ -34,7 +38,14 @@ var (
 	errLinkFrom   = errors.New("from step is not a step of this workflow")
 	errLinkAnswer = errors.New("answer is not an answer of the from step")
 	errLinkTarget = errors.New("target is not a step of this workflow")
+	// The rules of a parallel split (add: true).
+	errLinkDuplicate = errors.New("the output already links to that target")
+	errLinkCap       = errors.New("an output holds at most 10 links")
+	errLinkEndMix    = errors.New("an End link may not share an output with step links")
 )
+
+// maxLinksPerOutput is the most links one output may hold.
+const maxLinksPerOutput = 10
 
 type createLinkIn struct {
 	ID, Organization, Workflow pgtype.UUID
@@ -44,6 +55,8 @@ type createLinkIn struct {
 	// To is the next step, or invalid for End.
 	To    pgtype.UUID
 	Actor string
+	// Add adds the link to the output's others; false replaces them all.
+	Add bool
 }
 
 // workflowGraph is a workflow's steps and links, read together.
@@ -89,7 +102,16 @@ func (s pgWorkflowStepStore) CreateLink(ctx context.Context, in createLinkIn) (s
 		if err := checkLinkEnds(steps, in); err != nil {
 			return err
 		}
-		if err := q.ClearWorkflowStepLinkOutput(ctx, sqlc.ClearWorkflowStepLinkOutputParams{
+		if in.Add {
+			have, err := q.ListWorkflowStepLinksOfOutput(ctx, sqlc.ListWorkflowStepLinksOfOutputParams{
+				FromStepID: in.From, AnswerID: in.Answer, WorkflowID: in.Workflow, OrganizationID: in.Organization})
+			if err != nil {
+				return err
+			}
+			if err := checkAddLink(have, in.To); err != nil {
+				return err
+			}
+		} else if err := q.ClearWorkflowStepLinkOutput(ctx, sqlc.ClearWorkflowStepLinkOutputParams{
 			FromStepID: in.From, AnswerID: in.Answer, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
 			return err
 		}
@@ -104,7 +126,34 @@ func (s pgWorkflowStepStore) CreateLink(ctx context.Context, in createLinkIn) (s
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, errLinkFrom
 	}
+	if isUniqueViolation(err) {
+		return out, errLinkDuplicate
+	}
 	return out, err
+}
+
+// checkAddLink holds the rules of adding a target to an output that already has
+// the links have: not a target it links already (409 by the caller), not more
+// than 10, and End (to not valid) only on an output with no other link, with no
+// step link added to an output that ends.
+func checkAddLink(have []sqlc.WorkflowStepLink, to pgtype.UUID) error {
+	for _, l := range have {
+		if l.ToStepID == to {
+			return errLinkDuplicate
+		}
+	}
+	switch {
+	case len(have) >= maxLinksPerOutput:
+		return errLinkCap
+	case len(have) > 0 && !to.Valid:
+		return errLinkEndMix
+	}
+	for _, l := range have {
+		if !l.ToStepID.Valid {
+			return errLinkEndMix
+		}
+	}
+	return nil
 }
 
 // checkLinkEnds is the caller's mistakes in a link: a from step, an answer or a
@@ -136,6 +185,29 @@ func checkLinkEnds(steps []stepRow, in createLinkIn) error {
 		return errLinkAnswer
 	}
 	return nil
+}
+
+// callees reads the workflows the steps call (by id), for the graph check; one
+// that is not in the organization is left out, as a deleted one is.
+func (a *WorkflowStepAPI) callees(ctx context.Context, org pgtype.UUID, steps []stepRow) (map[string]*graphCallee, error) {
+	out := map[string]*graphCallee{}
+	for _, st := range steps {
+		if !st.CallWorkflowID.Valid {
+			continue
+		}
+		id := uuidString(st.CallWorkflowID)
+		if _, done := out[id]; done {
+			continue
+		}
+		w, err := a.store.GetWorkflow(ctx, org, st.CallWorkflowID)
+		if errors.Is(err, errWorkflowNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		out[id] = &graphCallee{Name: w.Name, Inputs: inputsOf(w.Inputs)}
+	}
+	return out, nil
 }
 
 func (s pgWorkflowStepStore) DeleteLink(ctx context.Context, org, workflow, id pgtype.UUID, actor string) error {
@@ -211,6 +283,7 @@ type CreateWorkflowLinkInput struct {
 		FromStepID string `json:"from_step_id" format:"uuid" doc:"The step whose output is linked. 422 if it is not a step of this workflow."`
 		AnswerID   string `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"One of the from step's declared answers. Omit for the step's implicit Any output, which is the fall-through when no answer link applies. 422 if it is not an answer of the from step."`
 		ToStepID   string `json:"to_step_id,omitempty" required:"false" format:"uuid" doc:"The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows)."`
+		Add        bool   `json:"add,omitempty" required:"false" doc:"Omitted or false: the link replaces every link of the output (today's meaning). True: it adds one more target to the output, a parallel split. 409 if the output already links to that target, 422 if the output would hold more than 10 links, or if End would share an output with step links."`
 	}
 }
 
@@ -236,6 +309,12 @@ func (a *WorkflowStepAPI) linkErr(ctx context.Context, what string, err error) e
 		return huma.Error422UnprocessableEntity("answer_id is not an answer of the from step")
 	case errors.Is(err, errLinkTarget):
 		return huma.Error422UnprocessableEntity("to_step_id is not a step of this workflow")
+	case errors.Is(err, errLinkDuplicate):
+		return huma.Error409Conflict("the output already links to that target")
+	case errors.Is(err, errLinkCap):
+		return huma.Error422UnprocessableEntity("an output may hold at most 10 links")
+	case errors.Is(err, errLinkEndMix):
+		return huma.Error422UnprocessableEntity("an End link may not share an output with step links: an output either ends the run or goes to steps")
 	case errors.Is(err, errLinkNotFound):
 		return errNoSuchWorkflowLink()
 	case errors.Is(err, errWorkflowNotFound):
@@ -245,10 +324,14 @@ func (a *WorkflowStepAPI) linkErr(ctx context.Context, what string, err error) e
 }
 
 // graphOf is the checker's view of a workflow's steps and links.
-func graphOf(g workflowGraph) ([]graphStep, []graphLink) {
+func graphOf(g workflowGraph, callees map[string]*graphCallee) ([]graphStep, []graphLink) {
 	steps := make([]graphStep, 0, len(g.Steps))
 	for _, s := range g.Steps {
-		gs := graphStep{ID: uuidString(s.ID), Name: s.Name}
+		gs := graphStep{ID: uuidString(s.ID), Name: s.Name, Kind: s.Kind, ListPath: s.ListPath, InputMap: inputMapOf(s.InputMap)}
+		if s.CallWorkflowID.Valid {
+			gs.CallWorkflow = uuidString(s.CallWorkflowID)
+			gs.Callee = callees[gs.CallWorkflow]
+		}
 		for _, a := range s.Answers {
 			gs.Answers = append(gs.Answers, graphAnswer{ID: uuidString(a.ID), Label: a.Label})
 		}
@@ -280,7 +363,11 @@ func (a *WorkflowStepAPI) ListLinks(ctx context.Context, in *WorkflowStepsInput)
 	for _, l := range g.Links {
 		out.Body.Links = append(out.Body.Links, workflowLinkOut(l))
 	}
-	steps, links := graphOf(g)
+	callees, err := a.callees(ctx, org, g.Steps)
+	if err != nil {
+		return nil, a.internal(ctx, "read the workflows the steps call", err)
+	}
+	steps, links := graphOf(g, callees)
 	warnings := validateGraph(steps, links)
 	if warnings == nil {
 		warnings = []GraphWarning{}
@@ -299,7 +386,7 @@ func (a *WorkflowStepAPI) CreateLink(ctx context.Context, in *CreateWorkflowLink
 	if err != nil {
 		return nil, err
 	}
-	c := createLinkIn{Organization: org, Workflow: wf, Actor: actor}
+	c := createLinkIn{Organization: org, Workflow: wf, Actor: actor, Add: in.Body.Add}
 	if c.From, err = bodyUUID("from_step_id", in.Body.FromStepID); err != nil {
 		return nil, err
 	}

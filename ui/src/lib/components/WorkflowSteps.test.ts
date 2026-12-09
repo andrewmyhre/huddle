@@ -114,6 +114,22 @@ const field = (label: string) => screen.getByLabelText(label) as HTMLInputElemen
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
+describe('prompt suggestions', () => {
+	it('offers the declared inputs for {{ in the step form', async () => {
+		stub();
+		render(WorkflowSteps, { orgID: ORG, workflowID: WF, canManage: true, inputs: [{ name: 'issue', label: 'Issue id', required: true, description: 'The Linear id' }] });
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		const box = field('Prompt') as unknown as HTMLTextAreaElement;
+		box.value = 'Do {{';
+		box.setSelectionRange(5, 5);
+		await fireEvent.input(box);
+		expect(within(screen.getByRole('listbox', { name: 'Variables' })).getByRole('option').textContent).toContain('Issue id');
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(box.value).toBe('Do {{issue}}');
+	});
+});
+
 describe('the step list', () => {
 	it('lists the steps in order over this workflow’s registry, each with its prompt, skill, declared answers and the implicit Any', async () => {
 		const reg = stub();

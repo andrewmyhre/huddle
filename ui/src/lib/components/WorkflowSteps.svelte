@@ -8,6 +8,9 @@
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import PromptField from './PromptField.svelte';
+	import { promptSuggestions } from '$lib/promptPlaceholders';
+	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 	import { limitsSummary, validateResourceLimits, type ResourceLimits } from '$lib/api/resourceLimits';
 
 	/**
@@ -45,11 +48,14 @@
 		workflowID,
 		canManage = false,
 		loadSkills = async () => null,
-		loadProfiles = async () => null
+		loadProfiles = async () => null,
+		inputs = []
 	}: {
 		orgID: string;
 		workflowID: string;
 		canManage?: boolean;
+		/** The workflow's declared inputs, offered as `{{name}}` suggestions in a prompt. */
+		inputs?: WorkflowDeclaredInput[];
 		/** The names of the organization's and the install's skills, for the picker. */
 		loadSkills?: () => Promise<NameList | null>;
 		/** The names of the organization's and the install's profiles, for the picker. */
@@ -497,7 +503,7 @@
 
 				<div class="field">
 					<label for="step-prompt">Prompt</label>
-					<textarea id="step-prompt" rows="5" bind:value={prompt} disabled={busy} maxlength="20000"></textarea>
+					<PromptField id="step-prompt" rows={5} bind:value={prompt} disabled={busy} maxlength={20000} suggestions={promptSuggestions(inputs)} />
 				</div>
 
 				<fieldset class="field" aria-describedby="step-answers-note">

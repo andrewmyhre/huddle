@@ -80,6 +80,21 @@ A step of another organization's workflow, or of another workflow of the same or
 - A NUL character in a name, prompt, answer or description (of a workflow too) is 422: Postgres text cannot hold it, and it would otherwise be a 500.
 - `skill`: a skill name (lowercase letters, digits and single hyphens, at most 64, the agentskills.io rule in `skills.ValidateName`), or empty for none.
 
+### Step kinds (IMM-3164)
+
+Migration 000118 gives every step a `kind`: `prompt` (the default, and every step that existed), `join`, `sub_workflow` or `for_each` (`approval` joins with IMM-3179). The kind is chosen on create and is fixed: a PATCH that sends the step's own kind is accepted, any other is 422 (delete the step and add a new one). Only a prompt step has a prompt, skill, profile or pod limits; a join and a for-each step have no answers, only the implicit Any (422 on create, and on a PATCH that would leave answers). The table's `workflow_steps_kind_fields_check` holds the same split, so a handler bug cannot leave a join with a prompt.
+
+| field | kinds | rule |
+|---|---|---|
+| `call_workflow_id` | `sub_workflow`, `for_each` | a workflow of the same organization (422 otherwise, checked on every write that sets it). It may be the step's own workflow or any other: **nothing refuses a recursive call** (ADR 0005 D14); the run-time depth cap of 5 and the tree caps are the brake. Deleting the called workflow sets it to null (`ON DELETE SET NULL`) instead of blocking the delete, and the step then has a `missing_workflow` warning. Send null on PATCH to clear it. |
+| `input_map` | `sub_workflow`, `for_each` | the callee's input names mapped to templates: at most 20 entries, each key `[a-z][a-z0-9_]*` (at most 40), each value at most 2000 characters and a well-formed template (below). PATCH replaces the whole map. |
+| `list_path` | `for_each` | a bare path, `steps.<step>.<path>`, no braces, at most 500 characters. Empty is a draft (`no_list_path`). |
+| `concurrency` | `for_each` | 1 to 4, default 1. |
+
+A template is text with `{{ ... }}` expressions: `{{name}}` (an input of the calling run), `{{steps.<step>.<path>}}` where `<step>` is the step's name as a slug (lowercase, every run of other characters becomes `_`: "Assess size" is `assess_size`) and `<path>` is dot-separated keys and array indexes into the step's stored `{answer, output}`, and in a for-each `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. Save checks only that a template and a list path are **well formed** (422 otherwise) and, as warnings, that the step they name exists; any field path is accepted, since nothing declares fields yet (typed checks come with declared outputs, IMM-3176). The parser and resolver are pure functions in `server/workflow_templates.go` (`parseTemplate`, `templateRefs`, `parseListPath`, `renderTemplate`, `resolveListPath`) that the engine issues reuse: a string value is inserted as it is, a number, boolean, object or array as compact JSON, a missing path or null as the empty string, and a value is not expanded again.
+
+The engine does not run join, sub-workflow or for-each steps, or parallel links, yet (IMM-3165 to IMM-3167): see *Runs*.
+
 ### The implicit Any output
 
 Every step has an implicit `Any` output, the fall-through when the agent selects none of the declared answers (`docs/plan-high-level.md`, *Workflow Step*). It is **not stored**: storing it would be a row that can disagree with the rule. So the API never lists it in `answers` and refuses a declared answer named `Any` in any case, which would be a second output of the same name. The answers table's CHECK refuses it in any case as well. The UI shows `Any` as a dashed label after each step's declared answers. Any is the connector for the fall-through (see *Links*).
@@ -148,7 +163,7 @@ A link joins one **output** of a step to the step that runs next, or to **End**.
 
 ### What the table enforces
 
-- **One link per output**: a unique index on `(from_step_id, answer_id)` for answer links and another on `from_step_id` for the Any link (one unique constraint would treat the NULLs as distinct and allow two Any links).
+- **No duplicate link**: one unique index on `(from_step_id, answer_id, to_step_id)` with `NULLS NOT DISTINCT` (migration 000119, ADR 0005 section 4.2; it replaced the one-link-per-output indexes of 000082). An output may link to several steps, but never the same target twice, and a second End link (a NULL target) is refused, for an answer and for Any alike. The handler holds the rest, below.
 - **Nothing crosses workflows**: both ends carry the link's own `workflow_id` through composite foreign keys, so a target in another workflow, or another organization, is refused by the database and not only by the handler. An answer link names an answer of the from step (a composite key on `(answer_id, from_step_id)`).
 - **Cascade**: deleting a step removes the links from it and to it; deleting an answer removes the link of that answer; deleting the workflow removes all of them. `SET NULL` was refused for a deleted target: it would turn the target into End silently.
 
@@ -170,7 +185,7 @@ Under `/api/v1/orgs/{orgID}/workflows/{workflowID}/links`. Writing a link needs 
 | `POST` | `create-workflow-link` (201) | `WorkflowLink: Create` |
 | `DELETE .../{linkID}` (204) | `delete-workflow-link` | `WorkflowLink: Delete` |
 
-`POST` takes `from_step_id`, `answer_id` (omit for Any) and `to_step_id` (omit for End). Creating a link for an output that already has one **replaces** it, in one transaction under the workflow's row lock, so changing a target is one request (no delete-then-create gap). A `from_step_id`, `answer_id` or `to_step_id` that is not of this workflow is 422; a workflow of another organization is 404. Every write also sets the workflow's `updated_at` and `updated_by`. Every query names both the workflow and the organization (`db/query/workflow_step_links.sql`), and `server/workflow_links_db_test.go` calls each with the wrong pair.
+`POST` takes `from_step_id`, `answer_id` (omit for Any), `to_step_id` (omit for End) and `add` (IMM-3164). Without `add`, creating a link for an output that already has links **replaces** all of them, in one transaction under the workflow's row lock, so changing a target is one request (no delete-then-create gap). With `"add": true` it adds one more target to the output, a **parallel split**: 409 if the output already links to that target, 422 if the output would hold more than 10 links, and 422 if End would share an output with step links (an output either ends the run or goes to steps). `DELETE .../{linkID}` removes one link. An answer with links of its own follows only those; an answer with none follows all of Any's links. The snapshot orders the links of one output by the target step's position, then by link id, so the engine numbers branches the same way after a restart. A `from_step_id`, `answer_id` or `to_step_id` that is not of this workflow is 422; a workflow of another organization is 404. Every write also sets the workflow's `updated_at` and `updated_by`. Every query names both the workflow and the organization (`db/query/workflow_step_links.sql`), and `server/workflow_links_db_test.go` calls each with the wrong pair.
 
 ### Validation: advice, never a gate on writes
 
@@ -181,6 +196,17 @@ The issue's "a workflow whose branch does not reach End cannot be saved" was rel
 | `unreachable` | no path from the first step (position 0) reaches the step |
 | `no_exit` | no path from the step reaches an output that ends the run: **a loop with no way out**, where every output of every step in a cycle points back into it (or leads into one) |
 | `no_steps` | the workflow has no step, so nowhere to start |
+| `missing_workflow` | a sub-workflow or for-each step has no called workflow (never set, or deleted). **Blocks a run.** |
+| `no_list_path` | a for-each step has no list path. **Blocks a run.** |
+| `missing_input` | a required input of the called workflow has no mapping (or a blank one). **Blocks a run.** |
+| `undeclared_input` | the mapping names an input the called workflow does not declare. **Blocks a run.** |
+| `join_single_branch` | the splits upstream of a join each have only one branch that can reach it, so it waits for nothing |
+| `join_without_split` | no split is upstream of the join, so it passes through |
+| `joins_disagree` | the branches of one split can reach joins with none in common, so they never meet |
+| `unknown_step_ref` | an input mapping or list path names a step that is not in the workflow |
+| `ambiguous_step_ref` | it names a step name that two steps share as a slug |
+
+A split is an output with two or more links. The warnings of the kinds are computed against the live called workflows on the links list, and against the snapshot's called workflows at start (below). The typed warnings (`unknown_field`, `not_a_list`, `missing_output_source`, `gate_without_answers`) come with the issues that add what they check.
 
 An output "ends the run" when it has an explicit End link, or has no link of its own and Any is unlinked or Any is End. A cycle is fine as soon as one output leaves it, whether by an End link or by being unlinked: the review loop of the issue-flow example (a blocking-findings answer links back to the fix step, and Any is left unlinked or linked to End). The **loop cap** (for example 3 review rounds) is a run-time concern and is not built or checked here.
 
@@ -209,7 +235,7 @@ The workflow page's Steps section (`WorkflowEditor.svelte`) opens on the graph c
 
 Visual only (owner decision 1, ADR 0005 section 4.4): a group is a labelled, coloured box on the graph editor's canvas around some of a workflow's steps. It never changes how a run executes, and it is not in the run snapshot (`RunSnapshotStep` has no group), so an edit to a group never reaches a run in flight.
 
-**Data (migration 000118).** `workflow_step_groups` (`id`, `workflow_id` cascading, `label` 1 to 100 characters trimmed with no NUL, `color`, `created_by`, `updated_by`, the timestamps, `UNIQUE (id, workflow_id)`) and `workflow_steps.group_id`, with a composite foreign key `(group_id, workflow_id)` so a step cannot join another workflow's group, and `ON DELETE SET NULL (group_id)` so deleting a group keeps its steps. A step is in at most one group; groups do not nest. `color` is one of `gray` (the default), `blue`, `green`, `amber`, `red`, `purple`, `teal` or `pink`: a name the UI maps to its theme tokens, never a hex value. At most 50 groups per workflow (422 past it). No geometry is stored: the box is the bounding box of its member cards plus padding, so it cannot disagree with the cards. Whether a group is collapsed is a view preference kept in this browser (`localStorage`, key `huddle.workflow-groups-collapsed.<workflow id>`), not a shared edit.
+**Data (migration 000119).** `workflow_step_groups` (`id`, `workflow_id` cascading, `label` 1 to 100 characters trimmed with no NUL, `color`, `created_by`, `updated_by`, the timestamps, `UNIQUE (id, workflow_id)`) and `workflow_steps.group_id`, with a composite foreign key `(group_id, workflow_id)` so a step cannot join another workflow's group, and `ON DELETE SET NULL (group_id)` so deleting a group keeps its steps. A step is in at most one group; groups do not nest. `color` is one of `gray` (the default), `blue`, `green`, `amber`, `red`, `purple`, `teal` or `pink`: a name the UI maps to its theme tokens, never a hex value. At most 50 groups per workflow (422 past it). No geometry is stored: the box is the bounding box of its member cards plus padding, so it cannot disagree with the cards. Whether a group is collapsed is a view preference kept in this browser (`localStorage`, key `huddle.workflow-groups-collapsed.<workflow id>`), not a shared edit.
 
 **Routes**, under `/api/v1/orgs/{orgID}/workflows/{workflowID}`, with the permissions of the steps (`WorkflowSteps`, in the organization; every handler refuses a token):
 
@@ -240,6 +266,8 @@ Each input is `{name, label, required, description}`:
 - `label`: 1 to 100 characters once trimmed. `description`: at most 500, empty allowed. `required` defaults to false.
 - At most 20 inputs. A NUL character anywhere is 422, as elsewhere. The table repeats the shape and the cap as a CHECK; the handler decides the rest.
 
+**Writing placeholders (IMM-3180).** In both editors the prompt box (`PromptField.svelte`) opens a list of the declared inputs when `{{` is typed: type to filter, arrow keys, Enter or Tab (or a tap) to insert `{{name}}`, Escape to close just the list. A `}}` already after the caret is reused, never doubled. The list is a plain array of suggestions, so later kinds of variable (earlier steps' outputs) extend it. A `{{name}}` that names no declared input is listed as a warning under the field (the engine would leave it as written); it uses the same placeholder rule as the engine. The caret logic is pure code in `ui/src/lib/promptPlaceholders.ts`. No API change.
+
 ## Step profile (IMM-3034)
 
 A step may choose the **profile** it runs on (owner decision, 2026-12-04), such as `coder` or `reviewer`; empty is the project default. It is stored **by name** in `workflow_steps.profile_name`, exactly like `skill`: the name rule is the same (`skills.ValidateName`: lowercase letters, digits and single hyphens, at most 64), there is no foreign key, and the name is resolved when the run executes the step, through the running project's profile tiers (project, then organization, then install, as dispatch does). The server does not check that it exists. The step routes take and return `profile` as they do `skill` (omit to keep on `PATCH`, null or empty clears), and the step editor has a *Profile (optional)* field.
@@ -265,14 +293,15 @@ A run is one execution of an organization's workflow **in a project**. The route
 
 **Start** takes `workflow_id` and `inputs` (name to string). It is 404 for a workflow of another organization than the project's (the query joins the two). It is **422**, storing nothing, for:
 
-- a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
+- a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`), or with a `missing_workflow`, `no_list_path`, `missing_input` or `undeclared_input` warning, in the workflow or in any workflow it can call (the message then says `in workflow "X"`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
+- **a workflow the engine cannot execute yet** (IMM-3164): a step of kind `join`, `sub_workflow` or `for_each`, or an output with more than one link, in the workflow or in any workflow it can call. The details have locations `unsupported_step_kind:<step id>` and `unsupported_parallel_links:<step id>`. This refusal goes when IMM-3165 (join and parallel links), IMM-3166 (sub-workflow) and IMM-3167 (for-each) land;
 - an input the workflow does not declare;
 - a required input that is missing or blank;
 - a value over 10000 characters, or a NUL character.
 
 A run is stored **`pending`** and stays so until the engine (IMM-3035) picks it up. The seam is the `server.WorkflowRunner` interface (`Start(ctx, runID)`, `Cancel(ctx, runID)`), which `WorkflowRunAPI.WithRunner` takes; it is wired to a no-op, so nothing executes. Both calls come after the database write and their errors are only logged, so the engine must also pick up runs that are `pending` when it starts (`workflow_runs_open` indexes them).
 
-**The snapshot.** A run stores the workflow as it was when it started (`workflow_runs.snapshot`): its name and description, inputs, steps (name, prompt, skill, profile, position, answers with their ids) and links. It is read in one repeatable-read transaction and is what the engine walks, so editing or deleting the workflow, or a step, never changes a run that has started. That is why the table copies `workflow_name`, why `workflow_id` is `SET NULL` when the workflow is deleted (a run is history and stays), and why `workflow_run_steps.step_id` has no foreign key. The cost is a few KB of jsonb per run, and the list leaves it out. The alternative, resolving steps live, would let an edit change a step mid-run and a deleted step break one.
+**The snapshot.** A run stores the workflow as it was when it started (`workflow_runs.snapshot`): its name and description, inputs, steps (name, prompt, skill, profile, position, answers with their ids) and links. It is read in one repeatable-read transaction and is what the engine walks (since IMM-3164 each step also carries its `kind`, `call_workflow_id`, the callee's name, `input_map`, `list_path` and `concurrency`, and the links of an output are in branch order, see *Links*; and `called` holds **every workflow the run can call, keyed by workflow id, each once** (ADR 0005 D6): the callees of its steps, theirs in turn, a workflow that calls itself or another that calls it back read once. A callee that is not in the project's organization is 422. A called entry has no `called` of its own. Nothing is read from the live tables after the start), so editing or deleting the workflow, or a step, never changes a run that has started. That is why the table copies `workflow_name`, why `workflow_id` is `SET NULL` when the workflow is deleted (a run is history and stays), and why `workflow_run_steps.step_id` has no foreign key. The cost is a few KB of jsonb per run, and the list leaves it out. The alternative, resolving steps live, would let an edit change a step mid-run and a deleted step break one.
 
 **Tables** (migration 000101):
 
@@ -356,13 +385,13 @@ The UI (`ui/src/lib/components/sessions/WorkflowNotice.svelte`, picked by `workf
 
 ## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
 
-Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162); nothing below is built yet. The ADR is the authority; this is the short form.
+Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162). The ADR is the authority; this is the short form. **Built so far (IMM-3164):** the schema, step and link routes, snapshot, template parser and graph warnings for step kinds, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and parallel links (*Step kinds* and *Links* above); a run of a workflow that uses one is refused with a 422 until the engine issues land. Not built: the engine (IMM-3165 to IMM-3167), declared step and workflow outputs, groups, the approval gate and the editor changes.
 
 - **Step kinds.** `workflow_steps.kind` is `prompt` (today's step), `join`, `sub_workflow`, `for_each` or `approval`, fixed at create. Only a prompt step runs a session. A sub-workflow step names a callee in the same organization (`call_workflow_id`, null once the callee is deleted) and maps its inputs (`input_map`); a for-each step also names a list (`list_path`). Answers are refused on join and for-each steps.
 - **Parallel links.** One output may link to up to 10 steps, which run as parallel branches. An End link may not share an output with step links. `POST links` still replaces an output's links unless the body says `"add": true`.
 - **Join.** A join waits for every branch of the innermost split that reached it; a branch that ends before it does not count. It then runs once in the branch that split. A branch outside any split passes through.
 - **Failure (owner decision 3).** A failed step fails its branch; the siblings run until they settle; then the join fails with every branch's result recorded. With no split, a failed step fails the run as today. Cancel cascades to every branch and every child run.
-- **Child runs.** A sub-workflow or for-each execution creates ordinary runs with `parent_run_id`, `parent_step_execution_id`, `root_run_id`, `depth` (at most 3) and `item_index`, started as the same person. Every called workflow is snapshotted when the top run starts (owner decision, 2026-12-09), recursively and keyed by workflow id, so an edit or a delete during a run never reaches it; a child's snapshot is copied from the top run's. Cancel on a child run is 409.
+- **Child runs.** A sub-workflow or for-each execution creates ordinary runs with `parent_run_id`, `parent_step_execution_id`, `root_run_id`, `depth` (at most 5) and `item_index`, started as the same person. Every called workflow is snapshotted when the top run starts (owner decision, 2026-12-09), recursively and keyed by workflow id, so an edit or a delete during a run never reaches it; a child's snapshot is copied from the top run's. Cancel on a child run is 409.
 - **Templates.** `{{name}}` (an input of the calling run), `{{steps.<step slug>.output.<path>}}` (an earlier step's stored output) and, in a for-each, `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. The list path is a bare path such as `steps.assess_size.output.children` and must be a JSON array.
 - **Caps.** After a for-each child fails no further items start (owner decision); running ones finish, the rest are skipped, then the step fails. A for-each's `concurrency` is 1 to 4, default 1 (one item at a time, in list order). 50 items per for-each, 200 child runs per run tree, 8 sessions at once per run tree, depth 5. Recursion is allowed (below).
 - **Typed outputs (owner decisions, 2026-12-09).** A prompt step may declare its structured output as named fields of type text, number, yes/no, list of text or list of objects (one level); the engine builds the reply schema from them and fails the step naming a field that does not match. A step without them keeps the free `output` object. A workflow may declare outputs, each taken from one step field, which a sub-workflow or for-each step exposes to later steps (a for-each adds counts).
