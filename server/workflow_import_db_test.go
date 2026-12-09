@@ -98,7 +98,11 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 	}
 	count := func(table string) int {
 		var n int
-		if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+table+" WHERE organization_id = $1", orgID).Scan(&n); err != nil {
+		query := "SELECT count(*) FROM " + table + " t WHERE t.organization_id = $1"
+		if table != "workflows" {
+			query = "SELECT count(*) FROM " + table + " t JOIN workflows w ON w.id = t.workflow_id WHERE w.organization_id = $1"
+		}
+		if err := pool.QueryRow(ctx, query, orgID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
