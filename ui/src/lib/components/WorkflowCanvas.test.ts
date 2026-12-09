@@ -474,6 +474,25 @@ describe('steps', () => {
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { prompt: 'new prompt', skill: '', profile: 'reviewer' }));
 	});
 
+	it('declares the outputs of a step in the prompt dialog, with a type menu and no JSON (IMM-3176)', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[0]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an output' }));
+		await fireEvent.input(screen.getByLabelText('Output 1 label'), { target: { value: 'Issue ids' } });
+		await fireEvent.change(screen.getByLabelText('Output 1 type'), { target: { value: 'text_list' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an output' }));
+		await fireEvent.input(screen.getByLabelText('Output 2 label'), { target: { value: 'Ready' } });
+		await fireEvent.change(screen.getByLabelText('Output 2 type'), { target: { value: 'yes_no' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([
+			{ name: 'issue_ids', label: 'Issue ids', type: 'text_list', description: '' },
+			{ name: 'ready', label: 'Ready', type: 'yes_no', description: '' }
+		]);
+	});
+
 	it('offers the workflow inputs when {{ is typed in the prompt dialog, and Escape closes the list before the dialog', async () => {
 		const { reg } = stub();
 		mount(true, { inputs: [{ name: 'issue', label: 'Issue id', required: true, description: '' }] });

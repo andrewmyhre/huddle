@@ -116,6 +116,8 @@ type stepKindFields struct {
 	// ListPath and Concurrency are the for_each's. Concurrency 0 means 1.
 	ListPath    string
 	Concurrency int
+	// OutputFields are the structured output a prompt step declares (IMM-3176).
+	OutputFields []OutputField
 }
 
 type createStepIn struct {
@@ -290,7 +292,7 @@ func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepR
 		ml, mr, cl := resourceText(in.Resources)
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), CreatedBy: in.Actor})
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -394,7 +396,7 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: in.Group,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), UpdatedBy: in.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if in.SetAnswers {
@@ -552,6 +554,7 @@ type WorkflowStep struct {
 	InputMap       map[string]string `json:"input_map" doc:"For sub_workflow and for_each: each input name of the called workflow mapped to a template, text with {{input}}, {{steps.<step>.<path>}}, and in a for_each {{item}}, {{item.<path>}} and {{item_index}} expressions. Empty on the other kinds."`
 	ListPath       string            `json:"list_path" doc:"For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds."`
 	Concurrency    int               `json:"concurrency" doc:"For for_each: how many items run at once, 1 to 4 (1 runs them in list order); 1 on the other kinds."`
+	OutputFields   []OutputField     `json:"output_fields" doc:"For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. Always empty on the other kinds."`
 	GroupID        *string           `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
 	Position       int               `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
 	CanvasX        *float64          `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
@@ -598,7 +601,7 @@ func workflowStepOut(s stepRow) WorkflowStep {
 	}
 	return WorkflowStep{
 		GroupID: gid, CanvasX: cx, CanvasY: cy,
-		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency),
+		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency), OutputFields: outputFieldsOf(s.OutputFields),
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
@@ -651,6 +654,7 @@ type CreateWorkflowStepInput struct {
 		InputMap       map[string]string `json:"input_map,omitempty" required:"false" doc:"sub_workflow and for_each only: at most 20 entries, each key an input name (a lowercase letter, then lowercase letters, digits and underscores), each value a template of at most 2000 characters. 422 for a template that is not well formed."`
 		ListPath       string            `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces."`
 		Concurrency    int               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"for_each only: how many items run at once, 1 to 4. Omitted is 1."`
+		OutputFields   []OutputField     `json:"output_fields,omitempty" required:"false" doc:"Prompt steps only (422 on the other kinds): the structured output the step declares, at most 20 fields; see the field's own rules. Omitted is none, which keeps the free output."`
 	}
 }
 
@@ -673,6 +677,7 @@ type PatchWorkflowStepInput struct {
 		InputMap       Omittable[map[string]string] `json:"input_map,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new mapping. Otherwise as on create."`
 		ListPath       OmittableNullable[string]    `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"Omit to keep. Null or an empty string clears it. Otherwise as on create."`
 		Concurrency    Omittable[int]               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"Omit to keep. Not null. Otherwise as on create."`
+		OutputFields   Omittable[[]OutputField]     `json:"output_fields,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new declaration, in order (an empty list goes back to free output). Otherwise as on create. It applies to runs started afterwards."`
 		GroupID        OmittableNullable[string]    `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
 		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 	}
@@ -923,6 +928,9 @@ func checkKindFields(kind, prompt, skill, profile string, res runtime.Resources,
 			return bad("input_map")
 		}
 	}
+	if kind != kindPrompt && len(f.OutputFields) > 0 {
+		return bad("output_fields")
+	}
 	if kind != kindForEach {
 		switch {
 		case f.ListPath != "":
@@ -1047,6 +1055,9 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if kf.Concurrency = in.Body.Concurrency; kf.Concurrency != 0 && (kf.Concurrency < 1 || kf.Concurrency > maxConcurrency) {
 		return nil, huma.Error422UnprocessableEntity("concurrency must be from 1 to 4")
 	}
+	if kf.OutputFields, err = cleanOutputFields(in.Body.OutputFields); err != nil {
+		return nil, err
+	}
 	if err := checkKindFields(kind, prompt, skill, profile, res, kf, len(answers)); err != nil {
 		return nil, err
 	}
@@ -1075,7 +1086,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, err
 	}
-	for field, null := range map[string]bool{"name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null} {
+	for field, null := range map[string]bool{"name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null, "output_fields": in.Body.OutputFields.Null} {
 		if null {
 			return nil, huma.Error422UnprocessableEntity(field + " may be left out but not null")
 		}
@@ -1094,7 +1105,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	}
 	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor, Group: cur.GroupID,
 		Resources:      resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit),
-		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency)}}
+		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency), OutputFields: outputFieldsOf(cur.OutputFields)}}
 	if in.Body.Kind.Sent && in.Body.Kind.Value != cur.Kind {
 		return nil, huma.Error422UnprocessableEntity("a step's kind cannot change (it is " + cur.Kind + "): delete the step and add a new one")
 	}
@@ -1180,6 +1191,11 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if in.Body.Concurrency.Sent {
 		if c.Concurrency = in.Body.Concurrency.Value; c.Concurrency < 1 || c.Concurrency > maxConcurrency {
 			return nil, huma.Error422UnprocessableEntity("concurrency must be from 1 to 4")
+		}
+	}
+	if in.Body.OutputFields.Sent {
+		if c.OutputFields, err = cleanOutputFields(in.Body.OutputFields.Value); err != nil {
+			return nil, err
 		}
 	}
 	answerCount := len(cur.Answers)

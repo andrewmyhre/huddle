@@ -2700,6 +2700,16 @@
             "description": "The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case.",
             "type": "string"
           },
+          "output_fields": {
+            "description": "Prompt steps only (422 on the other kinds): the structured output the step declares, at most 20 fields; see the field's own rules. Omitted is none, which keeps the free output.",
+            "items": {
+              "$ref": "#/components/schemas/OutputField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "profile": {
             "description": "The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default.",
             "type": "string"
@@ -3699,7 +3709,7 @@
         "additionalProperties": false,
         "properties": {
           "kind": {
-            "description": "no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input.",
+            "description": "no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input.",
             "enum": [
               "no_steps",
               "unreachable",
@@ -3712,7 +3722,9 @@
               "unknown_step_ref",
               "ambiguous_step_ref",
               "missing_input",
-              "undeclared_input"
+              "undeclared_input",
+              "unknown_field",
+              "not_a_list"
             ],
             "type": "string"
           },
@@ -6476,6 +6488,83 @@
         ],
         "type": "object"
       },
+      "OutputField": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "Tells the agent what to put in the field: at most 500 characters. Empty when there is none.",
+            "type": "string"
+          },
+          "fields": {
+            "description": "object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list.",
+            "items": {
+              "$ref": "#/components/schemas/OutputSubField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "What the field is called to a person: 1 to 100 characters once trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the step. Later steps read it as steps.\u003cstep\u003e.output.\u003cname\u003e.",
+            "type": "string"
+          },
+          "type": {
+            "description": "text (a string), number, yes_no (true or false), text_list (a list of strings) or object_list (a list of objects with the fields below). Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value.",
+            "enum": [
+              "text",
+              "number",
+              "yes_no",
+              "text_list",
+              "object_list"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "type"
+        ],
+        "type": "object"
+      },
+      "OutputSubField": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "Tells the agent what to put in the field: at most 500 characters. Empty when there is none.",
+            "type": "string"
+          },
+          "label": {
+            "description": "What the field is called to a person: 1 to 100 characters once trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the object.",
+            "type": "string"
+          },
+          "type": {
+            "description": "text (a string), number, yes_no (true or false) or text_list (a list of strings).",
+            "enum": [
+              "text",
+              "number",
+              "yes_no",
+              "text_list"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "type"
+        ],
+        "type": "object"
+      },
       "Participant": {
         "additionalProperties": false,
         "properties": {
@@ -6999,6 +7088,16 @@
           "name": {
             "description": "Omit to keep. Not null; the same rules as on create.",
             "type": "string"
+          },
+          "output_fields": {
+            "description": "Omit to keep. Not null; the whole new declaration, in order (an empty list goes back to free output). Otherwise as on create. It applies to runs started afterwards.",
+            "items": {
+              "$ref": "#/components/schemas/OutputField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "position": {
             "description": "Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places.",
@@ -9470,6 +9569,16 @@
           },
           "name": {
             "type": "string"
+          },
+          "output_fields": {
+            "description": "The structured output a prompt step declared when the run started; absent for free output, and in a run stored before declared outputs.",
+            "items": {
+              "$ref": "#/components/schemas/OutputField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "position": {
             "format": "int64",
@@ -11959,6 +12068,16 @@
             "description": "The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case.",
             "type": "string"
           },
+          "output_fields": {
+            "description": "For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. Always empty on the other kinds.",
+            "items": {
+              "$ref": "#/components/schemas/OutputField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "position": {
             "description": "The step's place in the workflow, counting from 0 with no gaps.",
             "format": "int64",
@@ -12006,6 +12125,7 @@
           "input_map",
           "list_path",
           "concurrency",
+          "output_fields",
           "group_id",
           "position",
           "canvas_x",

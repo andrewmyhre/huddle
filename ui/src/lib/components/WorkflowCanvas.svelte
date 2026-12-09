@@ -8,6 +8,8 @@
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
+	import StepOutputs from './StepOutputs.svelte';
+	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
 	import PromptField from './PromptField.svelte';
 	import { promptSuggestions } from '$lib/promptPlaceholders';
@@ -699,6 +701,7 @@
 	let profileText = $state('');
 	/** The group the step is in, by id; empty for none (IMM-3170). */
 	let groupText = $state('');
+	let outputRows: FieldRow[] = $state([]);
 	let limitsText: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -709,12 +712,13 @@
 		skillText = s.skill ?? '';
 		profileText = s.profile ?? '';
 		groupText = s.group_id ?? '';
+		outputRows = toRows(s.output_fields);
 		limitsText = { memory_limit: s.memory_limit ?? '', memory_request: s.memory_request ?? '', cpu_limit: s.cpu_limit ?? '' };
 	}
 	async function savePrompt() {
 		const s = promptFor;
 		if (!s) return;
-		const problem = validateResourceLimits(limitsText, limitsCeiling);
+		const problem = validateResourceLimits(limitsText, limitsCeiling) ?? ((s.kind ?? 'prompt') === 'prompt' ? outputsProblem(outputRows) : null);
 		if (problem) {
 			actionError = problem;
 			return;
@@ -722,7 +726,7 @@
 		// A field emptied that had a value is cleared with null; one never set is left out.
 		const lim = (k: keyof ResourceLimits) => (limitsText[k].trim() !== '' ? limitsText[k].trim() : s[k] ? null : undefined);
 		await run(async () => {
-			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...(groupText !== (s.group_id ?? '') ? { group_id: groupText || null } : {}), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
+			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...(groupText !== (s.group_id ?? '') ? { group_id: groupText || null } : {}), ...((s.kind ?? 'prompt') === 'prompt' && (outputRows.length > 0 || s.output_fields?.length) ? { output_fields: toFields(outputRows) } : {}), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
 			promptFor = null;
 			await load(true);
 		});
@@ -1000,6 +1004,7 @@
 				</label>
 			{/if}
 			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} bind:ceiling={limitsCeiling} />
+			{#if (promptFor.kind ?? 'prompt') === 'prompt'}<StepOutputs idPrefix="graph" bind:rows={outputRows} disabled={busy} />{/if}
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}

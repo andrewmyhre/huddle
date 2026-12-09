@@ -896,6 +896,7 @@ type WorkflowStep struct {
 	InputMap       []byte
 	ListPath       string
 	Concurrency    int16
+	OutputFields   []byte
 	GroupID        pgtype.UUID
 }
 
