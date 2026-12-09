@@ -31,6 +31,9 @@ func (a *SessionAPI) workflowRunsOf(ctx context.Context, ids []pgtype.UUID) (map
 	if len(ids) == 0 || a.activity.Authorizer == nil {
 		return nil, nil
 	}
+	if _, isToken := TokenFromContext(ctx); isToken {
+		return nil, nil
+	}
 	s, ok := SessionFromContext(ctx)
 	if !ok {
 		return nil, nil

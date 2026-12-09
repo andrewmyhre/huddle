@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -73,5 +74,60 @@ func TestSessionListsGroupAWorkflowStepSession(t *testing.T) {
 		if s.WorkflowRun != nil {
 			t.Errorf("the Activity listing leaks the run to a caller without WorkflowRuns: Read: %+v", s.WorkflowRun)
 		}
+	}
+}
+
+// denyWorkflowRunsIn grants what inner does except WorkflowRuns: Read in one project.
+type denyWorkflowRunsIn struct {
+	inner   Authorizer
+	project string
+}
+
+func (d denyWorkflowRunsIn) Authorize(sub string, scope db.Scope, object, action string) (bool, error) {
+	if object == string(WorkflowRuns) && scope.Project == d.project {
+		return false, nil
+	}
+	return d.inner.Authorize(sub, scope, object, action)
+}
+
+// Killed by: checking the permission once for the page, or in the wrong
+// project, instead of in each session's own project.
+func TestWorkflowRunIsFilledPerSessionProject(t *testing.T) {
+	t.Parallel()
+	rig := newActivityRig(t, nil)
+	rig.bindAs(t, db.Binding{Role: "Contributor", Domain: rig.project}, db.Binding{Role: "Contributor", Domain: rig.other})
+	a := rig.stored(t, rig.project, SessionRunning, "m", activityT0)
+	b := rig.stored(t, rig.other, SessionRunning, "m", activityT0.Add(time.Minute))
+	rows := map[pgtype.UUID]sqlc.ListSessionWorkflowRunsRow{}
+	for i, x := range []struct{ id, project string }{{a, rig.project}, {b, rig.other}} {
+		rows[mustUUID(t, x.id)] = sqlc.ListSessionWorkflowRunsRow{SessionID: mustUUID(t, x.id), ProjectID: mustUUID(t, x.project),
+			RunID: mustUUID(t, "11111111-1111-4111-8111-11111111111"+string(rune('1'+i))), WorkflowName: "Flow", RunStatus: RunRunning, StepName: "s"}
+	}
+	rig.db.mu.Lock()
+	rig.db.workflowRuns = rows
+	rig.db.mu.Unlock()
+	rig.api.activity.Authorizer = denyWorkflowRunsIn{inner: rig.api.activity.Authorizer, project: rig.other}
+	for _, s := range rig.list(t, "") {
+		if has := s.WorkflowRun != nil; has != (s.ID == a) {
+			t.Errorf("session %s has workflow_run = %v, want only the one in the allowed project", s.ID, has)
+		}
+	}
+}
+
+// A project token never gets workflow_run, even with a permissive authorizer.
+func TestWorkflowRunIsNeverFilledForAToken(t *testing.T) {
+	t.Parallel()
+	rig := newActivityRig(t, nil)
+	rig.bindAs(t, db.Binding{Role: "Contributor", Domain: rig.project})
+	id := rig.stored(t, rig.project, SessionRunning, "m", activityT0)
+	rig.db.mu.Lock()
+	rig.db.workflowRuns = map[pgtype.UUID]sqlc.ListSessionWorkflowRunsRow{
+		mustUUID(t, id): {SessionID: mustUUID(t, id), ProjectID: mustUUID(t, rig.project), RunID: mustUUID(t, "11111111-1111-4111-8111-111111111111"), WorkflowName: "Flow", RunStatus: RunRunning},
+	}
+	rig.db.mu.Unlock()
+	ctx := context.WithValue(context.Background(), tokenKey{}, &Token{})
+	got, err := rig.api.workflowRunsOf(ctx, []pgtype.UUID{mustUUID(t, id)})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("a token got %v, %v", got, err)
 	}
 }
