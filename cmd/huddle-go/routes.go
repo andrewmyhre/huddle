@@ -204,6 +204,9 @@ type deps struct {
 	// adminVolumeClasses lists the cluster's StorageClasses for the volumes
 	// pickers (IMM-3146); nil while the volumes kind is not built.
 	adminVolumeClasses *server.AdminVolumeClassesAPI
+	// storage is the read-only view of a project's and a session's claims
+	// (IMM-3153); nil while project volumes are off.
+	storage *server.StorageAPI
 	// adminUsers is the Admin's user list and block routes (IMM-2256).
 	adminUsers *server.AdminUserAPI
 	// directory is the Admin's read-only directory of organizations,
@@ -310,6 +313,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.githubInstall != nil, func() error { return registerGitHubInstall(router, d.githubInstall) }},
 		{d.installIntegrations != nil, func() error { return registerInstallIntegrations(router, d.installIntegrations) }},
 		{d.projectIntegrations != nil, func() error { return registerProjectIntegrations(router, d.projectIntegrations) }},
+		{d.storage != nil, func() error { return registerStorage(router, d.storage) }},
 		{d.userIntegrations != nil, func() error { return registerUserIntegrations(router, d.userIntegrations) }},
 		{d.images != nil, func() error { return registerHarnessImages(router, d.images) }},
 		{d.resourceCeiling != nil, func() error { return registerResourceCeiling(router, d.resourceCeiling) }},
@@ -729,6 +733,26 @@ func registerAdmin(router *server.Router, a *server.AdminAPI) error {
 		Tags:        []string{"admin"},
 		Permission:  adminOrganizationsRead,
 	}, a.ListOrganizations)
+}
+
+// registerStorage registers the storage view routes (IMM-3153).
+func registerStorage(router *server.Router, a *server.StorageAPI) error {
+	if err := server.Register(router, server.Operation{
+		OperationID: "get-project-storage", Method: http.MethodGet, Path: server.ProjectStoragePath,
+		Summary:     "List a project's volumes with class, size, phase, node pin and mounting pods",
+		Description: "Read-only, from the cluster at request time: the project's files and sessions claims and its extra volumes, each with its storage class, access modes, requested size, phase (Pending, Bound or Lost), the node its volume is pinned to (from the bound volume's node affinity; empty when it is not node-local, and node_pin_known is false when the API cannot read the volume) and the pods that mount it. differs_from_settings is absent until the migration work fills it. 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member).",
+		Tags:        []string{"projects", "integrations"},
+		Permission:  projectIntegrationsRead,
+	}, a.Project); err != nil {
+		return err
+	}
+	return server.Register(router, server.Operation{
+		OperationID: "get-session-storage", Method: http.MethodGet, Path: server.SessionStoragePath,
+		Summary:     "List the volumes a session uses",
+		Description: "Read-only, like the project's storage: the session's repository claim first, then the project's files, sessions and extra volume claims, each with class, access modes, size, phase, node pin and mounting pods. A session of another project answers 404. Needs Conversations: Read in the project, as reading the session does.",
+		Tags:        []string{"sessions"},
+		Permission:  sessionsRead,
+	}, a.Session)
 }
 
 // registerAdminVolumeClasses registers the cluster StorageClass list (IMM-3146).

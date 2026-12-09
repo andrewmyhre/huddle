@@ -131,6 +131,8 @@ type Kube struct {
 	claudeAuth claim
 	// extraClasses is Config.ExtraStorageClasses as a set.
 	extraClasses map[string]bool
+	// warn reports a volume read the storage view could not make (IMM-3153).
+	warn func(volume string, err error)
 }
 
 // New returns a Provisioner creating claims in namespace through client. It

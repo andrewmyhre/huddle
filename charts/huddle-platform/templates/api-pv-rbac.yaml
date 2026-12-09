@@ -1,0 +1,37 @@
+# PersistentVolume read (IMM-3153, epic IMM-3148): a one-rule ClusterRole for
+# the API's own ServiceAccount: get on persistentvolumes, nothing else (no
+# list, no watch, no write verb, no other resource). The storage view reads
+# the volume a bound claim points to (by name, from the claim's volumeName) to
+# show the node a node-local volume is pinned to, from its node affinity.
+# PersistentVolumes are cluster-scoped, so a namespaced Role cannot grant it.
+#
+# Without this role the storage view still works: it shows the claim and
+# says the node pin is unknown (the API treats Forbidden as "unknown").
+#
+# Cluster-scoped. Rendered by the huddle-platform chart: a cluster admin
+# applies it with `helm upgrade huddle-platform`, or Sync on the
+# huddle-platform Argo Application (auto-sync).
+# TestAPIPersistentVolumeRole in deploy_authclaim_cel_test.go pins it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.policyPrefix }}-pv-read
+  labels: {{ include "huddle-platform.labels" . }}
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.policyPrefix }}-pv-read
+  labels: {{ include "huddle-platform.labels" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.policyPrefix }}-pv-read
+subjects:
+  - kind: ServiceAccount
+    name: huddle-go-api
+    namespace: {{ .Values.appNamespace }}
