@@ -127,6 +127,33 @@ func TestWorkflowYAMLExportKeysAreUnique(t *testing.T) {
 	}
 }
 
+func TestWorkflowYAMLExportLongDuplicateNames(t *testing.T) {
+	w := sqlc.Workflow{ID: yid(1), Name: "W"}
+	long := strings.Repeat("a", 99)
+	ans := strings.Repeat("b", 49)
+	steps := []stepRow{
+		{WorkflowStep: sqlc.WorkflowStep{ID: yid(10), Name: long}, Answers: []sqlc.WorkflowStepAnswer{{ID: yid(20), Label: ans}, {ID: yid(21), Label: ans + "!"}, {ID: yid(22), Label: ans + "?"}}},
+		{WorkflowStep: sqlc.WorkflowStep{ID: yid(11), Name: long + "-"}},
+		{WorkflowStep: sqlc.WorkflowStep{ID: yid(12), Name: long + "?"}},
+	}
+	// A link to a step that is not in the list is skipped, not exported as "".
+	links := []sqlc.WorkflowStepLink{{FromStepID: yid(10), ToStepID: yid(99)}}
+	b, err := ExportWorkflowYAML(w, steps, links, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, probs := ImportWorkflowYAML(b)
+	if len(probs) > 0 {
+		t.Fatalf("%v\n%s", probs, b)
+	}
+	if len(doc.Steps[2].Key) > maxStepName || len(doc.Steps[0].Answers[2].Key) > maxStepAnswerLen {
+		t.Errorf("keys too long: %q %q", doc.Steps[2].Key, doc.Steps[0].Answers[2].Key)
+	}
+	if n := doc.Steps[0].Next; n != nil && len(n.Keys) == 0 && strings.Contains(string(b), `next: ""`) {
+		t.Errorf("empty next exported:\n%s", b)
+	}
+}
+
 const yamlBase = `version: 1
 name: Flow
 steps:
@@ -235,6 +262,8 @@ func TestWorkflowYAMLImportProblems(t *testing.T) {
 		{"next twice", two + "    next: [a, a]\n", "steps[1].next[1]", "already links"},
 		{"next on Any unknown", step("    next: zzz\n"), "steps[0].next", "not the key of a step"},
 		{"next wrong type", step("    next: 5\n"), "steps[0].next", "step key"},
+		{"next null", step("    next:\n"), "steps[0].next", "not null"},
+		{"bad workflow name once", step("    kind: sub_workflow\n    workflow: " + long + "\n"), "steps[0].workflow", "100"},
 		{"next list of maps", step("    next: [{a: b}]\n"), "steps[0].next", "step key"},
 		{"too many links", "version: 1\nname: F\nsteps:\n  - {key: a, name: A, next: [a, a, a, a, a, a, a, a, a, a, a]}\n", "steps[0].next", "at most 10"},
 	}

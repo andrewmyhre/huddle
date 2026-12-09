@@ -184,7 +184,7 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	keys := map[pgtype.UUID]string{}
 	used := map[string]bool{}
 	for _, s := range steps {
-		keys[s.ID] = uniqueKey(stepSlugOf(s.Name), "step", used)
+		keys[s.ID] = uniqueKey(stepSlugOf(s.Name), "step", maxStepName, used)
 	}
 	// out[from][answer] are the targets in link order; the Any output is the
 	// invalid answer id.
@@ -192,13 +192,22 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	out := map[output]*Targets{}
 	for _, l := range links {
 		o := output{l.FromStepID, l.AnswerID}
+		to := ""
+		if l.ToStepID.Valid {
+			// A target that is not among the steps cannot be named: skip the link.
+			k, ok := keys[l.ToStepID]
+			if !ok {
+				continue
+			}
+			to = k
+		}
 		t := out[o]
 		if t == nil {
 			t = &Targets{Keys: []string{}}
 			out[o] = t
 		}
-		if l.ToStepID.Valid {
-			t.Keys = append(t.Keys, keys[l.ToStepID])
+		if to != "" {
+			t.Keys = append(t.Keys, to)
 		}
 	}
 
@@ -227,7 +236,7 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		akeys := map[string]bool{}
 		for _, a := range s.Answers {
 			d.Answers = append(d.Answers, DocAnswer{
-				Key: uniqueKey(stepSlugOf(a.Label), "answer", akeys), Label: a.Label, Condition: a.Condition,
+				Key: uniqueKey(stepSlugOf(a.Label), "answer", maxStepAnswerLen, akeys), Label: a.Label, Condition: a.Condition,
 				Next: out[output{s.ID, a.ID}],
 			})
 		}
@@ -237,15 +246,24 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	return marshalDoc(doc)
 }
 
-// uniqueKey returns slug, or fallback when it is empty, with _2, _3 added until
-// it is not in used, and records it.
-func uniqueKey(slug, fallback string, used map[string]bool) string {
+// uniqueKey returns slug, or fallback when it is empty, cut to max characters,
+// with _2, _3 added (the base cut so the whole stays within max) until it is
+// not in used, and records it.
+func uniqueKey(slug, fallback string, max int, used map[string]bool) string {
 	if slug == "" {
 		slug = fallback
 	}
+	if len(slug) > max {
+		slug = slug[:max]
+	}
 	k := slug
 	for i := 2; used[k]; i++ {
-		k = slug + "_" + strconv.Itoa(i)
+		suffix := "_" + strconv.Itoa(i)
+		base := slug
+		if len(base)+len(suffix) > max {
+			base = base[:max-len(suffix)]
+		}
+		k = base + suffix
 	}
 	used[k] = true
 	return k
@@ -292,6 +310,9 @@ func ImportWorkflowYAML(data []byte) (*WorkflowDoc, []Problem) {
 	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&root); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, []Problem{{Message: "the file is empty"}}
+		}
+		if strings.Contains(err.Error(), "alias") {
+			return nil, []Problem{{Message: "the file uses too many YAML aliases or anchors (" + trimLine(err.Error()) + ")"}}
 		}
 		return nil, []Problem{{Message: "not valid YAML: " + trimLine(err.Error())}}
 	}
@@ -376,6 +397,8 @@ func walkSchema(n *yaml.Node, t reflect.Type, path string, lines map[int]string,
 				*probs = append(*probs, Problem{Path: child, Message: "unknown field " + quote(k.Value), Line: k.Line})
 			case seen[k.Value]:
 				*probs = append(*probs, Problem{Path: child, Message: "field " + quote(k.Value) + " is given twice", Line: k.Line})
+			case v.Kind == yaml.ScalarNode && v.Tag == "!!null" && ft == reflect.TypeOf((*Targets)(nil)):
+				*probs = append(*probs, Problem{Path: child, Message: "next must be a step key or a list of step keys, not null (leave it out for no link, or write [] for End)", Line: v.Line})
 			default:
 				walkSchema(v, ft, child, lines, probs)
 			}
@@ -527,11 +550,12 @@ func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
 	// The called workflow is a name here; whether it exists is the importer's.
 	kf := stepKindFields{}
 	if w := strings.TrimSpace(s.Workflow); w != "" {
+		// Set even when the name is bad, so the kind check does not say it again.
+		kf.CallWorkflow = pgtype.UUID{Valid: true}
 		if name, err := cleanWorkflowName(w); err != nil {
 			p.addErr(at+".workflow", err)
 		} else {
 			s.Workflow = name
-			kf.CallWorkflow = pgtype.UUID{Valid: true}
 		}
 	}
 	if len(s.Inputs) > 0 {
