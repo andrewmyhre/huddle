@@ -14,7 +14,8 @@
 		GITHUB_INSTALL_MESSAGES,
 		type IntegrationKind,
 		type OrgIntegration,
-		type SetIntegrationInput
+		type SetIntegrationInput,
+		optionLoader
 	} from '$lib/api/integrations';
 
 	/**
@@ -37,6 +38,8 @@
 	let { orgID, orgName }: { orgID: string; orgName: string } = $props();
 
 	let loading = $state(true);
+	// The storage class list for a form's x-options pickers: the admin route here; a text input when it fails.
+	const loadOptions = $derived(optionLoader({}));
 	let loadError: string | null = $state(null);
 	let kinds = $state<IntegrationKind[]>([]);
 	let installed = $state<OrgIntegration[]>([]);
@@ -276,6 +279,8 @@
 							label="{cur ? 'Edit' : 'Add'} {kind.name}"
 							{busy}
 							onsave={(form) => save(kind, form)}
+							optionLoader={loadOptions}
+							serverError={actionError}
 							oncancel={close}
 						>
 							<label class="check"><input type="checkbox" bind:checked={enabled} /> <span>Agents and projects may use this integration</span></label>

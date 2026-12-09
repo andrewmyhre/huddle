@@ -180,6 +180,75 @@ export async function listVolumeClasses(client: ApiClient = createApiClient(), p
 	return data.classes ?? [];
 }
 
+export const ADMIN_STORAGE_CLASSES_PATH = '/api/v1/admin/integrations/volumes/storage-classes';
+
+/** One choice in an option-source select (a schema property with `x-options`). */
+export type OptionItem = {
+	value: string;
+	/** Extra words shown beside the value, such as the provisioner. */
+	hint: string;
+	/** False when the platform would refuse it: shown, but not selectable. */
+	disabled: boolean;
+	/** Why it is disabled, in plain words. */
+	reason: string;
+	/** True for the cluster default. */
+	isDefault: boolean;
+};
+
+/** Loads the choices of one option source; rejects when the source cannot be read. */
+export type OptionLoader = (source: string) => Promise<OptionItem[]>;
+
+type StorageClassWire = {
+	name?: unknown;
+	provisioner?: unknown;
+	reclaim_policy?: unknown;
+	binding_mode?: unknown;
+	default?: unknown;
+	admitted?: unknown;
+	reason?: unknown;
+};
+
+/**
+ * GET a storage class list: the admin route (/admin/integrations/volumes/storage-classes)
+ * for the global and organization forms, the project's classes route for a
+ * project form. Both answer {"classes":[...]}; a field an older server leaves
+ * out (admitted, reclaim_policy) is read as "admitted" and "unknown". Throws
+ * ApiError on a refusal or a body that is not a class list.
+ */
+export async function fetchStorageClasses(url: string, fetchFn: typeof fetch = (input, init) => fetch(input, init)): Promise<OptionItem[]> {
+	const response = await fetchFn(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+	let body: unknown;
+	try {
+		body = await response.json();
+	} catch {
+		body = undefined;
+	}
+	if (!response.ok) throw new ApiError(response.status, `GET ${url}`, problemOf(body));
+	const list = body && typeof body === 'object' ? (body as { classes?: unknown }).classes : undefined;
+	if (list !== null && !Array.isArray(list)) throw new ApiError(response.status, `GET ${url}`);
+	return ((list ?? []) as StorageClassWire[])
+		.filter((c) => typeof c.name === 'string' && c.name !== '')
+		.map((c) => {
+			const parts = [c.provisioner, typeof c.reclaim_policy === 'string' && c.reclaim_policy !== '' ? `reclaim ${String(c.reclaim_policy).toLowerCase()}` : ''].filter((x) => typeof x === 'string' && x !== '');
+			return {
+				value: c.name as string,
+				hint: parts.join(', '),
+				disabled: c.admitted === false,
+				reason: c.admitted === false ? (typeof c.reason === 'string' && c.reason !== '' ? c.reason : 'not admitted by the platform policy') : '',
+				isDefault: c.default === true
+			};
+		});
+}
+
+/** The loader a form passes to SchemaForm: admin scope (global and organization forms) or one project's. */
+export function optionLoader(scope: { projectID?: string }, fetchFn?: typeof fetch): OptionLoader {
+	return async (source) => {
+		if (source !== 'storage-classes') throw new Error(`unknown option source ${source}`);
+		const url = scope.projectID ? PROJECT_VOLUME_CLASSES_PATH.replace('{projectID}', encodeURIComponent(scope.projectID)) : ADMIN_STORAGE_CLASSES_PATH;
+		return fetchStorageClasses(url, fetchFn);
+	};
+}
+
 /**
  * Plain words for a failed integration call, by status. The server's own text
  * is shown for 404, 409, 422 and 502 (which rule broke, which resource was not

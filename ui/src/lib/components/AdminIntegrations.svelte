@@ -11,7 +11,8 @@
 		setInstallIntegration,
 		startGitHubManifest,
 		type InstallIntegration,
-		type SetInstallIntegrationInput
+		type SetInstallIntegrationInput,
+		optionLoader
 	} from '$lib/api/integrations';
 	import { fieldsOf } from '$lib/integrationSchema';
 
@@ -27,6 +28,8 @@
 	 * Nothing is typed or copied by hand.
 	 */
 	let loading = $state(true);
+	// The storage class list for a form's x-options pickers: the admin route here; a text input when it fails.
+	const loadOptions = $derived(optionLoader({}));
 	let loadError: string | null = $state(null);
 	let kinds = $state<InstallIntegration[]>([]);
 	let editing = $state<string | null>(null);
@@ -217,6 +220,8 @@
 								label="Edit {kind.name}"
 								{busy}
 								onsave={(form) => save(kind, form)}
+								optionLoader={loadOptions}
+								serverError={actionError}
 								oncancel={() => (editing = null)}
 							/>
 						{/if}

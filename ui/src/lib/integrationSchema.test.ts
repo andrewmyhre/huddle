@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fieldsOf, initialValues, keepConfig, levelSchema, SchemaFormError, toBody } from './integrationSchema';
+import { draftsOf, emptyDraft, fieldErrorsFrom, fieldsOf, initialValues, keepConfig, levelSchema, rowsFromDrafts, SchemaFormError, toBody, validateRowsText } from './integrationSchema';
 
 const schema = {
 	type: 'object',
@@ -66,5 +66,75 @@ describe('integration level schema to form (IMM-3025)', () => {
 		expect(levelSchema([{ level: 'org', schema: { a: 1 } }], 'org')).toEqual({ a: 1 });
 		expect(levelSchema([{ level: 'org', schema: {} }], 'project')).toBeUndefined();
 		expect(levelSchema(null, 'org')).toBeUndefined();
+	});
+});
+
+describe('row editor schema helpers (IMM-3147)', () => {
+	const vol = {
+		type: 'object',
+		properties: {
+			enabled: { type: 'boolean' },
+			classes: {
+				type: 'array',
+				items: {
+					type: 'object',
+					required: ['name', 'largest'],
+					properties: {
+						smallest: { type: 'string', examples: ['1Gi'] },
+						name: { type: 'string', 'x-options': 'storage-classes' },
+						access_mode: { type: 'string', enum: ['ReadWriteMany', 'ReadWriteOnce'], default: 'ReadWriteMany' },
+						largest: { type: 'string', examples: ['50Gi'] }
+					}
+				}
+			},
+			plain: { type: 'array', items: { type: 'string' } }
+		}
+	};
+	const classes = () => fieldsOf(vol).find((f) => f.name === 'classes')!;
+
+	it('an array of objects with plain properties is a row editor, required inputs first', () => {
+		expect(classes().kind).toBe('rows');
+		expect(classes().items!.map((i) => i.name)).toEqual(['name', 'largest', 'smallest', 'access_mode']);
+		expect(classes().items!.find((i) => i.name === 'name')).toMatchObject({ optionSource: 'storage-classes', required: true });
+		expect(classes().items!.find((i) => i.name === 'largest')!.examples).toEqual(['50Gi']);
+		expect(fieldsOf(vol).find((f) => f.name === 'plain')!.kind).toBe('json');
+	});
+
+	it('a nested property keeps the whole field as JSON', () => {
+		const s = { type: 'object', properties: { r: { type: 'array', items: { type: 'object', properties: { x: { type: 'array', items: { type: 'string' } } } } } } };
+		expect(fieldsOf(s)[0].kind).toBe('json');
+	});
+
+	it('drafts round trip, drop empty optionals and name the row on a bad number', () => {
+		const f = classes();
+		const drafts = draftsOf(f.items!, [{ name: 'longhorn', largest: '50Gi', access_mode: 'ReadWriteOnce' }]);
+		expect(rowsFromDrafts(f, drafts)).toEqual([{ name: 'longhorn', largest: '50Gi', access_mode: 'ReadWriteOnce' }]);
+		expect(emptyDraft(f.items!)).toMatchObject({ name: '', access_mode: 'ReadWriteMany' });
+		const num = fieldsOf({ type: 'object', properties: { r: { type: 'array', items: { type: 'object', properties: { n: { type: 'integer', title: 'Count' } } } } } })[0];
+		expect(() => rowsFromDrafts(num, [{ n: '1' }, { n: 'x' }])).toThrow('r, row 2: Count must be a whole number.');
+	});
+
+	it('toBody sends the rows as an array', () => {
+		const f = fieldsOf(vol);
+		const values = { ...initialValues(f, {}), classes: JSON.stringify([{ name: 'a', largest: '1Gi' }]) };
+		expect(toBody(f, values, {}).config.classes).toEqual([{ name: 'a', largest: '1Gi' }]);
+	});
+
+	it('validates JSON text live against the item schema', () => {
+		const f = classes();
+		expect(validateRowsText(f, '')).toBeNull();
+		expect(validateRowsText(f, '[{"name":"a","largest":"1Gi"}]')).toBeNull();
+		expect(validateRowsText(f, '[{')).toMatch(/not valid JSON/);
+		expect(validateRowsText(f, '{}')).toMatch(/must be a list/);
+		expect(validateRowsText(f, '[{"name":"a"}]')).toBe('classes, row 1: largest is required.');
+		expect(validateRowsText(f, '[{"name":"a","largest":"1Gi","access_mode":"x"}]')).toMatch(/must be one of/);
+	});
+
+	it('maps the server validation text to fields', () => {
+		const f = fieldsOf(vol);
+		expect(fieldErrorsFrom('invalid config: /classes/1/name: minLength; /classes/0/largest: type', f).classes).toBe('Row 2: name cannot be empty. Row 1: largest has the wrong type.');
+		expect(fieldErrorsFrom('/: required classes, enabled', f)).toMatchObject({ classes: 'This is required.', enabled: 'This is required.' });
+		expect(fieldErrorsFrom('/nope: type', f)).toEqual({});
+		expect(fieldErrorsFrom(null, f)).toEqual({});
 	});
 });
