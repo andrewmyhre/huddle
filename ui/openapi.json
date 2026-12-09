@@ -3851,7 +3851,7 @@
           },
           "config": {
             "additionalProperties": {},
-            "description": "The stored public values. Empty while the deployment supplies the kind.",
+            "description": "The stored public values.",
             "type": "object"
           },
           "description": {
@@ -3907,8 +3907,8 @@
       "InstallIntegrationStatus": {
         "additionalProperties": false,
         "properties": {
-          "locked": {
-            "description": "True while the environment supplies the kind: a save is 409 until it is removed from the deployment.",
+          "env_ignored": {
+            "description": "True when the deployment also supplies a value for this kind and it is not used, because the stored value wins. Deleting the stored value returns to the deployment's.",
             "type": "boolean"
           },
           "reason": {
@@ -3916,19 +3916,18 @@
             "type": "string"
           },
           "source": {
-            "description": "Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (this page).",
+            "description": "Where the config in use (or refused) came from: seed (the deployment's environment, stored on the first start) or stored (set on this page).",
             "enum": [
-              "env",
+              "seed",
               "stored",
               ""
             ],
             "type": "string"
           },
           "state": {
-            "description": "not_configured: nothing supplied. set_by_deployment: the environment supplies a valid config and edits are refused. configured: the Admin's stored config is in use. invalid: what was supplied was refused; see reason.",
+            "description": "not_configured: nothing supplied. configured: a valid config is in use. invalid: what was supplied was refused; see reason.",
             "enum": [
               "not_configured",
-              "set_by_deployment",
               "configured",
               "invalid"
             ],
@@ -3937,7 +3936,7 @@
         },
         "required": [
           "state",
-          "locked"
+          "env_ignored"
         ],
         "type": "object"
       },
@@ -4139,8 +4138,12 @@
       "IntegrationGlobalStatus": {
         "additionalProperties": false,
         "properties": {
+          "env_ignored": {
+            "description": "True when the deployment also supplies a value for this kind and it is not used, because the stored value wins.",
+            "type": "boolean"
+          },
           "present": {
-            "description": "Whether any global config or secrets were supplied for the kind (by the deployment or on the install Integrations page).",
+            "description": "Whether any global config or secrets were supplied for the kind (seeded from the deployment or set on the install Integrations page).",
             "type": "boolean"
           },
           "reason": {
@@ -4148,12 +4151,21 @@
             "type": "string"
           },
           "source": {
-            "description": "Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (the Admin's Integrations page).",
+            "description": "Where the config in use (or refused) came from: seed (the deployment's environment, stored on the first start) or stored (the Admin's Integrations page). The stored value always wins.",
             "enum": [
-              "env",
+              "seed",
               "stored",
               ""
             ],
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When the stored value was last written. Only for the global Admin.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "Who last wrote the stored value: an Admin's id, or system:seed. Only for the global Admin.",
             "type": "string"
           },
           "valid": {
@@ -4256,7 +4268,7 @@
         "additionalProperties": false,
         "properties": {
           "level": {
-            "description": "global is deploy config (never stored or returned); org, project and user are stored per organization, project and person.",
+            "description": "global is the install-wide config (stored sealed, never returned; the deployment environment only seeds it); org, project and user are stored per organization, project and person.",
             "enum": [
               "global",
               "org",
@@ -12742,7 +12754,7 @@
     },
     "/api/v1/admin/integrations": {
       "get": {
-        "description": "For each registered kind that lists the global level: its schema, its status (not_configured, set_by_deployment, configured or invalid, with the properties and keywords an invalid config failed on) and the stored public values and the names of the stored secrets. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "description": "For each registered kind that lists the global level: its schema, its status (not_configured, configured or invalid, its source seed or stored, env_ignored, with the properties and keywords an invalid config failed on) and the stored public values and the names of the stored secrets. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The stored value wins: the deployment environment only seeds the first value, and DELETE returns to it.",
         "operationId": "list-install-integrations",
         "responses": {
           "200": {
@@ -12775,7 +12787,7 @@
     },
     "/api/v1/admin/integrations/github/manifest": {
       "post": {
-        "description": "Returns GitHub's new-App URL (carrying a one-time state bound to the caller, 30 minutes, single use) and the form field manifest, built from this deployment's public address (HUDDLE_PUBLIC_URL): webhook, callback and setup URLs, the permissions metadata read, contents write, pull_requests write, checks read, statuses read, issues write and administration read (never workflows), and the events pull_request, check_suite, check_run and repository. The browser POSTs the form to GitHub; GitHub redirects back to the callback. Optional organization names the GitHub organization that should own the App. 409 while the deployment supplies the GitHub config or has no public address. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "description": "Returns GitHub's new-App URL (carrying a one-time state bound to the caller, 30 minutes, single use) and the form field manifest, built from this deployment's public address (HUDDLE_PUBLIC_URL): webhook, callback and setup URLs, the permissions metadata read, contents write, pull_requests write, checks read, statuses read, issues write and administration read (never workflows), and the events pull_request, check_suite, check_run and repository. The browser POSTs the form to GitHub; GitHub redirects back to the callback. Optional organization names the GitHub organization that should own the App. 409 while the deployment has no public address. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The stored value wins: the deployment environment only seeds the first value, and DELETE returns to it.",
         "operationId": "start-github-app-manifest",
         "requestBody": {
           "content": {
@@ -12818,7 +12830,7 @@
     },
     "/api/v1/admin/integrations/github/manifest/callback": {
       "get": {
-        "description": "GitHub sends the Admin's browser here with a one-time code and the state ManifestStart issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400). The code is exchanged at GitHub for the App's id, slug, client id and secret, private key and webhook secret, which are stored as the install-level GitHub config (the id as a string of digits). Answers 303 to the Integrations page with ?github=\u003ccode\u003e (created, set_by_deployment, github_unavailable, app_invalid). Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "description": "GitHub sends the Admin's browser here with a one-time code and the state ManifestStart issued. The state must be unused, unexpired and issued to the signed-in caller (otherwise 400). The code is exchanged at GitHub for the App's id, slug, client id and secret, private key and webhook secret, which are stored as the install-level GitHub config (the id as a string of digits). Answers 303 to the Integrations page with ?github=\u003ccode\u003e (created, github_unavailable, app_invalid, replace_not_confirmed). Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The stored value wins: the deployment environment only seeds the first value, and DELETE returns to it.",
         "operationId": "github-app-manifest-callback",
         "parameters": [
           {
@@ -12913,7 +12925,7 @@
     },
     "/api/v1/admin/integrations/{kind}": {
       "delete": {
-        "description": "The kind then reads as not configured (or as set by the deployment, if the environment supplies it, which this never touches). Audited. 404 when nothing is stored; 409 while the deployment supplies the kind. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "description": "Removes the stored row. When the deployment environment supplied a valid value at startup, that value is stored again at once as the seed (audit action reset); otherwise the kind reads as not configured. Audited. 404 when nothing is stored. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The stored value wins: the deployment environment only seeds the first value, and DELETE returns to it.",
         "operationId": "delete-install-integration",
         "parameters": [
           {
@@ -12956,7 +12968,7 @@
         ]
       },
       "get": {
-        "description": "404 for a kind that is not registered or has no global level. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "description": "404 for a kind that is not registered or has no global level. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The stored value wins: the deployment environment only seeds the first value, and DELETE returns to it.",
         "operationId": "get-install-integration",
         "parameters": [
           {
@@ -12999,7 +13011,7 @@
         ]
       },
       "put": {
-        "description": "The request is {config, secrets}: replaces the stored public values and keeps any stored secret the request leaves out. The whole document is validated against the kind's global schema and the kind's own rules (422 names each property and keyword, never a value), sealed, stored and audited in the instance's audit (kind integration), then takes effect at once with no restart. 409 while the deployment supplies the kind. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The environment wins: while the deployment supplies a kind, a change is 409.",
+        "description": "The request is {config, secrets}: replaces the stored public values and keeps any stored secret the request leaves out. The whole document is validated against the kind's global schema and the kind's own rules (422 names each property and keyword, never a value), sealed, stored and audited in the instance's audit (kind integration), then takes effect at once with no restart. Global Admin only (InstallIntegrations); every token (project, organization and install) is refused. A secret is never returned: an answer says only which are set. The stored value wins: the deployment environment only seeds the first value, and DELETE returns to it.",
         "operationId": "set-install-integration",
         "parameters": [
           {

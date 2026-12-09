@@ -641,7 +641,7 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	for _, problem := range integrationGlobal.Problems() {
 		log.Warn("integration global config refused", zap.String("problem", problem))
 	}
-	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log).WithGlobal(integrationGlobal)
+	d.organizationIntegrations = server.NewOrganizationIntegrationsAPI(pool, box, integrationKinds, log).WithGlobal(integrationGlobal).WithAuthorizer(d.authorizer)
 	// The GitHub App install flow (IMM-2981) binds an installation to an
 	// organization; it reads the deployment's App from the github kind.
 	if i, err := integrationKinds.Get(integrations.KindGitHub); err == nil {

@@ -97,6 +97,7 @@ type InstallIntegration struct {
 	UpdatedBy         string
 	CreatedAt         pgtype.Timestamptz
 	UpdatedAt         pgtype.Timestamptz
+	Source            string
 }
 
 type InstallPermissionRule struct {

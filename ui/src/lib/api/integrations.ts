@@ -268,8 +268,9 @@ export function integrationErrorText(e: unknown, what = 'change'): string {
 
 /**
  * The install tier of an integration's config (IMM-3040): the global Admin sets a kind's deployment-wide values here instead of in the
- * environment. Secrets are write-only (an answer says only which are set). The environment wins: a kind it supplies has
- * status.locked and a save is 409.
+ * environment. Secrets are write-only (an answer says only which are set). The stored value wins (IMM-3150): the environment only
+ * seeds the first value, status.source says which wrote the row (seed or stored) and status.env_ignored says a differing
+ * environment value is not used.
  *
  *   GET    /api/v1/admin/integrations                       every kind that has an install-level config
  *   PUT    /api/v1/admin/integrations/{kind}                save it; takes effect at once, no restart
@@ -292,7 +293,7 @@ export async function setInstallIntegration(client: ApiClient = createApiClient(
 	return data;
 }
 
-/** DELETE /api/v1/admin/integrations/{kind} (InstallIntegrations: Patch): removes what this page stored; the kind reads as not configured. */
+/** DELETE /api/v1/admin/integrations/{kind} (InstallIntegrations: Patch): removes what this page stored; the environment's value is seeded again when there is one, else the kind reads as not configured. */
 export async function removeInstallIntegration(client: ApiClient = createApiClient(), kind: string): Promise<InstallIntegration> {
 	const { data, error, response } = await client.DELETE(INSTALL_INTEGRATION_PATH, { params: { path: { kind } } });
 	if (!response.ok || !data) throw fail(`DELETE ${installUrl(kind)}`, response, error);
@@ -302,7 +303,7 @@ export async function removeInstallIntegration(client: ApiClient = createApiClie
 /**
  * POST /api/v1/admin/integrations/github/manifest (InstallIntegrations: Patch): the form that creates the Huddle GitHub App on github.com
  * from this deployment's own address. The browser POSTs `fields` to `url`; GitHub brings it back to the server's callback, which stores
- * the App and redirects to the Integrations page with ?github=<code>. 409 while the deployment supplies the config or has no public address.
+ * the App and redirects to the Integrations page with ?github=<code>. 409 while the deployment has no public address.
  */
 export async function startGitHubManifest(client: ApiClient = createApiClient(), body: { organization?: string; name?: string; replace?: boolean } = {}): Promise<GitHubManifestForm> {
 	const { data, error, response } = await client.POST(GITHUB_MANIFEST_PATH, { body });
@@ -313,7 +314,6 @@ export async function startGitHubManifest(client: ApiClient = createApiClient(),
 /** What the Integrations page says for the ?github=<code> the manifest callback redirects with. */
 export const GITHUB_MANIFEST_MESSAGES: Record<string, { ok: boolean; text: string }> = {
 	created: { ok: true, text: 'The GitHub App was created and is ready to use. Organizations can now install it.' },
-	set_by_deployment: { ok: false, text: 'The deployment supplies the GitHub config, so the new App was not stored. Remove it from the deployment first, or delete the App on GitHub.' },
 	github_unavailable: { ok: false, text: 'GitHub could not be reached to finish creating the App, or refused the code. If the App now exists on GitHub, delete it there and start again.' },
 	replace_not_confirmed: { ok: false, text: 'An App was stored while you were creating this one, so nothing was replaced. Start again and confirm the replacement.' },
 	app_invalid: { ok: false, text: 'GitHub made the App but its answer was not usable, so nothing was stored. Delete the App on GitHub and start again.' }

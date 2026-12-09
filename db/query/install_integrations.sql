@@ -1,12 +1,12 @@
 -- name: ListInstallIntegrations :many
 -- The install tier's stored config of every kind (IMM-3040).
-SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at
+SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at, source
 FROM install_integrations
 ORDER BY kind;
 
 -- name: GetInstallIntegration :one
 -- No rows: the Admin has set nothing for that kind in the UI.
-SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at
+SELECT kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at, source
 FROM install_integrations
 WHERE kind = sqlc.arg(kind);
 
@@ -16,12 +16,24 @@ WHERE kind = sqlc.arg(kind);
 SELECT pg_advisory_xact_lock(hashtext('install_integrations:' || sqlc.arg(kind)::text)) IS NOT NULL AS locked;
 
 -- name: UpsertInstallIntegration :one
-INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by)
-VALUES (sqlc.arg(kind), sqlc.arg(config), sqlc.narg(secrets_ciphertext), sqlc.arg(secrets_version), sqlc.arg(updated_by))
+INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by, source)
+VALUES (sqlc.arg(kind), sqlc.arg(config), sqlc.narg(secrets_ciphertext), sqlc.arg(secrets_version), sqlc.arg(updated_by), sqlc.arg(source))
 ON CONFLICT (kind) DO UPDATE
 SET config = excluded.config, secrets_ciphertext = excluded.secrets_ciphertext,
-    secrets_version = excluded.secrets_version, updated_by = excluded.updated_by, updated_at = now()
-RETURNING kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at;
+    secrets_version = excluded.secrets_version, updated_by = excluded.updated_by, source = excluded.source, updated_at = now()
+RETURNING kind, config, secrets_ciphertext, secrets_version, updated_by, created_at, updated_at, source;
+
+-- name: SeedInstallIntegration :execrows
+-- The first start's seed from the environment: only when no row exists (zero
+-- rows affected means one does, and it wins).
+INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by, source)
+VALUES (sqlc.arg(kind), sqlc.arg(config), sqlc.narg(secrets_ciphertext), sqlc.arg(secrets_version), sqlc.arg(updated_by), 'seed')
+ON CONFLICT (kind) DO NOTHING;
+
+-- name: SettleLegacyInstallIntegration :execrows
+-- Keeps a pre-IMM-3150 row whose kind the environment does not supply: it
+-- becomes an ordinary stored row. Zero rows: it was already settled.
+UPDATE install_integrations SET source = 'ui' WHERE kind = sqlc.arg(kind) AND source = 'legacy';
 
 -- name: DeleteInstallIntegration :execrows
 DELETE FROM install_integrations WHERE kind = sqlc.arg(kind);

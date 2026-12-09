@@ -47,7 +47,7 @@ const github = (over: Partial<InstallIntegration> = {}): InstallIntegration => (
 	name: 'GitHub',
 	description: 'Connect GitHub.',
 	schema,
-	status: { state: 'not_configured', locked: false },
+	status: { state: 'not_configured', env_ignored: false },
 	config: {},
 	secrets_set: [],
 	can_create_app: true,
@@ -64,28 +64,30 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('install integrations (IMM-3040)', () => {
-	it('shows each state: not configured, set by the deployment (no edit), configured and invalid with its reason', async () => {
+	it('shows each state: not configured, seeded from the deployment (still editable), configured, env ignored and invalid with its reason', async () => {
 		listMock.mockResolvedValue([
 			github(),
-			github({ kind: 'slack', name: 'Slack', status: { state: 'set_by_deployment', source: 'env', locked: true } }),
-			github({ kind: 'google', name: 'Google', status: { state: 'configured', source: 'stored', locked: false }, config: { app_id: '9' }, secrets_set: ['webhook_secret'], updated_at: '2026-12-04T00:00:00Z' }),
-			github({ kind: 'email', name: 'Email', status: { state: 'invalid', source: 'stored', locked: false, reason: '/app_id: pattern' } })
+			github({ kind: 'slack', name: 'Slack', status: { state: 'configured', source: 'seed', env_ignored: false }, config: { app_id: '5' }, updated_at: '2026-12-04T00:00:00Z' }),
+			github({ kind: 'google', name: 'Google', status: { state: 'configured', source: 'stored', env_ignored: true }, config: { app_id: '9' }, secrets_set: ['webhook_secret'], updated_at: '2026-12-04T00:00:00Z' }),
+			github({ kind: 'email', name: 'Email', status: { state: 'invalid', source: 'stored', env_ignored: false, reason: '/app_id: pattern' } })
 		]);
 		render(AdminIntegrations);
 		expect((await screen.findByTestId('state-github')).textContent?.trim()).toBe('Not configured');
-		expect(screen.getByTestId('state-slack').textContent?.trim()).toBe('Set by the deployment');
+		expect(screen.getByTestId('state-slack').textContent?.trim()).toBe('Configured');
 		expect(screen.getByTestId('state-google').textContent?.trim()).toBe('Configured');
 		expect(screen.getByTestId('state-email').textContent?.trim()).toBe('Invalid');
 		expect(screen.getByTestId('reason-email').textContent).toContain('/app_id: pattern');
 		const slack = document.querySelector('[data-kind="slack"]') as HTMLElement;
-		expect(within(slack).getByTestId('locked-slack')).toBeTruthy();
-		expect(within(slack).queryByRole('button')).toBeNull();
+		expect(within(slack).getByTestId('seed-slack').textContent).toContain('at first start');
+		expect(within(slack).queryByTestId('env-ignored-slack')).toBeNull();
+		expect(within(slack).getByRole('button', { name: /Edit/ })).toBeTruthy();
 		const google = document.querySelector('[data-kind="google"]') as HTMLElement;
+		expect(within(google).getByTestId('env-ignored-google').textContent).toContain('it is not used');
 		expect(within(google).getByText('Set')).toBeTruthy();
 	});
 
 	it('saves the form, sending each secret once, and never shows it afterwards', async () => {
-		setMock.mockResolvedValue(github({ status: { state: 'configured', source: 'stored', locked: false }, config: { app_id: '42', app_slug: 'huddle' }, secrets_set: ['private_key', 'webhook_secret'] }));
+		setMock.mockResolvedValue(github({ status: { state: 'configured', source: 'stored', env_ignored: false }, config: { app_id: '42', app_slug: 'huddle' }, secrets_set: ['private_key', 'webhook_secret'] }));
 		render(AdminIntegrations);
 		await fireEvent.click(await screen.findByRole('button', { name: /Set up/ }));
 		await fireEvent.input(screen.getByLabelText('App ID'), { target: { value: '42' } });
@@ -127,7 +129,7 @@ describe('install integrations (IMM-3040)', () => {
 
 	it('asks for confirmation naming the stored App before replacing it, then sends replace', async () => {
 		manifestMock.mockResolvedValue({ url: 'https://github.com/settings/apps/new?state=s3', method: 'POST', fields: { manifest: '{}' }, state: 's3', expires_at: '2026-12-04T12:30:00Z' });
-		listMock.mockResolvedValue([github({ status: { state: 'configured', source: 'stored', locked: false }, config: { app_id: '4242', app_slug: 'huddle-old' }, updated_at: '2026-12-04T00:00:00Z' })]);
+		listMock.mockResolvedValue([github({ status: { state: 'configured', source: 'stored', env_ignored: false }, config: { app_id: '4242', app_slug: 'huddle-old' }, updated_at: '2026-12-04T00:00:00Z' })]);
 		render(AdminIntegrations);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Create GitHub App' }));
 		const dialog = await screen.findByRole('alertdialog');
@@ -150,11 +152,12 @@ describe('install integrations (IMM-3040)', () => {
 		expect(manifestMock).toHaveBeenCalledWith(undefined, { organization: 'acme-inc' });
 	});
 
-	it('does not offer Create GitHub App while the deployment supplies GitHub', async () => {
-		listMock.mockResolvedValue([github({ status: { state: 'set_by_deployment', source: 'env', locked: true } })]);
+	it('still offers Create GitHub App and Edit while the deployment seeded GitHub', async () => {
+		listMock.mockResolvedValue([github({ status: { state: 'configured', source: 'seed', env_ignored: false }, config: { app_id: '1' }, updated_at: '2026-12-04T00:00:00Z' })]);
 		render(AdminIntegrations);
-		await screen.findByTestId('locked-github');
-		expect(screen.queryByRole('button', { name: 'Create GitHub App' })).toBeNull();
+		await screen.findByTestId('seed-github');
+		expect(screen.getByRole('button', { name: 'Create GitHub App' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /Edit/ })).toBeTruthy();
 	});
 
 	it('says why creating the App was refused (409) and posts nothing', async () => {
@@ -177,7 +180,7 @@ describe('install integrations (IMM-3040)', () => {
 	});
 
 	it('removes the stored settings after a confirmation', async () => {
-		listMock.mockResolvedValue([github({ status: { state: 'configured', source: 'stored', locked: false }, config: { app_id: '1' }, updated_at: '2026-12-04T00:00:00Z' })]);
+		listMock.mockResolvedValue([github({ status: { state: 'configured', source: 'stored', env_ignored: false }, config: { app_id: '1' }, updated_at: '2026-12-04T00:00:00Z' })]);
 		removeMock.mockResolvedValue(github());
 		render(AdminIntegrations);
 		await fireEvent.click(await screen.findByRole('button', { name: /Remove/ }));
