@@ -340,3 +340,29 @@ steps:
 		t.Fatalf("problems %v", probs)
 	}
 }
+
+// An export of a step whose callee was deleted has no workflow field, and
+// importing it is accepted as the API accepts it, not rejected for an empty name.
+func TestWorkflowExportOfADeletedCalleeImportsWithoutAnEmptyName(t *testing.T) {
+	w, steps, links, _ := yamlFixture()
+	for i := range steps {
+		steps[i].Kind = kindSubWorkflow
+		steps[i].CallWorkflowID = pgtype.UUID{}
+		steps[i].Answers, steps[i].Prompt, steps[i].SkillName, steps[i].ProfileName = nil, "", "", ""
+		break
+	}
+	links = nil
+	data, err := ExportWorkflowYAML(w, steps[:1], links, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "workflow:") {
+		t.Fatalf("export names a callee:\n%s", data)
+	}
+	// The API allows a called-workflow-less step (a deleted callee leaves
+	// null, and the graph warns missing_workflow), so the file is accepted.
+	if _, probs := ImportWorkflowYAML(data); len(probs) != 0 {
+		t.Fatalf("problems %v", probs)
+	}
+}
+}

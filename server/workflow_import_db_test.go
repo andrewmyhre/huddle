@@ -161,8 +161,8 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 		t.Fatal(err, probs)
 	}
 	plan.Steps[3].In.Name = plan.Steps[0].In.Name
-	if _, err := (pgWorkflowStore{pool: pool, Queries: q}).Import(ctx, *plan); err == nil {
-		t.Fatal("a duplicate step name was imported")
+	if _, err := (pgWorkflowStore{pool: pool, Queries: q}).Import(ctx, *plan); !errors.Is(err, errStepNameTaken) {
+		t.Fatalf("a duplicate step name: %v", err)
 	}
 	// A name the organization has is reported as taken, with nothing else written.
 	plan.Workflow.Name = "helper"

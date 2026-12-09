@@ -105,6 +105,9 @@ func (s pgWorkflowStore) Import(ctx context.Context, p importPlan) (sqlc.Workflo
 		if _, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: wf, OrganizationID: org,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
 			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), CreatedBy: p.Actor}); err != nil {
+			if isUniqueViolation(err) {
+				return out, errStepNameTaken
+			}
 			return out, err
 		}
 		for i, a := range in.Answers {
@@ -377,6 +380,11 @@ func (a *WorkflowAPI) Import(ctx context.Context, in *ImportWorkflowInput) (*Wor
 			return nil, importProblems(probs)
 		}
 		w, err := a.store.Import(ctx, *plan)
+		if errors.Is(err, errStepNameTaken) {
+			// The file's names were checked unique, so this is a step name
+			// the database folds differently: report it as the file's problem.
+			return nil, importProblems([]Problem{{Path: "steps", Message: "two steps have the same name once the database compares them"}})
+		}
 		if errors.Is(err, errWorkflowNameTaken) {
 			continue
 		}

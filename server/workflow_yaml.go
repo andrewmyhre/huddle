@@ -344,7 +344,7 @@ func marshalDoc(doc WorkflowDoc) ([]byte, error) {
 // ---- import ----
 
 // maxWorkflowYAMLBytes bounds a file before it is parsed.
-const maxWorkflowYAMLBytes = 2 << 20
+const maxWorkflowYAMLBytes = 1 << 20
 
 // ImportWorkflowYAML parses and validates a file. On success the problems are
 // nil and the document is normalized (trimmed names, kind set, for_each
@@ -352,7 +352,7 @@ const maxWorkflowYAMLBytes = 2 << 20
 // found is returned, in file order where the check allows.
 func ImportWorkflowYAML(data []byte) (*WorkflowDoc, []Problem) {
 	if len(data) > maxWorkflowYAMLBytes {
-		return nil, []Problem{{Message: "the file is larger than 2 MiB"}}
+		return nil, []Problem{{Message: "the file is larger than 1 MiB"}}
 	}
 	var root yaml.Node
 	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&root); err != nil {
