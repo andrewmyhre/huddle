@@ -28,3 +28,11 @@ filesGuardName: ""
 # How the netpols policy's message names the provider ("llama-swap", or
 # "dev llama-swap").
 providerEndpointLabel: llama-swap
+
+# The storage classes a project volume claim (project-<uuid>-vol-<name>) may
+# use. Both claim admission policies allow exactly these, and the list is
+# published in the huddle-go-platform ConfigMap so the API can mark a class
+# admitted and refuse a volumes config naming any other (IMM-3146). To admit
+# another class, add it here and sync the platform; also add it to the API's
+# HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES and the volumes global config.
+projectVolumeClasses: [longhorn]

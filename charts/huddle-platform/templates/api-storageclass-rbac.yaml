@@ -1,6 +1,8 @@
 # StorageClass read (IMM-2965, epic IMM-2955): a one-rule ClusterRole for the
-# API's own ServiceAccount: get on storageclasses, nothing else (no list, no
-# watch, no write verb, no other resource). StorageClasses are cluster-scoped,
+# API's own ServiceAccount: get and list on storageclasses, nothing else (no
+# watch, no write verb, no other resource). list (IMM-3146) is for the admin's
+# class picker, which shows every class the cluster has; without it the API
+# answers only the classes named in HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES. StorageClasses are cluster-scoped,
 # so a namespaced Role cannot grant it.
 #
 # At startup the API reads its Claude auth storage class
@@ -23,7 +25,7 @@ metadata:
 rules:
   - apiGroups: [storage.k8s.io]
     resources: [storageclasses]
-    verbs: [get]
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

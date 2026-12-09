@@ -395,11 +395,13 @@ spec:
     - name: repoClaim
       expression: "variables.claim.metadata.name.matches('^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-repos$')"
     # The storage classes a project volume may use (IMM-3027), a list here
-    # because the API's own account cannot be trusted to supply it. To allow
-    # another class, add it here, re-deploy this policy with the chart (README.md) and add it
-    # to HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES.
+    # because the API's own account cannot be trusted to supply it. It is the
+    # chart value projectVolumeClasses (IMM-3146), also published to the API in
+    # the huddle-go-platform ConfigMap. To allow another class, add it to that
+    # value, sync the platform chart and add it to
+    # HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES (docs/install.md).
     - name: allowedVolumeClasses
-      expression: "['longhorn']"
+      expression: "[{{ include "huddle-platform.projectVolumeClassesCEL" . }}]"
   validations:
     # Two shapes of claim, nothing else: a project's (project-<uuid>-files or
     # -sessions, labelled huddle-go/project=<uuid>) and a Claude subscription's

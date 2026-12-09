@@ -568,6 +568,67 @@
         ],
         "type": "object"
       },
+      "AdminStorageClass": {
+        "additionalProperties": false,
+        "properties": {
+          "admitted": {
+            "description": "Whether the platform's admission policy accepts a project volume claim of this class.",
+            "type": "boolean"
+          },
+          "binding_mode": {
+            "description": "Immediate or WaitForFirstConsumer.",
+            "type": "string"
+          },
+          "default": {
+            "description": "Whether it is the cluster's default class.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provisioner": {
+            "description": "The storage driver behind the class, such as driver.longhorn.io.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the class is not admitted; empty when it is.",
+            "type": "string"
+          },
+          "reclaim_policy": {
+            "description": "Delete or Retain: what happens to the data when a claim is deleted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "provisioner",
+          "reclaim_policy",
+          "binding_mode",
+          "default",
+          "admitted",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AdminStorageClassesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "classes": {
+            "description": "Every StorageClass of the cluster, by name.",
+            "items": {
+              "$ref": "#/components/schemas/AdminStorageClass"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "classes"
+        ],
+        "type": "object"
+      },
       "AdminUser": {
         "additionalProperties": false,
         "properties": {
@@ -12678,6 +12739,39 @@
           }
         },
         "summary": "Finish creating the Huddle GitHub App (the manifest's redirect URL)",
+        "tags": [
+          "admin",
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/volumes/storage-classes": {
+      "get": {
+        "description": "Global Admin only (Organizations: Read, checked globally). Every StorageClass the cluster has, with its provisioner, reclaim policy, binding mode and whether it is the default, and admitted: whether the platform's admission policy accepts a project volume claim of that class (the projectVolumeClasses value of the huddle-platform chart). A class that is not admitted carries a reason, and a volumes config naming it is refused at save. 502 when the cluster cannot be asked. Where the platform does not publish its list (an older platform) only longhorn is taken as admitted, and the reason says so.",
+        "operationId": "list-admin-volume-storage-classes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminStorageClassesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the cluster's storage classes and which the platform admits for volumes",
         "tags": [
           "admin",
           "integrations"

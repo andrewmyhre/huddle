@@ -201,6 +201,9 @@ type deps struct {
 	// users is the user directory (IMM-2202): names, and emails for an
 	// admin in scope, for subjects. nil without a database.
 	users *server.UserAPI
+	// adminVolumeClasses lists the cluster's StorageClasses for the volumes
+	// pickers (IMM-3146); nil while the volumes kind is not built.
+	adminVolumeClasses *server.AdminVolumeClassesAPI
 	// adminUsers is the Admin's user list and block routes (IMM-2256).
 	adminUsers *server.AdminUserAPI
 	// directory is the Admin's read-only directory of organizations,
@@ -314,6 +317,7 @@ func registerRoutes(router *server.Router, d deps) error {
 		{d.projectFiles != nil, func() error { return registerProjectFileLink(router, d.projectFiles) }},
 		{d.projectFiles != nil, func() error { return registerProjectFileView(router, d.projectFiles) }},
 		{d.users != nil, func() error { return registerUsers(router, d.users) }},
+		{d.adminVolumeClasses != nil, func() error { return registerAdminVolumeClasses(router, d.adminVolumeClasses) }},
 		{d.adminUsers != nil, func() error { return registerAdminUsers(router, d.adminUsers) }},
 		{d.directory != nil, func() error { return registerDirectory(router, d.directory) }},
 		{d.userSettings != nil, func() error { return registerUserSettings(router, d.userSettings) }},
@@ -725,6 +729,17 @@ func registerAdmin(router *server.Router, a *server.AdminAPI) error {
 		Tags:        []string{"admin"},
 		Permission:  adminOrganizationsRead,
 	}, a.ListOrganizations)
+}
+
+// registerAdminVolumeClasses registers the cluster StorageClass list (IMM-3146).
+func registerAdminVolumeClasses(router *server.Router, a *server.AdminVolumeClassesAPI) error {
+	return server.Register(router, server.Operation{
+		OperationID: "list-admin-volume-storage-classes", Method: http.MethodGet, Path: server.AdminVolumeStorageClassesPath,
+		Summary:     "List the cluster's storage classes and which the platform admits for volumes",
+		Description: "Global Admin only (Organizations: Read, checked globally). Every StorageClass the cluster has, with its provisioner, reclaim policy, binding mode and whether it is the default, and admitted: whether the platform's admission policy accepts a project volume claim of that class (the projectVolumeClasses value of the huddle-platform chart). A class that is not admitted carries a reason, and a volumes config naming it is refused at save. 502 when the cluster cannot be asked. Where the platform does not publish its list (an older platform) only longhorn is taken as admitted, and the reason says so.",
+		Tags:        []string{"admin", "integrations"},
+		Permission:  adminOrganizationsRead,
+	}, a.List)
 }
 
 // adminOrganizationLimitsPatch is what setting an organization's project
