@@ -2,9 +2,10 @@ import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { WorkflowStepLink } from '$lib/api/workflowLinks';
 
 /**
- * The geometry of the workflow canvas (IMM-3038). Cards have a fixed layout so every node's place is
- * computed, never measured: the SVG links, the drop test of a link drag and the tests all use these numbers.
- * Units are world pixels (before zoom).
+ * The card layout of the workflow canvas (IMM-3038). Cards have a fixed layout, so the place of each handle on a
+ * card is known without measuring it. Pan, zoom, dragging, hit tests and handle positions belong to Svelte Flow
+ * (IMM-3168); what is left here is the card layout, the automatic layout of unplaced steps and the routing of a
+ * link around the cards. Units are world pixels (before zoom).
  */
 export const CARD_W = 264;
 export const HEAD_H = 52;
@@ -13,19 +14,27 @@ export const OUT_H = 44;
 export const WARN_H = 24;
 export const GAP_X = 120;
 export const GAP_Y = 40;
-/** A link drag lands on an input node within this many world pixels of its centre (the node's 44px touch target is larger than the dot). */
+/** A link drag lands on a handle within this many world pixels of its centre (at least 44 screen pixels, see `dropRadius`). */
 export const DROP_R = 30;
 /** The implicit Start node (IMM-3042): one output, linked to the first step. It has no row in the database. */
 export const START_W = 88;
 export const START_H = 44;
 /** The id the Start node answers to as the source of a link drag. */
 export const START_ID = '__start';
+/** The ids of the handles on a card: its one input, and the Any output (a declared answer's handle is its answer id). The Start node's one output has its own. */
+export const IN_HANDLE = 'in';
+export const ANY_HANDLE = 'any';
+export const START_HANDLE = 'out';
 /** How far a link runs straight out of an output, and straight in to an input, before it may bend. */
 export const STUB = 24;
 /** The clear space a link keeps from a card when it goes around one. */
 export const ROUTE_MARGIN = 24;
 export const MIN_ZOOM = 0.25;
 export const MAX_ZOOM = 2;
+/** The reach of a link-end handle: 44 screen pixels across at any zoom, never under 44 world pixels. */
+export const HANDLE_SIZE = 44;
+/** How far a link-end handle sits out from its node. */
+export const HANDLE_OFFSET = 28;
 
 export interface Point {
 	x: number;
@@ -39,11 +48,11 @@ export function cardHeight(s: Pick<WorkflowStep, 'answers'>, warnings: number): 
 	return HEAD_H + BODY_H + outputRows(s) * OUT_H + warnings * WARN_H;
 }
 
-/** The input node: left edge, in the head. */
-export const inputNode = (at: Point): Point => ({ x: at.x, y: at.y + HEAD_H / 2 });
+/** Where a card's input handle sits, down from the card's top: the middle of its head. */
+export const INPUT_Y = HEAD_H / 2;
 
-/** The output node of row `row` (0 is the first declared answer; Any is the last row): right edge. */
-export const outputNode = (at: Point, row: number): Point => ({ x: at.x + CARD_W, y: at.y + HEAD_H + BODY_H + row * OUT_H + OUT_H / 2 });
+/** Where the output handle of row `row` sits, down from the card's top (0 is the first declared answer; Any is the last row). */
+export const outputY = (row: number): number => HEAD_H + BODY_H + row * OUT_H + OUT_H / 2;
 
 /** The row of an output: a declared answer's index, or the last row for Any (answerID null). */
 export function outputRow(s: Pick<WorkflowStep, 'answers'>, answerID: string | null): number {
@@ -64,13 +73,10 @@ export interface Rect {
 export const cardRect = (s: Pick<WorkflowStep, 'answers'>, at: Point, warnings: number): Rect => ({ x: at.x, y: at.y, w: CARD_W, h: cardHeight(s, warnings) });
 
 /** Where the Start node goes when no place was saved: left of the first step, level with its input node. */
-export const defaultStartAt = (firstAt: Point | undefined): Point => (firstAt ? { x: firstAt.x - START_W - STUB * 2 - 24, y: firstAt.y + HEAD_H / 2 - START_H / 2 } : { x: 0, y: 0 });
+export const defaultStartAt = (firstAt: Point | undefined): Point => (firstAt ? { x: firstAt.x - START_W - STUB * 2 - 24, y: firstAt.y + INPUT_Y - START_H / 2 } : { x: 0, y: 0 });
 
-/** The Start node's output: right edge, middle. */
-export const startOutput = (at: Point): Point => ({ x: at.x + START_W, y: at.y + START_H / 2 });
-
-/** Where a step created at a canvas point goes: its input node lands on the point. */
-export const placeAt = (p: Point): Point => ({ x: p.x, y: p.y - HEAD_H / 2 });
+/** Where a step created at a canvas point goes: its input handle lands on the point. */
+export const placeAt = (p: Point): Point => ({ x: p.x, y: p.y - INPUT_Y });
 
 /** Does the segment a-b (axis-aligned) pass through the open inside of `r`? Touching an edge does not count. */
 export function segmentHits(a: Point, b: Point, r: Rect): boolean {
@@ -135,7 +141,21 @@ export function route(a: Point, b: Point, obstacles: Rect[] = []): Point[] {
 	return clean.reduce((best, p) => (pathLength(p) < pathLength(best) ? p : best));
 }
 
-export const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+/** The radius within which a dropped link lands on a handle: DROP_R world pixels, and at least 44 screen pixels at any zoom. */
+export const dropRadius = (zoom: number): number => Math.max(DROP_R, 44 / zoom);
+
+/** The size of a link-end handle's hit box in world pixels: 44 screen pixels across at any zoom, never smaller than 44 world pixels. */
+export const handleReach = (zoom: number): number => Math.max(HANDLE_SIZE, HANDLE_SIZE / zoom);
+
+/**
+ * The hit sizes of the two end handles of a link whose handles sit `gap` world pixels apart. Ends closer than one
+ * reach: the target keeps its whole reach and the source gets what is left, so it cannot steal the target.
+ */
+export function anchorSizes(gap: number, zoom: number): { source: number; target: number } {
+	const target = handleReach(zoom);
+	const r = target / 2;
+	return { source: gap >= target ? target : 2 * Math.max(0, gap - r), target };
+}
 
 /**
  * Where each step goes. A step with a saved place keeps it. The rest are laid out in columns by their

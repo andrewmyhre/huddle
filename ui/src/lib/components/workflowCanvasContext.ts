@@ -1,0 +1,61 @@
+import { getContext, setContext } from 'svelte';
+import type { Node } from '@xyflow/svelte';
+import type { WorkflowStep } from '$lib/api/workflowSteps';
+import type { Rect } from '$lib/workflowCanvas';
+
+/**
+ * What the canvas hands to its Svelte Flow node and edge components (IMM-3168). The writes, the dialogs and the
+ * state behind them stay in `WorkflowCanvas.svelte`; a node or an edge reads them from this context, so Svelte Flow's
+ * node `data` carries only what is drawn.
+ */
+export interface CanvasContext {
+	readonly canManage: boolean;
+	readonly busy: boolean;
+	/** The output whose remove control is shown (`stepID:answerID`). */
+	readonly revealed: string | null;
+	/** The answer just added, whose output handle is highlighted for a few seconds. */
+	readonly freshAnswer: string | null;
+	/** The link whose end handles are shown: the one dragged, then the selected one, then the one under the mouse. */
+	readonly handleLink: string | null;
+	readonly selectedLink: string | null;
+	readonly zoom: number;
+	endsRun(stepID: string, answerID: string | null): boolean;
+	anyLinked(stepID: string): boolean;
+	reveal(key: string | null): void;
+	tapRemove(e: MouseEvent, step: WorkflowStep, answerID: string): void;
+	rename(step: WorkflowStep, input: HTMLInputElement): void;
+	openPrompt(step: WorkflowStep): void;
+	openOutput(step: WorkflowStep, answerID: string | null): void;
+	/** A click on an output handle: a tap opens its dialog, but the click that ends a link drag does not. */
+	tapOutput(step: WorkflowStep, answerID: string | null): void;
+	openNewAnswer(step: WorkflowStep): void;
+	askDelete(step: WorkflowStep): void;
+	selectLink(id: string): void;
+	hoverLink(id: string | null): void;
+	removeLink(id: string): void;
+}
+
+const KEY = Symbol('workflow-graph');
+export const setCanvasContext = (c: CanvasContext) => setContext(KEY, c);
+export const getCanvasContext = () => getContext<CanvasContext>(KEY);
+
+export interface StepNodeData extends Record<string, unknown> {
+	step: WorkflowStep;
+	/** The step's place in the order, for the name field's label. */
+	index: number;
+	warnings: string[];
+}
+export type StepFlowNode = Node<StepNodeData, 'step'>;
+export type StartFlowNode = Node<Record<string, unknown>, 'start'>;
+
+export interface LinkEdgeData extends Record<string, unknown> {
+	/** The output's name and the step's, for the accessible name of the link and of its handles. */
+	label: string;
+	toName: string;
+	/** Every card's rectangle and Start's: what the route keeps clear of. */
+	obstacles: Rect[];
+	/** The link from Start has no source handle to move. */
+	start: boolean;
+	/** The link's mid point is drawn by the edge from its own route. */
+	canManage: boolean;
+}

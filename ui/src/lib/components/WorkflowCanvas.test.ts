@@ -1,12 +1,26 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import WorkflowCanvas from './WorkflowCanvas.svelte';
 import { ApiError } from '$lib/api';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 
-// The canvas graph editor (IMM-3038). The registries are replaced; a viewport has no size under happy-dom, so
-// the view stays at pan 0, zoom 1 and a client point is a world point. Node places are read from data-cx/data-cy.
+// The canvas graph editor (IMM-3038), on Svelte Flow (IMM-3168). The registries are replaced. Svelte Flow draws the
+// nodes and edges under happy-dom once it can measure them, which happy-dom cannot: a narrow stub below measures every
+// element at a fixed size (and so puts every handle at one point, which is fine: the tests read what is drawn and
+// what is written, never where). A drag cannot be performed under happy-dom either (Svelte Flow's drag and its
+// connection line read layout), so the canvas's handlers are called with the arguments Svelte Flow gives them: the
+// mock of SvelteFlow below keeps the props the canvas passed it.
+
+const flowSpy = vi.hoisted(() => ({ props: null as Record<string, any> | null }));
+vi.mock('@xyflow/svelte', async () => {
+	const actual = await vi.importActual<typeof import('@xyflow/svelte')>('@xyflow/svelte');
+	const SvelteFlow = (anchor: unknown, props: Record<string, any>) => {
+		flowSpy.props = props;
+		return (actual.SvelteFlow as any)(anchor, props);
+	};
+	return { ...actual, SvelteFlow };
+});
 
 // The ceiling read (IMM-3094) is the Admin's: anyone else gets no hint, and a test must not reach the network.
 vi.mock('$lib/api', async (importOriginal) => {
@@ -23,11 +37,34 @@ vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	return { ...actual, workflowLinksRegistry: vi.fn() };
 });
 
+/** Svelte Flow measures a node when its ResizeObserver fires and the element has a size; happy-dom has neither. */
+class MeasuringResizeObserver {
+	constructor(private cb: ResizeObserverCallback) {}
+	observe(el: Element) {
+		this.cb([{ target: el } as ResizeObserverEntry], this as unknown as ResizeObserver);
+	}
+	unobserve() {}
+	disconnect() {}
+}
+const sizeOf = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+const sizeOfH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+beforeAll(() => {
+	vi.stubGlobal('ResizeObserver', MeasuringResizeObserver);
+	Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 100 });
+	Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 100 });
+});
+afterAll(() => {
+	vi.unstubAllGlobals();
+	if (sizeOf) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', sizeOf);
+	else delete (HTMLElement.prototype as any).offsetWidth;
+	if (sizeOfH) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', sizeOfH);
+	else delete (HTMLElement.prototype as any).offsetHeight;
+});
+
 const stepsMock = vi.mocked(workflowStepsRegistry);
 const linksMock = vi.mocked(workflowLinksRegistry);
 const ORG = '33333333-3333-4333-8333-333333333333';
 const WF = '11111111-1111-4111-8111-111111111111';
-
 const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
 	({
 		id: 's1',
@@ -75,24 +112,43 @@ const node = (selector: string) => {
 	expect(el).toBeTruthy();
 	return el;
 };
-const at = (el: HTMLElement) => ({ clientX: Number(el.dataset.cx), clientY: Number(el.dataset.cy), pointerId: 1 });
-/** Drag from `from` to a point on the canvas. */
-async function dragTo(from: HTMLElement, to: { clientX: number; clientY: number }) {
-	const canvas = screen.getByTestId('graph');
-	await fireEvent.pointerDown(from, at(from));
-	await fireEvent.pointerMove(canvas, { ...to, pointerId: 1 });
-	await fireEvent.pointerUp(canvas, { ...to, pointerId: 1 });
-}
 const problem = (status: number, detail?: string) => new ApiError(status, 'x', detail ? { type: 'about:blank', detail } : undefined);
+
+// ---- what Svelte Flow does, as the canvas sees it ----------------------------------------------------------------
+const flow = () => flowSpy.props as Record<string, any>;
+const flowNode = (id: string) => (flow().nodes as any[]).find((n) => n.id === id);
+const flowEdge = (id: string) => (flow().edges as any[]).find((e) => e.id === id);
+const mouse = (target?: Element) => ({ target: target ?? null }) as unknown as MouseEvent;
+/** A drop on an input handle: Svelte Flow calls onbeforeconnect with the connection, and the canvas makes the write itself. */
+const connect = (source: string, sourceHandle: string, target: string) => flow().onbeforeconnect({ source, sourceHandle, target, targetHandle: 'in' });
+/** A drag from an output ended on nothing (or on a card, with `over`): Svelte Flow reports the end. */
+const dropOnEmpty = (nodeId: string, handleId: string, x: number, y: number, over?: Element) => {
+	flow().onconnectstart?.(mouse(), { nodeId, handleId, handleType: 'source' });
+	flow().onconnectend(mouse(over), { isValid: false, toHandle: null, toNode: null, fromHandle: { nodeId, id: handleId, type: 'source' }, to: { x, y } });
+};
+const select = async () => await fireEvent.click(screen.getByRole('button', { name: 'Link from done of Code to Check' }));
+/** Drag an end of a link and drop it on a handle (or on nothing, when `to` is a point). */
+function dragEnd(linkId: string, end: 'source' | 'target', to: { source: string; sourceHandle: string; target: string } | { x: number; y: number }, over?: Element) {
+	const old = flowEdge(linkId);
+	flow().onreconnectstart(mouse(), old, end);
+	if ('x' in to) {
+		flow().onconnectend(mouse(over), { isValid: false, toHandle: null, toNode: null, fromHandle: { nodeId: end === 'target' ? old.source : old.target, id: end === 'target' ? old.sourceHandle : old.targetHandle, type: end === 'target' ? 'source' : 'target' }, to });
+		flow().onreconnectend(mouse(over), old, end === 'target' ? 'source' : 'target', { isValid: false, toHandle: null, toNode: null, to });
+	} else {
+		flow().onbeforereconnect({ ...old, ...to, targetHandle: 'in' }, old);
+		flow().onreconnectend(mouse(), old, end === 'target' ? 'source' : 'target', { isValid: true, toHandle: {}, toNode: {}, to: { x: 0, y: 0 } });
+	}
+}
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	linkList = [];
+	flowSpy.props = null;
 });
 afterEach(cleanup);
 
 describe('rendering', () => {
-	it('draws a card per step with its name, prompt preview, an input node, an output per answer and Any last, and a link as a curve', async () => {
+	it('draws a card per step with its name, prompt preview, an input handle, an output per answer and Any last, and a link as a line', async () => {
 		linkList = [linkRow({})];
 		stub();
 		mount(true);
@@ -102,12 +158,35 @@ describe('rendering', () => {
 		const outs = [...document.querySelectorAll('[data-card="s1"] [data-node="out"]')].map((n) => (n as HTMLElement).dataset.answer);
 		expect(outs).toEqual(['a-done', 'a-stuck', 'any']);
 		expect(document.querySelectorAll('[data-node="in"][data-step="s2"]').length).toBe(1);
-		expect(document.querySelectorAll('[data-link="l1"]').length).toBe(1);
+		await waitFor(() => expect(document.querySelectorAll('[data-link="l1"]').length).toBe(1));
 		// The Start node replaces the first step's chip and Make first; it is linked to the first step.
 		expect(document.querySelectorAll('[data-start]').length).toBe(1);
-		expect(document.querySelectorAll('[data-link="start"]').length).toBe(1);
+		expect(document.querySelectorAll('[data-link="edge-start"]').length).toBe(1);
 		expect(screen.queryByRole('button', { name: /^Make first/ })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Output Any of Code' })).toBeTruthy();
+	});
+
+	it('builds the flow from Svelte Flow node and edge types: a card per step, a link per linked output', async () => {
+		linkList = [linkRow({}), linkRow({ id: 'l2', answer_id: null, to_step_id: 's2' })];
+		stub();
+		mount(true);
+		await ready();
+		expect(flow().nodes.map((n: any) => [n.id, n.type])).toEqual([['__start', 'start'], ['s1', 'step'], ['s2', 'step']]);
+		expect(flow().edges.map((e: any) => [e.id, e.source, e.sourceHandle, e.target, e.targetHandle, e.type])).toEqual([
+			['edge-start', '__start', 'out', 's1', 'in', 'link'],
+			['l1', 's1', 'a-done', 's2', 'in', 'link'],
+			['l2', 's1', 'any', 's2', 'in', 'link']
+		]);
+		// Only the handle starts a move, so the rest of a card stays selectable.
+		expect(flowNode('s1').dragHandle).toBe('.handle');
+	});
+
+	it('keeps the theme: no dot grid, and the editor is a surface with a light border', async () => {
+		stub();
+		mount(true);
+		const canvas = await ready();
+		expect(canvas.querySelector('.svelte-flow__background')).toBeNull();
+		expect(canvas.querySelector('.svelte-flow__minimap, .svelte-flow__controls')).toBeNull();
 	});
 
 	it('shows the server’s warnings on the card they are about', async () => {
@@ -120,12 +199,12 @@ describe('rendering', () => {
 
 	it('lays out unplaced steps by depth from the first step, and never moves a placed one', async () => {
 		linkList = [linkRow({})];
-		stub({ list: vi.fn(async () => [step({ canvas_x: null, canvas_y: null }), step({ id: 's2', name: 'Check', answers: [], position: 1, canvas_x: null, canvas_y: null })]) });
+		stub({ list: vi.fn(async () => [step({ canvas_x: null, canvas_y: null }), step({ id: 's2', name: 'Check', answers: [], position: 1, canvas_x: null, canvas_y: null }), step({ id: 's3', name: 'Placed', answers: [], position: 2, canvas_x: 5, canvas_y: 7 })]) });
 		mount(false);
 		await ready();
-		const x = (id: string) => parseFloat((document.querySelector(`[data-card="${id}"]`) as HTMLElement).style.left);
-		expect(x('s1')).toBe(0);
-		expect(x('s2')).toBeGreaterThan(x('s1'));
+		expect(flowNode('s1').position.x).toBe(0);
+		expect(flowNode('s2').position.x).toBeGreaterThan(flowNode('s1').position.x);
+		expect(flowNode('s3').position).toEqual({ x: 5, y: 7 });
 	});
 });
 
@@ -167,7 +246,7 @@ describe('answers', () => {
 		expect(node('[data-answer="a-done"]').classList.contains('fresh')).toBe(false);
 	});
 
-	it('the new-answer note says where an unlinked answer goes: Any\u2019s target, or the end when Any is unlinked', async () => {
+	it('the new-answer note says where an unlinked answer goes: Any’s target, or the end when Any is unlinked', async () => {
 		linkList = [];
 		stub();
 		mount(true);
@@ -188,9 +267,7 @@ describe('answers', () => {
 		stub();
 		mount(true);
 		await ready();
-		const out = node('[data-answer="a-done"]');
-		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
+		await fireEvent.click(node('[data-answer="a-done"]'));
 		expect(screen.getByLabelText(/Next step/)).toBeTruthy();
 	});
 
@@ -198,23 +275,37 @@ describe('answers', () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		const out = node('[data-answer="a-done"]');
-		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
+		await fireEvent.click(node('[data-answer="a-done"]'));
 		expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('done');
 		expect((screen.getByLabelText(/^Condition/) as HTMLTextAreaElement).value).toBe('when the change is finished');
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove answer' }));
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { answers: [{ id: 'a-stuck', label: 'stuck' }] }));
 	});
 
+	it('the Enter key on an output opens the same dialog', async () => {
+		stub();
+		mount(true);
+		await ready();
+		await fireEvent.keyDown(screen.getByRole('button', { name: 'Output done of Code' }), { key: 'Enter' });
+		expect(screen.getByRole('alertdialog', { name: 'Answer done of Code' })).toBeTruthy();
+	});
+
+	it('a click that ends a link drag is not a tap: it opens no dialog', async () => {
+		stub();
+		mount(true);
+		await ready();
+		const out = node('[data-answer="a-done"]');
+		flow().onconnectstart(mouse(), { nodeId: 's1', handleId: 'a-done', handleType: 'source' });
+		flow().onconnectend(mouse(), { isValid: true, toHandle: {}, toNode: {}, fromHandle: { nodeId: 's1', id: 'a-done', type: 'source' }, to: { x: 0, y: 0 } });
+		await fireEvent.click(out);
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
 	it('gives Any no remove, label or condition', async () => {
 		stub();
 		mount(true);
 		await ready();
-		await fireEvent.click(screen.getByRole('button', { name: 'Output Any of Code' }), {});
-		const any = node('[data-node="out"][data-answer="any"]');
-		await fireEvent.pointerDown(any, at(any));
-		await fireEvent.pointerUp(screen.getByTestId('graph'), at(any));
+		await fireEvent.click(screen.getByRole('button', { name: 'Output Any of Code' }));
 		expect(screen.getByRole('alertdialog', { name: 'Any of Code' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Remove answer' })).toBeNull();
 		expect(screen.queryByLabelText('Label')).toBeNull();
@@ -222,13 +313,21 @@ describe('answers', () => {
 });
 
 describe('links', () => {
-	it('dragging an output onto another card’s input node creates the link with the right ids', async () => {
+	it('dropping an output on another card’s input handle creates the link with the right ids, and adds no edge of its own', async () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await dragTo(node('[data-answer="a-stuck"]'), at(node('[data-node="in"][data-step="s2"]')));
+		expect(connect('s1', 'a-stuck', 's2')).toBeNull();
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
 		expect(links.set).toHaveBeenCalledTimes(1);
+	});
+
+	it('an Any output links with a null answer id', async () => {
+		const { links } = stub();
+		mount(true);
+		await ready();
+		connect('s1', 'any', 's2');
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', null, 's2'));
 	});
 
 	it('tapping a link offers Remove link, which deletes that link', async () => {
@@ -236,18 +335,25 @@ describe('links', () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await fireEvent.click(screen.getByRole('button', { name: 'Link from done of Code to Check' }));
+		await select();
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove link' }));
 		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l1'));
 	});
 
-	it('the output’s popover picks the target without dragging', async () => {
+	it('the Enter key on a link selects it', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		await fireEvent.keyDown(screen.getByRole('button', { name: 'Link from done of Code to Check' }), { key: 'Enter' });
+		expect(screen.getByRole('button', { name: 'Remove link' })).toBeTruthy();
+	});
+
+	it('the output’s dialog picks the target without dragging', async () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		const out = node('[data-answer="a-done"]');
-		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
+		await fireEvent.click(node('[data-answer="a-done"]'));
 		await fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 's2' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's2'));
@@ -257,7 +363,7 @@ describe('links', () => {
 		stub({}, { set: vi.fn(async () => Promise.reject(problem(422, 'cannot link across workflows'))) });
 		mount(true);
 		await ready();
-		await dragTo(node('[data-answer="a-done"]'), at(node('[data-node="in"][data-step="s2"]')));
+		connect('s1', 'a-done', 's2');
 		expect((await screen.findByRole('alert')).textContent).toContain('cannot link across workflows');
 	});
 });
@@ -267,38 +373,48 @@ describe('positions', () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		const handle = node('[data-handle="s1"]');
-		await fireEvent.pointerDown(handle, { clientX: 10, clientY: 10, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 60, clientY: 40, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 110, clientY: 90, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 110, clientY: 90, pointerId: 1 });
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 200, y: 180 } } });
 		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
 		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's1', x: 200, y: 180 }]);
 	});
 
-	it('a press on the card body, not the handle, moves nothing', async () => {
+	it('several moves inside the quiet period go in one request', async () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		const card = node('[data-card="s1"]');
-		await fireEvent.pointerDown(card, { clientX: 10, clientY: 10, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 90, clientY: 90, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 90, clientY: 90, pointerId: 1 });
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 200, y: 180 } } });
+		flow().onnodedragstop({ targetNode: { id: 's2', position: { x: 900, y: 80 } } });
+		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's1', x: 200, y: 180 }, { id: 's2', x: 900, y: 80 }]);
+	});
+
+	it('a card dropped where it was writes nothing', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 100, y: 100 } } });
 		await new Promise((r) => setTimeout(r, 600));
 		expect(reg.setLayout).not.toHaveBeenCalled();
 	});
 
-	it('on a refused layout (422) shows the server’s words and refetches the steps', async () => {
+	it('moves only start from the handle, and not before the tap threshold', async () => {
+		stub();
+		mount(true);
+		await ready();
+		expect(flow().nodeDragThreshold).toBe(6);
+		expect(flow().connectionDragThreshold).toBe(6);
+		expect(flowNode('s1').dragHandle).toBe('.handle');
+		expect(flowNode('s1').draggable).toBe(true);
+	});
+
+	it('on a refused layout (422) shows the server’s words, refetches the steps and puts the card back', async () => {
 		const { reg } = stub({ setLayout: vi.fn(async () => Promise.reject(problem(422, 'a step is not of this workflow'))) });
 		mount(true);
 		await ready();
-		const handle = node('[data-handle="s1"]');
-		await fireEvent.pointerDown(handle, { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 50, clientY: 50, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 50, clientY: 50, pointerId: 1 });
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 150, y: 150 } } });
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
 		expect((await screen.findByRole('alert')).textContent).toContain('a step is not of this workflow');
-		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(100);
+		expect(flowNode('s1').position).toEqual({ x: 100, y: 100 });
 	});
 });
 
@@ -309,6 +425,17 @@ describe('steps', () => {
 		await ready();
 		await fireEvent.change(screen.getByLabelText('Name of step 1'), { target: { value: 'Build' } });
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { name: 'Build' }));
+	});
+
+	it('refuses an empty name and puts the old one back', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		const input = screen.getByLabelText('Name of step 1') as HTMLInputElement;
+		await fireEvent.change(input, { target: { value: '   ' } });
+		expect(reg.patch).not.toHaveBeenCalled();
+		expect(input.value).toBe('Code');
+		expect((await screen.findByRole('alert')).textContent).toContain('Give the step a name.');
 	});
 
 	it('opens the prompt in a dialog with a 20000 character limit and saves it', async () => {
@@ -335,51 +462,61 @@ describe('steps', () => {
 });
 
 describe('a reader', () => {
-	it('sees the graph with no edit controls', async () => {
+	it('sees the graph with no edit controls and no connectable handles', async () => {
 		linkList = [linkRow({})];
 		stub();
 		mount(false);
 		await ready();
 		expect(screen.getByText('Code')).toBeTruthy();
 		expect(screen.queryByRole('textbox')).toBeNull();
-		for (const name of [/Add a step/, /Add an answer/, /Edit prompt/, /Make first/, /Delete/, /^Output/, /^Link from/, /^Move/]) expect(screen.queryByRole('button', { name })).toBeNull();
+		for (const name of [/Add a step/, /Add an answer/, /Edit prompt/, /Make first/, /Delete/, /^Output/, /^Move/, /^Remove/]) expect(screen.queryByRole('button', { name })).toBeNull();
 		expect(document.querySelector('[data-handle]')).toBeNull();
+		// The handles are there only as the anchors the lines run to: none can start or take a link.
+		expect(document.querySelectorAll('.svelte-flow__handle').length).toBeGreaterThan(0);
+		expect(document.querySelectorAll('.svelte-flow__handle.connectable, .svelte-flow__handle.connectionindicator').length).toBe(0);
 		// Pan and zoom stay, as they change nothing.
 		expect(screen.getByRole('button', { name: 'Fit' })).toBeTruthy();
 	});
 
-	it('cannot start a drag, so nothing is written', async () => {
+	it('cannot drag, connect or select a link, so nothing is written', async () => {
+		linkList = [linkRow({})];
 		const { reg, links } = stub();
 		mount(false);
 		await ready();
-		await dragTo(node('[data-answer="a-done"]'), at(node('[data-node="in"][data-step="s2"]')));
+		expect(flow().nodesDraggable).toBe(false);
+		expect(flow().nodesConnectable).toBe(false);
+		expect(flowNode('s1').draggable).toBe(false);
+		expect(flowNode('s1').connectable).toBe(false);
+		expect(flowNode('__start').draggable).toBe(false);
+		expect(flowEdge('l1').focusable).toBe(false);
+		// Even if Svelte Flow reported a gesture, the canvas writes nothing for a reader.
+		connect('s1', 'a-done', 's2');
+		dropOnEmpty('s1', 'a-done', 900, 500);
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 5, y: 5 } } });
+		flow().onedgeclick({ edge: flowEdge('l1'), event: mouse() });
+		await new Promise((r) => setTimeout(r, 600));
 		expect(links.set).not.toHaveBeenCalled();
 		expect(reg.setLayout).not.toHaveBeenCalled();
+		expect(reg.create).not.toHaveBeenCalled();
+		expect(document.querySelectorAll('[data-relink]').length).toBe(0);
+		expect(screen.queryByRole('button', { name: 'Remove link' })).toBeNull();
 	});
 });
 
 describe('the view', () => {
-	it('pans by dragging empty canvas and zooms with the buttons', async () => {
+	it('opens fitted, is bounded in zoom and does not zoom on a double-click (that creates a step)', async () => {
 		stub();
 		mount(true);
-		const canvas = await ready();
-		const world = canvas.querySelector('.world') as HTMLElement;
-		await fireEvent.pointerDown(canvas, { clientX: 5, clientY: 5, pointerId: 1 });
-		await fireEvent.pointerMove(canvas, { clientX: 45, clientY: 25, pointerId: 1 });
-		await fireEvent.pointerUp(canvas, { clientX: 45, clientY: 25, pointerId: 1 });
-		expect(world.style.transform).toContain('translate(40px, 20px)');
-		await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
-		expect(world.style.transform).toContain('scale(1.25)');
+		await ready();
+		expect(flow().fitView).toBe(true);
+		expect(flow().minZoom).toBe(0.25);
+		expect(flow().maxZoom).toBe(2);
+		expect(flow().zoomOnDoubleClick).toBe(false);
+		expect(flow().deleteKey).toBeNull();
 	});
 });
 
 describe('review fixes', () => {
-	const canvas = () => screen.getByTestId('graph');
-	const scale = () => parseFloat(/scale\(([\d.]+)\)/.exec((canvas().querySelector('.world') as HTMLElement).style.transform)![1]);
-	async function zoomTo(button: 'Zoom in' | 'Zoom out', times: number) {
-		for (let i = 0; i < times; i++) await fireEvent.click(screen.getByRole('button', { name: button }));
-	}
-
 	it('shows a refused prompt save inside the open dialog, in the server’s words', async () => {
 		stub({ patch: vi.fn(async () => Promise.reject(problem(422, 'prompt is too long'))) });
 		mount(true);
@@ -400,114 +537,50 @@ describe('review fixes', () => {
 		expect((await within(await screen.findByRole('alertdialog')).findByRole('alert')).textContent).toContain('label already used');
 	});
 
-	it('a cancelled link drag creates no link', async () => {
-		const { links } = stub();
-		mount(true);
-		await ready();
-		const out = node('[data-answer="a-stuck"]');
-		const to = at(node('[data-node="in"][data-step="s2"]'));
-		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerMove(canvas(), { ...to, pointerId: 1 });
-		await fireEvent.pointerCancel(canvas(), { ...to, pointerId: 1 });
-		await fireEvent.pointerUp(canvas(), { ...to, pointerId: 1 });
-		expect(links.set).not.toHaveBeenCalled();
-	});
-
-	it('a cancelled tap opens no dialog', async () => {
-		stub();
-		mount(true);
-		await ready();
-		const out = node('[data-answer="a-done"]');
-		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerCancel(canvas(), at(out));
-		expect(screen.queryByRole('alertdialog')).toBeNull();
-	});
-
-	it('a cancelled card move writes nothing and puts the card back', async () => {
-		const { reg } = stub();
-		mount(true);
-		await ready();
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas(), { clientX: 50, clientY: 50, pointerId: 1 });
-		await fireEvent.pointerCancel(canvas(), { clientX: 50, clientY: 50, pointerId: 1 });
-		await new Promise((r) => setTimeout(r, 600));
-		expect(reg.setLayout).not.toHaveBeenCalled();
-		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(100);
-	});
-
 	it('a rename keeps the page mounted and an unsaved move', async () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		const view = canvas();
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas(), { clientX: 30, clientY: 30, pointerId: 1 });
-		await fireEvent.pointerUp(canvas(), { clientX: 30, clientY: 30, pointerId: 1 });
+		const view = screen.getByTestId('graph');
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 130, y: 130 } } });
 		await fireEvent.change(screen.getByLabelText('Name of step 1'), { target: { value: 'Build' } });
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
-		expect(canvas()).toBe(view);
-		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(130);
+		expect(screen.getByTestId('graph')).toBe(view);
+		expect(flowNode('s1').position).toEqual({ x: 130, y: 130 });
 	});
 
 	it('sends a move still waiting for its save when the view is left', async () => {
 		const { reg } = stub();
 		const r = mount(true);
 		await ready();
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas(), { clientX: 20, clientY: 10, pointerId: 1 });
-		await fireEvent.pointerUp(canvas(), { clientX: 20, clientY: 10, pointerId: 1 });
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 120, y: 110 } } });
 		r.unmount();
 		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's1', x: 120, y: 110 }]);
 	});
 
-	it('a drop within 44 screen pixels of an input node links it at any zoom', async () => {
-		const { links } = stub();
+	it('takes a drop within 44 screen pixels of a handle at any zoom', async () => {
+		stub();
 		mount(true);
 		await ready();
-		await zoomTo('Zoom out', 3);
-		const z = scale();
-		expect(z).toBeLessThan(0.6);
-		const inn = at(node('[data-node="in"][data-step="s2"]'));
-		// 30 screen pixels off: 59 world pixels, beyond the old 30 world pixel radius.
-		await dragTo(node('[data-answer="a-stuck"]'), { clientX: inn.clientX * z + 30, clientY: inn.clientY * z, pointerId: 1 } as never);
-		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
-	});
-
-	it('moves a card by the world delta at zoom 0.5 and 2, so the screen delta is divided by the zoom', async () => {
-		const { reg } = stub();
-		mount(true);
-		await ready();
-		await zoomTo('Zoom out', 3);
-		const lo = scale();
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
-		await fireEvent.pointerUp(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
-		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
-		const first = vi.mocked(reg.setLayout).mock.calls[0][0][0];
-		expect(first.x).toBeCloseTo(100 + 100 / lo, 6);
-		expect(first.y).toBeCloseTo(100 + 50 / lo, 6);
-		await zoomTo('Zoom in', 7);
-		expect(scale()).toBe(2);
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
-		await fireEvent.pointerUp(canvas(), { clientX: 100, clientY: 50, pointerId: 1 });
-		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(2));
-		const second = vi.mocked(reg.setLayout).mock.calls[1][0][0];
-		expect(second.x).toBeCloseTo(100 + 50, 6);
-		expect(second.y).toBeCloseTo(100 + 25, 6);
+		// Svelte Flow reads the radius in world pixels, so it grows as the view zooms out.
+		flow().viewport = { x: 0, y: 0, zoom: 1 };
+		await waitFor(() => expect(flow().connectionRadius).toBe(44));
+		flow().viewport = { x: 0, y: 0, zoom: 0.5 };
+		await waitFor(() => expect(flow().connectionRadius).toBe(88));
 	});
 });
 
-// IMM-3042: the polish pass. Each test names the change it pins; the mutant that breaks it is in the commit message.
+// IMM-3042: the polish pass. Each test names the change it pins.
 describe('creating on the canvas', () => {
-	const canvas = () => screen.getByTestId('graph');
+	const pane = () => node('.svelte-flow__pane');
 
-	it('double-clicking empty canvas creates a step with its input node at that point, then saves its place', async () => {
+	it('double-clicking empty canvas creates a step with its input handle at that point, then saves its place', async () => {
 		const { reg, links } = stub();
 		mount(true);
 		await ready();
-		await fireEvent.dblClick(canvas(), { clientX: 900, clientY: 500 });
+		flow().viewport = { x: 0, y: 0, zoom: 1 };
+		await fireEvent.dblClick(pane(), { clientX: 900, clientY: 500 });
 		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
 		expect(reg.create).toHaveBeenCalledTimes(1);
 		expect(reg.create).toHaveBeenCalledWith({ name: 'Step 3' });
@@ -524,7 +597,7 @@ describe('creating on the canvas', () => {
 		r.unmount();
 		mount(false);
 		await ready();
-		await fireEvent.dblClick(canvas(), { clientX: 900, clientY: 500 });
+		await fireEvent.dblClick(pane(), { clientX: 900, clientY: 500 });
 		expect(reg.create).not.toHaveBeenCalled();
 	});
 
@@ -532,7 +605,7 @@ describe('creating on the canvas', () => {
 		const { reg, links } = stub();
 		mount(true);
 		await ready();
-		await dragTo(node('[data-answer="a-stuck"]'), { clientX: 1500, clientY: 300 });
+		dropOnEmpty('s1', 'a-stuck', 1500, 300);
 		await waitFor(() => expect(links.set).toHaveBeenCalledTimes(1));
 		expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's3');
 		expect(reg.create).toHaveBeenCalledTimes(1);
@@ -540,24 +613,33 @@ describe('creating on the canvas', () => {
 		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 1500, y: 274 }]);
 	});
 
-	it('dropping an output on its own card creates nothing', async () => {
+	it('Any dragged to empty canvas links with a null answer id', async () => {
+		const { links } = stub();
+		mount(true);
+		await ready();
+		dropOnEmpty('s1', 'any', 1500, 300);
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', null, 's3'));
+	});
+
+	it('dropping an output on a card, on a handle that refuses it, or after a link was made creates nothing', async () => {
 		const { reg, links } = stub();
 		mount(true);
 		await ready();
-		await dragTo(node('[data-answer="a-done"]'), { clientX: 200, clientY: 200 });
+		dropOnEmpty('s1', 'a-done', 200, 200, node('[data-card="s1"]'));
+		flow().onconnectend(mouse(), { isValid: true, toHandle: {}, toNode: {}, fromHandle: { nodeId: 's1', id: 'a-done', type: 'source' }, to: { x: 1, y: 1 } });
+		flow().onconnectend(mouse(), { isValid: false, toHandle: { nodeId: 's1', id: 'in', type: 'target' }, toNode: {}, fromHandle: { nodeId: 's1', id: 'a-done', type: 'source' }, to: { x: 1, y: 1 } });
+		await new Promise((r) => setTimeout(r, 50));
 		expect(reg.create).not.toHaveBeenCalled();
 		expect(links.set).not.toHaveBeenCalled();
 	});
 });
 
 describe('the Start node', () => {
-	const startOut = () => node('[data-node="out"][data-step="__start"]');
-
 	it('dragging its output to a card makes that card first through position 0', async () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		await dragTo(startOut(), at(node('[data-node="in"][data-step="s2"]')));
+		connect('__start', 'out', 's2');
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s2', { position: 0 }));
 		expect(reg.patch).toHaveBeenCalledTimes(1);
 	});
@@ -566,7 +648,7 @@ describe('the Start node', () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		await dragTo(startOut(), at(node('[data-node="in"][data-step="s1"]')));
+		connect('__start', 'out', 's1');
 		await new Promise((r) => setTimeout(r, 50));
 		expect(reg.patch).not.toHaveBeenCalled();
 	});
@@ -575,7 +657,7 @@ describe('the Start node', () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		await dragTo(startOut(), { clientX: 1500, clientY: 300 });
+		dropOnEmpty('__start', 'out', 1500, 300);
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { position: 0 }));
 		expect(reg.create).toHaveBeenCalledTimes(1);
 		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 1500, y: 274 }]);
@@ -586,26 +668,36 @@ describe('the Start node', () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		const start = node('[data-start]');
-		const x0 = parseFloat(start.style.left);
-		await fireEvent.pointerDown(node('.start-body'), { clientX: 10, clientY: 10, pointerId: 1 });
-		await fireEvent.pointerMove(screen.getByTestId('graph'), { clientX: 60, clientY: 40, pointerId: 1 });
-		await fireEvent.pointerUp(screen.getByTestId('graph'), { clientX: 60, clientY: 40, pointerId: 1 });
-		expect(parseFloat(start.style.left)).toBe(x0 + 50);
-		expect(JSON.parse(localStorage.getItem(`huddle.workflow-start.${WF}`) ?? 'null')).toEqual({ x: x0 + 50, y: parseFloat(start.style.top) });
+		const x0 = flowNode('__start').position.x;
+		const y0 = flowNode('__start').position.y;
+		expect(flowNode('__start').dragHandle).toBeUndefined();
+		flow().onnodedragstop({ targetNode: { id: '__start', position: { x: x0 + 50, y: y0 + 30 } } });
+		expect(JSON.parse(localStorage.getItem(`huddle.workflow-start.${WF}`) ?? 'null')).toEqual({ x: x0 + 50, y: y0 + 30 });
+		await waitFor(() => expect(flowNode('__start').position).toEqual({ x: x0 + 50, y: y0 + 30 }));
 		// It has no row: nothing was written to the server.
 		expect(reg.setLayout).not.toHaveBeenCalled();
 		expect(reg.patch).not.toHaveBeenCalled();
 		localStorage.removeItem(`huddle.workflow-start.${WF}`);
 	});
 
-	it('is shown to a reader, who cannot drag it', async () => {
+	it('reads its saved place for this workflow', async () => {
+		localStorage.setItem(`huddle.workflow-start.${WF}`, JSON.stringify({ x: -300, y: 12 }));
+		stub();
+		mount(true);
+		await ready();
+		expect(flowNode('__start').position).toEqual({ x: -300, y: 12 });
+		localStorage.removeItem(`huddle.workflow-start.${WF}`);
+	});
+
+	it('is shown to a reader, who cannot drag it or link from it', async () => {
 		const { reg } = stub();
 		mount(false);
 		await ready();
 		expect(document.querySelector('[data-start]')).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Output of Start' })).toBeNull();
-		await dragTo(node('[data-node="out"][data-step="__start"]'), at(node('[data-node="in"][data-step="s2"]')));
+		expect(flowNode('__start').draggable).toBe(false);
+		connect('__start', 'out', 's2');
+		await new Promise((r) => setTimeout(r, 50));
 		expect(reg.patch).not.toHaveBeenCalled();
 	});
 });
@@ -620,13 +712,11 @@ describe('End', () => {
 		expect(screen.queryByText('End')).toBeNull();
 	});
 
-	it('“Ends the run” in the output dialog posts a link with a null target, and the output wears an end marker, not a line', async () => {
+	it('“Ends the run” in the output dialog posts a link with a null target', async () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		const out = node('[data-answer="a-stuck"]');
-		await fireEvent.pointerDown(out, at(out));
-		await fireEvent.pointerUp(screen.getByTestId('graph'), at(out));
+		await fireEvent.click(node('[data-answer="a-stuck"]'));
 		await fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 'end' } });
 		expect((screen.getByRole('option', { name: 'Ends the run' }) as HTMLOptionElement).value).toBe('end');
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -641,9 +731,18 @@ describe('End', () => {
 		const card = within(document.querySelector('[data-card="s1"]') as HTMLElement);
 		expect(card.getAllByRole('img', { name: 'Ends the run' }).length).toBe(1);
 		expect(document.querySelector('[data-link="e1"]')).toBeNull();
+		expect(flowEdge('e1')).toBeUndefined();
 		// The marker sits on the output that ends, not on its neighbours.
 		expect(node('[data-answer="a-stuck"]').parentElement?.querySelector('.end-mark')).toBeTruthy();
 		expect(node('[data-answer="a-done"]').parentElement?.querySelector('.end-mark')).toBeNull();
+	});
+
+	it('shows the End marker to a reader too', async () => {
+		linkList = [linkRow({ id: 'e1', answer_id: null, to_step_id: null })];
+		stub();
+		mount(false);
+		await ready();
+		expect(within(node('[data-card="s1"]')).getAllByRole('img', { name: 'Ends the run' }).length).toBe(1);
 	});
 });
 
@@ -714,14 +813,21 @@ describe('card controls', () => {
 		expect(screen.queryByRole('alertdialog')).toBeNull();
 	});
 
-	it('the + that adds an output is a small node on the output column, with a name', async () => {
+	it('the + that adds an output sits on the output column, with a name', async () => {
 		stub();
 		mount(true);
 		await ready();
 		const plus = screen.getByRole('button', { name: 'Add an answer to Code' });
-		expect(plus.classList.contains('node')).toBe(true);
 		expect(plus.textContent).toBe('+');
 		expect(plus.parentElement?.classList.contains('plus')).toBe(true);
+	});
+
+	it('the controls inside a card do not start a move or a pan of the canvas', async () => {
+		stub();
+		mount(true);
+		await ready();
+		for (const name of ['Delete Code', 'Add an answer to Code', 'Remove answer done of Code']) expect(screen.getByRole('button', { name }).classList.contains('nodrag')).toBe(true);
+		expect(screen.getByLabelText('Name of step 1').classList.contains('nodrag')).toBe(true);
 	});
 });
 
@@ -732,7 +838,7 @@ describe('a gesture that creates a step and then fails', () => {
 		const { reg } = stub({ setLayout: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
-		await fireEvent.dblClick(screen.getByTestId('graph'), { clientX: 900, clientY: 500 });
+		await fireEvent.dblClick(node('.svelte-flow__pane'), { clientX: 900, clientY: 500 });
 		expect((await screen.findByRole('alert')).textContent).toMatch(warn);
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
 	});
@@ -741,7 +847,7 @@ describe('a gesture that creates a step and then fails', () => {
 		const { reg } = stub({}, { set: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
-		await dragTo(node('[data-answer="a-stuck"]'), { clientX: 1500, clientY: 300 });
+		dropOnEmpty('s1', 'a-stuck', 1500, 300);
 		expect((await screen.findByRole('alert')).textContent).toMatch(warn);
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
 	});
@@ -750,7 +856,7 @@ describe('a gesture that creates a step and then fails', () => {
 		const { reg } = stub({ patch: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
-		await dragTo(node('[data-node="out"][data-step="__start"]'), { clientX: 1500, clientY: 300 });
+		dropOnEmpty('__start', 'out', 1500, 300);
 		expect((await screen.findByRole('alert')).textContent).toMatch(warn);
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
 	});
@@ -759,29 +865,9 @@ describe('a gesture that creates a step and then fails', () => {
 		const { reg } = stub({ create: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
-		await fireEvent.dblClick(screen.getByTestId('graph'), { clientX: 900, clientY: 500 });
+		await fireEvent.dblClick(node('.svelte-flow__pane'), { clientX: 900, clientY: 500 });
 		expect((await screen.findByRole('alert')).textContent).not.toMatch(warn);
 		expect(reg.list).toHaveBeenCalledTimes(1);
-	});
-});
-
-describe('moves use the tap threshold', () => {
-	it('a 3px wobble on a card handle or the Start body moves and saves nothing', async () => {
-		const { reg } = stub();
-		mount(true);
-		await ready();
-		const canvas = screen.getByTestId('graph');
-		const startBefore = node('[data-start]').style.left;
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerUp(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerDown(node('.start-body'), { clientX: 0, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerMove(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
-		await fireEvent.pointerUp(canvas, { clientX: 3, clientY: 0, pointerId: 1 });
-		await new Promise((r) => setTimeout(r, 600));
-		expect(reg.setLayout).not.toHaveBeenCalled();
-		expect(parseFloat(node('[data-card="s1"]').style.left)).toBe(100);
-		expect(node('[data-start]').style.left).toBe(startBefore);
 	});
 });
 
@@ -816,12 +902,7 @@ describe('the glyph toolbar', () => {
 
 // IMM-3045: grabbing either end of a link and dropping it elsewhere.
 describe('rerouting a link by its ends', () => {
-	const canvas = () => screen.getByTestId('graph');
 	const three = () => [...two(), step({ id: 's3', name: 'Ship', prompt: '', answers: [], position: 2, canvas_x: 1300, canvas_y: 100 })];
-	const handle = (end: 'source' | 'target') => node(`[data-relink="${end}"]`);
-	const select = async () => await fireEvent.click(screen.getByRole('button', { name: 'Link from done of Code to Check' }));
-	const inOf = (id: string) => at(node(`[data-node="in"][data-step="${id}"]`));
-	const outOf = (step: string, answer: string) => at(node(`[data-node="out"][data-step="${step}"][data-answer="${answer}"]`));
 
 	it('shows the end handles only while the link is selected, never to a reader', async () => {
 		linkList = [linkRow({})];
@@ -830,23 +911,42 @@ describe('rerouting a link by its ends', () => {
 		await ready();
 		expect(document.querySelectorAll('[data-relink]').length).toBe(0);
 		await select();
-		expect([...document.querySelectorAll('[data-relink]')].map((h) => (h as HTMLElement).dataset.relink)).toEqual(['source', 'target']);
-		// 44px: the invisible hit circle has a radius of 22 world pixels.
-		expect(document.querySelector('.handle-hit')?.getAttribute('r')).toBe('22');
+		await waitFor(() => expect([...document.querySelectorAll('[data-relink]')].map((h) => (h as HTMLElement).dataset.relink)).toEqual(['source', 'target']));
 		r.unmount();
 		mount(false);
 		await ready();
 		expect(document.querySelectorAll('[data-relink]').length).toBe(0);
-		expect(document.querySelectorAll('[data-link-hit]').length).toBe(0);
+		expect(screen.queryByRole('button', { name: /^Link from/ })).toBeNull();
 	});
 
-	it('dragging the target end to another card’s input node re-links that output to it, and nothing else', async () => {
+	it('a mouse over a link shows its end handles, and leaving hides them', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		flow().onedgepointerenter({ edge: flowEdge('l1'), event: { pointerType: 'mouse' } });
+		await waitFor(() => expect(document.querySelectorAll('[data-relink]').length).toBe(2));
+		flow().onedgepointerleave({ edge: flowEdge('l1'), event: { pointerType: 'mouse' } });
+		await waitFor(() => expect(document.querySelectorAll('[data-relink]').length).toBe(0));
+	});
+
+	it('a click on empty canvas drops the selection', async () => {
+		linkList = [linkRow({})];
+		stub();
+		mount(true);
+		await ready();
+		await select();
+		await waitFor(() => expect(document.querySelectorAll('[data-relink]').length).toBe(2));
+		flow().onpaneclick({ event: mouse() });
+		await waitFor(() => expect(document.querySelectorAll('[data-relink]').length).toBe(0));
+	});
+
+	it('dragging the target end to another card’s input handle re-links that output to it, and nothing else', async () => {
 		linkList = [linkRow({})];
 		const { links } = stub({ list: vi.fn(async () => three()) });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('target'), inOf('s3'));
+		dragEnd('l1', 'target', { source: 's1', sourceHandle: 'a-done', target: 's3' });
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3'));
 		expect(links.set).toHaveBeenCalledTimes(1);
 		expect(links.remove).not.toHaveBeenCalled();
@@ -857,8 +957,7 @@ describe('rerouting a link by its ends', () => {
 		const { reg, links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('target'), { clientX: 1500, clientY: 600 });
+		dragEnd('l1', 'target', { x: 1500, y: 600 });
 		await waitFor(() => expect(links.set).toHaveBeenCalledTimes(1));
 		expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3');
 		expect(reg.create).toHaveBeenCalledTimes(1);
@@ -870,24 +969,22 @@ describe('rerouting a link by its ends', () => {
 		const { reg, links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('target'), inOf('s2'));
-		await dragTo(handle('target'), { clientX: 800, clientY: 300 });
+		dragEnd('l1', 'target', { source: 's1', sourceHandle: 'a-done', target: 's2' });
+		dragEnd('l1', 'target', { x: 800, y: 300 }, node('[data-card="s2"]'));
 		await new Promise((r) => setTimeout(r, 50));
 		expect(links.set).not.toHaveBeenCalled();
 		expect(links.remove).not.toHaveBeenCalled();
 		expect(reg.create).not.toHaveBeenCalled();
 	});
 
-	it('dragging the source end to another output moves the link: the new output gets the target first, then the old one is cleared', async () => {
+	it('dragging the source end to another output moves the link: the new output gets the target first, then the old one is cleared (IMM-3045)', async () => {
 		linkList = [linkRow({})];
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
-		expect(links.remove).toHaveBeenCalledWith('l1');
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l1'));
 		expect(vi.mocked(links.set).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(links.remove).mock.invocationCallOrder[0]);
 	});
 
@@ -896,10 +993,9 @@ describe('rerouting a link by its ends', () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s2', 'any'));
+		dragEnd('l1', 'source', { source: 's2', sourceHandle: 'any', target: 's2' });
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s2', null, 's2'));
-		expect(links.remove).toHaveBeenCalledWith('l1');
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l1'));
 	});
 
 	it('moving onto an output that already goes elsewhere asks first, and Move link replaces it', async () => {
@@ -907,8 +1003,7 @@ describe('rerouting a link by its ends', () => {
 		const { links } = stub({ list: vi.fn(async () => three()) });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		const dialog = await screen.findByRole('alertdialog');
 		expect(dialog.textContent).toMatch(/stuck of Code already goes to Ship; that link is replaced/);
 		expect(dialog.textContent).toMatch(/done of Code will end the run/);
@@ -916,7 +1011,7 @@ describe('rerouting a link by its ends', () => {
 		expect(links.set).not.toHaveBeenCalled();
 		await fireEvent.click(screen.getByRole('button', { name: 'Move link' }));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
-		expect(links.remove).toHaveBeenCalledWith('l1');
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l1'));
 	});
 
 	it('cancelling the confirmation changes nothing', async () => {
@@ -924,8 +1019,7 @@ describe('rerouting a link by its ends', () => {
 		const { links } = stub({ list: vi.fn(async () => three()) });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		await screen.findByRole('alertdialog');
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 		await new Promise((r) => setTimeout(r, 50));
@@ -939,34 +1033,23 @@ describe('rerouting a link by its ends', () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2'));
 		expect(screen.queryByRole('alertdialog')).toBeNull();
 	});
 
-	it('a cancelled drag of either end, a tap on a handle, or a source dropped on nothing writes nothing', async () => {
+	it('a source dropped on nothing, or on its own output, writes nothing', async () => {
 		linkList = [linkRow({})];
 		const { reg, links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		for (const end of ['source', 'target'] as const) {
-			const h = handle(end);
-			const to = end === 'source' ? outOf('s1', 'a-stuck') : inOf('s2');
-			await fireEvent.pointerDown(h, at(h));
-			await fireEvent.pointerMove(canvas(), { ...to, pointerId: 1 });
-			await fireEvent.pointerCancel(canvas(), { ...to, pointerId: 1 });
-			await fireEvent.pointerUp(canvas(), { ...to, pointerId: 1 });
-		}
-		const t = handle('target');
-		await fireEvent.pointerDown(t, at(t));
-		await fireEvent.pointerUp(canvas(), { ...at(t), pointerId: 1 });
-		await dragTo(handle('source'), { clientX: 1500, clientY: 600 });
+		dragEnd('l1', 'source', { x: 1500, y: 600 });
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-done', target: 's2' });
 		await new Promise((r) => setTimeout(r, 50));
 		expect(links.set).not.toHaveBeenCalled();
 		expect(links.remove).not.toHaveBeenCalled();
 		expect(reg.create).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alertdialog')).toBeNull();
 	});
 
 	it('when the new link cannot be made, nothing is cleared: the old link stays', async () => {
@@ -974,8 +1057,7 @@ describe('rerouting a link by its ends', () => {
 		const { links } = stub({}, { set: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		expect((await screen.findByRole('alert')).textContent).not.toMatch(/new link was made/);
 		expect(links.remove).not.toHaveBeenCalled();
 	});
@@ -985,8 +1067,7 @@ describe('rerouting a link by its ends', () => {
 		const { reg, links } = stub({}, { remove: vi.fn(async () => Promise.reject(problem(500))) });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		expect((await screen.findByRole('alert')).textContent).toMatch(/new link was made, but the old output could not be cleared/);
 		expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's2');
 		await waitFor(() => expect(reg.list).toHaveBeenCalledTimes(2));
@@ -998,8 +1079,7 @@ describe('rerouting a link by its ends', () => {
 		stub({}, { list });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
 		expect((await screen.findByRole('alert')).textContent).not.toMatch(/new link was made/);
 	});
@@ -1009,8 +1089,7 @@ describe('rerouting a link by its ends', () => {
 		stub({ list: vi.fn(async () => three()) });
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-stuck'));
+		dragEnd('l1', 'source', { source: 's1', sourceHandle: 'a-stuck', target: 's2' });
 		expect((await screen.findByRole('alertdialog')).textContent).toMatch(/done of Code will follow Any \(Ship\)/);
 	});
 
@@ -1019,226 +1098,111 @@ describe('rerouting a link by its ends', () => {
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await fireEvent.click(screen.getByRole('button', { name: 'Link from Any of Code to Check' }));
-		await dragTo(handle('source'), outOf('s2', 'any'));
+		dragEnd('l3', 'source', { source: 's2', sourceHandle: 'any', target: 's2' });
 		const dialog = await screen.findByRole('alertdialog');
 		expect(dialog.textContent).toMatch(/unlinked answers of Code \(done, stuck\) will end the run/);
 		expect(links.set).not.toHaveBeenCalled();
 		await fireEvent.click(screen.getByRole('button', { name: 'Move link' }));
 		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s2', null, 's2'));
-		expect(links.remove).toHaveBeenCalledWith('l3');
+		await waitFor(() => expect(links.remove).toHaveBeenCalledWith('l3'));
 	});
 
-	it('dropping the source end on its own output sends nothing', async () => {
+	it('a source end cannot be dropped on Start’s output', async () => {
 		linkList = [linkRow({})];
 		const { links } = stub();
 		mount(true);
 		await ready();
-		await select();
-		await dragTo(handle('source'), outOf('s1', 'a-done'));
+		dragEnd('l1', 'source', { source: '__start', sourceHandle: 'out', target: 's2' });
 		await new Promise((r) => setTimeout(r, 50));
 		expect(links.set).not.toHaveBeenCalled();
 		expect(links.remove).not.toHaveBeenCalled();
-		expect(screen.queryByRole('alertdialog')).toBeNull();
-	});
-
-	it('keeps a 44 screen pixel hit area at zoom 0.5, and the source never overlaps the target on a short link', async () => {
-		linkList = [linkRow({})];
-		stub();
-		mount(true);
-		await ready();
-		for (let i = 0; i < 3; i++) await fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
-		await select();
-		const z = 1 / 1.25 ** 3;
-		const rs = [...document.querySelectorAll('.handle-hit')].map((c) => Number(c.getAttribute('r')));
-		expect(rs.length).toBe(2);
-		for (const r of rs) expect(r * z).toBeGreaterThanOrEqual(22 - 0.01);
-		const [s, t] = [...document.querySelectorAll('[data-relink]')].map((g) => g as HTMLElement);
-		const gap = Math.hypot(Number(t.dataset.cx) - Number(s.dataset.cx), Number(t.dataset.cy) - Number(s.dataset.cy));
-		expect(gap).toBeGreaterThan(rs[0] + rs[1] - 0.01);
-	});
-
-	it('on a short link the source handle shrinks so it cannot steal the target', async () => {
-		linkList = [linkRow({})];
-		stub({ list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 400, canvas_y: 232 })]) });
-		mount(true);
-		await ready();
-		await select();
-		const hs = [...document.querySelectorAll('[data-relink]')].map((g) => g as HTMLElement);
-		const t = hs.find((h) => h.dataset.relink === 'target')!;
-		const tr = Number(t.querySelector('.handle-hit')!.getAttribute('r'));
-		expect(tr).toBe(22);
-		const s = hs.find((h) => h.dataset.relink === 'source');
-		if (s) {
-			const sr = Number(s.querySelector('.handle-hit')!.getAttribute('r'));
-			const gap = Math.hypot(Number(t.dataset.cx) - Number(s.dataset.cx), Number(t.dataset.cy) - Number(s.dataset.cy));
-			expect(sr + tr).toBeLessThanOrEqual(gap + 0.01);
-			expect(sr).toBeLessThan(22);
-		}
-	});
-
-	it('a second finger on empty canvas while an end is held does not clear the selection', async () => {
-		linkList = [linkRow({})];
-		stub();
-		mount(true);
-		await ready();
-		await select();
-		const h = handle('target');
-		await fireEvent.pointerDown(h, at(h));
-		await fireEvent.pointerMove(canvas(), { clientX: 900, clientY: 700, pointerId: 1 });
-		await fireEvent.pointerDown(canvas(), { clientX: 5, clientY: 5, pointerId: 2 });
-		await fireEvent.pointerCancel(canvas(), { clientX: 900, clientY: 700, pointerId: 1 });
-		expect(document.querySelectorAll('[data-relink]').length).toBe(2);
 	});
 
 	it('Start’s link can be re-targeted: the new card becomes first, and only the target end is offered', async () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		await fireEvent.click(node('[data-link-hit="start"]'));
-		expect([...document.querySelectorAll('[data-relink]')].map((h) => (h as HTMLElement).dataset.relink)).toEqual(['target']);
-		await dragTo(handle('target'), inOf('s2'));
+		flow().onedgeclick({ edge: flowEdge('edge-start'), event: mouse() });
+		await waitFor(() => expect([...document.querySelectorAll('[data-relink]')].map((h) => (h as HTMLElement).dataset.relink)).toEqual(['target']));
+		dragEnd('edge-start', 'target', { source: '__start', sourceHandle: 'out', target: 's2' });
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s2', { position: 0 }));
-		expect(reg.patch).toHaveBeenCalledTimes(1);
 	});
 
 	it('Start’s target end dropped on empty canvas creates a first step; back on the first card writes nothing', async () => {
 		const { reg } = stub();
 		mount(true);
 		await ready();
-		await fireEvent.click(node('[data-link-hit="start"]'));
-		await dragTo(handle('target'), inOf('s1'));
+		dragEnd('edge-start', 'target', { source: '__start', sourceHandle: 'out', target: 's1' });
 		await new Promise((r) => setTimeout(r, 50));
 		expect(reg.patch).not.toHaveBeenCalled();
-		await dragTo(handle('target'), { clientX: 1500, clientY: 600 });
+		dragEnd('edge-start', 'target', { x: 1500, y: 600 });
 		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { position: 0 }));
+		expect(reg.setLayout).toHaveBeenCalledWith([{ id: 's3', x: 1500, y: 574 }]);
 	});
 });
 
 describe('canvas drags do not select text (IMM-3050)', () => {
 	const root = () => document.documentElement.classList.contains('drag-no-select');
-	const down = async (el: Element, init: PointerEventInit = {}) => !(await fireEvent.pointerDown(el, { pointerId: 1, button: 0, ...init }));
 
-	afterEach(() => document.documentElement.classList.remove('drag-no-select'));
-
-	it('prevents the default of a pointerdown on the background, a card handle and an output', async () => {
+	it('keeps the page unselectable from the start of a link drag to its end', async () => {
 		stub();
 		mount(true);
-		const canvas = await ready();
-		expect(await down(canvas)).toBe(true);
-		await fireEvent.pointerUp(canvas, { pointerId: 1 });
-		expect(await down(node('[data-handle="s1"]'))).toBe(true);
-		await fireEvent.pointerUp(canvas, { pointerId: 1 });
-		expect(await down(node('[data-node="out"][data-step="s1"]'))).toBe(true);
-	});
-
-	it('leaves a form field inside the canvas alone, and a non-primary button', async () => {
-		stub();
-		mount(true);
-		const canvas = await ready();
-		expect(await down(node('input.title'))).toBe(false);
+		await ready();
 		expect(root()).toBe(false);
-		expect(await down(canvas, { button: 2 })).toBe(false);
-		expect(root()).toBe(false);
-	});
-
-	it('marks the page unselectable during a drag and clears it on pointerup', async () => {
-		stub();
-		mount(true);
-		const canvas = await ready();
-		expect(root()).toBe(false);
-		await fireEvent.pointerDown(node('[data-handle="s1"]'), { pointerId: 1, button: 0 });
+		flow().onconnectstart(mouse(), { nodeId: 's1', handleId: 'a-done', handleType: 'source' });
 		expect(root()).toBe(true);
-		await fireEvent.pointerUp(canvas, { pointerId: 1 });
+		flow().onconnectend(mouse(), { isValid: true, toHandle: {}, toNode: {}, fromHandle: { nodeId: 's1', id: 'a-done', type: 'source' }, to: { x: 0, y: 0 } });
 		expect(root()).toBe(false);
 	});
 
-	it('clears it on pointercancel', async () => {
+	it('does the same for a card move, a pan and the drag of a link end', async () => {
+		linkList = [linkRow({})];
 		stub();
 		mount(true);
-		const canvas = await ready();
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		await ready();
+		flow().onnodedragstart();
 		expect(root()).toBe(true);
-		await fireEvent.pointerCancel(canvas, { pointerId: 1 });
+		flow().onnodedragstop({ targetNode: null });
 		expect(root()).toBe(false);
-	});
-
-	it('clears it when the canvas is torn down mid-drag', async () => {
-		stub();
-		const { unmount } = mount(true);
-		const canvas = await ready();
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		flow().onmovestart();
 		expect(root()).toBe(true);
-		unmount();
+		flow().onmoveend();
 		expect(root()).toBe(false);
-	});
-});
-
-describe('canvas drags: review fixes (IMM-3050)', () => {
-	const root = () => document.documentElement.classList.contains('drag-no-select');
-	afterEach(() => document.documentElement.classList.remove('drag-no-select'));
-
-	it('lets fields inside the canvas stay selectable (iOS cannot focus a user-select:none field)', async () => {
-		const { readFileSync } = await import('node:fs');
-		const src = readFileSync('src/lib/components/WorkflowCanvas.svelte', 'utf8');
-		const m = /(\.viewport :global\(input\),[^{]*)\{([^}]*)\}/.exec(src);
-		const rule = m?.[2] ?? '';
-		expect(m?.[1]).toContain('textarea');
-		expect(rule).toContain('-webkit-user-select: text');
-		expect(rule).toMatch(/(^|[\s;])user-select: text/);
-	});
-
-	it('a pinch whose second finger lifts outside the canvas leaves the page selectable', async () => {
-		stub();
-		mount(true);
-		const canvas = await ready();
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 });
-		await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0, clientX: 50, clientY: 50 });
+		flow().onreconnectstart(mouse(), flowEdge('l1'), 'target');
+		flow().onconnectstart(mouse(), { nodeId: 's1', handleId: 'a-done', handleType: 'source' });
 		expect(root()).toBe(true);
-		await fireEvent.pointerUp(window, { pointerId: 2 });
-		expect(root()).toBe(false);
-	});
-
-	it('a window pointercancel for a lost finger clears it too', async () => {
-		stub();
-		mount(true);
-		const canvas = await ready();
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
-		await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0 });
-		await fireEvent.pointerCancel(window, { pointerId: 2 });
+		flow().onreconnectend(mouse(), flowEdge('l1'), 'source', { isValid: true, toHandle: {}, toNode: {}, to: { x: 0, y: 0 } });
 		expect(root()).toBe(false);
 	});
 
 	it('a window blur clears it mid-drag', async () => {
 		stub();
 		mount(true);
-		const canvas = await ready();
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		await ready();
+		flow().onnodedragstart();
 		expect(root()).toBe(true);
 		await fireEvent.blur(window);
 		expect(root()).toBe(false);
 	});
 
-	it('lostpointercapture clears it once the gesture is gone', async () => {
+	it('clears it when the canvas is torn down mid-drag', async () => {
 		stub();
-		mount(true);
-		const canvas = await ready();
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
-		await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0 });
-		await fireEvent.pointerUp(canvas, { pointerId: 2 });
-		document.documentElement.classList.add('drag-no-select');
-		await fireEvent(window, new Event('lostpointercapture'));
+		const r = mount(true);
+		await ready();
+		flow().onnodedragstart();
+		expect(root()).toBe(true);
+		r.unmount();
 		expect(root()).toBe(false);
 	});
 
-	it('a background pan blurs a focused title so the rename commits', async () => {
+	it('a click on the background blurs a focused title so the rename commits', async () => {
 		stub();
 		mount(true);
-		const canvas = await ready();
-		const title = node('input.title') as HTMLInputElement;
+		await ready();
+		const title = screen.getByLabelText('Name of step 1') as HTMLInputElement;
 		title.focus();
 		expect(document.activeElement).toBe(title);
-		await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0 });
+		flow().onpaneclick({ event: mouse() });
 		expect(document.activeElement).not.toBe(title);
 	});
 
