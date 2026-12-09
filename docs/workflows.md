@@ -214,6 +214,8 @@ Each input is `{name, label, required, description}`:
 - `label`: 1 to 100 characters once trimmed. `description`: at most 500, empty allowed. `required` defaults to false.
 - At most 20 inputs. A NUL character anywhere is 422, as elsewhere. The table repeats the shape and the cap as a CHECK; the handler decides the rest.
 
+**Writing placeholders (IMM-3180).** In both editors the prompt box (`PromptField.svelte`) opens a list of the declared inputs when `{{` is typed: type to filter, arrow keys, Enter or Tab (or a tap) to insert `{{name}}`, Escape to close just the list. A `}}` already after the caret is reused, never doubled. The list is a plain array of suggestions, so later kinds of variable (earlier steps' outputs) extend it. A `{{name}}` that names no declared input is listed as a warning under the field (the engine would leave it as written); it uses the same placeholder rule as the engine. The caret logic is pure code in `ui/src/lib/promptPlaceholders.ts`. No API change.
+
 ## Step profile (IMM-3034)
 
 A step may choose the **profile** it runs on (owner decision, 2026-12-04), such as `coder` or `reviewer`; empty is the project default. It is stored **by name** in `workflow_steps.profile_name`, exactly like `skill`: the name rule is the same (`skills.ValidateName`: lowercase letters, digits and single hyphens, at most 64), there is no foreign key, and the name is resolved when the run executes the step, through the running project's profile tiers (project, then organization, then install, as dispatch does). The server does not check that it exists. The step routes take and return `profile` as they do `skill` (omit to keep on `PATCH`, null or empty clears), and the step editor has a *Profile (optional)* field.
