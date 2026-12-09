@@ -734,3 +734,19 @@ func TestSessionsReposRetention(t *testing.T) {
 		})
 	}
 }
+
+// IMM-3152: the platform cap refuses a claim with no class, so an empty
+// sessions or repository workspace class is refused at startup (volumes on).
+func TestEmptySessionsOrRepoClassIsRefused(t *testing.T) {
+	for _, key := range []string{SessionsStorageClassKey, RepoWorkspaceClassKey} {
+		clearEnv(t, VolumesEnabledKey, SessionsStorageClassKey, RepoWorkspaceClassKey)
+		flag := "--" + strings.ReplaceAll(key, "_", "-") + "="
+		_, err := load(t, "--volumes-enabled=true", flag)
+		if err == nil || !strings.Contains(err.Error(), Env(key)) || !strings.Contains(err.Error(), "admittedStorageClasses") {
+			t.Errorf("%s empty with volumes on: err = %v, want a refusal naming the setting and admittedStorageClasses", key, err)
+		}
+		if _, err := load(t, "--volumes-enabled=false", flag); err != nil {
+			t.Errorf("%s empty with volumes off: %v, want accepted", key, err)
+		}
+	}
+}
