@@ -111,7 +111,7 @@ func kubeDriver(client kubernetes.Interface, own string, cfg settings.Config, lo
 	floor := splitList(cfg.KubeEgressFloorCIDRs)
 	vols, err := volumes.New(client, ns, volumes.Config{
 		Files:               volumes.Volume{StorageClass: cfg.FilesStorageClass, Size: cfg.FilesSize, AccessMode: cfg.FilesAccessMode},
-		Sessions:            volumes.Volume{StorageClass: cfg.SessionsStorageClass, Size: cfg.SessionsSize},
+		Sessions:            volumes.Volume{StorageClass: cfg.SessionsStorageClass, Size: cfg.SessionsSize, AccessMode: cfg.SessionsAccessMode},
 		ClaudeAuth:          volumes.Volume{StorageClass: cfg.ClaudeAuthStorageClass},
 		ExtraStorageClasses: splitList(cfg.ExtraStorageClasses),
 	})

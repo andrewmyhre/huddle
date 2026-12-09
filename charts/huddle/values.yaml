@@ -73,6 +73,7 @@ api:
     filesAccessMode: ReadWriteMany
     filesSize: 5Gi
     sessionsStorageClass: longhorn
+    sessionsAccessMode: ReadWriteMany
     sessionsSize: 1Gi
     # Default class and size of a session's repository workspace claim; the
     # GitHub integration's repo_workspace_class and repo_workspace_size win.
