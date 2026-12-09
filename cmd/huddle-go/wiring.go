@@ -313,7 +313,7 @@ func (w *wiring) buildServing(cd app.Deps) error {
 	if cfg.VolumesEnabled {
 		k, err := newProvisioner(volumes.Config{
 			Files:    volumes.Volume{StorageClass: cfg.FilesStorageClass, Size: cfg.FilesSize, AccessMode: cfg.FilesAccessMode},
-			Sessions: volumes.Volume{StorageClass: cfg.SessionsStorageClass, Size: cfg.SessionsSize},
+			Sessions: volumes.Volume{StorageClass: cfg.SessionsStorageClass, Size: cfg.SessionsSize, AccessMode: cfg.SessionsAccessMode},
 			// A Claude subscription's auth volume (IMM-2956).
 			ClaudeAuth:          volumes.Volume{StorageClass: cfg.ClaudeAuthStorageClass},
 			ExtraStorageClasses: splitList(cfg.ExtraStorageClasses),
@@ -341,7 +341,7 @@ func (w *wiring) buildServing(cd app.Deps) error {
 		}
 		log.Info("project volumes are enabled",
 			zap.String("files_storage_class", cfg.FilesStorageClass), zap.String("files_access_mode", cfg.FilesAccessMode), zap.String("files_size", cfg.FilesSize),
-			zap.String("sessions_storage_class", cfg.SessionsStorageClass), zap.String("sessions_size", cfg.SessionsSize))
+			zap.String("sessions_storage_class", cfg.SessionsStorageClass), zap.String("sessions_access_mode", cfg.SessionsAccessMode), zap.String("sessions_size", cfg.SessionsSize))
 	} else if hasDB {
 		log.Warn("project volumes are disabled: HUDDLE_VOLUMES_ENABLED is not true, so projects get no storage")
 	}

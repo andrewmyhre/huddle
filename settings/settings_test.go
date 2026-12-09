@@ -92,8 +92,8 @@ func TestEveryKeyIsDeclaredOnce(t *testing.T) {
 	}
 	// 34 settings before the files access mode (IMM-2422); a new key is a
 	// deliberate change here and in the deploy manifests' checks.
-	if len(want) != 58 {
-		t.Errorf("%d keys, want the 58 settings (35, sessions_child_retention, IMM-3115, sessions_repos_retention, IMM-3136, repo_workspace_class and repo_workspace_size, IMM-3134, runtime_kubernetes_harness_cli_image, IMM-3087, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
+	if len(want) != 59 {
+		t.Errorf("%d keys, want the 59 settings (35, sessions_access_mode, IMM-3134, sessions_child_retention, IMM-3115, sessions_repos_retention, IMM-3136, repo_workspace_class and repo_workspace_size, IMM-3134, runtime_kubernetes_harness_cli_image, IMM-3087, runtime_kubernetes_type_images, IMM-3053, volumes_extra_storage_classes, IMM-3026, claude_auth_storage_class, IMM-2956, public_url, invite_email_from and the three ses_* keys, IMM-2690, runtime_kubernetes_image_registry_scheme, IMM-2924, runtime_kubernetes_apiserver_egress, IMM-2763, files_broker_url and files_token, IMM-2425, runtime_kubernetes_egress_discovery, IMM-2462, and runtime_kubernetes_image_prefix, IMM-2482, and mcp_oauth_callback_url, IMM-2674, and org_provider_private_cidrs, IMM-2732, and runtime_kubernetes_egress_floor_cidrs, IMM-2762)", len(want))
 	}
 	for k := range want {
 		flag := strings.ReplaceAll(k, "_", "-")
@@ -280,7 +280,7 @@ func TestCredentialsKeyFromEnvOnly(t *testing.T) {
 }
 
 func TestVolumesConfig(t *testing.T) {
-	clearEnv(t, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, VolumesEnabledKey, FilesStorageClassKey, FilesAccessModeKey, SessionsStorageClassKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey)
+	clearEnv(t, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, VolumesEnabledKey, FilesStorageClassKey, FilesAccessModeKey, SessionsAccessModeKey, SessionsStorageClassKey, FilesSizeKey, SessionsSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey)
 	cfg := mustLoad(t)
 	if cfg.ClaudeAuthStorageClass != "longhorn" {
 		t.Errorf("default Claude auth storage class = %q, want longhorn (reclaim policy Delete)", cfg.ClaudeAuthStorageClass)
@@ -289,6 +289,14 @@ func TestVolumesConfig(t *testing.T) {
 		t.Errorf("default volumes config = %+v, want off, nfs files class, ReadWriteMany files mode, longhorn sessions class, 5Gi and 1Gi", cfg)
 	}
 
+	if cfg.SessionsAccessMode != "ReadWriteMany" {
+		t.Errorf("default sessions access mode = %q, want ReadWriteMany (IMM-3134)", cfg.SessionsAccessMode)
+	}
+	t.Setenv("HUDDLE_VOLUMES_SESSIONS_ACCESS_MODE", "ReadWriteOnce")
+	if got := mustLoad(t).SessionsAccessMode; got != "ReadWriteOnce" {
+		t.Errorf("sessions access mode from the environment = %q, want ReadWriteOnce", got)
+	}
+	t.Setenv("HUDDLE_VOLUMES_SESSIONS_ACCESS_MODE", "")
 	if cfg.RepoWorkspaceClass != "longhorn" || cfg.RepoWorkspaceSize != "10Gi" {
 		t.Errorf("default repo workspace = %q %q, want longhorn 10Gi", cfg.RepoWorkspaceClass, cfg.RepoWorkspaceSize)
 	}
