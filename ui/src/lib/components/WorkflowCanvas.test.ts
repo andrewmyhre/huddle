@@ -1556,6 +1556,16 @@ describe('step groups', () => {
 		await waitFor(() => expect(flowNode('s1')).toBeTruthy());
 		expect(flowNode('group:g1')).toBeUndefined();
 	});
+
+	it('keeps the remembered collapse state when the groups cannot be read', async () => {
+		localStorage.setItem(`huddle.workflow-groups-collapsed.${WF}`, JSON.stringify(['g1']));
+		stub();
+		stubGroups([], { list: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await waitFor(() => expect(flowNode('s1')).toBeTruthy());
+		expect(JSON.parse(localStorage.getItem(`huddle.workflow-groups-collapsed.${WF}`) ?? '[]')).toEqual(['g1']);
+	});
 });
 
 // ---- IMM-3169: step kinds and parallel links ---------------------------------------------------------------------------

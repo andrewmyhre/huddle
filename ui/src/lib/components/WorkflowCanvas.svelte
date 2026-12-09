@@ -175,7 +175,9 @@
 		try {
 			groups = await groupReg.list();
 		} catch {
+			// Not known to be gone: keep the remembered collapse state.
 			groups = [];
+			return;
 		}
 		// A collapsed group that is gone is forgotten.
 		const known = new Set(groups.map((g) => g.id));

@@ -187,10 +187,12 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 			}
 			s.Answers = m.answers(s.ID, s.Answers, in.Answers)
 		}
-		if in.Group.Valid && !m.hasGroup(in.Workflow, in.Group) {
-			return stepRow{}, errGroupNotFound
+		if in.SetGroup {
+			if in.Group.Valid && !m.hasGroup(in.Workflow, in.Group) {
+				return stepRow{}, errGroupNotFound
+			}
+			s.GroupID = in.Group
 		}
-		s.GroupID = in.Group
 		m.now = m.now.Add(time.Minute)
 		s.Name, s.Prompt, s.SkillName, s.UpdatedBy = in.Name, in.Prompt, in.Skill, in.Actor
 		s.CallWorkflowID, s.InputMap, s.ListPath, s.Concurrency = in.CallWorkflow, inputMapJSON(in.InputMap), in.ListPath, concurrencyOf(in.Concurrency)

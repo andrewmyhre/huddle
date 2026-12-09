@@ -141,6 +141,10 @@ type changeStepIn struct {
 	// Group is the step's group, invalid for none (IMM-3170); the caller sends
 	// the value to keep. errGroupNotFound if it is not a group of the workflow.
 	Group pgtype.UUID
+	// SetGroup says Group is to be written; otherwise the step keeps the group
+	// it has when the lock is held, so a name edit cannot undo a regroup that
+	// landed after the caller read the step.
+	SetGroup bool
 	// Position, when not nil, moves the step to that place.
 	Position *int
 }
@@ -388,14 +392,18 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 				return err
 			}
 		}
-		if in.Group.Valid && in.Group != cur.GroupID {
-			if _, err := q.GetWorkflowStepGroup(ctx, sqlc.GetWorkflowStepGroupParams{ID: in.Group, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
+		group := cur.GroupID
+		if in.SetGroup {
+			group = in.Group
+		}
+		if group.Valid && group != cur.GroupID {
+			if _, err := q.GetWorkflowStepGroup(ctx, sqlc.GetWorkflowStepGroupParams{ID: group, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
 				return groupErr(err)
 			}
 		}
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: in.Group,
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
 			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
@@ -1103,7 +1111,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, a.storeErr(ctx, "read workflow step", err)
 	}
-	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor, Group: cur.GroupID,
+	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor,
 		Resources:      resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit),
 		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency), OutputFields: outputFieldsOf(cur.OutputFields)}}
 	if in.Body.Kind.Sent && in.Body.Kind.Value != cur.Kind {
@@ -1206,6 +1214,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 		return nil, err
 	}
 	if in.Body.GroupID.Sent {
+		c.SetGroup = true
 		c.Group = pgtype.UUID{}
 		if !in.Body.GroupID.Null {
 			if c.Group, err = parseUUID(in.Body.GroupID.Value); err != nil || !c.Group.Valid {

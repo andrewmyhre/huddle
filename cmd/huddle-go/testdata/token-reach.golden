@@ -408,19 +408,23 @@ GET /files/{projectID}/*
 POST /api/v1/projects/{projectID}/conversations/{conversationID}/messages
 POST /api/v1/projects/{projectID}/sessions/{sessionID}/messages
 
-## personal manage_workflows (15)
+## personal manage_workflows (19)
 DELETE /api/v1/orgs/{orgID}/workflows/{workflowID}
+DELETE /api/v1/orgs/{orgID}/workflows/{workflowID}/groups/{groupID}
 DELETE /api/v1/orgs/{orgID}/workflows/{workflowID}/links/{linkID}
 DELETE /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}
 GET /api/v1/orgs/{orgID}/workflow-step-options
 GET /api/v1/orgs/{orgID}/workflows
 GET /api/v1/orgs/{orgID}/workflows/{workflowID}
+GET /api/v1/orgs/{orgID}/workflows/{workflowID}/groups
 GET /api/v1/orgs/{orgID}/workflows/{workflowID}/links
 GET /api/v1/orgs/{orgID}/workflows/{workflowID}/steps
 GET /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}
 PATCH /api/v1/orgs/{orgID}/workflows/{workflowID}
+PATCH /api/v1/orgs/{orgID}/workflows/{workflowID}/groups/{groupID}
 PATCH /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/{stepID}
 POST /api/v1/orgs/{orgID}/workflows
+POST /api/v1/orgs/{orgID}/workflows/{workflowID}/groups
 POST /api/v1/orgs/{orgID}/workflows/{workflowID}/links
 POST /api/v1/orgs/{orgID}/workflows/{workflowID}/steps
 PUT /api/v1/orgs/{orgID}/workflows/{workflowID}/steps/layout

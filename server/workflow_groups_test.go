@@ -239,3 +239,26 @@ func TestWorkflowGroupPermissionsAndStoreFailure(t *testing.T) {
 		t.Errorf("body = %s, want the cause hidden", rec.Body)
 	}
 }
+
+// A step edit that does not name a group leaves the group the store holds when
+// it writes, so a name edit cannot undo a regroup that landed after the step
+// was read. Kills: an Update that writes the caller's stale group (assertion).
+func TestWorkflowStepUpdateWithoutGroupKeepsTheStoredGroup(t *testing.T) {
+	rig := newStepRig(t)
+	g := rig.addGroup(rig.flowA, map[string]any{"label": "Plan"})
+	s := rig.add(rig.flowA, map[string]any{"name": "Code"})
+	rig.want(rig.send(http.MethodPatch, rig.path(rig.orgA, rig.flowA, s.ID), map[string]any{"group_id": g.ID}), http.StatusOK)
+	id, _ := parseUUID(s.ID)
+	cur, err := rig.store.Get(context.Background(), rig.orgA, rig.flowA, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The caller read the step before the regroup, so it carries no group.
+	got, err := rig.store.Update(context.Background(), changeStepIn{ID: id, Workflow: rig.flowA, Organization: rig.orgA, Name: "Renamed", Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: testSub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.GroupID.Valid || uuidString(got.GroupID) != g.ID {
+		t.Errorf("group after a name edit = %v, want %s kept", got.GroupID, g.ID)
+	}
+}
