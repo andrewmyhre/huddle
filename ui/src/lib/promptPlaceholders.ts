@@ -37,7 +37,9 @@ export function findOpenPlaceholder(text: string, caret: number): OpenPlaceholde
 	if (start < 0) return null;
 	const typed = text.slice(start + 2, caret);
 	if (/[{}\n\r]/.test(typed)) return null;
-	const closing = /^[ \t]*\}\}?/.exec(text.slice(caret));
+	const after = text.slice(caret);
+	// The rest of a name the caret is inside, then its }}; failing that, a }} or lone } right after the caret.
+	const closing = /^[ \t]*[a-z0-9_]*[ \t]*\}\}/.exec(after) ?? /^[ \t]*\}\}?/.exec(after);
 	return { start, end: caret + (closing ? closing[0].length : 0), filter: typed.trimStart() };
 }
 

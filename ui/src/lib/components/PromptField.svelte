@@ -34,8 +34,9 @@
 
 	function track(reset: boolean) {
 		if (!area) return;
+		const before = span;
 		span = area.selectionStart === area.selectionEnd ? findOpenPlaceholder(area.value, area.selectionStart) : null;
-		if (reset) {
+		if (reset || span?.start !== before?.start) {
 			dismissed = false;
 			active = 0;
 		}
@@ -48,14 +49,18 @@
 	async function pick(s: PromptSuggestion) {
 		if (!area || !span) return;
 		const next = applySuggestion(area.value, span, s.name);
-		value = next.text;
-		span = null;
-		await tick();
+		if (maxlength !== undefined && next.text.length > maxlength) return;
+		// setRangeText plus an input event, not an assignment to value, keeps the field's own edit flow.
 		area.focus();
+		area.setRangeText(`{{${s.name}}}`, span.start, span.end, 'end');
+		span = null;
+		area.dispatchEvent(new Event('input', { bubbles: true }));
+		await tick();
 		area.setSelectionRange(next.caret, next.caret);
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (!open) return;
 		if (e.key === 'ArrowDown') {
 			active = (active + 1) % matches.length;
@@ -92,7 +97,7 @@
 		oninput={() => track(true)}
 		onclick={() => track(true)}
 		onkeyup={(e) => {
-			if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') track(true);
+			if (e.key !== 'Escape') track(false);
 		}}
 		{onkeydown}
 		onblur={() => (span = null)}

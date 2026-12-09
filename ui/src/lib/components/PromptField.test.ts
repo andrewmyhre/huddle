@@ -70,6 +70,41 @@ describe('the prompt field', () => {
 		expect(box.value).toBe('a {{issue}} b');
 	});
 
+	it('picking inside an existing placeholder replaces all of it', async () => {
+		const box = mount();
+		await type(box, 'a {{is}} b', 6);
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(box.value).toBe('a {{issue}} b');
+		expect(box.selectionStart).toBe(11);
+	});
+
+	it('ignores keys while an IME is composing', async () => {
+		const box = mount();
+		await type(box, '{{');
+		await fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+		expect(box.value).toBe('{{');
+		expect(screen.getAllByRole('option')).toHaveLength(2);
+	});
+
+	it('does not insert past maxlength', async () => {
+		render(PromptField, { props: { id: 'q', value: '', suggestions, maxlength: 6 } });
+		const box = screen.getByRole('combobox') as HTMLTextAreaElement;
+		await type(box, '{{');
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(box.value).toBe('{{');
+	});
+
+	it('re-tracks the caret on keyup', async () => {
+		const box = mount();
+		box.value = 'x {{is';
+		box.setSelectionRange(6, 6);
+		await fireEvent.keyUp(box, { key: 'ArrowRight' });
+		expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
+		box.setSelectionRange(1, 1);
+		await fireEvent.keyUp(box, { key: 'ArrowLeft' });
+		expect(screen.queryByRole('option')).toBeNull();
+	});
+
 	it('a click on an option picks it', async () => {
 		const box = mount();
 		await type(box, '{{');

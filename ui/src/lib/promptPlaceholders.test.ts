@@ -22,6 +22,14 @@ describe('findOpenPlaceholder', () => {
 	it('takes a lone } after the caret, as an auto-closing editor leaves', () => {
 		expect(findOpenPlaceholder('x {{}', 4)?.end).toBe(5);
 	});
+	it('takes the rest of a name and its }} when the caret is inside a placeholder', () => {
+		expect(findOpenPlaceholder('a {{na}} b', 6)).toEqual({ start: 2, end: 8, filter: 'na' });
+		expect(findOpenPlaceholder('a {{name}} b', 6)).toEqual({ start: 2, end: 10, filter: 'na' });
+		expect(findOpenPlaceholder('{{ foo }}', 2)).toEqual({ start: 0, end: 9, filter: '' });
+	});
+	it('does not swallow a name that has no }} after it', () => {
+		expect(findOpenPlaceholder('{{ foo bar', 2)?.end).toBe(2);
+	});
 	it('leaves text after the caret alone', () => {
 		expect(findOpenPlaceholder('x {{ rest', 4)?.end).toBe(4);
 	});
@@ -53,6 +61,10 @@ describe('applySuggestion', () => {
 	});
 	it('does not duplicate an existing }}', () => {
 		const text = 'a {{is}} b';
+		expect(applySuggestion(text, findOpenPlaceholder(text, 6)!, 'issue')).toEqual({ text: 'a {{issue}} b', caret: 11 });
+	});
+	it('replaces a whole placeholder the caret was inside', () => {
+		const text = 'a {{name}} b';
 		expect(applySuggestion(text, findOpenPlaceholder(text, 6)!, 'issue')).toEqual({ text: 'a {{issue}} b', caret: 11 });
 	});
 	it('inserts into an empty {{', () => {
