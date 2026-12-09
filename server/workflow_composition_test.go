@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
@@ -50,7 +52,16 @@ func TestParseTemplate(t *testing.T) {
 	if refs, err := templateRefs("no expressions } here {"); err != nil || len(refs) != 0 {
 		t.Errorf("a lone brace is text: %v, %v", refs, err)
 	}
-	for _, bad := range []string{"{{", "a {{ b", "{{}}", "{{ Upper }}", "{{steps.x}}", "{{steps.X.y}}", "{{steps.a.b c}}", "{{item.}}", "{{item.1x}}", "{{a b}}", "{{steps..y}}"} {
+	// A step slug may start with a digit ("2. Review" is 2_review); only the
+	// path after it follows the key rule.
+	if refs, err := templateRefs("{{steps.2_review.output.n}} {{ steps.10.answer }}"); err != nil || len(refs) != 2 ||
+		refs[0].Name != "2_review" || strings.Join(refs[0].Path, ".") != "output.n" || refs[1].Name != "10" || strings.Join(refs[1].Path, ".") != "answer" {
+		t.Errorf("a slug that starts with a digit: %+v, %v", refs, err)
+	}
+	if lp, err := parseListPath("steps.3_plan.output.ids"); err != nil || lp.Name != "3_plan" {
+		t.Errorf("a list path through a digit slug: %+v, %v", lp, err)
+	}
+	for _, bad := range []string{"{{steps.A.x}}", "{{steps.a-b.x}}", "{{steps.2_review}}", "{{steps.2_review.}}", "{{", "a {{ b", "{{}}", "{{ Upper }}", "{{steps.x}}", "{{steps.X.y}}", "{{steps.a.b c}}", "{{item.}}", "{{item.1x}}", "{{a b}}", "{{steps..y}}"} {
 		if _, err := parseTemplate(bad); err == nil {
 			t.Errorf("%q must not parse", bad)
 		}
@@ -406,17 +417,19 @@ func TestUnsupportedKindsRefuseARun(t *testing.T) {
 	prompt := WorkflowRunSnapshot{Name: "P", Steps: []RunSnapshotStep{{ID: "a", Name: "A"}, {ID: "b", Name: "B", Kind: kindPrompt}},
 		Links: []RunSnapshotLink{{FromStepID: "a", ToStepID: "b"}, {FromStepID: "a", AnswerID: "x", ToStepID: "b"}}}
 	if got := unsupportedKinds(prompt); len(got) != 0 {
-		t.Errorf("prompt steps with one link per output run today: %+v", got)
+		t.Errorf("prompt steps run: %+v", got)
 	}
+	// Joins and parallel links run since IMM-3165.
 	join := prompt
 	join.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "j", Name: "J", Kind: kindJoin})
-	if got := unsupportedKinds(join); len(got) != 1 || got[0].StepID != "j" || !strings.Contains(got[0].Message, "join step") {
-		t.Errorf("a join: %+v", got)
+	join.Links = append(append([]RunSnapshotLink(nil), prompt.Links...), RunSnapshotLink{FromStepID: "a", ToStepID: "j"})
+	if got := unsupportedKinds(join); len(got) != 0 {
+		t.Errorf("a join and parallel links run: %+v", got)
 	}
-	par := prompt
-	par.Links = append(append([]RunSnapshotLink(nil), prompt.Links...), RunSnapshotLink{FromStepID: "a", ToStepID: "a"})
-	if got := unsupportedKinds(par); len(got) != 1 || got[0].StepID != "a" || !strings.Contains(got[0].Message, "parallel") {
-		t.Errorf("parallel links: %+v", got)
+	sub := prompt
+	sub.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "s", Name: "S", Kind: kindSubWorkflow})
+	if got := unsupportedKinds(sub); len(got) != 1 || got[0].StepID != "s" || !strings.Contains(got[0].Message, "sub_workflow step") {
+		t.Errorf("a sub-workflow: %+v", got)
 	}
 	nested := prompt
 	nested.Called = map[string]WorkflowRunSnapshot{"w": {Name: "Child", Steps: []RunSnapshotStep{{ID: "f", Name: "F", Kind: kindForEach}}}}
@@ -563,4 +576,28 @@ func TestParallelLinksOverTheAPI(t *testing.T) {
 	if got := post(targets[10].ID, true, ans); got != http.StatusUnprocessableEntity {
 		t.Errorf("the eleventh link: %d, want 422", got)
 	}
+}
+
+func TestCalleeDeletedBetweenCheckAndWrite(t *testing.T) {
+	t.Parallel()
+	// The foreign key on call_workflow_id is the only one that means "the callee is gone".
+	fk := func(constraint string) error {
+		return &pgconn.PgError{Code: "23503", ConstraintName: constraint}
+	}
+	if err := stepErr(fk("workflow_steps_call_workflow_id_fkey")); !errors.Is(err, errCalleeGone) {
+		t.Errorf("a callee foreign key violation maps to %v", err)
+	}
+	if err := stepErr(fk("workflow_steps_workflow_id_fkey")); errors.Is(err, errCalleeGone) {
+		t.Error("another foreign key must not read as a missing callee")
+	}
+	// Over the API with the fake store: the check passed, the write lost the race.
+	rig := newStepRig(t)
+	rig.store.fail = map[string]error{"Create": errCalleeGone}
+	rec := rig.send(http.MethodPost, rig.path(rig.orgA, rig.flowA, ""), map[string]any{"name": "Call", "kind": "sub_workflow", "call_workflow_id": uuidString(rig.flowA2)})
+	rig.want(rec, http.StatusUnprocessableEntity)
+	delete(rig.store.fail, "Create")
+	st := rig.add(rig.flowA, map[string]any{"name": "Call", "kind": "sub_workflow", "call_workflow_id": uuidString(rig.flowA2)})
+	rig.store.fail["Update"] = errCalleeGone
+	rec = rig.send(http.MethodPatch, rig.path(rig.orgA, rig.flowA, st.ID), map[string]any{"call_workflow_id": uuidString(rig.flowA2)})
+	rig.want(rec, http.StatusUnprocessableEntity)
 }

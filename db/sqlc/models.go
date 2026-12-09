@@ -872,6 +872,8 @@ type WorkflowRunStep struct {
 	CreatedAt  pgtype.Timestamptz
 	StartedAt  pgtype.Timestamptz
 	FinishedAt pgtype.Timestamptz
+	Branch     string
+	StepKind   string
 }
 
 type WorkflowStep struct {

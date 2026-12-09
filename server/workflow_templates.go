@@ -101,17 +101,20 @@ func parseExpression(expr string) (*templateRef, error) {
 		}
 		return &templateRef{Kind: refItem, Path: path}, nil
 	case strings.HasPrefix(expr, "steps."):
-		segs, err := parsePath(expr[len("steps."):])
+		// The slug segment follows the stepSlug rule, which allows a leading
+		// digit ("2. Review" is 2_review); only what follows it is a path.
+		slug, rest, _ := strings.Cut(expr[len("steps."):], ".")
+		if !stepSlug.MatchString(slug) {
+			return nil, fmt.Errorf("{{%s}}: %q is not a step name as a path (lowercase letters, digits and _)", expr, slug)
+		}
+		if rest == "" {
+			return nil, fmt.Errorf("{{%s}}: name what to read of the step, for example steps.%s.answer", expr, slug)
+		}
+		path, err := parsePath(rest)
 		if err != nil {
 			return nil, fmt.Errorf("{{%s}}: %w", expr, err)
 		}
-		if !stepSlug.MatchString(segs[0]) {
-			return nil, fmt.Errorf("{{%s}}: %q is not a step name as a path (lowercase letters, digits and _)", expr, segs[0])
-		}
-		if len(segs) < 2 {
-			return nil, fmt.Errorf("{{%s}}: name what to read of the step, for example steps.%s.answer", expr, segs[0])
-		}
-		return &templateRef{Kind: refStep, Name: segs[0], Path: segs[1:]}, nil
+		return &templateRef{Kind: refStep, Name: slug, Path: path}, nil
 	case workflowInputName.MatchString(expr) && len(expr) <= maxWorkflowInputName:
 		return &templateRef{Kind: refInput, Name: expr}, nil
 	}

@@ -227,32 +227,43 @@ func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (
 	return i, err
 }
 
-const insertWorkflowRunStep = `-- name: InsertWorkflowRunStep :one
-INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at)
-SELECT $1, r.id, $2, $3, $4, 'running', $5, now()
-FROM workflow_runs r WHERE r.id = $6 AND r.status IN ('pending', 'running')
+const insertSettledWorkflowRunStep = `-- name: InsertSettledWorkflowRunStep :one
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, answer, output, error, started_at, finished_at, branch, step_kind)
+SELECT $1, r.id, $2, $3, $4, $5::text, $6, $7::jsonb, $8, now(), now(), $9, COALESCE(NULLIF($10::text, ''), 'prompt')
+FROM workflow_runs r WHERE r.id = $11 AND r.status IN ('pending', 'running')
 ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind
 `
 
-type InsertWorkflowRunStepParams struct {
-	ID        pgtype.UUID
-	Seq       int32
-	StepID    pgtype.UUID
-	StepName  string
-	SessionID pgtype.UUID
-	RunID     pgtype.UUID
+type InsertSettledWorkflowRunStepParams struct {
+	ID       pgtype.UUID
+	Seq      int32
+	StepID   pgtype.UUID
+	StepName string
+	Status   string
+	Answer   string
+	Output   []byte
+	Error    string
+	Branch   string
+	StepKind string
+	RunID    pgtype.UUID
 }
 
-// Records the start of one execution. Idempotent per (run, seq): a repeat after
-// a restart is no row (the caller reads the existing one). Only for an open run.
-func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error) {
-	row := q.db.QueryRow(ctx, insertWorkflowRunStep,
+// A join: no session and no waiting, so its row is written already ended (a
+// crash cannot leave one half done). Same rules as InsertWorkflowRunStep for
+// the open run and the repeated seq.
+func (q *Queries) InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSettledWorkflowRunStepParams) (WorkflowRunStep, error) {
+	row := q.db.QueryRow(ctx, insertSettledWorkflowRunStep,
 		arg.ID,
 		arg.Seq,
 		arg.StepID,
 		arg.StepName,
-		arg.SessionID,
+		arg.Status,
+		arg.Answer,
+		arg.Output,
+		arg.Error,
+		arg.Branch,
+		arg.StepKind,
 		arg.RunID,
 	)
 	var i WorkflowRunStep
@@ -271,6 +282,63 @@ func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowR
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.Branch,
+		&i.StepKind,
+	)
+	return i, err
+}
+
+const insertWorkflowRunStep = `-- name: InsertWorkflowRunStep :one
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind)
+SELECT $1, r.id, $2, $3, $4, 'running', $5, now(), $6, COALESCE(NULLIF($7::text, ''), 'prompt')
+FROM workflow_runs r WHERE r.id = $8 AND r.status IN ('pending', 'running')
+ON CONFLICT (run_id, seq) DO NOTHING
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind
+`
+
+type InsertWorkflowRunStepParams struct {
+	ID        pgtype.UUID
+	Seq       int32
+	StepID    pgtype.UUID
+	StepName  string
+	SessionID pgtype.UUID
+	Branch    string
+	StepKind  string
+	RunID     pgtype.UUID
+}
+
+// Records the start of one execution. Idempotent per (run, seq): a repeat after
+// a restart is no row (the caller reads the existing one). Only for an open run.
+// branch and step_kind are the execution's place in the run (IMM-3165).
+func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error) {
+	row := q.db.QueryRow(ctx, insertWorkflowRunStep,
+		arg.ID,
+		arg.Seq,
+		arg.StepID,
+		arg.StepName,
+		arg.SessionID,
+		arg.Branch,
+		arg.StepKind,
+		arg.RunID,
+	)
+	var i WorkflowRunStep
+	err := row.Scan(
+		&i.ID,
+		&i.RunID,
+		&i.Seq,
+		&i.StepID,
+		&i.StepName,
+		&i.Status,
+		&i.AnswerID,
+		&i.Answer,
+		&i.Output,
+		&i.SessionID,
+		&i.Error,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.Branch,
+		&i.StepKind,
 	)
 	return i, err
 }
@@ -320,7 +388,7 @@ func (q *Queries) ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, erro
 }
 
 const listWorkflowRunStepsForEngine = `-- name: ListWorkflowRunStepsForEngine :many
-SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at FROM workflow_run_steps WHERE run_id = $1 ORDER BY seq
+SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind FROM workflow_run_steps WHERE run_id = $1 ORDER BY seq
 `
 
 func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtype.UUID) ([]WorkflowRunStep, error) {
@@ -347,6 +415,8 @@ func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtyp
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.Branch,
+			&i.StepKind,
 		); err != nil {
 			return nil, err
 		}

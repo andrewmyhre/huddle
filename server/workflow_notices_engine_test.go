@@ -23,6 +23,9 @@ type memEngineStore struct {
 	mu    sync.Mutex
 	runs  map[pgtype.UUID]*sqlc.WorkflowRun
 	steps map[pgtype.UUID][]sqlc.WorkflowRunStep
+	// beforeInsert, when set, runs inside the next InsertWorkflowRunStep with
+	// the lock held: a test seam for another engine writing a seq first.
+	beforeInsert func(sqlc.InsertWorkflowRunStepParams)
 }
 
 func newMemEngineStore() *memEngineStore {
@@ -104,6 +107,9 @@ func (m *memEngineStore) MarkWorkflowRunRunning(_ context.Context, id pgtype.UUI
 func (m *memEngineStore) InsertWorkflowRunStep(_ context.Context, a sqlc.InsertWorkflowRunStepParams) (sqlc.WorkflowRunStep, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.beforeInsert != nil {
+		m.beforeInsert(a)
+	}
 	if r := m.runs[a.RunID]; r == nil || !isOpen(r.Status) {
 		return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
 	}
@@ -112,7 +118,28 @@ func (m *memEngineStore) InsertWorkflowRunStep(_ context.Context, a sqlc.InsertW
 			return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
 		}
 	}
-	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, SessionID: a.SessionID, Status: RunRunning}
+	kind := a.StepKind
+	if kind == "" {
+		kind = kindPrompt
+	}
+	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, SessionID: a.SessionID, Status: RunRunning, Branch: a.Branch, StepKind: kind}
+	m.steps[a.RunID] = append(m.steps[a.RunID], row)
+	return row, nil
+}
+
+func (m *memEngineStore) InsertSettledWorkflowRunStep(_ context.Context, a sqlc.InsertSettledWorkflowRunStepParams) (sqlc.WorkflowRunStep, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r := m.runs[a.RunID]; r == nil || !isOpen(r.Status) {
+		return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
+	}
+	for _, s := range m.steps[a.RunID] {
+		if s.Seq == a.Seq {
+			return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
+		}
+	}
+	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, Status: a.Status, Answer: a.Answer,
+		Output: a.Output, Error: a.Error, Branch: a.Branch, StepKind: a.StepKind}
 	m.steps[a.RunID] = append(m.steps[a.RunID], row)
 	return row, nil
 }
@@ -151,6 +178,11 @@ type noticeSessions struct {
 	script       func(step string, n int) StepResult
 	calls        map[string]int
 	block        string
+	// blocked and launches serve the parallel tests: several steps held until
+	// the run ends, and every launch (its prompt) in order.
+	blocked  map[string]bool
+	launches []StepLaunch
+	stopped  []pgtype.UUID
 }
 
 func newNoticeSessions(script func(step string, n int) StepResult) *noticeSessions {
@@ -164,6 +196,7 @@ func (s *noticeSessions) StartStep(_ context.Context, l StepLaunch) error {
 	if s.started[l.SessionID] {
 		return nil
 	}
+	s.launches = append(s.launches, l)
 	s.started[l.SessionID] = true
 	s.streams[l.SessionID] = append(s.streams[l.SessionID], l.Notices...)
 	return nil
@@ -174,7 +207,7 @@ func (s *noticeSessions) AwaitStep(ctx context.Context, id pgtype.UUID) (StepRes
 	step := s.title[id]
 	s.calls[step]++
 	n := s.calls[step]
-	block := s.block == step
+	block := s.block == step || s.blocked[step]
 	s.mu.Unlock()
 	if block {
 		<-ctx.Done()
@@ -183,7 +216,12 @@ func (s *noticeSessions) AwaitStep(ctx context.Context, id pgtype.UUID) (StepRes
 	return s.script(step, n), nil
 }
 
-func (s *noticeSessions) StopStep(context.Context, pgtype.UUID) error { return nil }
+func (s *noticeSessions) StopStep(_ context.Context, id pgtype.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = append(s.stopped, id)
+	return nil
+}
 
 func (s *noticeSessions) NoticeStep(ctx context.Context, id pgtype.UUID, n SessionNotice) {
 	s.mu.Lock()
