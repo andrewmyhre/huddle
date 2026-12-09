@@ -3,6 +3,8 @@
 	import { ANY_ANSWER } from '$lib/api/workflowSteps';
 	import { ANY_HANDLE, BODY_H, HEAD_H, IN_HANDLE, INPUT_Y, OUT_H } from '$lib/workflowCanvas';
 	import { getCanvasContext, type StepFlowNode } from './workflowCanvasContext';
+	import { stateLabel } from '$lib/workflowRunState';
+	import { sessionHref } from '$lib/sessions';
 
 	/**
 	 * A step's card on the canvas (IMM-3168): an input handle on the left; a head with the drag handle, the name
@@ -15,9 +17,11 @@
 	const s = $derived(data.step);
 	const preview = $derived((s.prompt ?? '').trim());
 	const key = (answerID: string) => `${s.id}:${answerID}`;
+	const run = $derived(data.run);
+	const chosen = (handle: string) => !!run?.chosen.includes(handle);
 </script>
 
-<div class="card" data-card={s.id}>
+<div class="card" data-card={s.id} data-run-state={run?.state} class:run-live={run?.state === 'running'}>
 	<Handle type="target" position={Position.Left} id={IN_HANDLE} isConnectable={ctx.canManage} class="wf-handle" style="top: {INPUT_Y}px" data-node="in" data-step={s.id} />
 	{#if ctx.canManage}<button type="button" class="corner nodrag nopan" aria-label="Delete {s.name}" title="Delete {s.name}" onclick={() => ctx.askDelete(s)}>×</button>{/if}
 	<div class="head" style="height: {HEAD_H}px">
@@ -27,13 +31,21 @@
 		{:else}
 			<span class="title text">{s.name}</span>
 		{/if}
+		{#if run}<span class="badge" data-badge={run.state}><span class="sr-only">State of {s.name}: </span>{stateLabel[run.state]}{run.count > 1 ? ` ×${run.count}` : ''}</span>{/if}
 	</div>
 	<div class="body" style="height: {BODY_H}px">
+		{#if run}
+			{#if run.state === 'failed' && run.error}<p class="prompt run-error" title={run.error}>{run.error}</p>
+			{:else if run.state === 'finished'}<p class="prompt" title={run.answer}>Answer: {run.answer || 'Any'}</p>
+			{:else}<p class="prompt">{run.state === 'skipped' ? 'The run never got here.' : run.state === 'pending' ? 'Waiting for its turn.' : run.state === 'running' ? 'Working on it.' : 'Stopped.'}</p>{/if}
+			{#if run.sessionID}<a class="session nodrag nopan" href={sessionHref(run.sessionID)}>Open session<span class="sr-only"> of {s.name}</span></a>{/if}
+		{:else}
 		<p class="prompt" title={preview}>{preview || 'No prompt yet.'}</p>
 		{#if ctx.canManage}
 			<div class="actions">
 				<button type="button" class="chip nodrag nopan" onclick={() => ctx.openPrompt(s)}>Edit prompt<span class="sr-only"> of {s.name}</span></button>
 			</div>
+		{/if}
 		{/if}
 	</div>
 	{#each s.answers ?? [] as a, k (a.id)}
@@ -43,18 +55,18 @@
 				<button type="button" class="remove nodrag nopan" aria-label="Remove answer {a.label} of {s.name}" title="Remove answer {a.label}" disabled={ctx.busy} onclick={(e) => ctx.tapRemove(e, s, a.id)}>×</button>
 			{/if}
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-			<span class="label" title={a.condition || undefined} onclick={() => ctx.reveal(ctx.revealed === key(a.id) ? null : key(a.id))}>{a.label}</span>
+			<span class="label" class:chosen={chosen(a.id)} title={a.condition || undefined} onclick={() => ctx.reveal(ctx.revealed === key(a.id) ? null : key(a.id))}>{a.label}</span>
 			<Handle type="source" position={Position.Right} id={a.id} isConnectable={ctx.canManage} class={['wf-handle', { fresh: ctx.freshAnswer === a.id }]} aria-label={ctx.canManage ? `Output ${a.label} of ${s.name}` : undefined} data-node="out" data-step={s.id} data-answer={a.id} data-row={k} onclick={() => ctx.canManage && ctx.tapOutput(s, a.id)} onkeydown={(e: KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && ctx.canManage && (e.preventDefault(), ctx.openOutput(s, a.id))} tabindex={ctx.canManage ? 0 : -1} />
-			{#if ctx.endsRun(s.id, a.id)}<span class="end-mark" role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
+			{#if ctx.endsRun(s.id, a.id)}<span class="end-mark" class:lit={ctx.endedThrough?.(s.id, a.id)} role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
 		</div>
 	{/each}
 	<div class="out plus" style="height: {OUT_H}px">
 		{#if ctx.canManage}<button type="button" class="add nodrag nopan" aria-label="Add an answer to {s.name}" title="Add an answer" onclick={() => ctx.openNewAnswer(s)}>+</button>{/if}
 	</div>
 	<div class="out any" style="height: {OUT_H}px">
-		<span class="label implicit" title="Every step has this output: the fall-through when no answer above is chosen.">{ANY_ANSWER}{ctx.anyLinked(s.id) ? '' : ' · ends run'}</span>
+		<span class="label implicit" class:chosen={chosen(ANY_HANDLE)} title="Every step has this output: the fall-through when no answer above is chosen.">{ANY_ANSWER}{ctx.anyLinked(s.id) ? '' : ' · ends run'}</span>
 		<Handle type="source" position={Position.Right} id={ANY_HANDLE} isConnectable={ctx.canManage} class="wf-handle" aria-label={ctx.canManage ? `Output Any of ${s.name}` : undefined} data-node="out" data-step={s.id} data-answer="any" data-row={(s.answers?.length ?? 0) + 1} onclick={() => ctx.canManage && ctx.tapOutput(s, null)} onkeydown={(e: KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && ctx.canManage && (e.preventDefault(), ctx.openOutput(s, null))} tabindex={ctx.canManage ? 0 : -1} />
-		{#if ctx.endsRun(s.id, null)}<span class="end-mark" role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
+		{#if ctx.endsRun(s.id, null)}<span class="end-mark" class:lit={ctx.endedThrough?.(s.id, null)} role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
 	</div>
 	{#each data.warnings as w, k (k)}<p class="card-warning" title={w}>{w}</p>{/each}
 </div>
@@ -232,6 +244,12 @@
 		transform: translateY(-50%);
 		border-right: 3px solid var(--ink-dim);
 	}
+	.end-mark.lit {
+		border-right-color: var(--accent);
+	}
+	.end-mark.lit::before {
+		border-top-color: var(--accent);
+	}
 	.end-mark::before {
 		content: '';
 		position: absolute;
@@ -259,6 +277,62 @@
 		white-space: nowrap;
 		font-size: 0.8rem;
 		color: var(--tone-amber);
+	}
+	.badge {
+		flex: none;
+		font-size: 0.75rem;
+		padding: 0 0.4rem;
+		border: 1px solid currentColor;
+		border-radius: var(--radius-xs);
+		color: var(--ink-dim);
+	}
+	.badge[data-badge='running'] {
+		color: var(--accent);
+	}
+	.badge[data-badge='finished'] {
+		color: var(--tone-green, var(--ink));
+	}
+	.badge[data-badge='failed'] {
+		color: var(--tone-red);
+	}
+	.card[data-run-state='finished'] {
+		border-color: var(--tone-green, var(--ink));
+	}
+	.card[data-run-state='failed'] {
+		border-color: var(--tone-red);
+		border-width: 2px;
+	}
+	.card[data-run-state='running'] {
+		border-color: var(--accent);
+		border-width: 2px;
+	}
+	.card[data-run-state='pending'],
+	.card[data-run-state='skipped'],
+	.card[data-run-state='cancelled'] {
+		border-style: dashed;
+		opacity: 0.7;
+	}
+	.run-error {
+		color: var(--tone-red);
+	}
+	.chosen {
+		font-weight: var(--font-semibold);
+	}
+	.session {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		font-size: 0.85rem;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.card.run-live {
+			animation: run-pulse 1.6s ease-in-out infinite;
+		}
+	}
+	@keyframes run-pulse {
+		50% {
+			box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 30%, transparent);
+		}
 	}
 	.sr-only {
 		position: absolute;
