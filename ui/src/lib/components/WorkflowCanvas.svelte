@@ -204,10 +204,11 @@
 
 	/** The point a drag ended at, in flow coordinates, and what is under it. */
 	const endPoint = (st: FinalConnectionState): Point => ({ x: st.to?.x ?? 0, y: st.to?.y ?? 0 });
-	const overNode = (event: MouseEvent | TouchEvent): boolean => {
-		const t = event.target as Element | null;
-		return !!t?.closest?.('.svelte-flow__node');
-	};
+	/**
+	 * Is a drop point (flow coordinates) on a card or Start? Decided by the point, not by the event target: on touch the
+	 * end event's target is the element the touch began on (a handle inside a card), whatever is under the finger.
+	 */
+	const overCard = (p: Point): boolean => obstacles.some((r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h);
 	/** A drag that started on an output handle ends in a click on it; that click is not a tap. */
 	let linkDragged = false;
 	let linkDragTimer: ReturnType<typeof setTimeout> | undefined;
@@ -218,7 +219,7 @@
 		selecting(false);
 		clearTimeout(linkDragTimer);
 		linkDragTimer = setTimeout(() => (linkDragged = false), 50);
-		if (reconnecting || !canManage || st.isValid || st.toHandle || st.toNode || overNode(event)) return;
+		if (reconnecting || !canManage || busy || st.isValid || st.toHandle || st.toNode || overCard(endPoint(st))) return;
 		const from = st.fromHandle;
 		if (!from || from.type !== 'source') return;
 		void createFrom(from.nodeId, from.id === ANY_HANDLE ? null : (from.id ?? null), endPoint(st));
@@ -232,7 +233,7 @@
 
 	/** A drop on an input: the link is made here, and no edge is added behind the editor's back (returning nothing cancels Svelte Flow's own add). */
 	function onBeforeConnect(c: Connection): null {
-		if (!canManage) return null;
+		if (!canManage || busy) return null;
 		if (c.source === START_ID) void makeFirst(c.target);
 		else {
 			const from = stepByID(c.source);
@@ -245,7 +246,7 @@
 	let reconnecting: { end: 'source' | 'target' } | null = null;
 	let relinkingId: string | null = $state(null);
 	function onBeforeReconnect(n: Edge, old: Edge): null {
-		if (canManage) void reroute(n, old);
+		if (canManage && !busy) void reroute(n, old);
 		return null;
 	}
 	/** An end of a link was dropped on a handle. Dropping back where it was changes nothing. */
@@ -283,7 +284,7 @@
 		reconnecting = null;
 		relinkingId = null;
 		selecting(false);
-		if (!r || r.end !== 'target' || !canManage || st.isValid || st.toHandle || st.toNode || overNode(event)) return;
+		if (!r || r.end !== 'target' || !canManage || busy || st.isValid || st.toHandle || st.toNode || overCard(endPoint(st))) return;
 		selectedLink = null;
 		const p = endPoint(st);
 		if (edge.id === START_EDGE) void createFirstAt(p);
@@ -453,6 +454,9 @@
 			await reg.patch(s.id, { name });
 			await load(true);
 		});
+		// A refused rename leaves the field showing what the server has.
+		const cur = stepByID(s.id);
+		if (cur) input.value = cur.name;
 	}
 
 	/** A name no step has: Step N. */
@@ -513,6 +517,9 @@
 		await run(async () => {
 			await reg.remove(s.id);
 			confirmDelete = null;
+			// A place waiting to be saved for a step that is gone would be refused by the server.
+			const { [s.id]: _gone, ...rest } = moved;
+			moved = rest;
 			await load(true);
 		});
 	}
@@ -893,6 +900,9 @@
 		--xy-connectionline-stroke: var(--ink-dim);
 		--xy-connectionline-stroke-width: 2;
 		--xy-attribution-background-color: transparent;
+	}
+	.viewport :global(.svelte-flow__attribution a) {
+		color: var(--ink-dim);
 	}
 	.viewport :global(.svelte-flow__node) {
 		cursor: default;

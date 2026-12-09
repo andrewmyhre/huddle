@@ -1218,3 +1218,73 @@ describe('canvas drags do not select text (IMM-3050)', () => {
 		expect(reg.patch).not.toHaveBeenCalled();
 	});
 });
+
+describe('a touch drop (the end event targets the handle the touch began on)', () => {
+	it('creates a step on empty canvas even though the event target is a handle inside a card', async () => {
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		const handle = node('[data-answer="a-stuck"]');
+		dropOnEmpty('s1', 'a-stuck', 1500, 300, handle);
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-stuck', 's3'));
+		expect(reg.create).toHaveBeenCalledTimes(1);
+	});
+
+	it('does the same for Start and for a link\u2019s target end', async () => {
+		linkList = [linkRow({})];
+		const { reg, links } = stub();
+		mount(true);
+		await ready();
+		dropOnEmpty('__start', 'out', 1500, 300, node('[data-node="out"][data-step="__start"]'));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { position: 0 }));
+		await new Promise((r) => setTimeout(r, 100));
+		dragEnd('l1', 'target', { x: 1500, y: 600 }, node('[data-answer="a-done"]'));
+		await waitFor(() => expect(links.set).toHaveBeenCalledWith('s1', 'a-done', 's3'));
+	});
+
+	it('still creates nothing when the point is over a card and the target is a handle', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		dropOnEmpty('s1', 'a-done', 200, 200, node('[data-answer="a-done"]'));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(reg.create).not.toHaveBeenCalled();
+	});
+});
+
+describe('guards and clean-up', () => {
+	it('a second drop while a write is in flight is ignored', async () => {
+		let release: () => void = () => {};
+		const { links } = stub({}, { set: vi.fn(() => new Promise<any>((r) => (release = () => r(linkRow({}))))) });
+		mount(true);
+		await ready();
+		connect('s1', 'a-done', 's2');
+		await waitFor(() => expect(links.set).toHaveBeenCalledTimes(1));
+		connect('s1', 'a-stuck', 's2');
+		dropOnEmpty('s1', 'any', 1500, 300);
+		expect(links.set).toHaveBeenCalledTimes(1);
+		release();
+	});
+
+	it('a refused rename puts the server name back in the field', async () => {
+		stub({ patch: vi.fn(async () => Promise.reject(problem(422, 'name taken'))) });
+		mount(true);
+		await ready();
+		const input = screen.getByLabelText('Name of step 1') as HTMLInputElement;
+		await fireEvent.change(input, { target: { value: 'Build' } });
+		await screen.findByRole('alert');
+		await waitFor(() => expect(input.value).toBe('Code'));
+	});
+
+	it('deleting a step forgets its unsaved place', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 300, y: 300 } } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Code' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete step' }));
+		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('s1'));
+		await new Promise((r) => setTimeout(r, 600));
+		expect(reg.setLayout).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: 's1' })]));
+	});
+});
