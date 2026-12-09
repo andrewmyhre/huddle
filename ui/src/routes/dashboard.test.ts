@@ -1368,7 +1368,9 @@ describe('a bare / opens the first session of the list (IMM-2939, IMM-2792)', ()
 		render(Harness);
 		await within(await stage()).findByRole('region', { name: 'Session' });
 		// The router is not mounted in a test, so a click does not navigate: follow the link as the router would.
-		const link = within(await ready()).getByRole('link', { name: 'New session' });
+		// A Contributor may run workflows, so + is a menu (IMM-3172) whose first item is the link.
+		await fireEvent.click(within(await ready()).getByRole('button', { name: 'New' }));
+		const link = screen.getByRole('menuitem', { name: 'New session' });
 		expect(link.getAttribute('href')).toBe('/?new=1');
 		await fireEvent.click(link);
 		expect(newSessionAsk.pending).toBe(true);
@@ -1483,7 +1485,7 @@ describe('a phone: the list first, a session full screen, Back or Esc to the lis
 		render(Harness);
 		// The list is what shows: it says so and has the + button. The form waits in the hidden session pane.
 		expect(await within(await ready()).findByText('No active sessions.')).toBeTruthy();
-		expect(within(leftPane()).getByRole('link', { name: 'New session' })).toBeTruthy();
+		expect(within(leftPane()).getByRole('button', { name: 'New' })).toBeTruthy();
 		await waitFor(() => expect(within(pane()).getByRole('region', { name: 'New session', hidden: true })).toBeTruthy());
 		expect(shell.pane).toBe('left');
 		expect(fakeRoute.href).toBe('https://huddle.test/');
