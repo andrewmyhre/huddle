@@ -322,3 +322,18 @@ Notices are best effort and are not part of the run's own transaction. A crash b
 Notice text, run inputs, answers and reasons pass through the session's secret scrubbing (the provider credential and the project's secrets) before they are stored.
 
 The UI (`ui/src/lib/components/sessions/WorkflowNotice.svelte`, picked by `workflowNoticeOf` in `SessionStream`) renders them as a step header ("Step 2 of 5: Build"), a branch line ("Answer: Looks fine, next: Build") and a run card for start (with the inputs) and for completion. They are notices, not tool calls, so `streamRuns` never folds them. Ordinary sessions have no such notice and render as before.
+
+## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
+
+Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162); nothing below is built yet. The ADR is the authority; this is the short form.
+
+- **Step kinds.** `workflow_steps.kind` is `prompt` (today's step), `join`, `sub_workflow` or `for_each`, fixed at create. Only a prompt step runs a session. A sub-workflow step names a callee in the same organization (`call_workflow_id`, null once the callee is deleted) and maps its inputs (`input_map`); a for-each step also names a list (`list_path`). Answers are refused on join and for-each steps.
+- **Parallel links.** One output may link to up to 10 steps, which run as parallel branches. An End link may not share an output with step links. `POST links` still replaces an output's links unless the body says `"add": true`.
+- **Join.** A join waits for every branch of the innermost split that reached it; a branch that ends before it does not count. It then runs once in the branch that split. A branch outside any split passes through.
+- **Failure (owner decision 3).** A failed step fails its branch; the siblings run until they settle; then the join fails with every branch's result recorded. With no split, a failed step fails the run as today. Cancel cascades to every branch and every child run.
+- **Child runs.** A sub-workflow or for-each execution creates ordinary runs with `parent_run_id`, `parent_step_execution_id`, `root_run_id`, `depth` (at most 3) and `item_index`, started as the same person, each with its own snapshot of the callee taken when the step runs. Cancel on a child run is 409.
+- **Templates.** `{{name}}` (an input of the calling run), `{{steps.<step slug>.output.<path>}}` (an earlier step's stored output) and, in a for-each, `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. The list path is a bare path such as `steps.assess_size.output.children` and must be a JSON array.
+- **Caps.** 50 items per for-each, 4 child runs at once per for-each, 100 child runs per run tree, 8 sessions at once per run tree, depth 3. A workflow that calls itself, directly or through others, is refused at save.
+- **Validation.** New warnings: `missing_workflow` and `no_list_path` (both stop a run from starting), `join_single_branch`, `join_without_split`, `joins_disagree`, `unknown_step_ref`, `ambiguous_step_ref`, `missing_input`, `undeclared_input`.
+- **Groups (owner decision 1).** Visual only: `workflow_step_groups` (a label) and `workflow_steps.group_id`; the box is drawn around its members and collapsing is kept in the browser. Not in the run snapshot.
+- **Editor library.** Svelte Flow (`@xyflow/svelte` 2.0.3, MIT, peer `svelte ^5.25.0`, about 64 KB gzipped) replaces the hand-built canvas, superseding the "No library" choice in *Canvas graph editor UI* above. The list editor stays the keyboard and screen-reader path for every construct.
