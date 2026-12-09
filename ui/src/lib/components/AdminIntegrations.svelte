@@ -19,8 +19,8 @@
 	/**
 	 * The install tier of an integration's config (IMM-3040, epic IMM-2989): the global Admin sets each kind's
 	 * deployment-wide values here instead of in the environment and the cluster's secrets. A save takes effect at
-	 * once, with no restart. The environment still wins: a kind it supplies shows "Set by the deployment" and has
-	 * no edit. Secrets are write-only: the screen never receives one, only which have a stored value, and an
+	 * once, with no restart. The stored value wins (IMM-3150): the deployment's environment only seeds the first
+	 * value, and the page says when the deployment also supplies a different one that is ignored. Secrets are write-only: the screen never receives one, only which have a stored value, and an
 	 * empty secret input keeps the stored value.
 	 *
 	 * For GitHub, "Create GitHub App" posts a manifest built from this deployment's own address to GitHub, which
@@ -124,7 +124,6 @@
 
 	const STATE_LABEL: Record<string, string> = {
 		not_configured: 'Not configured',
-		set_by_deployment: 'Set by the deployment',
 		configured: 'Configured',
 		invalid: 'Invalid'
 	};
@@ -138,7 +137,7 @@
 	<p class="lede">
 		The deployment-wide settings each integration needs, such as the GitHub App's keys. Set them here and they apply at
 		once. Keys and secrets are write-only: once saved they are never shown again, and leaving one empty keeps the stored
-		one. A setting the deployment supplies in its environment wins and cannot be changed here.
+		one. The deployment's environment only supplies the first value; after that what is stored here is used.
 	</p>
 
 	{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
@@ -163,16 +162,19 @@
 					{#if kind.description}<p class="description">{kind.description}</p>{/if}
 					{#if kind.status.state === 'invalid'}
 						<p class="error" role="alert" data-testid="reason-{kind.kind}">
-							{kind.status.source === 'env' ? "The deployment's settings were refused" : 'The stored settings were refused'}: {kind.status.reason ||
+							{kind.status.source === 'seed' ? "The settings the deployment supplied were refused" : 'The stored settings were refused'}: {kind.status.reason ||
 								'they do not match what this integration needs.'}
 						</p>
 					{/if}
-					{#if kind.status.locked}
-						<p class="meta" data-testid="locked-{kind.kind}">
-							Set by the deployment. To change it, edit the deployment's environment and restart; this page cannot override it.
+					{#if kind.status.source === 'seed' && kind.status.state !== 'not_configured'}
+						<p class="meta" data-testid="seed-{kind.kind}">Set from the deployment's environment at first start. Edit it here to change it.</p>
+					{/if}
+					{#if kind.status.env_ignored}
+						<p class="meta" data-testid="env-ignored-{kind.kind}">
+							The deployment also supplies a value for this and it is not used. Removing the stored settings returns to the deployment's.
 						</p>
-					{:else}
-						<ul class="meta fields" aria-label="{kind.name} settings">
+					{/if}
+					<ul class="meta fields" aria-label="{kind.name} settings">
 							{#each fieldsOf(kind.schema) as f (f.name)}
 								<li>
 									{f.label}:
@@ -186,11 +188,9 @@
 								</li>
 							{/each}
 						</ul>
-					{/if}
 					{#if kind.docs_url}<p class="meta"><a href={kind.docs_url} rel="noreferrer noopener" target="_blank">Documentation</a></p>{/if}
 
-					{#if !kind.status.locked}
-						{#if kind.can_create_app}
+					{#if kind.can_create_app}
 							<div class="create-app">
 								<label for="gh-app-owner">GitHub organization that should own the App (optional)</label>
 								<input id="gh-app-owner" type="text" autocomplete="off" maxlength="39" placeholder="Your own account" bind:value={appOwner} />
@@ -224,7 +224,6 @@
 								serverError={actionError}
 								oncancel={() => (editing = null)}
 							/>
-						{/if}
 					{/if}
 				</li>
 			{/each}
@@ -258,7 +257,7 @@
 			oncancel={() => (confirmRemove = null)}
 			onconfirm={() => remove(kind)}
 		>
-			<p>The stored settings and keys are deleted and take effect at once: organizations that use {labelOf(kind)} stop working with it until it is set up again.</p>
+			<p>The stored settings and keys are deleted and take effect at once: organizations that use {labelOf(kind)} stop working with it until it is set up again. If the deployment supplies a value for it, that value is used again.</p>
 		</ConfirmDialog>
 	{/if}
 </section>

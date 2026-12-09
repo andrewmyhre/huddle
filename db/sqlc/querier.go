@@ -1694,6 +1694,9 @@ type Querier interface {
 	// Revokes a user's personal token. One already revoked keeps its first
 	// revoked_at, and another user's token is not touched.
 	RevokeUserToken(ctx context.Context, arg RevokeUserTokenParams) (int64, error)
+	// The first start's seed from the environment: only when no row exists (zero
+	// rows affected means one does, and it wins).
+	SeedInstallIntegration(ctx context.Context, arg SeedInstallIntegrationParams) (int64, error)
 	// The bytes of the attachments one session keeps (IMM-2220): those of
 	// messages still queued, and any not deleted yet. A send is refused while
 	// they exceed the per-session cap, since a run holds a queued
@@ -1805,6 +1808,9 @@ type Querier interface {
 	// same length.
 	SetWorkflowStepLayout(ctx context.Context, arg SetWorkflowStepLayoutParams) (int64, error)
 	SettleHuddleMailSend(ctx context.Context, arg SettleHuddleMailSendParams) error
+	// Keeps a pre-IMM-3150 row whose kind the environment does not supply: it
+	// becomes an ordinary stored row. Zero rows: it was already settled.
+	SettleLegacyInstallIntegration(ctx context.Context, kind string) (int64, error)
 	// Records the turn a message started, once the harness says TurnStarted
 	// for it (IMM-2017), so a stored message with a turn id reached the
 	// harness and one without never did, whether or not its turn completed.

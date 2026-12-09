@@ -23,7 +23,7 @@ func TestSetStoredIsLiveAndChecked(t *testing.T) {
 	}
 	c, ok := g.Config(KindGitHub)
 	if st := g.Status(KindGitHub); !ok || c.Public["app_id"] != float64(7) || c.Secrets["token"] != secret ||
-		!st.Required || !st.Present || !st.Valid || st.Source != GlobalSourceStored || st.Reason != "" || g.SetByDeployment(KindGitHub) {
+		!st.Required || !st.Present || !st.Valid || st.Source != GlobalSourceStored || st.Reason != "" || g.EnvSupplied(KindGitHub) {
 		t.Fatalf("after a save: %+v %+v %v", st, c, ok)
 	}
 
@@ -83,27 +83,65 @@ func TestSetStoredRedactsTheKindsOwnMessage(t *testing.T) {
 	}
 }
 
-func TestEnvironmentWinsOverStored(t *testing.T) {
+func TestStoredWinsOverEnvironment(t *testing.T) {
 	ctx := context.Background()
 	r := globalRegistry(t, "")
 	g := LoadGlobal(ctx, r, envOf(map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": `{"app_id":42}`, "HUDDLE_INTEGRATION_GITHUB_SECRETS": `{"token":"from-env"}`}), noFile)
-	if err := g.SetStored(ctx, r, KindGitHub, map[string]any{"app_id": float64(1)}, map[string]string{"token": "stored"}); !errors.Is(err, ErrSetByDeployment) {
+	// Until a row is read the environment's value is the one in use, as a seed.
+	c, _ := g.Config(KindGitHub)
+	if st := g.Status(KindGitHub); c.Secrets["token"] != "from-env" || st.Source != GlobalSourceSeed || st.EnvIgnored || !g.EnvSupplied(KindGitHub) {
+		t.Fatalf("env seed: %+v %+v", st, c)
+	}
+	if seed, ok := g.EnvSeed(KindGitHub); !ok || seed.Secrets["token"] != "from-env" {
+		t.Fatalf("EnvSeed = %+v %v", seed, ok)
+	}
+	// A stored value displaces it and the environment is reported as ignored.
+	if err := g.SetStored(ctx, r, KindGitHub, map[string]any{"app_id": float64(1)}, map[string]string{"token": "stored"}); err != nil {
 		t.Fatalf("SetStored over env = %v", err)
 	}
-	if err := g.ClearStored(r, KindGitHub); !errors.Is(err, ErrSetByDeployment) {
-		t.Fatalf("ClearStored over env = %v", err)
+	c, _ = g.Config(KindGitHub)
+	if st := g.Status(KindGitHub); c.Secrets["token"] != "stored" || st.Source != GlobalSourceStored || !st.EnvIgnored {
+		t.Errorf("stored did not win: %+v %+v", st, c)
 	}
-	c, _ := g.Config(KindGitHub)
-	if st := g.Status(KindGitHub); c.Secrets["token"] != "from-env" || st.Source != GlobalSourceEnv || !g.SetByDeployment(KindGitHub) {
-		t.Errorf("env was displaced: %+v %+v", st, c)
+	if d := g.EnvDiffers(KindGitHub, map[string]any{"app_id": float64(1)}, []string{"token"}); d != "config" {
+		t.Errorf("EnvDiffers = %q, want config", d)
 	}
-	// An env config that is itself invalid still wins, and says why.
+	// A seeded row identical to the environment is not "ignored".
+	if err := g.SetSeeded(ctx, r, KindGitHub, map[string]any{"app_id": float64(42)}, map[string]string{"token": "from-env"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := g.Status(KindGitHub); st.Source != GlobalSourceSeed || st.EnvIgnored {
+		t.Errorf("identical seed row: %+v", st)
+	}
+	// Deleting the row returns to the environment's value.
+	if err := g.SetStored(ctx, r, KindGitHub, map[string]any{"app_id": float64(1)}, map[string]string{"token": "stored"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ClearStored(r, KindGitHub); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = g.Config(KindGitHub)
+	if st := g.Status(KindGitHub); c.Secrets["token"] != "from-env" || st.Source != GlobalSourceSeed || !st.Valid {
+		t.Errorf("after ClearStored: %+v %+v", st, c)
+	}
+	// An unreadable row is held invalid, never replaced by the environment.
+	g.MarkUnreadable(KindGitHub, "the stored config could not be read")
+	if _, ok := g.Config(KindGitHub); ok || g.Status(KindGitHub).Valid || !g.Status(KindGitHub).EnvIgnored {
+		t.Errorf("unreadable row: %+v", g.Status(KindGitHub))
+	}
+	// An invalid environment value has no seed, and says why.
 	g = LoadGlobal(ctx, r, envOf(map[string]string{"HUDDLE_INTEGRATION_GITHUB_CONFIG": `{"app_id":"x"}`, "HUDDLE_INTEGRATION_GITHUB_SECRETS": `{"token":"tok-value-1"}`}), noFile)
-	if st := g.Status(KindGitHub); st.Valid || st.Source != GlobalSourceEnv || !strings.Contains(st.Reason, "/app_id: type") || !g.SetByDeployment(KindGitHub) {
+	if st := g.Status(KindGitHub); st.Valid || st.Source != GlobalSourceSeed || !strings.Contains(st.Reason, "/app_id: type") || !g.EnvSupplied(KindGitHub) {
 		t.Errorf("invalid env = %+v", st)
 	}
-	if err := g.SetStored(ctx, r, KindGitHub, map[string]any{"app_id": float64(1)}, map[string]string{"token": "stored"}); !errors.Is(err, ErrSetByDeployment) {
+	if _, ok := g.EnvSeed(KindGitHub); ok {
+		t.Error("an invalid environment value must not be a seed")
+	}
+	if err := g.SetStored(ctx, r, KindGitHub, map[string]any{"app_id": float64(1)}, map[string]string{"token": "stored"}); err != nil {
 		t.Errorf("SetStored over an invalid env = %v", err)
+	}
+	if st := g.Status(KindGitHub); !st.Valid || st.Source != GlobalSourceStored {
+		t.Errorf("stored over invalid env = %+v", st)
 	}
 }
 

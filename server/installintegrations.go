@@ -36,8 +36,11 @@ import (
 // (migration 000100), one row per kind, and handed to integrations.GlobalConfig
 // at startup and on every save, so a save takes effect without a restart.
 //
-// The environment wins. While it supplies anything for a kind, the stored row
-// is ignored, a save is 409 and the UI says "set by the deployment".
+// The stored row wins (IMM-3150, ADR 0004 amendment A). The environment only
+// seeds the first value: at startup a kind with an environment value and no
+// row gets a row (source seed); once a row exists the environment is ignored
+// and says so in the log and in env_ignored. DELETE removes the row and, when
+// the environment supplied a value at startup, seeds it again at once.
 //
 // Secrets are write-only, as at every level: they are sealed as one secretbox
 // under the install-integration AAD domain, bound to the kind and the column,
@@ -75,7 +78,6 @@ const (
 // callback.
 const (
 	GitHubManifestCreated     = "created"
-	GitHubManifestDeployment  = "set_by_deployment"
 	GitHubManifestUnavailable = "github_unavailable"
 	GitHubManifestInvalid     = "app_invalid"
 	// GitHubManifestNotConfirmed: an App was stored since the flow began and the
@@ -84,11 +86,21 @@ const (
 )
 
 const (
-	manifestStateBytes         = 32
-	manifestStateMaxLength     = 128
-	manifestCodeMaxLength      = 256
-	githubManifestAuditDetail  = "created through GitHub's App manifest flow"
-	installIntegrationUIDetail = "set from the Integrations page"
+	manifestStateBytes           = 32
+	manifestStateMaxLength       = 128
+	manifestCodeMaxLength        = 256
+	githubManifestAuditDetail    = "created through GitHub's App manifest flow"
+	installIntegrationUIDetail   = "set from the Integrations page"
+	installIntegrationSeedDetail = "seeded from the deployment's environment"
+
+	// The source column: who wrote the row.
+	installSourceSeed = "seed"
+	installSourceUI   = "ui"
+	// installSourceLegacy marks a row that existed before IMM-3150, when the
+	// environment still won over it (migration 000116). Load settles each once.
+	installSourceLegacy = "legacy"
+	// systemSeedActor is the actor of a seed: nobody signed in.
+	systemSeedActor = "system:seed"
 )
 
 var manifestCodeRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -176,10 +188,12 @@ func (a *InstallIntegrationsAPI) internal(ctx context.Context, what string, err 
 	return huma.Error500InternalServerError("the install integration store failed; try again")
 }
 
-// Load reads every stored install-tier config at startup and makes it the one
-// in use for each kind the deployment does not supply. A row that cannot be
-// opened or is refused leaves its kind not configured or invalid, logged
-// without any value; it never stops the server.
+// Load makes the database the source of every kind's global config, once at
+// startup after migrations. A kind with a row uses the row, whatever the
+// environment says (a differing environment is logged, never merged). A kind
+// without a row and with a valid environment value gets that value stored as
+// a seed row. A row that cannot be opened or is refused leaves its kind
+// invalid, logged without any value; it never stops the server.
 func (a *InstallIntegrationsAPI) Load(ctx context.Context) {
 	if a.q == nil || a.global == nil {
 		return
@@ -189,39 +203,183 @@ func (a *InstallIntegrationsAPI) Load(ctx context.Context) {
 		a.log.Warn("install integration config could not be read", zap.Error(err))
 		return
 	}
+	byKind := map[string]sqlc.InstallIntegration{}
 	for _, r := range rows {
-		if a.global.SetByDeployment(r.Kind) {
-			a.log.Info("install integration config ignored: the deployment supplies it", zap.String("kind", r.Kind))
+		byKind[r.Kind] = r
+	}
+	kinds := a.reg.Kinds()
+	sort.Strings(kinds)
+	for _, kind := range kinds {
+		if !a.reg.HasLevel(kind, integrations.LevelGlobal) {
 			continue
 		}
-		public, err := publicOf(r.Config)
+		if r, ok := byKind[kind]; ok {
+			if r.Source == installSourceLegacy {
+				if r, ok = a.settleLegacy(ctx, r); !ok {
+					continue
+				}
+			}
+			a.loadRow(ctx, r)
+			continue
+		}
+		a.seed(ctx, kind, installSourceSeed, systemSeedActor, "seed", installIntegrationSeedDetail)
+	}
+}
+
+// settleLegacy resolves a row from before the environment became a seed. Until
+// then a row for a kind the environment also supplied was ignored, so if the
+// environment still supplies a valid value, that value is what was in use and
+// replaces the row as a seed; otherwise the row is what was in use and is kept
+// as an ordinary stored row. It runs under the kind's advisory lock and
+// re-reads the row, so two pods starting together settle it once. It returns
+// the row to apply, and false when it could not be read back.
+func (a *InstallIntegrationsAPI) settleLegacy(ctx context.Context, r sqlc.InstallIntegration) (sqlc.InstallIntegration, bool) {
+	cfg, haveEnv := a.global.EnvSeed(r.Kind)
+	var out sqlc.InstallIntegration
+	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		if _, err := q.LockInstallIntegration(ctx, r.Kind); err != nil {
+			return err
+		}
+		cur, err := q.GetInstallIntegration(ctx, r.Kind)
 		if err != nil {
-			a.log.Warn("install integration config is unreadable", zap.String("kind", r.Kind))
-			continue
+			return err
 		}
-		secrets, err := openMap(a.box, installIntegrationAAD(r.Kind, installIntegrationColSecrets), r.SecretsCiphertext)
+		out = cur
+		if cur.Source != installSourceLegacy {
+			return nil
+		}
+		if !haveEnv {
+			if _, err := q.SettleLegacyInstallIntegration(ctx, r.Kind); err != nil {
+				return err
+			}
+			out.Source = installSourceUI
+			return nil
+		}
+		raw, err := json.Marshal(cfg.Public)
 		if err != nil {
-			a.log.Warn("install integration secrets did not open (wrong credentials key?)", zap.String("kind", r.Kind))
-			continue
+			return err
 		}
-		if err := a.global.SetStored(ctx, a.reg, r.Kind, public, secrets); err != nil {
-			a.log.Warn("install integration config not applied", zap.String("kind", r.Kind), zap.Error(err))
-			continue
+		arg := sqlc.UpsertInstallIntegrationParams{Kind: r.Kind, Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: systemSeedActor, Source: installSourceSeed}
+		if len(cfg.Secrets) > 0 {
+			if arg.SecretsCiphertext, err = sealMap(a.box, installIntegrationAAD(r.Kind, installIntegrationColSecrets), cfg.Secrets); err != nil {
+				return err
+			}
 		}
-		if st := a.global.Status(r.Kind); !st.Valid {
-			a.log.Warn("install integration config refused", zap.String("kind", r.Kind), zap.String("reason", st.Reason))
+		if out, err = q.UpsertInstallIntegration(ctx, arg); err != nil {
+			return err
+		}
+		id, err := newUUID()
+		if err != nil {
+			return err
+		}
+		return q.InsertInstanceAuditEvent(ctx, sqlc.InsertInstanceAuditEventParams{ID: id, Actor: systemSeedActor, Kind: "integration", Action: "seed", Subject: r.Kind,
+			Detail: "replaced a row saved before the environment became a seed with the deployment's value, which was the one in use" + secretNamesNote(cfg.Secrets)})
+	})
+	if err != nil {
+		a.log.Warn("install integration legacy row could not be settled", zap.String("kind", r.Kind), zap.Error(err))
+		a.global.MarkUnreadable(r.Kind, "the stored config could not be settled after the upgrade")
+		return r, false
+	}
+	return out, true
+}
+
+// loadRow applies one stored row and logs a differing environment.
+func (a *InstallIntegrationsAPI) loadRow(ctx context.Context, r sqlc.InstallIntegration) {
+	public, err := publicOf(r.Config)
+	if err != nil {
+		a.log.Warn("install integration config is unreadable", zap.String("kind", r.Kind))
+		a.global.MarkUnreadable(r.Kind, "the stored config could not be read")
+		return
+	}
+	secrets, err := openMap(a.box, installIntegrationAAD(r.Kind, installIntegrationColSecrets), r.SecretsCiphertext)
+	if err != nil {
+		a.log.Warn("install integration secrets did not open (wrong credentials key?)", zap.String("kind", r.Kind))
+		a.global.MarkUnreadable(r.Kind, "the stored secrets could not be opened (wrong credentials key?)")
+		return
+	}
+	defer a.global.Stamp(r.Kind, r.UpdatedBy, r.UpdatedAt.Time)
+	apply := a.global.SetStored
+	if r.Source == installSourceSeed {
+		apply = a.global.SetSeeded
+	}
+	if err := apply(ctx, a.reg, r.Kind, public, secrets); err != nil {
+		a.log.Warn("install integration config not applied", zap.String("kind", r.Kind), zap.Error(err))
+		return
+	}
+	if st := a.global.Status(r.Kind); !st.Valid {
+		a.log.Warn("install integration config refused", zap.String("kind", r.Kind), zap.String("reason", st.Reason))
+	}
+	if st := a.global.Status(r.Kind); st.EnvIgnored {
+		msg := "integration global config for " + r.Kind + ": the stored value (source " + r.Source + ", updated " +
+			r.UpdatedAt.Time.UTC().Format(time.RFC3339) + ") wins; the environment also supplies a value for this kind and it is ignored"
+		if d := a.global.EnvDiffers(r.Kind, public, setNames(secrets)); d != "" {
+			msg += " (differs: " + d + ")"
+		}
+		a.log.Info(msg, zap.String("kind", r.Kind))
+	}
+}
+
+// seed stores the environment's value for kind as its row, only when no row
+// exists (INSERT ... ON CONFLICT DO NOTHING, in one transaction with the audit
+// row). Nothing is written when the environment supplies nothing or a value
+// that did not pass the checks; the kind then stays as LoadGlobal held it.
+func (a *InstallIntegrationsAPI) seed(ctx context.Context, kind, source, actor, action, detail string) bool {
+	cfg, ok := a.global.EnvSeed(kind)
+	if !ok {
+		return false
+	}
+	raw, err := json.Marshal(cfg.Public)
+	if err != nil {
+		a.log.Warn("install integration seed could not be encoded", zap.String("kind", kind))
+		return false
+	}
+	arg := sqlc.SeedInstallIntegrationParams{Kind: kind, Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: actor}
+	if len(cfg.Secrets) > 0 {
+		if arg.SecretsCiphertext, err = sealMap(a.box, installIntegrationAAD(kind, installIntegrationColSecrets), cfg.Secrets); err != nil {
+			a.log.Warn("install integration seed could not be sealed", zap.String("kind", kind))
+			return false
 		}
 	}
+	var wrote bool
+	err = pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		if _, err := q.LockInstallIntegration(ctx, kind); err != nil {
+			return err
+		}
+		n, err := q.SeedInstallIntegration(ctx, arg)
+		if err != nil || n == 0 {
+			return err
+		}
+		wrote = true
+		id, err := newUUID()
+		if err != nil {
+			return err
+		}
+		return q.InsertInstanceAuditEvent(ctx, sqlc.InsertInstanceAuditEventParams{ID: id, Actor: actor, Kind: "integration", Action: action, Subject: kind, Detail: detail + secretNamesNote(cfg.Secrets)})
+	})
+	if err != nil {
+		a.log.Warn("install integration seed was not stored", zap.String("kind", kind), zap.Error(err))
+		return false
+	}
+	if wrote {
+		a.log.Info("integration global config seeded from the environment", zap.String("kind", kind), zap.String("source", source))
+		if err := a.global.SetSeeded(ctx, a.reg, kind, cfg.Public, cfg.Secrets); err != nil {
+			a.log.Warn("install integration seed not applied", zap.String("kind", kind), zap.Error(err))
+		}
+		a.global.Stamp(kind, actor, a.now())
+	}
+	return wrote
 }
 
 // --- answers --------------------------------------------------------------
 
 // InstallIntegrationStatus is what the install tier says about a kind.
 type InstallIntegrationStatus struct {
-	State  string `json:"state" enum:"not_configured,set_by_deployment,configured,invalid" doc:"not_configured: nothing supplied. set_by_deployment: the environment supplies a valid config and edits are refused. configured: the Admin's stored config is in use. invalid: what was supplied was refused; see reason."`
-	Source string `json:"source,omitempty" enum:"env,stored," doc:"Where the config in use (or refused) came from: env (the deployment, which always wins) or stored (this page)."`
-	Reason string `json:"reason,omitempty" doc:"Why a supplied config was refused: the properties and keywords it failed on, such as /app_id: pattern. Never a value."`
-	Locked bool   `json:"locked" doc:"True while the environment supplies the kind: a save is 409 until it is removed from the deployment."`
+	State      string `json:"state" enum:"not_configured,configured,invalid" doc:"not_configured: nothing supplied. configured: a valid config is in use. invalid: what was supplied was refused; see reason."`
+	Source     string `json:"source,omitempty" enum:"seed,stored," doc:"Where the config in use (or refused) came from: seed (the deployment's environment, stored on the first start) or stored (set on this page)."`
+	Reason     string `json:"reason,omitempty" doc:"Why a supplied config was refused: the properties and keywords it failed on, such as /app_id: pattern. Never a value."`
+	EnvIgnored bool   `json:"env_ignored" doc:"True when the deployment also supplies a value for this kind and it is not used, because the stored value wins. Deleting the stored value returns to the deployment's."`
 }
 
 // InstallIntegration is one kind's install tier as read. No secret is in it.
@@ -232,7 +390,7 @@ type InstallIntegration struct {
 	DocsURL      string                   `json:"docs_url,omitempty"`
 	Schema       map[string]any           `json:"schema" doc:"The JSON Schema of the kind's global level. A property with writeOnly true is a secret: send it in secrets; it is stored sealed and never returned."`
 	Status       InstallIntegrationStatus `json:"status"`
-	Config       map[string]any           `json:"config" doc:"The stored public values. Empty while the deployment supplies the kind."`
+	Config       map[string]any           `json:"config" doc:"The stored public values."`
 	SecretsSet   []string                 `json:"secrets_set" doc:"The names of the secret properties that have a stored value. A secret is never returned."`
 	UpdatedBy    string                   `json:"updated_by,omitempty"`
 	UpdatedAt    *time.Time               `json:"updated_at,omitempty"`
@@ -291,17 +449,14 @@ func (a *InstallIntegrationsAPI) answer(kind string, row *sqlc.InstallIntegratio
 		return InstallIntegration{}, err
 	}
 	st := a.global.Status(kind)
-	out.Status = InstallIntegrationStatus{State: "not_configured", Source: st.Source, Reason: st.Reason, Locked: a.global.SetByDeployment(kind)}
+	out.Status = InstallIntegrationStatus{State: "not_configured", Source: st.Source, Reason: st.Reason, EnvIgnored: st.EnvIgnored}
 	switch {
 	case st.Present && !st.Valid:
 		out.Status.State = "invalid"
-	case st.Present && st.Source == integrations.GlobalSourceEnv:
-		out.Status.State = "set_by_deployment"
 	case st.Present:
 		out.Status.State = "configured"
 	}
-	// The stored row is shown only while it is the one in use or being fixed.
-	if row != nil && !out.Status.Locked {
+	if row != nil {
 		pub, err := publicOf(row.Config)
 		if err != nil {
 			return InstallIntegration{}, err
@@ -370,10 +525,6 @@ func (a *InstallIntegrationsAPI) Get(ctx context.Context, in *InstallIntegration
 	return &InstallIntegrationOutput{Body: ans}, nil
 }
 
-func errSetByDeployment(kind string) error {
-	return huma.Error409Conflict(quoteKind(kind) + " is set by the deployment (" + integrations.EnvName(kind, "CONFIG") + "); remove it from the deployment's environment to edit it here")
-}
-
 // Set is PUT /api/v1/admin/integrations/{kind}: validates, seals, stores and
 // audits the config, then makes it the one in use, live.
 func (a *InstallIntegrationsAPI) Set(ctx context.Context, in *SetInstallIntegrationInput) (*InstallIntegrationOutput, error) {
@@ -400,30 +551,28 @@ func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, r
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.global.SetByDeployment(kind) {
-		return errSetByDeployment(kind)
-	}
 	var doc levelResult
 	err = pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		if _, err := q.LockInstallIntegration(ctx, kind); err != nil {
 			return a.internal(ctx, "lock the install integration", err)
 		}
-		var old map[string]any
+		var old, prevPublic map[string]any
 		var stored map[string]string
-		if keepStored {
-			prev, err := q.GetInstallIntegration(ctx, kind)
-			switch {
-			case err == nil:
-				if old, err = publicOf(prev.Config); err != nil {
-					return a.internal(ctx, "read the stored config", err)
-				}
+		prev, err := q.GetInstallIntegration(ctx, kind)
+		switch {
+		case err == nil:
+			if prevPublic, err = publicOf(prev.Config); err != nil {
+				return a.internal(ctx, "read the stored config", err)
+			}
+			if keepStored {
+				old = prevPublic
 				if stored, err = openMap(a.box, installIntegrationAAD(kind, installIntegrationColSecrets), prev.SecretsCiphertext); err != nil {
 					return a.internal(ctx, "open the stored install secrets", err)
 				}
-			case !errors.Is(err, pgx.ErrNoRows):
-				return a.internal(ctx, "read the install integration", err)
 			}
+		case !errors.Is(err, pgx.ErrNoRows):
+			return a.internal(ctx, "read the install integration", err)
 		}
 		if doc, err = resolveLevel(ctx, integ, integrations.LevelGlobal, sc, req, old, stored); err != nil {
 			return err
@@ -432,7 +581,7 @@ func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, r
 		if err != nil {
 			return a.internal(ctx, "encode the config", err)
 		}
-		arg := sqlc.UpsertInstallIntegrationParams{Kind: kind, Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: actor}
+		arg := sqlc.UpsertInstallIntegrationParams{Kind: kind, Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: actor, Source: installSourceUI}
 		if len(doc.Secrets) > 0 {
 			if arg.SecretsCiphertext, err = sealMap(a.box, installIntegrationAAD(kind, installIntegrationColSecrets), doc.Secrets); err != nil {
 				return a.internal(ctx, "seal the install secrets", err)
@@ -441,7 +590,7 @@ func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, r
 		if _, err := q.UpsertInstallIntegration(ctx, arg); err != nil {
 			return a.internal(ctx, "store the install integration", err)
 		}
-		return a.audit(ctx, q, actor, "patch", kind, detail+secretNamesNote(doc.Secrets))
+		return a.audit(ctx, q, actor, "patch", kind, detail+changedKeysNote(prevPublic, doc.Public)+secretNamesNote(doc.Secrets))
 	})
 	if err != nil {
 		return err
@@ -452,8 +601,36 @@ func (a *InstallIntegrationsAPI) save(ctx context.Context, actor, kind string, r
 	if err := a.global.SetStored(ctx, a.reg, kind, doc.Public, doc.Secrets); err != nil {
 		a.log.Warn("install integration stored but not applied", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("kind", kind), zap.Error(err))
 	}
+	a.global.Stamp(kind, actor, a.now())
 	a.log.Info("install integration changed", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("kind", kind), zap.String("by", actor))
 	return nil
+}
+
+// changedKeysNote names the public keys whose value differs between two
+// documents (never a value), for the audit detail of a patch.
+func changedKeysNote(before, after map[string]any) string {
+	seen := map[string]bool{}
+	var keys []string
+	for _, m := range []map[string]any{before, after} {
+		for k := range m {
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			x, inBefore := before[k]
+			y, inAfter := after[k]
+			xb, _ := json.Marshal(x)
+			yb, _ := json.Marshal(y)
+			if inBefore != inAfter || string(xb) != string(yb) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	return "; changed: " + strings.Join(keys, ", ")
 }
 
 // secretNamesNote names the secrets the document holds (never a value), for
@@ -488,9 +665,9 @@ func (a *InstallIntegrationsAPI) Delete(ctx context.Context, in *InstallIntegrat
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.global.SetByDeployment(in.Kind) {
-		return nil, errSetByDeployment(in.Kind)
-	}
+	// A valid environment value for the kind is stored again at once, as the
+	// seed (audit action reset): the explicit way back to the deployment's.
+	envSeed, reseed := a.global.EnvSeed(in.Kind)
 	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		if _, err := q.LockInstallIntegration(ctx, in.Kind); err != nil {
@@ -503,13 +680,32 @@ func (a *InstallIntegrationsAPI) Delete(ctx context.Context, in *InstallIntegrat
 		if n == 0 {
 			return huma.Error404NotFound("nothing is stored for " + quoteKind(in.Kind) + " on this page")
 		}
-		return a.audit(ctx, q, s.UserID, "delete", in.Kind, "removed from the Integrations page")
+		if !reseed {
+			return a.audit(ctx, q, s.UserID, "delete", in.Kind, "removed from the Integrations page")
+		}
+		raw, err := json.Marshal(envSeed.Public)
+		if err != nil {
+			return a.internal(ctx, "encode the seed", err)
+		}
+		arg := sqlc.SeedInstallIntegrationParams{Kind: in.Kind, Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: systemSeedActor}
+		if len(envSeed.Secrets) > 0 {
+			if arg.SecretsCiphertext, err = sealMap(a.box, installIntegrationAAD(in.Kind, installIntegrationColSecrets), envSeed.Secrets); err != nil {
+				return a.internal(ctx, "seal the seed", err)
+			}
+		}
+		if _, err := q.SeedInstallIntegration(ctx, arg); err != nil {
+			return a.internal(ctx, "store the seed", err)
+		}
+		return a.audit(ctx, q, s.UserID, "reset", in.Kind, "removed from the Integrations page; "+installIntegrationSeedDetail+secretNamesNote(envSeed.Secrets))
 	})
 	if err != nil {
 		return nil, err
 	}
 	if err := a.global.ClearStored(a.reg, in.Kind); err != nil {
 		a.log.Warn("install integration removed but not applied", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("kind", in.Kind), zap.Error(err))
+	}
+	if reseed {
+		a.global.Stamp(in.Kind, systemSeedActor, a.now())
 	}
 	return a.Get(ctx, &InstallIntegrationInput{Kind: in.Kind})
 }
@@ -597,7 +793,7 @@ func manifestPublicURLOK(raw string) bool {
 // in use from this page.
 func (a *InstallIntegrationsAPI) storedApp() (string, bool) {
 	st := a.global.Status(integrations.KindGitHub)
-	if !st.Valid || st.Source != integrations.GlobalSourceStored {
+	if !st.Valid {
 		return "", false
 	}
 	c, ok := a.global.Config(integrations.KindGitHub)
@@ -629,9 +825,6 @@ func (a *InstallIntegrationsAPI) ManifestStart(ctx context.Context, in *GitHubMa
 	}
 	if _, _, err := a.globalKind(integrations.KindGitHub); err != nil {
 		return nil, err
-	}
-	if a.global.SetByDeployment(integrations.KindGitHub) {
-		return nil, errSetByDeployment(integrations.KindGitHub)
 	}
 	if !manifestPublicURLOK(a.publicURL) {
 		return nil, huma.Error409Conflict("this deployment's public address (HUDDLE_PUBLIC_URL) is not set or is not an https URL (http is allowed only for localhost), so the GitHub App's URLs cannot be built")
@@ -758,9 +951,6 @@ func (a *InstallIntegrationsAPI) ManifestCallback(ctx context.Context, in *GitHu
 		return nil, huma.Error400BadRequest(errManifestState)
 	} else if err != nil {
 		return nil, a.internal(ctx, "consume manifest state", err)
-	}
-	if a.global.SetByDeployment(integrations.KindGitHub) {
-		return manifestRedirect(GitHubManifestDeployment), nil
 	}
 	if _, stored := a.storedApp(); stored && !replaceOK {
 		return manifestRedirect(GitHubManifestNotConfirmed), nil

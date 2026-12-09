@@ -18,7 +18,7 @@ import (
 // one secretbox bound to its row id and column under that level's own AAD
 // domain string (integrationAAD for org, projectIntegrationAAD for project,
 // userIntegrationAAD for user), so a box copied between rows, columns or
-// levels does not open. The global level is never stored (integrations.LoadGlobal).
+// levels does not open. The global level is stored in install_integrations (server/installintegrations.go); integrations.GlobalConfig holds what is in use.
 
 // levelRequest is what a save of one level carries.
 type levelRequest struct {
