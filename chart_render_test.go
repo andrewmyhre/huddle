@@ -180,6 +180,9 @@ var chartFiles = map[string][]chartItem{
 	"api-storageclass-rbac.yaml": {
 		{"ClusterRole", "{p}api-storageclass-read", ""}, {"ClusterRoleBinding", "{p}api-storageclass-read", ""},
 	},
+	"api-pv-rbac.yaml": {
+		{"ClusterRole", "{p}api-pv-read", ""}, {"ClusterRoleBinding", "{p}api-pv-read", ""},
+	},
 	"api-rbac.yaml": {
 		{"ServiceAccount", "huddle-go-api", "{ns}"}, {"Role", "huddle-go-api", "{ns}"}, {"RoleBinding", "huddle-go-api", "{ns}"},
 	},

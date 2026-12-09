@@ -10437,6 +10437,139 @@
         ],
         "type": "object"
       },
+      "StorageClaim": {
+        "additionalProperties": false,
+        "properties": {
+          "access_modes": {
+            "description": "The claim's access modes, such as ReadWriteMany.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "differs_from_settings": {
+            "description": "Whether the claim differs from the configured settings (a migration is pending). Absent while the server does not compare them.",
+            "type": "boolean"
+          },
+          "mounted_by": {
+            "description": "The pods that mount the claim now.",
+            "items": {
+              "$ref": "#/components/schemas/StorageMount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The claim's name in the agents namespace.",
+            "type": "string"
+          },
+          "node_pin": {
+            "description": "The nodes the bound volume is pinned to, from its node affinity. Empty when the volume is not node-local or node_pin_known is false.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "node_pin_known": {
+            "description": "False when the claim is bound but the API cannot read its volume, so the pin is unknown rather than absent.",
+            "type": "boolean"
+          },
+          "phase": {
+            "description": "The claim's phase.",
+            "enum": [
+              "Pending",
+              "Bound",
+              "Lost"
+            ],
+            "type": "string"
+          },
+          "requested_size": {
+            "description": "The size the claim asked for, such as 5Gi.",
+            "type": "string"
+          },
+          "role": {
+            "description": "What the claim is for: the project's files (/workspace), its sessions (SDK state), a session's repositories (/repos) or an extra volume (/mnt/\u003cname\u003e).",
+            "enum": [
+              "files",
+              "sessions",
+              "repos",
+              "volume"
+            ],
+            "type": "string"
+          },
+          "storage_class": {
+            "description": "The claim's storage class; empty when it asked for none.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "role",
+          "storage_class",
+          "access_modes",
+          "requested_size",
+          "phase",
+          "node_pin",
+          "node_pin_known",
+          "mounted_by"
+        ],
+        "type": "object"
+      },
+      "StorageMount": {
+        "additionalProperties": false,
+        "properties": {
+          "node": {
+            "description": "The node the pod runs on; empty while it is not scheduled.",
+            "type": "string"
+          },
+          "phase": {
+            "description": "The pod's phase: Pending, Running, Succeeded, Failed or Unknown.",
+            "type": "string"
+          },
+          "pod": {
+            "description": "The pod's name.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session the pod serves, from its huddle-go/session label; empty when it has none.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pod",
+          "session_id",
+          "phase",
+          "node"
+        ],
+        "type": "object"
+      },
+      "StorageOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "claims": {
+            "description": "The claims, the session's repositories first, then files, sessions and extra volumes.",
+            "items": {
+              "$ref": "#/components/schemas/StorageClaim"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "claims"
+        ],
+        "type": "object"
+      },
       "SubscriptionLoginCodeInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -31877,6 +32010,68 @@
         ]
       }
     },
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/storage": {
+      "get": {
+        "description": "Read-only, like the project's storage: the session's repository claim first, then the project's files, sessions and extra volume claims, each with class, access modes, size, phase, node pin and mounting pods. A session of another project answers 404. Needs Conversations: Read in the project, as reading the session does.",
+        "operationId": "get-session-storage",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The session's id.",
+            "in": "path",
+            "name": "sessionID",
+            "required": true,
+            "schema": {
+              "description": "The session's id.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the volumes a session uses",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share": {
       "delete": {
         "description": "The /sessions form of unshare-conversation-subscription, which is deprecated: the same route and permission, with session where its JSON says conversation (sessionID in the path; session, sessions and undelivered_sessions in the body; `event: session` on the state stream). Undoes PUT .../subscription-share. Idempotent. The same rules: 403 unless the caller started the conversation, 409 for a conversation that does not run on a subscription, 404 for an unknown id or one of another project. Needs AgentMessages: Create in the project.",
@@ -32426,6 +32621,59 @@
         "summary": "Replace the bundle of one of a project's skills",
         "tags": [
           "project-skills"
+        ]
+      }
+    },
+    "/api/v1/projects/{projectID}/storage": {
+      "get": {
+        "description": "Read-only, from the cluster at request time: the project's files and sessions claims and its extra volumes, each with its storage class, access modes, requested size, phase (Pending, Bound or Lost), the node its volume is pinned to (from the bound volume's node affinity; empty when it is not node-local, and node_pin_known is false when the API cannot read the volume) and the pods that mount it. differs_from_settings is absent until the migration work fills it. 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member).",
+        "operationId": "get-project-storage",
+        "parameters": [
+          {
+            "description": "The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it.",
+            "in": "header",
+            "name": "Huddle-Organization",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project's id.",
+            "in": "path",
+            "name": "projectID",
+            "required": true,
+            "schema": {
+              "description": "The project's id.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a project's volumes with class, size, phase, node pin and mounting pods",
+        "tags": [
+          "projects",
+          "integrations"
         ]
       }
     },

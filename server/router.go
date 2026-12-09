@@ -339,6 +339,11 @@ const (
 	// ProjectVolumeClassesPath lists (GET) the storage classes a project may
 	// pick for a volume (IMM-3031).
 	ProjectVolumeClassesPath = ProjectIntegrationsPath + "/volumes/classes"
+	// ProjectStoragePath lists (GET) a project's claims with their class, size,
+	// phase, node pin and the pods that mount them (IMM-3153); SessionStoragePath
+	// is the same for one session, led by its repository claim.
+	ProjectStoragePath = ProjectPath + "/storage"
+	SessionStoragePath = SessionPath + "/storage"
 	// OrganizationProvidersPath lists and creates the organization's model
 	// providers (IMM-2242).
 	// The organization's MCP servers (IMM-2742) and their sign-in routes.

@@ -5192,6 +5192,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectID}/sessions/{sessionID}/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the volumes a session uses
+         * @description Read-only, like the project's storage: the session's repository claim first, then the project's files, sessions and extra volume claims, each with class, access modes, size, phase, node pin and mounting pods. A session of another project answers 404. Needs Conversations: Read in the project, as reading the session does.
+         */
+        get: operations["get-session-storage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{projectID}/sessions/{sessionID}/subscription-share": {
         parameters: {
             query?: never;
@@ -5281,6 +5301,26 @@ export interface paths {
          * @description The body is multipart/form-data with one zip in the bundle field (agentskills.io: SKILL.md at its root, or inside the one folder that holds everything, with a name and a description in its frontmatter). The upload is refused for every token (project, organization and install), whatever it holds. 413 over 8 MiB, checked before the body is read; 400 with the reason for an archive or SKILL.md the rules refuse (paths that leave the folder, links, more than 200 files, 2 MiB per file, a missing or invalid name or description). Answers the skill. There is no versioning: the new bundle replaces the old one. SKILL.md is the source of truth for the name and description, so there is no rename or describe route: a bundle whose SKILL.md names a different skill is 409 unless rename=true, which renames the skill (409 if the new name is taken). Writes an audit event (kind skill). Needs ProjectSkills: Patchin the project (a Project Manager); every token (project, organization and install) is refused.
          */
         put: operations["replace-project-skill"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectID}/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a project's volumes with class, size, phase, node pin and mounting pods
+         * @description Read-only, from the cluster at request time: the project's files and sessions claims and its extra volumes, each with its storage class, access modes, requested size, phase (Pending, Bound or Lost), the node its volume is pinned to (from the bound volume's node affinity; empty when it is not node-local, and node_pin_known is false when the API cannot read the volume) and the pods that mount it. differs_from_settings is absent until the migration work fills it. 502 when the cluster cannot be asked. Needs ProjectIntegrations: Read in the project (every member).
+         */
+        get: operations["get-project-storage"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -9520,6 +9560,48 @@ export interface components {
             profiles: components["schemas"]["StepOptionName"][] | null;
             /** @description The names of the organization's skills and the install's, sorted, each once. */
             skills: components["schemas"]["StepOptionName"][] | null;
+        };
+        StorageClaim: {
+            /** @description The claim's access modes, such as ReadWriteMany. */
+            access_modes: string[] | null;
+            /** @description Whether the claim differs from the configured settings (a migration is pending). Absent while the server does not compare them. */
+            differs_from_settings?: boolean;
+            /** @description The pods that mount the claim now. */
+            mounted_by: components["schemas"]["StorageMount"][] | null;
+            /** @description The claim's name in the agents namespace. */
+            name: string;
+            /** @description The nodes the bound volume is pinned to, from its node affinity. Empty when the volume is not node-local or node_pin_known is false. */
+            node_pin: string[] | null;
+            /** @description False when the claim is bound but the API cannot read its volume, so the pin is unknown rather than absent. */
+            node_pin_known: boolean;
+            /**
+             * @description The claim's phase.
+             * @enum {string}
+             */
+            phase: "Pending" | "Bound" | "Lost";
+            /** @description The size the claim asked for, such as 5Gi. */
+            requested_size: string;
+            /**
+             * @description What the claim is for: the project's files (/workspace), its sessions (SDK state), a session's repositories (/repos) or an extra volume (/mnt/<name>).
+             * @enum {string}
+             */
+            role: "files" | "sessions" | "repos" | "volume";
+            /** @description The claim's storage class; empty when it asked for none. */
+            storage_class: string;
+        };
+        StorageMount: {
+            /** @description The node the pod runs on; empty while it is not scheduled. */
+            node: string;
+            /** @description The pod's phase: Pending, Running, Succeeded, Failed or Unknown. */
+            phase: string;
+            /** @description The pod's name. */
+            pod: string;
+            /** @description The session the pod serves, from its huddle-go/session label; empty when it has none. */
+            session_id: string;
+        };
+        StorageOutputBody: {
+            /** @description The claims, the session's repositories first, then files, sessions and extra volumes. */
+            claims: components["schemas"]["StorageClaim"][] | null;
         };
         SubscriptionLoginCodeInputBody: {
             /** @description The code#state the sign-in page showed after the user signed in. Write-only: it is relayed to the sign-in and never logged, stored or returned. */
@@ -22484,6 +22566,43 @@ export interface operations {
             };
         };
     };
+    "get-session-storage": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id. */
+                projectID: string;
+                /** @description The session's id. */
+                sessionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "share-session-subscription": {
         parameters: {
             query?: never;
@@ -22788,6 +22907,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-project-storage": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id. */
+                projectID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageOutputBody"];
                 };
             };
             /** @description Error */
