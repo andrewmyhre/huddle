@@ -825,9 +825,8 @@ type Querier interface {
 	// No rows: the step is not in that workflow of that organization.
 	InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkflowStepAnswerParams) (WorkflowStepAnswer, error)
 	// No rows: the from step is not in that workflow of that organization. A target
-	// or an answer that does not belong is a foreign key violation, and a second
-	// link of the same output is a unique violation (the store clears the output
-	// first).
+	// or an answer that does not belong is a foreign key violation, and the same
+	// target twice from one output (or a second End) is a unique violation.
 	InsertWorkflowStepLink(ctx context.Context, arg InsertWorkflowStepLinkParams) (WorkflowStepLink, error)
 	// Invites a person, or invites them again when they left or declined. No
 	// rows: they already have a live row (owner, joined or invited), which is
@@ -1404,6 +1403,8 @@ type Querier interface {
 	// that pair.
 	// Every link of the workflow, oldest first.
 	ListWorkflowStepLinks(ctx context.Context, arg ListWorkflowStepLinksParams) ([]WorkflowStepLink, error)
+	// The links of one output of a step: its answer, or Any when answer_id is NULL.
+	ListWorkflowStepLinksOfOutput(ctx context.Context, arg ListWorkflowStepLinksOfOutputParams) ([]WorkflowStepLink, error)
 	// IMM-2029: the steps of a workflow. A workflow belongs to an organization, so
 	// every query names both the workflow and the organization and finds a step
 	// only through that pair: another organization's workflow, or another

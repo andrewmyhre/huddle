@@ -76,9 +76,8 @@ type InsertWorkflowStepLinkParams struct {
 }
 
 // No rows: the from step is not in that workflow of that organization. A target
-// or an answer that does not belong is a foreign key violation, and a second
-// link of the same output is a unique violation (the store clears the output
-// first).
+// or an answer that does not belong is a foreign key violation, and the same
+// target twice from one output (or a second End) is a unique violation.
 func (q *Queries) InsertWorkflowStepLink(ctx context.Context, arg InsertWorkflowStepLinkParams) (WorkflowStepLink, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowStepLink,
 		arg.ID,
@@ -121,6 +120,55 @@ type ListWorkflowStepLinksParams struct {
 // Every link of the workflow, oldest first.
 func (q *Queries) ListWorkflowStepLinks(ctx context.Context, arg ListWorkflowStepLinksParams) ([]WorkflowStepLink, error) {
 	rows, err := q.db.Query(ctx, listWorkflowStepLinks, arg.WorkflowID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowStepLink
+	for rows.Next() {
+		var i WorkflowStepLink
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkflowID,
+			&i.FromStepID,
+			&i.AnswerID,
+			&i.ToStepID,
+			&i.CreatedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkflowStepLinksOfOutput = `-- name: ListWorkflowStepLinksOfOutput :many
+SELECT l.id, l.workflow_id, l.from_step_id, l.answer_id, l.to_step_id, l.created_by, l.created_at FROM workflow_step_links l
+WHERE l.from_step_id = $1 AND l.answer_id IS NOT DISTINCT FROM $2::uuid
+  AND l.workflow_id = $3
+  AND l.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $3 AND w.organization_id = $4)
+ORDER BY l.created_at, l.id
+`
+
+type ListWorkflowStepLinksOfOutputParams struct {
+	FromStepID     pgtype.UUID
+	AnswerID       pgtype.UUID
+	WorkflowID     pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+// The links of one output of a step: its answer, or Any when answer_id is NULL.
+func (q *Queries) ListWorkflowStepLinksOfOutput(ctx context.Context, arg ListWorkflowStepLinksOfOutputParams) ([]WorkflowStepLink, error) {
+	rows, err := q.db.Query(ctx, listWorkflowStepLinksOfOutput,
+		arg.FromStepID,
+		arg.AnswerID,
+		arg.WorkflowID,
+		arg.OrganizationID,
+	)
 	if err != nil {
 		return nil, err
 	}
