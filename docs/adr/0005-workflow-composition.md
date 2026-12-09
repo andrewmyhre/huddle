@@ -1,6 +1,6 @@
 # ADR 0005: Workflow composition
 
-Status: Proposed 2026-12-09 (IMM-3163, epic IMM-3162). The owner reviews the pull request. The owner answered the four open questions the same day and added requirements on sequential loops, typed step and workflow outputs, and pickers instead of typed paths (D6 to D14 in section 2; section 11 keeps what was asked).
+Status: Proposed 2026-12-09 (IMM-3163, epic IMM-3162). The owner reviews the pull request. The owner answered the four open questions the same day and added requirements on sequential loops, typed step and workflow outputs, pickers instead of typed paths, recursion, and an approval gate (D6 to D15 in section 2; section 11 keeps what was asked).
 
 Every claim about the code was read on `main` at `857f15f35`. Anything not measured is marked **unverified**.
 
@@ -23,15 +23,16 @@ A workflow run follows one path: one step at a time, one session per step, the c
 | D3 | **A failed branch at a join: wait for all, then fail.** Sibling branches and fanned-out child runs run to completion; then the join fails the run with every branch's result recorded. Nothing is cut off mid-commit. |
 | D4 | **Run another workflow as a step**, with mapped inputs; its outcome and final output become the step's result. |
 | D5 | **Editor library**: a maintained graph library that fits Svelte 5 (no React). Svelte Flow (`@xyflow/svelte`) expected; this ADR confirms it (section 9). It supersedes the "no library" choice in `docs/workflows.md`. |
-| D6 | **Called workflows are snapshotted when the run starts** (answer to Q1), recursively through sub-workflow and for-each targets, bounded by the depth cap. An edit made during a run never reaches it, and a target deleted after the start still runs from the snapshot (5.4). |
+| D6 | **Called workflows are snapshotted when the run starts** (answer to Q1), through every sub-workflow and for-each target, each reachable workflow once by id, so a recursive call terminates (D14). An edit made during a run never reaches it, and a target deleted after the start still runs from the snapshot (5.4). |
 | D7 | **After a for-each child fails, launch no further items** (answer to Q2): running ones finish, the rest are recorded as `skipped`, then the step fails (7). |
-| D8 | **The caps as proposed** (answer to Q3): 50 items, 100 child runs and 8 sessions at once per run tree, depth 3, 10 links per output (6.3). The fixed 4 children at once per for-each was replaced by D10. |
+| D8 | **The caps as proposed** (answer to Q3): 50 items, 8 sessions at once per run tree, 10 links per output (6.3). Amended by D14: depth 5 and 200 child runs per tree; and by D10: the fixed 4 children at once per for-each became a per-step setting. |
 | D9 | **A sub-workflow step may branch on the called workflow's final answer** (answer to Q4), matched by label as a prompt step's answer is (6.4). |
 | D10 | **A for-each has a concurrency setting, 1 to 4, default 1.** 1 burns the list down one item at a time, in list order (4.1, 6.3). |
 | D11 | **A prompt step declares its structured output** as named, typed fields from a fixed set. The engine builds the agent's output schema from them and validates the reply; a mismatch fails the step naming the field. A step with no declared fields keeps today's free `output` object (4.5). |
 | D12 | **A workflow declares named outputs**, each taken from a field of one of its steps, so a sub-workflow or for-each step exposes typed fields to later steps; a for-each exposes the list of child outputs plus counts (4.6, 6.4). |
 | D13 | **No typed paths or JSON in the UI.** Input mappings, prompt placeholders and the for-each list are chosen from pickers of the workflow's inputs, earlier steps' fields and called workflows' outputs, filtered by type. The stored form stays a path or template string that the UI builds; typing `{{...}}` in prompt text stays possible, with an Insert value button. Validation warns about a reference to a field that no longer exists (9.1, 8). |
-| D14 | **Recursion stays refused.** The motivating case is built without it: the split step decomposes an issue fully into ordered leaf issues in one step, and an orchestrator for-eaches over them with concurrency 1 (6.6). Recursion could be allowed later by lifting the save check (6.5), since the depth cap already exists. |
+| D14 | **Recursion is allowed.** A workflow may call itself directly or through others (sub-workflow or for-each); there is no save-time refusal. The run-time depth cap is 5, and reaching it fails that branch with a clear reason. The tree-wide caps are the brake (6.3, 6.5). The owner judges recursive splitting the best way to split epics (6.6). |
+| D15 | **An approval gate step** pauses its branch until a person answers: it shows a message and chosen earlier outputs, the person picks one of its declared answers (which branch like a prompt step's) and may add text and values for declared fields, which become its output. Other branches continue; no session runs while it waits (4.7). |
 
 ## 3. What exists, measured
 
@@ -56,7 +57,7 @@ A workflow run follows one path: one step at a time, one session per step, the c
 
 ### 4.1 Step kinds
 
-`workflow_steps.kind text NOT NULL DEFAULT 'prompt'`, CHECK in `prompt`, `join`, `sub_workflow`, `for_each`. Every existing step is a `prompt` step and behaves exactly as today.
+`workflow_steps.kind text NOT NULL DEFAULT 'prompt'`, CHECK in `prompt`, `join`, `sub_workflow`, `for_each`, `approval`. Every existing step is a `prompt` step and behaves exactly as today.
 
 | kind | runs a session | answers | fields of its own |
 |---|---|---|---|
@@ -64,8 +65,9 @@ A workflow run follows one path: one step at a time, one session per step, the c
 | `join` | no | none (Any only) | none |
 | `sub_workflow` | no (the child run's steps do) | declared, plus Any: matched by label against the callee's final answer | `call_workflow_id`, `input_map` |
 | `for_each` | no | none (Any only) | `call_workflow_id`, `input_map`, `list_path`, `concurrency` |
+| `approval` | no (a person answers) | declared, at least one, plus Any | `prompt` (the message), `show_outputs`, `output_fields` (4.7) |
 
-New columns: `call_workflow_id uuid NULL REFERENCES workflows(id) ON DELETE SET NULL`, `input_map jsonb NOT NULL DEFAULT '{}'` (object, at most 20 entries, each key `[a-z][a-z0-9_]*`, each value a template of at most 2000 characters), `list_path text NOT NULL DEFAULT ''` (at most 500 characters), `concurrency smallint NOT NULL DEFAULT 1` (CHECK 1 to 4; D10). A CHECK ties fields to kinds: only `prompt` may have a prompt, skill, profile, resources or `output_fields`; only `sub_workflow` and `for_each` may have `call_workflow_id` or a non-empty `input_map`; only `for_each` may have a `list_path` or a `concurrency` other than 1. The handler refuses answers on `join` and `for_each` (422).
+New columns: `call_workflow_id uuid NULL REFERENCES workflows(id) ON DELETE SET NULL`, `input_map jsonb NOT NULL DEFAULT '{}'` (object, at most 20 entries, each key `[a-z][a-z0-9_]*`, each value a template of at most 2000 characters), `list_path text NOT NULL DEFAULT ''` (at most 500 characters), `concurrency smallint NOT NULL DEFAULT 1` (CHECK 1 to 4; D10). A CHECK ties fields to kinds: only `prompt` and `approval` may have a prompt or `output_fields`; only `prompt` may have a skill, profile or resources; only `approval` may have `show_outputs`; only `sub_workflow` and `for_each` may have `call_workflow_id` or a non-empty `input_map`; only `for_each` may have a `list_path` or a `concurrency` other than 1. The handler refuses answers on `join` and `for_each` (422).
 
 **The kind is fixed at create.** A PATCH that sends a different kind is 422. Changing a kind in place would have to drop answers, links and fields of the old kind; deleting and re-adding the step is explicit about that.
 
@@ -127,6 +129,32 @@ No geometry is stored: the box is the bounding box of its members plus padding, 
 
 When a run ends `finished`, the engine computes its outputs: each from the latest finished execution of its step in the run, absent (JSON null) if that step never ran. They are stored in `workflow_runs.output` as `{answer, output: {<name>: <value>}}`, `answer` being the last finished execution's answer label. A workflow that declares no outputs keeps the fallback: the last finished execution's stored output (6.4). Declared outputs are what a caller sees, so a callee can be rearranged without breaking its callers as long as its outputs keep their names and types.
 
+### 4.7 The approval gate (D15)
+
+A step of kind `approval` pauses its branch and waits for a person: to review a design before implementation, or to make an architectural decision.
+
+**Definition.**
+- `prompt` holds the **message**, a template like a prompt's (6.1), written with the same editor, pickers and Insert value (9.1).
+- `show_outputs jsonb NOT NULL DEFAULT '[]'`: up to 10 paths to earlier outputs (`steps.<step>.output` or one field of it), picked, shown under the message.
+- Answers: declared, **at least one** (422 otherwise), such as `Approve` and `Request changes`, each linked like a prompt step's answers. Any stays the fall-through for links but is not offered to the person.
+- `output_fields` (4.5) declares values the person may fill in, such as a `decision` (text). They are optional for the person (an empty value is stored as the type's empty value), because a "Request changes" answer may only have a comment.
+
+**At run.**
+- The engine renders the message and the shown outputs at the moment the gate is reached and stores them on the execution (`workflow_run_steps.request jsonb`, 64 KiB CHECK; over the cap the shown outputs are cut with a marker), so the page shows the same thing after a restart and later edits change nothing. The execution's status is **`waiting`** (a new value in the status CHECK); `session_id` is null. No session runs and no provider is called while it waits.
+- The **run's** status is `waiting` (a new value in `workflow_runs`' CHECK, open like `pending` and `running`: `workflow_runs_open`, `ListOpenWorkflowRuns`, cancel and the final-status CHECK all count it open) while at least one of its gates waits and becomes `running` again when none does. Other branches carry on meanwhile. A top run whose child run waits shows `waiting_gates` (a count over its tree, by `root_run_id`) in the list and get route, so the person sees it on the top run.
+- **Answer**: `POST /api/v1/projects/{projectID}/workflow-runs/{runID}/steps/{executionID}/answer` (`answer-workflow-gate`), body `{answer_id, comment, output}`. Permission: **`Workflows: Run` in the project**, the permission of starting and cancelling a run (no token holds it). 409 unless the execution is a waiting gate of a run that is still open; 422 for an answer that is not one of the gate's, a comment over 10000 characters, or a value that does not match its declared field. The write is one conditional `UPDATE ... WHERE status = 'waiting'`, so the first answer wins and a second is 409.
+- The gate's stored output is `{answer, output: {comment, <declared fields>}, answered_by}`: `steps.review.output.comment` and `steps.review.output.decision` are then pickable later, like any step's (the answer route stores `answered_by` and `answered_at` on the row too).
+- The engine learns of an answer through the same in-process signal as a child run's end, with the 15 second poll as the backstop (5.3), and follows the chosen answer's links.
+- **Loops**: "Request changes" may link back to the design step. The design step's next execution sees the gate's execution in its context (5.6) and can take `{{steps.review.output.comment}}` in its prompt. The loop cap applies to both: a design step or a gate about to run a fourth time fails the branch, so three rounds of changes is the most a run allows.
+- **Restart**: a waiting gate is a row; the frontier rebuild (5.5) treats a branch whose last execution is `waiting` as waiting for its answer, and nothing is re-sent.
+- **Cancel** works while waiting: the gate's execution becomes `cancelled` with the rest (7).
+- **No timeout** by default. A per-gate timeout can follow if a workflow needs one.
+
+**Notifications.**
+- A `workflow_approval_needed` notice (and `workflow_approval_answered` when it is answered, with the answer and who gave it) in the session stream of the branch's last execution that has a session, through the notices of IMM-3093. A gate reached before any session ran (a gate first) has no session to hold it, so the run page is the only in-app place for it.
+- The **run page** shows the gate as a card: the message, the shown outputs, the answers as buttons, a comment field and the declared fields, for a caller with `Workflows: Run`; readers see it without the buttons. The project's Workflows tab marks a waiting run.
+- **Out of the app**: measured on this commit, the durable outbox exists (`integration_outbox`, migration 000087, `integrations/outbox`: a worker that delivers to each configured notifier target, kinds `session_finished`, `session_failed`, `approval_needed`, `question_asked`), but no code outside tests enqueues a row yet. The gate enqueues a new kind `workflow_approval_needed` (the kind CHECK extended, subject "Workflow approval needed"), with the run, the step and the message cut to 500 characters in the payload. It reaches a person only once an organization has a notifier integration configured (ADR 0004, Slack or email); until then nothing leaves the app. There is no browser push in the app (no service-worker push or VAPID code found).
+
 ## 5. Run state (b)
 
 ### 5.1 One goroutine per run, a frontier instead of a cursor
@@ -141,7 +169,7 @@ The engine keeps **one goroutine per run** that owns every decision and every wr
 
 A sub-workflow or for-each execution creates **child runs**: ordinary `workflow_runs` rows, in the same project, `started_by` the root run's starter, each walked by its own goroutine. A child's `snapshot` is copied from the top run's snapshot (5.4), never read from the live workflow tables. New columns on `workflow_runs` (IMM-3166):
 
-- `parent_run_id uuid NULL` (FK to `workflow_runs`, cascade), `parent_step_execution_id uuid NULL` (FK to `workflow_run_steps`, cascade), `root_run_id uuid NULL` (the top run; null on a top run), `depth integer NOT NULL DEFAULT 0` (CHECK 0 to 3), `item_index integer NULL` (0 for a sub-workflow, the item's index for a for-each);
+- `parent_run_id uuid NULL` (FK to `workflow_runs`, cascade), `parent_step_execution_id uuid NULL` (FK to `workflow_run_steps`, cascade), `root_run_id uuid NULL` (the top run; null on a top run), `depth integer NOT NULL DEFAULT 0` (CHECK 0 to 5), `item_index integer NULL` (0 for a sub-workflow, the item's index for a for-each);
 - a CHECK that the four parent columns are all null (top run, depth 0) or all set (depth ≥ 1);
 - `UNIQUE (parent_step_execution_id, item_index)`: creating a child is `INSERT ... ON CONFLICT DO NOTHING` then a read, so a restart never makes a second child for the same item;
 - `output jsonb NULL` (64 KiB CHECK as on executions): the child's final output, written with its final status (section 6.4).
@@ -150,13 +178,13 @@ The parent's goroutine waits for its children through an in-process signal the e
 
 ### 5.4 Where the callee's snapshot comes from (D6)
 
-Owner decision D6: **every called workflow is snapshotted when the run starts.** The start route, in the same repeatable-read transaction that reads the workflow, follows every `call_workflow_id` of every sub-workflow and for-each step, recursively, and adds each callee once to the snapshot:
+Owner decision D6: **every called workflow is snapshotted when the run starts.** The start route, in the same repeatable-read transaction that reads the workflow, visits every `call_workflow_id` of every sub-workflow and for-each step, then those of the callees, and so on, **each workflow once, keyed by id**. So a workflow that calls itself, directly or through others (D14), is read once and the walk terminates.
 
-- `WorkflowRunSnapshot` gains `called: {<workflow id>: <WorkflowRunSnapshot without its own called>}`, keyed by workflow id, each callee once however many steps or levels call it. Each step's `call_workflow_id` resolves through this map.
-- The walk stops at the depth cap (3): a callee that would sit at depth 4 is a 422 at start ("workflows nest deeper than 3"), and so is a cycle that a race between two saves let through (6.5). A null callee is `missing_workflow`, also a 422 (section 8).
-- A child run's `snapshot` is its callee's entry, copied from the **top** run's snapshot with the same `called` map, so a grandchild resolves from the same frozen set. Nothing in the run tree reads the live workflow tables after the start.
+- `WorkflowRunSnapshot` gains `called: {<workflow id>: <WorkflowRunSnapshot without its own called>}`, keyed by workflow id, each reachable workflow once however many steps or levels call it, the top workflow included when something calls it back. Each step's `call_workflow_id` resolves through this map.
+- A null callee anywhere in the set is `missing_workflow`, a 422 (section 8), as are the other blocking warnings on any workflow in the set.
+- A child run's `snapshot` is its callee's entry alone, copied from the **top** run's `called` map; its own calls resolve through the top run's map (by `root_run_id`), so a grandchild uses the same frozen set and the map is stored once per tree, not once per child. Nothing in the run tree reads the live workflow tables after the start.
 - So an edit to a callee during a run never reaches it, a callee deleted after the start still runs from the snapshot, and every item of a fan-out runs the same definition.
-- The cost is size: each callee is a few KB of jsonb, once per callee, stored once per child run as well. The 100-child cap bounds it.
+- The cost is size: each reachable workflow is a few KB of jsonb in the top run, plus one entry per child run, bounded by the 200-child cap.
 
 ### 5.5 Recovery on restart
 
@@ -202,12 +230,14 @@ The same expressions work in a prompt step's prompt (D13: placeholders are picke
 |---|---|---|
 | items in one for-each | 50 | the step fails before any child starts |
 | child runs of one for-each running at once | the step's `concurrency`, 1 to 4, default 1 (D10) | the rest wait; children are created in item order as slots free, so 1 is a strict burn-down in list order |
-| child runs in one run tree (all depths) | 100 | the step that would create the 101st fails |
+| child runs in one run tree (all depths) | 200 | the step that would create the 201st fails its branch ("this run has started 200 workflows, the most one run may") |
 | prompt sessions running at once in one run tree | 8 | further steps wait for a slot (an in-memory semaphore keyed by `root_run_id`; one replica, as today) |
-| depth | 3 | the start route refuses (422) a call chain deeper than 3 while it snapshots (5.4); the engine keeps the check as a guard |
+| depth | 5 | a sub-workflow or for-each step in a run at depth 5 fails its branch ("workflow X would run 6 levels deep; runs nest at most 5 deep") |
 | links on one output | 10 | 422 at write |
 
-Only prompt steps hold a session slot; a waiting sub-workflow, for-each or join holds none, so the caps cannot deadlock. All but `concurrency` are constants in the engine, not settings. The worked example (6.6) fits them: up to 50 leaves, one child run each, well under 100.
+Only prompt steps hold a session slot; a waiting sub-workflow, for-each or join holds none, so the caps cannot deadlock. All but `concurrency` are constants in the engine, not settings. A waiting approval gate holds no session slot either.
+
+**Why 200 child runs.** The target case is an epic of about 10 issues, each splitting into about 5 (6.6): 10 runs of B at depth 1, 50 at depth 2, and about 50 runs of A for the leaves at depth 3, about 110 in all. 200 leaves room for an uneven tree (a few leaves that split once more) while stopping a split that never converges after 200 runs instead of the depth cap's 50 to the fifth. With concurrency 1 the tree walks one leaf at a time, so the 8-session cap rarely binds; it matters when concurrency is raised.
 
 ### 6.4 The step's result
 
@@ -216,22 +246,30 @@ Only prompt steps hold a session slot; a waiting sub-workflow, for-each or join 
 - **Join**: `{answer: "Any", output: {branches: [{branch, step, status, answer, output}]}}` in branch order.
 - Over 64 KiB, the per-item and per-branch `output` fields are dropped and `"truncated": true` is set, rather than failing a run whose work all succeeded.
 
-### 6.5 Recursion (refused, D14)
+### 6.5 Recursion (allowed, D14)
 
-- **At save**: setting a callee (create or PATCH of a sub-workflow or for-each step) walks the organization's call graph (every step with a `call_workflow_id`) and is 422 if the callee can reach the workflow being edited, itself included.
-- **At start**: the recursive snapshot (5.4) refuses a cycle or a chain deeper than 3 (422), which catches what a race between two saves let through.
-- **Later**: recursion can be allowed by lifting the save check alone. The depth cap, the tree-wide caps and the run-start snapshot already exist; the snapshot would then need to visit each workflow once by id so a cycle terminates.
+- **At save**: nothing is refused. A workflow may call itself, directly or through others.
+- **At start**: the snapshot visits each reachable workflow once by id (5.4), so a cycle terminates there.
+- **At run**: the depth cap (5) fails the branch that would go deeper, with a reason naming the workflow, and D3 applies from there (siblings finish, then the failure climbs). The 200-child and 8-session tree caps bound a recursion that stays shallow but wide.
 
-### 6.6 Worked example: decompose, then burn down (D14)
+### 6.6 Worked example: recursive split (D14), and the orchestrator variant
 
-The motivating case without recursion. Workflow **Implement** (A) takes one issue id: plan, implement, push a PR, review, fix, as issue-flow does today. Workflow **Deliver an epic** is the orchestrator:
+Workflow **Implement** (A) takes one issue id: plan, implement, push a PR, review, fix, as issue-flow does today. It declares an output `pr_url` (text) from its push step.
 
-1. **Split** (prompt). Input `{{epic}}`. It decomposes the epic fully, as deep as needed, into discrete leaf issues, files them, and answers `Split` with declared output `leaves` (`object_list` of `{id: text, title: text}`), ordered so each leaf comes after the ones it depends on. It answers `Ready` with `leaves` empty when the epic is small enough to implement as it is.
-2. `Split` links to **Burn down** (for-each): callee Implement, list `steps.split.output.leaves`, input map `issue: {{item.id}}`, concurrency 1. Each leaf runs Implement in order; after a failure no further leaf starts (D7) and the step fails with every result recorded.
-3. `Ready` links to **Implement the epic** (sub-workflow): callee Implement, input map `issue: {{epic}}`.
-4. Both end the run. Implement declares an output `pr_url` (text) from its push step, so Burn down exposes `items[].output.pr_url` and `count`, `finished`, `failed` and `skipped` to anything after it, such as a summary step.
+**Workflow B, "Deliver an issue"** (input `issue`):
 
-Every reference above is chosen in pickers (9.1): `leaves` is offered for the list because it is a list, `item.id` for the mapping because it is a field of the item.
+1. **Assess scope** (prompt): reads `{{issue}}`. Answers `Split` or `Ready`. Declared output `issue_ids` (`text_list`): on `Split` it files the child issues and lists their ids **in dependency order** (each after the ones it depends on); on `Ready` it is empty.
+2. `Split` links to **Each child** (for-each): callee **B itself**, list `steps.assess_scope.output.issue_ids`, input map `issue: {{item}}`, concurrency 1.
+3. `Ready` links to **Implement** (sub-workflow): callee A, input map `issue: {{issue}}`.
+4. Both end the run.
+
+Given an epic, B splits it, then runs B on each child in order; a child that is ready runs A, one that is not splits again, down to depth 5. The whole tree is walked depth first, one leaf at a time.
+
+**List order and concurrency.** With concurrency 1 the list order is honoured exactly: item k+1 starts only after item k's child run has finished, so an order by dependency is an order of work. With concurrency above 1, up to that many items run at once and **dependencies between them are not respected**; use it only for lists whose items are independent.
+
+**The orchestrator variant** (no recursion): Workflow **Deliver an epic**: **Split** (prompt) decomposes the epic fully, as deep as needed, in one step and declares `leaves` (`object_list` of `{id: text, title: text}`) in dependency order; **Burn down** (for-each) runs A over `steps.split.output.leaves` with `issue: {{item.id}}`, concurrency 1; a `Ready` answer runs A on the epic itself. It is simpler to follow in the run view, but one step must plan the whole tree at once. Both shapes are buildable with this design; the owner prefers the recursive one.
+
+In both, every reference is chosen in pickers (9.1): `issue_ids` is offered for the list because it is a list, `item` for the mapping because the item is text. A summary step after the for-each can pick `items[].output.pr_url` and the counts `count`, `finished`, `failed` and `skipped` (6.4).
 
 ## 7. Permissions and failure (d, e)
 
@@ -245,10 +283,11 @@ Every reference above is chosen in pickers (9.1): `leaves` is offered for the li
 **Failure (D3).**
 
 - A failed step fails its **branch**; sibling branches carry on, including starting their next steps, until they settle. When the split settles, its join (or, with no join, the split itself) fails the parent branch with every branch's result recorded in the join's row. The failure climbs split by split; the run fails when the root branch fails. With no split this is today's behaviour: a failed step fails the run.
+- An approval gate fails nothing by itself; it waits (4.7).
 - A for-each waits for every running child. After a child fails it **starts no further items** (D7); those are recorded as `skipped` in its output. Then the step fails. With concurrency 1 that is the failed item and nothing after it.
 - A sub-workflow step fails when its child fails.
 - The run's `error` names each failed branch or item and its reason.
-- **Cancel cascades.** Cancelling a top run marks it, every open run with that `root_run_id`, and their open executions `cancelled`, and stops the session of **every** open execution in the tree (not only the last one, as `cancelled` does today), and ends their goroutines.
+- **Cancel cascades.** Cancelling a top run marks it, every open run with that `root_run_id`, and their open executions (waiting gates included) `cancelled`, and stops the session of **every** open execution in the tree (not only the last one, as `cancelled` does today), and ends their goroutines.
 
 ## 8. Graph validation (f)
 
@@ -268,6 +307,7 @@ Advice computed on read by `validateGraph`, as today. It must accept several tar
 | `missing_output_source` | no | a workflow output's `from` names a step or field that no longer exists (the output is null at run) |
 | `missing_input` | yes | a required input of the callee has no mapping |
 | `undeclared_input` | yes | the map names an input the callee does not declare |
+| `gate_without_answers` | yes | an approval step declares no answer (the write refuses it too; this covers older rows) |
 
 The last two are blocking because the start route snapshots the callees (D6) and checks the maps against the very definitions the run will use. A mapped value that resolves blank at run time still fails the step (6.1). `no_exit` and `unreachable` keep their meaning, with every link of a split followed. A reference is only offered by the pickers when it is valid, so these warnings mostly appear after a field, output or step is removed elsewhere.
 
@@ -344,8 +384,8 @@ steps:
     kind: join
 ```
 
-- `kind`: `prompt` (default), `join`, `sub_workflow`, `for_each`.
-- `workflow`: the callee's name. Import resolves it in the importing organization; no match is a 400 at that path. A call cycle is a 400, as section 6.5 refuses it.
+- `kind`: `prompt` (default), `join`, `sub_workflow`, `for_each`, `approval`. An approval step has `message` (its prompt), `show` (a list of paths) and `outputs`.
+- `workflow`: the callee's name. Import resolves it in the importing organization, or the workflow being imported itself when the name is its own (a recursive call); no match is a 400 at that path.
 - `inputs` on a sub-workflow or for-each step is its `input_map`; `list` is its `list_path`; `concurrency` is its concurrency.
 - `outputs` on a step is its declared fields, with `fields` for an object list; `outputs` at the top is the workflow's outputs, each with `from`.
 - `next` takes a key or a list of keys, wherever v1 puts a link (answers and Any).
@@ -354,9 +394,9 @@ steps:
 
 ## 11. Questions the owner answered (2026-12-09)
 
-All four were answered the day they were asked; none is open. Recorded as D6 to D9 in section 2. The owner added D10 to D14 the same day. On D14 the owner first allowed recursion (depth 5, a larger tree cap), then withdrew it in favour of decompose-then-burn-down (6.6); the ADR keeps the refusal and depth 3.
+All four were answered the day they were asked; none is open. Recorded as D6 to D9 in section 2. The owner added D10 to D15 the same day. On D14 the owner briefly refused recursion in favour of the orchestrator variant, then allowed it, judging recursive splitting the best way to split epics; both shapes are in 6.6.
 
-- **Q1. When are called workflows snapshotted?** Proposed: when the step runs. **Answered: when the run starts**, recursively, bounded by the depth cap (D6, 5.4).
+- **Q1. When are called workflows snapshotted?** Proposed: when the step runs. **Answered: when the run starts**, each reachable workflow once by id (D6, 5.4).
 - **Q2. After a for-each child fails, start further items?** Proposed: no. **Answered: no**; running ones finish, the rest are `skipped`, then the step fails (D7).
 - **Q3. The caps** (6.3). **Accepted as proposed** (D8).
 - **Q4. May a sub-workflow step branch on the callee's final answer?** Proposed: yes. **Accepted** (D9).
@@ -369,9 +409,9 @@ Migrations take `main`'s highest number plus one when they land (goose refuses o
 
 **IMM-3164: schema, API and graph validation**
 - Migration: `workflow_steps.kind`, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and their CHECKs (4.1); the link unique indexes replaced (4.2).
-- Step routes: `kind` on create (immutable after), the new fields with the PATCH conventions of `profile`; answers refused on `join` and `for_each`; same-organization callee check and the recursion check (6.5).
+- Step routes: `kind` on create (immutable after; `approval` and its fields come with IMM-3179), the new fields with the PATCH conventions of `profile`; answers refused on `join` and `for_each`; same-organization callee check. No recursion check (D14).
 - Link routes: `add: true`, at most 10 links per output, no End beside step links (4.2).
-- Snapshot: `kind`, `call_workflow_id`, the callee's name, `input_map`, `list_path`, `concurrency` on `RunSnapshotStep`; links in the order of 4.2; groups excluded. The start route snapshots every called workflow recursively into `called`, keyed by workflow id, each once, in the same transaction, and refuses (422) a nesting deeper than 3, a cycle, and the blocking warnings of section 8 on any workflow in the set (5.4, D6).
+- Snapshot: `kind`, `call_workflow_id`, the callee's name, `input_map`, `list_path`, `concurrency` on `RunSnapshotStep`; links in the order of 4.2; groups excluded. The start route snapshots every reachable called workflow into `called`, keyed by workflow id, each once (cycle-safe), in the same transaction, and refuses (422) the blocking warnings of section 8 on any workflow in the set (5.4, D6).
 - `validateGraph`: several targets per output and the warnings of section 8; `start-workflow-run` refuses the blocking ones.
 - A template parser and path resolver (6.1) as a pure function with unit tests, used by validation here and by the engine issues; well-formedness and step existence only (see *Typed validation does not wait*).
 - OpenAPI, generated client, `docs/workflows.md`.
@@ -384,7 +424,7 @@ Migrations take `main`'s highest number plus one when they land (goose refuses o
 
 **IMM-3166: sub-workflow step**
 - Migration: the `workflow_runs` columns of 5.3, including `output`.
-- Child creation (idempotent), the child's snapshot copied from the top run's `called` map, with that map (5.4, D6; never from the live tables), input mapping through the shared resolver (6.1), the permission check at creation (7), the depth guard, the sub-workflow result and answer matching (6.4).
+- Child creation (idempotent), the child's snapshot copied from the top run's `called` map, calls resolved through the top run's map (5.4, D6; never from the live tables), input mapping through the shared resolver (6.1), the permission check at creation (7), the depth cap of 5 failing the branch (6.5), the 200-child tree cap, the sub-workflow result and answer matching (6.4).
 - Waiting through the in-process signal plus the 15 second poll (5.3); recovery of children (5.5); cancel cascade over `root_run_id` and 409 on cancelling a child (7); the runs list hides children by default and `get-workflow-run` returns `children`.
 - The tree-wide session semaphore (6.3), since the first child runs make it reachable.
 
@@ -407,5 +447,10 @@ Migrations take `main`'s highest number plus one when they land (goose refuses o
 - The pickers of 9.1 for input maps, the for-each list, the item mapping and workflow outputs, in the canvas dialogs and the list editor; Insert value in the prompt editor.
 - A read route or an extension of the step list that gives, per step, the typed references valid there (inputs, upstream fields, exposed fields), so the UI does not re-derive the graph rules.
 - Rename rewriting: a step rename rewrites `steps.<old slug>` references in the same workflow in the same transaction (6.1).
+
+**IMM-3179: approval gate (D15)**
+- After IMM-3165 (frontier) and IMM-3176 (declared fields). Migration: `show_outputs`, `approval` in the kind CHECK; `waiting` in both status CHECKs with the open index and queries updated; `workflow_run_steps.request`, `answered_by`, `answered_at`; `workflow_approval_needed` in the outbox kind CHECK.
+- The engine: render and store the request, wait without a session, resume on the signal or the poll, recovery and cancel, run status `waiting` and `waiting_gates` (4.7).
+- The answer route and its permission test; the notices; the outbox row; the gate card on the run page and the gate's node and fields in the editors.
 
 **IMM-3168** ports the canvas to Svelte Flow at parity (section 9). **IMM-3169** draws the new node kinds, parallel links, branches and child runs from the fields above. **IMM-3170** builds groups (4.4). **IMM-3171** extends the YAML (section 10), including step `outputs`, workflow `outputs` and `concurrency`.
