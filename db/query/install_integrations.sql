@@ -30,6 +30,11 @@ INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_vers
 VALUES (sqlc.arg(kind), sqlc.arg(config), sqlc.narg(secrets_ciphertext), sqlc.arg(secrets_version), sqlc.arg(updated_by), 'seed')
 ON CONFLICT (kind) DO NOTHING;
 
+-- name: SettleLegacyInstallIntegration :execrows
+-- Keeps a pre-IMM-3150 row whose kind the environment does not supply: it
+-- becomes an ordinary stored row. Zero rows: it was already settled.
+UPDATE install_integrations SET source = 'ui' WHERE kind = sqlc.arg(kind) AND source = 'legacy';
+
 -- name: DeleteInstallIntegration :execrows
 DELETE FROM install_integrations WHERE kind = sqlc.arg(kind);
 

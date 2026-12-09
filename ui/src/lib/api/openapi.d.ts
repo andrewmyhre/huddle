@@ -7326,10 +7326,10 @@ export interface components {
             source?: "seed" | "stored" | "";
             /**
              * Format: date-time
-             * @description When the stored value was last written.
+             * @description When the stored value was last written. Only for the global Admin.
              */
             updated_at?: string;
-            /** @description Who last wrote the stored value: an Admin's id, or system:seed. */
+            /** @description Who last wrote the stored value: an Admin's id, or system:seed. Only for the global Admin. */
             updated_by?: string;
             /** @description Whether what was supplied passed the kind's global schema and rules. The values are never returned. */
             valid: boolean;

@@ -401,6 +401,16 @@ func TestInstallIntegrationRefusalNamesPropertyAndKeyword(t *testing.T) {
 	if g == nil || !g.Present || g.Valid || g.Source != "stored" || !strings.Contains(g.Reason, "/app_id: pattern") || strings.Contains(g.Reason, "SECRETISH") {
 		t.Errorf("kinds global = %+v", g)
 	}
+	// Who wrote it, and when, is for the global Admin only.
+	r.global.Stamp(integrations.KindGitHub, "writer-user-id", r.now)
+	kinds, err = NewOrganizationIntegrationsAPI(r.api.pool, r.box, r.reg, nil).WithGlobal(r.global).Kinds(kc, &OrganizationIntegrationsInput{OrgID: uuidString(org)})
+	if err != nil || kinds.Body.Kinds[0].Global.UpdatedBy != "" || kinds.Body.Kinds[0].Global.UpdatedAt != nil {
+		t.Errorf("a caller who is not the global Admin saw the writer: %+v %v", kinds.Body.Kinds[0].Global, err)
+	}
+	kinds, err = NewOrganizationIntegrationsAPI(r.api.pool, r.box, r.reg, nil).WithGlobal(r.global).WithAuthorizer(allowAll{}).Kinds(kc, &OrganizationIntegrationsInput{OrgID: uuidString(org)})
+	if g := kinds.Body.Kinds[0].Global; err != nil || g.UpdatedBy != "writer-user-id" || g.UpdatedAt == nil {
+		t.Errorf("the global Admin did not see the writer: %+v %v", g, err)
+	}
 }
 
 // A box is bound to its kind and column under the install-integration
@@ -797,5 +807,60 @@ func TestInstallIntegrationConcurrentSavesEndInSync(t *testing.T) {
 	_ = json.Unmarshal(row.Config, &stored)
 	if !live || app.AppID != stored["app_id"] {
 		t.Errorf("live %q (%v) differs from the stored row %v", app.AppID, live, stored["app_id"])
+	}
+}
+
+// IMM-3150 upgrade: a row from before the environment became a seed is
+// 'legacy'. Where the environment still supplies a valid value, that value was
+// the one in use (the row was ignored), so it replaces the row as a seed.
+func TestInstallIntegrationLegacyRowReplacedByEnvironment(t *testing.T) {
+	t.Parallel()
+	r := newEnvInstRig(t)
+	ctx := r.ctx(instAdmin)
+	if _, err := r.api.pool.Exec(ctx, `INSERT INTO install_integrations (kind, config, updated_by, source) VALUES ('github', '{"app_id":"1","app_slug":"stale"}', 'old-admin', 'legacy')`); err != nil {
+		t.Fatal(err)
+	}
+	r.api.Load(ctx)
+	if n := r.count(`SELECT count(*) FROM install_integrations WHERE kind = 'github' AND source = 'seed' AND updated_by = 'system:seed' AND config->>'app_id' = '777' AND secrets_ciphertext IS NOT NULL`); n != 1 {
+		t.Fatalf("the legacy row was not replaced by the environment's value: %d", n)
+	}
+	if n := r.count(`SELECT count(*) FROM instance_audit_events WHERE kind = 'integration' AND action = 'seed' AND subject = 'github'`); n != 1 {
+		t.Errorf("seed audit rows = %d, want 1", n)
+	}
+	if app, _ := r.gh.App(); app.AppID != "777" {
+		t.Errorf("the stale row won: %+v", app)
+	}
+	r.api.Load(ctx)
+	if n := r.count(`SELECT count(*) FROM instance_audit_events WHERE action = 'seed'`); n != 1 {
+		t.Errorf("a second start settled again: %d", n)
+	}
+	if n := r.count(`SELECT count(*) FROM install_integrations WHERE source = 'legacy'`); n != 0 {
+		t.Error("a legacy row remains")
+	}
+}
+
+// With no environment value the pre-upgrade row was the one in use: it is kept
+// and becomes an ordinary stored row.
+func TestInstallIntegrationLegacyRowKeptWithoutEnvironment(t *testing.T) {
+	t.Parallel()
+	r := newInstRig(t, nil)
+	ctx := r.ctx(instAdmin)
+	if _, err := r.api.Set(ctx, r.validPut()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.api.pool.Exec(ctx, `UPDATE install_integrations SET source = 'legacy'`); err != nil {
+		t.Fatal(err)
+	}
+	global := integrations.LoadGlobal(context.Background(), r.reg, func(string) string { return "" }, func(string) ([]byte, error) { return nil, http.ErrMissingFile })
+	r.gh.SetGlobal(func() (integrations.Config, bool) { return global.Config(integrations.KindGitHub) })
+	NewInstallIntegrationsAPI(r.api.pool, r.box, r.reg, global, instPublicURL, nil).Load(ctx)
+	if n := r.count(`SELECT count(*) FROM install_integrations WHERE kind = 'github' AND source = 'ui' AND config->>'app_id' = '4242'`); n != 1 {
+		t.Fatalf("the legacy row was not kept as a ui row: %d", n)
+	}
+	if app, ok := r.gh.App(); !ok || app.AppID != "4242" {
+		t.Errorf("the kept row is not in use: %+v %v", app, ok)
+	}
+	if n := r.count(`SELECT count(*) FROM instance_audit_events WHERE action = 'seed'`); n != 0 {
+		t.Errorf("keeping a row audited a seed: %d", n)
 	}
 }

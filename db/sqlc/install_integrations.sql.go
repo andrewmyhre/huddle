@@ -192,6 +192,20 @@ func (q *Queries) SeedInstallIntegration(ctx context.Context, arg SeedInstallInt
 	return result.RowsAffected(), nil
 }
 
+const settleLegacyInstallIntegration = `-- name: SettleLegacyInstallIntegration :execrows
+UPDATE install_integrations SET source = 'ui' WHERE kind = $1 AND source = 'legacy'
+`
+
+// Keeps a pre-IMM-3150 row whose kind the environment does not supply: it
+// becomes an ordinary stored row. Zero rows: it was already settled.
+func (q *Queries) SettleLegacyInstallIntegration(ctx context.Context, kind string) (int64, error) {
+	result, err := q.db.Exec(ctx, settleLegacyInstallIntegration, kind)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertInstallIntegration = `-- name: UpsertInstallIntegration :one
 INSERT INTO install_integrations (kind, config, secrets_ciphertext, secrets_version, updated_by, source)
 VALUES ($1, $2, $3, $4, $5, $6)

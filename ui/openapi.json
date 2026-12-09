@@ -4160,12 +4160,12 @@
             "type": "string"
           },
           "updated_at": {
-            "description": "When the stored value was last written.",
+            "description": "When the stored value was last written. Only for the global Admin.",
             "format": "date-time",
             "type": "string"
           },
           "updated_by": {
-            "description": "Who last wrote the stored value: an Admin's id, or system:seed.",
+            "description": "Who last wrote the stored value: an Admin's id, or system:seed. Only for the global Admin.",
             "type": "string"
           },
           "valid": {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andrewmyhre/huddle/db"
 	"sort"
 	"strings"
 	"time"
@@ -174,6 +175,14 @@ type OrganizationIntegrationsAPI struct {
 	// global is the deploy config loaded at startup; only its status is ever
 	// shown. Nil means none.
 	global *integrations.GlobalConfig
+	authz  Authorizer
+}
+
+// WithAuthorizer sets the authorizer that decides who sees a global config's
+// writer and time (the global Admin, InstallIntegrations: Read).
+func (a *OrganizationIntegrationsAPI) WithAuthorizer(authz Authorizer) *OrganizationIntegrationsAPI {
+	a.authz = authz
+	return a
 }
 
 // WithGlobal sets the loaded global config, whose presence and validity the
@@ -572,8 +581,8 @@ type IntegrationGlobalStatus struct {
 	Reason  string `json:"reason,omitempty" doc:"Why a supplied global config was refused: each property and the keyword it failed on, such as /app_id: pattern, or the kind's own message. Never a value."`
 	// EnvIgnored: the deployment also supplies a value for the kind and it is not used.
 	EnvIgnored bool       `json:"env_ignored,omitempty" doc:"True when the deployment also supplies a value for this kind and it is not used, because the stored value wins."`
-	UpdatedAt  *time.Time `json:"updated_at,omitempty" doc:"When the stored value was last written."`
-	UpdatedBy  string     `json:"updated_by,omitempty" doc:"Who last wrote the stored value: an Admin's id, or system:seed."`
+	UpdatedAt  *time.Time `json:"updated_at,omitempty" doc:"When the stored value was last written. Only for the global Admin."`
+	UpdatedBy  string     `json:"updated_by,omitempty" doc:"Who last wrote the stored value: an Admin's id, or system:seed. Only for the global Admin."`
 }
 
 // IntegrationKind is one kind this build can install.
@@ -608,6 +617,12 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 	}
 	out := &IntegrationKindsOutput{}
 	out.Body.Kinds = []IntegrationKind{}
+	// Who wrote the global value is for the global Admin only.
+	var admin bool
+	if s, ok := SessionFromContext(ctx); ok && a.authz != nil {
+		allowed, err := a.authz.Authorize(s.UserID, db.Scope{}, string(InstallIntegrations), string(Read))
+		admin = err == nil && allowed
+	}
 	for _, kind := range a.reg.Kinds() {
 		i, err := a.reg.Get(kind)
 		if err != nil {
@@ -631,8 +646,11 @@ func (a *OrganizationIntegrationsAPI) Kinds(ctx context.Context, in *Organizatio
 			k.Levels = append(k.Levels, IntegrationLevel{Level: string(l), Schema: doc})
 			if l == integrations.LevelGlobal {
 				st := a.global.Status(kind)
-				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid, Source: st.Source, Reason: st.Reason, EnvIgnored: st.EnvIgnored, UpdatedBy: st.UpdatedBy}
-				if !st.UpdatedAt.IsZero() {
+				k.Global = &IntegrationGlobalStatus{Present: st.Present, Valid: st.Valid, Source: st.Source, Reason: st.Reason, EnvIgnored: st.EnvIgnored}
+				if admin {
+					k.Global.UpdatedBy = st.UpdatedBy
+				}
+				if admin && !st.UpdatedAt.IsZero() {
 					t := st.UpdatedAt
 					k.Global.UpdatedAt = &t
 				}

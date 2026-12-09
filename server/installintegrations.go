@@ -96,6 +96,9 @@ const (
 	// The source column: who wrote the row.
 	installSourceSeed = "seed"
 	installSourceUI   = "ui"
+	// installSourceLegacy marks a row that existed before IMM-3150, when the
+	// environment still won over it (migration 000116). Load settles each once.
+	installSourceLegacy = "legacy"
 	// systemSeedActor is the actor of a seed: nobody signed in.
 	systemSeedActor = "system:seed"
 )
@@ -211,11 +214,74 @@ func (a *InstallIntegrationsAPI) Load(ctx context.Context) {
 			continue
 		}
 		if r, ok := byKind[kind]; ok {
+			if r.Source == installSourceLegacy {
+				if r, ok = a.settleLegacy(ctx, r); !ok {
+					continue
+				}
+			}
 			a.loadRow(ctx, r)
 			continue
 		}
 		a.seed(ctx, kind, installSourceSeed, systemSeedActor, "seed", installIntegrationSeedDetail)
 	}
+}
+
+// settleLegacy resolves a row from before the environment became a seed. Until
+// then a row for a kind the environment also supplied was ignored, so if the
+// environment still supplies a valid value, that value is what was in use and
+// replaces the row as a seed; otherwise the row is what was in use and is kept
+// as an ordinary stored row. It runs under the kind's advisory lock and
+// re-reads the row, so two pods starting together settle it once. It returns
+// the row to apply, and false when it could not be read back.
+func (a *InstallIntegrationsAPI) settleLegacy(ctx context.Context, r sqlc.InstallIntegration) (sqlc.InstallIntegration, bool) {
+	cfg, haveEnv := a.global.EnvSeed(r.Kind)
+	var out sqlc.InstallIntegration
+	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		if _, err := q.LockInstallIntegration(ctx, r.Kind); err != nil {
+			return err
+		}
+		cur, err := q.GetInstallIntegration(ctx, r.Kind)
+		if err != nil {
+			return err
+		}
+		out = cur
+		if cur.Source != installSourceLegacy {
+			return nil
+		}
+		if !haveEnv {
+			if _, err := q.SettleLegacyInstallIntegration(ctx, r.Kind); err != nil {
+				return err
+			}
+			out.Source = installSourceUI
+			return nil
+		}
+		raw, err := json.Marshal(cfg.Public)
+		if err != nil {
+			return err
+		}
+		arg := sqlc.UpsertInstallIntegrationParams{Kind: r.Kind, Config: raw, SecretsVersion: integrationSecretsVersion, UpdatedBy: systemSeedActor, Source: installSourceSeed}
+		if len(cfg.Secrets) > 0 {
+			if arg.SecretsCiphertext, err = sealMap(a.box, installIntegrationAAD(r.Kind, installIntegrationColSecrets), cfg.Secrets); err != nil {
+				return err
+			}
+		}
+		if out, err = q.UpsertInstallIntegration(ctx, arg); err != nil {
+			return err
+		}
+		id, err := newUUID()
+		if err != nil {
+			return err
+		}
+		return q.InsertInstanceAuditEvent(ctx, sqlc.InsertInstanceAuditEventParams{ID: id, Actor: systemSeedActor, Kind: "integration", Action: "seed", Subject: r.Kind,
+			Detail: "replaced a row saved before the environment became a seed with the deployment's value, which was the one in use" + secretNamesNote(cfg.Secrets)})
+	})
+	if err != nil {
+		a.log.Warn("install integration legacy row could not be settled", zap.String("kind", r.Kind), zap.Error(err))
+		a.global.MarkUnreadable(r.Kind, "the stored config could not be settled after the upgrade")
+		return r, false
+	}
+	return out, true
 }
 
 // loadRow applies one stored row and logs a differing environment.

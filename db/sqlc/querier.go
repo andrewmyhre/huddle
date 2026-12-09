@@ -1808,6 +1808,9 @@ type Querier interface {
 	// same length.
 	SetWorkflowStepLayout(ctx context.Context, arg SetWorkflowStepLayoutParams) (int64, error)
 	SettleHuddleMailSend(ctx context.Context, arg SettleHuddleMailSendParams) error
+	// Keeps a pre-IMM-3150 row whose kind the environment does not supply: it
+	// becomes an ordinary stored row. Zero rows: it was already settled.
+	SettleLegacyInstallIntegration(ctx context.Context, kind string) (int64, error)
 	// Records the turn a message started, once the harness says TurnStarted
 	// for it (IMM-2017), so a stored message with a turn id reached the
 	// harness and one without never did, whether or not its turn completed.
