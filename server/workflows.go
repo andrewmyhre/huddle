@@ -60,9 +60,16 @@ type workflowStore interface {
 	// values to keep included.
 	Update(ctx context.Context, p sqlc.UpdateWorkflowParams) (sqlc.Workflow, error)
 	Delete(ctx context.Context, org, id pgtype.UUID) error
+	// Graph reads a workflow's steps and links from one snapshot (export).
+	Graph(ctx context.Context, org, workflow pgtype.UUID) (workflowGraph, error)
+	// Import writes a whole workflow in one transaction (IMM-3082).
+	Import(ctx context.Context, p importPlan) (sqlc.Workflow, error)
 }
 
-type pgWorkflowStore struct{ *sqlc.Queries }
+type pgWorkflowStore struct {
+	pool *pgxpool.Pool
+	*sqlc.Queries
+}
 
 func (s pgWorkflowStore) List(ctx context.Context, org pgtype.UUID) ([]sqlc.Workflow, error) {
 	return s.Queries.ListWorkflows(ctx, org)
@@ -117,7 +124,7 @@ func NewWorkflowAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowAPI {
 	}
 	a := &WorkflowAPI{log: log.With(zap.String("scope", logging.ScopeAPI))}
 	if pool != nil {
-		a.store = pgWorkflowStore{Queries: sqlc.New(pool)}
+		a.store = pgWorkflowStore{pool: pool, Queries: sqlc.New(pool)}
 	}
 	return a
 }

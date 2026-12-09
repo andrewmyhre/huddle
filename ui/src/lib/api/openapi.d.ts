@@ -2430,6 +2430,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/workflows/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import a workflow from YAML
+         * @description Creates a NEW workflow from a version 1 YAML file (the request body, at most 1 MiB), with its steps, answers, links, inputs and canvas places, in one transaction. A called workflow (sub_workflow, for_each) is found by name in this organization; the file's own name means the new workflow itself. 400 with every problem and its YAML path when the file is not valid, and nothing is written. A name the organization already has gets a suffix: "Name (2)", "Name (3)". Needs Workflows: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
+         */
+        post: operations["import-workflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/workflows/{workflowID}": {
         parameters: {
             query?: never;
@@ -2456,6 +2476,26 @@ export interface paths {
          * @description Changes the name, the description or both; a field left out is kept. 422 and 409 as for create. Needs Workflows: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
          */
         patch: operations["patch-workflow"];
+        trace?: never;
+    };
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export a workflow as YAML
+         * @description The workflow as a version 1 YAML file (application/yaml, Content-Disposition attachment, filename <slug>.yaml): inputs, steps with their kinds and fields, answers, links and canvas places, by step key and never by id. Run history, ids and who changed it are not in the file. 404 as for read. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).
+         */
+        get: operations["export-workflow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/orgs/{orgID}/workflows/{workflowID}/links": {
@@ -15848,6 +15888,42 @@ export interface operations {
             };
         };
     };
+    "import-workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/yaml": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "get-workflow": {
         parameters: {
             query?: never;
@@ -15939,6 +16015,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "export-workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The workflow as a version 1 YAML file. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: string;
+                    "Content-Type"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/yaml": string;
                 };
             };
             /** @description Error */

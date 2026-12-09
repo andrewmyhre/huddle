@@ -58,6 +58,18 @@ func registerWorkflows(router *server.Router, a *server.WorkflowAPI) error {
 			Description: "Removes the workflow. 404 as for read. Needs Workflows: Delete" + workflowWriteNeeds,
 			Tags:        tags, Permission: workflowsDelete,
 		}, a.Delete),
+		server.Register(router, server.Operation{
+			OperationID: "export-workflow", Method: http.MethodGet, Path: server.WorkflowExportPath,
+			Summary:     "Export a workflow as YAML",
+			Description: "The workflow as a version 1 YAML file (application/yaml, Content-Disposition attachment, filename <slug>.yaml): inputs, steps with their kinds and fields, answers, links and canvas places, by step key and never by id. Run history, ids and who changed it are not in the file. 404 as for read. Needs Workflows: Read" + workflowReadNeeds,
+			Tags:        tags, Permission: workflowsRead,
+		}, a.Export),
+		server.Register(router, server.Operation{
+			OperationID: "import-workflow", Method: http.MethodPost, Path: server.OrganizationWorkflowImportPath,
+			Summary:     "Import a workflow from YAML",
+			Description: "Creates a NEW workflow from a version 1 YAML file (the request body, at most 1 MiB), with its steps, answers, links, inputs and canvas places, in one transaction. A called workflow (sub_workflow, for_each) is found by name in this organization; the file's own name means the new workflow itself. 400 with every problem and its YAML path when the file is not valid, and nothing is written. A name the organization already has gets a suffix: \"Name (2)\", \"Name (3)\". Needs Workflows: Create" + workflowWriteNeeds,
+			Tags:        tags, Permission: workflowsCreate, DefaultStatus: http.StatusCreated,
+		}, a.Import),
 	} {
 		if err != nil {
 			return err
