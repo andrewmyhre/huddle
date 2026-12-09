@@ -50,7 +50,8 @@ export interface StepFields {
 export interface WorkflowStepsRegistry {
 	list(): Promise<WorkflowStep[]>;
 	create(body: Partial<StepFields> & { name: string }): Promise<WorkflowStep>;
-	patch(stepID: string, body: Partial<StepFields> & { position?: number }): Promise<WorkflowStep>;
+	/** `group_id` puts the step in a visual group (IMM-3170), null takes it out; omitted keeps it. */
+	patch(stepID: string, body: Partial<StepFields> & { position?: number; group_id?: string | null }): Promise<WorkflowStep>;
 	remove(stepID: string): Promise<void>;
 	/** Places the steps on the canvas in one request (all or nothing) and returns every step in order. */
 	setLayout(steps: StepPlace[]): Promise<WorkflowStep[]>;

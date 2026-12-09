@@ -86,6 +86,30 @@ func registerWorkflowSteps(router *server.Router, a *server.WorkflowStepAPI) err
 			Description: "Removes the link, leaving its output unlinked. 404 for a link of another workflow or organization. Needs WorkflowLink: Delete" + workflowWriteNeeds,
 			Tags:        tags, Permission: workflowLinkDelete,
 		}, a.DeleteLink),
+		server.Register(router, server.Operation{
+			OperationID: "list-workflow-groups", Method: http.MethodGet, Path: server.WorkflowGroupsPath,
+			Summary:     "List a workflow's visual step groups",
+			Description: "The groups, oldest first: a label and a colour each. Membership is the step's group_id. Groups are visual only and never affect a run. 404 for a workflow another organization has. Needs WorkflowSteps: Read" + workflowReadNeeds,
+			Tags:        tags, Permission: workflowStepsRead,
+		}, a.ListGroups),
+		server.Register(router, server.Operation{
+			OperationID: "create-workflow-group", Method: http.MethodPost, Path: server.WorkflowGroupsPath,
+			Summary:     "Add a visual group to a workflow",
+			Description: "Adds a group with a label (1 to 100 characters) and optionally a colour (default gray); put steps in it by setting their group_id. At most 50 groups per workflow. 422 for a bad label or colour or past the limit. Needs WorkflowSteps: Create" + workflowWriteNeeds,
+			Tags:        tags, Permission: workflowStepsCreate, DefaultStatus: http.StatusCreated,
+		}, a.CreateGroup),
+		server.Register(router, server.Operation{
+			OperationID: "patch-workflow-group", Method: http.MethodPatch, Path: server.WorkflowGroupPath,
+			Summary:     "Rename or recolour a workflow group",
+			Description: "Changes the label or colour; a field left out is kept. 404 for a group of another workflow or organization. Needs WorkflowSteps: Patch" + workflowWriteNeeds,
+			Tags:        tags, Permission: workflowStepsPatch,
+		}, a.PatchGroup),
+		server.Register(router, server.Operation{
+			OperationID: "delete-workflow-group", Method: http.MethodDelete, Path: server.WorkflowGroupPath,
+			Summary:     "Delete a workflow group, keeping its steps",
+			Description: "Removes the group; its steps stay, in no group. 404 as for patch. Needs WorkflowSteps: Delete" + workflowWriteNeeds,
+			Tags:        tags, Permission: workflowStepsDelete,
+		}, a.DeleteGroup),
 	} {
 		if err != nil {
 			return err

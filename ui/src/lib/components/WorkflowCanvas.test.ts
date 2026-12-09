@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import WorkflowCanvas from './WorkflowCanvas.svelte';
 import { ApiError } from '$lib/api';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
+import { workflowGroupsRegistry, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 
 // The canvas graph editor (IMM-3038), on Svelte Flow (IMM-3168). The registries are replaced. Svelte Flow draws the
@@ -35,6 +36,10 @@ vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowLinksRegistry: vi.fn() };
+});
+vi.mock('$lib/api/workflowGroups', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowGroupsRegistry: vi.fn() };
 });
 
 /** Svelte Flow measures a node when its ResizeObserver fires and the element has a size; happy-dom has neither. */
@@ -83,6 +88,22 @@ const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
 	}) as WorkflowStep;
 const two = () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 700, canvas_y: 100 })];
 
+
+const groupsMock = vi.mocked(workflowGroupsRegistry);
+const grp = (over: Partial<WorkflowGroup> = {}): WorkflowGroup => ({ id: 'g1', workflow_id: WF, label: 'Plan', color: 'blue', created_by: 'u1', updated_by: 'u1', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...over }) as WorkflowGroup;
+/** The groups of the workflow (IMM-3170): none unless a test lists some. */
+function stubGroups(list: WorkflowGroup[] = [], over: Partial<WorkflowGroupsRegistry> = {}) {
+	const reg: WorkflowGroupsRegistry = {
+		list: vi.fn(async () => list),
+		create: vi.fn(async (b) => grp({ id: 'g-new', label: b.label, color: b.color ?? 'gray' })),
+		patch: vi.fn(async (id, b) => grp({ id, ...b })),
+		remove: vi.fn(async () => undefined),
+		...over
+	};
+	groupsMock.mockReturnValue(reg);
+	return reg;
+}
+
 const linkRow = (over: Partial<WorkflowStepLink>): WorkflowStepLink => ({ id: 'l1', workflow_id: WF, from_step_id: 's1', answer_id: 'a-done', to_step_id: 's2', ...over }) as WorkflowStepLink;
 let linkList: WorkflowStepLink[];
 function stub(over: Partial<WorkflowStepsRegistry> = {}, linkOver: Partial<WorkflowLinksRegistry> = {}, validation: { ok: boolean; warnings: { kind: string; step_id: string; message: string }[] } = { ok: true, warnings: [] }) {
@@ -93,6 +114,7 @@ function stub(over: Partial<WorkflowStepsRegistry> = {}, linkOver: Partial<Workf
 		...linkOver
 	};
 	linksMock.mockReturnValue(links);
+	stubGroups();
 	const reg: WorkflowStepsRegistry = {
 		list: vi.fn(async () => two()),
 		create: vi.fn(async (b) => step({ id: 's3', name: b.name })),
@@ -1286,5 +1308,207 @@ describe('guards and clean-up', () => {
 		await waitFor(() => expect(reg.remove).toHaveBeenCalledWith('s1'));
 		await new Promise((r) => setTimeout(r, 600));
 		expect(reg.setLayout).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: 's1' })]));
+	});
+});
+
+// ---- visual step groups (IMM-3170) ------------------------------------------------------------------------------
+
+describe('step groups', () => {
+	const ship = () => step({ id: 's3', name: 'Ship', prompt: '', answers: [], position: 2, canvas_x: 1500, canvas_y: 100 });
+	const grouped = () => [step({ group_id: 'g1' }), step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 700, canvas_y: 100, group_id: 'g1' }), ship()];
+	const withGroups = (list: WorkflowGroup[] = [grp()], over: Partial<WorkflowStepsRegistry> = {}) => {
+		const s = stub({ list: vi.fn(async () => grouped()), ...over });
+		const g = stubGroups(list);
+		return { ...s, groups: g };
+	};
+	beforeEach(() => localStorage.clear());
+
+	it('draws a labelled box around the member cards, under them, and none for an empty group', async () => {
+		withGroups([grp(), grp({ id: 'g-empty', label: 'Later' })]);
+		mount(true);
+		await ready();
+		const box = await waitFor(() => {
+			const n = flowNode('group:g1');
+			expect(n).toBeTruthy();
+			return n;
+		});
+		// s1 is 312 tall and s2 224: the box is the members' bounding box, padded, with a head above.
+		expect(box.position).toEqual({ x: 76, y: 36 });
+		expect(box.width).toBe(912);
+		expect(box.height).toBe(400);
+		expect(box.draggable).toBe(false);
+		expect(flowNode('group:g-empty')).toBeUndefined();
+		expect((flow().nodes as any[]).findIndex((n) => n.id === 'group:g1')).toBeLessThan((flow().nodes as any[]).findIndex((n) => n.id === 's1'));
+		expect((screen.getByLabelText('Name of group Plan') as HTMLInputElement).value).toBe('Plan');
+		expect(flowNode('s1').hidden).toBe(false);
+	});
+
+	it('shows a reader the group’s name as text, with no controls but collapse', async () => {
+		withGroups();
+		mount(false);
+		await ready();
+		await waitFor(() => expect(screen.getByText('Plan')).toBeTruthy());
+		expect(screen.queryByLabelText('Name of group Plan')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Delete group Plan' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Group steps' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Collapse group Plan' })).toBeTruthy();
+	});
+
+	it('collapses to one box, hides the members, ends outer links on the box and drops inner ones, and remembers it in this browser', async () => {
+		linkList = [linkRow({ id: 'l-in', from_step_id: 's1', answer_id: 'a-done', to_step_id: 's2' }), linkRow({ id: 'l-out', from_step_id: 's2', answer_id: null, to_step_id: 's3' })];
+		withGroups();
+		mount(true);
+		await ready();
+		await waitFor(() => expect(flowNode('group:g1')).toBeTruthy());
+		expect(flowEdge('l-in')).toBeTruthy();
+		expect(flowEdge('l-out')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse group Plan' }));
+		await waitFor(() => expect(flowNode('s1').hidden).toBe(true));
+		expect(flowNode('s2').hidden).toBe(true);
+		expect(flowNode('s3').hidden).toBe(false);
+		const box = flowNode('group:g1');
+		expect(box.data.collapsed).toBe(true);
+		expect(box.width).toBe(264);
+		expect(box.height).toBe(64);
+		expect(box.position).toEqual({ x: 76, y: 36 });
+		expect(flowEdge('l-in')).toBeUndefined();
+		expect(flowEdge('grouped:l-in')).toBeUndefined();
+		expect(flowEdge('l-out')).toBeUndefined();
+		const out = flowEdge('grouped:l-out');
+		expect(out).toMatchObject({ source: 'group:g1', sourceHandle: 'out', target: 's3', targetHandle: 'in' });
+		expect(out.data.grouped).toBe(true);
+		// Start's link goes to the group that holds the first step.
+		expect(flowEdge('edge-start')).toMatchObject({ source: '__start', target: 'group:g1' });
+		expect(JSON.parse(localStorage.getItem(`huddle.workflow-groups-collapsed.${WF}`) ?? '[]')).toEqual(['g1']);
+		// A rerouted line is not a link a person can pick or remove.
+		expect(out.focusable).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand group Plan' }));
+		await waitFor(() => expect(flowNode('s1').hidden).toBe(false));
+		expect(flowEdge('l-out')).toBeTruthy();
+		expect(localStorage.getItem(`huddle.workflow-groups-collapsed.${WF}`)).toBeNull();
+	});
+
+	it('opens collapsed when this browser remembers it, and writes nothing to the server for it', async () => {
+		localStorage.setItem(`huddle.workflow-groups-collapsed.${WF}`, JSON.stringify(['g1']));
+		const { reg, groups } = withGroups();
+		mount(false);
+		await ready();
+		await waitFor(() => expect(flowNode('s1')?.hidden).toBe(true));
+		expect(reg.patch).not.toHaveBeenCalled();
+		expect(groups.patch).not.toHaveBeenCalled();
+	});
+
+	it('a card dropped inside the box joins the group', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await ready();
+		await waitFor(() => expect(flowNode('group:g1')).toBeTruthy());
+		flow().onnodedragstop({ targetNode: { id: 's3', position: { x: 300, y: 150 } } });
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { group_id: 'g1' }));
+	});
+
+	it('a card dropped outside the box of its group leaves it', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await ready();
+		await waitFor(() => expect(flowNode('group:g1')).toBeTruthy());
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 1500, y: 900 } } });
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', { group_id: null }));
+	});
+
+	it('a member moved inside its own box, or a card moved outside every box, writes no membership', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await ready();
+		await waitFor(() => expect(flowNode('group:g1')).toBeTruthy());
+		flow().onnodedragstop({ targetNode: { id: 's1', position: { x: 710, y: 110 } } });
+		flow().onnodedragstop({ targetNode: { id: 's3', position: { x: 1500, y: 900 } } });
+		await waitFor(() => expect(reg.setLayout).toHaveBeenCalledTimes(1));
+		expect(reg.patch).not.toHaveBeenCalled();
+	});
+
+	it('creates a group from the toolbar, putting the chosen steps in it', async () => {
+		const { reg, groups } = withGroups();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Group steps' }));
+		const dialog = screen.getByRole('alertdialog', { name: 'Group steps' });
+		await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: '  Release  ' } });
+		await fireEvent.change(within(dialog).getByLabelText('Colour'), { target: { value: 'green' } });
+		await fireEvent.click(within(dialog).getByLabelText(/^Ship/));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create group' }));
+		await waitFor(() => expect(groups.create).toHaveBeenCalledWith({ label: 'Release', color: 'green' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { group_id: 'g-new' }));
+		expect(reg.patch).toHaveBeenCalledTimes(1);
+	});
+
+	it('refuses a blank group name', async () => {
+		const { groups } = withGroups();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getByRole('button', { name: 'Group steps' }));
+		const dialog = screen.getByRole('alertdialog', { name: 'Group steps' });
+		await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: '  ' } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create group' }));
+		expect((await within(dialog).findByRole('alert')).textContent).toContain('Give the group a name.');
+		expect(groups.create).not.toHaveBeenCalled();
+	});
+
+	it('renames and recolours a group from its head, and deletes it only after the confirmation', async () => {
+		const { groups } = withGroups();
+		mount(true);
+		await ready();
+		const name = (await screen.findByLabelText('Name of group Plan')) as HTMLInputElement;
+		await fireEvent.change(name, { target: { value: ' Build ' } });
+		await waitFor(() => expect(groups.patch).toHaveBeenCalledWith('g1', { label: 'Build' }));
+		await fireEvent.change(screen.getByLabelText('Colour of group Plan'), { target: { value: 'amber' } });
+		await waitFor(() => expect(groups.patch).toHaveBeenCalledWith('g1', { color: 'amber' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete group Plan' }));
+		expect(groups.remove).not.toHaveBeenCalled();
+		const dialog = screen.getByRole('alertdialog', { name: 'Delete group Plan?' });
+		expect(dialog.textContent).toContain('Its steps and their links stay');
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete group' }));
+		await waitFor(() => expect(groups.remove).toHaveBeenCalledWith('g1'));
+	});
+
+	it('shows the server’s words when a group write is refused', async () => {
+		const { groups } = withGroups();
+		(groups.patch as any).mockRejectedValueOnce(problem(422, 'label must be at most 100 characters'));
+		mount(true);
+		await ready();
+		await fireEvent.change(await screen.findByLabelText('Name of group Plan'), { target: { value: 'x' } });
+		expect((await screen.findByRole('alert')).textContent).toContain('label must be at most 100 characters');
+	});
+
+	it('puts a step in a group, or takes it out, from the prompt dialog (the path with no dragging)', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[2]);
+		const pick = screen.getByLabelText('Group (optional)') as HTMLSelectElement;
+		expect(pick.value).toBe('');
+		await fireEvent.change(pick, { target: { value: 'g1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { prompt: '', skill: '', profile: '', group_id: 'g1' }));
+	});
+
+	it('does not offer a group choice when the workflow has no groups, and the unchanged choice is not sent', async () => {
+		const { reg } = stub();
+		mount(true);
+		await ready();
+		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit prompt/ })[0]);
+		expect(screen.queryByLabelText('Group (optional)')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Save prompt' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalled());
+		expect((reg.patch as any).mock.calls[0][1]).not.toHaveProperty('group_id');
+	});
+
+	it('still draws the steps when the groups cannot be read', async () => {
+		stub();
+		stubGroups([], { list: vi.fn(async () => Promise.reject(problem(500))) });
+		mount(true);
+		await ready();
+		await waitFor(() => expect(flowNode('s1')).toBeTruthy());
+		expect(flowNode('group:g1')).toBeUndefined();
 	});
 });

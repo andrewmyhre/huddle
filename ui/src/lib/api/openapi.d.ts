@@ -2458,6 +2458,54 @@ export interface paths {
         patch: operations["patch-workflow"];
         trace?: never;
     };
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a workflow's visual step groups
+         * @description The groups, oldest first: a label and a colour each. Membership is the step's group_id. Groups are visual only and never affect a run. 404 for a workflow another organization has. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every token is refused.
+         */
+        get: operations["list-workflow-groups"];
+        put?: never;
+        /**
+         * Add a visual group to a workflow
+         * @description Adds a group with a label (1 to 100 characters) and optionally a colour (default gray); put steps in it by setting their group_id. At most 50 groups per workflow. 422 for a bad label or colour or past the limit. Needs WorkflowSteps: Create in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         */
+        post: operations["create-workflow-group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/groups/{groupID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a workflow group, keeping its steps
+         * @description Removes the group; its steps stay, in no group. 404 as for patch. Needs WorkflowSteps: Delete in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         */
+        delete: operations["delete-workflow-group"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename or recolour a workflow group
+         * @description Changes the label or colour; a field left out is kept. 404 for a group of another workflow or organization. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every token is refused.
+         */
+        patch: operations["patch-workflow-group"];
+        trace?: never;
+    };
     "/api/v1/orgs/{orgID}/workflows/{workflowID}/links": {
         parameters: {
             query?: never;
@@ -6645,6 +6693,12 @@ export interface components {
             /** @description The rule stored. A rule the tier already had is returned as it was, with its first creator and time. */
             rule: components["schemas"]["ProjectPermissionRule"];
         };
+        CreateWorkflowGroupInputBody: {
+            /** @description The colour of the box: gray, blue, green, amber, red, purple, teal or pink. Omitted is gray. */
+            color?: string;
+            /** @description The group's heading: 1 to 100 characters once trimmed, no NUL character. */
+            label: string;
+        };
         CreateWorkflowInputBody: {
             /** @description At most 2000 characters. Omitted is empty. */
             description?: string;
@@ -7790,6 +7844,9 @@ export interface components {
             /** @description One per subject asked for that has signed in, in the order asked. */
             users: components["schemas"]["User"][];
         };
+        ListWorkflowGroupsOutputBody: {
+            groups: components["schemas"]["WorkflowGroup"][] | null;
+        };
         ListWorkflowLinksOutputBody: {
             links: components["schemas"]["WorkflowStepLink"][] | null;
             validation: components["schemas"]["WorkflowValidation"];
@@ -8197,6 +8254,12 @@ export interface components {
              */
             theme?: "system" | "light" | "dark";
         };
+        PatchWorkflowGroupInputBody: {
+            /** @description Omit to keep. Not null; one of gray, blue, green, amber, red, purple, teal or pink. */
+            color?: string;
+            /** @description Omit to keep. Not null; the same rules as on create. */
+            label?: string;
+        };
         PatchWorkflowInputBody: {
             /** @description Omit to keep. Null or an empty string clears it. */
             description?: string;
@@ -8210,6 +8273,11 @@ export interface components {
             answers?: components["schemas"]["AnswerInput"][] | null;
             /** @description Omit to keep. Null or an empty string clears it. */
             cpu_limit?: string | null;
+            /**
+             * Format: uuid
+             * @description Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170).
+             */
+            group_id?: string | null;
             /** @description Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards. */
             memory_limit?: string | null;
             /** @description Omit to keep. Null or an empty string clears it. */
@@ -9868,6 +9936,30 @@ export interface components {
             /** @description Omitted is false. */
             required?: boolean;
         };
+        WorkflowGroup: {
+            /** @description The colour of the group's box, one of gray, blue, green, amber, red, purple, teal or pink. */
+            color: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description The OIDC subject of the person who created it. */
+            created_by: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The group's heading: 1 to 100 characters, no leading or trailing space. */
+            label: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description The OIDC subject of the person who last changed it. */
+            updated_by: string;
+            /**
+             * Format: uuid
+             * @description The workflow the group belongs to.
+             */
+            workflow_id: string;
+        };
+        WorkflowGroupOutputBody: {
+            group: components["schemas"]["WorkflowGroup"];
+        };
         WorkflowLayoutStep: {
             /**
              * Format: uuid
@@ -10038,6 +10130,11 @@ export interface components {
             created_at: string;
             /** @description The OIDC subject of the person who created it. */
             created_by: string;
+            /**
+             * Format: uuid
+             * @description The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes.
+             */
+            group_id: string | null;
             /** Format: uuid */
             id: string;
             /** @description The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default). */
@@ -15836,6 +15933,152 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "list-workflow-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListWorkflowGroupsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "create-workflow-group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWorkflowGroupInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowGroupOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "delete-workflow-group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+                /** @description The group's id. */
+                groupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "patch-workflow-group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization's id or its slug. */
+                orgID: string;
+                /** @description The workflow's id. */
+                workflowID: string;
+                /** @description The group's id. */
+                groupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchWorkflowGroupInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowGroupOutputBody"];
                 };
             };
             /** @description Error */

@@ -108,6 +108,9 @@ type changeStepIn struct {
 	// SetAnswers replaces the answers with Answers; false keeps them.
 	SetAnswers bool
 	Answers    []answerIn
+	// Group is the step's group, invalid for none (IMM-3170); the caller sends
+	// the value to keep. errGroupNotFound if it is not a group of the workflow.
+	Group pgtype.UUID
 	// Position, when not nil, moves the step to that place.
 	Position *int
 }
@@ -135,6 +138,8 @@ type workflowStepStore interface {
 	SetLayout(ctx context.Context, org, workflow pgtype.UUID, in []layoutIn) ([]stepRow, error)
 	// The links between the steps (workflow_links.go).
 	workflowLinkStore
+	// The visual groups of the steps (workflow_groups.go).
+	workflowGroupStore
 }
 
 type pgWorkflowStepStore struct {
@@ -323,9 +328,14 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 				return err
 			}
 		}
+		if in.Group.Valid && in.Group != cur.GroupID {
+			if _, err := q.GetWorkflowStepGroup(ctx, sqlc.GetWorkflowStepGroupParams{ID: in.Group, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
+				return groupErr(err)
+			}
+		}
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, UpdatedBy: in.Actor}); err != nil {
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: in.Group, UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if in.SetAnswers {
@@ -478,6 +488,7 @@ type WorkflowStep struct {
 	MemoryLimit   string       `json:"memory_limit" doc:"The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default)."`
 	MemoryRequest string       `json:"memory_request" doc:"The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default)."`
 	CPULimit      string       `json:"cpu_limit" doc:"The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default)."`
+	GroupID       *string      `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
 	Position      int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
 	CanvasX       *float64     `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
 	CanvasY       *float64     `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
@@ -511,8 +522,13 @@ func workflowStepOut(s stepRow) WorkflowStep {
 	if s.CanvasX.Valid && s.CanvasY.Valid {
 		cx, cy = &s.CanvasX.Float64, &s.CanvasY.Float64
 	}
+	var gid *string
+	if s.GroupID.Valid {
+		g := uuidString(s.GroupID)
+		gid = &g
+	}
 	return WorkflowStep{
-		CanvasX: cx, CanvasY: cy,
+		GroupID: gid, CanvasX: cx, CanvasY: cy,
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
@@ -577,6 +593,7 @@ type PatchWorkflowStepInput struct {
 		MemoryLimit   OmittableNullable[string] `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards."`
 		MemoryRequest OmittableNullable[string] `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
 		CPULimit      OmittableNullable[string] `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
+		GroupID       OmittableNullable[string] `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
 		Position      Omittable[int]            `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 	}
 }
@@ -630,6 +647,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("a layout entry names a step that is not in this workflow")
 	case errors.Is(err, errAnswerID):
 		return huma.Error422UnprocessableEntity("an answer id is not one of this step's answers")
+	case errors.Is(err, errGroupNotFound):
+		return huma.Error422UnprocessableEntity("group_id is not a group of this workflow")
 	case errors.Is(err, errStepNotFound):
 		return errNoSuchWorkflowStep()
 	case errors.Is(err, errWorkflowNotFound):
@@ -858,7 +877,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, a.storeErr(ctx, "read workflow step", err)
 	}
-	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor,
+	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor, Group: cur.GroupID,
 		Resources: resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit)}
 	if in.Body.Name.Sent {
 		if c.Name, err = cleanStepName(in.Body.Name.Value); err != nil {
@@ -912,6 +931,14 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if in.Body.MemoryLimit.Sent || in.Body.MemoryRequest.Sent || in.Body.CPULimit.Sent {
 		if c.Resources, err = checkResources(ctx, a.bounds, "the step's", c.Resources.MemoryLimit, c.Resources.MemoryRequest, c.Resources.CPULimit); err != nil {
 			return nil, err
+		}
+	}
+	if in.Body.GroupID.Sent {
+		c.Group = pgtype.UUID{}
+		if !in.Body.GroupID.Null {
+			if c.Group, err = parseUUID(in.Body.GroupID.Value); err != nil || !c.Group.Valid {
+				return nil, huma.Error422UnprocessableEntity("group_id is not a uuid")
+			}
 		}
 	}
 	if in.Body.Position.Sent {

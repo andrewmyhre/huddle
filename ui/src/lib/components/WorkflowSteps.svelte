@@ -3,6 +3,8 @@
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
+	import { workflowGroupErrorText, workflowGroupsRegistry, type GroupColor, type WorkflowGroup } from '$lib/api/workflowGroups';
+	import { DEFAULT_GROUP_COLOR, GROUP_COLORS } from '$lib/workflowGroups';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
@@ -30,6 +32,10 @@
 	 * any typed name. `loadSkills` supplies those names; a person who may not read
 	 * them just gets an empty list and the typed field.
 	 *
+	 * Groups (IMM-3170): a step may be in a visual group. The list shows a heading where a run of steps in one group
+	 * starts, a Group select in the step form puts a step in a group, and a manager adds, renames, recolours and
+	 * deletes groups below the list. Groups never change how a run executes.
+	 *
 	 * Reading is Workflows: Read and the controls show only with `canManage`. /me
 	 * only decides what to show: the API decides, so a 403, a 409 and a 422 are
 	 * shown as it words them.
@@ -52,6 +58,7 @@
 
 	const reg = $derived(workflowStepsRegistry(orgID, workflowID));
 	const linkReg = $derived(workflowLinksRegistry(orgID, workflowID));
+	const groupReg = $derived(workflowGroupsRegistry(orgID, workflowID));
 
 	/** The picker value for End. A step id is a uuid, so it cannot clash. */
 	const END = 'end';
@@ -60,6 +67,7 @@
 
 	let steps: WorkflowStep[] = $state([]);
 	let links: WorkflowStepLink[] = $state([]);
+	let groups: WorkflowGroup[] = $state([]);
 	let validation: WorkflowValidation | null = $state(null);
 	let linksError: string | null = $state(null);
 	let skillNames: string[] = $state([]);
@@ -83,6 +91,8 @@
 	let answers: { id?: string; label: string; condition: string }[] = $state([]);
 	let skill = $state('');
 	let profile = $state('');
+	/** The group the step being edited is in, by id; empty for none. */
+	let groupID = $state('');
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -95,6 +105,7 @@
 		try {
 			steps = await reg.list();
 			await loadLinks();
+			await loadGroups();
 		} catch (e) {
 			steps = [];
 			listError =
@@ -104,6 +115,25 @@
 		} finally {
 			loading = false;
 		}
+	}
+
+	/** The groups only decorate the list: when they cannot be read the steps are still shown, ungrouped. */
+	async function loadGroups() {
+		try {
+			groups = await groupReg.list();
+		} catch {
+			groups = [];
+		}
+	}
+	const groupOf = (id: string | null | undefined) => (id ? groups.find((g) => g.id === id) : undefined);
+	/** A heading goes where a run of steps in one group starts, and where steps leave groups for none. */
+	function headingAt(i: number): string | null | undefined {
+		if (groups.length === 0) return undefined;
+		const here = groupOf(steps[i].group_id)?.id ?? null;
+		const before = i === 0 ? undefined : (groupOf(steps[i - 1].group_id)?.id ?? null);
+		if (here === before) return undefined;
+		if (here === null && before === undefined) return undefined;
+		return here;
 	}
 
 	/** The links and the server's verdict on the graph. A failure is shown beside the steps, which still work. */
@@ -179,6 +209,7 @@
 		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label, condition: a.condition ?? '' }));
 		skill = s?.skill ?? '';
 		profile = s?.profile ?? '';
+		groupID = s?.group_id ?? '';
 		limits = { memory_limit: s?.memory_limit ?? '', memory_request: s?.memory_request ?? '', cpu_limit: s?.cpu_limit ?? '' };
 		form = { id: s?.id ?? null };
 		await tick();
@@ -216,7 +247,9 @@
 		const withLimits = { ...body, ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) };
 		busy = true;
 		try {
-			const saved = id === null ? await reg.create(withLimits) : await reg.patch(id, withLimits);
+			const saved = id === null ? await reg.create(withLimits) : await reg.patch(id, { ...withLimits, ...(groupID !== (was?.group_id ?? '') ? { group_id: groupID || null } : {}) });
+			// A new step is created first and then put in its group: the create route has no group.
+			if (id === null && groupID) await reg.patch(saved.id, { group_id: groupID });
 			form = null;
 			notice = id === null ? `${saved.name} added.` : `${saved.name} saved.`;
 			await load();
@@ -230,6 +263,48 @@
 			busy = false;
 		}
 	}
+
+	let newGroupLabel = $state('');
+	let newGroupColor: GroupColor = $state(DEFAULT_GROUP_COLOR);
+	let confirmGroup: WorkflowGroup | null = $state(null);
+	/** A group write: the groups and the steps are read again after it, since a delete clears the steps' group. */
+	async function groupWrite(what: () => Promise<void>) {
+		busy = true;
+		clearMessages();
+		try {
+			await what();
+			await load();
+		} catch (e) {
+			actionError = workflowGroupErrorText(e, 'change');
+			confirmGroup = null;
+			if (e instanceof ApiError && e.status === 404) await load();
+		} finally {
+			busy = false;
+		}
+	}
+	const addGroup = () =>
+		groupWrite(async () => {
+			const made = await groupReg.create({ label: newGroupLabel.trim(), color: newGroupColor });
+			newGroupLabel = '';
+			notice = `${made.label} added.`;
+		});
+	const renameGroup = (g: WorkflowGroup, input: HTMLInputElement) => {
+		const label = input.value.trim();
+		if (label === g.label) return;
+		if (label === '') {
+			actionError = 'Give the group a name.';
+			input.value = g.label;
+			return;
+		}
+		return groupWrite(() => groupReg.patch(g.id, { label }).then(() => undefined));
+	};
+	const recolorGroup = (g: WorkflowGroup, tint: GroupColor) => (tint === g.color ? undefined : groupWrite(() => groupReg.patch(g.id, { color: tint }).then(() => undefined)));
+	const removeGroup = (g: WorkflowGroup) =>
+		groupWrite(async () => {
+			await groupReg.remove(g.id);
+			confirmGroup = null;
+			notice = `${g.label} deleted; its steps stay.`;
+		});
 
 	async function move(s: WorkflowStep, to: number) {
 		busy = true;
@@ -310,7 +385,14 @@
 		{/if}
 		<ol class="list" aria-label="Workflow steps">
 			{#each steps as s, i (s.id)}
-				<li class="row">
+				{@const heading = headingAt(i)}
+				{#if heading !== undefined}
+					{@const g = groupOf(heading)}
+					<li class="group-head" data-color={g?.color ?? 'none'}>
+						<h3 class="group-title">{g ? g.label : 'No group'}</h3>
+					</li>
+				{/if}
+				<li class="row" class:grouped={!!s.group_id && !!groupOf(s.group_id)} data-color={groupOf(s.group_id)?.color}>
 					<div class="row-head">
 						<span class="place" aria-hidden="true">{i + 1}</span>
 						<span class="name">{s.name}</span>
@@ -366,6 +448,35 @@
 			onconfirm={() => confirm && remove(confirm)}
 		>
 			<p>The step is removed, and the steps after it move up one place.</p>
+		</ConfirmDialog>
+	{/if}
+
+	{#if canManage && !loading && !listError}
+		<section class="groups" aria-label="Groups">
+			<h4>Groups</h4>
+			{#each groups as g (g.id)}
+				<div class="group-row">
+					<input type="text" aria-label="Name of group {g.label}" value={g.label} maxlength="100" disabled={busy} onchange={(e) => renameGroup(g, e.currentTarget)} />
+					<select aria-label="Colour of group {g.label}" value={g.color} disabled={busy} onchange={(e) => recolorGroup(g, e.currentTarget.value as GroupColor)}>
+						{#each GROUP_COLORS as c (c)}<option value={c}>{c}</option>{/each}
+					</select>
+					<button type="button" class="button danger" disabled={busy} onclick={() => ((confirmGroup = g), clearMessages())}>Delete<span class="sr-only"> group {g.label}</span></button>
+				</div>
+			{/each}
+			<div class="group-row">
+				<input type="text" aria-label="Name of the new group" placeholder="New group" bind:value={newGroupLabel} maxlength="100" disabled={busy} />
+				<select aria-label="Colour of the new group" value={newGroupColor} onchange={(e) => (newGroupColor = e.currentTarget.value as GroupColor)} disabled={busy}>
+					{#each GROUP_COLORS as c (c)}<option value={c}>{c}</option>{/each}
+				</select>
+				<button type="button" class="button" disabled={busy || newGroupLabel.trim() === ''} onclick={addGroup}>Add a group</button>
+			</div>
+			<p class="field-note">A group is only a labelled box on the graph: it does not change how the workflow runs. Deleting one keeps its steps.</p>
+		</section>
+	{/if}
+
+	{#if confirmGroup}
+		<ConfirmDialog title="Delete group {confirmGroup.label}?" confirmLabel="Delete group" busyLabel="Deleting…" {busy} oncancel={() => (confirmGroup = null)} onconfirm={() => confirmGroup && removeGroup(confirmGroup)}>
+			<p>This removes the heading only. Its steps stay.</p>
 		</ConfirmDialog>
 	{/if}
 
@@ -433,6 +544,17 @@
 					</p>
 				</div>
 
+				{#if groups.length > 0}
+					<div class="field">
+						<label for="step-group">Group (optional)</label>
+						<select id="step-group" value={groupID} onchange={(e) => (groupID = e.currentTarget.value)} disabled={busy}>
+							<option value="">No group</option>
+							{#each groups as g (g.id)}<option value={g.id}>{g.label}</option>{/each}
+						</select>
+						<p class="field-note">A group is only a labelled box on the graph: it does not change how the workflow runs.</p>
+					</div>
+				{/if}
+
 				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} bind:ceiling={limitsCeiling} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
@@ -495,6 +617,87 @@
 		flex-wrap: wrap;
 		gap: var(--space-s, 0.5rem);
 		min-width: 0;
+	}
+
+	.group-head {
+		margin-top: var(--space-xs, 0.25rem);
+		border-bottom: 2px solid var(--divider);
+	}
+
+	.group-head[data-color='blue'],
+	.row[data-color='blue'] {
+		--tint: var(--tone-blue);
+	}
+	.group-head[data-color='green'],
+	.row[data-color='green'] {
+		--tint: var(--tone-green);
+	}
+	.group-head[data-color='amber'],
+	.row[data-color='amber'] {
+		--tint: var(--tone-amber);
+	}
+	.group-head[data-color='red'],
+	.row[data-color='red'] {
+		--tint: var(--tone-red);
+	}
+	.group-head[data-color='purple'],
+	.row[data-color='purple'] {
+		--tint: var(--tone-purple);
+	}
+	.group-head[data-color='teal'],
+	.row[data-color='teal'] {
+		--tint: var(--tone-teal);
+	}
+	.group-head[data-color='pink'],
+	.row[data-color='pink'] {
+		--tint: var(--tone-pink);
+	}
+	.group-head[data-color='gray'],
+	.row[data-color='gray'] {
+		--tint: var(--tone-gray);
+	}
+	.group-head[data-color] {
+		border-bottom-color: var(--tint, var(--divider));
+	}
+	.row.grouped {
+		border-left: 4px solid var(--tint, var(--border));
+	}
+
+	.group-title {
+		margin: 0;
+		font-size: 1rem;
+		overflow-wrap: anywhere;
+	}
+
+	.groups {
+		display: grid;
+		gap: var(--space-xs, 0.25rem);
+		min-width: 0;
+	}
+
+	.groups h4 {
+		margin: 0;
+	}
+
+	.group-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-s, 0.5rem);
+	}
+
+	.group-row input,
+	.group-row select,
+	.field select {
+		font: inherit;
+		min-height: 44px;
+		box-sizing: border-box;
+	}
+
+	.group-row input {
+		flex: 1;
+		min-width: 8rem;
+		max-width: 24rem;
 	}
 
 	.place {

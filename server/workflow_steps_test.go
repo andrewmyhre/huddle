@@ -36,6 +36,8 @@ type memStepStore struct {
 	touched map[pgtype.UUID]string
 	// links are the workflow step links (IMM-2030).
 	links []sqlc.WorkflowStepLink
+	// groups are the visual step groups (IMM-3170).
+	groups []sqlc.WorkflowStepGroup
 }
 
 func (m *memStepStore) GetOrganization(_ context.Context, id pgtype.UUID) (sqlc.Organization, error) {
@@ -184,6 +186,10 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 			}
 			s.Answers = m.answers(s.ID, s.Answers, in.Answers)
 		}
+		if in.Group.Valid && !m.hasGroup(in.Workflow, in.Group) {
+			return stepRow{}, errGroupNotFound
+		}
+		s.GroupID = in.Group
 		m.now = m.now.Add(time.Minute)
 		s.Name, s.Prompt, s.SkillName, s.UpdatedBy = in.Name, in.Prompt, in.Skill, in.Actor
 		s.UpdatedAt = pgtype.Timestamptz{Time: m.now, Valid: true}
@@ -304,6 +310,10 @@ func newStepRig(t *testing.T) *stepRig {
 	linkOp := func(id, method, path string, perm Permission, status int) Operation {
 		return Operation{OperationID: id, Method: method, Path: path, Permission: perm, DefaultStatus: status}
 	}
+	reg(Register(r, op("lg", http.MethodGet, WorkflowGroupsPath, Read, 0), a.ListGroups))
+	reg(Register(r, op("cg", http.MethodPost, WorkflowGroupsPath, Create, http.StatusCreated), a.CreateGroup))
+	reg(Register(r, op("pg", http.MethodPatch, WorkflowGroupPath, Patch, 0), a.PatchGroup))
+	reg(Register(r, op("xg", http.MethodDelete, WorkflowGroupPath, Delete, 0), a.DeleteGroup))
 	reg(Register(r, linkOp("ll", http.MethodGet, WorkflowLinksPath, stepPerm(Read), 0), a.ListLinks))
 	reg(Register(r, linkOp("cl", http.MethodPost, WorkflowLinksPath, linkPerm(Create), http.StatusCreated), a.CreateLink))
 	reg(Register(r, linkOp("xl", http.MethodDelete, WorkflowLinkPath, linkPerm(Delete), 0), a.DeleteLink))

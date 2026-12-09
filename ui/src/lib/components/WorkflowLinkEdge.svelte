@@ -16,7 +16,7 @@
 	const b = $derived<Point>({ x: targetX, y: targetY });
 	const pts = $derived(route(a, b, d.obstacles));
 	const mid = $derived(pathMid(pts));
-	const shown = $derived(ctx.canManage && ctx.handleLink === id);
+	const shown = $derived(ctx.canManage && !d.grouped && ctx.handleLink === id);
 	const off = $derived(Math.max(HANDLE_OFFSET, HANDLE_OFFSET / ctx.zoom));
 	const sx = $derived(a.x + off);
 	const tx = $derived(b.x - off);
@@ -34,7 +34,7 @@
 		<span class="wf-anchor-dot"></span>
 	</EdgeReconnectAnchor>
 {/if}
-{#if ctx.selectedLink === id && ctx.canManage}
+{#if ctx.selectedLink === id && ctx.canManage && !d.grouped}
 	<EdgeLabel x={mid.x} y={mid.y} class="wf-remove">
 		<button type="button" class="nodrag nopan link-remove" style="transform: scale({1 / ctx.zoom})" onclick={() => ctx.removeLink(id)}>Remove link</button>
 	</EdgeLabel>

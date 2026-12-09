@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import WorkflowSteps from './WorkflowSteps.svelte';
 import { ApiError } from '$lib/api';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
+import { workflowGroupsRegistry, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinksRegistry, type WorkflowGraphLinks, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 
 // A workflow's step editor (IMM-2029, epic IMM-1997): one component over a
@@ -22,6 +23,10 @@ vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
 vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowLinksRegistry: vi.fn() };
+});
+vi.mock('$lib/api/workflowGroups', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowGroupsRegistry: vi.fn() };
 });
 Element.prototype.scrollIntoView = vi.fn();
 
@@ -53,6 +58,22 @@ const step = (over: Partial<WorkflowStep> = {}): WorkflowStep =>
 		...over
 	}) as WorkflowStep;
 
+
+const groupsMock = vi.mocked(workflowGroupsRegistry);
+const grp = (over: Partial<WorkflowGroup> = {}): WorkflowGroup => ({ id: 'g1', workflow_id: WF, label: 'Plan', color: 'blue', created_by: 'u1', updated_by: 'u1', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...over }) as WorkflowGroup;
+/** The groups of the workflow (IMM-3170): none unless a test lists some. */
+function stubGroups(list: WorkflowGroup[] = [], over: Partial<WorkflowGroupsRegistry> = {}) {
+	const reg: WorkflowGroupsRegistry = {
+		list: vi.fn(async () => list),
+		create: vi.fn(async (b) => grp({ id: 'g-new', label: b.label, color: b.color ?? 'gray' })),
+		patch: vi.fn(async (id, b) => grp({ id, ...b })),
+		remove: vi.fn(async () => undefined),
+		...over
+	};
+	groupsMock.mockReturnValue(reg);
+	return reg;
+}
+
 const VALID = { ok: true, warnings: [] };
 function stubLinks(graph: Partial<WorkflowGraphLinks> = {}, over: Partial<WorkflowLinksRegistry> = {}): WorkflowLinksRegistry {
 	const reg: WorkflowLinksRegistry = {
@@ -67,6 +88,7 @@ function stubLinks(graph: Partial<WorkflowGraphLinks> = {}, over: Partial<Workfl
 
 function stub(over: Partial<WorkflowStepsRegistry> = {}): WorkflowStepsRegistry {
 	stubLinks();
+	stubGroups();
 	const reg: WorkflowStepsRegistry = {
 		list: vi.fn(async () => [step(), step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', profile: '', position: 1 })]),
 		create: vi.fn(async (b) => step({ id: 's3', name: b.name })),
@@ -717,3 +739,117 @@ describe('the Advanced limits (IMM-3094)', () => {
 	});
 });
 
+
+// ---- visual step groups (IMM-3170) ------------------------------------------------------------------------------
+
+describe('step groups', () => {
+	const three = () => [step({ group_id: 'g1' }), step({ id: 's2', name: 'Check', prompt: '', answers: [], skill: '', profile: '', position: 1, group_id: 'g1' }), step({ id: 's3', name: 'Ship', prompt: '', answers: [], skill: '', profile: '', position: 2 })];
+	const withGroups = (list = [grp(), grp({ id: 'g-empty', label: 'Later', color: 'red' })]) => {
+		const reg = stub({ list: vi.fn(async () => three()) });
+		const groups = stubGroups(list);
+		return { reg, groups };
+	};
+
+	it('shows the group as a heading where a run of its steps starts, and a heading where steps leave groups', async () => {
+		withGroups();
+		mount(false);
+		await row('Code');
+		const list = screen.getByRole('list', { name: 'Workflow steps' });
+		const heads = within(list).getAllByRole('heading').map((h) => h.textContent);
+		expect(heads).toEqual(['Plan', 'No group']);
+		// Plan comes first, before Code; the heading for no group sits before Ship.
+		const items = [...list.children].map((li) => li.textContent ?? '');
+		expect(items[0]).toContain('Plan');
+		expect(items[1]).toContain('Code');
+		expect(items[2]).toContain('Check');
+		expect(items[3]).toContain('No group');
+		expect(items[4]).toContain('Ship');
+	});
+
+	it('draws no heading when the workflow has no groups', async () => {
+		stub();
+		mount(false);
+		await row('Code');
+		expect(within(screen.getByRole('list', { name: 'Workflow steps' })).queryAllByRole('heading')).toEqual([]);
+	});
+
+	it('gives a reader the headings and nothing to change', async () => {
+		withGroups();
+		mount(false);
+		await row('Code');
+		expect(screen.queryByRole('region', { name: 'Groups' })).toBeNull();
+		expect(screen.queryByLabelText('Name of the new group')).toBeNull();
+	});
+
+	it('puts a step in a group from its form, sending the group only when it changed', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await fireEvent.click(within(await row('Ship')).getByRole('button', { name: /^Edit/ }));
+		const pick = screen.getByLabelText('Group (optional)') as HTMLSelectElement;
+		expect(pick.value).toBe('');
+		await fireEvent.change(pick, { target: { value: 'g1' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', expect.objectContaining({ group_id: 'g1' })));
+	});
+
+	it('sends no group when it was not changed', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /^Edit/ }));
+		expect((screen.getByLabelText('Group (optional)') as HTMLSelectElement).value).toBe('g1');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalled());
+		expect((reg.patch as any).mock.calls[0][1]).not.toHaveProperty('group_id');
+	});
+
+	it('takes a step out of its group with No group (null)', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /^Edit/ }));
+		await fireEvent.change(screen.getByLabelText('Group (optional)'), { target: { value: '' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s1', expect.objectContaining({ group_id: null })));
+	});
+
+	it('adds a new step to a group in a second write, since the create route has no group', async () => {
+		const { reg } = withGroups();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.input(field('Name'), { target: { value: 'Deploy' } });
+		await fireEvent.change(screen.getByLabelText('Group (optional)'), { target: { value: 'g1' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('s3', { group_id: 'g1' }));
+		expect((reg.create as any).mock.calls[0][0]).not.toHaveProperty('group_id');
+	});
+
+	it('adds, renames, recolours and deletes groups (the delete after a confirmation that says the steps stay)', async () => {
+		const { groups } = withGroups();
+		mount(true);
+		await row('Code');
+		await fireEvent.input(screen.getByLabelText('Name of the new group'), { target: { value: ' Release ' } });
+		await fireEvent.change(screen.getByLabelText('Colour of the new group'), { target: { value: 'teal' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a group' }));
+		await waitFor(() => expect(groups.create).toHaveBeenCalledWith({ label: 'Release', color: 'teal' }));
+		await fireEvent.change(await screen.findByLabelText('Name of group Plan'), { target: { value: 'Build' } });
+		await waitFor(() => expect(groups.patch).toHaveBeenCalledWith('g1', { label: 'Build' }));
+		await fireEvent.change(await screen.findByLabelText('Colour of group Plan'), { target: { value: 'green' } });
+		await waitFor(() => expect(groups.patch).toHaveBeenCalledWith('g1', { color: 'green' }));
+		await fireEvent.click(await screen.findByRole('button', { name: /^Delete group Later/ }));
+		expect(groups.remove).not.toHaveBeenCalled();
+		const dialog = screen.getByRole('alertdialog', { name: 'Delete group Later?' });
+		expect(dialog.textContent).toContain('Its steps stay');
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete group' }));
+		await waitFor(() => expect(groups.remove).toHaveBeenCalledWith('g-empty'));
+	});
+
+	it('says what the server refused for a group', async () => {
+		const { groups } = withGroups();
+		(groups.create as any).mockRejectedValueOnce(problem(422, 'a workflow may have at most 50 groups'));
+		mount(true);
+		await row('Code');
+		await fireEvent.input(screen.getByLabelText('Name of the new group'), { target: { value: 'One more' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a group' }));
+		expect((await screen.findByRole('alert')).textContent).toContain('a workflow may have at most 50 groups');
+	});
+});
