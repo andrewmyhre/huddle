@@ -760,7 +760,7 @@ func registerAdminVolumeClasses(router *server.Router, a *server.AdminVolumeClas
 	return server.Register(router, server.Operation{
 		OperationID: "list-admin-volume-storage-classes", Method: http.MethodGet, Path: server.AdminVolumeStorageClassesPath,
 		Summary:     "List the cluster's storage classes and which the platform admits for volumes",
-		Description: "Global Admin only (Organizations: Read, checked globally). Every StorageClass the cluster has, with its provisioner, reclaim policy, binding mode and whether it is the default, and admitted: whether the platform's admission policy accepts a project volume claim of that class (the projectVolumeClasses value of the huddle-platform chart). A class that is not admitted carries a reason, and a volumes config naming it is refused at save. 502 when the cluster cannot be asked. Where the platform does not publish its list (an older platform) only longhorn is taken as admitted, and the reason says so.",
+		Description: "Global Admin only (Organizations: Read, checked globally). Every StorageClass the cluster has, with its provisioner, reclaim policy, binding mode and whether it is the default, and admitted: whether the platform's admission policy accepts a sessions, repository workspace or project volume claim of that class (the admittedStorageClasses value of the huddle-platform chart). A class that is not admitted carries a reason, and a volumes config naming it is refused at save. 502 when the cluster cannot be asked. Where the platform does not publish its list (an older platform) only longhorn is taken as admitted, and the reason says so.",
 		Tags:        []string{"admin", "integrations"},
 		Permission:  adminOrganizationsRead,
 	}, a.List)

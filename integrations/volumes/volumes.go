@@ -114,7 +114,7 @@ func (i *Integration) admittedSet(ctx context.Context) (func(class string) (bool
 		if !known {
 			return false, fmt.Sprintf("the platform does not publish its admitted storage classes (it is older than this release), so only %s is taken as admitted; upgrade the platform chart or see docs/install.md", LegacyAdmitted)
 		}
-		return false, fmt.Sprintf("the platform admission policy does not admit storage class %q for project volumes: add it to projectVolumeClasses in the huddle-platform chart and sync the platform (docs/install.md)", class)
+		return false, fmt.Sprintf("the platform admission policy does not admit storage class %q: add it to admittedStorageClasses in the huddle-platform chart and sync the platform (docs/install.md)", class)
 	}, nil
 }
 

@@ -27,7 +27,7 @@ func celRepoClaim(t *testing.T, size string) *corev1.PersistentVolumeClaim {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.ProvisionSessionRepos(context.Background(), celProject, celSession, volumes.SessionRepos{Size: size}); err != nil {
+	if _, err := k.ProvisionSessionRepos(context.Background(), celProject, celSession, volumes.SessionRepos{Size: size, Class: "longhorn"}); err != nil {
 		t.Fatal(err)
 	}
 	pvc, err := c.CoreV1().PersistentVolumeClaims(celAgentsNS).Get(context.Background(), volumes.SessionReposClaim(celSession), metav1.GetOptions{})
@@ -46,6 +46,10 @@ func TestRepoWorkspaceClaimAdmission(t *testing.T) {
 			pol := loadPolicies(t, e.dir+"/agents-policy.yaml")[e.policy+"agents-claims"]
 			base := celRepoClaim(t, "10Gi")
 			mustAllow(t, "create", pol.eval(t, "CREATE", e.apiUser(), base, nil))
+			nfs := base.DeepCopy()
+			nfsClass := "nfs"
+			nfs.Spec.StorageClassName = &nfsClass
+			mustAllow(t, "create on nfs, the other admitted class", pol.eval(t, "CREATE", e.apiUser(), nfs, nil))
 			mustAllow(t, "create at the cap", pol.eval(t, "CREATE", e.apiUser(), celRepoClaim(t, "1Ti"), nil))
 			bound := base.DeepCopy()
 			bound.Spec.VolumeName = "pvc-1"
@@ -67,7 +71,12 @@ func TestRepoWorkspaceClaimAdmission(t *testing.T) {
 				"over the cap": func(c *corev1.PersistentVolumeClaim) {
 					c.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Ti")
 				},
-				"names a volume": func(c *corev1.PersistentVolumeClaim) { c.Spec.VolumeName = "pvc-postgres" },
+				"class outside the cap": func(c *corev1.PersistentVolumeClaim) {
+					other := "fast"
+					c.Spec.StorageClassName = &other
+				},
+				"no class (the cluster default)": func(c *corev1.PersistentVolumeClaim) { c.Spec.StorageClassName = nil },
+				"names a volume":                 func(c *corev1.PersistentVolumeClaim) { c.Spec.VolumeName = "pvc-postgres" },
 				"selects volumes": func(c *corev1.PersistentVolumeClaim) {
 					c.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}
 				},

@@ -555,10 +555,10 @@ func (st *Set) Declare(i *app.Installer) error {
 		{FilesStorageClassKey, d.FilesStorageClass, "storage class of a project's files claim (nfs by default, the RWX class)"},
 		{FilesAccessModeKey, d.FilesAccessMode, "access mode of a project's files claim: ReadWriteMany or ReadWriteOnce"},
 		{SessionsAccessModeKey, d.SessionsAccessMode, "access mode of a project's sessions claim: ReadWriteMany (default, sessions of a project can run on different nodes) or ReadWriteOnce"},
-		{SessionsStorageClassKey, d.SessionsStorageClass, "storage class of a project's sessions claim; longhorn by default (a network class, not pinned to one node); empty is the cluster default"},
+		{SessionsStorageClassKey, d.SessionsStorageClass, "storage class of a project's sessions claim; longhorn by default (a network class, not pinned to one node); must be a class in the platform's admittedStorageClasses, and empty (the cluster default) is refused at startup when volumes are enabled"},
 		{FilesSizeKey, d.FilesSize, "size of a project's files claim, as a Kubernetes quantity"},
 		{SessionsSizeKey, d.SessionsSize, "size of a project's sessions claim, as a Kubernetes quantity"},
-		{RepoWorkspaceClassKey, d.RepoWorkspaceClass, "default storage class of a session's repository workspace claim; longhorn by default; the GitHub integration's repo_workspace_class wins when set; empty is the cluster default"},
+		{RepoWorkspaceClassKey, d.RepoWorkspaceClass, "default storage class of a session's repository workspace claim; longhorn by default; the GitHub integration's repo_workspace_class wins when set; must be a class in the platform's admittedStorageClasses, and empty (the cluster default) is refused at startup when volumes are enabled"},
 		{RepoWorkspaceSizeKey, d.RepoWorkspaceSize, "default size of a session's repository workspace claim, as a Kubernetes quantity; the GitHub integration's repo_workspace_size wins when set"},
 		{ClaudeAuthStorageClassKey, d.ClaudeAuthStorageClass, "storage class of a Claude subscription's auth volume: longhorn by default (ReadWriteMany so any node mounts it; reclaim policy Delete, so deleting a subscription deletes its credential); a class that retains volumes is refused at startup"},
 		{ExtraStorageClassesKey, d.ExtraStorageClasses, "storage classes a project manager may pick for an extra project volume, as class,class; empty offers none"},
@@ -779,6 +779,16 @@ func (cfg *Config) validate() error {
 	case SignupInviteOnly, SignupOpen:
 	default:
 		return fmt.Errorf("load config: %s %q is not invite-only or open", Env(SignupKey), cfg.Signup)
+	}
+	// IMM-3152: the platform cap refuses a sessions or repository workspace
+	// claim with no class, so an empty class (the cluster default) would only
+	// fail later, at claim create, with an opaque Forbidden.
+	if cfg.VolumesEnabled {
+		for _, c := range []struct{ key, val string }{{SessionsStorageClassKey, cfg.SessionsStorageClass}, {RepoWorkspaceClassKey, cfg.RepoWorkspaceClass}} {
+			if strings.TrimSpace(c.val) == "" {
+				return fmt.Errorf("load config: %s must name a storage class: the platform's admission policy refuses a claim with no class, so set a class listed in the huddle-platform chart's admittedStorageClasses (default longhorn, nfs)", Env(c.key))
+			}
+		}
 	}
 	switch cfg.FilesAccessMode {
 	case "":

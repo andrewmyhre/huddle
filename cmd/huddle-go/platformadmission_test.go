@@ -25,10 +25,25 @@ func admissionClient(data map[string]string) *fake.Clientset {
 
 // IMM-3146: the published list is read from the platform ConfigMap.
 func TestPlatformAdmissionReadsThePublishedList(t *testing.T) {
-	p := newPlatformAdmission(admissionClient(map[string]string{"version": "0.4.0", "projectVolumeClasses": "longhorn, nfs,"}), "huddle-go-dev")
+	p := newPlatformAdmission(admissionClient(map[string]string{"version": "0.4.0", "admittedStorageClasses": "longhorn, nfs,"}), "huddle-go-dev")
 	got, known, err := p.AdmittedClasses(context.Background())
 	if err != nil || !known || !reflect.DeepEqual(got, []string{"longhorn", "nfs"}) {
 		t.Errorf("got %v known=%v err=%v, want [longhorn nfs] known", got, known, err)
+	}
+}
+
+// IMM-3152: a platform from before the rename publishes only the old key, and
+// the new key wins when both are present.
+func TestPlatformAdmissionFallsBackToTheOldKey(t *testing.T) {
+	old := newPlatformAdmission(admissionClient(map[string]string{"projectVolumeClasses": "longhorn, nfs"}), "huddle-go-dev")
+	got, known, err := old.AdmittedClasses(context.Background())
+	if err != nil || !known || !reflect.DeepEqual(got, []string{"longhorn", "nfs"}) {
+		t.Errorf("old key only: got %v known=%v err=%v, want [longhorn nfs] known", got, known, err)
+	}
+	both := newPlatformAdmission(admissionClient(map[string]string{"projectVolumeClasses": "longhorn", "admittedStorageClasses": "nfs"}), "huddle-go-dev")
+	got, known, err = both.AdmittedClasses(context.Background())
+	if err != nil || !known || !reflect.DeepEqual(got, []string{"nfs"}) {
+		t.Errorf("both keys: got %v known=%v err=%v, want [nfs] (the new key wins)", got, known, err)
 	}
 }
 

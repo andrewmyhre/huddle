@@ -394,14 +394,19 @@ spec:
     # A session's repository workspace (IMM-3041): session-<uuid>-repos.
     - name: repoClaim
       expression: "variables.claim.metadata.name.matches('^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-repos$')"
-    # The storage classes a project volume may use (IMM-3027), a list here
-    # because the API's own account cannot be trusted to supply it. It is the
-    # chart value projectVolumeClasses (IMM-3146), also published to the API in
-    # the huddle-go-platform ConfigMap. To allow another class, add it to that
-    # value, sync the platform chart and add it to
-    # HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES (docs/install.md).
+    # A project's sessions claim (IMM-3152): project-<uuid>-sessions.
+    - name: sessionsClaim
+      expression: "variables.claim.metadata.name.matches('^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-sessions$')"
+    # The platform cap (IMM-3152, ADR 0004 amendment section C): the storage
+    # classes a sessions, repository workspace or extra volume claim may use, a
+    # list here because the API's own account cannot be trusted to supply it.
+    # It is the chart value admittedStorageClasses, also published to the API
+    # in the huddle-go-platform ConfigMap. The files claim keeps its own rule
+    # (any class) until the files broker rework, and claude-auth keeps longhorn.
+    # To allow another class, add it to that value and sync the platform chart
+    # (docs/install.md).
     - name: allowedVolumeClasses
-      expression: "[{{ include "huddle-platform.projectVolumeClassesCEL" . }}]"
+      expression: "[{{ include "huddle-platform.admittedStorageClassesCEL" . }}]"
   validations:
     # Two shapes of claim, nothing else: a project's (project-<uuid>-files or
     # -sessions, labelled huddle-go/project=<uuid>) and a Claude subscription's
@@ -454,21 +459,21 @@ spec:
           quantity(object.spec.resources.requests['storage']).isGreaterThan(quantity('0')))
       message: a subscription auth claim must use storage class longhorn, access mode ReadWriteMany and request at most 128Mi
       reason: Forbidden
-    # Create only, and only for a project volume (IMM-3027): its class must be
-    # on the allow-list. No class at all is refused on purpose (an empty class
+    # Create only, and only for a sessions claim, a repository workspace or an
+    # extra project volume (IMM-3027, IMM-3152): its class must be on the
+    # platform cap. No class at all is refused on purpose (an empty class
     # means the cluster default, which could be any class, so the API must
     # always send an explicit allowed class). No size cap here: the per-class
     # largest size is enforced by the API (IMM-3029).
     - expression: |-
-        request.operation != 'CREATE' || !variables.volClaim || (
+        request.operation != 'CREATE' || !(variables.volClaim || variables.sessionsClaim || variables.repoClaim) || (
           has(object.spec.storageClassName) &&
           object.spec.storageClassName in variables.allowedVolumeClasses)
-      message: a project volume claim must use an allowed storage class (the allowedVolumeClasses list in this policy)
+      message: a sessions, repository workspace or project volume claim must use an admitted storage class (the allowedVolumeClasses list in this policy)
       reason: Forbidden
     # Create only, and only for a repository workspace (IMM-3041): ReadWriteOnce
     # alone (one pod of the session mounts it) and at most 1Ti. The class is
-    # the install setting's, or the cluster default when it names none, so it
-    # is not pinned here.
+    # checked against the platform cap above.
     - expression: |-
         request.operation != 'CREATE' || !variables.repoClaim || (
           has(object.spec.accessModes) && size(object.spec.accessModes) == 1 &&
