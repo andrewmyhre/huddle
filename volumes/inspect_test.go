@@ -135,3 +135,36 @@ func TestStorageRefusesBadIDs(t *testing.T) {
 		t.Error("bad session id accepted")
 	}
 }
+
+func TestSessionStorageShowsOnlyItsOwnPods(t *testing.T) {
+	const other = "aaaaaaaa-2222-4333-8444-555555555555"
+	k, _ := newKube(t, Config{},
+		testClaim(FilesClaim(pid), "nfs", corev1.ClaimBound, "", map[string]string{ProjectLabel: pid}),
+		testPod("mine", FilesClaim(pid), inspectSid, "n1"),
+		testPod("theirs", FilesClaim(pid), other, "n1"),
+	)
+	got, err := k.SessionStorage(context.Background(), pid, inspectSid)
+	if err != nil || len(got) != 1 || len(got[0].Mounts) != 1 || got[0].Mounts[0].Pod != "mine" {
+		t.Fatalf("session view = %+v, err %v; want only its own pod", got, err)
+	}
+	proj, _ := k.ProjectStorage(context.Background(), pid)
+	if len(proj[0].Mounts) != 2 {
+		t.Errorf("project view mounts = %d, want 2", len(proj[0].Mounts))
+	}
+}
+
+func TestStorageAnyPVReadErrorLeavesPinUnknown(t *testing.T) {
+	k, client := newKube(t, Config{}, testClaim(FilesClaim(pid), "nfs", corev1.ClaimBound, "pv-files", map[string]string{ProjectLabel: pid}))
+	client.PrependReactor("get", "persistentvolumes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("down")
+	})
+	var warned string
+	k.SetWarn(func(v string, _ error) { warned = v })
+	got, err := k.ProjectStorage(context.Background(), pid)
+	if err != nil || len(got) != 1 || got[0].PinKnown {
+		t.Fatalf("got %+v, err %v; want the claim with an unknown pin", got, err)
+	}
+	if warned != "pv-files" {
+		t.Errorf("warned %q", warned)
+	}
+}

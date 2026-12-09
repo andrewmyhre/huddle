@@ -1537,7 +1537,7 @@ export interface paths {
         put?: never;
         /**
          * Create an organization
-         * @description Any signed-in user may call it, and becomes the organization's Owner, in the same transaction as the create. In invite-only mode the caller must also hold a role binding somewhere, else 403. The slug is unique across the instance and fixed; a duplicate is 409.
+         * @description Any signed-in user may call it, and becomes the organization's Owner, in the same transaction as the create. In invite-only mode the caller must also hold a role binding somewhere, else 403. The slug is unique across the instance and fixed; a duplicate is 409. Every token (project, organization and install) is refused.
          */
         post: operations["create-organization"];
         delete?: never;
@@ -1739,7 +1739,7 @@ export interface paths {
         };
         /**
          * List the integration kinds an organization can install
-         * @description The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner).
+         * @description The kinds this build has compiled in, each with its display name, the levels it is configured at (global, org, project, user) with the JSON Schema of each (a writeOnly property is a secret, a readOnly one is set by the server), the kinds it requires and, for a kind with a global level, whether the deployment's global config is present and valid (never its values). An empty list while no integration is compiled in. Needs OrganizationIntegrations: Read in the organization (an Organization Admin or Owner). Every token (project, organization and install) is refused.
          */
         get: operations["list-organization-integration-kinds"];
         put?: never;
@@ -1770,7 +1770,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an organization's integration of one kind
-         * @description Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete).
+         * @description Deletes the integration, its stored secrets and every project link to it. 404 while it is not installed. Needs OrganizationIntegrations: Delete in the organization (an Organization Admin or Owner). Writes an audit event (kind integration, action delete). Every token (project, organization and install) is refused.
          */
         delete: operations["delete-organization-integration"];
         options?: never;
@@ -5485,7 +5485,7 @@ export interface paths {
         };
         /**
          * List the request queue, per provider
-         * @description The request queue (IMM-2024): the session messages that are queued (the agent has not taken them in) or in progress (their turn is running), each with its project, session, sender, prompt (cut to 200 characters), provider, model, state (queued or running) and position in its provider's queue (running first, then queued in the order accepted). Any signed-in user may call it; it lists only the requests in projects where the caller holds Requests: Read, in the project's organization or in the project, plus the requests the caller sent itself where it holds Requests: ReadOwn. Filter by project_id and provider_id. The queue is in memory per server: queued rows come from the database and the state of sessions in flight on the serving server is overlaid.
+         * @description The request queue (IMM-2024): the session messages that are queued (the agent has not taken them in) or in progress (their turn is running), each with its project, session, sender, prompt (cut to 200 characters), provider, model, state (queued or running) and position in its provider's queue (running first, then queued in the order accepted). Any signed-in user may call it; it lists only the requests in projects where the caller holds Requests: Read, in the project's organization or in the project, plus the requests the caller sent itself where it holds Requests: ReadOwn. Filter by project_id and provider_id. The queue is in memory per server: queued rows come from the database and the state of sessions in flight on the serving server is overlaid. Every token (project, organization and install) is refused.
          */
         get: operations["list-requests"];
         put?: never;

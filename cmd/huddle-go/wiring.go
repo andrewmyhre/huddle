@@ -594,6 +594,11 @@ func (w *wiring) buildStores(d *deps, cd app.Deps, cfg settings.Config, box *sec
 	d.sessionAPI.WithSessionIntegrations(server.NewSessionIntegrations(integrationKinds, q, log).WithGlobal(func() *integrations.GlobalConfig { return integrationGlobal }))
 	// The read-only storage view (IMM-3153).
 	if si, ok := vols.(volumes.StorageInspector); ok {
+		if w, ok := vols.(interface{ SetWarn(func(string, error)) }); ok {
+			w.SetWarn(func(vol string, err error) {
+				log.Warn("storage view: read volume failed", zap.String("volume", vol), zap.Error(err))
+			})
+		}
 		d.storage = server.NewStorageAPI(si, q, log)
 	}
 	// A session's repository workspace claim goes with the session (IMM-3041).

@@ -131,6 +131,19 @@ func (k *Kube) inspect(ctx context.Context, projectID, sessionID string) ([]Clai
 	if err != nil {
 		return nil, err
 	}
+	// The session route shows the session's own pods only: a caller limited to
+	// its own sessions must not learn other sessions' ids or pod names.
+	if sessionID != "" {
+		for name, ms := range mounts {
+			own := ms[:0:0]
+			for _, m := range ms {
+				if m.SessionID == sessionID {
+					own = append(own, m)
+				}
+			}
+			mounts[name] = own
+		}
+	}
 	out := make([]ClaimInfo, 0, len(kept))
 	for i := range kept {
 		p := &kept[i]
@@ -156,9 +169,12 @@ func (k *Kube) inspect(ctx context.Context, projectID, sessionID string) ([]Clai
 			info.Mounts = []ClaimMount{}
 		}
 		if p.Status.Phase == corev1.ClaimBound && p.Spec.VolumeName != "" {
-			info.PinnedNodes, info.PinKnown, err = k.pinOf(ctx, p.Spec.VolumeName)
-			if err != nil {
-				return nil, err
+			// Any failure to read the volume leaves the pin unknown; it never
+			// fails the whole listing.
+			var perr error
+			info.PinnedNodes, info.PinKnown, perr = k.pinOf(ctx, p.Spec.VolumeName)
+			if perr != nil && k.warn != nil {
+				k.warn(p.Spec.VolumeName, perr)
 			}
 		}
 		if info.PinnedNodes == nil {
@@ -239,3 +255,7 @@ func (k *Kube) pinOf(ctx context.Context, volumeName string) (nodes []string, kn
 	sort.Strings(nodes)
 	return nodes, true, nil
 }
+
+// SetWarn sets where a failed volume read (other than Forbidden or NotFound)
+// is reported; the view shows the pin as unknown either way.
+func (k *Kube) SetWarn(f func(volume string, err error)) { k.warn = f }
