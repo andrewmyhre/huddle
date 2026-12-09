@@ -99,7 +99,7 @@ func TestBuildWiresVolumesIntoProjects(t *testing.T) {
 	if d.projectHuddleMail == nil {
 		t.Error("build did not wire the project Huddle Mail opt-in routes (IMM-2755)")
 	}
-	want := volumes.Config{Files: volumes.Volume{StorageClass: "fast", Size: "7Gi", AccessMode: "ReadWriteOnce"}, Sessions: volumes.Volume{StorageClass: "slow", Size: "3Gi"}, ClaudeAuth: volumes.Volume{StorageClass: "longhorn"}}
+	want := volumes.Config{Files: volumes.Volume{StorageClass: "fast", Size: "7Gi", AccessMode: "ReadWriteOnce"}, Sessions: volumes.Volume{StorageClass: "slow", Size: "3Gi", AccessMode: "ReadWriteMany"}, ClaudeAuth: volumes.Volume{StorageClass: "longhorn"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("provisioner config = %+v, want %+v", got, want)
 	}
