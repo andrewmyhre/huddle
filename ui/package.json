@@ -34,6 +34,7 @@
     "@tiptap/markdown": "3.35.1",
     "@tiptap/pm": "3.35.1",
     "@tiptap/starter-kit": "3.35.1",
+    "@xyflow/svelte": "2.0.3",
     "dompurify": "3.2.6",
     "marked": "15.0.12",
     "openapi-fetch": "0.17.0"

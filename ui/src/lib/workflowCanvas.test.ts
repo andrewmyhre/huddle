@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { CARD_W, STUB, cardHeight, cardRect, inputNode, outputNode, pathHits, pathMid, route, segmentHits, type Point, type Rect } from './workflowCanvas';
+import { CARD_W, INPUT_Y, STUB, anchorSizes, cardHeight, cardRect, dropRadius, handleReach, outputY, pathHits, pathMid, route, segmentHits, type Point, type Rect } from './workflowCanvas';
 
 // The route of a link (IMM-3042): out of an output eastward, into an input from the west, right angles only, and
 // around the cards rather than through them.
 
 const step = { answers: [{ id: 'a', label: 'done' }] } as never;
-const place = (at: Point): { rect: Rect; out: Point; inp: Point } => ({ rect: cardRect(step, at, 0), out: outputNode(at, 0), inp: inputNode(at) });
+const place = (at: Point): { rect: Rect; out: Point; inp: Point } => ({ rect: cardRect(step, at, 0), out: { x: at.x + CARD_W, y: at.y + outputY(0) }, inp: { x: at.x, y: at.y + INPUT_Y } });
 const axisAligned = (pts: Point[]) => pts.every((p, i) => i === 0 || p.x === pts[i - 1].x || p.y === pts[i - 1].y);
 
 describe('route', () => {
@@ -85,5 +85,25 @@ describe('geometry', () => {
 
 	it('cardRect uses the card height', () => {
 		expect(cardRect(step, { x: 1, y: 2 }, 1).h).toBe(cardHeight(step, 1));
+	});
+});
+
+describe('the reach of a handle', () => {
+	it('is 44 screen pixels across at any zoom and never under 44 world pixels', () => {
+		expect(handleReach(1)).toBe(44);
+		expect(handleReach(2)).toBe(44);
+		expect(handleReach(0.5)).toBe(88);
+		expect(dropRadius(1)).toBe(44);
+		expect(dropRadius(0.5)).toBe(88);
+	});
+
+	it('shrinks the source handle on a short link so it cannot steal the target', () => {
+		expect(anchorSizes(200, 1)).toEqual({ source: 44, target: 44 });
+		const short = anchorSizes(30, 1);
+		expect(short.target).toBe(44);
+		// The two boxes touch and no more: the gap is half of each.
+		expect(30 - short.source / 2 - short.target / 2).toBe(0);
+		expect(short.source).toBeLessThan(44);
+		expect(anchorSizes(5, 1).source).toBe(0);
 	});
 });
