@@ -357,6 +357,50 @@ Notice text, run inputs, answers and reasons pass through the session's secret s
 
 The UI (`ui/src/lib/components/sessions/WorkflowNotice.svelte`, picked by `workflowNoticeOf` in `SessionStream`) renders them as a step header ("Step 2 of 5: Build"), a branch line ("Answer: Looks fine, next: Build") and a run card for start (with the inputs) and for completion. They are notices, not tool calls, so `streamRuns` never folds them. Ordinary sessions have no such notice and render as before.
 
+## YAML format, version 1 (IMM-3081, part of IMM-3080)
+
+A workflow can be written as a YAML file: to keep it in git, copy it between organizations, or write it by hand or by an agent. This is the format and its checks (`server/workflow_yaml.go`, pure Go, no HTTP or database). The export and import routes (IMM-3082) and the buttons (IMM-3083) build on it. `ExportWorkflowYAML` turns a workflow read from the store into bytes; `ImportWorkflowYAML` turns bytes into a validated `WorkflowDoc`, or a list of `Problem`s, each with a YAML path (`steps[2].answers[0].next[1]`) and, where known, a line.
+
+```yaml
+version: 1
+name: Issue flow
+description: ...
+inputs:                          # the declared inputs, same fields as the API
+  - {name: issue, label: Issue, required: true, description: ...}
+steps:
+  - key: assess_size             # stable key; never a database id
+    name: Assess size
+    prompt: ...
+    skill: issue-flow            # optional, by name
+    profile: coder               # optional, by name
+    canvas: {x: 120, y: 80}      # optional; both numbers
+    answers:
+      - key: split
+        label: Split
+        condition: ...
+        next: fan_out            # one step key
+      - key: fine
+        label: Fine as is
+        next: [build, docs]      # a list: a parallel split
+    next: wait                   # the implicit Any output
+  - key: fan_out
+    name: Fan out
+    kind: for_each               # prompt (absent), join, sub_workflow, for_each
+    workflow: Issue flow         # the called workflow BY NAME
+    list: steps.assess_size.output.children
+    concurrency: 2               # 1 to 4, default 1
+    inputs:                      # the step's input map
+      issue: "{{item.identifier}}"
+```
+
+- **Keys** are lowercase letters, digits and underscores (the step-slug rule), unique among steps; an answer key is unique in its step. The exporter uses the step name's slug (so keys match `steps.<step>` paths) and the answer label's slug, with `_2`, `_3` added on a clash.
+- **`next`** is a key or a list of keys, on an answer and on the step (the Any output). Absent is no link; `next: []` is an explicit End link. At most 10 keys, none twice, each the key of a step.
+- **`workflow`** is a name. The package keeps it; the import route resolves it in the importing organization (or the workflow itself, for a recursive call). Not resolved here, so a name with no match is the route's 400.
+- **Not in the file**: ids, created and updated by and at, run history, pod limits. A prompt step's `kind` and a for-each `concurrency` of 1 are left out on export and filled in on import.
+- **Version stays 1.** Additions are optional fields. Decoding is strict: an unknown field is a problem at its path, so a server that does not know a field refuses the file instead of dropping it.
+- **Checks** call the handlers' own functions (`cleanStepName`, `cleanStepPrompt`, `cleanStepAnswers`, `cleanWorkflowInputs`, `cleanInputMap`, `cleanListPath`, `checkKindFields`, `stepKinds`, `maxCanvas`, `maxLinksPerOutput`), so the limits and the which-kind-has-which-field rules are the API's. All problems are returned at once. The file is at most 2 MiB.
+- **For IMM-3171**: declared step and workflow `outputs`, `groups` (with a step's `group`) and the `approval` kind add optional fields to `WorkflowDoc` or `DocStep` and checks in `validateDoc` or `validateDocStep`; the strict reader learns a field from its `yaml` tag.
+
 ## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
 
 Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162). The ADR is the authority; this is the short form. **Built so far (IMM-3164):** the schema, step and link routes, snapshot, template parser and graph warnings for step kinds, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and parallel links (*Step kinds* and *Links* above); a run of a workflow that uses one is refused with a 422 until the engine issues land. Not built: the engine (IMM-3165 to IMM-3167), declared step and workflow outputs, groups, the approval gate and the editor changes.
