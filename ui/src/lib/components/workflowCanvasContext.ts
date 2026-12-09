@@ -22,6 +22,8 @@ export interface CanvasContext {
 	readonly zoom: number;
 	endsRun(stepID: string, answerID: string | null): boolean;
 	anyLinked(stepID: string): boolean;
+	/** On a run's graph: did the run end through this output's "ends the run" link? */
+	endedThrough?(stepID: string, answerID: string | null): boolean;
 	reveal(key: string | null): void;
 	tapRemove(e: MouseEvent, step: WorkflowStep, answerID: string): void;
 	rename(step: WorkflowStep, input: HTMLInputElement): void;

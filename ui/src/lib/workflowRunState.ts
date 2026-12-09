@@ -40,6 +40,8 @@ export interface RunGraphState {
 	start: LinkRunState;
 	/** The run has reached a final status. */
 	ended: boolean;
+	/** The outputs (`stepID:handle`) whose explicit "ends the run" link the run ended through. */
+	endedThrough: string[];
 }
 
 export const runEnded = (status: WorkflowRunDetail['status']) => status === 'finished' || status === 'failed' || status === 'cancelled';
@@ -62,30 +64,34 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [] };
 			continue;
 		}
-		const state: StepRunState = last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' ? 'cancelled' : 'running';
+		const state: StepRunState = last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' || (ended && (last.status === 'pending' || last.status === 'running')) ? 'cancelled' : 'running';
 		steps[s.id] = {
 			state,
 			count: mine.length,
 			answer: last.answer ?? '',
 			error: last.error ?? '',
 			sessionID: last.session_id || undefined,
-			chosen: [...new Set(mine.filter((e) => e.status === 'finished').map((e) => e.answer_id || ANY_HANDLE))]
+			chosen: [...new Set(mine.filter((e) => e.status === 'finished').map((e) => followed(links, e)?.answer_id || (followed(links, e) ? ANY_HANDLE : e.answer_id || ANY_HANDLE)))]
 		};
 	}
 
 	const taken = new Set<number>();
 	const decided = new Set<string>();
+	const pending = new Set<number>();
+	const endedThrough: string[] = [];
 	execs.forEach((e, i) => {
 		if (e.status !== 'finished') return;
 		decided.add(e.step_id);
 		const l = followed(links, e);
 		const next = execs[i + 1];
 		if (l && next && l.to_step_id === next.step_id) taken.add(links.indexOf(l));
+		else if (l && !next) pending.add(links.indexOf(l));
+		if (l && !l.to_step_id && ended && i === execs.length - 1) endedThrough.push(`${e.step_id}:${l.answer_id || ANY_HANDLE}`);
 	});
-	const state = (i: number): LinkRunState => (taken.has(i) ? 'taken' : ended || decided.has(links[i].from_step_id) ? 'dim' : 'open');
+	const state = (i: number): LinkRunState => (taken.has(i) ? 'taken' : ended || (decided.has(links[i].from_step_id) && !pending.has(i)) ? 'dim' : 'open');
 	const firstID = run.snapshot?.steps?.[0]?.id;
 	const start: LinkRunState = firstID && execs.some((e) => e.step_id === firstID) ? 'taken' : ended ? 'dim' : 'open';
-	return { steps, links: links.map((_, i) => state(i)), start, ended };
+	return { steps, links: links.map((_, i) => state(i)), start, ended, endedThrough };
 }
 
 /** Plain words for a state, for the card and the list. */

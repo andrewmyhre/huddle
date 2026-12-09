@@ -57,7 +57,7 @@
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 			<span class="label" class:chosen={chosen(a.id)} title={a.condition || undefined} onclick={() => ctx.reveal(ctx.revealed === key(a.id) ? null : key(a.id))}>{a.label}</span>
 			<Handle type="source" position={Position.Right} id={a.id} isConnectable={ctx.canManage} class={['wf-handle', { fresh: ctx.freshAnswer === a.id }]} aria-label={ctx.canManage ? `Output ${a.label} of ${s.name}` : undefined} data-node="out" data-step={s.id} data-answer={a.id} data-row={k} onclick={() => ctx.canManage && ctx.tapOutput(s, a.id)} onkeydown={(e: KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && ctx.canManage && (e.preventDefault(), ctx.openOutput(s, a.id))} tabindex={ctx.canManage ? 0 : -1} />
-			{#if ctx.endsRun(s.id, a.id)}<span class="end-mark" role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
+			{#if ctx.endsRun(s.id, a.id)}<span class="end-mark" class:lit={ctx.endedThrough?.(s.id, a.id)} role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
 		</div>
 	{/each}
 	<div class="out plus" style="height: {OUT_H}px">
@@ -66,7 +66,7 @@
 	<div class="out any" style="height: {OUT_H}px">
 		<span class="label implicit" class:chosen={chosen(ANY_HANDLE)} title="Every step has this output: the fall-through when no answer above is chosen.">{ANY_ANSWER}{ctx.anyLinked(s.id) ? '' : ' · ends run'}</span>
 		<Handle type="source" position={Position.Right} id={ANY_HANDLE} isConnectable={ctx.canManage} class="wf-handle" aria-label={ctx.canManage ? `Output Any of ${s.name}` : undefined} data-node="out" data-step={s.id} data-answer="any" data-row={(s.answers?.length ?? 0) + 1} onclick={() => ctx.canManage && ctx.tapOutput(s, null)} onkeydown={(e: KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && ctx.canManage && (e.preventDefault(), ctx.openOutput(s, null))} tabindex={ctx.canManage ? 0 : -1} />
-		{#if ctx.endsRun(s.id, null)}<span class="end-mark" role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
+		{#if ctx.endsRun(s.id, null)}<span class="end-mark" class:lit={ctx.endedThrough?.(s.id, null)} role="img" aria-label="Ends the run" title="Ends the run"></span>{/if}
 	</div>
 	{#each data.warnings as w, k (k)}<p class="card-warning" title={w}>{w}</p>{/each}
 </div>
@@ -243,6 +243,12 @@
 		height: 8px;
 		transform: translateY(-50%);
 		border-right: 3px solid var(--ink-dim);
+	}
+	.end-mark.lit {
+		border-right-color: var(--accent);
+	}
+	.end-mark.lit::before {
+		border-top-color: var(--accent);
 	}
 	.end-mark::before {
 		content: '';

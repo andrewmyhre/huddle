@@ -27,6 +27,10 @@
 	const nodeTypes = { step: WorkflowStepNode, start: WorkflowStartNode };
 	const edgeTypes = { link: WorkflowLinkEdge };
 
+	const graph = $derived(deriveRunGraph(run));
+	const snapSteps = $derived((run.snapshot?.steps ?? []) as unknown as WorkflowStep[]);
+	const snapLinks = $derived((run.snapshot?.links ?? []) as unknown as WorkflowStepLink[]);
+
 	// A reader: every write is inert, and nothing is revealed or selected.
 	setCanvasContext({
 		canManage: false,
@@ -36,8 +40,9 @@
 		handleLink: null,
 		selectedLink: null,
 		zoom: 1,
-		endsRun: () => false,
-		anyLinked: () => true,
+		endsRun: (stepID, answerID) => snapLinks.some((l) => l.from_step_id === stepID && (l.answer_id ?? null) === answerID && !l.to_step_id),
+		anyLinked: (stepID) => snapLinks.some((l) => l.from_step_id === stepID && !l.answer_id),
+		endedThrough: (stepID, answerID) => graph.endedThrough.includes(`${stepID}:${answerID ?? ANY_HANDLE}`),
 		reveal: () => {},
 		tapRemove: () => {},
 		rename: () => {},
@@ -51,9 +56,6 @@
 		removeLink: () => {}
 	} satisfies CanvasContext);
 
-	const graph = $derived(deriveRunGraph(run));
-	const snapSteps = $derived((run.snapshot?.steps ?? []) as unknown as WorkflowStep[]);
-	const snapLinks = $derived((run.snapshot?.links ?? []) as unknown as WorkflowStepLink[]);
 	const places = $derived(autoLayout(snapSteps, snapLinks));
 
 	$effect.pre(() => {

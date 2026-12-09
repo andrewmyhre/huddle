@@ -81,4 +81,27 @@ describe('deriveRunGraph', () => {
 		expect(g.steps).toEqual({});
 		expect(g.links).toEqual([]);
 	});
+
+	it('does not dim the link a finished step is about to follow while the run is live', () => {
+		const g = deriveRunGraph(run('running', [ex(A, 'finished', { answer: 'ok', answer_id: ok })]));
+		expect(g.links).toEqual(['open', 'dim', 'open']);
+	});
+
+	it('shows a pending or running step of an ended run as cancelled', () => {
+		const g = deriveRunGraph(run('cancelled', [ex(A, 'running')]));
+		expect(g.steps[A].state).toBe('cancelled');
+	});
+
+	it('bolds Any, not the answer, when the answer has no link and the run followed Any', () => {
+		const snap = { steps: snapshot.steps, links: [{ from_step_id: A, to_step_id: C }] };
+		const g = deriveRunGraph({ status: 'running', snapshot: snap, steps: [ex(A, 'finished', { answer: 'ok', answer_id: ok }), ex(C, 'running')] } as any);
+		expect(g.steps[A].chosen).toEqual(['any']);
+		expect(g.links[0]).toBe('taken');
+	});
+
+	it('records the output the run ended through', () => {
+		const snap = { steps: snapshot.steps, links: [{ from_step_id: A, answer_id: ok }] };
+		const g = deriveRunGraph({ status: 'finished', snapshot: snap, steps: [ex(A, 'finished', { answer: 'ok', answer_id: ok })] } as any);
+		expect(g.endedThrough).toEqual([`${A}:${ok}`]);
+	});
 });

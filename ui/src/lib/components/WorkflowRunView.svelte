@@ -73,6 +73,9 @@
 	async function cancel() {
 		busy = true;
 		cancelError = null;
+		// Newer than any poll in flight, so a slow older read never overwrites the cancelled run.
+		seq++;
+		inFlight = false;
 		try {
 			run = await reg.cancel(runID);
 			confirming = false;

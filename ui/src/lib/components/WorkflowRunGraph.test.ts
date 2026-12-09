@@ -75,4 +75,14 @@ describe('WorkflowRunGraph', () => {
 		expect(card('a').classList.contains('run-live')).toBe(true);
 		expect(card('b').dataset.runState).toBe('pending');
 	});
+
+	it('marks an output that ends the run, and lights it when the run ended through it', async () => {
+		const snap = { ...snapshot, links: [{ from_step_id: 'a', answer_id: 'ok' }] };
+		render(WorkflowRunGraph, { props: { run: { status: 'finished', snapshot: snap, steps: [ex('a', 'finished', { answer: 'ok', answer_id: 'ok' })] } as any } });
+		await screen.findByText('Code');
+		const marks = card('a').querySelectorAll('.end-mark');
+		expect(marks.length).toBeGreaterThan(0);
+		expect(card('a').querySelectorAll('.end-mark.lit').length).toBe(1);
+		expect(card('b').querySelectorAll('.end-mark.lit').length).toBe(0);
+	});
 });
