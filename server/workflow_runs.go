@@ -79,6 +79,9 @@ func (noopWorkflowRunner) Cancel(context.Context, pgtype.UUID) error { return ni
 
 var (
 	errRunNotFound = errors.New("workflow run not found")
+	// errCalleeNotInOrganization is a called workflow the project's organization
+	// does not have (the save-time check makes this rare: a deleted callee is null).
+	errCalleeNotInOrganization = errors.New("a called workflow is not in the project's organization")
 	// errRunFinished is a cancel of a run that already ended.
 	errRunFinished = errors.New("workflow run already ended")
 )
@@ -96,6 +99,19 @@ type RunSnapshotStep struct {
 	CPULimit      string       `json:"cpu_limit,omitempty"`
 	Position      int          `json:"position"`
 	Answers       []StepAnswer `json:"answers"`
+	// The step's kind and what belongs to it (IMM-3164, ADR 0005). Kind is
+	// always set on a run that starts now; a run stored before it is a prompt.
+	Kind             string            `json:"kind,omitempty" required:"false" enum:"prompt,join,sub_workflow,for_each" doc:"The step's kind; absent in a run stored before kinds, which is a prompt step."`
+	CallWorkflowID   string            `json:"call_workflow_id,omitempty" required:"false" format:"uuid" doc:"The workflow a sub_workflow or for_each step runs; a key of the run's called map."`
+	CallWorkflowName string            `json:"call_workflow_name,omitempty" required:"false" doc:"That workflow's name when the run started."`
+	InputMap         map[string]string `json:"input_map,omitempty" required:"false" doc:"The callee's inputs mapped to templates."`
+	ListPath         string            `json:"list_path,omitempty" required:"false" doc:"A for_each step's list path."`
+	Concurrency      int               `json:"concurrency,omitempty" required:"false" doc:"A for_each step's concurrency, 1 to 4."`
+	// The step card's place on the canvas when the run started (IMM-3164), so
+	// the run page can draw the graph as the editor does. Absent when the step
+	// had not been placed, and in a run stored before this.
+	CanvasX *float64 `json:"canvas_x,omitempty" required:"false" doc:"The step card's x on the editor's canvas when the run started; absent when unplaced or in an older run."`
+	CanvasY *float64 `json:"canvas_y,omitempty" required:"false" doc:"The step card's y; absent exactly when canvas_x is."`
 }
 
 // RunSnapshotLink is a link as it was when the run started. AnswerID absent is
@@ -113,7 +129,13 @@ type WorkflowRunSnapshot struct {
 	Description string                  `json:"description"`
 	Inputs      []WorkflowDeclaredInput `json:"inputs"`
 	Steps       []RunSnapshotStep       `json:"steps" doc:"In the workflow's order; the first is where the run starts."`
-	Links       []RunSnapshotLink       `json:"links"`
+	Links       []RunSnapshotLink       `json:"links" doc:"Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id."`
+	// Called is every workflow the run can call, keyed by workflow id, each
+	// once however many steps call it, taken in the same transaction as the run
+	// (D6): through sub_workflow and for_each steps, and through theirs in turn.
+	// A workflow that calls itself is in it once. A callee's entry has no called
+	// map of its own. Absent when nothing is called.
+	Called map[string]WorkflowRunSnapshot `json:"called,omitempty" required:"false" doc:"The workflows this run can call, by workflow id, each once; the top workflow too when something calls it back. An entry has no called map of its own."`
 }
 
 // WorkflowRun is a run as the list shows it.
@@ -230,24 +252,73 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		WorkflowID: uuidString(w.ID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs),
 		Steps: make([]RunSnapshotStep, 0, len(g.Steps)), Links: make([]RunSnapshotLink, 0, len(g.Links)),
 	}
+	place := map[pgtype.UUID]int{}
 	for _, s := range g.Steps {
 		out := workflowStepOut(s)
-		snap.Steps = append(snap.Steps, RunSnapshotStep{
+		place[s.ID] = int(s.Position)
+		rs := RunSnapshotStep{
 			ID: out.ID, Name: out.Name, Prompt: out.Prompt, Skill: out.Skill, Profile: out.Profile, MemoryLimit: out.MemoryLimit, MemoryRequest: out.MemoryRequest, CPULimit: out.CPULimit, Position: out.Position, Answers: out.Answers,
-		})
+			Kind: out.Kind, ListPath: out.ListPath, CanvasX: out.CanvasX, CanvasY: out.CanvasY,
+		}
+		if out.CallWorkflowID != nil {
+			rs.CallWorkflowID = *out.CallWorkflowID
+		}
+		if len(out.InputMap) > 0 {
+			rs.InputMap = out.InputMap
+		}
+		if rs.Kind == kindForEach {
+			rs.Concurrency = out.Concurrency
+		}
+		snap.Steps = append(snap.Steps, rs)
 	}
-	for _, l := range g.Links {
+	// The links of an output are ordered by the target's position, then by link
+	// id (ADR 0005 section 4.2), so the engine numbers branches the same way
+	// after a restart. End has no target and sorts first (it is alone anyway).
+	links := append([]sqlc.WorkflowStepLink(nil), g.Links...)
+	sort.SliceStable(links, func(i, j int) bool {
+		pi, pj := -1, -1
+		if links[i].ToStepID.Valid {
+			pi = place[links[i].ToStepID]
+		}
+		if links[j].ToStepID.Valid {
+			pj = place[links[j].ToStepID]
+		}
+		if pi != pj {
+			return pi < pj
+		}
+		return uuidString(links[i].ID) < uuidString(links[j].ID)
+	})
+	for _, l := range links {
 		snap.Links = append(snap.Links, RunSnapshotLink{FromStepID: uuidString(l.FromStepID), AnswerID: runUUID(l.AnswerID), ToStepID: runUUID(l.ToStepID)})
 	}
 	return snap
 }
 
+// withCalleeNames fills in the called workflows' names on the steps that call
+// them, from the snapshot's called map.
+func withCalleeNames(s *WorkflowRunSnapshot, called map[string]WorkflowRunSnapshot) {
+	for i := range s.Steps {
+		if c, ok := called[s.Steps[i].CallWorkflowID]; ok {
+			s.Steps[i].CallWorkflowName = c.Name
+		}
+	}
+}
+
 // snapshotWarnings is the graph check over a snapshot (the same check the
-// links list shows).
+// links list shows), with its called workflows read from the snapshot's own map.
 func snapshotWarnings(s WorkflowRunSnapshot) []GraphWarning {
+	return snapshotWarningsIn(s, s.Called)
+}
+
+// snapshotWarningsIn is the check over one workflow of a run's set, its calls
+// resolved through called.
+func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnapshot) []GraphWarning {
 	steps := make([]graphStep, 0, len(s.Steps))
 	for _, st := range s.Steps {
-		gs := graphStep{ID: st.ID, Name: st.Name}
+		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath}
+		if c, ok := called[st.CallWorkflowID]; ok && st.CallWorkflowID != "" {
+			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs}
+		}
 		for _, a := range st.Answers {
 			gs.Answers = append(gs.Answers, graphAnswer{ID: a.ID, Label: a.Label})
 		}
@@ -260,14 +331,83 @@ func snapshotWarnings(s WorkflowRunSnapshot) []GraphWarning {
 	return validateGraph(steps, links)
 }
 
-// blockingWarnings are the warnings that refuse a start: nowhere to start, and
-// a loop with no way out. An unreachable step is only dead weight.
+// runWarnings is the blocking advice over the whole set of workflows a run can
+// reach: the top workflow's, and each called workflow's, whose messages name it.
+func runWarnings(top WorkflowRunSnapshot) []GraphWarning {
+	out := blockingWarnings(snapshotWarnings(top))
+	ids := make([]string, 0, len(top.Called))
+	for id := range top.Called {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		c := top.Called[id]
+		for _, w := range blockingWarnings(snapshotWarningsIn(c, top.Called)) {
+			w.Message = "in workflow " + quote(c.Name) + ": " + w.Message
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// blockingWarnings are the warnings that refuse a start: nowhere to start, a
+// loop with no way out, and a sub-workflow or for-each step that cannot run (no
+// workflow, no list, a mapping that does not fit the called workflow's inputs).
+// An unreachable step, and the advice on joins and references, is only advice.
 func blockingWarnings(all []GraphWarning) []GraphWarning {
 	var out []GraphWarning
 	for _, w := range all {
-		if w.Kind == warnNoExit || w.Kind == warnNoSteps {
+		switch w.Kind {
+		case warnNoExit, warnNoSteps, warnMissingWorkflow, warnNoListPath, warnMissingInput, warnUndeclaredInput:
 			out = append(out, w)
 		}
+	}
+	return out
+}
+
+// unsupportedKinds lists, for each workflow of the run's set, what the engine
+// cannot execute yet: a step that is not a prompt step, and an output that
+// links to more than one step (IMM-3165 to IMM-3167 add them). A run of such a
+// workflow is refused until they land.
+func unsupportedKinds(top WorkflowRunSnapshot) []GraphWarning {
+	var out []GraphWarning
+	check := func(s WorkflowRunSnapshot, where string) {
+		for _, st := range s.Steps {
+			if st.Kind != "" && st.Kind != kindPrompt {
+				out = append(out, GraphWarning{Kind: "unsupported_step_kind", StepID: st.ID,
+					Message: where + "step " + quote(st.Name) + " is a " + st.Kind + " step, which the engine cannot run yet"})
+			}
+		}
+		type output struct{ from, answer string }
+		n := map[output]int{}
+		for _, l := range s.Links {
+			n[output{l.FromStepID, l.AnswerID}]++
+		}
+		keys := make([]output, 0, len(n))
+		for k, c := range n {
+			if c > 1 {
+				keys = append(keys, k)
+			}
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].from != keys[j].from {
+				return keys[i].from < keys[j].from
+			}
+			return keys[i].answer < keys[j].answer
+		})
+		for _, k := range keys {
+			out = append(out, GraphWarning{Kind: "unsupported_parallel_links", StepID: k.from,
+				Message: where + "an output of a step links to more than one step (a parallel split), which the engine cannot run yet"})
+		}
+	}
+	check(top, "")
+	ids := make([]string, 0, len(top.Called))
+	for id := range top.Called {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		check(top.Called[id], "in workflow "+quote(top.Called[id].Name)+": ")
 	}
 	return out
 }
@@ -362,7 +502,57 @@ func (s pgWorkflowRunStore) Snapshot(ctx context.Context, project, workflow pgty
 	if err != nil {
 		return WorkflowRunSnapshot{}, err
 	}
-	return snapshotOf(w, workflowGraph{Steps: steps, Links: links}), nil
+	snap := snapshotOf(w, workflowGraph{Steps: steps, Links: links})
+	// Every workflow the run can call, each once, from the same transaction: a
+	// workflow that calls itself, or two that call each other, are read once.
+	var queue []string
+	push := func(s WorkflowRunSnapshot) {
+		for _, st := range s.Steps {
+			if st.CallWorkflowID != "" {
+				queue = append(queue, st.CallWorkflowID)
+			}
+		}
+	}
+	push(snap)
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if _, done := snap.Called[id]; done {
+			continue
+		}
+		cid, err := parseUUID(id)
+		if err != nil || !cid.Valid {
+			continue
+		}
+		// The query joins the workflow to the project's organization: a callee
+		// of another organization is no row.
+		cw, err := q.GetWorkflowForProject(ctx, sqlc.GetWorkflowForProjectParams{WorkflowID: cid, ProjectID: project})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return WorkflowRunSnapshot{}, errCalleeNotInOrganization
+		} else if err != nil {
+			return WorkflowRunSnapshot{}, err
+		}
+		csteps, err := readSteps(ctx, q, cw.OrganizationID, cw.ID)
+		if err != nil {
+			return WorkflowRunSnapshot{}, err
+		}
+		clinks, err := q.ListWorkflowStepLinks(ctx, sqlc.ListWorkflowStepLinksParams{WorkflowID: cw.ID, OrganizationID: cw.OrganizationID})
+		if err != nil {
+			return WorkflowRunSnapshot{}, err
+		}
+		c := snapshotOf(cw, workflowGraph{Steps: csteps, Links: clinks})
+		if snap.Called == nil {
+			snap.Called = map[string]WorkflowRunSnapshot{}
+		}
+		snap.Called[id] = c
+		push(c)
+	}
+	withCalleeNames(&snap, snap.Called)
+	for id, c := range snap.Called {
+		withCalleeNames(&c, snap.Called)
+		snap.Called[id] = c
+	}
+	return snap, nil
 }
 
 func (s pgWorkflowRunStore) Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error) {
@@ -632,10 +822,22 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	snap, err := a.store.Snapshot(ctx, project, wf)
 	if errors.Is(err, errWorkflowNotFound) {
 		return nil, errNoSuchWorkflow()
+	} else if errors.Is(err, errCalleeNotInOrganization) {
+		return nil, huma.Error422UnprocessableEntity("the workflow cannot run: a step calls a workflow that is not in this organization")
 	} else if err != nil {
 		return nil, a.internal(ctx, "read workflow", err)
 	}
-	if block := blockingWarnings(snapshotWarnings(snap)); len(block) > 0 {
+	// The engine runs prompt steps and one link per output only (IMM-3165 to
+	// IMM-3167 add the rest), so a workflow that uses anything else is refused
+	// with the reason, not started and left to fail.
+	if un := unsupportedKinds(snap); len(un) > 0 {
+		details := make([]error, 0, len(un))
+		for _, w := range un {
+			details = append(details, &huma.ErrorDetail{Message: w.Message, Location: w.Kind + ":" + w.StepID})
+		}
+		return nil, huma.Error422UnprocessableEntity("the workflow cannot run yet: it uses join, sub-workflow or for-each steps, or parallel links, which the engine does not execute yet", details...)
+	}
+	if block := runWarnings(snap); len(block) > 0 {
 		details := make([]error, 0, len(block))
 		kinds := map[string]bool{}
 		for _, w := range block {

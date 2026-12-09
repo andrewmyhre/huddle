@@ -54,9 +54,20 @@ func (m *memStepStore) CreateLink(_ context.Context, in createLinkIn) (sqlc.Work
 		return sqlc.WorkflowStepLink{}, err
 	}
 	kept := m.links[:0:0]
+	var have []sqlc.WorkflowStepLink
 	for _, l := range m.links {
-		if !(l.FromStepID == in.From && l.AnswerID == in.Answer) {
+		if l.FromStepID == in.From && l.AnswerID == in.Answer {
+			have = append(have, l)
+			if in.Add {
+				kept = append(kept, l)
+			}
+		} else {
 			kept = append(kept, l)
+		}
+	}
+	if in.Add {
+		if err := checkAddLink(have, in.To); err != nil {
+			return sqlc.WorkflowStepLink{}, err
 		}
 	}
 	l := sqlc.WorkflowStepLink{ID: in.ID, WorkflowID: in.Workflow, FromStepID: in.From, AnswerID: in.Answer, ToStepID: in.To, CreatedBy: in.Actor}

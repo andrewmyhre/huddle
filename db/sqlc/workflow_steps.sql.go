@@ -80,7 +80,7 @@ func (q *Queries) DeleteWorkflowStepAnswersExcept(ctx context.Context, arg Delet
 }
 
 const getWorkflowStep = `-- name: GetWorkflowStep :one
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit, s.kind, s.call_workflow_id, s.input_map, s.list_path, s.concurrency FROM workflow_steps s
 WHERE s.id = $1 AND s.workflow_id = $2
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $2 AND w.organization_id = $3)
 `
@@ -111,23 +111,30 @@ func (q *Queries) GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.Kind,
+		&i.CallWorkflowID,
+		&i.InputMap,
+		&i.ListPath,
+		&i.Concurrency,
 	)
 	return i, err
 }
 
 const insertWorkflowStep = `-- name: InsertWorkflowStep :one
-INSERT INTO workflow_steps (id, workflow_id, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, position, created_by, updated_by)
-SELECT $1, w.id, $2, $3, $4, $5,
-    $6, $7, $8,
+INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, position, created_by, updated_by)
+SELECT $1, w.id, $2, $3, $4, $5, $6,
+    $7, $8, $9,
+    $10::uuid, $11::jsonb, $12, $13::smallint,
     coalesce((SELECT max(s.position) + 1 FROM workflow_steps s WHERE s.workflow_id = w.id), 0),
-    $9, $9
+    $14, $14
 FROM workflows w
-WHERE w.id = $10 AND w.organization_id = $11
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit
+WHERE w.id = $15 AND w.organization_id = $16
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency
 `
 
 type InsertWorkflowStepParams struct {
 	ID             pgtype.UUID
+	Kind           string
 	Name           string
 	Prompt         string
 	SkillName      string
@@ -135,6 +142,10 @@ type InsertWorkflowStepParams struct {
 	MemoryLimit    pgtype.Text
 	MemoryRequest  pgtype.Text
 	CpuLimit       pgtype.Text
+	CallWorkflowID pgtype.UUID
+	InputMap       []byte
+	ListPath       string
+	Concurrency    int16
 	CreatedBy      string
 	WorkflowID     pgtype.UUID
 	OrganizationID pgtype.UUID
@@ -146,6 +157,7 @@ type InsertWorkflowStepParams struct {
 func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowStep,
 		arg.ID,
+		arg.Kind,
 		arg.Name,
 		arg.Prompt,
 		arg.SkillName,
@@ -153,6 +165,10 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		arg.MemoryLimit,
 		arg.MemoryRequest,
 		arg.CpuLimit,
+		arg.CallWorkflowID,
+		arg.InputMap,
+		arg.ListPath,
+		arg.Concurrency,
 		arg.CreatedBy,
 		arg.WorkflowID,
 		arg.OrganizationID,
@@ -175,6 +191,11 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.Kind,
+		&i.CallWorkflowID,
+		&i.InputMap,
+		&i.ListPath,
+		&i.Concurrency,
 	)
 	return i, err
 }
@@ -262,7 +283,7 @@ func (q *Queries) ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowS
 
 const listWorkflowSteps = `-- name: ListWorkflowSteps :many
 
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit, s.kind, s.call_workflow_id, s.input_map, s.list_path, s.concurrency FROM workflow_steps s
 WHERE s.workflow_id = $1
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
 ORDER BY s.position, s.id
@@ -305,6 +326,11 @@ func (q *Queries) ListWorkflowSteps(ctx context.Context, arg ListWorkflowStepsPa
 			&i.MemoryLimit,
 			&i.MemoryRequest,
 			&i.CpuLimit,
+			&i.Kind,
+			&i.CallWorkflowID,
+			&i.InputMap,
+			&i.ListPath,
+			&i.Concurrency,
 		); err != nil {
 			return nil, err
 		}
@@ -483,10 +509,11 @@ func (q *Queries) TouchWorkflow(ctx context.Context, arg TouchWorkflowParams) er
 const updateWorkflowStep = `-- name: UpdateWorkflowStep :one
 UPDATE workflow_steps s SET name = $1, prompt = $2,
     skill_name = $3, profile_name = $4,
-    memory_limit = $5, memory_request = $6, cpu_limit = $7, updated_by = $8, updated_at = now()
-WHERE s.id = $9 AND s.workflow_id = $10
-  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $10 AND w.organization_id = $11)
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit
+    memory_limit = $5, memory_request = $6, cpu_limit = $7,
+    call_workflow_id = $8::uuid, input_map = $9::jsonb, list_path = $10, concurrency = $11::smallint, updated_by = $12, updated_at = now()
+WHERE s.id = $13 AND s.workflow_id = $14
+  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $14 AND w.organization_id = $15)
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency
 `
 
 type UpdateWorkflowStepParams struct {
@@ -497,6 +524,10 @@ type UpdateWorkflowStepParams struct {
 	MemoryLimit    pgtype.Text
 	MemoryRequest  pgtype.Text
 	CpuLimit       pgtype.Text
+	CallWorkflowID pgtype.UUID
+	InputMap       []byte
+	ListPath       string
+	Concurrency    int16
 	UpdatedBy      string
 	ID             pgtype.UUID
 	WorkflowID     pgtype.UUID
@@ -514,6 +545,10 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		arg.MemoryLimit,
 		arg.MemoryRequest,
 		arg.CpuLimit,
+		arg.CallWorkflowID,
+		arg.InputMap,
+		arg.ListPath,
+		arg.Concurrency,
 		arg.UpdatedBy,
 		arg.ID,
 		arg.WorkflowID,
@@ -537,6 +572,11 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		&i.MemoryLimit,
 		&i.MemoryRequest,
 		&i.CpuLimit,
+		&i.Kind,
+		&i.CallWorkflowID,
+		&i.InputMap,
+		&i.ListPath,
+		&i.Concurrency,
 	)
 	return i, err
 }

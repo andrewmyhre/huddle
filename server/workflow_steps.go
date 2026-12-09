@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,6 +40,15 @@ import (
 // answer is chosen. It is not stored, so a declared answer may not be named
 // "Any" (in any case): it would be a second output of the same name.
 //
+// Steps have a kind (IMM-3164, ADR 0005 section 4.1): prompt (the default, a
+// session per execution), join, sub_workflow and for_each. The kind is fixed at
+// create. A join and a for_each step have no answers, only the implicit Any. A
+// sub_workflow or for_each step names the workflow it calls (in the same
+// organization, checked at save; a workflow may call itself, nothing refuses a
+// cycle), the mapping of the callee's inputs, and for_each also the list it runs
+// over and its concurrency. The engine does not run these kinds yet, so
+// starting a run of a workflow that has one is refused (workflow_runs.go).
+//
 // A step may name a skill, by name, and the name is resolved when the workflow
 // runs, against the running project's skill tiers. The server cannot check
 // that a skill of that name exists: no project is in context while a workflow
@@ -56,6 +67,8 @@ const (
 	maxLayoutSteps = 500
 	// anyAnswer is the implicit output every step has.
 	anyAnswer = "Any"
+	// maxConcurrency is the most for-each children that run at once (D10).
+	maxConcurrency = 4
 )
 
 var (
@@ -93,9 +106,23 @@ type stepRow struct {
 	Answers []sqlc.WorkflowStepAnswer
 }
 
+// stepKindFields are the fields that belong to some step kinds only
+// (IMM-3164). The zero value is "none set".
+type stepKindFields struct {
+	// CallWorkflow is the called workflow (sub_workflow and for_each).
+	CallWorkflow pgtype.UUID
+	// InputMap maps the callee's input names to templates (sub_workflow and for_each).
+	InputMap map[string]string
+	// ListPath and Concurrency are the for_each's. Concurrency 0 means 1.
+	ListPath    string
+	Concurrency int
+}
+
 type createStepIn struct {
 	ID, Organization, Workflow          pgtype.UUID
+	Kind                                string
 	Name, Prompt, Skill, Profile, Actor string
+	stepKindFields
 	// Resources are the step's pod limits (IMM-3094), empty fields unset.
 	Resources runtime.Resources
 	Answers   []answerIn
@@ -105,6 +132,7 @@ type changeStepIn struct {
 	ID, Organization, Workflow          pgtype.UUID
 	Name, Prompt, Skill, Profile, Actor string
 	Resources                           runtime.Resources
+	stepKindFields
 	// SetAnswers replaces the answers with Answers; false keeps them.
 	SetAnswers bool
 	Answers    []answerIn
@@ -256,7 +284,8 @@ func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepR
 	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
 		ml, mr, cl := resourceText(in.Resources)
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, CreatedBy: in.Actor})
+			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -270,6 +299,35 @@ func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepR
 		return err
 	})
 	return out, stepErr(err)
+}
+
+// concurrencyOf is the stored concurrency: 0 (not given) is 1.
+func concurrencyOf(n int) int16 {
+	if n < 1 {
+		return 1
+	}
+	return int16(n)
+}
+
+// inputMapJSON is the stored form of a step's input mapping.
+func inputMapJSON(m map[string]string) []byte {
+	if m == nil {
+		m = map[string]string{}
+	}
+	b, _ := json.Marshal(m) // a map of strings cannot fail
+	return b
+}
+
+// inputMapOf reads the stored form; a damaged value is no mapping.
+func inputMapOf(raw []byte) map[string]string {
+	out := map[string]string{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out
 }
 
 func deref(s *string) string {
@@ -325,7 +383,8 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		}
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, UpdatedBy: in.Actor}); err != nil {
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if in.SetAnswers {
@@ -468,23 +527,28 @@ func NewWorkflowStepAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowStepAPI {
 
 // WorkflowStep is a step as the API shows it.
 type WorkflowStep struct {
-	ID            string       `json:"id" format:"uuid"`
-	WorkflowID    string       `json:"workflow_id" format:"uuid" doc:"The workflow the step belongs to."`
-	Name          string       `json:"name" doc:"The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case."`
-	Prompt        string       `json:"prompt" doc:"The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft."`
-	Answers       []StepAnswer `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
-	Skill         string       `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
-	Profile       string       `json:"profile" doc:"The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists."`
-	MemoryLimit   string       `json:"memory_limit" doc:"The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default)."`
-	MemoryRequest string       `json:"memory_request" doc:"The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default)."`
-	CPULimit      string       `json:"cpu_limit" doc:"The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default)."`
-	Position      int          `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
-	CanvasX       *float64     `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
-	CanvasY       *float64     `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
-	CreatedBy     string       `json:"created_by" doc:"The OIDC subject of the person who created it."`
-	UpdatedBy     string       `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
-	CreatedAt     time.Time    `json:"created_at"`
-	UpdatedAt     time.Time    `json:"updated_at"`
+	ID             string            `json:"id" format:"uuid"`
+	WorkflowID     string            `json:"workflow_id" format:"uuid" doc:"The workflow the step belongs to."`
+	Kind           string            `json:"kind" enum:"prompt,join,sub_workflow,for_each" doc:"What the step does: prompt (a session sends the prompt to an agent), join (waits for the parallel branches of a split), sub_workflow (runs the called workflow as a step) or for_each (runs the called workflow once per item of a list). Fixed when the step is created."`
+	Name           string            `json:"name" doc:"The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case."`
+	Prompt         string            `json:"prompt" doc:"The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft."`
+	Answers        []StepAnswer      `json:"answers" doc:"The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared."`
+	Skill          string            `json:"skill" doc:"The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists."`
+	Profile        string            `json:"profile" doc:"The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists."`
+	MemoryLimit    string            `json:"memory_limit" doc:"The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default)."`
+	MemoryRequest  string            `json:"memory_request" doc:"The memory request of the step's pod. Empty means the profile's, else the image's (or the driver's default)."`
+	CPULimit       string            `json:"cpu_limit" doc:"The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default)."`
+	CallWorkflowID *string           `json:"call_workflow_id" nullable:"true" format:"uuid" doc:"The workflow a sub_workflow or for_each step runs; null when none is set, or when the workflow it called was deleted (the step then blocks a run). Always null on the other kinds."`
+	InputMap       map[string]string `json:"input_map" doc:"For sub_workflow and for_each: each input name of the called workflow mapped to a template, text with {{input}}, {{steps.<step>.<path>}}, and in a for_each {{item}}, {{item.<path>}} and {{item_index}} expressions. Empty on the other kinds."`
+	ListPath       string            `json:"list_path" doc:"For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds."`
+	Concurrency    int               `json:"concurrency" doc:"For for_each: how many items run at once, 1 to 4 (1 runs them in list order); 1 on the other kinds."`
+	Position       int               `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
+	CanvasX        *float64          `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
+	CanvasY        *float64          `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
+	CreatedBy      string            `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy      string            `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 // StepAnswer is one declared answer. Its id is stable: a rename keeps it, and
@@ -511,8 +575,14 @@ func workflowStepOut(s stepRow) WorkflowStep {
 	if s.CanvasX.Valid && s.CanvasY.Valid {
 		cx, cy = &s.CanvasX.Float64, &s.CanvasY.Float64
 	}
+	var callee *string
+	if s.CallWorkflowID.Valid {
+		c := uuidString(s.CallWorkflowID)
+		callee = &c
+	}
 	return WorkflowStep{
 		CanvasX: cx, CanvasY: cy,
+		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency),
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
@@ -552,14 +622,19 @@ type CreateWorkflowStepInput struct {
 	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
 	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
 	Body       struct {
-		Name          string        `json:"name" doc:"The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case."`
-		Prompt        string        `json:"prompt,omitempty" required:"false" doc:"At most 20000 characters. Omitted is empty."`
-		Answers       []AnswerInput `json:"answers,omitempty" required:"false" doc:"The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none."`
-		Skill         string        `json:"skill,omitempty" required:"false" doc:"The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none."`
-		Profile       string        `json:"profile,omitempty" required:"false" doc:"The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default."`
-		MemoryLimit   string        `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those."`
-		MemoryRequest string        `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Optional memory request of the step's pod, a Kubernetes quantity no more than the memory limit (the driver's default, 2Gi, when none is set on the step)."`
-		CPULimit      string        `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Optional cpu limit of the step's pod, a Kubernetes quantity at most 4."`
+		Kind           string            `json:"kind,omitempty" required:"false" enum:"prompt,join,sub_workflow,for_each" doc:"The step's kind, fixed from now on. Omitted is prompt. A join and a for_each step take no prompt, skill, profile, resources or answers; a join takes no called workflow, mapping or list either."`
+		Name           string            `json:"name" doc:"The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case."`
+		Prompt         string            `json:"prompt,omitempty" required:"false" doc:"At most 20000 characters. Omitted is empty."`
+		Answers        []AnswerInput     `json:"answers,omitempty" required:"false" doc:"The answers the step declares, in order: at most 20, each a new answer (an id is 422 on a new step), none named Any (any case), no two alike ignoring case. Omitted is none."`
+		Skill          string            `json:"skill,omitempty" required:"false" doc:"The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none."`
+		Profile        string            `json:"profile,omitempty" required:"false" doc:"The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default."`
+		MemoryLimit    string            `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those."`
+		MemoryRequest  string            `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Optional memory request of the step's pod, a Kubernetes quantity no more than the memory limit (the driver's default, 2Gi, when none is set on the step)."`
+		CPULimit       string            `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Optional cpu limit of the step's pod, a Kubernetes quantity at most 4."`
+		CallWorkflowID string            `json:"call_workflow_id,omitempty" required:"false" format:"uuid" doc:"sub_workflow and for_each only: the workflow to run. It must be a workflow of this organization (422 otherwise). It may be this workflow itself or any other; nothing refuses a cycle, a run-time depth cap of 5 bounds it."`
+		InputMap       map[string]string `json:"input_map,omitempty" required:"false" doc:"sub_workflow and for_each only: at most 20 entries, each key an input name (a lowercase letter, then lowercase letters, digits and underscores), each value a template of at most 2000 characters. 422 for a template that is not well formed."`
+		ListPath       string            `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces."`
+		Concurrency    int               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"for_each only: how many items run at once, 1 to 4. Omitted is 1."`
 	}
 }
 
@@ -569,15 +644,20 @@ type PatchWorkflowStepInput struct {
 	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
 	StepID     string `path:"stepID" format:"uuid" doc:"The step's id."`
 	Body       struct {
-		Name          Omittable[string]         `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
-		Prompt        OmittableNullable[string] `json:"prompt,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Answers       Omittable[[]AnswerInput]  `json:"answers,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create."`
-		Skill         OmittableNullable[string] `json:"skill,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Profile       OmittableNullable[string] `json:"profile,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it (the project default)."`
-		MemoryLimit   OmittableNullable[string] `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards."`
-		MemoryRequest OmittableNullable[string] `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
-		CPULimit      OmittableNullable[string] `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
-		Position      Omittable[int]            `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
+		Kind           Omittable[string]            `json:"kind,omitempty" required:"false" enum:"prompt,join,sub_workflow,for_each" doc:"Omit to keep. A kind cannot change: sending the step's own kind is accepted, any other is 422 (delete the step and add a new one)."`
+		Name           Omittable[string]            `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
+		Prompt         OmittableNullable[string]    `json:"prompt,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Answers        Omittable[[]AnswerInput]     `json:"answers,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create."`
+		Skill          OmittableNullable[string]    `json:"skill,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Profile        OmittableNullable[string]    `json:"profile,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it (the project default)."`
+		MemoryLimit    OmittableNullable[string]    `json:"memory_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards."`
+		MemoryRequest  OmittableNullable[string]    `json:"memory_request,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
+		CPULimit       OmittableNullable[string]    `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Omit to keep. Null or an empty string clears it."`
+		CallWorkflowID OmittableNullable[string]    `json:"call_workflow_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null clears it (the step then blocks a run). Otherwise as on create."`
+		InputMap       Omittable[map[string]string] `json:"input_map,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new mapping. Otherwise as on create."`
+		ListPath       OmittableNullable[string]    `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"Omit to keep. Null or an empty string clears it. Otherwise as on create."`
+		Concurrency    Omittable[int]               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"Omit to keep. Not null. Otherwise as on create."`
+		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 	}
 }
 
@@ -740,6 +820,111 @@ func cleanStepSkill(s string) (string, error) {
 	return s, nil
 }
 
+// stepKinds are the kinds a step may be created with. approval joins with IMM-3179.
+var stepKinds = map[string]bool{kindPrompt: true, kindJoin: true, kindSubWorkflow: true, kindForEach: true}
+
+// cleanInputMap checks a step's input mapping: at most 20 entries, each key an
+// input name, each value a well-formed template of at most 2000 characters.
+func cleanInputMap(m map[string]string) (map[string]string, error) {
+	if len(m) > maxInputMapEntries {
+		return nil, huma.Error422UnprocessableEntity("input_map takes at most 20 entries")
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]string, len(m))
+	for _, k := range keys {
+		v := m[k]
+		switch {
+		case len(k) > maxWorkflowInputName || !workflowInputName.MatchString(k):
+			return nil, huma.Error422UnprocessableEntity("input_map: " + quote(k) + " is not an input name (a lowercase letter, then lowercase letters, digits or underscores, at most 40 characters)")
+		case hasNULChar(v):
+			return nil, huma.Error422UnprocessableEntity("input_map: the value of " + quote(k) + " must not contain a NUL character")
+		case utf8.RuneCountInString(v) > maxInputMapValue:
+			return nil, huma.Error422UnprocessableEntity("input_map: the value of " + quote(k) + " must be at most 2000 characters")
+		}
+		if _, err := parseTemplate(v); err != nil {
+			return nil, huma.Error422UnprocessableEntity("input_map: the value of " + quote(k) + ": " + err.Error())
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+// cleanListPath trims and checks a for-each's list path; empty is allowed (a
+// draft: the graph check warns no_list_path).
+func cleanListPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	switch {
+	case utf8.RuneCountInString(p) > maxListPath:
+		return "", huma.Error422UnprocessableEntity("list_path must be at most 500 characters")
+	case hasNULChar(p):
+		return "", huma.Error422UnprocessableEntity("list_path must not contain a NUL character")
+	case p == "":
+		return "", nil
+	}
+	if _, err := parseListPath(p); err != nil {
+		return "", huma.Error422UnprocessableEntity("list_path: " + err.Error())
+	}
+	return p, nil
+}
+
+// checkKindFields refuses a field the kind does not have, naming both: only a
+// prompt step has a prompt, skill, profile or pod limits; only sub_workflow and
+// for_each have a called workflow or a mapping; only for_each has a list path
+// or a concurrency other than 1. answers is the number of answers it would have.
+func checkKindFields(kind, prompt, skill, profile string, res runtime.Resources, f stepKindFields, answers int) error {
+	bad := func(what string) error {
+		return huma.Error422UnprocessableEntity("a " + kind + " step has no " + what)
+	}
+	if kind != kindPrompt {
+		switch {
+		case prompt != "":
+			return bad("prompt")
+		case skill != "":
+			return bad("skill")
+		case profile != "":
+			return bad("profile")
+		case res != (runtime.Resources{}):
+			return bad("pod limits")
+		}
+	}
+	if kind == kindJoin || kind == kindForEach {
+		if answers > 0 {
+			return huma.Error422UnprocessableEntity("a " + kind + " step has no answers: it has only the implicit Any output")
+		}
+	}
+	if kind != kindSubWorkflow && kind != kindForEach {
+		switch {
+		case f.CallWorkflow.Valid:
+			return bad("called workflow")
+		case len(f.InputMap) > 0:
+			return bad("input_map")
+		}
+	}
+	if kind != kindForEach {
+		switch {
+		case f.ListPath != "":
+			return bad("list_path")
+		case f.Concurrency > 1:
+			return bad("concurrency")
+		}
+	}
+	return nil
+}
+
+// checkCallee refuses a called workflow that is not one of the organization.
+func (a *WorkflowStepAPI) checkCallee(ctx context.Context, org, callee pgtype.UUID) error {
+	if _, err := a.store.GetWorkflow(ctx, org, callee); errors.Is(err, errWorkflowNotFound) {
+		return huma.Error422UnprocessableEntity("call_workflow_id is not a workflow of this organization")
+	} else if err != nil {
+		return a.internal(ctx, "read the called workflow", err)
+	}
+	return nil
+}
+
 // List is GET .../workflows/{workflowID}/steps.
 func (a *WorkflowStepAPI) List(ctx context.Context, in *WorkflowStepsInput) (*ListWorkflowStepsOutput, error) {
 	if err := refuseToken(ctx, "read workflow steps"); err != nil {
@@ -793,6 +978,13 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err != nil {
 		return nil, err
 	}
+	kind := in.Body.Kind
+	if kind == "" {
+		kind = kindPrompt
+	}
+	if !stepKinds[kind] {
+		return nil, huma.Error422UnprocessableEntity("kind must be one of prompt, join, sub_workflow, for_each")
+	}
 	name, err := cleanStepName(in.Body.Name)
 	if err != nil {
 		return nil, err
@@ -821,7 +1013,30 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err != nil {
 		return nil, err
 	}
-	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, Actor: actor})
+	var kf stepKindFields
+	if in.Body.CallWorkflowID != "" {
+		if kf.CallWorkflow, err = parseUUID(in.Body.CallWorkflowID); err != nil || !kf.CallWorkflow.Valid {
+			return nil, huma.Error422UnprocessableEntity("call_workflow_id must be a uuid")
+		}
+	}
+	if kf.InputMap, err = cleanInputMap(in.Body.InputMap); err != nil {
+		return nil, err
+	}
+	if kf.ListPath, err = cleanListPath(in.Body.ListPath); err != nil {
+		return nil, err
+	}
+	if kf.Concurrency = in.Body.Concurrency; kf.Concurrency != 0 && (kf.Concurrency < 1 || kf.Concurrency > maxConcurrency) {
+		return nil, huma.Error422UnprocessableEntity("concurrency must be from 1 to 4")
+	}
+	if err := checkKindFields(kind, prompt, skill, profile, res, kf, len(answers)); err != nil {
+		return nil, err
+	}
+	if kf.CallWorkflow.Valid {
+		if err := a.checkCallee(ctx, org, kf.CallWorkflow); err != nil {
+			return nil, err
+		}
+	}
+	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Kind: kind, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, stepKindFields: kf, Actor: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "store workflow step", err)
 	}
@@ -841,7 +1056,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, err
 	}
-	for field, null := range map[string]bool{"name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null} {
+	for field, null := range map[string]bool{"name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null} {
 		if null {
 			return nil, huma.Error422UnprocessableEntity(field + " may be left out but not null")
 		}
@@ -859,7 +1074,11 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 		return nil, a.storeErr(ctx, "read workflow step", err)
 	}
 	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor,
-		Resources: resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit)}
+		Resources:      resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit),
+		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency)}}
+	if in.Body.Kind.Sent && in.Body.Kind.Value != cur.Kind {
+		return nil, huma.Error422UnprocessableEntity("a step's kind cannot change (it is " + cur.Kind + "): delete the step and add a new one")
+	}
 	if in.Body.Name.Sent {
 		if c.Name, err = cleanStepName(in.Body.Name.Value); err != nil {
 			return nil, err
@@ -913,6 +1132,43 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 		if c.Resources, err = checkResources(ctx, a.bounds, "the step's", c.Resources.MemoryLimit, c.Resources.MemoryRequest, c.Resources.CPULimit); err != nil {
 			return nil, err
 		}
+	}
+	if in.Body.CallWorkflowID.Sent {
+		c.CallWorkflow = pgtype.UUID{}
+		if !in.Body.CallWorkflowID.Null {
+			if c.CallWorkflow, err = parseUUID(in.Body.CallWorkflowID.Value); err != nil || !c.CallWorkflow.Valid {
+				return nil, huma.Error422UnprocessableEntity("call_workflow_id must be a uuid")
+			}
+			if err := a.checkCallee(ctx, org, c.CallWorkflow); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if in.Body.InputMap.Sent {
+		if c.InputMap, err = cleanInputMap(in.Body.InputMap.Value); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.ListPath.Sent {
+		v := in.Body.ListPath.Value
+		if in.Body.ListPath.Null {
+			v = ""
+		}
+		if c.ListPath, err = cleanListPath(v); err != nil {
+			return nil, err
+		}
+	}
+	if in.Body.Concurrency.Sent {
+		if c.Concurrency = in.Body.Concurrency.Value; c.Concurrency < 1 || c.Concurrency > maxConcurrency {
+			return nil, huma.Error422UnprocessableEntity("concurrency must be from 1 to 4")
+		}
+	}
+	answerCount := len(cur.Answers)
+	if c.SetAnswers {
+		answerCount = len(c.Answers)
+	}
+	if err := checkKindFields(cur.Kind, c.Prompt, c.Skill, c.Profile, c.Resources, c.stepKindFields, answerCount); err != nil {
+		return nil, err
 	}
 	if in.Body.Position.Sent {
 		pos := in.Body.Position.Value
