@@ -55,6 +55,8 @@ const (
 	warnAmbiguousStepRef = "ambiguous_step_ref"
 	warnMissingInput     = "missing_input"
 	warnUndeclaredInput  = "undeclared_input"
+	warnUnknownField     = "unknown_field"
+	warnNotAList         = "not_a_list"
 )
 
 // Step kinds (workflow_steps.kind). An empty kind in the checker is a prompt.
@@ -85,6 +87,9 @@ type graphStep struct {
 	Callee       *graphCallee
 	InputMap     map[string]string
 	ListPath     string
+	// OutputFields are the fields a prompt step declares (IMM-3176); none is
+	// free output, which no reference is checked against.
+	OutputFields []OutputField
 }
 
 // graphLink joins an output of From to To. Answer "" is the Any output; To ""
@@ -93,7 +98,7 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }
@@ -247,6 +252,7 @@ func kindWarnings(steps []graphStep) []GraphWarning {
 				refs = append(refs, rs...)
 			}
 		}
+		out = append(out, fieldWarnings(s, steps, slugs, names)...)
 		seen := map[string]bool{}
 		for _, r := range refs {
 			if r.Kind != refStep || seen[r.Name] {
@@ -404,3 +410,52 @@ func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int) []GraphWar
 }
 
 func quote(s string) string { return "\"" + s + "\"" }
+
+// fieldWarnings are the typed checks of the references of a sub-workflow or
+// for-each step (IMM-3176): a path into the output of a prompt step that
+// declares fields must name a declared field (unknown_field), and a for-each
+// list path must name a list (not_a_list). A step with free output, a step
+// whose slug is ambiguous or missing (reported by the untyped checks), and a
+// path outside output (answer, run_id, ...) are not checked.
+func fieldWarnings(s graphStep, steps []graphStep, slugs map[string]int, mapNames []string) []GraphWarning {
+	bySlug := map[string]graphStep{}
+	for _, st := range steps {
+		if slugs[stepSlugOf(st.Name)] == 1 {
+			bySlug[stepSlugOf(st.Name)] = st
+		}
+	}
+	var out []GraphWarning
+	seen := map[string]bool{}
+	check := func(r templateRef, isList bool) {
+		target, ok := bySlug[r.Name]
+		if r.Kind != refStep || !ok || len(target.OutputFields) == 0 || len(r.Path) < 2 || r.Path[0] != "output" {
+			return
+		}
+		expr := "steps." + r.Name + "." + strings.Join(r.Path, ".")
+		typ, found := outputPathType(target.OutputFields, r.Path[1:])
+		switch {
+		case !found:
+			if !seen[expr] {
+				seen[expr] = true
+				out = append(out, GraphWarning{Kind: warnUnknownField, StepID: s.ID,
+					Message: "step " + quote(s.Name) + " reads " + quote(expr) + ", but " + quote(target.Name) + " does not declare that field"})
+			}
+		case isList && typ != fieldTextList && typ != fieldObjectList:
+			out = append(out, GraphWarning{Kind: warnNotAList, StepID: s.ID,
+				Message: "step " + quote(s.Name) + " runs over " + quote(expr) + ", which is not a list: choose a list field of " + quote(target.Name)})
+		}
+	}
+	if s.Kind == kindForEach && s.ListPath != "" {
+		if r, err := parseListPath(s.ListPath); err == nil {
+			check(r, true)
+		}
+	}
+	for _, n := range mapNames {
+		if rs, err := templateRefs(s.InputMap[n]); err == nil {
+			for _, r := range rs {
+				check(r, false)
+			}
+		}
+	}
+	return out
+}
