@@ -124,7 +124,7 @@ func TestParallelCancelOverPostgres(t *testing.T) {
 	for _, s := range f.fake.stopped {
 		got[s] = true
 	}
-	if !got[launched["B"]] || !got[launched["C"]] || got[launched["A"]] || f.fake.launchCount() != 3 {
+	if !got[launched["B"]] || !got[launched["C"]] || got[launched["A"]] || len(f.fake.launches) != 3 {
 		t.Fatalf("stopped %v, launches %d", f.fake.stopped, len(f.fake.launches))
 	}
 }
