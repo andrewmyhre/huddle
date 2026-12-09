@@ -17,8 +17,7 @@ import (
 // Personal API tokens (IMM-2871). A personal token is a project_tokens row of
 // scope db.TokenScopeUser: it acts as one user (the row's created_by), across
 // every organization and project that user can reach, and is narrowed by the
-// scopes it was minted with (db.PersonalScopeReadSessions and
-// db.PersonalScopeSendMessages).
+// scopes it was minted with (db.PersonalTokenScopes).
 //
 // How the two halves decide a request:
 //
@@ -108,6 +107,19 @@ var personalRoutes = func() map[string]string {
 	add(db.PersonalScopeReadSessions, http.MethodGet, both(ConversationEventsStreamPath)...)
 	add(db.PersonalScopeReadSessions, http.MethodGet, ProjectFilesPath, ProjectFileContentPath, ProjectFileDownloadPath, ProjectFileThumbPath, ProjectFileLinkPath)
 	add(db.PersonalScopeSendMessages, http.MethodPost, both(ConversationMessagesPath)...)
+	// IMM-3079. manage_workflows: an organization's workflows, their steps,
+	// links and inputs, and the step editor's option lists. run_workflows: a
+	// project's workflow list and its runs. The user's own role still decides
+	// every call (Workflow Manager to manage, Workflows: Run in the project to
+	// run). The handlers' refuseToken calls do not apply: a personal token is
+	// never a Token, and its user is the run's started_by.
+	add(db.PersonalScopeManageWorkflows, http.MethodGet, OrganizationWorkflowsPath, OrganizationWorkflowPath, WorkflowStepsPath, WorkflowStepPath, WorkflowStepOptionsPath, WorkflowLinksPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodPost, OrganizationWorkflowsPath, WorkflowStepsPath, WorkflowLinksPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodPatch, OrganizationWorkflowPath, WorkflowStepPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodPut, WorkflowStepsPath+"/layout")
+	add(db.PersonalScopeManageWorkflows, http.MethodDelete, OrganizationWorkflowPath, WorkflowStepPath, WorkflowLinkPath)
+	add(db.PersonalScopeRunWorkflows, http.MethodGet, ProjectWorkflowsPath, ProjectWorkflowRunsPath, ProjectWorkflowRunPath)
+	add(db.PersonalScopeRunWorkflows, http.MethodPost, ProjectWorkflowRunsPath, ProjectWorkflowRunCancelPath)
 	return m
 }()
 
@@ -141,7 +153,7 @@ func (g *guard) personalGate(ctx context.Context, req coreserver.GuardRequest, p
 	if listed {
 		return http.StatusForbidden, "a personal token does not have the " + scope + " scope here"
 	}
-	return http.StatusForbidden, "a personal token does not have access here: it reaches only the session, activity and message routes its scopes open"
+	return http.StatusForbidden, "a personal token does not have access here: it reaches only the routes its scopes open"
 }
 
 // logPersonalUse records one use of a personal token under its user, with

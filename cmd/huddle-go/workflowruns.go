@@ -12,7 +12,7 @@ import (
 // cancels a run, WorkflowRuns: Read lists and reads them. The Contributor and
 // every role that inherits it hold both; the organization-scoped Workflow
 // Manager holds neither (docs/roles.md).
-// No token holds either, and every handler refuses one.
+// No project, organization or install token holds either, and every handler refuses one; a personal token (IMM-3079) is not a token to the handlers and passes with its run_workflows scope.
 var (
 	workflowsRunInProject  = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Run})
 	workflowsReadInProject = server.InProject(server.Permission{Resource: server.Workflows, Verb: server.Read})
@@ -20,8 +20,8 @@ var (
 )
 
 const (
-	workflowRunReadNeeds = " in the project (every member: a Contributor and above); every token is refused."
-	workflowRunNeeds     = " in the project (every member: a Contributor and above); every token is refused."
+	workflowRunReadNeeds = " in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user)."
+	workflowRunNeeds     = " in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user)."
 )
 
 // registerWorkflowRuns registers the workflow run routes.

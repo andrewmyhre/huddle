@@ -587,9 +587,9 @@ user, narrowed by scopes.
 |---|---|
 | Mint, list, revoke, rotate | `POST`/`GET /api/v1/me/tokens`, `DELETE /api/v1/me/tokens/{tokenID}`, `POST /api/v1/me/tokens/{tokenID}/rotate` (Authenticated: any signed-in person, their own tokens only, another user's id is 404; every token, a personal one included, is refused) |
 | In the UI | `/account`, Tokens section (name, scopes, expiry; the secret shown once; list, rotate, revoke) |
-| Scopes, chosen at creation | `read_sessions`: the project list and the activity list, a project's session list, one session, its events and event stream (messages and attachment records are events), and the project files a session shows (list, content, download, thumbnail, the `/files/{projectID}/*` link). `send_messages`: `POST .../sessions/{sessionID}/messages` (and the `/conversations` twin). At least one is required |
+| Scopes, chosen at creation | `read_sessions`: the project list and the activity list, a project's session list, one session, its events and event stream (messages and attachment records are events), and the project files a session shows (list, content, download, thumbnail, the `/files/{projectID}/*` link). `send_messages`: `POST .../sessions/{sessionID}/messages` (and the `/conversations` twin). `manage_workflows` (IMM-3079): an organization's workflow routes (list, read, create, patch, delete), their steps (including the layout `PUT`), links and inputs (inputs are part of the workflow `PATCH`), and the step editor's `workflow-step-options` route. `run_workflows` (IMM-3079): a project's workflow list, starting and cancelling runs, and listing and reading runs. The user's own role still decides each call (Workflow Manager or Owner to manage, `Workflows: Run` or `WorkflowRuns: Read` in the project to run), a run started with the token has the user as `started_by`, and an existing token gains nothing: scopes are fixed at issue, so create or rotate-and-recreate a token to add one. At least one scope is required |
 | Reach | everything the user can see: every organization and project they hold a role in, the personal organization's General project included. No more: it loses access when the user loses membership, and a blocked user's tokens are refused (403) until unblocked |
-| Never | an admin route, token management (any kind), settings, `/me`, starting, stopping, renaming or deleting a session, project or organization writes. These answer 403 whatever roles the user holds |
+| Never | an admin route, token management (any kind), settings, `/me`, starting, stopping, renaming or deleting a session, project or organization writes (other than the workflow routes the two workflow scopes open). These answer 403 whatever roles the user holds |
 | Expiry | required: 30 days when the request names none, in the future, at most 365 days (`db.PersonalTokenMaxLifetime`; 422 otherwise) |
 | Stored | `project_tokens`, role `Custom`, `permissions` holding the scopes, `created_by` the user, no project or organization; names unique per user, revoked ones included; only the secret's SHA-256 |
 | Rotation | as for the other kinds (24 hour grace, once, fresh lifetime, `-N` names), scoped to the user's own tokens |
@@ -632,8 +632,7 @@ the user. A denied route writes an rbac deny line under the user. (No audit
 table rows: the organization and project audit tables name an organization or
 project, and a personal token has neither.)
 
-Reach is pinned by the `personal read_sessions`, `personal send_messages` and
-`personal read_sessions and send_messages` sections of
+Reach is pinned by the `personal ...` sections (one per scope and the combinations) of
 `cmd/huddle-go/testdata/token-reach.golden` (the user there is the install
 Admin and an Owner of an organization, the most a personal token could borrow),
 by `TestPersonalRoutesAreRegisteredRoutes`, and by `server/personal_test.go`

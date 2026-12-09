@@ -92,6 +92,24 @@ describe('personal tokens on /account (IMM-2871)', () => {
 		expect(document.body.textContent).not.toContain(SECRET);
 	});
 
+	it('offers the two workflow scopes with plain descriptions, off by default, and sends them when chosen (IMM-3079)', async () => {
+		list.mockResolvedValue([]);
+		create.mockResolvedValue({ token: { ...live, name: 'flow' }, secret: SECRET });
+		render(PersonalTokens);
+		await screen.findByText('No tokens yet.');
+		const manage = screen.getByRole('checkbox', { name: 'Manage workflows' }) as HTMLInputElement;
+		const run = screen.getByRole('checkbox', { name: 'Run workflows' }) as HTMLInputElement;
+		expect(manage.checked).toBe(false);
+		expect(run.checked).toBe(false);
+		expect(document.body.textContent).toMatch(/List, read, create, change and delete an organization's workflows/);
+		expect(document.body.textContent).toMatch(/start and cancel runs/);
+		await fireEvent.click(manage);
+		await fireEvent.click(run);
+		await fillAndSubmit('flow');
+		await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+		expect([...(create.mock.calls[0][1].scopes ?? [])].sort()).toEqual(['manage_workflows', 'read_sessions', 'run_workflows']);
+	});
+
 	it('cannot be created with no scope or an expiry past a year', async () => {
 		list.mockResolvedValue([]);
 		render(PersonalTokens);

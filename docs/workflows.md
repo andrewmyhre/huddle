@@ -20,7 +20,7 @@ All under `/api/v1/orgs/{orgID}/workflows`. Each needs the permission in the org
 | `PATCH .../{workflowID}` | `patch-workflow` | `Workflows: Patch` |
 | `DELETE .../{workflowID}` (204) | `delete-workflow` | `Workflows: Delete` |
 
-`PATCH` takes `name` and `description`, each kept when omitted; a null or empty `description` clears it, a null `name` is 422. A workflow of another organization is 404 on every route. No token of any kind holds a workflow permission and every handler refuses one.
+`PATCH` takes `name` and `description`, each kept when omitted; a null or empty `description` clears it, a null `name` is 422. A workflow of another organization is 404 on every route. No project, organization or install token holds a workflow permission and every handler refuses one. A personal token (IMM-3079, `docs/project-tokens.md`) is the exception: it is not a token to the handlers, so with the `manage_workflows` scope it reaches the organization workflow, step, link and step-options routes, and with `run_workflows` the project workflow list and run routes. In both cases the user's own role decides each call, and a run it starts or cancels is the user's (`started_by` is the user's subject, not a token name).
 
 ## Who may do what
 
