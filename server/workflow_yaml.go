@@ -1,0 +1,660 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/andrewmyhre/huddle/harness/runtime"
+)
+
+// The workflow YAML format, version 1 (IMM-3081, part of IMM-3080 and ADR 0005
+// section 10). It is the pure half of export and import: ExportWorkflowYAML
+// turns a workflow read from the store into bytes, and ImportWorkflowYAML
+// turns bytes into a validated WorkflowDoc or a list of Problems, each with
+// the YAML path it is about. The routes (IMM-3082) and the UI (IMM-3083)
+// build on it; nothing here touches HTTP or the database.
+//
+// Steps and answers are named by a stable key, never by database id, and a
+// link is the `next` of an answer (or of the step, for the implicit Any
+// output). `next` is one key or a list of keys (a parallel split). A called
+// workflow is named by its name: the importing organization resolves it, the
+// format only keeps the name. Every limit and name rule is the one the create
+// and patch handlers use (workflow_steps.go, workflow_inputs.go,
+// workflow_templates.go); the checks call those functions, so the two cannot
+// drift.
+//
+// Strict: an unknown field is a problem with its path, so a server that does
+// not know a newer addition refuses the file instead of dropping it.
+//
+// Extension points for IMM-3171: step `outputs`, workflow `outputs`, `groups`
+// (with a step's `group`) and the `approval` kind each add an optional field
+// to WorkflowDoc or DocStep, a decode-time schema entry (the strict walker
+// reads the struct tags, so a new tagged field is known automatically) and a
+// check in validateDocStep or validateDoc. A file without them keeps its
+// meaning, so the version stays 1.
+
+// WorkflowYAMLVersion is the only version this code reads and writes.
+const WorkflowYAMLVersion = 1
+
+// WorkflowDoc is a workflow as a YAML document.
+type WorkflowDoc struct {
+	Version     int        `yaml:"version"`
+	Name        string     `yaml:"name"`
+	Description string     `yaml:"description,omitempty"`
+	Inputs      []DocInput `yaml:"inputs,omitempty"`
+	Steps       []DocStep  `yaml:"steps"`
+	_           struct{}   `yaml:"-"`
+}
+
+// DocInput is one declared input (WorkflowDeclaredInput).
+type DocInput struct {
+	Name        string `yaml:"name"`
+	Label       string `yaml:"label"`
+	Required    bool   `yaml:"required,omitempty"`
+	Description string `yaml:"description,omitempty"`
+}
+
+// DocCanvas is a step's place on the canvas.
+type DocCanvas struct {
+	X *float64 `yaml:"x"`
+	Y *float64 `yaml:"y"`
+}
+
+// DocStep is one step. Which fields a kind may set is checkKindFields's rule.
+type DocStep struct {
+	Key  string `yaml:"key"`
+	Name string `yaml:"name"`
+	// Kind is prompt, join, sub_workflow or for_each; absent is prompt.
+	Kind    string     `yaml:"kind,omitempty"`
+	Prompt  string     `yaml:"prompt,omitempty"`
+	Skill   string     `yaml:"skill,omitempty"`
+	Profile string     `yaml:"profile,omitempty"`
+	Canvas  *DocCanvas `yaml:"canvas,omitempty"`
+	// Workflow is the called workflow's name (sub_workflow and for_each).
+	Workflow string `yaml:"workflow,omitempty"`
+	// Inputs is the step's input_map (sub_workflow and for_each).
+	Inputs map[string]string `yaml:"inputs,omitempty"`
+	// List is the for_each's list_path; Concurrency its 1 to 4 (0 is absent).
+	List        string      `yaml:"list,omitempty"`
+	Concurrency *int        `yaml:"concurrency,omitempty"`
+	Answers     []DocAnswer `yaml:"answers,omitempty"`
+	// Next is the link of the implicit Any output.
+	Next *Targets `yaml:"next,omitempty"`
+}
+
+// DocAnswer is one declared answer and its link.
+type DocAnswer struct {
+	Key       string   `yaml:"key"`
+	Label     string   `yaml:"label"`
+	Condition string   `yaml:"condition,omitempty"`
+	Next      *Targets `yaml:"next,omitempty"`
+}
+
+// Targets is where an output links: step keys. A nil *Targets is no link; a
+// non-nil one with no keys is the explicit End link (`next: []`).
+type Targets struct{ Keys []string }
+
+// MarshalYAML writes one key as a scalar and several as a flow list.
+func (t Targets) MarshalYAML() (any, error) {
+	if len(t.Keys) == 1 {
+		return t.Keys[0], nil
+	}
+	n := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+	for _, k := range t.Keys {
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k})
+	}
+	return n, nil
+}
+
+// UnmarshalYAML reads a key or a list of keys.
+func (t *Targets) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.Tag != "!!str" {
+			return nextTypeErr(n)
+		}
+		t.Keys = []string{n.Value}
+	case yaml.SequenceNode:
+		t.Keys = []string{}
+		for _, c := range n.Content {
+			if c.Kind != yaml.ScalarNode || c.Tag != "!!str" {
+				return nextTypeErr(n)
+			}
+			t.Keys = append(t.Keys, c.Value)
+		}
+	default:
+		return nextTypeErr(n)
+	}
+	return nil
+}
+
+// nextTypeErr is a TypeError, so the importer can put a path to its line.
+func nextTypeErr(n *yaml.Node) error {
+	return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: next must be a step key or a list of step keys", n.Line)}}
+}
+
+// Problem is one thing wrong with a file, at a YAML path such as
+// `steps[2].answers[0].next[1]` (empty for the document itself).
+type Problem struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+	// Line is the 1-based line in the file when known, else 0.
+	Line int `json:"line,omitempty"`
+}
+
+func (p Problem) String() string {
+	if p.Path == "" {
+		return p.Message
+	}
+	return p.Path + ": " + p.Message
+}
+
+// docKey is the form of a step or answer key: the step-slug rule, so a key
+// can stand in a `steps.<key>` path.
+var docKey = regexp.MustCompile(`^[a-z0-9_]+$`)
+
+// ---- export ----
+
+// ExportWorkflowYAML writes the workflow w with its steps (each with its
+// answers, in order) and links. callee maps a workflow id to its name, for the
+// steps that call one; the workflow's own name is added, so a recursive call
+// exports by name. Keys come from the step names (slugs, made unique with a
+// numeric suffix) and from the answer labels.
+func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string) ([]byte, error) {
+	names := map[pgtype.UUID]string{w.ID: w.Name}
+	for id, n := range callee {
+		names[id] = n
+	}
+	doc := WorkflowDoc{Version: WorkflowYAMLVersion, Name: w.Name, Description: w.Description}
+	for _, in := range inputsOf(w.Inputs) {
+		doc.Inputs = append(doc.Inputs, DocInput{Name: in.Name, Label: in.Label, Required: in.Required, Description: in.Description})
+	}
+
+	keys := map[pgtype.UUID]string{}
+	used := map[string]bool{}
+	for _, s := range steps {
+		keys[s.ID] = uniqueKey(stepSlugOf(s.Name), "step", maxStepName, used)
+	}
+	// out[from][answer] are the targets in link order; the Any output is the
+	// invalid answer id.
+	type output struct{ from, answer pgtype.UUID }
+	out := map[output]*Targets{}
+	for _, l := range links {
+		o := output{l.FromStepID, l.AnswerID}
+		to := ""
+		if l.ToStepID.Valid {
+			// A target that is not among the steps cannot be named: skip the link.
+			k, ok := keys[l.ToStepID]
+			if !ok {
+				continue
+			}
+			to = k
+		}
+		t := out[o]
+		if t == nil {
+			t = &Targets{Keys: []string{}}
+			out[o] = t
+		}
+		if to != "" {
+			t.Keys = append(t.Keys, to)
+		}
+	}
+
+	for _, s := range steps {
+		d := DocStep{Key: keys[s.ID], Name: s.Name, Prompt: s.Prompt, Skill: s.SkillName, Profile: s.ProfileName}
+		if s.Kind != "" && s.Kind != kindPrompt {
+			d.Kind = s.Kind
+		}
+		if s.CanvasX.Valid && s.CanvasY.Valid {
+			x, y := s.CanvasX.Float64, s.CanvasY.Float64
+			d.Canvas = &DocCanvas{X: &x, Y: &y}
+		}
+		if s.Kind == kindSubWorkflow || s.Kind == kindForEach {
+			d.Workflow = names[s.CallWorkflowID]
+			d.Inputs = inputMapOf(s.InputMap)
+			if len(d.Inputs) == 0 {
+				d.Inputs = nil
+			}
+		}
+		if s.Kind == kindForEach {
+			d.List = s.ListPath
+			if c := int(s.Concurrency); c > 1 {
+				d.Concurrency = &c
+			}
+		}
+		akeys := map[string]bool{}
+		for _, a := range s.Answers {
+			d.Answers = append(d.Answers, DocAnswer{
+				Key: uniqueKey(stepSlugOf(a.Label), "answer", maxStepAnswerLen, akeys), Label: a.Label, Condition: a.Condition,
+				Next: out[output{s.ID, a.ID}],
+			})
+		}
+		d.Next = out[output{s.ID, pgtype.UUID{}}]
+		doc.Steps = append(doc.Steps, d)
+	}
+	return marshalDoc(doc)
+}
+
+// uniqueKey returns slug, or fallback when it is empty, cut to max characters,
+// with _2, _3 added (the base cut so the whole stays within max) until it is
+// not in used, and records it.
+func uniqueKey(slug, fallback string, max int, used map[string]bool) string {
+	if slug == "" {
+		slug = fallback
+	}
+	if len(slug) > max {
+		slug = slug[:max]
+	}
+	k := slug
+	for i := 2; used[k]; i++ {
+		suffix := "_" + strconv.Itoa(i)
+		base := slug
+		if len(base)+len(suffix) > max {
+			base = base[:max-len(suffix)]
+		}
+		k = base + suffix
+	}
+	used[k] = true
+	return k
+}
+
+// marshalDoc writes a document with two-space indentation.
+func marshalDoc(doc WorkflowDoc) ([]byte, error) {
+	// Leave out what a reader may omit: a prompt kind, and a concurrency of 1.
+	doc.Steps = append([]DocStep(nil), doc.Steps...)
+	for i := range doc.Steps {
+		if doc.Steps[i].Kind == kindPrompt {
+			doc.Steps[i].Kind = ""
+		}
+		if c := doc.Steps[i].Concurrency; c != nil && *c == 1 {
+			doc.Steps[i].Concurrency = nil
+		}
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ---- import ----
+
+// maxWorkflowYAMLBytes bounds a file before it is parsed.
+const maxWorkflowYAMLBytes = 2 << 20
+
+// ImportWorkflowYAML parses and validates a file. On success the problems are
+// nil and the document is normalized (trimmed names, kind set, for_each
+// concurrency filled in). On failure the document is nil and every problem
+// found is returned, in file order where the check allows.
+func ImportWorkflowYAML(data []byte) (*WorkflowDoc, []Problem) {
+	if len(data) > maxWorkflowYAMLBytes {
+		return nil, []Problem{{Message: "the file is larger than 2 MiB"}}
+	}
+	var root yaml.Node
+	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&root); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, []Problem{{Message: "the file is empty"}}
+		}
+		if strings.Contains(err.Error(), "alias") {
+			return nil, []Problem{{Message: "the file uses too many YAML aliases or anchors (" + trimLine(err.Error()) + ")"}}
+		}
+		return nil, []Problem{{Message: "not valid YAML: " + trimLine(err.Error())}}
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
+		return nil, []Problem{{Message: "the document must be a mapping with version, name and steps", Line: root.Line}}
+	}
+	var probs []Problem
+	lines := map[int]string{}
+	walkSchema(root.Content[0], reflect.TypeOf(WorkflowDoc{}), "", lines, &probs)
+	if len(probs) > 0 {
+		return nil, probs
+	}
+	var doc WorkflowDoc
+	if err := root.Content[0].Decode(&doc); err != nil {
+		var te *yaml.TypeError
+		if errors.As(err, &te) {
+			for _, m := range te.Errors {
+				probs = append(probs, typeProblem(m, lines))
+			}
+		} else {
+			probs = append(probs, Problem{Message: err.Error()})
+		}
+		return nil, probs
+	}
+	probs = validateDoc(&doc)
+	if len(probs) > 0 {
+		return nil, probs
+	}
+	return &doc, nil
+}
+
+var lineRE = regexp.MustCompile(`^line (\d+): `)
+
+func trimLine(m string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(m, "yaml: "), "line ")
+}
+
+// typeProblem turns a yaml TypeError message ("line 4: cannot unmarshal ...")
+// into a Problem, finding the path from the line.
+func typeProblem(m string, lines map[int]string) Problem {
+	p := Problem{Message: m}
+	if sub := lineRE.FindStringSubmatch(m); sub != nil {
+		p.Line, _ = strconv.Atoi(sub[1])
+		p.Message = m[len(sub[0]):]
+		p.Path = lines[p.Line]
+	}
+	return p
+}
+
+// walkSchema records the path of every node by line and reports each mapping
+// key that the struct type t has no yaml field for. It follows pointers,
+// slices and structs; a map[string]string is free-form.
+func walkSchema(n *yaml.Node, t reflect.Type, path string, lines map[int]string, probs *[]Problem) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	lines[n.Line] = path
+	switch {
+	case t.Kind() == reflect.Struct && n.Kind == yaml.MappingNode:
+		fields := map[string]reflect.Type{}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			tag := strings.Split(f.Tag.Get("yaml"), ",")[0]
+			if tag == "-" || !f.IsExported() {
+				continue
+			}
+			if tag == "" {
+				tag = strings.ToLower(f.Name)
+			}
+			fields[tag] = f.Type
+		}
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			child := k.Value
+			if path != "" {
+				child = path + "." + k.Value
+			}
+			ft, ok := fields[k.Value]
+			switch {
+			case !ok:
+				*probs = append(*probs, Problem{Path: child, Message: "unknown field " + quote(k.Value), Line: k.Line})
+			case seen[k.Value]:
+				*probs = append(*probs, Problem{Path: child, Message: "field " + quote(k.Value) + " is given twice", Line: k.Line})
+			case v.Kind == yaml.ScalarNode && v.Tag == "!!null" && ft == reflect.TypeOf((*Targets)(nil)):
+				*probs = append(*probs, Problem{Path: child, Message: "next must be a step key or a list of step keys, not null (leave it out for no link, or write [] for End)", Line: v.Line})
+			default:
+				walkSchema(v, ft, child, lines, probs)
+			}
+			seen[k.Value] = true
+		}
+	case t.Kind() == reflect.Slice && n.Kind == yaml.SequenceNode && t != reflect.TypeOf(Targets{}.Keys):
+		for i, c := range n.Content {
+			walkSchema(c, t.Elem(), fmt.Sprintf("%s[%d]", path, i), lines, probs)
+		}
+	}
+}
+
+// problems collects the checks of one document.
+type problems struct{ list []Problem }
+
+func (p *problems) add(path, msg string) { p.list = append(p.list, Problem{Path: path, Message: msg}) }
+
+// addErr records the message of a clean* function's error.
+func (p *problems) addErr(path string, err error) { p.add(path, err.Error()) }
+
+func validateDoc(d *WorkflowDoc) []Problem {
+	var p problems
+	switch {
+	case d.Version == 0:
+		p.add("version", "version is required (the only version is 1)")
+	case d.Version != WorkflowYAMLVersion:
+		p.add("version", fmt.Sprintf("version %d is not supported (the only version is 1)", d.Version))
+	}
+	if name, err := cleanWorkflowName(d.Name); err != nil {
+		p.addErr("name", err)
+	} else {
+		d.Name = name
+	}
+	if desc, err := cleanWorkflowDescription(d.Description); err != nil {
+		p.addErr("description", err)
+	} else {
+		d.Description = desc
+	}
+	validateDocInputs(d, &p)
+
+	keys := map[string]int{}
+	names := map[string]int{}
+	for i := range d.Steps {
+		s, at := &d.Steps[i], fmt.Sprintf("steps[%d]", i)
+		switch {
+		case s.Key == "":
+			p.add(at+".key", "key is required")
+		case len(s.Key) > maxStepName || !docKey.MatchString(s.Key):
+			p.add(at+".key", "key must be lowercase letters, digits and underscores, at most 100 characters")
+		default:
+			if j, dup := keys[s.Key]; dup {
+				p.add(at+".key", fmt.Sprintf("key %s is also the key of steps[%d]", quote(s.Key), j))
+			}
+			keys[s.Key] = i
+		}
+		if name, err := cleanStepName(s.Name); err == nil {
+			if j, dup := names[strings.ToLower(name)]; dup {
+				p.add(at+".name", fmt.Sprintf("name %s is also the name of steps[%d] (names are compared ignoring case)", quote(name), j))
+			}
+			names[strings.ToLower(name)] = i
+		}
+	}
+	for i := range d.Steps {
+		validateDocStep(&d.Steps[i], fmt.Sprintf("steps[%d]", i), keys, &p)
+	}
+	return p.list
+}
+
+// validateDocInputs checks the declared inputs with cleanWorkflowInputs, one
+// at a time so a problem has its own path.
+func validateDocInputs(d *WorkflowDoc, p *problems) {
+	if len(d.Inputs) > maxWorkflowInputs {
+		p.add("inputs", fmt.Sprintf("a workflow takes at most %d inputs", maxWorkflowInputs))
+	}
+	seen := map[string]int{}
+	for i, in := range d.Inputs {
+		at := fmt.Sprintf("inputs[%d]", i)
+		clean, err := cleanWorkflowInputs([]WorkflowDeclaredInputIn{{Name: in.Name, Label: in.Label, Required: in.Required, Description: in.Description}})
+		if err != nil {
+			msg := strings.TrimPrefix(err.Error(), "inputs[0]: ")
+			field := ""
+			for _, f := range []string{"name", "label", "description"} {
+				if strings.HasPrefix(msg, f+" ") {
+					field = "." + f
+				}
+			}
+			p.add(at+field, msg)
+			continue
+		}
+		if j, dup := seen[in.Name]; dup {
+			p.add(at+".name", fmt.Sprintf("name %s is also the name of inputs[%d]", quote(in.Name), j))
+		}
+		seen[in.Name] = i
+		d.Inputs[i] = DocInput{Name: clean[0].Name, Label: clean[0].Label, Required: clean[0].Required, Description: clean[0].Description}
+	}
+}
+
+// kindFieldPaths maps what checkKindFields says a kind lacks to its YAML field.
+var kindFieldPaths = []struct{ what, field string }{
+	{"has no prompt", "prompt"}, {"has no skill", "skill"}, {"has no profile", "profile"},
+	{"has no called workflow", "workflow"}, {"has no input_map", "inputs"},
+	{"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
+}
+
+func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
+	kind := s.Kind
+	if kind == "" {
+		kind = kindPrompt
+	}
+	if !stepKinds[kind] {
+		p.add(at+".kind", "kind must be prompt, join, sub_workflow or for_each (or absent for prompt)")
+		kind = kindPrompt
+	}
+	s.Kind = kind
+	if name, err := cleanStepName(s.Name); err != nil {
+		p.addErr(at+".name", err)
+	} else {
+		s.Name = name
+	}
+	if v, err := cleanStepPrompt(s.Prompt); err != nil {
+		p.addErr(at+".prompt", err)
+	} else {
+		s.Prompt = v
+	}
+	if v, err := cleanStepSkill(s.Skill); err != nil {
+		p.addErr(at+".skill", err)
+	} else {
+		s.Skill = v
+	}
+	if v, err := cleanStepProfile(s.Profile); err != nil {
+		p.addErr(at+".profile", err)
+	} else {
+		s.Profile = v
+	}
+	if c := s.Canvas; c != nil {
+		for _, f := range []struct {
+			name string
+			v    *float64
+		}{{"x", c.X}, {"y", c.Y}} {
+			switch {
+			case f.v == nil:
+				p.add(at+".canvas."+f.name, f.name+" is required in a canvas")
+			case math.IsNaN(*f.v) || math.Abs(*f.v) > maxCanvas:
+				p.add(at+".canvas."+f.name, fmt.Sprintf("%s must be between -%d and %d", f.name, maxCanvas, maxCanvas))
+			}
+		}
+	}
+
+	// The called workflow is a name here; whether it exists is the importer's.
+	kf := stepKindFields{}
+	if w := strings.TrimSpace(s.Workflow); w != "" {
+		// Set even when the name is bad, so the kind check does not say it again.
+		kf.CallWorkflow = pgtype.UUID{Valid: true}
+		if name, err := cleanWorkflowName(w); err != nil {
+			p.addErr(at+".workflow", err)
+		} else {
+			s.Workflow = name
+		}
+	}
+	if len(s.Inputs) > 0 {
+		if m, err := cleanInputMap(s.Inputs); err != nil {
+			p.addErr(at+".inputs", err)
+		} else {
+			s.Inputs, kf.InputMap = m, m
+		}
+	}
+	if l, err := cleanListPath(s.List); err != nil {
+		p.addErr(at+".list", err)
+	} else {
+		s.List, kf.ListPath = l, l
+	}
+	if c := s.Concurrency; c != nil {
+		if *c < 1 || *c > maxConcurrency {
+			p.add(at+".concurrency", fmt.Sprintf("concurrency must be 1 to %d", maxConcurrency))
+		} else {
+			kf.Concurrency = *c
+		}
+	}
+	if err := checkKindFields(kind, s.Prompt, s.Skill, s.Profile, runtime.Resources{}, kf, len(s.Answers)); err != nil {
+		msg, path := err.Error(), at
+		for _, f := range kindFieldPaths {
+			if strings.Contains(msg, f.what) {
+				path = at + "." + f.field
+			}
+		}
+		p.add(path, msg)
+	}
+	if kind == kindForEach && s.Concurrency == nil {
+		one := 1
+		s.Concurrency = &one
+	}
+
+	answerKeys, labels := map[string]int{}, map[string]int{}
+	if len(s.Answers) > maxStepAnswers {
+		p.add(at+".answers", fmt.Sprintf("a step may declare at most %d answers", maxStepAnswers))
+	}
+	for j := range s.Answers {
+		a, aat := &s.Answers[j], fmt.Sprintf("%s.answers[%d]", at, j)
+		switch {
+		case a.Key == "":
+			p.add(aat+".key", "key is required")
+		case len(a.Key) > maxStepAnswerLen || !docKey.MatchString(a.Key):
+			p.add(aat+".key", "key must be lowercase letters, digits and underscores, at most 50 characters")
+		default:
+			if k, dup := answerKeys[a.Key]; dup {
+				p.add(aat+".key", fmt.Sprintf("key %s is also the key of answers[%d]", quote(a.Key), k))
+			}
+			answerKeys[a.Key] = j
+		}
+		clean, err := cleanStepAnswers([]AnswerInput{{Label: a.Label, Condition: sentCondition(a.Condition)}}, false)
+		if err != nil {
+			field := ".label"
+			if strings.Contains(err.Error(), "condition") {
+				field = ".condition"
+			}
+			p.addErr(aat+field, err)
+		} else {
+			a.Label, a.Condition = clean[0].Label, *clean[0].Condition
+			if k, dup := labels[strings.ToLower(a.Label)]; dup {
+				p.add(aat+".label", fmt.Sprintf("label %s is also the label of answers[%d] (labels are compared ignoring case)", quote(a.Label), k))
+			}
+			labels[strings.ToLower(a.Label)] = j
+		}
+		checkTargets(a.Next, aat+".next", keys, p)
+	}
+	checkTargets(s.Next, at+".next", keys, p)
+}
+
+// sentCondition is a condition as cleanStepAnswers takes it: always sent.
+func sentCondition(c string) OmittableNullable[string] {
+	return OmittableNullable[string]{Sent: true, Value: c}
+}
+
+// checkTargets checks one output's link: every key names a step, none twice,
+// at most maxLinksPerOutput.
+func checkTargets(t *Targets, at string, keys map[string]int, p *problems) {
+	if t == nil {
+		return
+	}
+	if len(t.Keys) > maxLinksPerOutput {
+		p.add(at, fmt.Sprintf("an output holds at most %d links", maxLinksPerOutput))
+	}
+	seen := map[string]bool{}
+	for k, key := range t.Keys {
+		kat := at
+		if len(t.Keys) != 1 {
+			kat = fmt.Sprintf("%s[%d]", at, k)
+		}
+		switch {
+		case !hasKey(keys, key):
+			p.add(kat, "next names "+quote(key)+", which is not the key of a step")
+		case seen[key]:
+			p.add(kat, "the output already links to "+quote(key))
+		}
+		seen[key] = true
+	}
+}
+
+func hasKey(keys map[string]int, k string) bool { _, ok := keys[k]; return ok }
