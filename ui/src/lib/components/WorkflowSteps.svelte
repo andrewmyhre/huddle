@@ -6,6 +6,8 @@
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import StepOutputs from './StepOutputs.svelte';
+	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import PromptField from './PromptField.svelte';
 	import { promptSuggestions } from '$lib/promptPlaceholders';
 	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
@@ -89,6 +91,7 @@
 	let answers: { id?: string; label: string; condition: string }[] = $state([]);
 	let skill = $state('');
 	let profile = $state('');
+	let outputRows: FieldRow[] = $state([]);
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -185,6 +188,7 @@
 		answers = (s?.answers ?? []).map((a) => ({ id: a.id, label: a.label, condition: a.condition ?? '' }));
 		skill = s?.skill ?? '';
 		profile = s?.profile ?? '';
+		outputRows = toRows(s?.output_fields);
 		limits = { memory_limit: s?.memory_limit ?? '', memory_request: s?.memory_request ?? '', cpu_limit: s?.cpu_limit ?? '' };
 		form = { id: s?.id ?? null };
 		await tick();
@@ -209,8 +213,10 @@
 			return;
 		}
 		// A blank row is an answer not yet written: leave it out rather than refuse the whole step.
-		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim() };
-		const limitsProblem = validateResourceLimits(limits, limitsCeiling);
+		const declared = toFields(outputRows);
+		const was0 = steps.find((x) => x.id === form?.id);
+		const body = { name: name.trim(), prompt, answers: answers.map((a) => ({ ...(a.id ? { id: a.id } : {}), label: a.label.trim(), condition: a.condition.trim() })).filter((a) => a.label !== ''), skill: skill.trim(), profile: profile.trim(), ...(declared.length > 0 || was0?.output_fields?.length ? { output_fields: declared } : {}) };
+		const limitsProblem = validateResourceLimits(limits, limitsCeiling) ?? outputsProblem(outputRows);
 		if (limitsProblem) {
 			formError = limitsProblem;
 			return;
@@ -440,6 +446,8 @@
 				</div>
 
 				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} bind:ceiling={limitsCeiling} />
+
+				<StepOutputs idPrefix="step" bind:rows={outputRows} disabled={busy} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">
