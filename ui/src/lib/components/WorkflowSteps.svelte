@@ -10,6 +10,8 @@
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
+	import StepOutputs from './StepOutputs.svelte';
+	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import PromptField from './PromptField.svelte';
 	import { promptSuggestions } from '$lib/promptPlaceholders';
 	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
@@ -97,6 +99,7 @@
 	let inputMap: Record<string, string> = $state({});
 	let listPath = $state('');
 	let concurrency = $state(1);
+	let outputRows: FieldRow[] = $state([]);
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -238,6 +241,7 @@
 		inputMap = { ...(s?.input_map ?? {}) };
 		listPath = s?.list_path ?? '';
 		concurrency = s?.concurrency ?? 1;
+		outputRows = toRows(s?.output_fields);
 		limits = { memory_limit: s?.memory_limit ?? '', memory_request: s?.memory_request ?? '', cpu_limit: s?.cpu_limit ?? '' };
 		form = { id: s?.id ?? null };
 		await tick();
@@ -267,12 +271,14 @@
 		const map = Object.fromEntries(Object.entries(inputMap).filter(([, v]) => v.trim() !== ''));
 		const adding = form.id === null;
 		const call = { call_workflow_id: callID === '' ? (adding ? undefined : null) : callID, input_map: map };
+		const declared = toFields(outputRows);
+		const was0 = steps.find((x) => x.id === form?.id);
 		const body: Record<string, unknown> = { name: name.trim() };
 		if (adding && kind !== 'prompt') body.kind = kind;
-		if (kind === 'prompt') Object.assign(body, { prompt, answers: answerBody, skill: skill.trim(), profile: profile.trim() });
+		if (kind === 'prompt') Object.assign(body, { prompt, answers: answerBody, skill: skill.trim(), profile: profile.trim(), ...(declared.length > 0 || was0?.output_fields?.length ? { output_fields: declared } : {}) });
 		if (kind === 'sub_workflow') Object.assign(body, { answers: answerBody, ...call });
 		if (kind === 'for_each') Object.assign(body, { ...call, list_path: listPath.trim(), concurrency });
-		const limitsProblem = kind === 'prompt' ? validateResourceLimits(limits, limitsCeiling) : null;
+		const limitsProblem = kind === 'prompt' ? (validateResourceLimits(limits, limitsCeiling) ?? outputsProblem(outputRows)) : null;
 		if (limitsProblem) {
 			formError = limitsProblem;
 			return;
@@ -546,6 +552,8 @@
 
 				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} bind:ceiling={limitsCeiling} />
 				{/if}
+
+				<StepOutputs idPrefix="step" bind:rows={outputRows} disabled={busy} />
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">
