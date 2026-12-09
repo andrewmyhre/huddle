@@ -33,6 +33,8 @@ const (
 	maxOutputFieldName  = 40
 	maxOutputFieldLabel = 100
 	maxOutputFieldDesc  = 500
+	// maxOutputFieldsBytes is the most a declaration may take as JSON.
+	maxOutputFieldsBytes = 60000
 )
 
 var outputFieldName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -142,6 +144,10 @@ func cleanOutputFields(in []OutputField) ([]OutputField, error) {
 		}
 		out = append(out, c)
 	}
+	// The table holds 64 KiB (pg_column_size); stay well under it so the write is a 422, not a 500.
+	if b, _ := json.Marshal(out); len(b) > maxOutputFieldsBytes {
+		return nil, huma.Error422UnprocessableEntity("the output declaration is too large: shorten the labels and descriptions or declare fewer fields")
+	}
 	return out, nil
 }
 
@@ -241,7 +247,7 @@ func checkValue(typ string, raw json.RawMessage, subs []OutputSubField) string {
 			return "must be text"
 		}
 	case fieldNumber:
-		var n json.Number
+		var n float64 // overflowing float64 (1e999) is an error here
 		if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) || json.Unmarshal(raw, &n) != nil {
 			return "must be a number"
 		}

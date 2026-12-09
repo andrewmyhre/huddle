@@ -806,6 +806,21 @@ describe('step outputs (IMM-3176)', () => {
 		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([{ name: 'a', label: 'Alpha', type: 'text', description: '' }]);
 	});
 
+	it('edits an item field description and refuses to drop a saved field whose label was cleared', async () => {
+		const reg = stub({ list: vi.fn(async () => [step({ output_fields: [{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [{ name: 'id', label: 'Id', type: 'text', description: '' }] }] })]) });
+		mount(true);
+		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /Edit/ }));
+		await fireEvent.input(field('Output 1 item field 1 description'), { target: { value: 'The issue id' } });
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: '' } });
+		await submit();
+		expect((await screen.findByRole('alert')).textContent).toContain('a label');
+		expect(reg.patch).not.toHaveBeenCalled();
+		await fireEvent.input(field('Output 1 item field 1 label'), { target: { value: 'Id' } });
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledTimes(1));
+		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields[0].fields).toEqual([{ name: 'id', label: 'Id', type: 'text', description: 'The issue id' }]);
+	});
+
 	it('clears the declaration with an empty list when every row is removed', async () => {
 		const reg = stub({ list: vi.fn(async () => [step({ output_fields: [{ name: 'a', label: 'A', type: 'text', description: '' }] })]) });
 		mount(true);

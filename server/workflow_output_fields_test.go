@@ -63,6 +63,7 @@ func TestValidateOutput(t *testing.T) {
 		{"missing field", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":[]}}`, "output field `leaves` is missing"},
 		{"null field", `{"answer":"A","output":{"title":null,"count":1,"ready":true,"issue_ids":[],"leaves":[]}}`, "output field `title` must be text"},
 		{"text given a number", `{"answer":"A","output":{"title":5,"count":1,"ready":true,"issue_ids":[],"leaves":[]}}`, "output field `title` must be text"},
+		{"number overflowing float64", `{"answer":"A","output":{"title":"","count":1e999,"ready":true,"issue_ids":[],"leaves":[]}}`, "output field `count` must be a number"},
 		{"number given text", `{"answer":"A","output":{"title":"","count":"3","ready":true,"issue_ids":[],"leaves":[]}}`, "output field `count` must be a number"},
 		{"yes_no given text", `{"answer":"A","output":{"title":"","count":1,"ready":"yes","issue_ids":[],"leaves":[]}}`, "output field `ready` must be yes or no"},
 		{"list given text", `{"answer":"A","output":{"title":"","count":1,"ready":true,"issue_ids":"a","leaves":[]}}`, "output field `issue_ids` must be a list of text"},
@@ -161,6 +162,14 @@ func TestCleanOutputFields(t *testing.T) {
 	bad("object list with no fields", []OutputField{objList("a")})
 	bad("list of objects in a list of objects", []OutputField{objList("a", sub("b", fieldObjectList))})
 	bad("duplicate nested", []OutputField{objList("a", sub("b", fieldText), sub("b", fieldText))})
+	big := make([]OutputField, 20)
+	for i := range big {
+		big[i] = OutputField{Name: "f" + strings.Repeat("a", i), Label: strings.Repeat("l", 100), Type: fieldObjectList, Description: strings.Repeat("d", 500)}
+		for j := 0; j < 20; j++ {
+			big[i].Fields = append(big[i].Fields, OutputSubField{Name: "s" + strings.Repeat("b", j), Label: strings.Repeat("l", 100), Type: fieldText, Description: strings.Repeat("d", 500)})
+		}
+	}
+	bad("a declaration over 60000 bytes", big)
 	bad("nested bad type", []OutputField{objList("a", sub("b", "date"))})
 }
 

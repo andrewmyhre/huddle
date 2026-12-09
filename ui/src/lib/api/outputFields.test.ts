@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nameFromLabel, newFieldRow, outputsProblem, toFields, toRows } from './outputFields';
+import { nameFromLabel, newFieldRow, outputsProblem, previewNames, toFields, toRows } from './outputFields';
 
 describe('output field names', () => {
 	it('are made from the label', () => {
@@ -26,5 +26,18 @@ describe('output field names', () => {
 		expect(toFields([blank, list]).map((f) => f.name)).toEqual(['leaves']);
 		expect(outputsProblem([blank, list])).toContain('Leaves');
 		expect(outputsProblem([blank])).toBeNull();
+	});
+	it('never silently delete a saved row whose label was cleared, and preview the names it saves', () => {
+		const rows = toRows([{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [{ name: 'id', label: 'Id', type: 'text', description: '' }] }]);
+		rows[0].fields[0].label = '';
+		expect(outputsProblem(rows)).toContain('id');
+		rows[0].fields[0].label = 'Id';
+		rows[0].label = ' ';
+		expect(outputsProblem(rows)).toContain('leaves');
+		const blank = newFieldRow();
+		const fresh = newFieldRow();
+		fresh.label = 'Leaves';
+		expect(previewNames([blank, fresh])).toEqual(['', 'leaves']);
+		expect(previewNames([blank, fresh])[1]).toBe(toFields([blank, fresh])[0].name);
 	});
 });

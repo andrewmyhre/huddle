@@ -76,10 +76,14 @@ function uniqueName(base: string, taken: Set<string>): string {
 	}
 }
 
-/** Names for a list of rows: a saved row keeps its name, a new one takes one from its label that no other row has. */
+/** A row is kept when it has a label, or was saved: clearing a saved row's label is a mistake to report, never a silent delete. */
+const kept = <T extends SubRow>(r: T) => r.saved || r.label.trim() !== '';
+
+/** Names for the rows that are kept (the others get ""): a saved row keeps its name, a new one takes one from its label that no other row has. */
 function namesOf<T extends SubRow>(rows: T[]): string[] {
 	const taken = new Set(rows.filter((r) => r.saved).map((r) => r.name));
 	return rows.map((r) => {
+		if (!kept(r)) return '';
 		if (r.saved) return r.name;
 		const n = uniqueName(nameFromLabel(r.label), taken);
 		taken.add(n);
@@ -87,33 +91,39 @@ function namesOf<T extends SubRow>(rows: T[]): string[] {
 	});
 }
 
-/** The name a row will be saved under, for showing it before saving. */
+/** The name each row will be saved under, aligned with the rows ("" for a row that is left out), for showing before saving. */
 export function previewNames<T extends SubRow>(rows: T[]): string[] {
 	return namesOf(rows);
 }
 
-/** The declaration to send. A row with no label is a field not yet written, left out. */
+/** The declaration to send. A new row with no label is a field not yet written, left out. */
 export function toFields(rows: FieldRow[]): OutputField[] {
-	const live = rows.filter((r) => r.label.trim() !== '');
-	const names = namesOf(live);
-	return live.map((r, i) => {
+	const names = namesOf(rows);
+	const out: OutputField[] = [];
+	rows.forEach((r, i) => {
+		if (!kept(r)) return;
 		const f: OutputField = { name: names[i], label: r.label.trim(), type: r.type as OutputField['type'], description: r.description.trim() };
 		if (r.type === 'object_list') {
-			const subs = r.fields.filter((s) => s.label.trim() !== '');
-			const subNames = namesOf(subs);
-			f.fields = subs.map((s, j) => ({ name: subNames[j], label: s.label.trim(), type: s.type as OutputSubField['type'], description: s.description.trim() }));
+			const subNames = namesOf(r.fields);
+			f.fields = [];
+			r.fields.forEach((s, j) => {
+				if (kept(s)) f.fields!.push({ name: subNames[j], label: s.label.trim(), type: s.type as OutputSubField['type'], description: s.description.trim() });
+			});
 		}
-		return f;
+		out.push(f);
 	});
+	return out;
 }
 
 /** A reason the rows cannot be saved, in the person's words, or null. */
 export function outputsProblem(rows: FieldRow[]): string | null {
 	for (const r of rows) {
+		if (r.saved && r.label.trim() === '') return `Give the output ${r.name} a label, or remove it.`;
 		if (r.label.trim() === '') continue;
-		if (r.type === 'object_list' && r.fields.every((s) => s.label.trim() === '')) {
-			return `Give the list of objects “${r.label.trim()}” at least one field for its items, or change its type.`;
-		}
+		if (r.type !== 'object_list') continue;
+		const sub = r.fields.find((s) => s.saved && s.label.trim() === '');
+		if (sub) return `Give the field ${sub.name} of “${r.label.trim()}” a label, or remove it.`;
+		if (r.fields.every((s) => !kept(s))) return `Give the list of objects “${r.label.trim()}” at least one field for its items, or change its type.`;
 	}
 	return null;
 }

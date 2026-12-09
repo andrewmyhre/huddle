@@ -33,9 +33,11 @@
 	}
 	function addSub(r: FieldRow) {
 		r.fields = [...r.fields, newSubRow()];
+		say(`Item field ${r.fields.length} added.`);
 	}
 	function removeSub(r: FieldRow, i: number) {
 		r.fields = r.fields.filter((_, j) => j !== i);
+		say(`Item field ${i + 1} of the output removed.`);
 	}
 	function moveSub(r: FieldRow, i: number, d: -1 | 1) {
 		const j = i + d;
@@ -43,6 +45,7 @@
 		const next = [...r.fields];
 		[next[i], next[j]] = [next[j], next[i]];
 		r.fields = next;
+		say(`Item field moved to place ${j + 1} of ${r.fields.length}.`);
 	}
 	function typeChanged(r: FieldRow, type: string) {
 		r.type = type;
@@ -75,7 +78,7 @@
 				<span class="lab">What it holds (optional, the agent reads it)</span>
 				<input type="text" aria-label="Output {i + 1} description" bind:value={r.description} {disabled} maxlength="500" autocomplete="off" />
 			</label>
-			{#if r.label.trim() !== ''}<p class="name">Later steps read it as <code>output.{names[i]}</code></p>{/if}
+			{#if names[i] !== ''}<p class="name">Later steps read it as <code>output.{names[i]}</code></p>{/if}
 			{#if r.type === 'object_list'}
 				<div class="subs" role="group" aria-label="Fields of each item of output {i + 1}">
 					<p class="note">Each item of the list has these fields.</p>
@@ -90,6 +93,10 @@
 								<select aria-label="Output {i + 1} item field {j + 1} type" value={s.type} onchange={(e) => (s.type = e.currentTarget.value)} {disabled}>
 									{#each SUB_FIELD_TYPES as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
 								</select>
+							</label>
+							<label class="grow">
+								<span class="lab">What it holds (optional)</span>
+								<input type="text" aria-label="Output {i + 1} item field {j + 1} description" bind:value={s.description} {disabled} maxlength="500" autocomplete="off" />
 							</label>
 							<div class="actions">
 								<button type="button" class="button" {disabled} aria-label="Move item field {j + 1} of output {i + 1} up" onclick={() => moveSub(r, j, -1)}>Up</button>
