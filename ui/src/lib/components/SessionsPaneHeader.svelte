@@ -13,6 +13,10 @@
 	import type { SessionSelection } from '$lib/sessionSelection.svelte';
 	import { newSessionHref, type DashboardSession } from '$lib/sessions';
 	import { newSessionAsk } from '$lib/sessionsStore.svelte';
+	import type { ProjectWorkflow, WorkflowRunDetail } from '$lib/api/workflowRuns';
+	import { projectWorkflowsHref } from '$lib/routing';
+	import RunWorkflowDialog, { type RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
+	import WorkflowRunForm from '$lib/components/WorkflowRunForm.svelte';
 	import BulkActions from '$lib/components/BulkActions.svelte';
 	import TupleFilter, { type ValueOption } from '$lib/components/TupleFilter.svelte';
 
@@ -43,6 +47,7 @@
 		counts,
 		selection,
 		perms,
+		runnable = [],
 		onbulkdone,
 		onpanelchange
 	}: {
@@ -61,6 +66,8 @@
 		counts?: Partial<Record<Chip, number>>;
 		selection: SessionSelection;
 		perms: BulkPermissions;
+		/** The projects where the viewer holds Workflows: Run (IMM-3172). Any, and + is a menu with Run workflow; none, and it is the plain New session link. */
+		runnable?: readonly RunnableProject[];
 		/** After a bulk run, so the page reads the list again. */
 		onbulkdone?: () => void;
 		/** The filter panel opened or closed: the page reads the per-state counts only while it is open. */
@@ -168,6 +175,24 @@
 		selection.toggle();
 	}
 
+	// ---- The + menu and Run workflow (IMM-3172) ----
+	const add = new MenuButton();
+	let picking = $state(false);
+	let running = $state<{ project: RunnableProject; workflow: ProjectWorkflow } | null>(null);
+	function newSession() {
+		add.close(false);
+		newSessionAsk.pending = true;
+	}
+	function runWorkflow() {
+		add.close(false);
+		picking = true;
+	}
+	function started(r: WorkflowRunDetail) {
+		const p = running?.project;
+		running = null;
+		if (p) void goto(projectWorkflowsHref(p, { run: r.id }));
+	}
+
 	// ---- Select items ----
 	const reasonFor = (s: DashboardSession) => rowReason(perms, s);
 	const pickable = $derived(shown.filter((s) => !reasonFor(s)));
@@ -245,9 +270,34 @@
 			{/if}
 		</div>
 
-		<a class="icon new" href={newSessionHref()} aria-label="New session" title="New session" onclick={() => void (newSessionAsk.pending = true)}>
-			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
-		</a>
+		{#if runnable.length === 0}
+			<a class="icon new" href={newSessionHref()} aria-label="New session" title="New session" onclick={() => void (newSessionAsk.pending = true)}>
+				<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
+			</a>
+		{:else}
+			<div class="viewwrap">
+				<button
+					type="button"
+					class="icon new"
+					bind:this={add.trigger}
+					aria-haspopup="menu"
+					aria-expanded={add.open}
+					aria-controls="{uid}-add"
+					aria-label="New"
+					title="New"
+					onclick={(e) => add.toggle('first', e.currentTarget)}
+					onkeydown={(e) => add.onTriggerKey(e)}
+				>
+					<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
+				</button>
+				{#if add.open}
+					<div bind:this={add.menu} class="menu" id="{uid}-add" role="menu" tabindex="-1" aria-label="New" onkeydown={add.onMenuKey}>
+						<a role="menuitem" href={newSessionHref()} onclick={newSession}>New session</a>
+						<button type="button" role="menuitem" onclick={runWorkflow}>Run workflow</button>
+					</div>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	{#if panelOpen}
@@ -279,6 +329,22 @@
 		</div>
 	{/if}
 </div>
+
+{#if runnable.length > 0}
+	<RunWorkflowDialog
+		bind:open={picking}
+		opener={add.trigger}
+		projects={runnable}
+		initialProject={projectID}
+		onpick={(project, workflow) => {
+			picking = false;
+			running = { project, workflow };
+		}}
+	/>
+{/if}
+{#if running}
+	<WorkflowRunForm projectID={running.project.id} workflow={running.workflow} onstarted={started} oncancel={() => (running = null)} />
+{/if}
 
 <style>
 	.head {
@@ -385,7 +451,8 @@
 		box-shadow: 0 6px 20px var(--shadow);
 	}
 
-	.menu button {
+	.menu button,
+	.menu a {
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
@@ -401,7 +468,9 @@
 	}
 
 	.menu button:hover,
-	.menu button:focus-visible {
+	.menu button:focus-visible,
+	.menu a:hover,
+	.menu a:focus-visible {
 		background: var(--selected);
 	}
 
@@ -428,6 +497,10 @@
 
 	.new {
 		color: var(--ink-dim);
+		text-decoration: none;
+	}
+
+	.menu a {
 		text-decoration: none;
 	}
 

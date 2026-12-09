@@ -199,6 +199,8 @@
 		const p = (projects ?? []).find((x) => x.id === projectID);
 		return !!p && projectAccess(me).canEdit(p.id, p.organization_id);
 	};
+	/** Projects where the caller holds Workflows: Run, for the + menu's Run workflow (IMM-3172). */
+	const runnable = $derived((projects ?? []).filter((p) => projectAccess(me).canRunWorkflows(p.id, p.organization_id)));
 	const eligible = $derived((projects ?? []).filter((p) => canCreateSession(me, p.id, p.organization_id)));
 
 	// ---- Selection: the URL leads. ----
@@ -525,7 +527,7 @@
 	</main>
 {:else}
 	<LeftPane label="Sessions">
-		<SessionsPaneHeader {filters} {sort} rows={allListed} shown={listed} orgs={organizations} projects={projects ?? []} multiOrg={isMultiOrg(me)} counts={pane.counts ?? undefined} {selection} perms={bulkPerms} onbulkdone={refreshLists} onpanelchange={(open) => pane.setWantCounts(open)} />
+		<SessionsPaneHeader {filters} {sort} rows={allListed} shown={listed} orgs={organizations} projects={projects ?? []} multiOrg={isMultiOrg(me)} counts={pane.counts ?? undefined} {selection} perms={bulkPerms} {runnable} onbulkdone={refreshLists} onpanelchange={(open) => pane.setWantCounts(open)} />
 		<SessionsList
 			controller={sessions}
 			rows={listed}
