@@ -1,0 +1,100 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { listOrganizations } from '$lib/api';
+	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
+
+	/**
+	 * The new workflow editor (IMM-3184), built from scratch a step at a time.
+	 * For now: the workflow's title at the top and an empty graph area that
+	 * fills the rest of the page at full width. It sits outside the
+	 * organization's tab layout so nothing else takes the space.
+	 */
+	type View =
+		| { kind: 'loading' }
+		| { kind: 'error'; message: string }
+		| { kind: 'missing' }
+		| { kind: 'ready'; workflow: Workflow };
+
+	let view = $state<View>({ kind: 'loading' });
+
+	async function load(orgRef: string, workflowID: string) {
+		view = { kind: 'loading' };
+		try {
+			const org = (await listOrganizations()).find((o) => o.slug === orgRef || o.id === orgRef);
+			if (!org) {
+				view = { kind: 'missing' };
+				return;
+			}
+			view = { kind: 'ready', workflow: await workflowsRegistry(org.id).get(workflowID) };
+		} catch (e) {
+			view = { kind: 'error', message: workflowErrorText(e, 'read') };
+		}
+	}
+
+	$effect(() => {
+		load(page.params.org ?? '', page.params.workflowID ?? '');
+	});
+
+	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
+</script>
+
+<svelte:head><title>{title} - Workflow editor</title></svelte:head>
+
+<div class="editor" data-testid="workflow-editor-page">
+	<header class="title-bar">
+		<h1>{title}</h1>
+	</header>
+	<div class="canvas" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
+		{#if view.kind === 'loading'}
+			<p class="status" role="status">Loading workflow…</p>
+		{:else if view.kind === 'error'}
+			<p class="status error" role="alert">{view.message}</p>
+		{:else if view.kind === 'missing'}
+			<p class="status">There is no such organization, or you are not in it.</p>
+		{/if}
+	</div>
+</div>
+
+<style>
+	/* Fill the shell's main pane: take back the page padding and use the full viewport height. */
+	.editor {
+		display: flex;
+		flex-direction: column;
+		height: 100dvh;
+		margin: calc(-1 * var(--content-pad-y, 0px)) calc(-1 * var(--content-pad-x, 0px));
+		min-width: 0;
+	}
+
+	.title-bar {
+		flex: none;
+		padding: 0.75rem 1rem;
+		border-bottom: 1px solid var(--divider);
+		background: var(--page);
+	}
+
+	h1 {
+		margin: 0;
+		font-size: 1.25rem;
+		overflow-wrap: anywhere;
+	}
+
+	.canvas {
+		position: relative;
+		flex: 1 1 auto;
+		width: 100%;
+		min-height: 0;
+		overflow: hidden;
+		background-color: var(--page);
+		background-image: radial-gradient(circle, color-mix(in srgb, currentColor 18%, transparent) 1px, transparent 1px);
+		background-size: 20px 20px;
+	}
+
+	.status {
+		margin: 0;
+		padding: 1rem;
+	}
+
+	.error {
+		color: var(--tone-red);
+	}
+</style>
