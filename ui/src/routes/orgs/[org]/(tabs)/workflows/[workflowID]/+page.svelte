@@ -4,7 +4,7 @@
 	import { ApiError, organizationAccess } from '$lib/api';
 	import { getOrgContext } from '$lib/components/orgContext';
 	import { organizationHref } from '$lib/routing';
-	import { workflowsRegistry, workflowStepOptions, type Workflow, type WorkflowDeclaredInput } from '$lib/api/workflows';
+	import { saveFile, workflowErrorText, workflowsRegistry, workflowStepOptions, type Workflow, type WorkflowDeclaredInput } from '$lib/api/workflows';
 	import { skillsRegistry } from '$lib/api/skills';
 	import { profilesRegistry } from '$lib/api/profiles';
 	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
@@ -59,6 +59,24 @@
 	}
 	const back = $derived(`${organizationHref(org)}/workflows`);
 
+	/** Export (IMM-3083): the workflow as YAML, saved under the filename the server gives. Readers may export. */
+	let exporting = $state(false);
+	let exportError: string | null = $state(null);
+	async function exportYaml() {
+		if (view.kind !== 'ready') return;
+		const workflow = view.workflow;
+		exporting = true;
+		exportError = null;
+		try {
+			const { filename, file } = await workflowsRegistry(org.id).exportYaml(workflow.id);
+			saveFile(file, filename);
+		} catch (e) {
+			exportError = workflowErrorText(e, 'read');
+		} finally {
+			exporting = false;
+		}
+	}
+
 	type View = { kind: 'loading' } | { kind: 'missing' } | { kind: 'error'; message: string } | { kind: 'ready'; workflow: Workflow };
 	let view: View = $state({ kind: 'loading' });
 	/** The inputs as last saved on this page, so the prompt suggestions follow an edit without a reload. */
@@ -94,6 +112,12 @@
 		<p><a class="back" href={back}>Back to workflows</a></p>
 		<h2>{view.workflow.name}</h2>
 		{#if view.workflow.description}<p class="description">{view.workflow.description}</p>{/if}
+		<div class="toolbar">
+			<button type="button" class="button" disabled={exporting} onclick={exportYaml}>
+				{exporting ? 'Exporting…' : 'Export YAML'}
+			</button>
+		</div>
+		{#if exportError}<p class="error" role="alert">{exportError}</p>{/if}
 
 		<WorkflowInputs orgID={org.id} workflowID={view.workflow.id} inputs={view.workflow.inputs ?? []} {canManage} onsaved={(saved) => (savedInputs = saved)} />
 
@@ -124,6 +148,19 @@
 
 	.error {
 		color: var(--tone-red);
+	}
+
+	.toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-s, 0.5rem);
+	}
+
+	.toolbar :global(.button) {
+		min-height: 44px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
 
 	.back {

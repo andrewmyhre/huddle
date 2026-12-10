@@ -126,6 +126,8 @@ type flowSpec struct {
 	prompts map[string]string
 	links   []string
 	inputs  []WorkflowDeclaredInput
+	// kinds is a step's kind by name when it is not a prompt step.
+	kinds map[string]string
 }
 
 func (f *engineFix) snapshot(spec flowSpec) WorkflowRunSnapshot {
@@ -135,7 +137,7 @@ func (f *engineFix) snapshot(spec flowSpec) WorkflowRunSnapshot {
 	for i, n := range spec.names {
 		id, _ := newUUID()
 		ids[n] = uuidString(id)
-		st := RunSnapshotStep{ID: ids[n], Name: n, Prompt: spec.prompts[n], Position: i, Answers: []StepAnswer{}}
+		st := RunSnapshotStep{ID: ids[n], Name: n, Prompt: spec.prompts[n], Position: i, Answers: []StepAnswer{}, Kind: spec.kinds[n]}
 		for _, l := range spec.answers[n] {
 			aid, _ := newUUID()
 			st.Answers = append(st.Answers, StepAnswer{ID: uuidString(aid), Label: l})

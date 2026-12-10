@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
@@ -78,6 +79,9 @@ var (
 	errStepPosition = errors.New("workflow step position out of range")
 	// errAnswerID is an answer id that is not one of the step's answers.
 	errAnswerID = errors.New("answer id is not an answer of this step")
+	// errCalleeGone is a called workflow deleted between the save-time check and
+	// the write (the foreign key on call_workflow_id refused it).
+	errCalleeGone = errors.New("the called workflow no longer exists")
 	// errLayoutStep is a layout entry naming a step that is not in the workflow.
 	errLayoutStep = errors.New("layout names a step that is not in this workflow")
 )
@@ -202,6 +206,13 @@ func (s pgWorkflowStepStore) locked(ctx context.Context, org, workflow pgtype.UU
 	return tx.Commit(ctx)
 }
 
+// isCalleeViolation is a foreign key violation on call_workflow_id: checkCallee
+// runs outside the write's transaction, so the callee can be deleted in between.
+func isCalleeViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "workflow_steps_call_workflow_id_fkey"
+}
+
 // stepErr maps a store error to the package's own.
 func stepErr(err error) error {
 	switch {
@@ -209,6 +220,8 @@ func stepErr(err error) error {
 		return nil
 	case isUniqueViolation(err):
 		return errStepNameTaken
+	case isCalleeViolation(err):
+		return errCalleeGone
 	case errors.Is(err, pgx.ErrNoRows):
 		return errStepNotFound
 	}
@@ -742,6 +755,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("an answer id is not one of this step's answers")
 	case errors.Is(err, errGroupNotFound):
 		return huma.Error422UnprocessableEntity("group_id is not a group of this workflow")
+	case errors.Is(err, errCalleeGone):
+		return huma.Error422UnprocessableEntity("call_workflow_id is not a workflow of this organization")
 	case errors.Is(err, errStepNotFound):
 		return errNoSuchWorkflowStep()
 	case errors.Is(err, errWorkflowNotFound):

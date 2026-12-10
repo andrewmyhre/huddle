@@ -28,6 +28,8 @@ export type WorkflowNoticeJSON = {
 	outcome?: string;
 	steps_run?: number;
 	reason?: string;
+	/** The parallel branch the step ran in (IMM-3165); absent in the root branch. */
+	branch?: string;
 };
 
 export type AgentEventJSON = {

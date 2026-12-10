@@ -241,6 +241,9 @@ func TestSessionRenameMigration(t *testing.T) {
 	if _, err := pool.Exec(ctx, migrationSection(t, "000121_workflow_step_groups.sql", false)); err != nil {
 		t.Fatalf("down 000121: %v", err)
 	}
+	if _, err := pool.Exec(ctx, migrationSection(t, "000120_workflow_run_branches.sql", false)); err != nil {
+		t.Fatalf("down 000120: %v", err)
+	}
 	if _, err := pool.Exec(ctx, migrationSection(t, "000119_workflow_step_output_fields.sql", false)); err != nil {
 		t.Fatalf("down 000119: %v", err)
 	}
@@ -731,6 +734,9 @@ func TestSessionRenameMigration(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, migrationSection(t, "000119_workflow_step_output_fields.sql", true)); err != nil {
 		t.Fatalf("up 000119 again: %v", err)
+	}
+	if _, err := pool.Exec(ctx, migrationSection(t, "000120_workflow_run_branches.sql", true)); err != nil {
+		t.Fatalf("up 000120 again: %v", err)
 	}
 	if _, err := pool.Exec(ctx, migrationSection(t, "000121_workflow_step_groups.sql", true)); err != nil {
 		t.Fatalf("up 000121 again: %v", err)

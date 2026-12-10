@@ -811,6 +811,10 @@ type Querier interface {
 	// idempotency_key and request_hash are its key (IMM-2218), both NULL for a
 	// message sent without one.
 	InsertSessionMessage(ctx context.Context, arg InsertSessionMessageParams) (int64, error)
+	// A join: no session and no waiting, so its row is written already ended (a
+	// crash cannot leave one half done). Same rules as InsertWorkflowRunStep for
+	// the open run and the repeated seq.
+	InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSettledWorkflowRunStepParams) (WorkflowRunStep, error)
 	// A second skill of the same name in the realm is a unique violation.
 	InsertSkill(ctx context.Context, arg InsertSkillParams) (Skill, error)
 	// A second workflow of the same name (ignoring case) in the organization is a
@@ -821,6 +825,7 @@ type Querier interface {
 	InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunParams) (WorkflowRun, error)
 	// Records the start of one execution. Idempotent per (run, seq): a repeat after
 	// a restart is no row (the caller reads the existing one). Only for an open run.
+	// branch and step_kind are the execution's place in the run (IMM-3165).
 	InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error)
 	// Appends the step after the last one. No rows: no such workflow in the
 	// organization. A name the workflow already has (ignoring case) is a unique
