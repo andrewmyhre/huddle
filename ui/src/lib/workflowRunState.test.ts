@@ -207,10 +207,15 @@ describe('child runs, items, branches and joins (IMM-3181)', () => {
 		expect(i.list.map((x) => x.runID)).toEqual(['c1', 'c2', undefined]);
 	});
 
+	it('finishes a for-each over no items', () => {
+		const g = deriveRunGraph(r('running', [ex('each', 'finished', { id: 'e-each', step_kind: 'for_each', output: { answer: 'Any', output: { count: 0, items: [] } } })]));
+		expect([g.steps.each.items!.complete, g.steps.each.items!.total]).toEqual([true, 0]);
+	});
+
 	it('names the branch from the run read, and says what a join waits for', () => {
-		const g = deriveRunGraph(r('running', [ex('x', 'running', { branch: '4.0' }), ex('y', 'running', { branch: '4.1' })]));
-		expect(g.steps.x.branch).toBe('Branch 1 (split 5)');
-		expect(g.steps.y.branch).toBe('Branch 2 (split 5)');
+		const g = deriveRunGraph(r('running', [ex('sub', 'finished', { seq: 4, step_name: 'Plan' }), ex('x', 'running', { branch: '4.0' }), ex('y', 'running', { branch: '4.1' })]));
+		expect(g.steps.x.branch).toBe('Branch 1 of Plan');
+		expect(g.steps.y.branch).toBe('Branch 2 of Plan');
 		expect(g.running).toEqual(['x', 'y']);
 		expect(g.steps.j.waiting).toEqual({ open: 2, total: 2 });
 		const later = deriveRunGraph(r('running', [ex('x', 'finished'), ex('y', 'running')]));

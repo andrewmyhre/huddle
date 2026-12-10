@@ -37,4 +37,10 @@ describe('groupByRun (IMM-3173)', () => {
 		expect(e.kind === 'run' && e.run.run_id).toBe('top');
 		expect(e.kind === 'run' && e.rows.map((r) => r.id)).toEqual(['plan', 'child-1', 'child-2']);
 	});
+
+	it('orders by parsed time, so a fractional second sorts after the whole second', () => {
+		const at = (t: string) => ({ ...run('top', 0), at: t });
+		const out = groupByRun([row('late', at('2026-12-09T10:00:00.5Z')), row('early', at('2026-12-09T10:00:00Z'))]);
+		expect(out[0].kind === 'run' && out[0].rows.map((r) => r.id)).toEqual(['early', 'late']);
+	});
 });

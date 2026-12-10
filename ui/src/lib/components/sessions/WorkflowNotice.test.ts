@@ -31,10 +31,10 @@ describe('WorkflowNotice elements (IMM-3093)', () => {
 
 	it('names the parallel branch a step ran in (IMM-3165)', () => {
 		const a = render(WorkflowNotice, { notice: view('workflow_step_started', 'x', { step: 'Build', step_number: 2, step_count: 5, branch: '3.0' }) });
-		expect(a.getByTestId('workflow-step').textContent?.replace(/\s+/g, ' ').trim()).toBe('Step 2 of 5: Build (Branch 1 (split 4))');
+		expect(a.getByTestId('workflow-step').textContent?.replace(/\s+/g, ' ').trim()).toBe('Step 2 of 5: Build (Branch 1 of split 4)');
 		cleanup();
 		const b = render(WorkflowNotice, { notice: view('workflow_step_answered', 'x', { answer: 'Ok', branch: '3.0' }) });
-		expect(b.getByTestId('workflow-branch').textContent?.replace(/\s+/g, ' ').trim()).toBe('Answer: Ok, the branch ends (Branch 1 (split 4))');
+		expect(b.getByTestId('workflow-branch').textContent?.replace(/\s+/g, ' ').trim()).toBe('Answer: Ok, the branch ends (Branch 1 of split 4)');
 		cleanup();
 		const c = render(WorkflowNotice, { notice: view('workflow_step_answered', 'x', { answer: 'Ok', next_step: 'B, C' }) });
 		expect(c.getByTestId('workflow-branch').textContent?.replace(/\s+/g, ' ').trim()).toBe('Answer: Ok, next: B, C');

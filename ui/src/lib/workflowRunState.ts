@@ -141,9 +141,8 @@ type ItemOut = { index?: number; run_id?: string; status?: string };
 export function deriveItems(last: WorkflowRunStep, children: NonNullable<WorkflowRunDetail['children']>): ItemsView {
 	const byIndex = new Map<number, ItemView>();
 	for (const c of children.filter((c) => c.parent_step_execution_id === last.id)) byIndex.set(c.item_index, { index: c.item_index, runID: c.id, status: c.status });
-	// The stored output is {answer, output: {items, count, ...}}; the run read may hand back either level.
-	const o = last.output as { output?: { items?: ItemOut[]; count?: number }; items?: ItemOut[]; count?: number } | null | undefined;
-	const inner = o && typeof o === 'object' && o.output && typeof o.output === 'object' ? o.output : o;
+	// The stored output is exactly {answer, output: {items, count, ...}}.
+	const inner = (last.output as { output?: { items?: ItemOut[]; count?: number } } | null | undefined)?.output;
 	const stored = Array.isArray(inner?.items) ? inner.items : [];
 	for (const it of stored) {
 		if (typeof it.index !== 'number') continue;
@@ -151,7 +150,7 @@ export function deriveItems(last: WorkflowRunStep, children: NonNullable<Workflo
 	}
 	const list = [...byIndex.values()].sort((a, b) => a.index - b.index);
 	const n = (f: (s: string) => boolean) => list.filter((i) => f(i.status)).length;
-	const complete = last.status === 'finished' && stored.length > 0;
+	const complete = last.status === 'finished';
 	return {
 		total: complete && typeof inner?.count === 'number' ? inner.count : list.length,
 		finished: n((x) => x === 'finished'),
@@ -185,7 +184,7 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 			sessionID: last.session_id || undefined,
 			chosen: [...new Set(mine.filter((e) => e.status === 'finished').map((e) => followedAll(links, e)[0]?.answer_id || (followedAll(links, e).length > 0 ? ANY_HANDLE : e.answer_id || ANY_HANDLE)))],
 			// The branch path the run read carries wins over the snapshot-derived label.
-			branch: last.branch ? branchName(last.branch) : labels[s.id],
+			branch: last.branch ? branchName(last.branch, (q) => execs.find((e) => e.seq === q)?.step_name) : labels[s.id],
 			kind: last.step_kind ?? (s as { kind?: string }).kind
 		};
 		const kids = run.children ?? [];

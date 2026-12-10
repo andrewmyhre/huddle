@@ -175,7 +175,7 @@ describe('WorkflowRunGraph with parallel branches and the new kinds (IMM-3169)',
 			await screen.findByText('X');
 			expect(card('x').classList.contains('run-live')).toBe(true);
 			expect(card('y').classList.contains('run-live')).toBe(true);
-			expect(card('x').querySelector('[data-branch]')?.textContent).toBe('Branch 1 (split 2)');
+			expect(card('x').querySelector('[data-branch]')?.textContent).toBe('Branch 1 of split 2');
 			expect(screen.getByTestId('run-parallel').textContent).toContain('2 steps running in parallel');
 			expect(card('j').querySelector('[data-testid="join-waiting"]')?.textContent).toBe('Waiting for 2 of 2 branches.');
 		});

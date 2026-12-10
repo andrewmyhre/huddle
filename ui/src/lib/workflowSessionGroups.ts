@@ -35,7 +35,10 @@ export function runHref(run: SessionRun, project: { slug: string; organization_s
  * run; a row without a time (an older server) falls back to `seq`.
  */
 function byStart(a: SessionRun | undefined, b: SessionRun | undefined): number {
-	if (a?.at && b?.at && a.at !== b.at) return a.at < b.at ? -1 : 1;
+	// Parsed, not compared as text: RFC 3339 times with and without a fraction do not sort as strings.
+	const x = a?.at ? Date.parse(a.at) : NaN;
+	const y = b?.at ? Date.parse(b.at) : NaN;
+	if (!Number.isNaN(x) && !Number.isNaN(y) && x !== y) return x - y;
 	return (a?.seq ?? 0) - (b?.seq ?? 0);
 }
 

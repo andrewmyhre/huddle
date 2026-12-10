@@ -9,9 +9,12 @@
 	 */
 	let { projectID, run, back, runHref }: { projectID: string; run: { id: string; workflow_name: string; parent_run_id?: string }; back: string; runHref: (runID: string) => string } = $props();
 
+	// Keyed on the parent's id alone: the page re-reads the run every few seconds, and a new object with the same
+	// parent must not refetch the trail.
+	const parentID = $derived(run.parent_run_id);
 	let chain: { id: string; name: string }[] = $state([]);
 	$effect(() => {
-		const start = run.parent_run_id;
+		const start = parentID;
 		chain = [];
 		if (!start) return;
 		const reg = workflowRunsRegistry(projectID);
@@ -20,6 +23,8 @@
 			const up: { id: string; name: string }[] = [];
 			let next: string | undefined = start;
 			for (let n = 0; next && n < 6; n++) {
+				// A repeated id would be a cycle (and a duplicate key below): stop there.
+				if (up.some((u) => u.id === next)) break;
 				try {
 					const r = await reg.get(next);
 					up.unshift({ id: r.id, name: r.workflow_name });
