@@ -72,7 +72,7 @@ const cancelWorkflowRun = `-- name: CancelWorkflowRun :one
 UPDATE workflow_runs SET status = 'cancelled', cancelled_by = $1,
     finished_at = now(), updated_at = now()
 WHERE id = $2 AND project_id = $3 AND status IN ('pending', 'running', 'waiting')
-RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at
+RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output
 `
 
 type CancelWorkflowRunParams struct {
@@ -100,6 +100,12 @@ func (q *Queries) CancelWorkflowRun(ctx context.Context, arg CancelWorkflowRunPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.ParentRunID,
+		&i.ParentStepExecutionID,
+		&i.RootRunID,
+		&i.Depth,
+		&i.ItemIndex,
+		&i.Output,
 	)
 	return i, err
 }
@@ -119,6 +125,77 @@ type CancelWorkflowRunStepsParams struct {
 func (q *Queries) CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error {
 	_, err := q.db.Exec(ctx, cancelWorkflowRunSteps, arg.RunID, arg.ProjectID)
 	return err
+}
+
+const cancelWorkflowRunTree = `-- name: CancelWorkflowRunTree :many
+UPDATE workflow_runs SET status = 'cancelled', cancelled_by = $1,
+    finished_at = now(), updated_at = now()
+WHERE root_run_id = $2 AND project_id = $3 AND status IN ('pending', 'running', 'waiting')
+RETURNING id
+`
+
+type CancelWorkflowRunTreeParams struct {
+	CancelledBy string
+	RootRunID   pgtype.UUID
+	ProjectID   pgtype.UUID
+}
+
+// The child runs of a run that was just cancelled, every depth, that were still
+// open (IMM-3166): cancelled with it, by the same person.
+func (q *Queries) CancelWorkflowRunTree(ctx context.Context, arg CancelWorkflowRunTreeParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, cancelWorkflowRunTree, arg.CancelledBy, arg.RootRunID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cancelWorkflowRunTreeSteps = `-- name: CancelWorkflowRunTreeSteps :exec
+UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
+WHERE run_id IN (SELECT r.id FROM workflow_runs r WHERE r.root_run_id = $1 AND r.project_id = $2)
+  AND status IN ('pending', 'running', 'waiting')
+`
+
+type CancelWorkflowRunTreeStepsParams struct {
+	RootRunID pgtype.UUID
+	ProjectID pgtype.UUID
+}
+
+// The unfinished executions of the runs of a tree that was just cancelled.
+func (q *Queries) CancelWorkflowRunTreeSteps(ctx context.Context, arg CancelWorkflowRunTreeStepsParams) error {
+	_, err := q.db.Exec(ctx, cancelWorkflowRunTreeSteps, arg.RootRunID, arg.ProjectID)
+	return err
+}
+
+const countWaitingGatesInTree = `-- name: CountWaitingGatesInTree :one
+WITH RECURSIVE tree AS (
+    SELECT r.id FROM workflow_runs r WHERE r.id = $1
+    UNION ALL
+    SELECT c.id FROM workflow_runs c JOIN tree t ON c.parent_run_id = t.id
+)
+SELECT count(*)::int AS gates FROM workflow_run_steps g
+WHERE g.status = 'waiting' AND g.run_id IN (SELECT id FROM tree)
+`
+
+// The approval gates waiting in a run and in every run under it, at any depth
+// (IMM-3179). Served by workflow_runs_parent.
+func (q *Queries) CountWaitingGatesInTree(ctx context.Context, runID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countWaitingGatesInTree, runID)
+	var gates int32
+	err := row.Scan(&gates)
+	return gates, err
 }
 
 const getWorkflowForProject = `-- name: GetWorkflowForProject :one
@@ -158,7 +235,7 @@ func (q *Queries) GetWorkflowForProject(ctx context.Context, arg GetWorkflowForP
 }
 
 const getWorkflowRun = `-- name: GetWorkflowRun :one
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at FROM workflow_runs
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output FROM workflow_runs
 WHERE id = $1 AND project_id = $2
 `
 
@@ -184,6 +261,12 @@ func (q *Queries) GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.ParentRunID,
+		&i.ParentStepExecutionID,
+		&i.RootRunID,
+		&i.Depth,
+		&i.ItemIndex,
+		&i.Output,
 	)
 	return i, err
 }
@@ -233,7 +316,7 @@ INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, s
 SELECT $1, p.id, w.id, w.name, $2::jsonb, $3::jsonb, $4
 FROM workflows w JOIN projects p ON p.organization_id = w.organization_id
 WHERE w.id = $5 AND p.id = $6
-RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at
+RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output
 `
 
 type InsertWorkflowRunParams struct {
@@ -271,8 +354,88 @@ func (q *Queries) InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.ParentRunID,
+		&i.ParentStepExecutionID,
+		&i.RootRunID,
+		&i.Depth,
+		&i.ItemIndex,
+		&i.Output,
 	)
 	return i, err
+}
+
+const listChildWorkflowRuns = `-- name: ListChildWorkflowRuns :many
+SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
+    r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index
+FROM workflow_runs r
+WHERE r.parent_run_id = $1 AND r.project_id = $2
+ORDER BY r.created_at, r.id
+`
+
+type ListChildWorkflowRunsParams struct {
+	ParentRunID pgtype.UUID
+	ProjectID   pgtype.UUID
+}
+
+type ListChildWorkflowRunsRow struct {
+	ID                    pgtype.UUID
+	ProjectID             pgtype.UUID
+	WorkflowID            pgtype.UUID
+	WorkflowName          string
+	Status                string
+	Inputs                []byte
+	Error                 string
+	StartedBy             string
+	CancelledBy           string
+	CreatedAt             pgtype.Timestamptz
+	UpdatedAt             pgtype.Timestamptz
+	FinishedAt            pgtype.Timestamptz
+	ParentRunID           pgtype.UUID
+	ParentStepExecutionID pgtype.UUID
+	RootRunID             pgtype.UUID
+	Depth                 int32
+	ItemIndex             pgtype.Int4
+}
+
+// The runs a run's sub-workflow steps started, in the order they began, without
+// their snapshots (IMM-3166). Served by workflow_runs_parent.
+func (q *Queries) ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error) {
+	rows, err := q.db.Query(ctx, listChildWorkflowRuns, arg.ParentRunID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChildWorkflowRunsRow
+	for rows.Next() {
+		var i ListChildWorkflowRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.WorkflowID,
+			&i.WorkflowName,
+			&i.Status,
+			&i.Inputs,
+			&i.Error,
+			&i.StartedBy,
+			&i.CancelledBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.ParentRunID,
+			&i.ParentStepExecutionID,
+			&i.RootRunID,
+			&i.Depth,
+			&i.ItemIndex,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listSessionWorkflowRuns = `-- name: ListSessionWorkflowRuns :many
@@ -384,9 +547,11 @@ func (q *Queries) ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunS
 const listWorkflowRuns = `-- name: ListWorkflowRuns :many
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
-    (SELECT count(*) FROM workflow_run_steps g WHERE g.run_id = r.id AND g.status = 'waiting')::int AS waiting_gates
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index,
+    (SELECT count(*) FROM workflow_run_steps g WHERE g.status = 'waiting' AND g.run_id IN (SELECT w.id FROM workflow_runs w WHERE w.id = r.id OR w.root_run_id = r.id))::int AS waiting_gates
 FROM workflow_runs r
 WHERE r.project_id = $1
+  AND r.parent_run_id IS NULL
   AND ($2::uuid IS NULL OR r.workflow_id = $2::uuid)
   AND ($3::text IS NULL OR r.status = $3::text)
   AND ($4::timestamptz IS NULL
@@ -406,25 +571,32 @@ type ListWorkflowRunsParams struct {
 }
 
 type ListWorkflowRunsRow struct {
-	ID           pgtype.UUID
-	ProjectID    pgtype.UUID
-	WorkflowID   pgtype.UUID
-	WorkflowName string
-	Status       string
-	Inputs       []byte
-	Error        string
-	StartedBy    string
-	CancelledBy  string
-	CreatedAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
-	FinishedAt   pgtype.Timestamptz
-	WaitingGates int32
+	ID                    pgtype.UUID
+	ProjectID             pgtype.UUID
+	WorkflowID            pgtype.UUID
+	WorkflowName          string
+	Status                string
+	Inputs                []byte
+	Error                 string
+	StartedBy             string
+	CancelledBy           string
+	CreatedAt             pgtype.Timestamptz
+	UpdatedAt             pgtype.Timestamptz
+	FinishedAt            pgtype.Timestamptz
+	ParentRunID           pgtype.UUID
+	ParentStepExecutionID pgtype.UUID
+	RootRunID             pgtype.UUID
+	Depth                 int32
+	ItemIndex             pgtype.Int4
+	WaitingGates          int32
 }
 
 // Newest first, at most row_limit, without the snapshot (it is large and the
 // list does not show it). workflow_id and status NULL mean every one. The keyset
 // cursor is the (created_at, id) of the last row of the previous page: both
 // before_* NULL is the first page. It walks workflow_runs_project_created.
+// Top runs only (IMM-3166): the child runs of sub-workflow steps are found
+// through their parent's children.
 func (q *Queries) ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error) {
 	rows, err := q.db.Query(ctx, listWorkflowRuns,
 		arg.ProjectID,
@@ -454,6 +626,11 @@ func (q *Queries) ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsPara
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.ParentRunID,
+			&i.ParentStepExecutionID,
+			&i.RootRunID,
+			&i.Depth,
+			&i.ItemIndex,
 			&i.WaitingGates,
 		); err != nil {
 			return nil, err

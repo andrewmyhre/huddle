@@ -282,7 +282,7 @@ func (w *runWalk) gatesWaiting() int {
 // syncRunStatus keeps the run's own status in step with its gates: waiting
 // while any waits, running again when none does.
 func (w *runWalk) syncRunStatus(ctx context.Context) error {
-	waiting := w.gatesWaiting() > 0
+	waiting := w.gatesWaiting() > 0 || w.childWaiting(ctx)
 	if waiting == w.runWaiting {
 		return nil
 	}
@@ -311,7 +311,34 @@ func (w *runWalk) syncRunStatus(ctx context.Context) error {
 		}
 	}
 	w.runWaiting = waiting
+	w.e.tree.wake() // a parent waiting for this run shows it too
 	return nil
+}
+
+// treeGateCounter is the store's count of gates waiting under a run (the Postgres store has it).
+type treeGateCounter interface {
+	CountWaitingGatesInTree(ctx context.Context, runID pgtype.UUID) (int32, error)
+}
+
+// childWaiting is whether a run a sub-workflow step of this run is waiting for
+// holds a gate: the step, and so this run, then shows waiting too (ADR 0005 4.7).
+func (w *runWalk) childWaiting(ctx context.Context) bool {
+	c, ok := w.e.q.(treeGateCounter)
+	if !ok || w.inflight == 0 {
+		return false
+	}
+	subs := false
+	for _, b := range w.order {
+		if b.state == brRunning && b.step != nil && b.step.Kind == kindSubWorkflow {
+			subs = true
+			break
+		}
+	}
+	if !subs {
+		return false
+	}
+	n, err := c.CountWaitingGatesInTree(ctx, w.run.ID)
+	return err == nil && n > 0
 }
 
 // stepsScope is what a gate's message and shown paths are resolved against: the

@@ -84,7 +84,7 @@ func (m *memEngineStore) FinishWorkflowRun(_ context.Context, a sqlc.FinishWorkf
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if r := m.runs[a.ID]; r != nil && isOpen(r.Status) {
-		r.Status, r.Error = a.Status, a.Error
+		r.Status, r.Error, r.Output = a.Status, a.Error, a.Output
 		r.FinishedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 		return 1, nil
 	}

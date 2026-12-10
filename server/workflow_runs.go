@@ -85,6 +85,8 @@ var (
 	errCalleeNotInOrganization = errors.New("a called workflow is not in the project's organization")
 	// errRunFinished is a cancel of a run that already ended.
 	errRunFinished = errors.New("workflow run already ended")
+	// errRunIsChild is a cancel of a child run, which only its top run may do.
+	errRunIsChild = errors.New("workflow run is a child run")
 )
 
 // RunSnapshotStep is a step as it was when the run started.
@@ -156,6 +158,26 @@ type WorkflowRun struct {
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
 	FinishedAt   *time.Time        `json:"finished_at,omitempty" required:"false" doc:"When it reached a final status."`
+	// The run's place in a run tree (IMM-3166, ADR 0005 5.3): a top run has none of the ids and depth 0.
+	ParentRunID           string `json:"parent_run_id,omitempty" required:"false" format:"uuid" doc:"The run whose sub-workflow step started this one; absent on a top run."`
+	ParentStepExecutionID string `json:"parent_step_execution_id,omitempty" required:"false" format:"uuid" doc:"The execution (a row of the parent's steps) of the step that started this run; absent on a top run."`
+	RootRunID             string `json:"root_run_id,omitempty" required:"false" format:"uuid" doc:"The top run of the tree this run belongs to; absent on a top run."`
+	Depth                 int    `json:"depth" doc:"How far down its run tree the run is: 0 for a top run, at most 5."`
+	ItemIndex             *int   `json:"item_index,omitempty" required:"false" doc:"0 for the child run of a sub-workflow step; absent on a top run."`
+}
+
+// WorkflowRunChild is a child run as its parent's detail lists it, so the run view can draw it.
+type WorkflowRunChild struct {
+	ID                    string     `json:"id" format:"uuid"`
+	WorkflowID            string     `json:"workflow_id,omitempty" required:"false" format:"uuid" doc:"The workflow it runs; absent once that workflow is deleted (the run stays)."`
+	WorkflowName          string     `json:"workflow_name" doc:"The called workflow's name when the top run started."`
+	Status                string     `json:"status" enum:"pending,running,finished,failed,cancelled"`
+	Error                 string     `json:"error" doc:"Why a failed child failed; empty otherwise."`
+	ParentStepExecutionID string     `json:"parent_step_execution_id" format:"uuid" doc:"The execution of the parent's step that started it."`
+	ItemIndex             int        `json:"item_index" doc:"0 for a sub-workflow step."`
+	Depth                 int        `json:"depth"`
+	CreatedAt             time.Time  `json:"created_at"`
+	FinishedAt            *time.Time `json:"finished_at,omitempty" required:"false"`
 }
 
 // WorkflowRunStep is one execution of one step of a run.
@@ -187,6 +209,8 @@ type WorkflowRunDetail struct {
 	WorkflowRun
 	Snapshot WorkflowRunSnapshot `json:"snapshot"`
 	Steps    []WorkflowRunStep   `json:"steps" doc:"The executions in the order they ran; empty until the engine starts."`
+	Children []WorkflowRunChild  `json:"children" doc:"The runs this run's sub-workflow steps started, in the order they began; empty when none."`
+	Output   json.RawMessage     `json:"output,omitempty" required:"false" type:"object" doc:"The run's final output, {answer, output}, once it finished: what a calling step takes as its result."`
 }
 
 func tsPtr(t pgtype.Timestamptz) *time.Time {
@@ -213,7 +237,18 @@ func runInputsOf(raw []byte) map[string]string {
 }
 
 func runOut(r sqlc.WorkflowRun) WorkflowRun {
-	return runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, 0)
+	return withTree(runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, 0),
+		r.ParentRunID, r.ParentStepExecutionID, r.RootRunID, r.Depth, r.ItemIndex)
+}
+
+// withTree sets the run's place in its run tree.
+func withTree(r WorkflowRun, parent, parentStep, root pgtype.UUID, depth int32, item pgtype.Int4) WorkflowRun {
+	r.ParentRunID, r.ParentStepExecutionID, r.RootRunID, r.Depth = runUUID(parent), runUUID(parentStep), runUUID(root), int(depth)
+	if item.Valid {
+		n := int(item.Int32)
+		r.ItemIndex = &n
+	}
+	return r
 }
 
 func runFields(id, project, workflow pgtype.UUID, name, status string, inputs []byte, errText, startedBy, cancelledBy string, created, updated, finished pgtype.Timestamptz, waitingGates int) WorkflowRun {
@@ -235,8 +270,11 @@ func runStepOut(s sqlc.WorkflowRunStep) WorkflowRunStep {
 
 // runRow is a stored run with its executions.
 type runRow struct {
-	Run   sqlc.WorkflowRun
-	Steps []sqlc.WorkflowRunStep
+	Run      sqlc.WorkflowRun
+	Steps    []sqlc.WorkflowRunStep
+	Children []sqlc.ListChildWorkflowRunsRow
+	// WaitingGates counts the approval gates waiting in the run and in every run under it (IMM-3179).
+	WaitingGates int32
 }
 
 func runDetailOut(r runRow) WorkflowRunDetail {
@@ -255,13 +293,24 @@ func runDetailOut(r runRow) WorkflowRunDetail {
 	for _, s := range r.Steps {
 		steps = append(steps, runStepOut(s))
 	}
+	children := make([]WorkflowRunChild, 0, len(r.Children))
+	for _, c := range r.Children {
+		children = append(children, WorkflowRunChild{
+			ID: uuidString(c.ID), WorkflowID: runUUID(c.WorkflowID), WorkflowName: c.WorkflowName, Status: c.Status, Error: c.Error,
+			ParentStepExecutionID: runUUID(c.ParentStepExecutionID), ItemIndex: int(c.ItemIndex.Int32), Depth: int(c.Depth),
+			CreatedAt: c.CreatedAt.Time, FinishedAt: tsPtr(c.FinishedAt),
+		})
+	}
 	run := runOut(r.Run)
-	for _, s := range r.Steps {
-		if s.Status == RunWaiting {
-			run.WaitingGates++
+	run.WaitingGates = int(r.WaitingGates)
+	if run.WaitingGates == 0 { // a row built without the tree count: its own executions
+		for _, s := range r.Steps {
+			if s.Status == RunWaiting {
+				run.WaitingGates++
+			}
 		}
 	}
-	return WorkflowRunDetail{WorkflowRun: run, Snapshot: snap, Steps: steps}
+	return WorkflowRunDetail{WorkflowRun: run, Snapshot: snap, Steps: steps, Children: children, Output: json.RawMessage(r.Run.Output)}
 }
 
 // snapshotOf reads a workflow's steps and links into the run's snapshot.
@@ -390,14 +439,14 @@ func blockingWarnings(all []GraphWarning) []GraphWarning {
 }
 
 // unsupportedKinds lists, for each workflow of the run's set, the steps the
-// engine cannot execute yet: a sub-workflow or for-each step (IMM-3166 and
-// IMM-3167 add them). Join steps and parallel links run since IMM-3165. A run
-// of such a workflow is refused until they land.
+// engine cannot execute yet: a for-each step (IMM-3167 adds it). Join steps and
+// parallel links run since IMM-3165, sub-workflow steps since IMM-3166. A run
+// of a workflow with one is refused until it lands.
 func unsupportedKinds(top WorkflowRunSnapshot) []GraphWarning {
 	var out []GraphWarning
 	check := func(s WorkflowRunSnapshot, where string) {
 		for _, st := range s.Steps {
-			if st.Kind == kindSubWorkflow || st.Kind == kindForEach {
+			if st.Kind == kindForEach {
 				out = append(out, GraphWarning{Kind: "unsupported_step_kind", StepID: st.ID,
 					Message: where + "step " + quote(st.Name) + " is a " + st.Kind + " step, which the engine cannot run yet"})
 			}
@@ -596,7 +645,15 @@ func (s pgWorkflowRunStore) Get(ctx context.Context, project, id pgtype.UUID) (r
 	if err != nil {
 		return runRow{}, err
 	}
-	return runRow{Run: r, Steps: steps}, nil
+	children, err := q.ListChildWorkflowRuns(ctx, sqlc.ListChildWorkflowRunsParams{ParentRunID: id, ProjectID: project})
+	if err != nil {
+		return runRow{}, err
+	}
+	gates, err := q.CountWaitingGatesInTree(ctx, id)
+	if err != nil {
+		return runRow{}, err
+	}
+	return runRow{Run: r, Steps: steps, Children: children, WaitingGates: gates}, nil
 }
 
 func (s pgWorkflowRunStore) Cancel(ctx context.Context, project, id pgtype.UUID, actor string) (sqlc.WorkflowRun, error) {
@@ -606,6 +663,11 @@ func (s pgWorkflowRunStore) Cancel(ctx context.Context, project, id pgtype.UUID,
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	q := sqlc.New(tx)
+	// A child run is cancelled with the run that started it, never alone: its
+	// parent would read that as a failure (ADR 0005 section 7).
+	if cur, err := q.GetWorkflowRun(ctx, sqlc.GetWorkflowRunParams{ID: id, ProjectID: project}); err == nil && cur.ParentRunID.Valid {
+		return cur, errRunIsChild
+	}
 	r, err := q.CancelWorkflowRun(ctx, sqlc.CancelWorkflowRunParams{ID: id, ProjectID: project, CancelledBy: actor})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Either no such run in the project, or it already ended.
@@ -619,6 +681,13 @@ func (s pgWorkflowRunStore) Cancel(ctx context.Context, project, id pgtype.UUID,
 		return r, err
 	}
 	if err := q.CancelWorkflowRunSteps(ctx, sqlc.CancelWorkflowRunStepsParams{RunID: id, ProjectID: project}); err != nil {
+		return r, err
+	}
+	// Every open run under it, and their open steps, in the same transaction.
+	if _, err := q.CancelWorkflowRunTree(ctx, sqlc.CancelWorkflowRunTreeParams{RootRunID: id, ProjectID: project, CancelledBy: actor}); err != nil {
+		return r, err
+	}
+	if err := q.CancelWorkflowRunTreeSteps(ctx, sqlc.CancelWorkflowRunTreeStepsParams{RootRunID: id, ProjectID: project}); err != nil {
 		return r, err
 	}
 	return r, tx.Commit(ctx)
@@ -779,7 +848,8 @@ func (a *WorkflowRunAPI) List(ctx context.Context, in *WorkflowRunsInput) (*List
 	}
 	out.Body.Runs = make([]WorkflowRun, 0, len(rows))
 	for _, r := range rows {
-		out.Body.Runs = append(out.Body.Runs, runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, int(r.WaitingGates)))
+		out.Body.Runs = append(out.Body.Runs, withTree(runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, int(r.WaitingGates)),
+			r.ParentRunID, r.ParentStepExecutionID, r.RootRunID, r.Depth, r.ItemIndex))
 	}
 	return out, nil
 }
@@ -830,16 +900,15 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	} else if err != nil {
 		return nil, a.internal(ctx, "read workflow", err)
 	}
-	// The engine runs prompt and join steps and parallel links (IMM-3165);
-	// sub-workflow and for-each steps follow (IMM-3166, IMM-3167), so a
-	// workflow that uses them is refused with the reason, not started and left
-	// to fail.
+	// The engine runs prompt, join and sub-workflow steps and parallel links
+	// (IMM-3165, IMM-3166); for-each steps follow (IMM-3167), so a workflow that
+	// uses one is refused with the reason, not started and left to fail.
 	if un := unsupportedKinds(snap); len(un) > 0 {
 		details := make([]error, 0, len(un))
 		for _, w := range un {
 			details = append(details, &huma.ErrorDetail{Message: w.Message, Location: w.Kind + ":" + w.StepID})
 		}
-		return nil, huma.Error422UnprocessableEntity("the workflow cannot run yet: it uses sub-workflow or for-each steps, which the engine does not execute yet", details...)
+		return nil, huma.Error422UnprocessableEntity("the workflow cannot run yet: it uses for-each steps, which the engine does not execute yet", details...)
 	}
 	if block := runWarnings(snap); len(block) > 0 {
 		details := make([]error, 0, len(block))
@@ -896,6 +965,8 @@ func (a *WorkflowRunAPI) Cancel(ctx context.Context, in *WorkflowRunInput) (*Wor
 	}
 	if _, err := a.store.Cancel(ctx, project, id, actor); errors.Is(err, errRunNotFound) {
 		return nil, errNoSuchWorkflowRun()
+	} else if errors.Is(err, errRunIsChild) {
+		return nil, huma.Error409Conflict("this run was started by a sub-workflow step: cancel the run that started it")
 	} else if errors.Is(err, errRunFinished) {
 		return nil, huma.Error409Conflict("the run has already ended")
 	} else if err != nil {

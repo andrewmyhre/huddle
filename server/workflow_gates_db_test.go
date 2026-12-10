@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
 )
 
 // Approval gates over Postgres (IMM-3179, ADR 0005 4.7): the waiting row and
@@ -324,5 +326,87 @@ func TestApprovalStepRoutesOverPostgres(t *testing.T) {
 		in.Body.Answers = []AnswerInput{{Label: "Ok"}}
 	}); answerHTTPStatus(err) != http.StatusUnprocessableEntity {
 		t.Errorf("a bad message template: %d, want 422", answerHTTPStatus(err))
+	}
+}
+
+// gateInChild is a parent whose sub-workflow step calls a child that stops at
+// an approval gate.
+func gateInChild() WorkflowRunSnapshot {
+	child := wf(flowSpec{names: []string{"C1", "G", "C2"}, kinds: map[string]string{"G": kindApproval}, answers: map[string][]string{"G": {"Approve"}},
+		prompts: map[string]string{"C1": "work on {{q}}", "G": "ok?"}, links: []string{"C1:*>G", "G:Approve>C2"},
+		inputs: []WorkflowDeclaredInput{{Name: "q", Label: "Q", Required: true}}})
+	top := wf(flowSpec{names: []string{"P1", "S", "P2"}, links: []string{"P1:*>S", "S:*>P2"}})
+	known(&top, child)
+	call(&top, &top, "S", child, map[string]string{"q": "{{steps.p1.output.note}}"})
+	return top
+}
+
+func (f *engineFix) childGateRun() (top, child pgtype.UUID) {
+	f.t.Helper()
+	top = f.insertRun(gateInChild(), nil, RunPending)
+	f.eng.gatePollOverride = 50 * time.Millisecond
+	if err := f.eng.Start(context.Background(), top); err != nil {
+		f.t.Fatal(err)
+	}
+	f.waitFor("the child waiting at its gate", func() bool {
+		if err := f.pool.QueryRow(f.ctx, `SELECT id FROM workflow_runs WHERE parent_run_id = $1 AND status = 'waiting'`, top).Scan(&child); err != nil {
+			return false
+		}
+		return true
+	})
+	return top, child
+}
+
+// A gate in a child run makes the child and the parent show waiting, counts in
+// the top run's waiting_gates, holds no session slot, and is answered through
+// the child's own run.
+func TestApprovalGateInAChildRunOverPostgres(t *testing.T) {
+	t.Parallel()
+	f := newEngineFix(t, always("Ok"))
+	top, child := f.childGateRun()
+	f.waitFor("the top run waiting", func() bool { return f.get(top).Status == RunWaiting })
+	store := pgWorkflowRunStore{pool: f.pool, Queries: f.q}
+	got, err := store.Get(f.ctx, f.project, top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := runDetailOut(got); d.WaitingGates != 1 || d.Status != RunWaiting {
+		t.Fatalf("top run: %d waiting gates, status %s", d.WaitingGates, d.Status)
+	}
+	rows, err := f.q.ListWorkflowRuns(f.ctx, sqlc.ListWorkflowRunsParams{ProjectID: f.project, RowLimit: 10})
+	if err != nil || len(rows) != 1 || rows[0].WaitingGates != 1 {
+		t.Fatalf("list: %d rows, %v", len(rows), err)
+	}
+	if n := f.eng.tree.held(top); n != 0 {
+		t.Fatalf("the waiting gate holds %d session slots, want 0", n)
+	}
+	crow, _ := f.q.ListWorkflowRunStepsForEngine(f.ctx, child)
+	api := NewWorkflowRunAPI(f.pool, nil).WithRunner(f.eng)
+	x := &AnswerWorkflowGateInput{ProjectID: uuidString(f.project), RunID: uuidString(child), ExecutionID: uuidString(crow[len(crow)-1].ID)}
+	var snap WorkflowRunSnapshot
+	_ = json.Unmarshal(f.get(child).Snapshot, &snap)
+	x.Body.AnswerID = answerIDOf(snap, "G", "Approve")
+	if _, err := api.AnswerGate(noteRequestSession(f.ctx, &Session{UserID: testSub}), x); err != nil {
+		t.Fatal(err)
+	}
+	f.waitFor("the top run finished", func() bool { return f.get(top).Status == RunFinished })
+}
+
+// Cancelling the top run cancels a gate waiting in a child.
+func TestCancelTopRunCancelsGateInChildOverPostgres(t *testing.T) {
+	t.Parallel()
+	f := newEngineFix(t, always("Ok"))
+	top, child := f.childGateRun()
+	store := pgWorkflowRunStore{pool: f.pool, Queries: f.q}
+	if _, err := store.Cancel(f.ctx, f.project, top, testSub); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.eng.Cancel(f.ctx, top)
+	if r := f.get(child); r.Status != RunCancelled {
+		t.Fatalf("child is %s, want cancelled", r.Status)
+	}
+	var n int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM workflow_run_steps WHERE status = 'waiting' AND run_id IN ($1, $2)`, top, child).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d waiting executions left (%v)", n, err)
 	}
 }
