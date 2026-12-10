@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -279,5 +280,59 @@ func TestCallerWarnsWhenTheCalleeNoLongerDeclaresWhatItReads(t *testing.T) {
 	called := map[string]WorkflowRunSnapshot{"c": {Name: "Build", Inputs: []WorkflowDeclaredInput{{Name: "x"}}, Outputs: callee.Outputs}}
 	if k := kindsOf(snapshotWarningsIn(top, called)); !strings.Contains(k, "unknown_field") {
 		t.Errorf("snapshot warnings: %s", k)
+	}
+}
+
+// A run that ends on an approval gate maps the gate's comment, its declared
+// fields and the answer it was given.
+func TestDeclaredOutputsResolveFromAFinalApprovalGate(t *testing.T) {
+	t.Parallel()
+	f := newGateFix(t)
+	spec := flowSpec{
+		names: []string{"A", "G"}, kinds: map[string]string{"G": kindApproval},
+		answers: map[string][]string{"G": {"Approve", "Rework"}},
+		prompts: map[string]string{"G": "Review"},
+		links:   []string{"A:*>G", "G:Approve>END", "G:Rework>A"},
+	}
+	id, _ := f.insertRun(spec, nil, RunPending)
+	decl := []OutputField{{Name: "decision", Label: "Decision", Type: fieldText}}
+	withOutputs(f, id, []WorkflowDeclaredOutput{
+		{Name: "feedback", From: "steps.g.output.comment", Type: fieldText},
+		{Name: "decision", From: "steps.g.output.decision", Type: fieldText},
+		{Name: "verdict", From: "steps.g.answer", Type: fieldText},
+	})
+	f.store.mu.Lock()
+	var snap WorkflowRunSnapshot
+	_ = json.Unmarshal(f.store.runs[id].Snapshot, &snap)
+	for i := range snap.Steps {
+		if snap.Steps[i].Name == "G" {
+			snap.Steps[i].OutputFields = decl
+		}
+	}
+	f.store.runs[id].Snapshot, _ = json.Marshal(snap)
+	f.store.mu.Unlock()
+	if err := f.eng.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(id, RunWaiting)
+	if !f.answerGate(id, snap, "G", "Approve", "ship it", map[string]any{"decision": "go"}) {
+		t.Fatal("the answer did not win")
+	}
+	f.eng.Wait()
+	r := f.status(id)
+	if r.Status != RunFinished {
+		t.Fatalf("run is %s: %s", r.Status, r.Error)
+	}
+	var got struct {
+		Answer string
+		Output map[string]any
+	}
+	if err := json.Unmarshal(r.Output, &got); err != nil || got.Answer != "Approve" || got.Output["feedback"] != "ship it" || got.Output["decision"] != "go" || got.Output["verdict"] != "Approve" {
+		t.Fatalf("output %s: %v", r.Output, err)
+	}
+	// The save check offers the gate's comment and declared fields.
+	steps := []graphStep{outStep("A", kindPrompt), {ID: "g", Name: "G", Kind: kindApproval, OutputFields: graphFields(kindApproval, decl)}}
+	if _, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{{Name: "c", Label: "C", From: "steps.g.output.comment", Type: fieldText}, {Name: "d", Label: "D", From: "steps.g.output.decision"}}, steps); err != nil {
+		t.Fatal(err)
 	}
 }

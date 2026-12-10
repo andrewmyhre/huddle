@@ -2,9 +2,13 @@
 	import { untrack } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ApiError } from '$lib/api';
-	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
+	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail, type WorkflowRunStep } from '$lib/api/workflowRuns';
 	import { sessionHref } from '$lib/sessions';
+	import { deriveRunGraph } from '$lib/workflowRunState';
 	import WorkflowRunGraph from './WorkflowRunGraph.svelte';
+	import WorkflowGateCard from './WorkflowGateCard.svelte';
+	import WorkflowRunBreadcrumb from './WorkflowRunBreadcrumb.svelte';
+	import WorkflowRunItems from './WorkflowRunItems.svelte';
 
 	/**
 	 * One run (IMM-3036): its status, the inputs it was given, and each step execution in the order it ran, with
@@ -18,8 +22,9 @@
 		runID,
 		back,
 		canRun = false,
-		pollMs = 3000
-	}: { projectID: string; runID: string; back: string; canRun?: boolean; pollMs?: number } = $props();
+		pollMs = 3000,
+		runHref
+	}: { projectID: string; runID: string; back: string; canRun?: boolean; pollMs?: number; runHref?: (runID: string) => string } = $props();
 
 	const reg = $derived(workflowRunsRegistry(projectID));
 	let run: WorkflowRunDetail | null = $state(null);
@@ -28,6 +33,8 @@
 	let confirming = $state(false);
 	let busy = $state(false);
 	let cancelError: string | null = $state(null);
+	let gateError: string | null = $state(null);
+	let gateBusy = $state(false);
 
 	// A response is applied only if it is the newest request's: a slow older answer never overwrites a newer
 	// one (a final state above all), and a change of runID starts a newer request, so an answer for the previous
@@ -61,7 +68,58 @@
 		untrack(() => void refresh());
 	});
 
-	const live = $derived((run as WorkflowRunDetail | null)?.status === 'pending' || (run as WorkflowRunDetail | null)?.status === 'running');
+	const live = $derived(['pending', 'running', 'waiting'].includes((run as WorkflowRunDetail | null)?.status ?? ''));
+	/** Gates waiting in the runs under this one, read from each waiting child's own run read (IMM-3179). */
+	let childGates: { run: WorkflowRunDetail; gate: WorkflowRunStep }[] = $state([]);
+	let unread: { id: string; name: string }[] = $state([]);
+	async function loadChildGates(top: WorkflowRunDetail) {
+		const found: { run: WorkflowRunDetail; gate: WorkflowRunStep }[] = [];
+		const missed: { id: string; name: string }[] = [];
+		let todo = (top.children ?? []).filter((c) => c.status === 'waiting').map((c) => ({ id: c.id, name: c.workflow_name }));
+		for (let n = 0; todo.length > 0 && n < 30; n++) {
+			const c = todo.shift() as { id: string; name: string };
+			try {
+				const r = await reg.get(c.id);
+				for (const g of r.steps ?? []) if (g.status === 'waiting') found.push({ run: r, gate: g });
+				todo.push(...(r.children ?? []).filter((x) => x.status === 'waiting').map((x) => ({ id: x.id, name: x.workflow_name })));
+			} catch {
+				missed.push(c);
+			}
+		}
+		if (top.id === runID) {
+			childGates = found;
+			unread = missed;
+		}
+	}
+	$effect(() => {
+		const r = run as WorkflowRunDetail | null;
+		if (r && r.waiting_gates > (r.steps ?? []).filter((s) => s.status === 'waiting').length) untrack(() => void loadChildGates(r));
+		else {
+			childGates = [];
+			unread = [];
+		}
+	});
+	const runLink = (id: string) => `${back}${back.includes('?') ? '&' : '?'}run=${id}`;
+	/** The approval gates waiting for an answer (IMM-3179). */
+	const gates = $derived(((run as WorkflowRunDetail | null)?.steps ?? []).filter((s) => s.status === 'waiting'));
+
+	async function answer(executionID: string, answerID: string, comment: string, output: Record<string, unknown>, inRun = runID) {
+		gateBusy = true;
+		gateError = null;
+		// Newer than any poll in flight, so a slow older read never hides the answer.
+		seq++;
+		inFlight = false;
+		try {
+			const updated = await reg.answerGate(inRun, executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
+			if (inRun === runID) run = updated;
+			else await refresh();
+		} catch (e) {
+			gateError = workflowRunErrorText(e, 'answer');
+			if (e instanceof ApiError && e.status === 409) await refresh();
+		} finally {
+			gateBusy = false;
+		}
+	}
 	$effect(() => {
 		if (!live) return;
 		const t = setInterval(() => {
@@ -87,6 +145,9 @@
 		}
 	}
 
+	const graph = $derived(run ? deriveRunGraph(run as WorkflowRunDetail) : null);
+	// The latest execution of each step: the one whose child runs the view shows.
+	const latest = $derived(new Set([...new Map((((run as WorkflowRunDetail | null)?.steps ?? []) as WorkflowRunDetail['steps'] & object).map((x) => [x.step_id, x.id] as const)).values()]));
 	const when = (t?: string) => (t ? new Date(t).toLocaleString() : '');
 	const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 	/** The values of the outputs the workflow declared (IMM-3177), once the run has stored them; none for a workflow that declares none. */
@@ -107,6 +168,7 @@
 
 <section class="run" aria-labelledby="run-heading" data-slot="workflow-run">
 	<p><a class="back" href={back}>Back to runs</a></p>
+	{#if run && runHref && run.parent_run_id}<WorkflowRunBreadcrumb {projectID} {run} {back} {runHref} />{/if}
 	{#if missing}
 		<p role="alert">There is no such run in this project.</p>
 	{:else if error && !run}
@@ -116,11 +178,20 @@
 	{:else}
 		<h2 id="run-heading">{run.workflow_name}</h2>
 		<p>
-			Status: <strong class="status" data-status={run.status}>{run.status}</strong>
+			Status: <strong class="status" data-status={run.status}>{run.status === 'waiting' ? 'waiting for approval' : run.status}</strong>
 			{#if canRun && live}<button type="button" class="button" onclick={() => ((cancelError = null), (confirming = true))}>Cancel run</button>{/if}
 		</p>
 		<p class="meta">Started by {run.started_by} on {when(run.created_at)}{run.finished_at ? `, ended ${when(run.finished_at)}` : ''}</p>
 		{#if error}<p class="error" role="alert">{error}</p>{/if}
+		{#each gates as g (g.id)}
+			<WorkflowGateCard gate={g} step={(run.snapshot?.steps ?? []).find((x) => x.id === g.step_id)} canAnswer={canRun} busy={gateBusy} error={gateError} onanswer={(a, c, o) => answer(g.id, a, c, o)} />
+		{/each}
+		{#each childGates as cg (cg.gate.id)}
+			<WorkflowGateCard gate={cg.gate} step={(cg.run.snapshot?.steps ?? []).find((x) => x.id === cg.gate.step_id)} where={cg.run.workflow_name} canAnswer={canRun} busy={gateBusy} error={gateError} onanswer={(a, c, o) => answer(cg.gate.id, a, c, o, cg.run.id)} />
+		{/each}
+		{#each unread as u (u.id)}
+			<p class="error" role="status" data-testid="gate-unread">A gate is waiting in {u.name}. <a href={runLink(u.id)}>Open that run</a> to answer it.</p>
+		{/each}
 		{#if run.error}<p class="error" role="alert">{run.error}</p>{/if}
 		{#if Object.keys(run.inputs ?? {}).length > 0}
 			<h3>Inputs</h3>
@@ -145,7 +216,7 @@
 		{/if}
 		{#if (run.snapshot?.steps ?? []).length > 0}
 			<h3>Graph</h3>
-			<WorkflowRunGraph {run} />
+			<WorkflowRunGraph {run} {runHref} />
 		{/if}
 		<h3>Steps</h3>
 		{#if (run.steps ?? []).length === 0}
@@ -162,6 +233,14 @@
 								<summary>Output<span class="sr-only"> of {s.step_name}</span></summary>
 								<pre>{pretty(s.output)}</pre>
 							</details>
+						{/if}
+						{#if runHref && latest.has(s.id)}
+							{@const v = graph?.steps[s.step_id]}
+							{#if v?.items && v.items.list.length > 0}
+								<WorkflowRunItems items={v.items} name={s.step_name} {runHref} />
+							{:else if v?.child}
+								<a class="session" href={runHref(v.child.id)}>Open run {v.child.workflowName} ({v.child.status})</a>
+							{/if}
 						{/if}
 						{#if s.session_id}
 							<a class="session" href={sessionHref(s.session_id)}>Open session<span class="sr-only"> of {s.step_name}</span></a>

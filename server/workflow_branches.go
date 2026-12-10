@@ -47,6 +47,9 @@ const (
 	brSplit
 	brEnded
 	brFailed
+	// brGate: at an approval gate, waiting for a person's answer (IMM-3179,
+	// workflow_gates.go). No session runs; the row says waiting.
+	brGate
 )
 
 // maxBranchPath is the longest branch path (workflow_run_steps_branch_check).
@@ -114,6 +117,10 @@ type runWalk struct {
 	wg       sync.WaitGroup
 	results  chan stepOutcome
 	inflight int
+	// wake says a gate of this run was answered; runWaiting is whether the
+	// run's own status is waiting (workflow_gates.go).
+	wake       <-chan struct{}
+	runWaiting bool
 	// starved is set when a ready prompt step found every session slot of the
 	// run tree taken: the walk waits for a slot to free (treeState.signal).
 	starved bool
@@ -132,7 +139,7 @@ type stepOutcome struct {
 
 func newRunWalk(e *WorkflowEngine, ctx context.Context, run sqlc.WorkflowRun, snap WorkflowRunSnapshot, inputs map[string]string) *runWalk {
 	w := &runWalk{e: e, run: run, snap: snap, inputs: inputs, steps: map[string]*RunSnapshotStep{}, byPath: map[string]*runBranch{},
-		wctx: ctx, results: make(chan stepOutcome)}
+		wctx: ctx, results: make(chan stepOutcome), wake: e.wakeFor(run.ID)}
 	for i := range snap.Steps {
 		w.steps[snap.Steps[i].ID] = &snap.Steps[i]
 	}
@@ -267,6 +274,9 @@ func (w *runWalk) replay(rows []sqlc.WorkflowRunStep) error {
 			continue
 		}
 		switch r.Status {
+		case RunWaiting:
+			x := r
+			b.state, b.step, b.exec = brGate, step, &x
 		case RunRunning, RunPending:
 			x := r
 			b.state, b.step, b.exec = brRunning, step, &x
@@ -327,6 +337,8 @@ func (w *runWalk) priorOf(b *runBranch, exec sqlc.WorkflowRunStep) []sqlc.Workfl
 // walk drives the run: it begins ready branches, settles splits and collects
 // the prompt steps in flight until the root branch ends or fails.
 func (w *runWalk) walk(ctx context.Context) error {
+	poll := time.NewTicker(w.e.gatePollEvery())
+	defer poll.Stop()
 	for {
 		// Taken before the state is looked at, so a slot that frees, or a run
 		// that ends, after the look wakes the select below.
@@ -346,13 +358,24 @@ func (w *runWalk) walk(ctx context.Context) error {
 		case brFailed:
 			return stepFailure{w.root.reason}
 		}
-		if w.inflight == 0 && !w.starved {
+		if err := w.syncRunStatus(ctx); err != nil {
+			return err
+		}
+		if w.inflight == 0 && w.gatesWaiting() == 0 && !w.starved {
 			return stepFailure{"the run cannot go on: no branch is running or ready to begin"}
 		}
 		select {
 		case o := <-w.results:
 			w.inflight--
 			if err := w.finished(ctx, o); err != nil {
+				return err
+			}
+		case <-w.wake:
+			if err := w.collectGates(ctx); err != nil {
+				return err
+			}
+		case <-poll.C:
+			if err := w.collectGates(ctx); err != nil {
 				return err
 			}
 		case <-changed:
@@ -425,6 +448,8 @@ func (w *runWalk) begin(ctx context.Context, b *runBranch) error {
 	case "", kindPrompt:
 	case kindJoin:
 		return w.passThrough(ctx, b)
+	case kindApproval:
+		return w.beginGate(ctx, b)
 	case kindSubWorkflow:
 		return w.beginSubWorkflow(ctx, b)
 	case kindForEach:

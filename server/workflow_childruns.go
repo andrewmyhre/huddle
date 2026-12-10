@@ -498,7 +498,9 @@ func (e *WorkflowEngine) childRunAt(ctx context.Context, run sqlc.WorkflowRun, e
 	return c, nil
 }
 
-func isOpenRun(status string) bool { return status == RunPending || status == RunRunning }
+func isOpenRun(status string) bool {
+	return status == RunPending || status == RunRunning || status == RunWaiting
+}
 
 // awaitRun waits until the run has a final status and returns its row: woken by
 // the engine's signal when any run ends here, and by a poll in case another

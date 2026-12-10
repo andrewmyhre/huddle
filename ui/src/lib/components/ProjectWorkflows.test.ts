@@ -35,7 +35,7 @@ const run = (over: Record<string, unknown> = {}) => ({
 	steps: [],
 	...over
 });
-const runs = { workflows: vi.fn(), page: vi.fn(), start: vi.fn(), get: vi.fn(), cancel: vi.fn(), list: vi.fn() };
+const runs = { workflows: vi.fn(), page: vi.fn(), start: vi.fn(), get: vi.fn(), cancel: vi.fn(), list: vi.fn(), answerGate: vi.fn() };
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -290,5 +290,25 @@ describe('the run view under concurrency (IMM-3036 review)', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(screen.getByRole('heading', { name: 'Second flow' })).toBeTruthy();
 		expect(screen.queryByText('First flow')).toBeNull();
+	});
+});
+
+describe('a gate waiting in a child run (IMM-3179)', () => {
+	const gateSnap = { inputs: [], steps: [{ id: 'cg', name: 'Review', kind: 'approval', answers: [{ id: 'a1', label: 'Approve' }], output_fields: [] }], links: [] };
+	it('shows a Waiting for you card on the top run, names the child and answers through the child run', async () => {
+		const top = run({
+			status: 'waiting', waiting_gates: 1,
+			snapshot: { inputs: [], steps: [{ id: 's', name: 'Call', kind: 'sub_workflow', answers: [] }], links: [] },
+			steps: [{ id: 'e-s', step_id: 's', step_name: 'Call', status: 'running' }],
+			children: [{ id: 'c-1', workflow_name: 'Child flow', status: 'waiting', parent_step_execution_id: 'e-s', item_index: 0, depth: 1 }]
+		});
+		const child = run({ id: 'c-1', workflow_name: 'Child flow', status: 'waiting', waiting_gates: 1, snapshot: gateSnap, children: [],
+			steps: [{ id: 'e-g', step_id: 'cg', step_name: 'Review', status: 'waiting', request: { message: 'ok?', outputs: [] } }] });
+		runs.get.mockImplementation(async (id: string) => (id === 'c-1' ? child : top));
+		runs.answerGate.mockResolvedValue(child);
+		render(WorkflowRunView, { props: { projectID: 'p-1', runID: 'r-1', back: '/b', canRun: true, pollMs: 100000 } });
+		expect(await screen.findByText(/Waiting for you: Review \(in Child flow\)/)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+		await waitFor(() => expect(runs.answerGate).toHaveBeenCalledWith('c-1', 'e-g', expect.objectContaining({ answer_id: 'a1' })));
 	});
 });

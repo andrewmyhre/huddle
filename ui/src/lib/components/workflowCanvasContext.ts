@@ -59,9 +59,11 @@ export interface StepNodeData extends Record<string, unknown> {
 	callee?: string;
 	/** Set on a run's graph (IMM-3174): the step's state in the run. The card then shows it in place of the prompt. */
 	run?: StepRunView;
+	/** On a run's graph: the page of another run in the same project, for the child run links (IMM-3181). */
+	runHref?: (runID: string) => string;
 }
 /** The node type of a step is its kind, so each kind has its own card component. */
-export type StepFlowNode = Node<StepNodeData, 'prompt' | 'join' | 'sub_workflow' | 'for_each'>;
+export type StepFlowNode = Node<StepNodeData, 'prompt' | 'join' | 'sub_workflow' | 'for_each' | 'approval'>;
 export interface GroupNodeData extends Record<string, unknown> {
 	group: WorkflowGroup;
 	collapsed: boolean;

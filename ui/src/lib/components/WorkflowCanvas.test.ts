@@ -1791,3 +1791,29 @@ describe('parallel links on the canvas (IMM-3169)', () => {
 		expect(links.remove).not.toHaveBeenCalled();
 	});
 });
+
+// ---- IMM-3179: approval gates ------------------------------------------------------------------------------------------
+describe('approval gates on the canvas (IMM-3179)', () => {
+	const gateSteps = () => [
+		step(),
+		step({ id: 'g1', name: 'Review', kind: 'approval', prompt: 'Ship it?', answers: [{ id: 'a-ok', label: 'Approve', condition: '' }], show_outputs: ['steps.code.output'], skill: '', profile: '', position: 1, canvas_x: 700, canvas_y: 100 } as Partial<WorkflowStep>)
+	];
+
+	it('draws an Approval node with its message and answers, and saves the gate dialog', async () => {
+		const { reg } = stub({ list: vi.fn(async () => gateSteps()) });
+		mount(true);
+		await ready();
+		expect(flow().nodes.find((n: any) => n.id === 'g1')?.type).toBe('approval');
+		expect(outsOf('g1')).toEqual(['a-ok', 'any']);
+		expect(document.querySelector('[data-card="g1"]')?.textContent).toContain('Ship it?');
+		await fireEvent.click(screen.getByRole('button', { name: /Edit gate\s*Review/ }));
+		expect(screen.getByText('Gate of Review')).toBeTruthy();
+		await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'Ship it now?' } });
+		await fireEvent.click(screen.getByLabelText('Code: everything it returned') as HTMLInputElement);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save gate' }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('g1', expect.objectContaining({ prompt: 'Ship it now?', show_outputs: [] })));
+		const body = (reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+		expect(body).not.toHaveProperty('skill');
+		expect(body).not.toHaveProperty('profile');
+	});
+});

@@ -9,7 +9,7 @@
 	 */
 	let { projectID, project, reload = 0 }: { projectID: string; project: { slug: string; organization_slug?: string }; reload?: number } = $props();
 
-	const STATUSES = ['pending', 'running', 'finished', 'failed', 'cancelled'] as const;
+	const STATUSES = ['pending', 'running', 'waiting', 'finished', 'failed', 'cancelled'] as const;
 	let status: '' | (typeof STATUSES)[number] = $state('');
 	let runs: WorkflowRun[] = $state([]);
 	let next: string | undefined = $state();
@@ -71,7 +71,7 @@
 				<li>
 					<a href={projectWorkflowsHref(project, { run: r.id })}>
 						<span class="name">{r.workflow_name}</span>
-						<span class="status" data-status={r.status}>{r.status}</span>
+						<span class="status" data-status={r.status}>{r.status === 'waiting' ? 'waiting for approval' : r.status}</span>
 						<span class="meta">Started by {r.started_by} on {when(r.created_at)}{r.finished_at ? `, ended ${when(r.finished_at)}` : ''}</span>
 					</a>
 				</li>

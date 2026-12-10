@@ -118,7 +118,8 @@ func outputSource(steps []graphStep, from string) (typ string, subs []OutputSubF
 		return "", nil, "a for-each step offers the counts count, finished, failed and skipped"
 	case kindJoin:
 		return "", nil, "a join has no fields to choose"
-	case "", kindPrompt:
+	case "", kindPrompt, kindApproval:
+		// An approval gate always has the comment (graphFields adds it).
 		if len(s.OutputFields) == 0 {
 			return "", nil, "step " + quote(s.Name) + " does not declare output fields: declare " + quote(field) + " on it first"
 		}

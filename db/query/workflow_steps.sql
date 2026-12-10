@@ -20,10 +20,10 @@ WHERE s.id = sqlc.arg(id) AND s.workflow_id = sqlc.arg(workflow_id)
 -- Appends the step after the last one. No rows: no such workflow in the
 -- organization. A name the workflow already has (ignoring case) is a unique
 -- violation, as is a concurrent append that took the same position.
-INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, output_fields, position, created_by, updated_by)
+INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, output_fields, show_outputs, position, created_by, updated_by)
 SELECT sqlc.arg(id), w.id, sqlc.arg(kind), sqlc.arg(name), sqlc.arg(prompt), sqlc.arg(skill_name), sqlc.arg(profile_name),
     sqlc.narg(memory_limit), sqlc.narg(memory_request), sqlc.narg(cpu_limit),
-    sqlc.narg(call_workflow_id)::uuid, sqlc.arg(input_map)::jsonb, sqlc.arg(list_path), sqlc.arg(concurrency)::smallint, sqlc.arg(output_fields)::jsonb,
+    sqlc.narg(call_workflow_id)::uuid, sqlc.arg(input_map)::jsonb, sqlc.arg(list_path), sqlc.arg(concurrency)::smallint, sqlc.arg(output_fields)::jsonb, sqlc.arg(show_outputs)::jsonb,
     coalesce((SELECT max(s.position) + 1 FROM workflow_steps s WHERE s.workflow_id = w.id), 0),
     sqlc.arg(created_by), sqlc.arg(created_by)
 FROM workflows w
@@ -36,7 +36,7 @@ RETURNING *;
 UPDATE workflow_steps s SET name = sqlc.arg(name), prompt = sqlc.arg(prompt),
     skill_name = sqlc.arg(skill_name), profile_name = sqlc.arg(profile_name),
     memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), group_id = sqlc.narg(group_id),
-    call_workflow_id = sqlc.narg(call_workflow_id)::uuid, input_map = sqlc.arg(input_map)::jsonb, list_path = sqlc.arg(list_path), concurrency = sqlc.arg(concurrency)::smallint, output_fields = sqlc.arg(output_fields)::jsonb, updated_by = sqlc.arg(updated_by), updated_at = now()
+    call_workflow_id = sqlc.narg(call_workflow_id)::uuid, input_map = sqlc.arg(input_map)::jsonb, list_path = sqlc.arg(list_path), concurrency = sqlc.arg(concurrency)::smallint, output_fields = sqlc.arg(output_fields)::jsonb, show_outputs = sqlc.arg(show_outputs)::jsonb, updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE s.id = sqlc.arg(id) AND s.workflow_id = sqlc.arg(workflow_id)
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id) AND w.organization_id = sqlc.arg(organization_id))
 RETURNING *;
