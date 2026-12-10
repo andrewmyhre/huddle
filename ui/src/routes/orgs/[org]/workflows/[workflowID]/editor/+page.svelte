@@ -47,7 +47,7 @@
 	<header class="title-bar">
 		<h1>{title}</h1>
 	</header>
-	<div class="canvas" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
+	<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
 		{#if view.kind === 'loading'}
 			<p class="status" role="status">Loading workflow…</p>
 		{:else if view.kind === 'error'}
@@ -83,7 +83,7 @@
 		overflow-wrap: anywhere;
 	}
 
-	.canvas {
+	.graph-area {
 		position: relative;
 		flex: 1 1 auto;
 		width: 100%;
