@@ -342,9 +342,10 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 				e.log.Warn("workflow run: cancel the open steps failed", zap.String("run", uuidString(id)), zap.Error(cerr))
 			}
 			scancel()
-			// And the child runs it was waiting for (IMM-3166).
-			e.cancelTree(id)
 		}
+		// Whatever ended the run, no child run it started may be left open
+		// (IMM-3166 review).
+		e.cancelTree(id)
 	}
 	// Detached: a failure to record the end must not depend on a context that
 	// may have just ended.

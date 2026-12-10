@@ -93,7 +93,7 @@ Migration 000118 gives every step a `kind`: `prompt` (the default, and every ste
 
 A template is text with `{{ ... }}` expressions: `{{name}}` (an input of the calling run), `{{steps.<step>.<path>}}` where `<step>` is the step's name as a slug (lowercase, every run of other characters becomes `_`: "Assess size" is `assess_size`) and `<path>` is dot-separated keys and array indexes into the step's stored `{answer, output}`, and in a for-each `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. Save checks only that a template and a list path are **well formed** (422 otherwise) and, as warnings, that the step they name exists; a path into a step that declares output fields is also checked against them (*Declared step outputs*), and a path into a free output is not. The parser and resolver are pure functions in `server/workflow_templates.go` (`parseTemplate`, `templateRefs`, `parseListPath`, `renderTemplate`, `resolveListPath`) that the engine issues reuse: a string value is inserted as it is, a number, boolean, object or array as compact JSON, a missing path or null as the empty string, and a value is not expanded again.
 
-The engine runs join steps and parallel links since IMM-3165 (see *Parallel branches*); sub-workflow steps run since IMM-3166 (see *Sub-workflow steps and child runs*) and for-each steps follow (IMM-3167). The editors draw and edit all of them (IMM-3169): see *Step kinds and parallel links in the editors*.
+The engine runs join steps and parallel links since IMM-3165 (see *Parallel branches*); sub-workflow steps run since IMM-3166 (see *Sub-workflow steps and child runs*) and for-each steps since IMM-3167 (see *For-each steps*). The editors draw and edit all of them (IMM-3169): see *Step kinds and parallel links in the editors*.
 
 ### Declared step outputs (IMM-3176)
 
@@ -336,7 +336,6 @@ A run is one execution of an organization's workflow **in a project**. The route
 **Start** takes `workflow_id` and `inputs` (name to string). It is 404 for a workflow of another organization than the project's (the query joins the two). It is **422**, storing nothing, for:
 
 - a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`), or with a `missing_workflow`, `no_list_path`, `missing_input` or `undeclared_input` warning, in the workflow or in any workflow it can call (the message then says `in workflow "X"`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
-- **a workflow the engine cannot execute yet** (IMM-3164): a step of kind `for_each` (sub-workflow steps run since IMM-3166), in the workflow or in any workflow it can call. The details have locations `unsupported_step_kind:<step id>`. Join steps and parallel links stopped being refused with IMM-3165. This refusal goes when IMM-3166 (sub-workflow) and IMM-3167 (for-each) land;
 - an input the workflow does not declare;
 - a required input that is missing or blank;
 - a value over 10000 characters, or a NUL character.
@@ -421,7 +420,7 @@ Built on ADR 0005 sections 4.3, 5.1, 5.2, 5.5, 5.6 and 7 (`server/workflow_branc
 
 **Notices.** `workflow_step_started` and `workflow_step_answered` carry the `branch` (absent in the root branch) and say it in their text; an answered notice names every next step (`next_step` is `B, C` after a split) and says "the branch ends" for a branch that ends. A join has no session, so it has no notices; the run's end notice goes to the session of the last execution that has one.
 
-**Caps.** At most 8 prompt sessions run at once in a run (ADR 6.3): a split that would pass it queues the extra branches, which begin in link order as slots free. Since IMM-3166 the cap is the whole run tree's (*Sub-workflow steps and child runs*). A run may have at most 100 branches: a split that would pass it fails its own branch with the reason. A join's output lists only the branches that waited at it or failed; one that ended early does not contribute. For-each steps still fail a branch and are refused at start.
+**Caps.** At most 8 prompt sessions run at once in a run (ADR 6.3): a split that would pass it queues the extra branches, which begin in link order as slots free. Since IMM-3166 the cap is the whole run tree's (*Sub-workflow steps and child runs*). A run may have at most 100 branches: a split that would pass it fails its own branch with the reason. A join's output lists only the branches that waited at it or failed; one that ended early does not contribute.
 
 Tests: `server/workflow_branches_test.go` (in memory: concurrency, join, early end, failure rule, nesting, visibility, loop cap, cancel, restart, lost seq, notices) and `workflow_branches_db_test.go` (join, failure rule, cancel and restart over Postgres).
 
@@ -442,6 +441,20 @@ Built on ADR 0005 sections 5.3 to 5.5, 6.3 to 6.5 and 7 (`server/workflow_childr
 
 Tests: `server/workflow_childruns_test.go` (in memory: success, failure, answer branching, recursion depth cap, child cap, tree session cap, cancel cascade, restart in flight and before creation, idempotent creation, permission, mapping) and `workflow_childruns_db_test.go` (the same over Postgres, the table's CHECKs, the 409 and the list).
 
+
+## For-each steps (IMM-3167)
+
+A for-each step runs the workflow it calls once per item of a list an earlier step produced (ADR 0005 6.2 to 6.4, owner decisions D2, D7, D10). The code is `server/workflow_foreach.go`; it reuses the child run creation of the sub-workflow step (`childRunAt`, idempotent on `(parent_step_execution_id, item_index)`).
+
+- **The list.** `list_path` (a bare path such as `steps.split.output.issue_ids`) is resolved with the same resolver and visibility as a template. It must be a JSON array, else the step fails (`steps.split.output.issue_ids is not a list`). An empty list finishes the step at once with no child runs.
+- **The item.** Each item becomes a child run of the callee, from the callee's entry of the top run's snapshot, with the step's `input_map` rendered once per item: `{{item}}` (a text item, or an object as JSON), `{{item.<field>}}` and `{{item_index}}` (from 0), plus the calling run's inputs and earlier steps' outputs. Every item's inputs are worked out and checked (the callee's declared inputs, as for a sub-workflow) **before** any child starts, so a mapping that does not fit fails the step with no child created.
+- **Order and concurrency.** At most `concurrency` (1 to 4, default 1) children run at once. They are created in list order as slots free, so at concurrency 1 item k+1 starts only after item k's run ended: a strict burn-down. Above 1 the items run in parallel and dependencies between them are not respected.
+- **Failure (D7).** When a child fails (or is cancelled) no further item is started; the running ones finish and the rest are recorded `skipped`. Then the step fails, and its execution's output still holds every item's result. The step's error names each failed item and its run.
+- **The result.** The stored output is `{answer: "Any", output: {items, count, finished, failed, skipped}}`; `items` is in item order, each `{index, run_id, status, answer, output}` with `status` `finished`, `failed`, `cancelled` or `skipped` and `output` the child's final output object (absent on skipped). A cancelled child counts as failed. Over 64 KiB the per-item outputs are dropped and `truncated` is set. The step has the implicit Any output only, so its link is followed on success; a failed for-each fails its branch like any step.
+- **Caps.** 50 items per for-each (the step fails before any child starts), 200 child runs per run tree (checked for the whole list before the first child: a list that does not fit fails the step), depth 5 (a for-each in a run at depth 5 fails with the depth message), 8 prompt sessions per run tree. A waiting for-each holds no session slot, so the caps cannot deadlock.
+- **Restart.** The step's execution stays `running` while its children run, with no session. After a restart the engine finds each item's child by `(execution, item_index)`, awaits the ones that exist (starting any still open) and creates only the missing items; a finished child is not run again.
+- **Cancel.** Cancelling the top run cascades over the whole tree, as for sub-workflows. When a run ends in any state other than finished the engine also cancels every child run still open, so none is orphaned.
+- **Recursion.** A for-each inside a callee, including one that calls its own workflow, works as a sub-workflow does: the called map is the top run's, read once per walk.
 
 ## Progress in the session stream (IMM-3093)
 
@@ -525,7 +538,7 @@ steps:
 
 ## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
 
-Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162). The ADR is the authority; this is the short form. **Built so far (IMM-3164, IMM-3165, IMM-3176):** the schema, step and link routes, snapshot, template parser and graph warnings for step kinds, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and parallel links (*Step kinds* and *Links* above), and declared step outputs with their engine check and editor (*Declared step outputs*). The engine runs join steps and parallel links (IMM-3165, *Parallel branches*); a run of a workflow with a sub-workflow or for-each step is refused with a 422 until IMM-3166 and IMM-3167 land. Not built: the engine for those two, declared workflow outputs, groups, the approval gate and the editor changes.
+Designed in `docs/adr/0005-workflow-composition.md` (epic IMM-3162). The ADR is the authority; this is the short form. **Built so far (IMM-3164, IMM-3165, IMM-3176):** the schema, step and link routes, snapshot, template parser and graph warnings for step kinds, `call_workflow_id`, `input_map`, `list_path`, `concurrency` and parallel links (*Step kinds* and *Links* above), and declared step outputs with their engine check and editor (*Declared step outputs*). The engine runs join steps and parallel links (IMM-3165, *Parallel branches*); the engine runs sub-workflow steps (IMM-3166) and for-each steps (IMM-3167). Not built: declared workflow outputs, groups, the approval gate and the editor changes.
 
 - **Step kinds.** `workflow_steps.kind` is `prompt` (today's step), `join`, `sub_workflow`, `for_each` or `approval`, fixed at create. Only a prompt step runs a session. A sub-workflow step names a callee in the same organization (`call_workflow_id`, null once the callee is deleted) and maps its inputs (`input_map`); a for-each step also names a list (`list_path`). Answers are refused on join and for-each steps.
 - **Parallel links.** One output may link to up to 10 steps, which run as parallel branches. An End link may not share an output with step links. `POST links` still replaces an output's links unless the body says `"add": true`.

@@ -412,38 +412,6 @@ func TestRunWarningsCoverCalledWorkflows(t *testing.T) {
 	}
 }
 
-func TestUnsupportedKindsRefuseARun(t *testing.T) {
-	t.Parallel()
-	prompt := WorkflowRunSnapshot{Name: "P", Steps: []RunSnapshotStep{{ID: "a", Name: "A"}, {ID: "b", Name: "B", Kind: kindPrompt}},
-		Links: []RunSnapshotLink{{FromStepID: "a", ToStepID: "b"}, {FromStepID: "a", AnswerID: "x", ToStepID: "b"}}}
-	if got := unsupportedKinds(prompt); len(got) != 0 {
-		t.Errorf("prompt steps run: %+v", got)
-	}
-	// Joins and parallel links run since IMM-3165.
-	join := prompt
-	join.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "j", Name: "J", Kind: kindJoin})
-	join.Links = append(append([]RunSnapshotLink(nil), prompt.Links...), RunSnapshotLink{FromStepID: "a", ToStepID: "j"})
-	if got := unsupportedKinds(join); len(got) != 0 {
-		t.Errorf("a join and parallel links run: %+v", got)
-	}
-	// Sub-workflow steps run since IMM-3166; for-each steps are still refused.
-	sub := prompt
-	sub.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "s", Name: "S", Kind: kindSubWorkflow})
-	if got := unsupportedKinds(sub); len(got) != 0 {
-		t.Errorf("a sub-workflow runs: %+v", got)
-	}
-	each := prompt
-	each.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "s", Name: "S", Kind: kindForEach})
-	if got := unsupportedKinds(each); len(got) != 1 || got[0].StepID != "s" || !strings.Contains(got[0].Message, "for_each step") {
-		t.Errorf("a for-each: %+v", got)
-	}
-	nested := prompt
-	nested.Called = map[string]WorkflowRunSnapshot{"w": {Name: "Child", Steps: []RunSnapshotStep{{ID: "f", Name: "F", Kind: kindForEach}}}}
-	if got := unsupportedKinds(nested); len(got) != 1 || !strings.Contains(got[0].Message, `in workflow "Child"`) {
-		t.Errorf("a called workflow's kinds count: %+v", got)
-	}
-}
-
 func TestStepKindsOverTheAPI(t *testing.T) {
 	rig := newStepRig(t)
 	// A default step is a prompt step.
