@@ -41,13 +41,16 @@ func (m *memWorkflowStore) Import(_ context.Context, p importPlan) (sqlc.Workflo
 		return sqlc.Workflow{}, errWorkflowNameTaken
 	}
 	w := sqlc.Workflow{ID: p.Workflow.ID, OrganizationID: p.Workflow.OrganizationID, Name: p.Workflow.Name, Description: p.Workflow.Description,
-		Inputs: p.Workflow.Inputs, CreatedBy: p.Actor, UpdatedBy: p.Actor}
+		Inputs: p.Workflow.Inputs, Outputs: p.Workflow.Outputs, CreatedBy: p.Actor, UpdatedBy: p.Actor}
 	m.rows = append(m.rows, w)
 	g := workflowGraph{}
+	for _, gr := range p.Groups {
+		g.Groups = append(g.Groups, sqlc.WorkflowStepGroup{ID: gr.ID, WorkflowID: w.ID, Label: gr.Label, Color: gr.Color})
+	}
 	for i, st := range p.Steps {
 		row := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: st.In.ID, WorkflowID: w.ID, Kind: st.In.Kind, Name: st.In.Name,
 			Prompt: st.In.Prompt, SkillName: st.In.Skill, ProfileName: st.In.Profile, Position: int32(i), CallWorkflowID: st.In.CallWorkflow,
-			OutputFields: outputFieldsJSON(st.In.OutputFields), InputMap: inputMapJSON(st.In.InputMap), ListPath: st.In.ListPath, Concurrency: concurrencyOf(st.In.Concurrency)}}
+			OutputFields: outputFieldsJSON(st.In.OutputFields), InputMap: inputMapJSON(st.In.InputMap), ListPath: st.In.ListPath, Concurrency: concurrencyOf(st.In.Concurrency), ShowOutputs: showOutputsJSON(st.In.ShowOutputs), GroupID: st.Group}}
 		if st.Canvas != nil {
 			row.CanvasX = pgtype.Float8{Float64: st.Canvas[0], Valid: true}
 			row.CanvasY = pgtype.Float8{Float64: st.Canvas[1], Valid: true}
@@ -352,7 +355,7 @@ func TestWorkflowExportOfADeletedCalleeImportsWithoutAnEmptyName(t *testing.T) {
 		break
 	}
 	links = nil
-	data, err := ExportWorkflowYAML(w, steps[:1], links, nil)
+	data, err := ExportWorkflowYAML(w, steps[:1], links, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

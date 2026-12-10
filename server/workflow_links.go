@@ -63,6 +63,8 @@ type createLinkIn struct {
 type workflowGraph struct {
 	Steps []stepRow
 	Links []sqlc.WorkflowStepLink
+	// Groups are read by the export only (IMM-3171).
+	Groups []sqlc.WorkflowStepGroup
 }
 
 // workflowLinkStore is the link half of workflowStepStore.

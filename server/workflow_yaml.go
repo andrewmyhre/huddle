@@ -38,12 +38,19 @@ import (
 // not know a newer addition refuses the file instead of dropping it.
 //
 // A step's declared `output_fields` (IMM-3176) are in the format since IMM-3082.
-// Extension points for IMM-3171: workflow `outputs`, `groups`
-// (with a step's `group`) and the `approval` kind each add an optional field
-// to WorkflowDoc or DocStep, a decode-time schema entry (the strict walker
-// reads the struct tags, so a new tagged field is known automatically) and a
-// check in validateDocStep or validateDoc. A file without them keeps its
-// meaning, so the version stays 1.
+// IMM-3171 added three optional parts, so a file without them keeps its
+// meaning and the version stays 1: the workflow's declared `outputs` (IMM-3177),
+// `groups` (IMM-3170) with a step's `group` naming one by its key, and the
+// approval kind, whose message is the prompt and whose shown outputs are `show`
+// (its answers and output_fields are every step's). A reader from before this
+// refuses a file that uses them, because the walker rejects unknown fields.
+//
+// A declared output's `from` names a step by the slug of its name
+// (steps.<slug>.output.<field>), as the route does, not by the file's key. Its
+// type and the fields of an object list come from the source and are checked
+// against it; an output taken from a called workflow's output can only be
+// checked once the importing organization resolves that workflow, so the
+// importer finishes that check (planImport).
 
 // WorkflowYAMLVersion is the only version this code reads and writes.
 const WorkflowYAMLVersion = 1
@@ -54,8 +61,29 @@ type WorkflowDoc struct {
 	Name        string     `yaml:"name"`
 	Description string     `yaml:"description,omitempty"`
 	Inputs      []DocInput `yaml:"inputs,omitempty"`
-	Steps       []DocStep  `yaml:"steps"`
-	_           struct{}   `yaml:"-"`
+	// Outputs are the workflow's declared outputs (IMM-3177).
+	Outputs []DocOutput `yaml:"outputs,omitempty"`
+	// Groups are the visual step groups (IMM-3170); a step names one by key.
+	Groups []DocGroup `yaml:"groups,omitempty"`
+	Steps  []DocStep  `yaml:"steps"`
+	_      struct{}   `yaml:"-"`
+}
+
+// DocOutput is one declared output of the workflow (WorkflowDeclaredOutput).
+type DocOutput struct {
+	Name        string         `yaml:"name"`
+	Label       string         `yaml:"label"`
+	Description string         `yaml:"description,omitempty"`
+	From        string         `yaml:"from"`
+	Type        string         `yaml:"type,omitempty"`
+	Fields      []DocOutputSub `yaml:"fields,omitempty"`
+}
+
+// DocGroup is one step group. Colour gray is the default and is left out.
+type DocGroup struct {
+	Key   string `yaml:"key"`
+	Label string `yaml:"label"`
+	Color string `yaml:"color,omitempty"`
 }
 
 // DocInput is one declared input (WorkflowDeclaredInput).
@@ -83,6 +111,8 @@ type DocStep struct {
 	Skill   string     `yaml:"skill,omitempty"`
 	Profile string     `yaml:"profile,omitempty"`
 	Canvas  *DocCanvas `yaml:"canvas,omitempty"`
+	// Group is the key of the step's group, absent for none.
+	Group string `yaml:"group,omitempty"`
 	// OutputFields are the structured output a prompt step declares (IMM-3176).
 	OutputFields []DocOutputField `yaml:"output_fields,omitempty"`
 	// Show are an approval step's shown outputs, bare paths (IMM-3179).
@@ -219,9 +249,10 @@ var docKey = regexp.MustCompile(`^[a-z0-9_]+$`)
 // ExportWorkflowYAML writes the workflow w with its steps (each with its
 // answers, in order) and links. callee maps a workflow id to its name, for the
 // steps that call one; the workflow's own name is added, so a recursive call
-// exports by name. Keys come from the step names (slugs, made unique with a
+// exports by name. groups are the workflow's step groups, in the store's order
+// (created, then id). Keys come from the step names (slugs, made unique with a
 // numeric suffix) and from the answer labels.
-func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string) ([]byte, error) {
+func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string, groups []sqlc.WorkflowStepGroup) ([]byte, error) {
 	names := map[pgtype.UUID]string{w.ID: w.Name}
 	for id, n := range callee {
 		names[id] = n
@@ -229,6 +260,34 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	doc := WorkflowDoc{Version: WorkflowYAMLVersion, Name: w.Name, Description: w.Description}
 	for _, in := range inputsOf(w.Inputs) {
 		doc.Inputs = append(doc.Inputs, DocInput{Name: in.Name, Label: in.Label, Required: in.Required, Description: in.Description})
+	}
+
+	// An output whose source step or field is gone, or has changed type (the
+	// missing_output_source advice), would be refused on import: leave it out.
+	// A source in a called workflow's output cannot be judged here (the export
+	// does not know what the callee declares), so it is kept.
+	gsteps := make([]graphStep, 0, len(steps))
+	for _, s := range steps {
+		gsteps = append(gsteps, graphStep{Name: s.Name, Kind: s.Kind, OutputFields: graphFields(s.Kind, outputFieldsOf(s.OutputFields))})
+	}
+	for _, o := range outputsOf(w.Outputs) {
+		if !outputNeedsCalleeOf(gsteps, o.From) {
+			if typ, _, problem := outputSource(gsteps, o.From); problem != "" || typ != o.Type {
+				continue
+			}
+		}
+		d := DocOutput{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}
+		for _, f := range o.Fields {
+			d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
+		}
+		doc.Outputs = append(doc.Outputs, d)
+	}
+	groupKeys := map[pgtype.UUID]string{}
+	gused := map[string]bool{}
+	for _, g := range groups {
+		k := uniqueKey(stepSlugOf(g.Label), "group", maxStepName, gused)
+		groupKeys[g.ID] = k
+		doc.Groups = append(doc.Groups, DocGroup{Key: k, Label: g.Label, Color: g.Color})
 	}
 
 	keys := map[pgtype.UUID]string{}
@@ -265,6 +324,10 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		d := DocStep{Key: keys[s.ID], Name: s.Name, Prompt: s.Prompt, Skill: s.SkillName, Profile: s.ProfileName}
 		if s.Kind != "" && s.Kind != kindPrompt {
 			d.Kind = s.Kind
+		}
+		if s.GroupID.Valid {
+			// A group that is not among the groups cannot be named: leave it out.
+			d.Group = groupKeys[s.GroupID]
 		}
 		if s.CanvasX.Valid && s.CanvasY.Valid {
 			x, y := s.CanvasX.Float64, s.CanvasY.Float64
@@ -325,7 +388,8 @@ func uniqueKey(slug, fallback string, max int, used map[string]bool) string {
 
 // marshalDoc writes a document with two-space indentation.
 func marshalDoc(doc WorkflowDoc) ([]byte, error) {
-	// Leave out what a reader may omit: a prompt kind, and a concurrency of 1.
+	// Leave out what a reader may omit: a prompt kind, a concurrency of 1 and
+	// the default group colour.
 	doc.Steps = append([]DocStep(nil), doc.Steps...)
 	for i := range doc.Steps {
 		if doc.Steps[i].Kind == kindPrompt {
@@ -333,6 +397,12 @@ func marshalDoc(doc WorkflowDoc) ([]byte, error) {
 		}
 		if c := doc.Steps[i].Concurrency; c != nil && *c == 1 {
 			doc.Steps[i].Concurrency = nil
+		}
+	}
+	doc.Groups = append([]DocGroup(nil), doc.Groups...)
+	for i := range doc.Groups {
+		if doc.Groups[i].Color == defaultGroupColor {
+			doc.Groups[i].Color = ""
 		}
 	}
 	var buf bytes.Buffer
@@ -492,6 +562,7 @@ func validateDoc(d *WorkflowDoc) []Problem {
 		d.Description = desc
 	}
 	validateDocInputs(d, &p)
+	groups := validateDocGroups(d, &p)
 
 	keys := map[string]int{}
 	names := map[string]int{}
@@ -516,8 +587,11 @@ func validateDoc(d *WorkflowDoc) []Problem {
 		}
 	}
 	for i := range d.Steps {
-		validateDocStep(&d.Steps[i], fmt.Sprintf("steps[%d]", i), keys, &p)
+		validateDocStep(&d.Steps[i], fmt.Sprintf("steps[%d]", i), keys, groups, &p)
 	}
+	// The outputs are checked against the steps, so after them. A source in a
+	// called workflow waits for the importer (callees nil).
+	checkDocOutputs(d, nil, &p)
 	return p.list
 }
 
@@ -557,7 +631,7 @@ var kindFieldPaths = []struct{ what, field string }{
 	{"has no output_fields", "output_fields"}, {"has no show_outputs", "show"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
 }
 
-func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
+func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *problems) {
 	kind := s.Kind
 	if kind == "" {
 		kind = kindPrompt
@@ -586,6 +660,11 @@ func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
 		p.addErr(at+".profile", err)
 	} else {
 		s.Profile = v
+	}
+	if g := s.Group; g != "" {
+		if _, ok := groups[g]; !ok {
+			p.add(at+".group", "group names "+quote(g)+", which is not the key of a group")
+		}
 	}
 	if c := s.Canvas; c != nil {
 		for _, f := range []struct {
@@ -730,3 +809,212 @@ func checkTargets(t *Targets, at string, keys map[string]int, p *problems) {
 }
 
 func hasKey(keys map[string]int, k string) bool { _, ok := keys[k]; return ok }
+
+// validateDocGroups checks the groups with the routes' own functions (a label
+// and a colour from the same lists, at most maxWorkflowGroups), and returns
+// the keys by position. A group with no colour is gray.
+func validateDocGroups(d *WorkflowDoc, p *problems) map[string]int {
+	if len(d.Groups) > maxWorkflowGroups {
+		p.add("groups", fmt.Sprintf("a workflow may have at most %d groups", maxWorkflowGroups))
+	}
+	keys := map[string]int{}
+	for i := range d.Groups {
+		g, at := &d.Groups[i], fmt.Sprintf("groups[%d]", i)
+		switch {
+		case g.Key == "":
+			p.add(at+".key", "key is required")
+		case len(g.Key) > maxStepName || !docKey.MatchString(g.Key):
+			p.add(at+".key", "key must be lowercase letters, digits and underscores, at most 100 characters")
+		default:
+			if j, dup := keys[g.Key]; dup {
+				p.add(at+".key", fmt.Sprintf("key %s is also the key of groups[%d]", quote(g.Key), j))
+			}
+			keys[g.Key] = i
+		}
+		if label, err := cleanGroupLabel(g.Label); err != nil {
+			p.addErr(at+".label", err)
+		} else {
+			g.Label = label
+		}
+		if g.Color == "" {
+			g.Color = defaultGroupColor
+		}
+		if color, err := cleanGroupColor(g.Color); err != nil {
+			p.addErr(at+".color", err)
+		} else {
+			g.Color = color
+		}
+	}
+	return keys
+}
+
+// docGraphSteps is the graph's view of the document's steps, for the outputs'
+// source check: what graphOf makes of stored rows. callees maps a lowercase
+// workflow name to what that workflow declares.
+func docGraphSteps(d *WorkflowDoc, callees map[string][]WorkflowDeclaredOutput) []graphStep {
+	steps := make([]graphStep, 0, len(d.Steps))
+	for _, s := range d.Steps {
+		kind := s.Kind
+		if kind == "" {
+			kind = kindPrompt
+		}
+		gs := graphStep{ID: s.Key, Name: s.Name, Kind: kind, OutputFields: graphFields(kind, outputFieldsOfDoc(s.OutputFields))}
+		if s.Workflow != "" {
+			gs.CallWorkflow = s.Workflow
+			if outs, ok := callees[strings.ToLower(s.Workflow)]; ok {
+				gs.Callee = &graphCallee{Name: s.Workflow, Outputs: outs}
+			}
+		}
+		steps = append(steps, gs)
+	}
+	return steps
+}
+
+// checkDocOutputs checks the declared outputs the way PATCH .../workflows/{id}
+// does (cleanWorkflowOutputs: the count, a name of an input's form and unique,
+// a label, a description, a source that exists, the type when given), one at a
+// time so a problem has its own path. callees are the workflows the steps may
+// call, by lowercase name, and what each declares; nil means they are not known
+// yet, and an output taken from a called workflow's output is then left for the
+// importer. A workflow's own name is a self-call: its outputs that do not
+// depend on a self-call are what a self-call offers. It returns the cleaned
+// outputs (nil when a problem was found) and writes them back into the
+// document.
+func checkDocOutputs(d *WorkflowDoc, callees map[string][]WorkflowDeclaredOutput, p *problems) []WorkflowDeclaredOutput {
+	if len(d.Outputs) == 0 {
+		return nil
+	}
+	own := strings.ToLower(d.Name)
+	// run checks every output with self as what a self-call offers.
+	run := func(self []WorkflowDeclaredOutput, p *problems) []*WorkflowDeclaredOutput {
+		known := map[string][]WorkflowDeclaredOutput{}
+		for k, v := range callees {
+			known[k] = v
+		}
+		if callees != nil {
+			known[own] = self
+		}
+		steps := docGraphSteps(d, known)
+		out := make([]*WorkflowDeclaredOutput, len(d.Outputs))
+		seen := map[string]int{}
+		if len(d.Outputs) > maxWorkflowOutputs {
+			p.add("outputs", fmt.Sprintf("a workflow declares at most %d outputs", maxWorkflowOutputs))
+		}
+		for i, o := range d.Outputs {
+			at := fmt.Sprintf("outputs[%d]", i)
+			if o.Name != "" {
+				if j, dup := seen[o.Name]; dup {
+					p.add(at+".name", fmt.Sprintf("name %s is also the name of outputs[%d]", quote(o.Name), j))
+					continue
+				}
+				seen[o.Name] = i
+			}
+			if outputNeedsCallee(steps, o.From) {
+				// Its source is in a called workflow that is not known (yet).
+				continue
+			}
+			sub := make([]OutputSubField, 0, len(o.Fields))
+			for _, f := range o.Fields {
+				sub = append(sub, OutputSubField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
+			}
+			clean, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}}, steps)
+			if err != nil {
+				msg := strings.TrimPrefix(err.Error(), "outputs[0]: ")
+				field := ".from"
+				for _, f := range []string{"name", "label", "description"} {
+					if strings.HasPrefix(msg, f+" ") {
+						field = "." + f
+					}
+				}
+				switch {
+				case strings.HasPrefix(msg, "type mismatch"):
+					field = ".type"
+				case strings.HasPrefix(msg, "must not contain"):
+					field = ""
+				}
+				p.add(at+field, msg)
+				continue
+			}
+			c := clean[0]
+			if len(o.Fields) > 0 && !reflect.DeepEqual(sub, append([]OutputSubField(nil), c.Fields...)) {
+				p.add(at+".fields", "fields do not match the fields of "+quote(o.From)+": leave them out and they are taken from it")
+				continue
+			}
+			out[i] = &c
+		}
+		return out
+	}
+	var self []WorkflowDeclaredOutput
+	if callees != nil {
+		// Fixpoint: the outputs a self-call offers only grow from pass to pass, so it stops.
+		for i := 0; i <= maxWorkflowOutputs; i++ {
+			var scratch problems
+			var next []WorkflowDeclaredOutput
+			for _, o := range run(self, &scratch) {
+				if o != nil {
+					next = append(next, *o)
+				}
+			}
+			if len(next) == len(self) {
+				break
+			}
+			self = next
+		}
+	}
+	got := run(self, p)
+	cleaned := make([]WorkflowDeclaredOutput, 0, len(got))
+	for i, o := range got {
+		if o == nil {
+			continue
+		}
+		cleaned = append(cleaned, *o)
+		d.Outputs[i] = docOutputOf(*o)
+	}
+	if len(cleaned) != len(d.Outputs) {
+		return nil
+	}
+	if len(outputsJSON(cleaned)) > maxWorkflowOutputsJSON {
+		p.add("outputs", "the outputs are too large: shorten the labels and descriptions or declare fewer")
+		return nil
+	}
+	return cleaned
+}
+
+// outputNeedsCallee is true when an output's source is a field of a called
+// workflow that the steps do not (yet) know: a sub-workflow step that names a
+// workflow and has no callee.
+func outputNeedsCallee(steps []graphStep, from string) bool {
+	ref, err := parseListPath(from)
+	if err != nil || ref.Kind != refStep {
+		return false
+	}
+	for _, s := range steps {
+		if stepSlugOf(s.Name) == ref.Name && s.Kind == kindSubWorkflow && s.CallWorkflow != "" && s.Callee == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func docOutputOf(o WorkflowDeclaredOutput) DocOutput {
+	d := DocOutput{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}
+	for _, f := range o.Fields {
+		d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
+	}
+	return d
+}
+
+// outputNeedsCalleeOf is true when an output's source is a field of a
+// sub-workflow step, which only the callee's declared outputs can judge.
+func outputNeedsCalleeOf(steps []graphStep, from string) bool {
+	ref, err := parseListPath(from)
+	if err != nil || ref.Kind != refStep {
+		return false
+	}
+	for _, s := range steps {
+		if stepSlugOf(s.Name) == ref.Name && s.Kind == kindSubWorkflow {
+			return true
+		}
+	}
+	return false
+}

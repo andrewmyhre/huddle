@@ -44,6 +44,14 @@ type importStep struct {
 	AnswerIDs []pgtype.UUID
 	// Canvas is the step's place, when the file gave one.
 	Canvas *[2]float64
+	// Group is the id of the step's group among the plan's, invalid for none.
+	Group pgtype.UUID
+}
+
+// importGroup is one group of an import, with its id minted ahead.
+type importGroup struct {
+	ID           pgtype.UUID
+	Label, Color string
 }
 
 // importLink is one link, by the ids minted for the steps and answers.
@@ -54,6 +62,7 @@ type importLink struct {
 // importPlan is a whole workflow ready to write.
 type importPlan struct {
 	Workflow sqlc.InsertWorkflowParams
+	Groups   []importGroup
 	Steps    []importStep
 	Links    []importLink
 	Actor    string
@@ -78,7 +87,11 @@ func (s pgWorkflowStore) Graph(ctx context.Context, org, workflow pgtype.UUID) (
 	if err != nil {
 		return workflowGraph{}, err
 	}
-	return workflowGraph{Steps: steps, Links: links}, nil
+	groups, err := q.ListWorkflowStepGroups(ctx, sqlc.ListWorkflowStepGroupsParams{WorkflowID: workflow, OrganizationID: org})
+	if err != nil {
+		return workflowGraph{}, err
+	}
+	return workflowGraph{Steps: steps, Links: links, Groups: groups}, nil
 }
 
 // Import writes the plan in one transaction. A name the organization already
@@ -99,6 +112,12 @@ func (s pgWorkflowStore) Import(ctx context.Context, p importPlan) (sqlc.Workflo
 		return out, err
 	}
 	org, wf := p.Workflow.OrganizationID, p.Workflow.ID
+	// Groups first: a step's group_id names one that exists.
+	for _, g := range p.Groups {
+		if _, err := q.InsertWorkflowStepGroup(ctx, sqlc.InsertWorkflowStepGroupParams{ID: g.ID, WorkflowID: wf, OrganizationID: org, Label: g.Label, Color: g.Color, CreatedBy: p.Actor}); err != nil {
+			return out, err
+		}
+	}
 	var ids []pgtype.UUID
 	var xs, ys []float64
 	for _, st := range p.Steps {
@@ -106,7 +125,7 @@ func (s pgWorkflowStore) Import(ctx context.Context, p importPlan) (sqlc.Workflo
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: wf, OrganizationID: org,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), CreatedBy: p.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), GroupID: st.Group, CreatedBy: p.Actor}); err != nil {
 			if isUniqueViolation(err) {
 				return out, errStepNameTaken
 			}
@@ -200,7 +219,7 @@ func (a *WorkflowAPI) Export(ctx context.Context, in *ExportWorkflowInput) (*Exp
 	for _, o := range all {
 		callee[o.ID] = o.Name
 	}
-	data, err := ExportWorkflowYAML(w, g.Steps, g.Links, callee)
+	data, err := ExportWorkflowYAML(w, g.Steps, g.Links, callee, g.Groups)
 	if err != nil {
 		return nil, a.internal(ctx, "write workflow yaml", err)
 	}
@@ -250,8 +269,10 @@ func clashName(name string, taken map[string]bool) string {
 
 // planImport turns a valid document into a plan. existing is the
 // organization's workflows by lowercase name; a callee naming the document's
-// own workflow is the new one. Unknown callees are Problems.
-func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[string]pgtype.UUID, name string) (*importPlan, []Problem, error) {
+// own workflow is the new one. Unknown callees are Problems. callees is what
+// each of the organization's workflows declares as outputs, by lowercase name,
+// which the document's own outputs may be taken from.
+func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[string]pgtype.UUID, callees map[string][]WorkflowDeclaredOutput, name string) (*importPlan, []Problem, error) {
 	wfID, err := newUUID()
 	if err != nil {
 		return nil, nil, err
@@ -268,6 +289,21 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 
 	var probs []Problem
 	own := strings.ToLower(doc.Name)
+	groupIDs := map[string]pgtype.UUID{}
+	// Ascending ids in file order, so the groups list back in the file's order
+	// (they are listed by created_at, then id, and one transaction gives every
+	// row the same created_at).
+	gids := make([]pgtype.UUID, len(doc.Groups))
+	for i := range gids {
+		if gids[i], err = newUUID(); err != nil {
+			return nil, nil, err
+		}
+	}
+	sort.Slice(gids, func(i, j int) bool { return bytes.Compare(gids[i].Bytes[:], gids[j].Bytes[:]) < 0 })
+	for i, g := range doc.Groups {
+		groupIDs[g.Key] = gids[i]
+		plan.Groups = append(plan.Groups, importGroup{ID: gids[i], Label: g.Label, Color: g.Color})
+	}
 	stepIDs := map[string]pgtype.UUID{}
 	for _, s := range doc.Steps {
 		id, err := newUUID()
@@ -295,7 +331,7 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 		if s.Concurrency != nil {
 			in.Concurrency = *s.Concurrency
 		}
-		st := importStep{In: in}
+		st := importStep{In: in, Group: groupIDs[s.Group]}
 		answerIDs := map[string]pgtype.UUID{}
 		for _, a := range s.Answers {
 			id, err := newUUID()
@@ -342,9 +378,19 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 			}
 		}
 	}
+	// The outputs may be taken from what a called workflow declares, which only
+	// the organization knows. A callee that was not found is already a problem.
+	known := map[string][]WorkflowDeclaredOutput{}
+	for k, v := range callees {
+		known[k] = v
+	}
+	var op problems
+	outs := checkDocOutputs(doc, known, &op)
+	probs = append(probs, op.list...)
 	if len(probs) > 0 {
 		return nil, probs, nil
 	}
+	plan.Workflow.Outputs = outputsJSON(outs)
 	// Links are listed by created_at, then id, and one transaction gives
 	// every row the same created_at: hand the ids out in ascending order so
 	// the order of a parallel split's targets in the file is kept.
@@ -382,11 +428,13 @@ func (a *WorkflowAPI) Import(ctx context.Context, in *ImportWorkflowInput) (*Wor
 		}
 		existing := make(map[string]pgtype.UUID, len(all))
 		taken := make(map[string]bool, len(all))
+		calleeOuts := make(map[string][]WorkflowDeclaredOutput, len(all))
 		for _, w := range all {
+			calleeOuts[strings.ToLower(w.Name)] = outputsOf(w.Outputs)
 			existing[strings.ToLower(w.Name)] = w.ID
 			taken[strings.ToLower(w.Name)] = true
 		}
-		plan, probs, err := planImport(doc, org, actor, existing, clashName(doc.Name, taken))
+		plan, probs, err := planImport(doc, org, actor, existing, calleeOuts, clashName(doc.Name, taken))
 		if err != nil {
 			return nil, a.internal(ctx, "plan workflow import", err)
 		}

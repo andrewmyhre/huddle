@@ -47,7 +47,7 @@ func yamlFixture() (sqlc.Workflow, []stepRow, []sqlc.WorkflowStepLink, map[pgtyp
 
 func TestWorkflowYAMLRoundTrip(t *testing.T) {
 	w, steps, links, callee := yamlFixture()
-	first, err := ExportWorkflowYAML(w, steps, links, callee)
+	first, err := ExportWorkflowYAML(w, steps, links, callee, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestWorkflowYAMLExportKeysAreUnique(t *testing.T) {
 		{WorkflowStep: sqlc.WorkflowStep{ID: yid(11), Name: "build-it"}},
 		{WorkflowStep: sqlc.WorkflowStep{ID: yid(12), Name: "***"}},
 	}
-	b, err := ExportWorkflowYAML(w, steps, nil, nil)
+	b, err := ExportWorkflowYAML(w, steps, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestWorkflowYAMLExportLongDuplicateNames(t *testing.T) {
 	}
 	// A link to a step that is not in the list is skipped, not exported as "".
 	links := []sqlc.WorkflowStepLink{{FromStepID: yid(10), ToStepID: yid(99)}}
-	b, err := ExportWorkflowYAML(w, steps, links, nil)
+	b, err := ExportWorkflowYAML(w, steps, links, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

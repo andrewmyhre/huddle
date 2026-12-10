@@ -556,7 +556,7 @@ steps:
     next: wait                   # the implicit Any output
   - key: fan_out
     name: Fan out
-    kind: for_each               # prompt (absent), join, sub_workflow, for_each
+    kind: for_each               # prompt (absent), join, sub_workflow, for_each, approval
     workflow: Issue flow         # the called workflow BY NAME
     list: steps.assess_size.output.children
     concurrency: 2               # 1 to 4, default 1
@@ -571,13 +571,50 @@ steps:
 - **Version stays 1.** Additions are optional fields. Decoding is strict: an unknown field is a problem at its path, so a server that does not know a field refuses the file instead of dropping it.
 - **Checks** call the handlers' own functions (`cleanStepName`, `cleanStepPrompt`, `cleanStepAnswers`, `cleanWorkflowInputs`, `cleanInputMap`, `cleanListPath`, `checkKindFields`, `stepKinds`, `maxCanvas`, `maxLinksPerOutput`), so the limits and the which-kind-has-which-field rules are the API's. All problems are returned at once. The file is at most 1 MiB (also the route's body limit, so the same cap holds at the API).
 - **`output_fields`** (IMM-3082, from IMM-3176) on a prompt step lists its declared structured output: `name`, `label`, `type` (text, number, yes_no, text_list, object_list), optional `description`, and for object_list the `fields` of its objects (same keys, no further list of objects). It is checked by `cleanOutputFields`, which names the field that is wrong; the problem is at `steps[i].output_fields`. On a step of another kind it is a problem.
-- **For IMM-3171**: declared workflow `outputs`, `groups` (with a step's `group`) and the `approval` kind add optional fields to `WorkflowDoc` or `DocStep` and checks in `validateDoc` or `validateDocStep`; the strict reader learns a field from its `yaml` tag.
+- **Groups, outputs and gates (IMM-3171)** are optional parts, so a file from before them keeps its meaning and the version stays 1. A reader from before them refuses a file that uses them (an unknown field), it never drops them quietly.
+
+```yaml
+outputs:                         # the workflow's declared outputs (IMM-3177)
+  - name: children               # a lowercase letter, then lowercase letters, digits, underscores
+    label: Children
+    description: ...             # optional
+    from: steps.assess_size.output.children   # or steps.<step>.answer
+    type: text_list              # optional; when given it must be the source's type
+  - name: tasks
+    label: Tasks
+    from: steps.assess_size.output.tasks
+    type: object_list
+    fields:                      # optional; must equal the source's own fields
+      - {name: title, label: Title, type: text}
+groups:                          # visual step groups (IMM-3170)
+  - key: planning                # a key, so steps can name the group
+    label: Planning
+    color: blue                  # optional; gray when absent (and left out on export)
+steps:
+  - key: assess_size
+    group: planning              # the key of a group; absent is no group
+  - key: review
+    name: Review
+    kind: approval               # a gate: prompt is its message
+    prompt: Please look at {{ steps.assess_size.output.summary }}.
+    show:                        # up to 10 earlier outputs shown beside the message
+      - steps.assess_size.output.summary
+    answers: [...]               # as any step; output_fields are the values the person may fill in
+```
+
+  - **Gate settings** were already carried: `kind: approval`, `prompt` (the message), `show` (`show_outputs`), `answers` with conditions and links, and `output_fields`. Nothing else of a gate is stored.
+  - **Group keys** are the slug of the label (`_2`, `_3` on a clash). Groups are exported in the store's order and imported in file order, so the order survives. A step names at most one group; a name that is not a group's key is a problem at `steps[i].group`. The checks are the group routes' (`cleanGroupLabel`, `cleanGroupColor`, `maxWorkflowGroups`: at most 50, problem at `groups`).
+  - **Outputs** are checked as `PATCH .../workflows/{id}` checks them, by `cleanWorkflowOutputs`, one at a time so each problem has a path (`outputs[i].name`, `.label`, `.from`, `.type`, `.fields`): at most 20, unique names, a source that exists (a declared field of a prompt step, an approval gate's answer or comment, a for-each count, a called workflow's declared output). The `from` names a step by the slug of its NAME (`steps.assess_size...`), as the route does, not by the file's `key`. The type and the fields of an object list come from the source, so a file may leave them out.
+  - **Stale outputs are left out of an export.** An output whose source step or field is gone, or whose source changed type (the `missing_output_source` advice), would be refused on import, so the export omits it and every export re-imports. A source in a called workflow's output cannot be judged at export and is kept.
+  - **Called workflows' outputs** can be checked only once the importing organization resolves the callee. The format alone accepts an output taken from a called workflow's field; the import route then checks it against what that workflow declares today, and refuses the file when it is gone or of another type. A self-call offers the file's own outputs that do not depend on a self-call.
+  - **Import is all or nothing.** Groups are written before the steps (a step's `group_id` is a composite foreign key), in the same transaction as everything else. The imported workflow and its copies never share a group.
+  - **Export is deterministic**: groups, outputs and steps are written in a fixed order, so export, import and export again is byte for byte the same file (but for the name of a copy).
 
 ### Export and import routes (IMM-3082)
 
 - `GET /api/v1/orgs/{orgID}/workflows/{workflowID}/export` answers `application/yaml` with `Content-Disposition: attachment; filename=<slug>.yaml` (the slug is the workflow name written as a key, `workflow` when empty). Needs `Workflows: Read`. A workflow of another organization is 404.
 - `POST /api/v1/orgs/{orgID}/workflows/import` takes the YAML as the request body (`Content-Type: application/yaml`, at most 1 MiB, the server's body limit) and creates a NEW workflow: 201 with the workflow as `POST .../workflows` returns it. Needs `Workflows: Create`. There is no update in place.
-- **Refusal.** An invalid file is 400 with a problem body: `detail` says how many problems, and `errors` lists each as `{location, message}`, the location being `body.` plus the YAML path (`body.steps[2].answers[0].next[1]`; `body` alone for the document), the message ending in `(line N)` where a line is known. The format's checks (above) come first; then the called workflows are resolved. Nothing is written.
+- **Refusal.** An invalid file is 400 with a problem body: `detail` says how many problems, and `errors` lists each as `{location, message}`, the location being `body.` plus the YAML path (`body.steps[2].answers[0].next[1]`; `body` alone for the document), the message ending in `(line N)` where a line is known. The format's checks (above) come first; then the called workflows are resolved, and the outputs taken from them are checked. Nothing is written.
 - **Called workflows** (`workflow:` of a `sub_workflow` or `for_each` step) are found by name, ignoring case, among the organization's workflows. The name the file itself carries means the NEW workflow, a self-call (ADR 0005 D14), even when the new workflow is renamed for a clash. Any other name that is not a workflow of the organization is a problem at `steps[i].workflow`. Graph advice (a mapped input the callee does not declare, a missing exit) is not checked on import: read it from `GET .../links` as for any workflow.
 - **One transaction.** The workflow, its steps in file order, their answers, links (including parallel links and the explicit End), declared inputs, kinds and kind fields, and canvas places are written together; a failure leaves nothing. A step without `canvas` has no stored place, so the editor lays it out. The importing person is `created_by`.
 - **Name clash.** A name the organization already has (ignoring case) gets ` (2)`, ` (3)` and so on, the base cut so the whole stays within 100 characters. Two imports at once that choose the same suffix: the loser chooses again, three times, then 409.
