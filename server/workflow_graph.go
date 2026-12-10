@@ -46,17 +46,18 @@ const (
 	warnUnreachable = "unreachable"
 	warnNoExit      = "no_exit"
 
-	warnMissingWorkflow  = "missing_workflow"
-	warnNoListPath       = "no_list_path"
-	warnJoinSingleBranch = "join_single_branch"
-	warnJoinWithoutSplit = "join_without_split"
-	warnJoinsDisagree    = "joins_disagree"
-	warnUnknownStepRef   = "unknown_step_ref"
-	warnAmbiguousStepRef = "ambiguous_step_ref"
-	warnMissingInput     = "missing_input"
-	warnUndeclaredInput  = "undeclared_input"
-	warnUnknownField     = "unknown_field"
-	warnNotAList         = "not_a_list"
+	warnMissingWorkflow     = "missing_workflow"
+	warnNoListPath          = "no_list_path"
+	warnJoinSingleBranch    = "join_single_branch"
+	warnJoinWithoutSplit    = "join_without_split"
+	warnJoinsDisagree       = "joins_disagree"
+	warnUnknownStepRef      = "unknown_step_ref"
+	warnAmbiguousStepRef    = "ambiguous_step_ref"
+	warnMissingInput        = "missing_input"
+	warnUndeclaredInput     = "undeclared_input"
+	warnUnknownField        = "unknown_field"
+	warnNotAList            = "not_a_list"
+	warnMissingOutputSource = "missing_output_source"
 )
 
 // Step kinds (workflow_steps.kind). An empty kind in the checker is a prompt.
@@ -74,6 +75,9 @@ type graphAnswer struct{ ID, Label string }
 type graphCallee struct {
 	Name   string
 	Inputs []WorkflowDeclaredInput
+	// Outputs are what the callee declares (IMM-3177), which a caller's step
+	// exposes as its fields.
+	Outputs []WorkflowDeclaredOutput
 }
 
 type graphStep struct {
@@ -98,7 +102,7 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,missing_output_source" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }

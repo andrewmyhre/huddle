@@ -119,6 +119,9 @@ func (m *memWorkflowStore) Update(_ context.Context, p sqlc.UpdateWorkflowParams
 		}
 		m.now = m.now.Add(time.Minute)
 		w.Name, w.Description, w.UpdatedBy = p.Name, p.Description, p.UpdatedBy
+		if p.Outputs != nil {
+			w.Outputs = p.Outputs
+		}
 		w.UpdatedAt = pgtype.Timestamptz{Time: m.now, Valid: true}
 		m.rows[i] = w
 		return w, nil

@@ -172,7 +172,10 @@ type WorkflowEngine struct {
 	// the cancelled row before it calls Cancel, so the row cannot say who owns
 	// the notice. In memory: one replica works a run (see Start).
 	noticed map[pgtype.UUID]struct{}
-	wg      sync.WaitGroup
+	// finals holds the declared outputs of runs whose walk ended well, until
+	// execute stores them with the run (IMM-3177).
+	finals sync.Map
+	wg     sync.WaitGroup
 }
 
 // NewWorkflowEngine returns an engine that is not running until Begin.
@@ -459,7 +462,11 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 			}
 		}
 	}
-	return w.walk(wctx)
+	if err := w.walk(wctx); err != nil {
+		return err
+	}
+	e.rememberFinalOutput(id, w)
+	return nil
 }
 
 // notice stores n in the step's session when the session layer can. It never

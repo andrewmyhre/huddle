@@ -131,20 +131,21 @@ func NewWorkflowAPI(pool *pgxpool.Pool, log *zap.Logger) *WorkflowAPI {
 
 // Workflow is a workflow as the API shows it.
 type Workflow struct {
-	ID             string                  `json:"id" format:"uuid"`
-	OrganizationID string                  `json:"organization_id" format:"uuid" doc:"The organization the workflow belongs to."`
-	Name           string                  `json:"name" doc:"A human name such as \"Issue flow\": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case."`
-	Description    string                  `json:"description" doc:"What the workflow is for, at most 2000 characters; empty when none."`
-	Inputs         []WorkflowDeclaredInput `json:"inputs" doc:"The inputs a run takes, in order: a step's prompt uses {{name}} for each (IMM-3034)."`
-	CreatedBy      string                  `json:"created_by" doc:"The OIDC subject of the person who created it."`
-	UpdatedBy      string                  `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
-	CreatedAt      time.Time               `json:"created_at"`
-	UpdatedAt      time.Time               `json:"updated_at"`
+	ID             string                   `json:"id" format:"uuid"`
+	OrganizationID string                   `json:"organization_id" format:"uuid" doc:"The organization the workflow belongs to."`
+	Name           string                   `json:"name" doc:"A human name such as \"Issue flow\": 1 to 100 characters, no leading or trailing space. Unique in the organization, ignoring case."`
+	Description    string                   `json:"description" doc:"What the workflow is for, at most 2000 characters; empty when none."`
+	Inputs         []WorkflowDeclaredInput  `json:"inputs" doc:"The inputs a run takes, in order: a step's prompt uses {{name}} for each (IMM-3034)."`
+	Outputs        []WorkflowDeclaredOutput `json:"outputs" doc:"The outputs a run produces, in order, each taken from a step's field (IMM-3177). A workflow that calls this one reads them as steps.<step>.output.<name>."`
+	CreatedBy      string                   `json:"created_by" doc:"The OIDC subject of the person who created it."`
+	UpdatedBy      string                   `json:"updated_by" doc:"The OIDC subject of the person who last changed it."`
+	CreatedAt      time.Time                `json:"created_at"`
+	UpdatedAt      time.Time                `json:"updated_at"`
 }
 
 func workflowOut(w sqlc.Workflow) Workflow {
 	return Workflow{
-		ID: uuidString(w.ID), OrganizationID: uuidString(w.OrganizationID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs),
+		ID: uuidString(w.ID), OrganizationID: uuidString(w.OrganizationID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs), Outputs: outputsOf(w.Outputs),
 		CreatedBy: w.CreatedBy, UpdatedBy: w.UpdatedBy, CreatedAt: w.CreatedAt.Time, UpdatedAt: w.UpdatedAt.Time,
 	}
 }
@@ -190,9 +191,10 @@ type PatchWorkflowInput struct {
 	OrgID      string `path:"orgID" doc:"The organization's id or its slug."`
 	WorkflowID string `path:"workflowID" format:"uuid" doc:"The workflow's id."`
 	Body       struct {
-		Name        Omittable[string]                    `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
-		Description Omittable[string]                    `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Inputs      Omittable[[]WorkflowDeclaredInputIn] `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create."`
+		Name        Omittable[string]                     `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
+		Description Omittable[string]                     `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
+		Inputs      Omittable[[]WorkflowDeclaredInputIn]  `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create."`
+		Outputs     Omittable[[]WorkflowDeclaredOutputIn] `json:"outputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every output). Each is taken from a field of one of the workflow's steps: 422 for an unknown step or field, or a type that does not match."`
 	}
 }
 
@@ -368,6 +370,9 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 	if in.Body.Inputs.Null {
 		return nil, huma.Error422UnprocessableEntity("inputs may be left out but not null")
 	}
+	if in.Body.Outputs.Null {
+		return nil, huma.Error422UnprocessableEntity("outputs may be left out but not null")
+	}
 	org, err := a.workflowOrg(ctx, in.OrgID)
 	if err != nil {
 		return nil, err
@@ -403,7 +408,24 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 		}
 		inputs = inputsJSON(list)
 	}
-	w, err := a.store.Update(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, UpdatedBy: actor})
+	var outputs []byte // nil keeps the stored outputs
+	if in.Body.Outputs.Sent {
+		g, err := a.store.Graph(ctx, org, id)
+		if err != nil {
+			return nil, a.storeErr(ctx, "read the workflow's steps", err)
+		}
+		callees, err := a.outputCallees(ctx, org, g)
+		if err != nil {
+			return nil, a.internal(ctx, "read the workflows the steps call", err)
+		}
+		steps, _ := graphOf(g, callees)
+		list, err := cleanWorkflowOutputs(in.Body.Outputs.Value, steps)
+		if err != nil {
+			return nil, err
+		}
+		outputs = outputsJSON(list)
+	}
+	w, err := a.store.Update(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, Outputs: outputs, UpdatedBy: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "change workflow", err)
 	}
@@ -432,4 +454,27 @@ func (a *WorkflowAPI) Delete(ctx context.Context, in *WorkflowInput) (*struct{},
 	}
 	a.log.Info("workflow deleted", zap.String("request_id", RequestIDFromContext(ctx)), zap.String("workflow", uuidString(id)), zap.String("by", actor))
 	return &struct{}{}, nil
+}
+
+// outputCallees reads the workflows the steps of g call, so an output may be
+// taken from a field they declare; one that is gone is left out.
+func (a *WorkflowAPI) outputCallees(ctx context.Context, org pgtype.UUID, g workflowGraph) (map[string]*graphCallee, error) {
+	out := map[string]*graphCallee{}
+	for _, st := range g.Steps {
+		if !st.CallWorkflowID.Valid {
+			continue
+		}
+		id := uuidString(st.CallWorkflowID)
+		if _, done := out[id]; done {
+			continue
+		}
+		w, err := a.store.Get(ctx, org, st.CallWorkflowID)
+		if errors.Is(err, errWorkflowNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		out[id] = &graphCallee{Name: w.Name, Inputs: inputsOf(w.Inputs), Outputs: outputsOf(w.Outputs)}
+	}
+	return out, nil
 }

@@ -129,6 +129,34 @@ describe('the run view', () => {
 		expect(within(steps[1]).queryByText('Output')).toBeNull();
 	});
 
+	it('shows the values of the outputs the workflow declared, and says when a step never ran', async () => {
+		runs.get.mockResolvedValue(
+			detail({
+				status: 'finished',
+				snapshot: {
+					inputs: [],
+					outputs: [
+						{ name: 'pr_url', label: 'Pull request', from: 'steps.push.output.pr_url', type: 'text' },
+						{ name: 'notes', label: 'Notes', from: 'steps.docs.output.notes', type: 'text' }
+					]
+				},
+				output: { answer: 'Any', output: { pr_url: 'https://example.test/pr/1', notes: null } }
+			})
+		);
+		show({ run: 'r-1' });
+		const list = await screen.findByRole('list', { name: 'Step executions' }).then(() => screen.getByLabelText('Run outputs'));
+		expect(within(list).getByText('Pull request')).toBeTruthy();
+		expect(within(list).getByText('https://example.test/pr/1')).toBeTruthy();
+		expect(within(list).getByText(/No value: its step did not run/)).toBeTruthy();
+	});
+
+	it('shows no Outputs section for a workflow that declares none', async () => {
+		runs.get.mockResolvedValue(detail({ output: { answer: 'Any', output: { note: 'x' } } }));
+		show({ run: 'r-1' });
+		await screen.findByRole('list', { name: 'Step executions' });
+		expect(screen.queryByLabelText('Run outputs')).toBeNull();
+	});
+
 	it('cancels after a confirm', async () => {
 		runs.get.mockResolvedValue(detail());
 		runs.cancel.mockResolvedValue(detail({ status: 'cancelled' }));
