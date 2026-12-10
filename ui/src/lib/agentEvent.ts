@@ -508,9 +508,9 @@ export function repoCloneText(c: { repository?: string; path?: string; status?: 
 	}
 }
 
-/** The line of one mounted project volume (IMM-3182). */
+/** The line of one mounted project volume (IMM-3182), with the check mark of a clone that worked (IMM-3183). */
 export function volumeMountText(m: { name?: string; path?: string; read_only?: boolean } | undefined): string {
-	return `Mounted volume ${m?.name ?? ''} at ${m?.path ?? ''}${m?.read_only ? ' (read-only)' : ''}`;
+	return `Mounted volume ${m?.name ?? ''} at ${m?.path ?? ''}${m?.read_only ? ' (read-only)' : ''} \u2713`;
 }
 
 function fromEvent(e: LabEvent, names: Names, live = true): StreamEntry {
@@ -528,6 +528,8 @@ function fromEvent(e: LabEvent, names: Names, live = true): StreamEntry {
 		const failed = interruptedClone || rc?.status === 'failed';
 		entry.result = { status: failed ? 'failed' : 'ok', error: '', failed, output: '', outputTruncated: false };
 	}
+	// A mounted volume reads like a clone that worked (IMM-3183): the same ok result.
+	if (e.kind === 'volume_mount') entry.result = { status: 'ok', error: '', failed: false, output: '', outputTruncated: false };
 	if (e.kind === 'message') entry.text = ae?.message?.text ?? '';
 	else if (e.kind === 'thought') entry.text = ae?.thought?.text ?? '';
 	else if (e.kind === 'tool_started') {

@@ -130,3 +130,19 @@ func TestVolumeMountEventsSkipMalformedMounts(t *testing.T) {
 		t.Errorf("%s = %q for a nested path, want unset", VolumeMountsEnv, v)
 	}
 }
+
+// IMM-3183: only a resume stores the marker of a run with no mounts; a first
+// run with none stores no volume_mount event at all.
+// Kills: storing the marker on a first run (dropping the resume check).
+func TestVolumeMountFirstRunWithNoMountsStoresNoMarker(t *testing.T) {
+	t.Parallel()
+	rig := newConvAPIRig(t, nil)
+	c := rig.create(t, "hi")
+	rig.waitTurns(t, c.ID, 1)
+	// The turn's end is stored after the Hello's events, so by then any
+	// marker of the first Hello is stored too.
+	waitUntil(t, "the turn's end stored", func() bool { return strings.Contains(rig.db.everything(), `"turn_completed":{`) })
+	if all := rig.db.everything(); strings.Contains(all, `"volume_mount":{`) {
+		t.Errorf("a first run with no mounts stored a volume_mount event: %s", all)
+	}
+}

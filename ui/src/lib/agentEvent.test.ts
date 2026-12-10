@@ -250,8 +250,8 @@ describe('sessionStream lists the volume mounts at the start (IMM-3182)', () => 
 			]
 		);
 		expect(entries.map((e) => e.detail)).toEqual([
-			'Mounted volume cache at /mnt/cache (read-only)',
-			'Mounted volume data at /mnt/data',
+			'Mounted volume cache at /mnt/cache (read-only) ✓',
+			'Mounted volume data at /mnt/data ✓',
 			'Cloned acme/api to /repos/api ✓',
 			'hello'
 		]);
@@ -267,7 +267,7 @@ describe('sessionStream lists the volume mounts at the start (IMM-3182)', () => 
 				mount(5, '2026-12-04T00:00:09Z', { name: 'data', path: '/mnt/data', read_only: true, run: 2 })
 			]
 		);
-		expect(entries.filter((e) => e.type === 'volume_mount').map((e) => e.detail)).toEqual(['Mounted volume data at /mnt/data (read-only)']);
+		expect(entries.filter((e) => e.type === 'volume_mount').map((e) => e.detail)).toEqual(['Mounted volume data at /mnt/data (read-only) ✓']);
 	});
 
 	it('shows no mount when the latest run mounts none, by its marker (IMM-3183)', () => {
@@ -280,6 +280,39 @@ describe('sessionStream lists the volume mounts at the start (IMM-3182)', () => 
 		);
 		expect(entries.some((e) => e.type === 'volume_mount')).toBe(false);
 		expect(entries.map((e) => e.type)).toEqual(['user']);
+	});
+
+	// Kills: a volume_mount row with no ok result, a different result, or no
+	// check mark, so it reads unlike a clone that worked (IMM-3183).
+	it('gives a mount row the same result and check mark as a clone that worked (IMM-3183)', () => {
+		const [m, c] = sessionStream(
+			[],
+			[
+				clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' }),
+				mount(2, '2026-12-04T00:00:02Z', { name: 'data', path: '/mnt/data', read_only: false, run: 1 })
+			]
+		);
+		expect(m.type).toBe('volume_mount');
+		expect(c.type).toBe('repo_clone');
+		expect(m.result).toEqual(c.result);
+		expect(m.result).toEqual({ status: 'ok', error: '', failed: false, output: '', outputTruncated: false });
+		expect(m.detail.endsWith(' \u2713')).toBe(true);
+		expect(c.detail.endsWith(' \u2713')).toBe(true);
+	});
+
+	// Kills: comparing a legacy event's missing run as older or newer than a
+	// named run by anything but its seq (IMM-3183).
+	it('shows only the newer run when legacy mounts with no run come before named ones (IMM-3183)', () => {
+		const entries = sessionStream(
+			[msg],
+			[
+				mount(1, '2026-12-04T00:00:01Z', { name: 'legacy', path: '/mnt/legacy', read_only: false }),
+				mount(2, '2026-12-04T00:00:01Z', { name: 'data', path: '/mnt/data', read_only: false }),
+				mount(5, '2026-12-04T00:00:09Z', { name: 'data', path: '/mnt/data', read_only: true, run: 3 }),
+				mount(6, '2026-12-04T00:00:09Z', { name: 'new', path: '/mnt/new', read_only: false, run: 3 })
+			]
+		);
+		expect(entries.filter((e) => e.type === 'volume_mount').map((e) => e.key)).toEqual(['e5', 'e6']);
 	});
 
 	it('has no mount line when the session mounts no volume', () => {

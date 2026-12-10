@@ -329,6 +329,27 @@ describe('SessionStream server notices (IMM-2464)', () => {
 	});
 });
 
+describe('SessionStream launch audit rows (IMM-3183)', () => {
+	// Kills: a volume_mount row in another tone, with other detail classes, or
+	// without the check mark of a clone that worked.
+	it('renders a volume mount row like a clone that worked: same tone and detail markup', () => {
+		const clone = { seq: 1, kind: 'repo_clone', received_at: '2026-11-19T00:00:01Z', event: { repo_clone: { repository: 'acme/api', path: '/repos/api', status: 'cloned' } } } as unknown as LabEvent;
+		const mount = { seq: 2, kind: 'volume_mount', received_at: '2026-11-19T00:00:02Z', event: { volume_mount: { name: 'data', path: '/mnt/data', read_only: false, run: 1 } } } as unknown as LabEvent;
+		const { container } = render(SessionStream, { entries: stream([], [clone, mount]) });
+		const c = container.querySelector('li[data-type="repo_clone"]')!;
+		const m = container.querySelector('li[data-type="volume_mount"]')!;
+		expect(m.getAttribute('data-tone')).toBe(c.getAttribute('data-tone'));
+		expect(m.className).toBe(c.className);
+		const cd = c.querySelector('.detail')!;
+		const md = m.querySelector('.detail')!;
+		expect(md.className).toBe(cd.className);
+		expect(md.classList.contains('wrap')).toBe(true);
+		expect(md.classList.contains('failed')).toBe(false);
+		expect(md.textContent).toBe('Mounted volume data at /mnt/data \u2713');
+		expect(cd.textContent?.endsWith(' \u2713')).toBe(true);
+	});
+});
+
 describe('SessionStream folded tool call (IMM-2571)', () => {
 	const events = () => [
 		ev(1, 'permission_requested', { request_id: 'r1', tool_call_id: 'c1', tool_name: 'Bash', input_json: '{"command":"git status"}' }),
