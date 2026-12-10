@@ -4,8 +4,11 @@
 	import { ApiError } from '$lib/api';
 	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail, type WorkflowRunStep } from '$lib/api/workflowRuns';
 	import { sessionHref } from '$lib/sessions';
+	import { deriveRunGraph } from '$lib/workflowRunState';
 	import WorkflowRunGraph from './WorkflowRunGraph.svelte';
 	import WorkflowGateCard from './WorkflowGateCard.svelte';
+	import WorkflowRunBreadcrumb from './WorkflowRunBreadcrumb.svelte';
+	import WorkflowRunItems from './WorkflowRunItems.svelte';
 
 	/**
 	 * One run (IMM-3036): its status, the inputs it was given, and each step execution in the order it ran, with
@@ -19,8 +22,9 @@
 		runID,
 		back,
 		canRun = false,
-		pollMs = 3000
-	}: { projectID: string; runID: string; back: string; canRun?: boolean; pollMs?: number } = $props();
+		pollMs = 3000,
+		runHref
+	}: { projectID: string; runID: string; back: string; canRun?: boolean; pollMs?: number; runHref?: (runID: string) => string } = $props();
 
 	const reg = $derived(workflowRunsRegistry(projectID));
 	let run: WorkflowRunDetail | null = $state(null);
@@ -141,12 +145,16 @@
 		}
 	}
 
+	const graph = $derived(run ? deriveRunGraph(run as WorkflowRunDetail) : null);
+	// The latest execution of each step: the one whose child runs the view shows.
+	const latest = $derived(new Set([...new Map((((run as WorkflowRunDetail | null)?.steps ?? []) as WorkflowRunDetail['steps'] & object).map((x) => [x.step_id, x.id] as const)).values()]));
 	const when = (t?: string) => (t ? new Date(t).toLocaleString() : '');
 	const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 </script>
 
 <section class="run" aria-labelledby="run-heading" data-slot="workflow-run">
 	<p><a class="back" href={back}>Back to runs</a></p>
+	{#if run && runHref && run.parent_run_id}<WorkflowRunBreadcrumb {projectID} {run} {back} {runHref} />{/if}
 	{#if missing}
 		<p role="alert">There is no such run in this project.</p>
 	{:else if error && !run}
@@ -182,7 +190,7 @@
 		{/if}
 		{#if (run.snapshot?.steps ?? []).length > 0}
 			<h3>Graph</h3>
-			<WorkflowRunGraph {run} />
+			<WorkflowRunGraph {run} {runHref} />
 		{/if}
 		<h3>Steps</h3>
 		{#if (run.steps ?? []).length === 0}
@@ -199,6 +207,14 @@
 								<summary>Output<span class="sr-only"> of {s.step_name}</span></summary>
 								<pre>{pretty(s.output)}</pre>
 							</details>
+						{/if}
+						{#if runHref && latest.has(s.id)}
+							{@const v = graph?.steps[s.step_id]}
+							{#if v?.items && v.items.list.length > 0}
+								<WorkflowRunItems items={v.items} name={s.step_name} {runHref} />
+							{:else if v?.child}
+								<a class="session" href={runHref(v.child.id)}>Open run {v.child.workflowName} ({v.child.status})</a>
+							{/if}
 						{/if}
 						{#if s.session_id}
 							<a class="session" href={sessionHref(s.session_id)}>Open session<span class="sr-only"> of {s.step_name}</span></a>

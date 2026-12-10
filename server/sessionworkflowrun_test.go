@@ -131,3 +131,27 @@ func TestWorkflowRunIsNeverFilledForAToken(t *testing.T) {
 		t.Fatalf("a token got %v, %v", got, err)
 	}
 }
+
+// A child run's step session lists under the top run's line, with the child run named (IMM-3181).
+func TestWorkflowRunOfAChildStepNamesTheChildRun(t *testing.T) {
+	t.Parallel()
+	rig := newActivityRig(t, nil)
+	rig.bindAs(t, db.Binding{Role: "Contributor", Domain: rig.project})
+	id := rig.stored(t, rig.project, SessionRunning, "m", activityT0)
+	top := mustUUID(t, "11111111-1111-4111-8111-111111111111")
+	child := mustUUID(t, "22222222-2222-4222-8222-222222222222")
+	rig.db.mu.Lock()
+	rig.db.workflowRuns = map[pgtype.UUID]sqlc.ListSessionWorkflowRunsRow{
+		mustUUID(t, id): {SessionID: mustUUID(t, id), ProjectID: mustUUID(t, rig.project), RunID: top, WorkflowName: "Deliver", RunStatus: RunRunning, StepName: "Plan", StepRunID: child, StepWorkflowName: "Issue flow", StepAt: pgtype.Timestamptz{Time: activityT0, Valid: true}},
+	}
+	rig.db.mu.Unlock()
+	for _, s := range rig.listProject(t) {
+		if s.ID != id {
+			continue
+		}
+		w := s.WorkflowRun
+		if w == nil || w.RunID != uuidString(top) || w.WorkflowName != "Deliver" || w.StepRunID != uuidString(child) || w.StepWorkflowName != "Issue flow" || w.At == "" {
+			t.Errorf("a child run's step shows %+v", w)
+		}
+	}
+}

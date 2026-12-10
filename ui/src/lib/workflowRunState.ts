@@ -1,4 +1,5 @@
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
+import { branchName } from '$lib/workflowBranch';
 import { ANY_HANDLE } from '$lib/workflowCanvas';
 
 /**
@@ -18,8 +19,9 @@ import { ANY_HANDLE } from '$lib/workflowCanvas';
  *
  * Parallel branches (IMM-3169, ADR 0005 4.2): several steps may be running at once (`running` lists them), an output
  * with several links follows all of them, and a step inside a split carries a branch label, worked out from the
- * snapshot's links alone. Child runs of a sub-workflow or for-each step are NOT derived here: the run read does not
- * carry them yet (engine issues IMM-3165 to IMM-3167); that is a follow-up.
+ * snapshot's links alone until the step has run, then the branch path the run read carries (IMM-3181). A sub-workflow
+ * step shows its child run, a for-each step its items (progress and a list), both from the run's `children` and the
+ * step's output; a join that is still waiting says how many of its branches have not finished.
  */
 export type StepRunState = 'pending' | 'skipped' | 'running' | 'waiting' | 'finished' | 'failed' | 'cancelled';
 /** taken: the run followed it; dim: the run decided the step and went elsewhere (or ended); open: not decided yet. */
@@ -38,6 +40,42 @@ export interface StepRunView {
 	chosen: string[];
 	/** Which branch of a parallel split the step sits in, such as "Branch 2 of 3"; absent outside any split. */
 	branch?: string;
+	/** The step's kind, as the snapshot has it. */
+	kind?: string;
+	/** A sub-workflow step: the child run it started (IMM-3181). */
+	child?: ChildRunView;
+	/** A for-each step: its items and progress (IMM-3181). */
+	items?: ItemsView;
+	/** A join that has not run: how many of the branches leading to it are not finished yet. */
+	waiting?: { open: number; total: number };
+}
+
+export interface ChildRunView {
+	id: string;
+	status: string;
+	workflowName: string;
+	error: string;
+}
+
+export interface ItemView {
+	index: number;
+	/** Absent for an item that was skipped (it never started a run). */
+	runID?: string;
+	status: string;
+}
+
+export interface ItemsView {
+	/** Items known so far: the list's length once the step finished, the runs started so far before. */
+	total: number;
+	finished: number;
+	/** Failed or cancelled. */
+	failed: number;
+	skipped: number;
+	/** Pending or running. */
+	running: number;
+	/** Whether the step has finished, so `total` is the whole list. */
+	complete: boolean;
+	list: ItemView[];
 }
 
 export interface RunGraphState {
@@ -98,7 +136,34 @@ export function branchLabels(steps: { id: string; kind?: string }[], links: Link
 	return Object.fromEntries(Object.entries(best).map(([id, b]) => [id, b.label]));
 }
 
-export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'> & { children?: { parent_step_execution_id?: string; status: string }[] }): RunGraphState {
+type ItemOut = { index?: number; run_id?: string; status?: string };
+
+/** The items of a for-each step, from the run's children of its latest execution and the step's own output (the output also has the skipped items). */
+export function deriveItems(last: WorkflowRunStep, children: NonNullable<WorkflowRunDetail['children']>): ItemsView {
+	const byIndex = new Map<number, ItemView>();
+	for (const c of children.filter((c) => c.parent_step_execution_id === last.id)) byIndex.set(c.item_index, { index: c.item_index, runID: c.id, status: c.status });
+	// The stored output is exactly {answer, output: {items, count, ...}}.
+	const inner = (last.output as { output?: { items?: ItemOut[]; count?: number } } | null | undefined)?.output;
+	const stored = Array.isArray(inner?.items) ? inner.items : [];
+	for (const it of stored) {
+		if (typeof it.index !== 'number') continue;
+		byIndex.set(it.index, { index: it.index, runID: it.run_id || byIndex.get(it.index)?.runID, status: it.status ?? byIndex.get(it.index)?.status ?? 'pending' });
+	}
+	const list = [...byIndex.values()].sort((a, b) => a.index - b.index);
+	const n = (f: (s: string) => boolean) => list.filter((i) => f(i.status)).length;
+	const complete = last.status === 'finished';
+	return {
+		total: complete && typeof inner?.count === 'number' ? inner.count : list.length,
+		finished: n((x) => x === 'finished'),
+		failed: n((x) => x === 'failed' || x === 'cancelled'),
+		skipped: n((x) => x === 'skipped'),
+		running: n((x) => x === 'pending' || x === 'running' || x === 'waiting'),
+		complete,
+		list
+	};
+}
+
+export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'> & { children?: WorkflowRunDetail['children'] }): RunGraphState {
 	const ended = runEnded(run.status);
 	const execs = run.steps ?? [];
 	const links = run.snapshot?.links ?? [];
@@ -108,7 +173,7 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 		const mine = execs.filter((e) => e.step_id === s.id);
 		const last = mine[mine.length - 1];
 		if (!last) {
-			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [], branch: labels[s.id] };
+			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [], branch: labels[s.id], kind: (s as { kind?: string }).kind };
 			continue;
 		}
 		// A sub-workflow or for-each step whose child run waits at a gate waits too (ADR 0005 4.7).
@@ -121,8 +186,21 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 			error: last.error ?? '',
 			sessionID: last.session_id || undefined,
 			chosen: [...new Set(mine.filter((e) => e.status === 'finished').map((e) => followedAll(links, e)[0]?.answer_id || (followedAll(links, e).length > 0 ? ANY_HANDLE : e.answer_id || ANY_HANDLE)))],
-			branch: labels[s.id]
+			// The branch path the run read carries wins over the snapshot-derived label.
+			branch: last.branch ? branchName(last.branch, (q) => execs.find((e) => e.seq === q)?.step_name) : labels[s.id],
+			kind: last.step_kind ?? (s as { kind?: string }).kind
 		};
+		const kids = run.children ?? [];
+		if (steps[s.id].kind === 'sub_workflow') {
+			const c = kids.find((k) => k.parent_step_execution_id === last.id);
+			if (c) steps[s.id].child = { id: c.id, status: c.status, workflowName: c.workflow_name, error: c.error };
+		} else if (steps[s.id].kind === 'for_each') steps[s.id].items = deriveItems(last, kids);
+	}
+	// A join that has not run waits for the branches leading to it.
+	for (const s of run.snapshot?.steps ?? []) {
+		if (steps[s.id].kind !== 'join' || steps[s.id].count > 0 || ended) continue;
+		const from = new Set(links.filter((l) => l.to_step_id === s.id).map((l) => l.from_step_id));
+		if (from.size > 0) steps[s.id].waiting = { open: [...from].filter((id) => steps[id]?.state !== 'finished').length, total: from.size };
 	}
 
 	const taken = new Set<number>();
@@ -156,3 +234,8 @@ export const stateLabel: Record<StepRunState, string> = {
 	failed: 'Failed',
 	cancelled: 'Cancelled'
 };
+
+/** A for-each step's progress in plain words: "2 of 5 done, 1 failed, 0 skipped". */
+export function itemsProgress(i: ItemsView): string {
+	return `${i.finished} of ${i.total}${i.complete ? '' : ' so far'} done, ${i.failed} failed, ${i.skipped} skipped`;
+}

@@ -55,9 +55,9 @@ describe('gate state and editor helpers', () => {
 	it('derives a sub-workflow step as waiting while its child waits at a gate', () => {
 		const snapshot = { steps: [{ id: 's1', kind: 'sub_workflow' }], links: [] } as never;
 		const steps = [{ id: 'e1', step_id: 's1', status: 'running' }] as never;
-		const children = [{ parent_step_execution_id: 'e1', status: 'waiting' }];
+		const children = [{ parent_step_execution_id: 'e1', status: 'waiting' }] as never;
 		expect(deriveRunGraph({ status: 'waiting', snapshot, steps, children }).steps.s1.state).toBe('waiting');
-		expect(deriveRunGraph({ status: 'running', snapshot, steps, children: [{ parent_step_execution_id: 'e1', status: 'running' }] }).steps.s1.state).toBe('running');
+		expect(deriveRunGraph({ status: 'running', snapshot, steps, children: [{ parent_step_execution_id: 'e1', status: 'running' }] as never }).steps.s1.state).toBe('running');
 	});
 
 	it('offers earlier outputs and starts a gate with answers', () => {

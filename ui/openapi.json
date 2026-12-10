@@ -9908,13 +9908,18 @@
       "SessionWorkflowRun": {
         "additionalProperties": false,
         "properties": {
+          "at": {
+            "description": "When the step started, to order the steps of a run tree under one line (seq is per run).",
+            "format": "date-time",
+            "type": "string"
+          },
           "run_id": {
             "description": "The run the session is a step of. Its page is the run's own.",
             "format": "uuid",
             "type": "string"
           },
           "seq": {
-            "description": "The step's place in the run, 0-based, in the order the steps ran: the order of the steps under the run's line.",
+            "description": "The step's place in its own run, 0-based, in the order the steps ran.",
             "format": "int64",
             "type": "integer"
           },
@@ -9932,6 +9937,15 @@
           },
           "step_name": {
             "description": "The step the session runs, as the run's snapshot names it.",
+            "type": "string"
+          },
+          "step_run_id": {
+            "description": "The child run the step ran in (IMM-3181), when it is not the run above; absent for a step of the top run.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "step_workflow_name": {
+            "description": "The child run's workflow name; absent when step_run_id is.",
             "type": "string"
           },
           "workflow_name": {
