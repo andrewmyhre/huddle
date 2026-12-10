@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -51,6 +52,18 @@ const (
 // maxBranchPath is the longest branch path (workflow_run_steps_branch_check).
 // A run whose splits nest so deep that a path would pass it fails the branch.
 const maxBranchPath = 500
+
+// Limits of one run. The session cap is the ADR's 6.3 (8 prompt sessions at once);
+// IMM-3166 widens it to the whole run tree. A split that would pass the
+// branch cap fails its branch.
+const (
+	maxRunSessions = 8
+	maxRunBranches = 100
+	// maxSeqLosses is how many lost seqs in a row, with no new row between,
+	// make the engine leave the run to the one that keeps winning.
+	maxSeqLosses  = 5
+	seqRetryDelay = 200 * time.Millisecond
+)
 
 // errSeqLost is an insert that lost on (run_id, seq) in a run that is still
 // open: another engine is walking the run, so this one rebuilds from the rows.
@@ -195,6 +208,14 @@ func (w *runWalk) advance(b *runBranch, step *RunSnapshotStep, x sqlc.WorkflowRu
 	case 1:
 		w.place(b, targets[0])
 	default:
+		limit := w.e.maxBranches
+		if limit == 0 {
+			limit = maxRunBranches
+		}
+		if len(w.order)+len(targets) > limit {
+			w.failBranch(b, fmt.Sprintf("the split after step %q would open %d branches, and a run may have at most %d", step.Name, len(targets), limit))
+			return
+		}
 		sp := &runSplit{seq: x.Seq}
 		for i := range targets {
 			if len(childPath(b.path, x.Seq, i)) > maxBranchPath {
@@ -345,6 +366,10 @@ func (w *runWalk) progress(ctx context.Context) (bool, error) {
 			}
 			progressed = progressed || ok
 		case brReady:
+			if b.step.Kind != kindJoin && w.inflight >= w.sessionCap() {
+				// Every session slot is taken: the branch waits its turn.
+				continue
+			}
 			if err := w.begin(ctx, b); err != nil {
 				return progressed, err
 			}
@@ -352,6 +377,13 @@ func (w *runWalk) progress(ctx context.Context) (bool, error) {
 		}
 	}
 	return progressed, nil
+}
+
+func (w *runWalk) sessionCap() int {
+	if w.e.maxSessions > 0 {
+		return w.e.maxSessions
+	}
+	return maxRunSessions
 }
 
 // begin starts the step a ready branch is at.
@@ -441,6 +473,9 @@ func (w *runWalk) finished(ctx context.Context, o stepOutcome) error {
 	for _, t := range outputTargets(w.snap, step.ID, uuidString(o.answer)) {
 		if st := w.steps[t]; st != nil {
 			next = append(next, st)
+		} else {
+			// The branch fails at it (place); the notice says so too.
+			next = append(next, &RunSnapshotStep{Name: "(a step that is not in the run's snapshot)"})
 		}
 	}
 	w.e.notice(ctx, x.SessionID, branchAnsweredNotice(w.snap, step, x.Answer, next, b.path))
@@ -465,6 +500,10 @@ func (w *runWalk) joinOutput(ctx context.Context, children []*runBranch) json.Ra
 	build := func(withOutput bool) json.RawMessage {
 		list := make([]joinBranch, 0, len(children))
 		for _, c := range children {
+			// A branch that ended before the join does not contribute (4.3).
+			if c.state != brWaiting && c.state != brFailed {
+				continue
+			}
 			jb := joinBranch{Branch: c.path, Status: "finished"}
 			if c.state == brFailed {
 				jb.Status = "failed"

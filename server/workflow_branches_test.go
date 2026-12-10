@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -574,3 +575,198 @@ func TestLostSeqRebuildsFromTheRows(t *testing.T) {
 }
 
 var _ = pgx.ErrNoRows
+
+// wide is A splitting into n branches B1..Bn, which end.
+func wide(n int) flowSpec {
+	names := []string{"A"}
+	var links []string
+	for i := 1; i <= n; i++ {
+		b := fmt.Sprintf("B%d", i)
+		names = append(names, b)
+		links = append(links, "A:*>"+b)
+	}
+	return flowSpec{names: names, links: links}
+}
+
+func peakSessions(t *testing.T, limit, branches int) (*noticeFix, pgtype.UUID, int32) {
+	t.Helper()
+	var cur, peak atomic.Int32
+	f := newNoticeFix(t, func(step string, _ int) StepResult {
+		if step != "A" {
+			n := cur.Add(1)
+			for {
+				p := peak.Load()
+				if n <= p || peak.CompareAndSwap(p, n) {
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+			cur.Add(-1)
+		}
+		return answerWith("Ok")
+	})
+	f.eng.maxSessions = limit
+	id, _ := f.insertRun(wide(branches), nil, RunPending)
+	f.run(id)
+	if r := f.status(id); r.Status != RunFinished {
+		t.Fatalf("run is %s: %q", r.Status, r.Error)
+	}
+	return f, id, peak.Load()
+}
+
+// A split that would pass the session cap queues the extra branches and starts
+// them as slots free: every branch still runs.
+func TestSplitQueuesBranchesBeyondTheSessionCap(t *testing.T) {
+	t.Parallel()
+	f, id, peak := peakSessions(t, 3, 10)
+	if peak > 3 || peak < 2 {
+		t.Fatalf("peak concurrent sessions = %d, want at most 3", peak)
+	}
+	if got := len(f.rowsOf(id)); got != 11 {
+		t.Fatalf("%d executions, want 11", got)
+	}
+	// Branches begin in link order as slots free.
+	rows := f.rowsOf(id)
+	for i := 1; i <= 10; i++ {
+		if want := fmt.Sprintf("B%d@0.%d:finished:Any", i, i-1); rows[i] != want {
+			t.Fatalf("row %d = %s, want %s", i, rows[i], want)
+		}
+	}
+}
+
+func TestDefaultSessionCapIsEight(t *testing.T) {
+	t.Parallel()
+	if _, _, peak := peakSessions(t, 0, 10); peak > maxRunSessions {
+		t.Fatalf("peak %d over the cap %d", peak, maxRunSessions)
+	}
+}
+
+func TestSplitOverTheBranchCapFailsItsBranch(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, answers(nil))
+	f.eng.maxBranches = 4
+	id, _ := f.insertRun(wide(4), nil, RunPending)
+	f.run(id)
+	r := f.status(id)
+	if r.Status != RunFailed || !strings.Contains(r.Error, "at most 4") || !strings.Contains(r.Error, `"A"`) {
+		t.Fatalf("run is %s: %q", r.Status, r.Error)
+	}
+	eq(t, f.rowsOf(id), []string{"A@:finished:Any"})
+	// Within the cap it runs (the root and 3 children are 4 branches).
+	f2 := newNoticeFix(t, answers(nil))
+	f2.eng.maxBranches = 4
+	id2, _ := f2.insertRun(wide(3), nil, RunPending)
+	f2.run(id2)
+	if r := f2.status(id2); r.Status != RunFinished {
+		t.Fatalf("run is %s: %q", r.Status, r.Error)
+	}
+}
+
+// Losing the seq again and again with no row appearing means another engine is
+// walking the run: this one leaves the run and its sessions alone.
+func TestLostSeqCapLeavesTheRunToTheOtherEngine(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, answers(nil))
+	f.eng.retryDelay = time.Millisecond
+	id, _ := f.insertRun(flowSpec{names: []string{"A", "B"}, links: []string{"A:*>B"}}, nil, RunRunning)
+	// A is in flight (the other engine's session); every insert after it loses.
+	f.seed(id, f.snapshotOf(id), []resumeRow{{step: "A", status: RunRunning}})
+	f.store.rejectInserts = true
+	f.run(id)
+	if r := f.status(id); r.Status != RunRunning || r.Error != "" {
+		t.Fatalf("run is %s: %q, want it left running", r.Status, r.Error)
+	}
+	if rows := f.rowsOf(id); len(rows) != 1 || strings.HasSuffix(rows[0], ":cancelled:") {
+		t.Fatalf("rows %v, want the one row, not cancelled", rows)
+	}
+	f.sess.mu.Lock()
+	defer f.sess.mu.Unlock()
+	if len(f.sess.stopped) != 0 || len(f.sess.launches) != 0 {
+		t.Fatalf("stopped %d sessions, launched %d", len(f.sess.stopped), len(f.sess.launches))
+	}
+}
+
+// The cap counts losses in a row: a run that loses a seq at every step of a
+// long chain, each time to a row that has appeared, still finishes.
+func TestLostSeqCapResetsWhenRowsAppear(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, answers(nil))
+	f.eng.retryDelay = time.Millisecond
+	names := []string{"A", "B", "C", "D", "E", "F", "G", "H"}
+	var links []string
+	for i := 0; i+1 < len(names); i++ {
+		links = append(links, names[i]+":*>"+names[i+1])
+	}
+	id, _ := f.insertRun(flowSpec{names: names, links: links}, nil, RunPending)
+	// At every insert the other engine got there first and finished the step.
+	f.store.beforeInsert = func(a sqlc.InsertWorkflowRunStepParams) {
+		sid, _ := newUUID()
+		f.store.steps[a.RunID] = append(f.store.steps[a.RunID], sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName,
+			SessionID: sid, Status: RunFinished, Answer: anyAnswer, Branch: a.Branch, StepKind: kindPrompt})
+	}
+	f.run(id)
+	if r := f.status(id); r.Status != RunFinished {
+		t.Fatalf("run is %s: %q", r.Status, r.Error)
+	}
+	if got := len(f.rowsOf(id)); got != len(names) {
+		t.Fatalf("%d executions, want %d", got, len(names))
+	}
+}
+
+// The notice names a link target that is not in the snapshot, and the branch
+// fails there, so the notice and the outcome agree.
+func TestMissingTargetIsInTheNoticeAndFailsTheBranch(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, answers(nil))
+	spec := flowSpec{names: []string{"A", "B"}, links: []string{"A:*>B"}}
+	id, snap := f.insertRun(spec, nil, RunPending)
+	// Drop B from the stored snapshot but keep the link.
+	snap.Steps = snap.Steps[:1]
+	raw, _ := json.Marshal(snap)
+	f.store.runs[id].Snapshot = raw
+	f.run(id)
+	r := f.status(id)
+	if r.Status != RunFailed || !strings.Contains(r.Error, "not in the run's snapshot") {
+		t.Fatalf("run is %s: %q", r.Status, r.Error)
+	}
+	f.sess.mu.Lock()
+	defer f.sess.mu.Unlock()
+	var next string
+	for _, st := range f.sess.streams {
+		for _, n := range st {
+			if n.Code == NoticeWorkflowStepAnswered {
+				next = n.Workflow.NextStep
+			}
+		}
+	}
+	if !strings.Contains(next, "not in the run's snapshot") {
+		t.Fatalf("next step in the notice = %q", next)
+	}
+}
+
+// A branch that ended before the join is not in its output (4.3).
+func TestJoinOutputListsOnlyBranchesThatWaitedOrFailed(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, answers(nil))
+	id, _ := f.insertRun(flowSpec{
+		names: []string{"A", "B", "C", "J"}, kinds: map[string]string{"J": kindJoin},
+		links: []string{"A:*>B", "A:*>C", "B:*>J"},
+	}, nil, RunPending)
+	f.run(id)
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	var out struct {
+		Output struct{ Branches []joinBranch }
+	}
+	if err := json.Unmarshal(f.store.steps[id][3].Output, &out); err != nil || len(out.Output.Branches) != 1 || out.Output.Branches[0].Branch != "0.0" {
+		t.Fatalf("join output %s (%v)", f.store.steps[id][3].Output, err)
+	}
+}
+
+func (f *noticeFix) snapshotOf(run pgtype.UUID) WorkflowRunSnapshot {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	var s WorkflowRunSnapshot
+	_ = json.Unmarshal(f.store.runs[run].Snapshot, &s)
+	return s
+}

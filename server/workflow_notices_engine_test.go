@@ -26,6 +26,8 @@ type memEngineStore struct {
 	// beforeInsert, when set, runs inside the next InsertWorkflowRunStep with
 	// the lock held: a test seam for another engine writing a seq first.
 	beforeInsert func(sqlc.InsertWorkflowRunStepParams)
+	// rejectInserts makes every InsertWorkflowRunStep lose its seq (no row).
+	rejectInserts bool
 }
 
 func newMemEngineStore() *memEngineStore {
@@ -109,6 +111,9 @@ func (m *memEngineStore) InsertWorkflowRunStep(_ context.Context, a sqlc.InsertW
 	defer m.mu.Unlock()
 	if m.beforeInsert != nil {
 		m.beforeInsert(a)
+	}
+	if m.rejectInserts {
+		return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
 	}
 	if r := m.runs[a.RunID]; r == nil || !isOpen(r.Status) {
 		return sqlc.WorkflowRunStep{}, pgx.ErrNoRows

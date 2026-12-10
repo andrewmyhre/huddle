@@ -148,6 +148,12 @@ type WorkflowEngine struct {
 	may   PermissionCheck
 	log   *zap.Logger
 
+	// Limits that tests lower; zero is the default (maxRunSessions,
+	// maxRunBranches, seqRetryDelay).
+	maxSessions int
+	maxBranches int
+	retryDelay  time.Duration
+
 	mu     sync.Mutex
 	base   context.Context
 	active map[pgtype.UUID]context.CancelCauseFunc
@@ -292,6 +298,12 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 	if ctx.Err() != nil || errors.Is(err, errRunClosed) {
 		return
 	}
+	if errors.Is(err, errLeftToOtherEngine) {
+		// Nothing is stopped, closed or marked: the run belongs to the engine
+		// whose rows keep appearing, and a restart's Begin resumes it if not.
+		e.log.Warn("workflow run: another engine is writing this run's steps; leaving it to that engine", zap.String("run", uuidString(id)))
+		return
+	}
 	status, reason := RunFinished, ""
 	if err != nil {
 		status = RunFailed
@@ -331,28 +343,45 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 	e.log.Info("workflow run ended", zap.String("run", uuidString(id)), zap.String("status", status), zap.String("reason", reason))
 }
 
+// errLeftToOtherEngine: this engine lost the seq of its next write to another
+// engine over and over with no row appearing in between, so it stops walking and
+// leaves the run, and every session the other engine started, alone.
+var errLeftToOtherEngine = errors.New("another engine is walking this run")
+
 // walk runs the steps of the run: a tree of branches (workflow_branches.go).
 // It returns nil when the run reaches its end (finished) and an error
 // otherwise: a stepFailure for an expected reason. Another engine taking a seq
-// first means this one rebuilds from the rows and carries on.
+// first means this one rebuilds from the rows and carries on. Only
+// consecutive losses count: an attempt that found more rows than the one before
+// it saw the other engine make progress, so the count starts again.
 func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
-	for attempt := 0; ; attempt++ {
-		err := e.walkOnce(ctx, id)
+	delay := e.retryDelay
+	if delay == 0 {
+		delay = seqRetryDelay
+	}
+	lost, seen := 0, -1
+	for {
+		rows := 0
+		err := e.walkOnce(ctx, id, &rows)
 		if !errors.Is(err, errSeqLost) {
 			return err
 		}
-		if attempt >= 5 {
-			return errors.New("another engine keeps writing this run's steps")
+		if rows > seen {
+			lost = 0
+		}
+		seen = rows
+		if lost++; lost > maxSeqLosses {
+			return errLeftToOtherEngine
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
 }
 
-func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID) error {
+func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int) error {
 	run, err := e.q.GetWorkflowRunForEngine(ctx, id)
 	if err != nil {
 		return fmt.Errorf("read the run: %w", err)
@@ -380,6 +409,7 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID) error {
 	if err != nil {
 		return fmt.Errorf("read the run's steps: %w", err)
 	}
+	*rows = len(execs)
 	// The helper goroutines of the in-flight steps end with wctx; the walk
 	// returns only once they have, so nothing writes after it.
 	wctx, stop := context.WithCancel(ctx)
