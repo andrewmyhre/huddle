@@ -377,7 +377,7 @@ Not done: no wall-clock limit on a step, no per-install cap on concurrent runs, 
 
 ## Parallel branches (IMM-3165)
 
-Built on ADR 0005 sections 4.3, 5.1, 5.2, 5.5, 5.6 and 7 (`server/workflow_branches.go`; migration 000119 adds `workflow_run_steps.branch` and `step_kind`).
+Built on ADR 0005 sections 4.3, 5.1, 5.2, 5.5, 5.6 and 7 (`server/workflow_branches.go`; migration 000120 adds `workflow_run_steps.branch` and `step_kind`).
 
 **Branches.** A run is a tree of branches. The root branch is `""`. When a finished step's output follows two or more links (its chosen answer's links, else Any's; End links are no link) its branch **splits**: it opens one child branch per link, in link order (the target's position, then link id), and waits. A split at execution `seq` 9 opens `9.0`, `9.1`, ...; inside branch `4.1` they are `4.1/9.0`, `4.1/9.1`. Every execution row stores its `branch` and `step_kind` (copied from the snapshot; `GET .../workflow-runs/{id}` returns both on each step). Branches run **concurrently**: one goroutine per run owns every decision and write (so `seq` stays unique with no lock), and each prompt step in flight has a helper goroutine that starts and awaits its session. `seq` is the order executions began in; branch children begin in link order.
 
