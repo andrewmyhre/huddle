@@ -117,6 +117,9 @@ type runWalk struct {
 	// starved is set when a ready prompt step found every session slot of the
 	// run tree taken: the walk waits for a slot to free (treeState.signal).
 	starved bool
+	// called caches the top run's called map for a child run (calledMap).
+	called     map[string]WorkflowRunSnapshot
+	calledRead bool
 }
 
 // stepOutcome is how a prompt step in flight ended.
@@ -424,6 +427,8 @@ func (w *runWalk) begin(ctx context.Context, b *runBranch) error {
 		return w.passThrough(ctx, b)
 	case kindSubWorkflow:
 		return w.beginSubWorkflow(ctx, b)
+	case kindForEach:
+		return w.beginForEach(ctx, b)
 	default:
 		w.failBranch(b, fmt.Sprintf("step %q is a %s step, which the engine cannot run yet", step.Name, step.Kind))
 		return nil
@@ -450,6 +455,9 @@ func (w *runWalk) begin(ctx context.Context, b *runBranch) error {
 func (w *runWalk) resume(b *runBranch) error {
 	if b.step.Kind == kindSubWorkflow {
 		return w.resumeSub(w.wctx, b)
+	}
+	if b.step.Kind == kindForEach {
+		return w.resumeForEach(w.wctx, b)
 	}
 	// The session it holds counts against the tree's cap, whatever the cap says.
 	w.e.tree.force(w.treeRoot())
