@@ -94,8 +94,13 @@
 		const r = run as WorkflowRunDetail | null;
 		const list = r?.snapshot?.outputs ?? [];
 		const values = ((r?.output ?? null) as { output?: Record<string, unknown> } | null)?.output;
-		if (list.length === 0 || !values) return [];
+		if (list.length === 0 || !values || tooLarge) return [];
 		return list.map((o) => ({ name: o.name, label: o.label, value: values[o.name] }));
+	});
+	/** The values were over the 64 KiB cap and were dropped when the run ended. */
+	const tooLarge = $derived.by(() => {
+		const out = ((run as WorkflowRunDetail | null)?.output ?? null) as { truncated?: boolean } | null;
+		return (((run as WorkflowRunDetail | null)?.snapshot?.outputs ?? []).length > 0) && out?.truncated === true;
 	});
 	const shown = (v: unknown) => (v === null || v === undefined ? 'No value: its step did not run' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 </script>
@@ -126,7 +131,10 @@
 				{/each}
 			</dl>
 		{/if}
-		{#if declared.length > 0}
+		{#if tooLarge}
+			<h3>Outputs</h3>
+			<p class="error" role="alert">The outputs are too large to store (over 64 KiB), so none were kept for this run.</p>
+		{:else if declared.length > 0}
 			<h3>Outputs</h3>
 			<dl aria-label="Run outputs">
 				{#each declared as o (o.name)}

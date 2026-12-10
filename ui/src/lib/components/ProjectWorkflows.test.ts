@@ -150,6 +150,19 @@ describe('the run view', () => {
 		expect(within(list).getByText(/No value: its step did not run/)).toBeTruthy();
 	});
 
+	it('says so when the outputs were too large to store', async () => {
+		runs.get.mockResolvedValue(
+			detail({
+				status: 'finished',
+				snapshot: { inputs: [], outputs: [{ name: 'big', label: 'Big', from: 'steps.a.output.big', type: 'text' }] },
+				output: { answer: 'Any', output: {}, truncated: true }
+			})
+		);
+		show({ run: 'r-1' });
+		expect((await screen.findByText(/too large to store/)).textContent).toContain('64 KiB');
+		expect(screen.queryByLabelText('Run outputs')).toBeNull();
+	});
+
 	it('shows no Outputs section for a workflow that declares none', async () => {
 		runs.get.mockResolvedValue(detail({ output: { answer: 'Any', output: { note: 'x' } } }));
 		show({ run: 'r-1' });

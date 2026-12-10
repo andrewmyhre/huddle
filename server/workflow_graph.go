@@ -432,11 +432,20 @@ func fieldWarnings(s graphStep, steps []graphStep, slugs map[string]int, mapName
 	seen := map[string]bool{}
 	check := func(r templateRef, isList bool) {
 		target, ok := bySlug[r.Name]
-		if r.Kind != refStep || !ok || len(target.OutputFields) == 0 || len(r.Path) < 2 || r.Path[0] != "output" {
+		if r.Kind != refStep || !ok || len(r.Path) < 2 || r.Path[0] != "output" {
+			return
+		}
+		// A prompt step's fields, or the outputs the workflow a sub-workflow
+		// step calls declares (IMM-3177); a callee with none is free output.
+		fields := target.OutputFields
+		if target.Kind == kindSubWorkflow && target.Callee != nil {
+			fields = calleeFields(target.Callee.Outputs)
+		}
+		if len(fields) == 0 {
 			return
 		}
 		expr := "steps." + r.Name + "." + strings.Join(r.Path, ".")
-		typ, found := outputPathType(target.OutputFields, r.Path[1:])
+		typ, found := outputPathType(fields, r.Path[1:])
 		switch {
 		case !found:
 			if !seen[expr] {

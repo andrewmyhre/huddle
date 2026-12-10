@@ -237,3 +237,47 @@ func TestOutputsRoute(t *testing.T) {
 		t.Fatalf("warnings %+v", w)
 	}
 }
+
+// A step that reads a sub-workflow step's output is checked against what the
+// callee declares now: the same check runs on the editor's read and on a run's
+// snapshot.
+func TestCallerWarnsWhenTheCalleeNoLongerDeclaresWhatItReads(t *testing.T) {
+	t.Parallel()
+	callee := &graphCallee{Name: "Build", Inputs: []WorkflowDeclaredInput{{Name: "x"}},
+		Outputs: []WorkflowDeclaredOutput{{Name: "pr_url", Type: fieldText}, {Name: "ids", Type: fieldTextList}}}
+	run := graphStep{ID: "r", Name: "Run build", Kind: kindSubWorkflow, CallWorkflow: "w", Callee: callee}
+	free := &graphCallee{Name: "Free", Inputs: []WorkflowDeclaredInput{{Name: "x"}}}
+	runFree := graphStep{ID: "f", Name: "Run free", Kind: kindSubWorkflow, CallWorkflow: "w2", Callee: free}
+	reader := func(m string) graphStep {
+		return graphStep{ID: "n", Name: "Next", Kind: kindSubWorkflow, CallWorkflow: "w", Callee: &graphCallee{Name: "N", Inputs: []WorkflowDeclaredInput{{Name: "x"}}}, InputMap: map[string]string{"x": m}}
+	}
+	for _, c := range []struct{ name, tmpl, want string }{
+		{"a declared output", "{{steps.run_build.output.pr_url}}", ""},
+		{"an output the callee dropped", "{{steps.run_build.output.merged}}", "unknown_field"},
+		{"a callee with free output is not checked", "{{steps.run_free.output.anything}}", ""},
+	} {
+		var got []string
+		for _, x := range validateGraph([]graphStep{run, runFree, reader(c.tmpl)}, nil) {
+			if x.Kind == warnUnknownField || x.Kind == warnNotAList {
+				got = append(got, x.Kind)
+			}
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s: warnings %v, want %q", c.name, got, c.want)
+		}
+	}
+	// A list path that now names a text output is no longer a list.
+	each := graphStep{ID: "e", Name: "Each", Kind: kindForEach, CallWorkflow: "w", Callee: &graphCallee{Name: "N", Inputs: []WorkflowDeclaredInput{{Name: "x"}}}, ListPath: "steps.run_build.output.pr_url"}
+	if w := validateGraph([]graphStep{run, each}, nil); !strings.Contains(kindsOf(w), "not_a_list") {
+		t.Errorf("a text callee output as a for-each list: %s", kindsOf(w))
+	}
+	// The snapshot's check sees the same, through the called map.
+	top := WorkflowRunSnapshot{WorkflowID: "top", Steps: []RunSnapshotStep{
+		{ID: "r", Name: "Run build", Kind: kindSubWorkflow, CallWorkflowID: "c", Answers: []StepAnswer{}},
+		{ID: "n", Name: "Next", Kind: kindSubWorkflow, CallWorkflowID: "c", InputMap: map[string]string{"x": "{{steps.run_build.output.merged}}"}, Answers: []StepAnswer{}},
+	}}
+	called := map[string]WorkflowRunSnapshot{"c": {Name: "Build", Inputs: []WorkflowDeclaredInput{{Name: "x"}}, Outputs: callee.Outputs}}
+	if k := kindsOf(snapshotWarningsIn(top, called)); !strings.Contains(k, "unknown_field") {
+		t.Errorf("snapshot warnings: %s", k)
+	}
+}

@@ -69,6 +69,40 @@ describe('the outputs form', () => {
 		expect(onsaved).toHaveBeenCalled();
 	});
 
+	it('flags a row with no source and keeps Save disabled until it is fixed', async () => {
+		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [], canManage: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add output' }));
+		await fireEvent.input(screen.getByLabelText('Label'), { target: { value: 'Result' } });
+		expect(screen.getByRole('alert').textContent).toContain('Choose where');
+		expect((screen.getByRole('button', { name: 'Save outputs' }) as HTMLButtonElement).disabled).toBe(true);
+		const menu = screen.getByLabelText(/Taken from/);
+		await waitFor(() => expect(within(menu).getAllByRole('option').length).toBeGreaterThan(3));
+		await fireEvent.change(menu, { target: { value: 'steps.push_pr.output.pr_url' } });
+		expect((screen.getByRole('button', { name: 'Save outputs' }) as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it('lets the name be edited, validates it, and sends it', async () => {
+		patch.mockResolvedValue({ outputs: [] });
+		const o = { name: 'pr', label: 'PR', description: '', from: 'steps.push_pr.output.pr_url', type: 'text' as const };
+		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [o], canManage: true } });
+		const name = screen.getByLabelText(/Name a caller reads it by/);
+		await fireEvent.input(name, { target: { value: 'Bad Name' } });
+		expect(screen.getByRole('alert').textContent).toContain('lowercase letter');
+		expect((screen.getByRole('button', { name: 'Save outputs' }) as HTMLButtonElement).disabled).toBe(true);
+		await fireEvent.input(name, { target: { value: 'pull_request' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save outputs' }));
+		await waitFor(() => expect(patch).toHaveBeenCalledWith('w', { outputs: [{ name: 'pull_request', label: 'PR', description: '', from: 'steps.push_pr.output.pr_url', type: 'text' }] }));
+	});
+
+	it('reads the steps again when a source menu is opened', async () => {
+		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [], canManage: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add output' }));
+		await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+		list.mockResolvedValue([...steps, { id: 's9', name: 'Deploy', kind: 'prompt', output_fields: [{ name: 'url', label: 'Live URL', type: 'text' }] }]);
+		await fireEvent.focus(screen.getByLabelText(/Taken from/));
+		expect(await screen.findByRole('option', { name: 'Live URL (text)' })).toBeTruthy();
+	});
+
 	it('shows the server’s words for a refusal and keeps the rows', async () => {
 		patch.mockRejectedValue(new ApiError(422, 'PATCH x', { type: 'about:blank', detail: 'outputs[0]: type mismatch' }));
 		const o = { name: 'a', label: 'A', description: '', from: 'steps.push_pr.output.pr_url', type: 'text' as const };

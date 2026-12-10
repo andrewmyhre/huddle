@@ -590,17 +590,31 @@ func wide(n int) flowSpec {
 
 func peakSessions(t *testing.T, limit, branches int) (*noticeFix, pgtype.UUID, int32) {
 	t.Helper()
-	var cur, peak atomic.Int32
+	var cur, peak, started atomic.Int32
+	var reached atomic.Bool
+	want := int32(limit)
+	if want == 0 {
+		want = maxRunSessions
+	}
+	want = min(want, int32(branches))
 	f := newNoticeFix(t, func(step string, _ int) StepResult {
 		if step != "A" {
 			n := cur.Add(1)
+			started.Add(1)
 			for {
 				p := peak.Load()
 				if n <= p || peak.CompareAndSwap(p, n) {
 					break
 				}
 			}
-			time.Sleep(15 * time.Millisecond)
+			if n >= want {
+				reached.Store(true)
+			}
+			// Hold every branch until the most the cap allows are in flight
+			// (or none is left to start), so the overlap does not depend on timing.
+			for deadline := time.Now().Add(2 * time.Second); !reached.Load() && started.Load() < int32(branches) && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
 			cur.Add(-1)
 		}
 		return answerWith("Ok")
@@ -619,17 +633,21 @@ func peakSessions(t *testing.T, limit, branches int) (*noticeFix, pgtype.UUID, i
 func TestSplitQueuesBranchesBeyondTheSessionCap(t *testing.T) {
 	t.Parallel()
 	f, id, peak := peakSessions(t, 3, 10)
-	if peak > 3 || peak < 2 {
-		t.Fatalf("peak concurrent sessions = %d, want at most 3", peak)
+	if peak != 3 {
+		t.Fatalf("peak concurrent sessions = %d, want 3 (the cap)", peak)
 	}
 	if got := len(f.rowsOf(id)); got != 11 {
 		t.Fatalf("%d executions, want 11", got)
 	}
-	// Branches begin in link order as slots free.
-	rows := f.rowsOf(id)
+	// Every branch ran once in its own branch path. Branches that start together
+	// may be stored in either order, so only the pairing is checked.
+	have := map[string]bool{}
+	for _, r := range f.rowsOf(id)[1:] {
+		have[r] = true
+	}
 	for i := 1; i <= 10; i++ {
-		if want := fmt.Sprintf("B%d@0.%d:finished:Any", i, i-1); rows[i] != want {
-			t.Fatalf("row %d = %s, want %s", i, rows[i], want)
+		if want := fmt.Sprintf("B%d@0.%d:finished:Any", i, i-1); !have[want] {
+			t.Fatalf("no row %s in %v", want, f.rowsOf(id))
 		}
 	}
 }

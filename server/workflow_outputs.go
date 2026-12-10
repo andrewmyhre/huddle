@@ -265,3 +265,13 @@ func outputsOfOrNil(raw []byte) []WorkflowDeclaredOutput {
 	}
 	return nil
 }
+
+// calleeFields are a callee's declared outputs as the fields a caller's
+// sub-workflow step exposes, so a path into them is typed like a prompt step's.
+func calleeFields(outs []WorkflowDeclaredOutput) []OutputField {
+	fields := make([]OutputField, 0, len(outs))
+	for _, o := range outs {
+		fields = append(fields, OutputField{Name: o.Name, Label: o.Label, Type: o.Type, Description: o.Description, Fields: o.Fields})
+	}
+	return fields
+}
