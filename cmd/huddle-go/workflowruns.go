@@ -58,6 +58,12 @@ func registerWorkflowRuns(router *server.Router, a *server.WorkflowRunAPI) error
 			Description: "Marks a pending or running run, and its unfinished step executions, cancelled, and tells the engine to stop the current step. 409 for a run that has already finished, failed or been cancelled. 404 for a run of another project. Needs Workflows: Run" + workflowRunNeeds,
 			Tags:        tags, Permission: workflowsRunInProject,
 		}, a.Cancel),
+		server.Register(router, server.Operation{
+			OperationID: "answer-workflow-gate", Method: http.MethodPost, Path: server.ProjectWorkflowGateAnswerPath,
+			Summary:     "Answer an approval gate of a workflow run",
+			Description: "Answers a waiting approval gate (step_kind approval, status waiting): answer_id picks one of the gate's declared answers, comment is feedback for the steps after it (at most 10000 characters), and output gives a value for each field the gate declares (a field left out is stored empty). The gate's stored output is {answer, output: {comment, <fields>}, answered_by}, and the branch follows the chosen answer's links. The first answer wins: 409 when the execution is not a waiting gate of a run that is still open, including a second answer. 422 for an answer that is not one of the gate's, a comment over 10000 characters, or a value that does not match its declared field. 404 for a run or execution of another project. Needs Workflows: Run" + workflowRunNeeds,
+			Tags:        tags, Permission: workflowsRunInProject,
+		}, a.AnswerGate),
 	} {
 		if err != nil {
 			return err

@@ -368,6 +368,8 @@ const (
 	ProjectWorkflowRunsPath      = ProjectPath + "/workflow-runs"
 	ProjectWorkflowRunPath       = ProjectWorkflowRunsPath + "/{runID}"
 	ProjectWorkflowRunCancelPath = ProjectWorkflowRunPath + "/cancel"
+	// ProjectWorkflowGateAnswerPath answers an approval gate (IMM-3179).
+	ProjectWorkflowGateAnswerPath = ProjectWorkflowRunPath + "/steps/{executionID}/answer"
 	// A workflow's steps (IMM-2029).
 	// The skill and profile names a step may use (IMM-3107).
 	WorkflowStepOptionsPath = OrganizationPath + "/workflow-step-options"

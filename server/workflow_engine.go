@@ -153,6 +153,8 @@ type WorkflowEngine struct {
 	maxSessions int
 	maxBranches int
 	retryDelay  time.Duration
+	// gatePollOverride is how often a waiting gate is re-read; zero is gatePoll.
+	gatePollOverride time.Duration
 
 	mu     sync.Mutex
 	base   context.Context
@@ -162,7 +164,9 @@ type WorkflowEngine struct {
 	// the cancelled row before it calls Cancel, so the row cannot say who owns
 	// the notice. In memory: one replica works a run (see Start).
 	noticed map[pgtype.UUID]struct{}
-	wg      sync.WaitGroup
+	// wakes tell a run's walk that a gate of it was answered (workflow_gates.go).
+	wakes map[pgtype.UUID]chan struct{}
+	wg    sync.WaitGroup
 }
 
 // NewWorkflowEngine returns an engine that is not running until Begin.
@@ -225,6 +229,7 @@ func (e *WorkflowEngine) Start(_ context.Context, run pgtype.UUID) error {
 			e.mu.Unlock()
 			cancel(nil)
 		}()
+		defer e.dropWake(run)
 		e.execute(ctx, run)
 	}()
 	return nil
@@ -386,7 +391,7 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 	if err != nil {
 		return fmt.Errorf("read the run: %w", err)
 	}
-	if run.Status != RunPending && run.Status != RunRunning {
+	if run.Status != RunPending && run.Status != RunRunning && run.Status != RunWaiting {
 		return errRunClosed
 	}
 	var snap WorkflowRunSnapshot
@@ -436,6 +441,9 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 // takes ctx's cancellation: a notice about a stop or an end is stored while
 // ctx is being cancelled.
 func (e *WorkflowEngine) notice(ctx context.Context, session pgtype.UUID, n SessionNotice) {
+	if !session.Valid {
+		return
+	}
 	if nt, ok := e.steps.(StepNoticer); ok {
 		nt.NoticeStep(context.WithoutCancel(ctx), session, n)
 	}
@@ -539,7 +547,7 @@ func (e *WorkflowEngine) insertLost(ctx context.Context, run pgtype.UUID, err er
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	if r, gerr := e.q.GetWorkflowRunForEngine(ctx, run); gerr == nil && (r.Status == RunPending || r.Status == RunRunning) {
+	if r, gerr := e.q.GetWorkflowRunForEngine(ctx, run); gerr == nil && (r.Status == RunPending || r.Status == RunRunning || r.Status == RunWaiting) {
 		return errSeqLost
 	}
 	return errRunClosed

@@ -11,10 +11,67 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const answerWorkflowGate = `-- name: AnswerWorkflowGate :one
+UPDATE workflow_run_steps s SET status = 'finished', answer_id = $1, answer = $2,
+    output = $3::jsonb, answered_by = $4, answered_at = now(), finished_at = now()
+FROM workflow_runs r
+WHERE s.id = $5 AND s.run_id = $6 AND r.id = s.run_id AND r.project_id = $7
+  AND r.status IN ('pending', 'running', 'waiting') AND s.status = 'waiting' AND s.step_kind = 'approval'
+RETURNING s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at, s.branch, s.step_kind, s.request, s.answered_by, s.answered_at
+`
+
+type AnswerWorkflowGateParams struct {
+	AnswerID   pgtype.UUID
+	Answer     string
+	Output     []byte
+	AnsweredBy string
+	ID         pgtype.UUID
+	RunID      pgtype.UUID
+	ProjectID  pgtype.UUID
+}
+
+// Answers a waiting approval gate (IMM-3179, ADR 0005 4.7). One conditional
+// UPDATE, so the first answer wins: no rows means the execution is not a waiting
+// gate of an open run of the project (the second answer, a cancel, a finished run).
+func (q *Queries) AnswerWorkflowGate(ctx context.Context, arg AnswerWorkflowGateParams) (WorkflowRunStep, error) {
+	row := q.db.QueryRow(ctx, answerWorkflowGate,
+		arg.AnswerID,
+		arg.Answer,
+		arg.Output,
+		arg.AnsweredBy,
+		arg.ID,
+		arg.RunID,
+		arg.ProjectID,
+	)
+	var i WorkflowRunStep
+	err := row.Scan(
+		&i.ID,
+		&i.RunID,
+		&i.Seq,
+		&i.StepID,
+		&i.StepName,
+		&i.Status,
+		&i.AnswerID,
+		&i.Answer,
+		&i.Output,
+		&i.SessionID,
+		&i.Error,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.Branch,
+		&i.StepKind,
+		&i.Request,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+	)
+	return i, err
+}
+
 const cancelWorkflowRun = `-- name: CancelWorkflowRun :one
 UPDATE workflow_runs SET status = 'cancelled', cancelled_by = $1,
     finished_at = now(), updated_at = now()
-WHERE id = $2 AND project_id = $3 AND status IN ('pending', 'running')
+WHERE id = $2 AND project_id = $3 AND status IN ('pending', 'running', 'waiting')
 RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at
 `
 
@@ -49,7 +106,7 @@ func (q *Queries) CancelWorkflowRun(ctx context.Context, arg CancelWorkflowRunPa
 
 const cancelWorkflowRunSteps = `-- name: CancelWorkflowRunSteps :exec
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
-WHERE run_id = $1 AND status IN ('pending', 'running')
+WHERE run_id = $1 AND status IN ('pending', 'running', 'waiting')
   AND run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = $1 AND r.project_id = $2)
 `
 
@@ -127,6 +184,46 @@ func (q *Queries) GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+	)
+	return i, err
+}
+
+const getWorkflowRunStepForProject = `-- name: GetWorkflowRunStepForProject :one
+SELECT s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at, s.branch, s.step_kind, s.request, s.answered_by, s.answered_at FROM workflow_run_steps s
+JOIN workflow_runs r ON r.id = s.run_id
+WHERE s.id = $1 AND s.run_id = $2 AND r.project_id = $3
+`
+
+type GetWorkflowRunStepForProjectParams struct {
+	ID        pgtype.UUID
+	RunID     pgtype.UUID
+	ProjectID pgtype.UUID
+}
+
+// One execution of a run of the project (IMM-3179, the answer route).
+func (q *Queries) GetWorkflowRunStepForProject(ctx context.Context, arg GetWorkflowRunStepForProjectParams) (WorkflowRunStep, error) {
+	row := q.db.QueryRow(ctx, getWorkflowRunStepForProject, arg.ID, arg.RunID, arg.ProjectID)
+	var i WorkflowRunStep
+	err := row.Scan(
+		&i.ID,
+		&i.RunID,
+		&i.Seq,
+		&i.StepID,
+		&i.StepName,
+		&i.Status,
+		&i.AnswerID,
+		&i.Answer,
+		&i.Output,
+		&i.SessionID,
+		&i.Error,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.Branch,
+		&i.StepKind,
+		&i.Request,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
 	)
 	return i, err
 }
@@ -232,7 +329,7 @@ func (q *Queries) ListSessionWorkflowRuns(ctx context.Context, ids []pgtype.UUID
 }
 
 const listWorkflowRunSteps = `-- name: ListWorkflowRunSteps :many
-SELECT s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at, s.branch, s.step_kind FROM workflow_run_steps s
+SELECT s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at, s.branch, s.step_kind, s.request, s.answered_by, s.answered_at FROM workflow_run_steps s
 WHERE s.run_id = $1
   AND s.run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = $1 AND r.project_id = $2)
 ORDER BY s.seq
@@ -270,6 +367,9 @@ func (q *Queries) ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunS
 			&i.FinishedAt,
 			&i.Branch,
 			&i.StepKind,
+			&i.Request,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -283,7 +383,8 @@ func (q *Queries) ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunS
 
 const listWorkflowRuns = `-- name: ListWorkflowRuns :many
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
-    r.cancelled_by, r.created_at, r.updated_at, r.finished_at
+    r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
+    (SELECT count(*) FROM workflow_run_steps g WHERE g.run_id = r.id AND g.status = 'waiting')::int AS waiting_gates
 FROM workflow_runs r
 WHERE r.project_id = $1
   AND ($2::uuid IS NULL OR r.workflow_id = $2::uuid)
@@ -317,6 +418,7 @@ type ListWorkflowRunsRow struct {
 	CreatedAt    pgtype.Timestamptz
 	UpdatedAt    pgtype.Timestamptz
 	FinishedAt   pgtype.Timestamptz
+	WaitingGates int32
 }
 
 // Newest first, at most row_limit, without the snapshot (it is large and the
@@ -352,6 +454,7 @@ func (q *Queries) ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsPara
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.WaitingGates,
 		); err != nil {
 			return nil, err
 		}

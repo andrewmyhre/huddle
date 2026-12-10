@@ -13,7 +13,7 @@ import (
 
 const cancelOpenWorkflowRunSteps = `-- name: CancelOpenWorkflowRunSteps :exec
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
-WHERE run_id = $1 AND status IN ('pending', 'running')
+WHERE run_id = $1 AND status IN ('pending', 'running', 'waiting')
 `
 
 func (q *Queries) CancelOpenWorkflowRunSteps(ctx context.Context, runID pgtype.UUID) error {
@@ -23,7 +23,7 @@ func (q *Queries) CancelOpenWorkflowRunSteps(ctx context.Context, runID pgtype.U
 
 const cancelWorkflowRunByEngine = `-- name: CancelWorkflowRunByEngine :execrows
 UPDATE workflow_runs SET status = 'cancelled', finished_at = now(), updated_at = now()
-WHERE id = $1 AND status IN ('pending', 'running')
+WHERE id = $1 AND status IN ('pending', 'running', 'waiting')
 `
 
 // A cancel that reached the engine before the API's own write (or with no
@@ -149,9 +149,31 @@ func (q *Queries) CreateProfiledSession(ctx context.Context, arg CreateProfiledS
 	return i, err
 }
 
+const enqueueWorkflowApprovalNeeded = `-- name: EnqueueWorkflowApprovalNeeded :one
+INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
+SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, $1::jsonb, now()
+FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+WHERE r.id = $2
+RETURNING id
+`
+
+type EnqueueWorkflowApprovalNeededParams struct {
+	Payload []byte
+	RunID   pgtype.UUID
+}
+
+// The integration outbox row of a gate reached (IMM-3179): the run's project's
+// organization is the row's. The payload carries ids and short labels only.
+func (q *Queries) EnqueueWorkflowApprovalNeeded(ctx context.Context, arg EnqueueWorkflowApprovalNeededParams) (int64, error) {
+	row := q.db.QueryRow(ctx, enqueueWorkflowApprovalNeeded, arg.Payload, arg.RunID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const finishWorkflowRun = `-- name: FinishWorkflowRun :execrows
 UPDATE workflow_runs SET status = $1::text, error = $2, finished_at = now(), updated_at = now()
-WHERE id = $3 AND status IN ('pending', 'running') AND $1::text IN ('finished', 'failed')
+WHERE id = $3 AND status IN ('pending', 'running', 'waiting') AND $1::text IN ('finished', 'failed')
 `
 
 type FinishWorkflowRunParams struct {
@@ -230,9 +252,9 @@ func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (
 const insertSettledWorkflowRunStep = `-- name: InsertSettledWorkflowRunStep :one
 INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, answer, output, error, started_at, finished_at, branch, step_kind)
 SELECT $1, r.id, $2, $3, $4, $5::text, $6, $7::jsonb, $8, now(), now(), $9, COALESCE(NULLIF($10::text, ''), 'prompt')
-FROM workflow_runs r WHERE r.id = $11 AND r.status IN ('pending', 'running')
+FROM workflow_runs r WHERE r.id = $11 AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
 `
 
 type InsertSettledWorkflowRunStepParams struct {
@@ -284,6 +306,66 @@ func (q *Queries) InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSe
 		&i.FinishedAt,
 		&i.Branch,
 		&i.StepKind,
+		&i.Request,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+	)
+	return i, err
+}
+
+const insertWaitingWorkflowRunStep = `-- name: InsertWaitingWorkflowRunStep :one
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, request, started_at, branch, step_kind)
+SELECT $1, r.id, $2, $3, $4, 'waiting', $5::jsonb, now(), $6, 'approval'
+FROM workflow_runs r WHERE r.id = $7 AND r.status IN ('pending', 'running', 'waiting')
+ON CONFLICT (run_id, seq) DO NOTHING
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
+`
+
+type InsertWaitingWorkflowRunStepParams struct {
+	ID       pgtype.UUID
+	Seq      int32
+	StepID   pgtype.UUID
+	StepName string
+	Request  []byte
+	Branch   string
+	RunID    pgtype.UUID
+}
+
+// An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
+// and the request the person sees, rendered now so a restart or a later edit
+// changes nothing. Same rules as InsertWorkflowRunStep for the open run and the
+// repeated seq.
+func (q *Queries) InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWaitingWorkflowRunStepParams) (WorkflowRunStep, error) {
+	row := q.db.QueryRow(ctx, insertWaitingWorkflowRunStep,
+		arg.ID,
+		arg.Seq,
+		arg.StepID,
+		arg.StepName,
+		arg.Request,
+		arg.Branch,
+		arg.RunID,
+	)
+	var i WorkflowRunStep
+	err := row.Scan(
+		&i.ID,
+		&i.RunID,
+		&i.Seq,
+		&i.StepID,
+		&i.StepName,
+		&i.Status,
+		&i.AnswerID,
+		&i.Answer,
+		&i.Output,
+		&i.SessionID,
+		&i.Error,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.Branch,
+		&i.StepKind,
+		&i.Request,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
 	)
 	return i, err
 }
@@ -291,9 +373,9 @@ func (q *Queries) InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSe
 const insertWorkflowRunStep = `-- name: InsertWorkflowRunStep :one
 INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind)
 SELECT $1, r.id, $2, $3, $4, 'running', $5, now(), $6, COALESCE(NULLIF($7::text, ''), 'prompt')
-FROM workflow_runs r WHERE r.id = $8 AND r.status IN ('pending', 'running')
+FROM workflow_runs r WHERE r.id = $8 AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
 `
 
 type InsertWorkflowRunStepParams struct {
@@ -339,20 +421,23 @@ func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowR
 		&i.FinishedAt,
 		&i.Branch,
 		&i.StepKind,
+		&i.Request,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
 	)
 	return i, err
 }
 
 const listOpenWorkflowRuns = `-- name: ListOpenWorkflowRuns :many
 
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at FROM workflow_runs WHERE status IN ('pending', 'running') ORDER BY created_at, id
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at FROM workflow_runs WHERE status IN ('pending', 'running', 'waiting') ORDER BY created_at, id
 `
 
 // IMM-3035: the workflow run engine. Unlike the run API's queries these are not
 // scoped to a project: the engine works from a run id it was handed by the
 // server itself (a start, or the boot scan), never from a request.
-// The runs the engine must pick up at boot: pending (a start that was lost) and
-// running (an API restart). Oldest first, over workflow_runs_open.
+// The runs the engine must pick up at boot: pending (a start that was lost),
+// running (an API restart) and waiting (a run held at an approval gate, IMM-3179). Oldest first, over workflow_runs_open.
 func (q *Queries) ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, error) {
 	rows, err := q.db.Query(ctx, listOpenWorkflowRuns)
 	if err != nil {
@@ -388,7 +473,7 @@ func (q *Queries) ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, erro
 }
 
 const listWorkflowRunStepsForEngine = `-- name: ListWorkflowRunStepsForEngine :many
-SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind FROM workflow_run_steps WHERE run_id = $1 ORDER BY seq
+SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at FROM workflow_run_steps WHERE run_id = $1 ORDER BY seq
 `
 
 func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtype.UUID) ([]WorkflowRunStep, error) {
@@ -417,6 +502,9 @@ func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtyp
 			&i.FinishedAt,
 			&i.Branch,
 			&i.StepKind,
+			&i.Request,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -430,12 +518,27 @@ func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtyp
 
 const markWorkflowRunRunning = `-- name: MarkWorkflowRunRunning :execrows
 UPDATE workflow_runs SET status = 'running', updated_at = now()
-WHERE id = $1 AND status IN ('pending', 'running')
+WHERE id = $1 AND status IN ('pending', 'running', 'waiting')
 `
 
-// pending to running. 0 rows: the run is already final (a cancel won).
+// pending or waiting to running. 0 rows: the run is already final (a cancel won).
 func (q *Queries) MarkWorkflowRunRunning(ctx context.Context, id pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, markWorkflowRunRunning, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markWorkflowRunWaiting = `-- name: MarkWorkflowRunWaiting :execrows
+UPDATE workflow_runs SET status = 'waiting', updated_at = now()
+WHERE id = $1 AND status = 'running'
+`
+
+// running to waiting: at least one approval gate of the run waits (IMM-3179).
+// 0 rows: the run is final (a cancel won) or already waiting.
+func (q *Queries) MarkWorkflowRunWaiting(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, markWorkflowRunWaiting, id)
 	if err != nil {
 		return 0, err
 	}

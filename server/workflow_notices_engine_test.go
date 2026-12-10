@@ -28,13 +28,17 @@ type memEngineStore struct {
 	beforeInsert func(sqlc.InsertWorkflowRunStepParams)
 	// rejectInserts makes every InsertWorkflowRunStep lose its seq (no row).
 	rejectInserts bool
+	// outbox holds the payloads of the approval notifications enqueued (IMM-3179).
+	outbox [][]byte
 }
 
 func newMemEngineStore() *memEngineStore {
 	return &memEngineStore{runs: map[pgtype.UUID]*sqlc.WorkflowRun{}, steps: map[pgtype.UUID][]sqlc.WorkflowRunStep{}}
 }
 
-func isOpen(status string) bool { return status == RunPending || status == RunRunning }
+func isOpen(status string) bool {
+	return status == RunPending || status == RunRunning || status == RunWaiting
+}
 
 func (m *memEngineStore) ListOpenWorkflowRuns(context.Context) ([]sqlc.WorkflowRun, error) {
 	m.mu.Lock()
@@ -254,12 +258,14 @@ type noticeFix struct {
 	sess  *noticeSessions
 	eng   *WorkflowEngine
 	ctx   context.Context
+	// stop ends the engine's context without touching a row, as a restart does.
+	stop context.CancelFunc
 }
 
 func newNoticeFix(t *testing.T, script func(step string, n int) StepResult) *noticeFix {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &noticeFix{t: t, store: newMemEngineStore(), sess: newNoticeSessions(script), ctx: ctx}
+	f := &noticeFix{t: t, store: newMemEngineStore(), sess: newNoticeSessions(script), ctx: ctx, stop: cancel}
 	f.eng = &WorkflowEngine{
 		q: f.store, steps: f.sess, log: zap.NewNop(), base: ctx, active: map[pgtype.UUID]context.CancelCauseFunc{}, noticed: map[pgtype.UUID]struct{}{},
 		may: func(context.Context, string, pgtype.UUID, Permission) bool { return true },

@@ -26,7 +26,8 @@ RETURNING *;
 -- cursor is the (created_at, id) of the last row of the previous page: both
 -- before_* NULL is the first page. It walks workflow_runs_project_created.
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
-    r.cancelled_by, r.created_at, r.updated_at, r.finished_at
+    r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
+    (SELECT count(*) FROM workflow_run_steps g WHERE g.run_id = r.id AND g.status = 'waiting')::int AS waiting_gates
 FROM workflow_runs r
 WHERE r.project_id = sqlc.arg(project_id)
   AND (sqlc.narg(workflow_id)::uuid IS NULL OR r.workflow_id = sqlc.narg(workflow_id)::uuid)
@@ -53,13 +54,13 @@ ORDER BY s.seq;
 -- it is already finished, failed or cancelled.
 UPDATE workflow_runs SET status = 'cancelled', cancelled_by = sqlc.arg(cancelled_by),
     finished_at = now(), updated_at = now()
-WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running')
+WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running', 'waiting')
 RETURNING *;
 
 -- name: CancelWorkflowRunSteps :exec
 -- The unfinished executions of a run that was just cancelled.
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
-WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running')
+WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running', 'waiting')
   AND run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id));
 
 -- name: ListSessionWorkflowRuns :many
@@ -75,3 +76,20 @@ JOIN workflow_runs r ON r.id = st.run_id
 JOIN sessions s ON s.id = st.session_id AND s.project_id = r.project_id
 WHERE st.session_id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY st.session_id, r.created_at DESC, st.seq DESC;
+
+-- name: GetWorkflowRunStepForProject :one
+-- One execution of a run of the project (IMM-3179, the answer route).
+SELECT s.* FROM workflow_run_steps s
+JOIN workflow_runs r ON r.id = s.run_id
+WHERE s.id = sqlc.arg(id) AND s.run_id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id);
+
+-- name: AnswerWorkflowGate :one
+-- Answers a waiting approval gate (IMM-3179, ADR 0005 4.7). One conditional
+-- UPDATE, so the first answer wins: no rows means the execution is not a waiting
+-- gate of an open run of the project (the second answer, a cancel, a finished run).
+UPDATE workflow_run_steps s SET status = 'finished', answer_id = sqlc.narg(answer_id), answer = sqlc.arg(answer),
+    output = sqlc.arg(output)::jsonb, answered_by = sqlc.arg(answered_by), answered_at = now(), finished_at = now()
+FROM workflow_runs r
+WHERE s.id = sqlc.arg(id) AND s.run_id = sqlc.arg(run_id) AND r.id = s.run_id AND r.project_id = sqlc.arg(project_id)
+  AND r.status IN ('pending', 'running', 'waiting') AND s.status = 'waiting' AND s.step_kind = 'approval'
+RETURNING s.*;

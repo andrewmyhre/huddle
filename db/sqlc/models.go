@@ -874,6 +874,9 @@ type WorkflowRunStep struct {
 	FinishedAt pgtype.Timestamptz
 	Branch     string
 	StepKind   string
+	Request    []byte
+	AnsweredBy string
+	AnsweredAt pgtype.Timestamptz
 }
 
 type WorkflowStep struct {
@@ -899,6 +902,7 @@ type WorkflowStep struct {
 	ListPath       string
 	Concurrency    int16
 	OutputFields   []byte
+	ShowOutputs    []byte
 }
 
 type WorkflowStepAnswer struct {

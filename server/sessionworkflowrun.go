@@ -14,7 +14,7 @@ import (
 type SessionWorkflowRun struct {
 	RunID        string `json:"run_id" format:"uuid" doc:"The run the session is a step of. Its page is the run's own."`
 	WorkflowName string `json:"workflow_name" doc:"The workflow's name when the run started (a run keeps it after the workflow is renamed or deleted)."`
-	Status       string `json:"status" enum:"pending,running,finished,failed,cancelled" doc:"The run's status."`
+	Status       string `json:"status" enum:"pending,running,waiting,finished,failed,cancelled" doc:"The run's status; waiting when an approval gate of the run waits for a person."`
 	StepName     string `json:"step_name" doc:"The step the session runs, as the run's snapshot names it."`
 	Seq          int    `json:"seq" doc:"The step's place in the run, 0-based, in the order the steps ran: the order of the steps under the run's line."`
 }

@@ -76,7 +76,8 @@ type DocCanvas struct {
 type DocStep struct {
 	Key  string `yaml:"key"`
 	Name string `yaml:"name"`
-	// Kind is prompt, join, sub_workflow or for_each; absent is prompt.
+	// Kind is prompt, join, sub_workflow, for_each or approval; absent is prompt. An
+	// approval step's prompt is its message.
 	Kind    string     `yaml:"kind,omitempty"`
 	Prompt  string     `yaml:"prompt,omitempty"`
 	Skill   string     `yaml:"skill,omitempty"`
@@ -84,6 +85,8 @@ type DocStep struct {
 	Canvas  *DocCanvas `yaml:"canvas,omitempty"`
 	// OutputFields are the structured output a prompt step declares (IMM-3176).
 	OutputFields []DocOutputField `yaml:"output_fields,omitempty"`
+	// Show are an approval step's shown outputs, bare paths (IMM-3179).
+	Show []string `yaml:"show,omitempty"`
 	// Workflow is the called workflow's name (sub_workflow and for_each).
 	Workflow string `yaml:"workflow,omitempty"`
 	// Inputs is the step's input_map (sub_workflow and for_each).
@@ -275,6 +278,9 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 			}
 		}
 		d.OutputFields = docOutputFields(outputFieldsOf(s.OutputFields))
+		if sh := showOutputsOf(s.ShowOutputs); len(sh) > 0 {
+			d.Show = sh
+		}
 		if s.Kind == kindForEach {
 			d.List = s.ListPath
 			if c := int(s.Concurrency); c > 1 {
@@ -548,7 +554,7 @@ func validateDocInputs(d *WorkflowDoc, p *problems) {
 var kindFieldPaths = []struct{ what, field string }{
 	{"has no prompt", "prompt"}, {"has no skill", "skill"}, {"has no profile", "profile"},
 	{"has no called workflow", "workflow"}, {"has no input_map", "inputs"},
-	{"has no output_fields", "output_fields"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
+	{"has no output_fields", "output_fields"}, {"has no show_outputs", "show"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
 }
 
 func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
@@ -557,7 +563,7 @@ func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
 		kind = kindPrompt
 	}
 	if !stepKinds[kind] {
-		p.add(at+".kind", "kind must be prompt, join, sub_workflow or for_each (or absent for prompt)")
+		p.add(at+".kind", "kind must be prompt, join, sub_workflow, for_each or approval (or absent for prompt)")
 		kind = kindPrompt
 	}
 	s.Kind = kind
@@ -624,6 +630,16 @@ func validateDocStep(s *DocStep, at string, keys map[string]int, p *problems) {
 		} else {
 			kf.Concurrency = *c
 		}
+	}
+	if len(s.Show) > 0 {
+		if sh, err := cleanShowOutputs(s.Show); err != nil {
+			p.addErr(at+".show", err)
+		} else {
+			s.Show, kf.ShowOutputs = sh, sh
+		}
+	}
+	if err := checkMessage(kind, s.Prompt); err != nil {
+		p.addErr(at+".prompt", err)
 	}
 	if len(s.OutputFields) > 0 {
 		if of, err := cleanOutputFields(outputFieldsOfDoc(s.OutputFields)); err != nil {

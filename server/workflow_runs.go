@@ -49,6 +49,7 @@ import (
 const (
 	RunPending   = "pending"
 	RunRunning   = "running"
+	RunWaiting   = "waiting"
 	RunFinished  = "finished"
 	RunFailed    = "failed"
 	RunCancelled = "cancelled"
@@ -101,7 +102,7 @@ type RunSnapshotStep struct {
 	Answers       []StepAnswer `json:"answers"`
 	// The step's kind and what belongs to it (IMM-3164, ADR 0005). Kind is
 	// always set on a run that starts now; a run stored before it is a prompt.
-	Kind             string            `json:"kind,omitempty" required:"false" enum:"prompt,join,sub_workflow,for_each" doc:"The step's kind; absent in a run stored before kinds, which is a prompt step."`
+	Kind             string            `json:"kind,omitempty" required:"false" enum:"prompt,join,sub_workflow,for_each,approval" doc:"The step's kind; absent in a run stored before kinds, which is a prompt step."`
 	CallWorkflowID   string            `json:"call_workflow_id,omitempty" required:"false" format:"uuid" doc:"The workflow a sub_workflow or for_each step runs; a key of the run's called map."`
 	CallWorkflowName string            `json:"call_workflow_name,omitempty" required:"false" doc:"That workflow's name when the run started."`
 	InputMap         map[string]string `json:"input_map,omitempty" required:"false" doc:"The callee's inputs mapped to templates."`
@@ -111,8 +112,9 @@ type RunSnapshotStep struct {
 	// The step card's place on the canvas when the run started (IMM-3164), so
 	// the run page can draw the graph as the editor does. Absent when the step
 	// had not been placed, and in a run stored before this.
-	CanvasX *float64 `json:"canvas_x,omitempty" required:"false" doc:"The step card's x on the editor's canvas when the run started; absent when unplaced or in an older run."`
-	CanvasY *float64 `json:"canvas_y,omitempty" required:"false" doc:"The step card's y; absent exactly when canvas_x is."`
+	ShowOutputs []string `json:"show_outputs,omitempty" required:"false" doc:"An approval step's shown outputs: bare paths to earlier outputs."`
+	CanvasX     *float64 `json:"canvas_x,omitempty" required:"false" doc:"The step card's x on the editor's canvas when the run started; absent when unplaced or in an older run."`
+	CanvasY     *float64 `json:"canvas_y,omitempty" required:"false" doc:"The step card's y; absent exactly when canvas_x is."`
 }
 
 // RunSnapshotLink is a link as it was when the run started. AnswerID absent is
@@ -145,7 +147,8 @@ type WorkflowRun struct {
 	ProjectID    string            `json:"project_id" format:"uuid"`
 	WorkflowID   string            `json:"workflow_id,omitempty" required:"false" format:"uuid" doc:"The workflow the run was started from; absent once that workflow is deleted (the run stays)."`
 	WorkflowName string            `json:"workflow_name" doc:"The workflow's name when the run started."`
-	Status       string            `json:"status" enum:"pending,running,finished,failed,cancelled" doc:"pending until the engine picks the run up. finished, failed and cancelled are final."`
+	Status       string            `json:"status" enum:"pending,running,waiting,finished,failed,cancelled" doc:"pending until the engine picks the run up. waiting while at least one approval gate waits for a person (the run is still open: it can be cancelled). finished, failed and cancelled are final."`
+	WaitingGates int               `json:"waiting_gates" doc:"How many approval gates of the run wait for an answer now; 0 when none."`
 	Inputs       map[string]string `json:"inputs" doc:"The values the person gave, by input name."`
 	Error        string            `json:"error" doc:"Why a failed run failed; empty otherwise."`
 	StartedBy    string            `json:"started_by" doc:"The OIDC subject of the person who started it."`
@@ -164,8 +167,11 @@ type WorkflowRunStep struct {
 	// Branch is the parallel branch the execution ran in (IMM-3165, ADR 0005 5.2): "" is
 	// the root branch, a split at seq 9 opens 9.0, 9.1, and inside branch 4.1 they are 4.1/9.0.
 	Branch     string          `json:"branch" doc:"The parallel branch the execution ran in: empty for the root branch, otherwise a path such as 9.0 (the split's seq, then the link's place) or 4.1/9.0 inside another branch. A join's execution is in the branch that split."`
-	StepKind   string          `json:"step_kind" enum:"prompt,join,sub_workflow,for_each" doc:"The step's kind, copied from the run's snapshot. A join has no session."`
-	Status     string          `json:"status" enum:"pending,running,finished,failed,cancelled"`
+	StepKind   string          `json:"step_kind" enum:"prompt,join,sub_workflow,for_each,approval" doc:"The step's kind, copied from the run's snapshot. A join and an approval gate have no session."`
+	Status     string          `json:"status" enum:"pending,running,waiting,finished,failed,cancelled" doc:"waiting: an approval gate that has not been answered."`
+	Request    json.RawMessage `json:"request,omitempty" required:"false" doc:"An approval gate's request, rendered when it was reached: {message, outputs: [{path, value}], truncated?}." type:"object"`
+	AnsweredBy string          `json:"answered_by,omitempty" required:"false" doc:"The OIDC subject of the person who answered an approval gate."`
+	AnsweredAt *time.Time      `json:"answered_at,omitempty" required:"false" doc:"When the gate was answered."`
 	AnswerID   string          `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"The declared answer the agent chose."`
 	Answer     string          `json:"answer" doc:"The chosen answer's label, Any when none matched, empty until the step has answered."`
 	Output     json.RawMessage `json:"output,omitempty" required:"false" doc:"The structured output the agent returned." type:"object"`
@@ -207,11 +213,11 @@ func runInputsOf(raw []byte) map[string]string {
 }
 
 func runOut(r sqlc.WorkflowRun) WorkflowRun {
-	return runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt)
+	return runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, 0)
 }
 
-func runFields(id, project, workflow pgtype.UUID, name, status string, inputs []byte, errText, startedBy, cancelledBy string, created, updated, finished pgtype.Timestamptz) WorkflowRun {
-	return WorkflowRun{
+func runFields(id, project, workflow pgtype.UUID, name, status string, inputs []byte, errText, startedBy, cancelledBy string, created, updated, finished pgtype.Timestamptz, waitingGates int) WorkflowRun {
+	return WorkflowRun{WaitingGates: waitingGates,
 		ID: uuidString(id), ProjectID: uuidString(project), WorkflowID: runUUID(workflow), WorkflowName: name, Status: status,
 		Inputs: runInputsOf(inputs), Error: errText, StartedBy: startedBy, CancelledBy: cancelledBy,
 		CreatedAt: created.Time, UpdatedAt: updated.Time, FinishedAt: tsPtr(finished),
@@ -223,6 +229,7 @@ func runStepOut(s sqlc.WorkflowRunStep) WorkflowRunStep {
 		ID: uuidString(s.ID), Seq: int(s.Seq), StepID: uuidString(s.StepID), StepName: s.StepName, Branch: s.Branch, StepKind: s.StepKind, Status: s.Status,
 		AnswerID: runUUID(s.AnswerID), Answer: s.Answer, Output: json.RawMessage(s.Output), SessionID: runUUID(s.SessionID),
 		Error: s.Error, CreatedAt: s.CreatedAt.Time, StartedAt: tsPtr(s.StartedAt), FinishedAt: tsPtr(s.FinishedAt),
+		Request: json.RawMessage(s.Request), AnsweredBy: s.AnsweredBy, AnsweredAt: tsPtr(s.AnsweredAt),
 	}
 }
 
@@ -248,7 +255,13 @@ func runDetailOut(r runRow) WorkflowRunDetail {
 	for _, s := range r.Steps {
 		steps = append(steps, runStepOut(s))
 	}
-	return WorkflowRunDetail{WorkflowRun: runOut(r.Run), Snapshot: snap, Steps: steps}
+	run := runOut(r.Run)
+	for _, s := range r.Steps {
+		if s.Status == RunWaiting {
+			run.WaitingGates++
+		}
+	}
+	return WorkflowRunDetail{WorkflowRun: run, Snapshot: snap, Steps: steps}
 }
 
 // snapshotOf reads a workflow's steps and links into the run's snapshot.
@@ -273,6 +286,9 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		}
 		if len(out.OutputFields) > 0 {
 			rs.OutputFields = out.OutputFields
+		}
+		if len(out.ShowOutputs) > 0 {
+			rs.ShowOutputs = out.ShowOutputs
 		}
 		if rs.Kind == kindForEach {
 			rs.Concurrency = out.Concurrency
@@ -323,7 +339,7 @@ func snapshotWarnings(s WorkflowRunSnapshot) []GraphWarning {
 func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnapshot) []GraphWarning {
 	steps := make([]graphStep, 0, len(s.Steps))
 	for _, st := range s.Steps {
-		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: st.OutputFields}
+		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: graphFields(st.Kind, st.OutputFields), Prompt: st.Prompt, ShowOutputs: st.ShowOutputs}
 		if c, ok := called[st.CallWorkflowID]; ok && st.CallWorkflowID != "" {
 			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs}
 		}
@@ -366,7 +382,7 @@ func blockingWarnings(all []GraphWarning) []GraphWarning {
 	var out []GraphWarning
 	for _, w := range all {
 		switch w.Kind {
-		case warnNoExit, warnNoSteps, warnMissingWorkflow, warnNoListPath, warnMissingInput, warnUndeclaredInput:
+		case warnNoExit, warnNoSteps, warnMissingWorkflow, warnNoListPath, warnMissingInput, warnUndeclaredInput, warnGateWithoutAnswers:
 			out = append(out, w)
 		}
 	}
@@ -640,7 +656,7 @@ func (a *WorkflowRunAPI) WithRunner(r WorkflowRunner) *WorkflowRunAPI {
 type WorkflowRunsInput struct {
 	ProjectID  string `path:"projectID" doc:"The project's id or its slug."`
 	WorkflowID string `query:"workflow_id" required:"false" format:"uuid" doc:"Only the runs of this workflow."`
-	Status     string `query:"status" required:"false" enum:"pending,running,finished,failed,cancelled" doc:"Only the runs in this status."`
+	Status     string `query:"status" required:"false" enum:"pending,running,waiting,finished,failed,cancelled" doc:"Only the runs in this status."`
 	Limit      int    `query:"limit" required:"false" minimum:"1" maximum:"200" default:"50" doc:"At most this many runs, newest first."`
 	Before     string `query:"before" required:"false" doc:"The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned."`
 }
@@ -763,7 +779,7 @@ func (a *WorkflowRunAPI) List(ctx context.Context, in *WorkflowRunsInput) (*List
 	}
 	out.Body.Runs = make([]WorkflowRun, 0, len(rows))
 	for _, r := range rows {
-		out.Body.Runs = append(out.Body.Runs, runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt))
+		out.Body.Runs = append(out.Body.Runs, runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, int(r.WaitingGates)))
 	}
 	return out, nil
 }
