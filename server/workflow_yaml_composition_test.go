@@ -326,3 +326,30 @@ steps:
 		}
 	}
 }
+
+func TestWorkflowYAMLExportLeavesOutStaleOutputs(t *testing.T) {
+	w, steps, links, callee := yamlFixture()
+	steps[0].OutputFields = outputFieldsJSON([]OutputField{{Name: "size", Label: "Size", Type: "number"}})
+	w.Outputs = outputsJSON([]WorkflowDeclaredOutput{
+		{Name: "size", Label: "Size", From: "steps.assess_size.output.size", Type: "number"},
+		{Name: "gone_step", Label: "G", From: "steps.deleted.output.x", Type: "text"},
+		{Name: "gone_field", Label: "G", From: "steps.assess_size.output.nope", Type: "text"},
+		{Name: "retyped", Label: "R", From: "steps.assess_size.output.size", Type: "text"},
+		{Name: "kept", Label: "K", From: "steps.docs.output.result", Type: "text"},
+	})
+	b, err := ExportWorkflowYAML(w, steps, links, callee, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, probs := ImportWorkflowYAML(b)
+	if len(probs) > 0 {
+		t.Fatalf("an export must re-import: %v\n%s", probs, b)
+	}
+	var names []string
+	for _, o := range doc.Outputs {
+		names = append(names, o.Name)
+	}
+	if strings.Join(names, ",") != "size,kept" {
+		t.Fatalf("outputs %v", names)
+	}
+}

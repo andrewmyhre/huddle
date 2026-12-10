@@ -262,7 +262,20 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		doc.Inputs = append(doc.Inputs, DocInput{Name: in.Name, Label: in.Label, Required: in.Required, Description: in.Description})
 	}
 
+	// An output whose source step or field is gone, or has changed type (the
+	// missing_output_source advice), would be refused on import: leave it out.
+	// A source in a called workflow's output cannot be judged here (the export
+	// does not know what the callee declares), so it is kept.
+	gsteps := make([]graphStep, 0, len(steps))
+	for _, s := range steps {
+		gsteps = append(gsteps, graphStep{Name: s.Name, Kind: s.Kind, OutputFields: graphFields(s.Kind, outputFieldsOf(s.OutputFields))})
+	}
 	for _, o := range outputsOf(w.Outputs) {
+		if !outputNeedsCalleeOf(gsteps, o.From) {
+			if typ, _, problem := outputSource(gsteps, o.From); problem != "" || typ != o.Type {
+				continue
+			}
+		}
 		d := DocOutput{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}
 		for _, f := range o.Fields {
 			d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
@@ -933,6 +946,7 @@ func checkDocOutputs(d *WorkflowDoc, callees map[string][]WorkflowDeclaredOutput
 	}
 	var self []WorkflowDeclaredOutput
 	if callees != nil {
+		// Fixpoint: the outputs a self-call offers only grow from pass to pass, so it stops.
 		for i := 0; i <= maxWorkflowOutputs; i++ {
 			var scratch problems
 			var next []WorkflowDeclaredOutput
@@ -988,4 +1002,19 @@ func docOutputOf(o WorkflowDeclaredOutput) DocOutput {
 		d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
 	}
 	return d
+}
+
+// outputNeedsCalleeOf is true when an output's source is a field of a
+// sub-workflow step, which only the callee's declared outputs can judge.
+func outputNeedsCalleeOf(steps []graphStep, from string) bool {
+	ref, err := parseListPath(from)
+	if err != nil || ref.Kind != refStep {
+		return false
+	}
+	for _, s := range steps {
+		if stepSlugOf(s.Name) == ref.Name && s.Kind == kindSubWorkflow {
+			return true
+		}
+	}
+	return false
 }
