@@ -71,6 +71,28 @@ describe('StepCard (IMM-3184)', () => {
 		expect(onchange).toHaveBeenCalledWith({ prompt: 'Read the issue\nthen plan' });
 	});
 
+	it('shows its actions on a tap (no hover on touch) until something outside is tapped, which also closes the menu', async () => {
+		setup();
+		const card = screen.getByTestId('step-card');
+		expect(card.classList.contains('active')).toBe(false);
+		await fireEvent.pointerDown(card);
+		expect(card.classList.contains('active')).toBe(true);
+		expect(source).toMatch(/\.card\.active \.actions \{[^}]*opacity: 1;/);
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Plan' }));
+		await fireEvent.pointerDown(document.body);
+		expect(card.classList.contains('active')).toBe(false);
+		expect(screen.queryByRole('menu')).toBeNull();
+	});
+
+	it('shows the prompt cut to three lines while not editing, and all of it in the field', async () => {
+		const long = 'one\ntwo\nthree\nfour\nfive';
+		setup({ ...step, prompt: long });
+		expect(screen.getByTestId('prompt-text').classList.contains('clamp')).toBe(true);
+		expect(source).toMatch(/\.clamp \{[^}]*-webkit-line-clamp: 3;[^}]*overflow: hidden;/);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit prompt' }));
+		expect((screen.getByRole('textbox', { name: 'Step prompt' }) as HTMLTextAreaElement).value).toBe(long);
+	});
+
 	it('shows a dashed placeholder card until the step has a prompt', () => {
 		setup();
 		expect(screen.getByTestId('step-card').classList.contains('empty')).toBe(true);

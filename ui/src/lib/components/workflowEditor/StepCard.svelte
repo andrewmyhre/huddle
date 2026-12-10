@@ -7,7 +7,10 @@
 	 * One step in the new editor (IMM-3184). Everything is edited in place:
 	 * hovering (or focusing) the card shows its actions (more, delete), the
 	 * title outlines on hover and turns into a text field on click, and the
-	 * prompt does the same as a multi-line field that sizes itself to its text.
+	 * prompt does the same as a multi-line field that sizes itself to its text,
+	 * and shows its first lines only while it is not being edited. A touch
+	 * screen has no hover, so tapping the card selects it and shows the actions
+	 * until something outside it is tapped.
 	 */
 	let {
 		step,
@@ -22,6 +25,8 @@
 	let editing: 'title' | 'prompt' | null = $state(null);
 	let draft = $state('');
 	let menuOpen = $state(false);
+	let selected = $state(false);
+	let card: HTMLDivElement | undefined = $state();
 	let titleInput: HTMLInputElement | undefined = $state();
 	let promptInput: HTMLTextAreaElement | undefined = $state();
 
@@ -71,11 +76,21 @@
 		if (e.key === 'Escape') menuOpen = false;
 	}
 
+	/** A press outside the card deselects it and closes its menu. */
+	function outside(e: PointerEvent) {
+		if (card && e.target instanceof Node && !card.contains(e.target)) {
+			selected = false;
+			menuOpen = false;
+		}
+	}
+
 	const empty = $derived(step.prompt.trim() === '');
 </script>
 
+<svelte:window onpointerdown={outside} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:active={editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey}>
+<div bind:this={card} class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
 	<div class="actions" data-testid="step-actions">
 		<div class="menu-wrap">
 			<button type="button" class="icon" aria-label="More actions for {step.title}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
@@ -101,7 +116,7 @@
 	{#if editing === 'prompt'}
 		<textarea bind:this={promptInput} bind:value={draft} class="prompt field" rows="1" aria-label="Step prompt" placeholder="What should this step do?" use:autosize onkeydown={promptKey} onblur={commit}></textarea>
 	{:else}
-		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}>{empty ? 'Add a prompt…' : step.prompt}</button>
+		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}><span class="clamp" data-testid="prompt-text">{empty ? 'Add a prompt…' : step.prompt}</span></button>
 	{/if}
 </div>
 
@@ -241,6 +256,15 @@
 		resize: none;
 		field-sizing: content;
 		min-height: calc(1.4em + 0.5rem + 2px);
+	}
+
+	/* Read mode shows the prompt's first three lines, then an ellipsis; editing shows it all. */
+	.clamp {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+		overflow: hidden;
 	}
 
 	.prompt.placeholder {

@@ -67,7 +67,8 @@
 	.editor {
 		display: flex;
 		flex-direction: column;
-		height: 100dvh;
+		/* Below the phone menu bar the page has the viewport less the bar; elsewhere --menu-bar is unset. */
+		height: calc(100dvh - var(--menu-bar, 0px));
 		margin: calc(-1 * var(--content-pad-y, 0px)) calc(-1 * var(--content-pad-x, 0px));
 		min-width: 0;
 	}
