@@ -101,6 +101,7 @@ func persRoutes() []persRoute {
 	add(http.MethodPost, OrganizationWorkflowImportPath, wf(Create), persReg[persOrgIn])
 	add(http.MethodGet, WorkflowStepOptionsPath, orgPerm(WorkflowSteps, Patch), persReg[persOrgIn])
 	add(http.MethodPost, WorkflowStepsPath, orgPerm(WorkflowSteps, Create), persReg[persWorkflowIn])
+	add(http.MethodGet, WorkflowGroupsPath, orgPerm(WorkflowSteps, Read), persReg[persWorkflowIn])
 	add(http.MethodGet, ProjectWorkflowsPath, inProj(Workflows, Read), persReg[persProjIn])
 	add(http.MethodGet, ProjectWorkflowRunsPath, inProj(WorkflowRuns, Read), persReg[persProjIn])
 	add(http.MethodPost, ProjectWorkflowRunsPath, inProj(Workflows, Run), persReg[persProjIn])

@@ -58,7 +58,12 @@
 		askDelete: () => {},
 		selectLink: () => {},
 		hoverLink: () => {},
-		removeLink: () => {}
+		removeLink: () => {},
+		// A run's graph is the snapshot's, which has no groups (IMM-3170).
+		toggleGroup: () => {},
+		renameGroup: () => {},
+		recolorGroup: () => {},
+		askDeleteGroup: () => {}
 	} satisfies CanvasContext);
 
 	const places = $derived(autoLayout(snapSteps, snapLinks));

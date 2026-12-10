@@ -113,11 +113,11 @@ var personalRoutes = func() map[string]string {
 	// every call (Workflow Manager to manage, Workflows: Run in the project to
 	// run). The handlers' refuseToken calls do not apply: a personal token is
 	// never a Token, and its user is the run's started_by.
-	add(db.PersonalScopeManageWorkflows, http.MethodGet, OrganizationWorkflowsPath, OrganizationWorkflowPath, WorkflowExportPath, WorkflowStepsPath, WorkflowStepPath, WorkflowStepOptionsPath, WorkflowLinksPath)
-	add(db.PersonalScopeManageWorkflows, http.MethodPost, OrganizationWorkflowsPath, OrganizationWorkflowImportPath, WorkflowStepsPath, WorkflowLinksPath)
-	add(db.PersonalScopeManageWorkflows, http.MethodPatch, OrganizationWorkflowPath, WorkflowStepPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodGet, OrganizationWorkflowsPath, OrganizationWorkflowPath, WorkflowExportPath, WorkflowStepsPath, WorkflowStepPath, WorkflowStepOptionsPath, WorkflowLinksPath, WorkflowGroupsPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodPost, OrganizationWorkflowsPath, OrganizationWorkflowImportPath, WorkflowStepsPath, WorkflowLinksPath, WorkflowGroupsPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodPatch, OrganizationWorkflowPath, WorkflowStepPath, WorkflowGroupPath)
 	add(db.PersonalScopeManageWorkflows, http.MethodPut, WorkflowStepsPath+"/layout")
-	add(db.PersonalScopeManageWorkflows, http.MethodDelete, OrganizationWorkflowPath, WorkflowStepPath, WorkflowLinkPath)
+	add(db.PersonalScopeManageWorkflows, http.MethodDelete, OrganizationWorkflowPath, WorkflowStepPath, WorkflowLinkPath, WorkflowGroupPath)
 	add(db.PersonalScopeRunWorkflows, http.MethodGet, ProjectWorkflowsPath, ProjectWorkflowRunsPath, ProjectWorkflowRunPath)
 	add(db.PersonalScopeRunWorkflows, http.MethodPost, ProjectWorkflowRunsPath, ProjectWorkflowRunCancelPath)
 	return m
