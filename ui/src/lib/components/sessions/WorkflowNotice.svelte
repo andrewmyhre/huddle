@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { WorkflowNoticeView } from '$lib/workflowNotice';
+	import { branchName } from '$lib/workflowBranch';
 
 	/** A workflow progress element of the session stream (IMM-3093): a step header, a branch line, or a run card. */
 	let { notice }: { notice: WorkflowNoticeView } = $props();
@@ -8,11 +9,11 @@
 
 {#if notice.code === 'workflow_step_started'}
 	<h3 class="wfstep" data-testid="workflow-step" data-workflow-notice={notice.code}>
-		{#if d.step_number && d.step_count}Step {d.step_number} of {d.step_count}: {d.step}{#if d.branch}{' '}<span class="wflabel" data-testid="workflow-branch-name">(branch {d.branch})</span>{/if}{:else}{notice.text}{/if}
+		{#if d.step_number && d.step_count}Step {d.step_number} of {d.step_count}: {d.step}{#if d.branch}{' '}<span class="wflabel" data-testid="workflow-branch-name">({branchName(d.branch)})</span>{/if}{:else}{notice.text}{/if}
 	</h3>
 {:else if notice.code === 'workflow_step_answered'}
 	<p class="wfbranch" data-testid="workflow-branch" data-workflow-notice={notice.code}>
-		<span class="wflabel">Answer:</span> {d.answer}{#if d.next_step}, <span class="wflabel">next:</span> {d.next_step}{:else}, {d.branch ? 'the branch ends' : 'the run ends'}{/if}{#if d.branch}{' '}(branch {d.branch}){/if}
+		<span class="wflabel">Answer:</span> {d.answer}{#if d.next_step}, <span class="wflabel">next:</span> {d.next_step}{:else}, {d.branch ? 'the branch ends' : 'the run ends'}{/if}{#if d.branch}{' '}({branchName(d.branch)}){/if}
 	</p>
 {:else}
 	<section class="wfcard" data-testid={notice.code === 'workflow_run_started' ? 'workflow-run-start' : 'workflow-run-end'} data-workflow-notice={notice.code}>

@@ -132,4 +132,52 @@ describe('WorkflowRunGraph with parallel branches and the new kinds (IMM-3169)',
 		expect(card('s').dataset.kind).toBe('sub_workflow');
 		expect(card('j').querySelectorAll('[data-node="out"]').length).toBe(1);
 	});
+
+	describe('child runs and branches (IMM-3181)', () => {
+		const snap2 = {
+			name: 'Deliver',
+			description: '',
+			workflow_id: 'w',
+			inputs: [],
+			steps: [
+				{ id: 'sub', name: 'Plan', kind: 'sub_workflow', position: 0, prompt: '', profile: '', skill: '', answers: [], call_workflow_name: 'Planner' },
+				{ id: 'each', name: 'Burn down', kind: 'for_each', position: 1, prompt: '', profile: '', skill: '', answers: [], call_workflow_name: 'Issue flow' },
+				{ id: 'x', name: 'X', kind: 'prompt', position: 2, prompt: '', profile: '', skill: '', answers: [] },
+				{ id: 'y', name: 'Y', kind: 'prompt', position: 3, prompt: '', profile: '', skill: '', answers: [] },
+				{ id: 'j', name: 'Join', kind: 'join', position: 4, prompt: '', profile: '', skill: '', answers: [] }
+			],
+			links: [
+				{ from_step_id: 'sub', to_step_id: 'each' },
+				{ from_step_id: 'each', to_step_id: 'x' },
+				{ from_step_id: 'each', to_step_id: 'y' },
+				{ from_step_id: 'x', to_step_id: 'j' },
+				{ from_step_id: 'y', to_step_id: 'j' }
+			]
+		};
+		const kid = (id: string, exec: string, status: string, item_index = 0) => ({ id, parent_step_execution_id: exec, item_index, status, workflow_name: 'Issue flow', error: '', depth: 1 });
+		const showRun = (status: string, steps: unknown[], children: unknown[]) => render(WorkflowRunGraph, { props: { run: { status, snapshot: snap2, steps, children } as any, runHref: (id: string) => `/runs/${id}` } });
+
+		it('links a sub-workflow node to its child run and shows its status', async () => {
+			showRun('running', [ex('sub', 'running', { id: 'e-sub', step_kind: 'sub_workflow' })], [kid('c1', 'e-sub', 'running')]);
+			await screen.findByText('Plan');
+			expect(card('sub').querySelector('[data-testid="child-run"]')?.textContent).toContain('Issue flow: running');
+			expect((card('sub').querySelector('a.session') as HTMLAnchorElement).getAttribute('href')).toBe('/runs/c1');
+		});
+
+		it('shows a for-each node\'s progress', async () => {
+			showRun('running', [ex('each', 'running', { id: 'e-each', step_kind: 'for_each' })], [kid('c1', 'e-each', 'finished', 0), kid('c2', 'e-each', 'failed', 1), kid('c3', 'e-each', 'running', 2)]);
+			await screen.findByText('Burn down');
+			expect(card('each').querySelector('[data-testid="item-progress"]')?.textContent).toBe('1 of 3 so far done, 1 failed, 0 skipped, 1 running');
+		});
+
+		it('highlights every running branch and shows what the join waits for', async () => {
+			showRun('running', [ex('x', 'running', { branch: '1.0' }), ex('y', 'running', { branch: '1.1' })], []);
+			await screen.findByText('X');
+			expect(card('x').classList.contains('run-live')).toBe(true);
+			expect(card('y').classList.contains('run-live')).toBe(true);
+			expect(card('x').querySelector('[data-branch]')?.textContent).toBe('Branch 1 (split 2)');
+			expect(screen.getByTestId('run-parallel').textContent).toContain('2 steps running in parallel');
+			expect(card('j').querySelector('[data-testid="join-waiting"]')?.textContent).toBe('Waiting for 2 of 2 branches.');
+		});
+	});
 });

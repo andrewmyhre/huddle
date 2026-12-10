@@ -5,6 +5,7 @@
 	import { ANY_HANDLE, BODY_H, HEAD_H, IN_HANDLE, INPUT_Y, OUT_H } from '$lib/workflowCanvas';
 	import { getCanvasContext, type StepNodeData } from './workflowCanvasContext';
 	import { stateLabel } from '$lib/workflowRunState';
+	import WorkflowRunChildSummary from './WorkflowRunChildSummary.svelte';
 	import { sessionHref } from '$lib/sessions';
 	import { kindLabel, kindOf, takesAnswers } from '$lib/workflowKinds';
 
@@ -43,6 +44,7 @@
 	<div class="body" style="height: {BODY_H}px">
 		{#if run}
 			{#if run.state === 'failed' && run.error}<p class="prompt run-error" title={run.error}>{run.error}</p>
+			{:else if run.child || run.items || run.waiting}<WorkflowRunChildSummary {run} runHref={data.runHref} name={s.name} />
 			{:else if run.state === 'finished'}<p class="prompt" title={run.answer}>Answer: {run.answer || 'Any'}</p>
 			{:else}<p class="prompt">{run.state === 'skipped' ? 'The run never got here.' : run.state === 'pending' ? 'Waiting for its turn.' : run.state === 'running' ? 'Working on it.' : 'Stopped.'}</p>{/if}
 			{#if run.sessionID}<a class="session nodrag nopan" href={sessionHref(run.sessionID)}>Open session<span class="sr-only"> of {s.name}</span></a>{/if}

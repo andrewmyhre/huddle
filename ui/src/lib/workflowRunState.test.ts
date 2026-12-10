@@ -167,3 +167,53 @@ describe('parallel branches (IMM-3169)', () => {
 		expect(branchLabels(steps, links)).toEqual({ x: 'Branch 1 of 2', y: 'Branch 2 of 2', p: 'Branch 1 of 2', q: 'Branch 2 of 2' });
 	});
 });
+
+describe('child runs, items, branches and joins (IMM-3181)', () => {
+	const snap = {
+		steps: [
+			{ id: 'sub', name: 'Plan', kind: 'sub_workflow', answers: [] },
+			{ id: 'each', name: 'Burn down', kind: 'for_each', answers: [] },
+			{ id: 'x', name: 'X', kind: 'prompt', answers: [] },
+			{ id: 'y', name: 'Y', kind: 'prompt', answers: [] },
+			{ id: 'j', name: 'Join', kind: 'join', answers: [] }
+		],
+		links: [
+			{ from_step_id: 'sub', to_step_id: 'each' },
+			{ from_step_id: 'each', to_step_id: 'x' },
+			{ from_step_id: 'each', to_step_id: 'y' },
+			{ from_step_id: 'x', to_step_id: 'j' },
+			{ from_step_id: 'y', to_step_id: 'j' }
+		]
+	};
+	const child = (id: string, exec: string, status: string, item_index = 0) => ({ id, parent_step_execution_id: exec, item_index, status, workflow_name: 'Issue flow', error: '', depth: 1 });
+	const r = (status: string, steps: unknown[], children: unknown[] = []) => ({ status, snapshot: snap, steps, children }) as any;
+
+	it('gives a sub-workflow step its child run and status', () => {
+		const g = deriveRunGraph(r('running', [ex('sub', 'running', { id: 'e-sub', step_kind: 'sub_workflow' })], [child('c1', 'e-sub', 'running')]));
+		expect(g.steps.sub.child).toEqual({ id: 'c1', status: 'running', workflowName: 'Issue flow', error: '' });
+	});
+
+	it('counts a running for-each from its child runs', () => {
+		const g = deriveRunGraph(r('running', [ex('each', 'running', { id: 'e-each', step_kind: 'for_each' })], [child('c1', 'e-each', 'finished', 0), child('c2', 'e-each', 'failed', 1), child('c3', 'e-each', 'running', 2)]));
+		const i = g.steps.each.items!;
+		expect([i.total, i.finished, i.failed, i.running, i.skipped, i.complete]).toEqual([3, 1, 1, 1, 0, false]);
+	});
+
+	it('takes the finished for-each list, skipped items too, from its output', () => {
+		const output = { answer: 'Any', output: { count: 3, finished: 1, failed: 1, skipped: 1, items: [{ index: 0, run_id: 'c1', status: 'finished' }, { index: 1, run_id: 'c2', status: 'failed' }, { index: 2, status: 'skipped' }] } };
+		const g = deriveRunGraph(r('running', [ex('each', 'finished', { id: 'e-each', step_kind: 'for_each', output })], [child('c1', 'e-each', 'finished', 0), child('c2', 'e-each', 'failed', 1)]));
+		const i = g.steps.each.items!;
+		expect([i.total, i.finished, i.failed, i.skipped, i.complete]).toEqual([3, 1, 1, 1, true]);
+		expect(i.list.map((x) => x.runID)).toEqual(['c1', 'c2', undefined]);
+	});
+
+	it('names the branch from the run read, and says what a join waits for', () => {
+		const g = deriveRunGraph(r('running', [ex('x', 'running', { branch: '4.0' }), ex('y', 'running', { branch: '4.1' })]));
+		expect(g.steps.x.branch).toBe('Branch 1 (split 5)');
+		expect(g.steps.y.branch).toBe('Branch 2 (split 5)');
+		expect(g.running).toEqual(['x', 'y']);
+		expect(g.steps.j.waiting).toEqual({ open: 2, total: 2 });
+		const later = deriveRunGraph(r('running', [ex('x', 'finished'), ex('y', 'running')]));
+		expect(later.steps.j.waiting).toEqual({ open: 1, total: 2 });
+	});
+});

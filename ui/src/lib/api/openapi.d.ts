@@ -9449,13 +9449,18 @@ export interface components {
         };
         SessionWorkflowRun: {
             /**
+             * Format: date-time
+             * @description When the step started, to order the steps of a run tree under one line (seq is per run).
+             */
+            at?: string;
+            /**
              * Format: uuid
              * @description The run the session is a step of. Its page is the run's own.
              */
             run_id: string;
             /**
              * Format: int64
-             * @description The step's place in the run, 0-based, in the order the steps ran: the order of the steps under the run's line.
+             * @description The step's place in its own run, 0-based, in the order the steps ran.
              */
             seq: number;
             /**
@@ -9465,6 +9470,13 @@ export interface components {
             status: "pending" | "running" | "finished" | "failed" | "cancelled";
             /** @description The step the session runs, as the run's snapshot names it. */
             step_name: string;
+            /**
+             * Format: uuid
+             * @description The child run the step ran in (IMM-3181), when it is not the run above; absent for a step of the top run.
+             */
+            step_run_id?: string;
+            /** @description The child run's workflow name; absent when step_run_id is. */
+            step_workflow_name?: string;
             /** @description The workflow's name when the run started (a run keeps it after the workflow is renamed or deleted). */
             workflow_name: string;
         };
