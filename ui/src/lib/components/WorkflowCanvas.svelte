@@ -5,13 +5,15 @@
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepAnswer, type StepKind, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
-	import { ADDABLE_KINDS, kindLabel, kindOf, listPathOptions, referenceSuggestions } from '$lib/workflowKinds';
+	import { ADDABLE_KINDS, DEFAULT_GATE_ANSWERS, kindLabel, kindOf, listPathOptions, referenceSuggestions, showOutputOptions } from '$lib/workflowKinds';
+	import StepShowOutputs from './StepShowOutputs.svelte';
 	import { linksOfOutput, planTargets, targetValues } from '$lib/workflowLinkPlan';
 	import LinkTargetsPicker from './LinkTargetsPicker.svelte';
 	import WorkflowKindFields from './WorkflowKindFields.svelte';
 	import WorkflowJoinNode from './WorkflowJoinNode.svelte';
 	import WorkflowSubWorkflowNode from './WorkflowSubWorkflowNode.svelte';
 	import WorkflowForEachNode from './WorkflowForEachNode.svelte';
+	import WorkflowApprovalNode from './WorkflowApprovalNode.svelte';
 	import { workflowGroupErrorText, workflowGroupsRegistry, type GroupColor, type WorkflowGroup } from '$lib/api/workflowGroups';
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
@@ -228,7 +230,7 @@
 	let flow: FlowApi | undefined = $state();
 	let nodes: Node[] = $state.raw([]);
 	let edges: Edge[] = $state.raw([]);
-	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, start: WorkflowStartNode, group: WorkflowGroupNode };
+	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, approval: WorkflowApprovalNode, start: WorkflowStartNode, group: WorkflowGroupNode };
 	const edgeTypes = { link: WorkflowLinkEdge };
 	const START_EDGE = 'edge-start';
 
@@ -621,7 +623,7 @@
 
 	async function addStep() {
 		await run(async () => {
-			await reg.create({ name: nextName(newKind), ...(newKind !== 'prompt' ? { kind: newKind } : {}) });
+			await reg.create({ name: nextName(newKind), ...(newKind !== 'prompt' ? { kind: newKind } : {}), ...(newKind === 'approval' ? { answers: DEFAULT_GATE_ANSWERS.map((label) => ({ label })) } : {}) });
 			await load(true);
 		});
 	}
@@ -755,6 +757,8 @@
 	/** The group the step is in, by id; empty for none (IMM-3170). */
 	let groupText = $state('');
 	let outputRows: FieldRow[] = $state([]);
+	/** The outputs an approval gate shows, as bare paths (IMM-3179). */
+	let showText: string[] = $state([]);
 	let limitsText: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -766,18 +770,28 @@
 		profileText = s.profile ?? '';
 		groupText = s.group_id ?? '';
 		outputRows = toRows(s.output_fields);
+		showText = [...(s.show_outputs ?? [])];
 		limitsText = { memory_limit: s.memory_limit ?? '', memory_request: s.memory_request ?? '', cpu_limit: s.cpu_limit ?? '' };
 	}
 	async function savePrompt() {
 		const s = promptFor;
 		if (!s) return;
-		const problem = validateResourceLimits(limitsText, limitsCeiling) ?? ((s.kind ?? 'prompt') === 'prompt' ? outputsProblem(outputRows) : null);
+		const gate = s.kind === 'approval';
+		const problem = gate ? outputsProblem(outputRows) : (validateResourceLimits(limitsText, limitsCeiling) ?? ((s.kind ?? 'prompt') === 'prompt' ? outputsProblem(outputRows) : null));
 		if (problem) {
 			actionError = problem;
 			return;
 		}
 		// A field emptied that had a value is cleared with null; one never set is left out.
 		const lim = (k: keyof ResourceLimits) => (limitsText[k].trim() !== '' ? limitsText[k].trim() : s[k] ? null : undefined);
+		if (gate) {
+			await run(async () => {
+				await reg.patch(s.id, { prompt: promptText, show_outputs: showText, ...(groupText !== (s.group_id ?? '') ? { group_id: groupText || null } : {}), ...(outputRows.length > 0 || s.output_fields?.length ? { output_fields: toFields(outputRows) } : {}) });
+				promptFor = null;
+				await load(true);
+			});
+			return;
+		}
 		await run(async () => {
 			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...(groupText !== (s.group_id ?? '') ? { group_id: groupText || null } : {}), ...((s.kind ?? 'prompt') === 'prompt' && (outputRows.length > 0 || s.output_fields?.length) ? { output_fields: toFields(outputRows) } : {}), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
 			promptFor = null;
@@ -1087,8 +1101,13 @@
 	{/if}
 
 	{#if promptFor}
-		<ConfirmDialog title="Prompt of {promptFor.name}" confirmLabel="Save prompt" busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
-			<div class="field"><label for="graph-prompt">Prompt</label><PromptField id="graph-prompt" rows={12} maxlength={20000} bind:value={promptText} suggestions={promptSuggestions(inputs)} /></div>
+		{@const gate = promptFor.kind === 'approval'}
+		<ConfirmDialog title="{gate ? 'Gate' : 'Prompt'} of {promptFor.name}" confirmLabel={gate ? 'Save gate' : 'Save prompt'} busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
+			<div class="field"><label for="graph-prompt">{gate ? 'Message' : 'Prompt'}</label><PromptField id="graph-prompt" rows={12} maxlength={20000} bind:value={promptText} suggestions={gate ? referenceSuggestions(inputs, steps, promptFor.id) : promptSuggestions(inputs)} /></div>
+			{#if gate}
+				<p class="field-note">What the person reads when the run waits here. Type {'{{'} to put in an input or an earlier step’s result. Its answers are the outputs on the card.</p>
+				<StepShowOutputs idPrefix="graph" bind:value={showText} options={showOutputOptions(steps, promptFor.id)} disabled={busy} />
+			{:else}
 			<div class="field"><label for="graph-skill">Skill (optional)</label><NamePicker id="graph-skill" label="Skill (optional)" bind:value={skillText} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} resetKey={promptFor.id} /></div>
 			<div class="field"><label for="graph-profile">Profile (optional)</label><NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="graph-profile-note" resetKey={promptFor.id} /></div>
 			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>
@@ -1101,7 +1120,8 @@
 				</label>
 			{/if}
 			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} bind:ceiling={limitsCeiling} />
-			{#if (promptFor.kind ?? 'prompt') === 'prompt'}<StepOutputs idPrefix="graph" bind:rows={outputRows} disabled={busy} />{/if}
+			{/if}
+			{#if (promptFor.kind ?? 'prompt') === 'prompt' || gate}<StepOutputs idPrefix="graph" bind:rows={outputRows} disabled={busy} {gate} />{/if}
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}

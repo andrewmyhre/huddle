@@ -65,6 +65,7 @@ const (
 	kindJoin        = "join"
 	kindSubWorkflow = "sub_workflow"
 	kindForEach     = "for_each"
+	kindApproval    = "approval"
 )
 
 type graphAnswer struct{ ID, Label string }
@@ -90,6 +91,9 @@ type graphStep struct {
 	// OutputFields are the fields a prompt step declares (IMM-3176); none is
 	// free output, which no reference is checked against.
 	OutputFields []OutputField
+	// Prompt and ShowOutputs are an approval gate's message and shown outputs (IMM-3179).
+	Prompt      string
+	ShowOutputs []string
 }
 
 // graphLink joins an output of From to To. Answer "" is the Any output; To ""
@@ -98,7 +102,7 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }
@@ -210,6 +214,7 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 		}
 	}
 	warnings = append(warnings, kindWarnings(steps)...)
+	warnings = append(warnings, gateWarnings(steps)...)
 	warnings = append(warnings, joinWarnings(steps, edges, splits)...)
 	return warnings
 }

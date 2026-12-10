@@ -50,6 +50,10 @@ type WorkflowNotice struct {
 	// Branch is the parallel branch the step ran in (IMM-3165): absent in the
 	// root branch, which is every run with no parallel split.
 	Branch string `json:"branch,omitempty"`
+	// Message is an approval gate's message (cut), and AnsweredBy the person
+	// who answered it (IMM-3179).
+	Message    string `json:"message,omitempty"`
+	AnsweredBy string `json:"answered_by,omitempty"`
 }
 
 func stepStartNotices(snap WorkflowRunSnapshot, inputs map[string]string, step *RunSnapshotStep, first bool) []SessionNotice {
@@ -162,7 +166,7 @@ func (n SessionNotice) scrubbed(scrub labScrubber) SessionNotice {
 		return n
 	}
 	w := *n.Workflow
-	for _, p := range []*string{&w.Workflow, &w.Step, &w.Answer, &w.NextStep, &w.Reason} {
+	for _, p := range []*string{&w.Workflow, &w.Step, &w.Answer, &w.NextStep, &w.Reason, &w.Message} {
 		*p = scrub.text(*p)
 	}
 	if w.Inputs != nil {
@@ -176,6 +180,11 @@ func (n SessionNotice) scrubbed(scrub labScrubber) SessionNotice {
 	case NoticeWorkflowStepAnswered:
 		w.Answer = cutRunes(w.Answer, maxNoticeAnswer)
 		n.Text = answeredText(&w)
+	case NoticeWorkflowApprovalNeeded:
+		w.Message = cutRunes(w.Message, maxNoticeMessage)
+	case NoticeWorkflowApprovalAnswered:
+		w.Answer = cutRunes(w.Answer, maxNoticeAnswer)
+		n.Text = "Approval " + quoteAnswered(w.Answer, w.AnsweredBy)
 	case NoticeWorkflowRunFinished:
 		w.Reason = cutRunes(w.Reason, maxNoticeReason)
 		n.Text = finishedText(&w)

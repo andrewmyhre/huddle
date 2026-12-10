@@ -86,7 +86,7 @@ func TestWorkflowStepKindsOverPostgres(t *testing.T) {
 		"a prompt step with a list":         {`UPDATE workflow_steps SET list_path = 'steps.a.b' WHERE id = $1`, plan.ID},
 		"a sub-workflow with a list":        {`UPDATE workflow_steps SET list_path = 'steps.a.b' WHERE id = $1`, sub.ID},
 		"a sub-workflow with concurrency 2": {`UPDATE workflow_steps SET concurrency = 2 WHERE id = $1`, sub.ID},
-		"an unknown kind":                   {`UPDATE workflow_steps SET kind = 'approval' WHERE id = $1`, plan.ID},
+		"an unknown kind":                   {`UPDATE workflow_steps SET kind = 'gate' WHERE id = $1`, plan.ID},
 		"concurrency 5":                     {`UPDATE workflow_steps SET concurrency = 5 WHERE id = $1`, each.ID},
 		"a mapping that is not an object":   {`UPDATE workflow_steps SET input_map = '[]' WHERE id = $1`, each.ID},
 	} {

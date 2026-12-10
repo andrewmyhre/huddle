@@ -1076,3 +1076,25 @@ describe('step outputs (IMM-3176)', () => {
 		expect((reg.patch as ReturnType<typeof vi.fn>).mock.calls[0][1].output_fields).toEqual([]);
 	});
 });
+
+describe('approval gates in the list editor (IMM-3179)', () => {
+	it('adds a gate with default answers, a message and shown outputs, and sends no skill or profile', async () => {
+		const reg = stub();
+		mount(true);
+		await row('Code');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
+		await fireEvent.change(field('Kind'), { target: { value: 'approval' } });
+		expect((field('Answer 1') as unknown as HTMLInputElement).value).toBe('Approve');
+		expect((field('Answer 2') as unknown as HTMLInputElement).value).toBe('Request changes');
+		await fireEvent.input(field('Name'), { target: { value: 'Sign off' } });
+		await fireEvent.input(field('Message'), { target: { value: 'Ship it?' } });
+		await fireEvent.click(screen.getByLabelText('Code: everything it returned'));
+		await submit();
+		await waitFor(() => expect(reg.create).toHaveBeenCalled());
+		const body = (reg.create as ReturnType<typeof vi.fn>).mock.calls[0][0];
+		expect(body).toMatchObject({ name: 'Sign off', kind: 'approval', prompt: 'Ship it?', show_outputs: ['steps.code.output'] });
+		expect(body.answers.map((a: { label: string }) => a.label)).toEqual(['Approve', 'Request changes']);
+		expect(body).not.toHaveProperty('skill');
+		expect(body).not.toHaveProperty('profile');
+	});
+});

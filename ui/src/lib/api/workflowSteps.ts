@@ -61,6 +61,8 @@ export interface StepFields {
 	cpu_limit: string | null;
 	/** The structured output a prompt step declares (IMM-3176). Omit to keep, an empty list goes back to free output. */
 	output_fields: OutputField[];
+	/** An approval gate's shown outputs (IMM-3179): up to 10 paths such as steps.build.output.url. */
+	show_outputs: string[];
 }
 
 export interface WorkflowStepsRegistry {

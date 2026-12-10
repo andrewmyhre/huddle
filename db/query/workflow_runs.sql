@@ -29,7 +29,8 @@ RETURNING *;
 -- through their parent's children.
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
-    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index,
+    (SELECT count(*) FROM workflow_run_steps g WHERE g.status = 'waiting' AND g.run_id IN (SELECT w.id FROM workflow_runs w WHERE w.id = r.id OR w.root_run_id = r.id))::int AS waiting_gates
 FROM workflow_runs r
 WHERE r.project_id = sqlc.arg(project_id)
   AND r.parent_run_id IS NULL
@@ -57,13 +58,13 @@ ORDER BY s.seq;
 -- it is already finished, failed or cancelled.
 UPDATE workflow_runs SET status = 'cancelled', cancelled_by = sqlc.arg(cancelled_by),
     finished_at = now(), updated_at = now()
-WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running')
+WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running', 'waiting')
 RETURNING *;
 
 -- name: CancelWorkflowRunSteps :exec
 -- The unfinished executions of a run that was just cancelled.
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
-WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running')
+WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running', 'waiting')
   AND run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id));
 
 -- name: ListChildWorkflowRuns :many
@@ -81,14 +82,14 @@ ORDER BY r.created_at, r.id;
 -- open (IMM-3166): cancelled with it, by the same person.
 UPDATE workflow_runs SET status = 'cancelled', cancelled_by = sqlc.arg(cancelled_by),
     finished_at = now(), updated_at = now()
-WHERE root_run_id = sqlc.arg(root_run_id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running')
+WHERE root_run_id = sqlc.arg(root_run_id) AND project_id = sqlc.arg(project_id) AND status IN ('pending', 'running', 'waiting')
 RETURNING id;
 
 -- name: CancelWorkflowRunTreeSteps :exec
 -- The unfinished executions of the runs of a tree that was just cancelled.
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
 WHERE run_id IN (SELECT r.id FROM workflow_runs r WHERE r.root_run_id = sqlc.arg(root_run_id) AND r.project_id = sqlc.arg(project_id))
-  AND status IN ('pending', 'running');
+  AND status IN ('pending', 'running', 'waiting');
 
 -- name: ListSessionWorkflowRuns :many
 -- IMM-3173: the workflow run each of ids is a step session of, one row at most
@@ -107,3 +108,31 @@ JOIN workflow_runs top ON top.id = COALESCE(r.root_run_id, r.id)
 JOIN sessions s ON s.id = st.session_id AND s.project_id = r.project_id
 WHERE st.session_id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY st.session_id, r.created_at DESC, st.seq DESC;
+
+-- name: GetWorkflowRunStepForProject :one
+-- One execution of a run of the project (IMM-3179, the answer route).
+SELECT s.* FROM workflow_run_steps s
+JOIN workflow_runs r ON r.id = s.run_id
+WHERE s.id = sqlc.arg(id) AND s.run_id = sqlc.arg(run_id) AND r.project_id = sqlc.arg(project_id);
+
+-- name: AnswerWorkflowGate :one
+-- Answers a waiting approval gate (IMM-3179, ADR 0005 4.7). One conditional
+-- UPDATE, so the first answer wins: no rows means the execution is not a waiting
+-- gate of an open run of the project (the second answer, a cancel, a finished run).
+UPDATE workflow_run_steps s SET status = 'finished', answer_id = sqlc.narg(answer_id), answer = sqlc.arg(answer),
+    output = sqlc.arg(output)::jsonb, answered_by = sqlc.arg(answered_by), answered_at = now(), finished_at = now()
+FROM workflow_runs r
+WHERE s.id = sqlc.arg(id) AND s.run_id = sqlc.arg(run_id) AND r.id = s.run_id AND r.project_id = sqlc.arg(project_id)
+  AND r.status IN ('pending', 'running', 'waiting') AND s.status = 'waiting' AND s.step_kind = 'approval'
+RETURNING s.*;
+
+-- name: CountWaitingGatesInTree :one
+-- The approval gates waiting in a run and in every run under it, at any depth
+-- (IMM-3179). Served by workflow_runs_parent.
+WITH RECURSIVE tree AS (
+    SELECT r.id FROM workflow_runs r WHERE r.id = sqlc.arg(run_id)
+    UNION ALL
+    SELECT c.id FROM workflow_runs c JOIN tree t ON c.parent_run_id = t.id
+)
+SELECT count(*)::int AS gates FROM workflow_run_steps g
+WHERE g.status = 'waiting' AND g.run_id IN (SELECT id FROM tree);

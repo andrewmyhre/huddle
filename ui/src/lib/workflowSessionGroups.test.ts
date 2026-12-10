@@ -25,6 +25,7 @@ describe('groupByRun (IMM-3173)', () => {
 
 	it('words the line and links to the run page', () => {
 		expect(runHeading(run('r1', 0, 'failed'))).toBe('Issue flow - Failed');
+		expect(runHeading(run('r1', 0, 'waiting'))).toBe('Issue flow - Waiting for approval');
 		expect(runHref(run('r1', 0), { slug: 'web', organization_slug: 'acme' })).toBe('/projects/web?tab=workflows&run=r1&org=acme');
 	});
 

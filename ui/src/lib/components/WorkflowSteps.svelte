@@ -3,7 +3,8 @@
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepKind, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
-	import { ADDABLE_KINDS, callSummary, callsWorkflow, kindLabel, kindOf, listPathOptions, referenceSuggestions, takesAnswers } from '$lib/workflowKinds';
+	import { ADDABLE_KINDS, DEFAULT_GATE_ANSWERS, callSummary, callsWorkflow, hasPrompt, kindLabel, kindOf, listPathOptions, referenceSuggestions, showOutputOptions, takesAnswers } from '$lib/workflowKinds';
+	import StepShowOutputs from './StepShowOutputs.svelte';
 	import { END, linksOfOutput } from '$lib/workflowLinkPlan';
 	import WorkflowKindFields from './WorkflowKindFields.svelte';
 	import { workflowLinkErrorText, workflowLinksRegistry, type GraphWarning, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
@@ -110,6 +111,8 @@
 	let listPath = $state('');
 	let concurrency = $state(1);
 	let outputRows: FieldRow[] = $state([]);
+	/** An approval gate's shown outputs: bare paths (IMM-3179). */
+	let showOutputs: string[] = $state([]);
 	let limits: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
 	let limitsCeiling: ResourceLimits | null = $state(null);
@@ -273,6 +276,7 @@
 		listPath = s?.list_path ?? '';
 		concurrency = s?.concurrency ?? 1;
 		outputRows = toRows(s?.output_fields);
+		showOutputs = [...(s?.show_outputs ?? [])];
 		limits = { memory_limit: s?.memory_limit ?? '', memory_request: s?.memory_request ?? '', cpu_limit: s?.cpu_limit ?? '' };
 		form = { id: s?.id ?? null };
 		await tick();
@@ -307,9 +311,10 @@
 		const body: Record<string, unknown> = { name: name.trim() };
 		if (adding && kind !== 'prompt') body.kind = kind;
 		if (kind === 'prompt') Object.assign(body, { prompt, answers: answerBody, skill: skill.trim(), profile: profile.trim(), ...(declared.length > 0 || was0?.output_fields?.length ? { output_fields: declared } : {}) });
+		if (kind === 'approval') Object.assign(body, { prompt, answers: answerBody, show_outputs: showOutputs, ...(declared.length > 0 || was0?.output_fields?.length ? { output_fields: declared } : {}) });
 		if (kind === 'sub_workflow') Object.assign(body, { answers: answerBody, ...call });
 		if (kind === 'for_each') Object.assign(body, { ...call, list_path: listPath.trim(), concurrency });
-		const limitsProblem = kind === 'prompt' ? (validateResourceLimits(limits, limitsCeiling) ?? outputsProblem(outputRows)) : null;
+		const limitsProblem = kind === 'prompt' ? (validateResourceLimits(limits, limitsCeiling) ?? outputsProblem(outputRows)) : kind === 'approval' ? outputsProblem(outputRows) : null;
 		if (limitsProblem) {
 			formError = limitsProblem;
 			return;
@@ -596,18 +601,22 @@
 
 				<div class="field">
 					<label for="step-kind">Kind</label>
-					<select id="step-kind" value={kind} onchange={(e) => (kind = e.currentTarget.value as StepKind)} disabled={busy || form.id !== null} aria-describedby="step-kind-note">
+					<select id="step-kind" value={kind} onchange={(e) => ((kind = e.currentTarget.value as StepKind), kind === 'approval' && answers.length === 0 && (answers = DEFAULT_GATE_ANSWERS.map((label) => ({ label, condition: '' }))))} disabled={busy || form.id !== null} aria-describedby="step-kind-note">
 						{#each ADDABLE_KINDS as k (k.kind)}<option value={k.kind}>{k.label}</option>{/each}
 					</select>
 					<p class="field-note" id="step-kind-note">{form.id === null ? 'A prompt step runs an agent. A join waits for parallel branches. A sub-workflow runs another workflow; a for-each runs it once per item of a list.' : 'The kind of a step cannot change. Delete the step and add a new one to change it.'}</p>
 				</div>
 
-				{#if kind === 'prompt'}
+				{#if hasPrompt(kind)}
 				<div class="field">
-					<label for="step-prompt">Prompt</label>
-					<PromptField id="step-prompt" rows={5} bind:value={prompt} disabled={busy} maxlength={20000} suggestions={promptSuggestions(inputs)} />
+					<label for="step-prompt">{kind === 'approval' ? 'Message' : 'Prompt'}</label>
+					<PromptField id="step-prompt" rows={5} bind:value={prompt} disabled={busy} maxlength={20000} suggestions={kind === 'approval' ? referenceSuggestions(inputs, steps, form.id ?? undefined) : promptSuggestions(inputs)} />
+					{#if kind === 'approval'}<p class="field-note">What the person reads when the run waits here. Type {'{{'} to put in an input or an earlier step’s result.</p>{/if}
 				</div>
+				{/if}
 
+				{#if kind === 'approval'}
+					<StepShowOutputs idPrefix="step" bind:value={showOutputs} options={showOutputOptions(steps, form.id ?? undefined)} disabled={busy} />
 				{/if}
 
 				{#if callsWorkflow(kind)}
@@ -675,7 +684,7 @@
 				<ResourceLimitsFields idPrefix="step" bind:value={limits} disabled={busy} bind:ceiling={limitsCeiling} />
 				{/if}
 
-				<StepOutputs idPrefix="step" bind:rows={outputRows} disabled={busy} />
+				{#if hasPrompt(kind)}<StepOutputs idPrefix="step" bind:rows={outputRows} disabled={busy} gate={kind === 'approval'} />{/if}
 
 				{#if formError}<p class="field-error" role="alert">{formError}</p>{/if}
 				<div class="form-actions">

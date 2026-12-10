@@ -10,6 +10,7 @@ export type SessionEntry<T> = { kind: 'session'; row: T } | { kind: 'run'; run: 
 const STATUS_TEXT: Record<string, string> = {
 	pending: 'Pending',
 	running: 'Running',
+	waiting: 'Waiting for approval',
 	finished: 'Finished',
 	failed: 'Failed',
 	cancelled: 'Cancelled'

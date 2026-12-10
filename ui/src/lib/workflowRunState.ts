@@ -10,6 +10,7 @@ import { ANY_HANDLE } from '$lib/workflowCanvas';
  *   pending   no execution yet and the run is still live
  *   skipped   no execution and the run has ended: the step was never reached
  *   running   the step's latest execution is pending or running
+ *   waiting   the latest execution is an approval gate nobody has answered yet (IMM-3179)
  *   finished  the latest execution finished (its answer is shown)
  *   failed    the latest execution failed (its reason is shown)
  *   cancelled the latest execution was cancelled
@@ -22,7 +23,7 @@ import { ANY_HANDLE } from '$lib/workflowCanvas';
  * step shows its child run, a for-each step its items (progress and a list), both from the run's `children` and the
  * step's output; a join that is still waiting says how many of its branches have not finished.
  */
-export type StepRunState = 'pending' | 'skipped' | 'running' | 'finished' | 'failed' | 'cancelled';
+export type StepRunState = 'pending' | 'skipped' | 'running' | 'waiting' | 'finished' | 'failed' | 'cancelled';
 /** taken: the run followed it; dim: the run decided the step and went elsewhere (or ended); open: not decided yet. */
 export type LinkRunState = 'taken' | 'dim' | 'open';
 
@@ -156,7 +157,7 @@ export function deriveItems(last: WorkflowRunStep, children: NonNullable<Workflo
 		finished: n((x) => x === 'finished'),
 		failed: n((x) => x === 'failed' || x === 'cancelled'),
 		skipped: n((x) => x === 'skipped'),
-		running: n((x) => x === 'pending' || x === 'running'),
+		running: n((x) => x === 'pending' || x === 'running' || x === 'waiting'),
 		complete,
 		list
 	};
@@ -175,7 +176,9 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [], branch: labels[s.id], kind: (s as { kind?: string }).kind };
 			continue;
 		}
-		const state: StepRunState = last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' || (ended && (last.status === 'pending' || last.status === 'running')) ? 'cancelled' : 'running';
+		// A sub-workflow or for-each step whose child run waits at a gate waits too (ADR 0005 4.7).
+		const childWaits = !ended && last.status === 'running' && (run.children ?? []).some((c) => c.parent_step_execution_id === last.id && c.status === 'waiting');
+		const state: StepRunState = (last.status === 'waiting' && !ended) || childWaits ? 'waiting' : last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' || (ended && (last.status === 'pending' || last.status === 'running' || last.status === 'waiting')) ? 'cancelled' : 'running';
 		steps[s.id] = {
 			state,
 			count: mine.length,
@@ -226,6 +229,7 @@ export const stateLabel: Record<StepRunState, string> = {
 	pending: 'Not started',
 	skipped: 'Not reached',
 	running: 'Running',
+	waiting: 'Waiting for approval',
 	finished: 'Done',
 	failed: 'Failed',
 	cancelled: 'Cancelled'

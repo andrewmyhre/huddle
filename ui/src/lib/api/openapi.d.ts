@@ -5544,6 +5544,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectID}/workflow-runs/{runID}/steps/{executionID}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer an approval gate of a workflow run
+         * @description Answers a waiting approval gate (step_kind approval, status waiting): answer_id picks one of the gate's declared answers, comment is feedback for the steps after it (at most 10000 characters), and output gives a value for each field the gate declares (a field left out is stored empty). The gate's stored output is {answer, output: {comment, <fields>}, answered_by}, and the branch follows the chosen answer's links. The first answer wins: 409 when the execution is not a waiting gate of a run that is still open, including a second answer. 422 for an answer that is not one of the gate's, a comment over 10000 characters, or a value that does not match its declared field. 404 for a run or execution of another project. Needs Workflows: Run in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
+         */
+        post: operations["answer-workflow-gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{projectID}/workflows": {
         parameters: {
             query?: never;
@@ -6017,6 +6037,19 @@ export interface components {
             /** @description The answers as sent. The harness's question_answered event is the record of what the agent was given. */
             answers: components["schemas"]["QuestionReplyBody"][];
             request_id: string;
+        };
+        AnswerWorkflowGateInputBody: {
+            /**
+             * Format: uuid
+             * @description One of the gate's declared answers, by id (the id of an answer of the gate's step in the run's snapshot). Any is not offered.
+             */
+            answer_id: string;
+            /** @description Feedback for the steps after the gate: at most 10000 characters, no NUL. Stored as output.comment. */
+            comment?: string;
+            /** @description A value for each field the gate declares, by name; a field left out is stored as its type's empty value (an empty string, 0, false or an empty list). A name the gate does not declare, or a value of the wrong type, is 422. */
+            output?: {
+                [key: string]: unknown;
+            };
         };
         AttachmentInput: {
             /** @description The file's media type, if the caller knows it (parameters are dropped). The server sniffs the type from the bytes either way: for an image (PNG, JPEG, WebP, GIF) or a PDF the sniffed type wins, and a type given that disagrees with such bytes, or that names one of these types for other bytes, is refused. application/octet-stream claims nothing. */
@@ -6786,10 +6819,10 @@ export interface components {
                 [key: string]: string;
             };
             /**
-             * @description The step's kind, fixed from now on. Omitted is prompt. A join and a for_each step take no prompt, skill, profile, resources or answers; a join takes no called workflow, mapping or list either.
+             * @description The step's kind, fixed from now on. Omitted is prompt. A join and a for_each step take no prompt, skill, profile, resources or answers; a join takes no called workflow, mapping or list either. An approval step takes a prompt (its message), at least one answer, show_outputs and output_fields, and no skill, profile or resources.
              * @enum {string}
              */
-            kind?: "prompt" | "join" | "sub_workflow" | "for_each";
+            kind?: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
             /** @description for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces. */
             list_path?: string;
             /** @description Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those. */
@@ -6798,12 +6831,14 @@ export interface components {
             memory_request?: string;
             /** @description The step's name: 1 to 100 characters once trimmed. 409 if the workflow already has a step of that name, ignoring case. */
             name: string;
-            /** @description Prompt steps only (422 on the other kinds): the structured output the step declares, at most 20 fields; see the field's own rules. Omitted is none, which keeps the free output. */
+            /** @description Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output. */
             output_fields?: components["schemas"]["OutputField"][] | null;
             /** @description The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default. */
             profile?: string;
             /** @description At most 20000 characters. Omitted is empty. */
             prompt?: string;
+            /** @description Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, shown beside the message. */
+            show_outputs?: string[] | null;
             /** @description The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none. */
             skill?: string;
         };
@@ -7238,10 +7273,10 @@ export interface components {
         };
         GraphWarning: {
             /**
-             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input and undeclared_input.
+             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers.
              * @enum {string}
              */
-            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list";
+            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list" | "gate_without_answers";
             /** @description A sentence a person can read. */
             message: string;
             /**
@@ -8389,7 +8424,7 @@ export interface components {
              * @description Omit to keep. A kind cannot change: sending the step's own kind is accepted, any other is 422 (delete the step and add a new one).
              * @enum {string}
              */
-            kind?: "prompt" | "join" | "sub_workflow" | "for_each";
+            kind?: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
             /** @description Omit to keep. Null or an empty string clears it. Otherwise as on create. */
             list_path?: string | null;
             /** @description Omit to keep. Null or an empty string clears it (the profile's, else the image's). Otherwise as on create. It applies to runs started afterwards. */
@@ -8409,6 +8444,8 @@ export interface components {
             profile?: string | null;
             /** @description Omit to keep. Null or an empty string clears it. */
             prompt?: string | null;
+            /** @description Omit to keep. Not null; the whole new list. Approval steps only. Otherwise as on create. */
+            show_outputs?: string[] | null;
             /** @description Omit to keep. Null or an empty string clears it. */
             skill?: string | null;
         };
@@ -9330,7 +9367,7 @@ export interface components {
              * @description The step's kind; absent in a run stored before kinds, which is a prompt step.
              * @enum {string}
              */
-            kind?: "prompt" | "join" | "sub_workflow" | "for_each";
+            kind?: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
             /** @description A for_each step's list path. */
             list_path?: string;
             memory_limit?: string;
@@ -9343,6 +9380,8 @@ export interface components {
             profile: string;
             /** @description With its {{name}} placeholders unsubstituted. */
             prompt: string;
+            /** @description An approval step's shown outputs: bare paths to earlier outputs. */
+            show_outputs?: string[] | null;
             skill: string;
         };
         SendConversationMessageInputBody: {
@@ -9464,10 +9503,10 @@ export interface components {
              */
             seq: number;
             /**
-             * @description The run's status.
+             * @description The run's status; waiting when an approval gate of the run waits for a person.
              * @enum {string}
              */
-            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            status: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
             /** @description The step the session runs, as the run's snapshot names it. */
             step_name: string;
             /**
@@ -10194,12 +10233,17 @@ export interface components {
             /** @description The OIDC subject of the person who started it. */
             started_by: string;
             /**
-             * @description pending until the engine picks the run up. finished, failed and cancelled are final.
+             * @description pending until the engine picks the run up. waiting while at least one approval gate waits for a person (the run is still open: it can be cancelled). finished, failed and cancelled are final.
              * @enum {string}
              */
-            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            status: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
             /** Format: date-time */
             updated_at: string;
+            /**
+             * Format: int64
+             * @description How many approval gates of the run wait for an answer now; 0 when none.
+             */
+            waiting_gates: number;
             /**
              * Format: uuid
              * @description The workflow the run was started from; absent once that workflow is deleted (the run stays).
@@ -10230,7 +10274,7 @@ export interface components {
              */
             parent_step_execution_id: string;
             /** @enum {string} */
-            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            status: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
             /**
              * Format: uuid
              * @description The workflow it runs; absent once that workflow is deleted (the run stays).
@@ -10292,14 +10336,19 @@ export interface components {
             /** @description The OIDC subject of the person who started it. */
             started_by: string;
             /**
-             * @description pending until the engine picks the run up. finished, failed and cancelled are final.
+             * @description pending until the engine picks the run up. waiting while at least one approval gate waits for a person (the run is still open: it can be cancelled). finished, failed and cancelled are final.
              * @enum {string}
              */
-            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            status: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
             /** @description The executions in the order they ran; empty until the engine starts. */
             steps: components["schemas"]["WorkflowRunStep"][] | null;
             /** Format: date-time */
             updated_at: string;
+            /**
+             * Format: int64
+             * @description How many approval gates of the run wait for an answer now; 0 when none.
+             */
+            waiting_gates: number;
             /**
              * Format: uuid
              * @description The workflow the run was started from; absent once that workflow is deleted (the run stays).
@@ -10334,6 +10383,13 @@ export interface components {
              * @description The declared answer the agent chose.
              */
             answer_id?: string;
+            /**
+             * Format: date-time
+             * @description When the gate was answered.
+             */
+            answered_at?: string;
+            /** @description The OIDC subject of the person who answered an approval gate. */
+            answered_by?: string;
             /** @description The parallel branch the execution ran in: empty for the root branch, otherwise a path such as 9.0 (the split's seq, then the link's place) or 4.1/9.0 inside another branch. A join's execution is in the branch that split. */
             branch: string;
             /** Format: date-time */
@@ -10345,6 +10401,8 @@ export interface components {
             id: string;
             /** @description The structured output the agent returned. */
             output?: unknown;
+            /** @description An approval gate's request, rendered when it was reached: {message, outputs: [{path, value}], truncated?}. */
+            request?: unknown;
             /**
              * Format: int64
              * @description 0 for the first execution; a step in a loop runs more than once, and the branches of a split number theirs in the order they began.
@@ -10357,18 +10415,21 @@ export interface components {
             session_id?: string;
             /** Format: date-time */
             started_at?: string;
-            /** @enum {string} */
-            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            /**
+             * @description waiting: an approval gate that has not been answered.
+             * @enum {string}
+             */
+            status: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
             /**
              * Format: uuid
              * @description The step in the run's snapshot (the live step may be gone).
              */
             step_id: string;
             /**
-             * @description The step's kind, copied from the run's snapshot. A join has no session.
+             * @description The step's kind, copied from the run's snapshot. A join and an approval gate have no session.
              * @enum {string}
              */
-            step_kind: "prompt" | "join" | "sub_workflow" | "for_each";
+            step_kind: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
             step_name: string;
         };
         WorkflowStep: {
@@ -10412,10 +10473,10 @@ export interface components {
                 [key: string]: string;
             };
             /**
-             * @description What the step does: prompt (a session sends the prompt to an agent), join (waits for the parallel branches of a split), sub_workflow (runs the called workflow as a step) or for_each (runs the called workflow once per item of a list). Fixed when the step is created.
+             * @description What the step does: prompt (a session sends the prompt to an agent), join (waits for the parallel branches of a split), sub_workflow (runs the called workflow as a step), for_each (runs the called workflow once per item of a list) or approval (waits for a person to answer; its prompt is the message they see). Fixed when the step is created.
              * @enum {string}
              */
-            kind: "prompt" | "join" | "sub_workflow" | "for_each";
+            kind: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
             /** @description For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds. */
             list_path: string;
             /** @description The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default). */
@@ -10424,7 +10485,7 @@ export interface components {
             memory_request: string;
             /** @description The step's name: 1 to 100 characters, no leading or trailing space. Unique in the workflow, ignoring case. */
             name: string;
-            /** @description For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. Always empty on the other kinds. */
+            /** @description For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. For an approval step: the values the person may fill in when answering (the output also holds their comment). Always empty on the other kinds. */
             output_fields: components["schemas"]["OutputField"][] | null;
             /**
              * Format: int64
@@ -10435,6 +10496,8 @@ export interface components {
             profile: string;
             /** @description The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft. */
             prompt: string;
+            /** @description For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it) shown to the person beside the message. Empty on the other kinds. */
+            show_outputs: string[] | null;
             /** @description The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists. */
             skill: string;
             /** Format: date-time */
@@ -23732,7 +23795,7 @@ export interface operations {
                 /** @description Only the runs of this workflow. */
                 workflow_id?: string;
                 /** @description Only the runs in this status. */
-                status?: "pending" | "running" | "finished" | "failed" | "cancelled";
+                status?: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
                 /** @description At most this many runs, newest first. */
                 limit?: number;
                 /** @description The next_before of the previous page: only runs older than it. An opaque value; 422 if it is not one this API returned. */
@@ -23862,6 +23925,49 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "answer-workflow-gate": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The organization a project slug in the path is resolved in, by id or slug. Without it, a project token's own organization, else the signed-in caller's only one (400 when there is more than one). A project id works without it; an id outside the named organization is not found. A project token should not send it. */
+                "Huddle-Organization"?: string;
+            };
+            path: {
+                /** @description The project's id or its slug. */
+                projectID: string;
+                /** @description The run's id. */
+                runID: string;
+                /** @description The gate's execution (a step of the run with status waiting and step_kind approval). */
+                executionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerWorkflowGateInputBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

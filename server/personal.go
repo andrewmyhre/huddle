@@ -119,7 +119,7 @@ var personalRoutes = func() map[string]string {
 	add(db.PersonalScopeManageWorkflows, http.MethodPut, WorkflowStepsPath+"/layout")
 	add(db.PersonalScopeManageWorkflows, http.MethodDelete, OrganizationWorkflowPath, WorkflowStepPath, WorkflowLinkPath, WorkflowGroupPath)
 	add(db.PersonalScopeRunWorkflows, http.MethodGet, ProjectWorkflowsPath, ProjectWorkflowRunsPath, ProjectWorkflowRunPath)
-	add(db.PersonalScopeRunWorkflows, http.MethodPost, ProjectWorkflowRunsPath, ProjectWorkflowRunCancelPath)
+	add(db.PersonalScopeRunWorkflows, http.MethodPost, ProjectWorkflowRunsPath, ProjectWorkflowRunCancelPath, ProjectWorkflowGateAnswerPath)
 	return m
 }()
 

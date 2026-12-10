@@ -3,17 +3,23 @@
 -- server itself (a start, or the boot scan), never from a request.
 
 -- name: ListOpenWorkflowRuns :many
--- The runs the engine must pick up at boot: pending (a start that was lost) and
--- running (an API restart). Oldest first, over workflow_runs_open.
-SELECT * FROM workflow_runs WHERE status IN ('pending', 'running') ORDER BY created_at, id;
+-- The runs the engine must pick up at boot: pending (a start that was lost),
+-- running (an API restart) and waiting (a run held at an approval gate, IMM-3179). Oldest first, over workflow_runs_open.
+SELECT * FROM workflow_runs WHERE status IN ('pending', 'running', 'waiting') ORDER BY created_at, id;
 
 -- name: GetWorkflowRunForEngine :one
 SELECT * FROM workflow_runs WHERE id = sqlc.arg(id);
 
 -- name: MarkWorkflowRunRunning :execrows
--- pending to running. 0 rows: the run is already final (a cancel won).
+-- pending or waiting to running. 0 rows: the run is already final (a cancel won).
 UPDATE workflow_runs SET status = 'running', updated_at = now()
-WHERE id = sqlc.arg(id) AND status IN ('pending', 'running');
+WHERE id = sqlc.arg(id) AND status IN ('pending', 'running', 'waiting');
+
+-- name: MarkWorkflowRunWaiting :execrows
+-- running to waiting: at least one approval gate of the run waits (IMM-3179).
+-- 0 rows: the run is final (a cancel won) or already waiting.
+UPDATE workflow_runs SET status = 'waiting', updated_at = now()
+WHERE id = sqlc.arg(id) AND status = 'running';
 
 -- name: FinishWorkflowRun :execrows
 -- Ends an open run as finished or failed. status and finished_at are set
@@ -21,17 +27,17 @@ WHERE id = sqlc.arg(id) AND status IN ('pending', 'running');
 -- instance cancelled while its last step ran, and nothing is overwritten.
 -- output is the run's final output (IMM-3166), null for a run that did not finish.
 UPDATE workflow_runs SET status = sqlc.arg(status)::text, error = sqlc.arg(error), output = sqlc.narg(output)::jsonb, finished_at = now(), updated_at = now()
-WHERE id = sqlc.arg(id) AND status IN ('pending', 'running') AND sqlc.arg(status)::text IN ('finished', 'failed');
+WHERE id = sqlc.arg(id) AND status IN ('pending', 'running', 'waiting') AND sqlc.arg(status)::text IN ('finished', 'failed');
 
 -- name: CancelWorkflowRunByEngine :execrows
 -- A cancel that reached the engine before the API's own write (or with no
 -- actor). 0 rows: already final.
 UPDATE workflow_runs SET status = 'cancelled', finished_at = now(), updated_at = now()
-WHERE id = sqlc.arg(id) AND status IN ('pending', 'running');
+WHERE id = sqlc.arg(id) AND status IN ('pending', 'running', 'waiting');
 
 -- name: CancelOpenWorkflowRunSteps :exec
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
-WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running');
+WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running', 'waiting');
 
 -- name: ListWorkflowRunStepsForEngine :many
 SELECT * FROM workflow_run_steps WHERE run_id = sqlc.arg(run_id) ORDER BY seq;
@@ -42,7 +48,7 @@ SELECT * FROM workflow_run_steps WHERE run_id = sqlc.arg(run_id) ORDER BY seq;
 -- branch and step_kind are the execution's place in the run (IMM-3165).
 INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind)
 SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'running', sqlc.arg(session_id), now(), sqlc.arg(branch), COALESCE(NULLIF(sqlc.arg(step_kind)::text, ''), 'prompt')
-FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running')
+FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
 RETURNING *;
 
@@ -52,9 +58,31 @@ RETURNING *;
 -- the open run and the repeated seq.
 INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, answer, output, error, started_at, finished_at, branch, step_kind)
 SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), sqlc.arg(status)::text, sqlc.arg(answer), sqlc.narg(output)::jsonb, sqlc.arg(error), now(), now(), sqlc.arg(branch), COALESCE(NULLIF(sqlc.arg(step_kind)::text, ''), 'prompt')
-FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running')
+FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
 RETURNING *;
+
+-- name: InsertWaitingWorkflowRunStep :one
+-- An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
+-- and the request the person sees, rendered now so a restart or a later edit
+-- changes nothing. Same rules as InsertWorkflowRunStep for the open run and the
+-- repeated seq. The integration outbox row of the gate (the run's project's
+-- organization is the row's; the payload carries ids and short labels only) is
+-- written by the same statement, so the gate and its notification land together
+-- or not at all, and a repeat that inserts no gate queues no second row.
+WITH gate AS (
+    INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, request, started_at, branch, step_kind)
+    SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'waiting', sqlc.arg(request)::jsonb, now(), sqlc.arg(branch), 'approval'
+    FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running', 'waiting')
+    ON CONFLICT (run_id, seq) DO NOTHING
+    RETURNING *
+), queued AS (
+    INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
+    SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, sqlc.arg(payload)::jsonb, now()
+    FROM gate g JOIN workflow_runs r ON r.id = g.run_id JOIN projects p ON p.id = r.project_id
+    RETURNING id
+)
+SELECT * FROM gate;
 
 -- name: FinishWorkflowRunStep :execrows
 -- Ends a running execution. 0 rows: it was cancelled meanwhile.
@@ -80,7 +108,7 @@ SELECT sqlc.arg(id), p.project_id, (SELECT w.id FROM workflows w WHERE w.id = sq
     sqlc.arg(inputs)::jsonb, sqlc.arg(snapshot)::jsonb, p.started_by,
     p.id, sqlc.arg(parent_step_execution_id), COALESCE(p.root_run_id, p.id), p.depth + 1, sqlc.arg(item_index)
 FROM workflow_runs p
-WHERE p.id = sqlc.arg(parent_run_id) AND p.status IN ('pending', 'running')
+WHERE p.id = sqlc.arg(parent_run_id) AND p.status IN ('pending', 'running', 'waiting')
   AND (SELECT count(*) FROM workflow_runs c WHERE c.root_run_id = COALESCE(p.root_run_id, p.id)) < sqlc.arg(max_children)::int
 ON CONFLICT (parent_step_execution_id, item_index) DO NOTHING
 RETURNING *;
@@ -103,7 +131,7 @@ WITH RECURSIVE tree AS (
     UNION ALL
     SELECT c.id, c.depth, c.status, c.created_at FROM workflow_runs c JOIN tree t ON c.parent_run_id = t.id
 )
-SELECT id FROM tree WHERE status IN ('pending', 'running', 'cancelled') ORDER BY depth, created_at, id;
+SELECT id FROM tree WHERE status IN ('pending', 'running', 'waiting', 'cancelled') ORDER BY depth, created_at, id;
 
 -- name: CreateProfiledSession :one
 -- CreateSession for a workflow step that runs under a profile: the row and the

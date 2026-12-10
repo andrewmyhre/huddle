@@ -13,6 +13,7 @@
 	import WorkflowJoinNode from './WorkflowJoinNode.svelte';
 	import WorkflowSubWorkflowNode from './WorkflowSubWorkflowNode.svelte';
 	import WorkflowForEachNode from './WorkflowForEachNode.svelte';
+	import WorkflowApprovalNode from './WorkflowApprovalNode.svelte';
 	import { kindOf } from '$lib/workflowKinds';
 	import { setCanvasContext, type CanvasContext, type LinkEdgeData, type StartFlowNode, type StepFlowNode } from './workflowCanvasContext';
 
@@ -28,7 +29,7 @@
 	let flow: FlowApi | undefined = $state();
 	let nodes: Node[] = $state.raw([]);
 	let edges: Edge[] = $state.raw([]);
-	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, start: WorkflowStartNode };
+	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, approval: WorkflowApprovalNode, start: WorkflowStartNode };
 	const edgeTypes = { link: WorkflowLinkEdge };
 
 	const graph = $derived(deriveRunGraph(run));

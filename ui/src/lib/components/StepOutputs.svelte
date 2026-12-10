@@ -9,8 +9,9 @@
 	let {
 		rows = $bindable(),
 		idPrefix,
-		disabled = false
-	}: { rows: FieldRow[]; idPrefix: string; disabled?: boolean } = $props();
+		disabled = false,
+		gate = false
+	}: { rows: FieldRow[]; idPrefix: string; disabled?: boolean; gate?: boolean } = $props();
 
 	let live: string | null = $state(null);
 	const say = (s: string) => (live = s);
@@ -57,8 +58,12 @@
 <fieldset class="outputs" aria-describedby="{idPrefix}-outputs-note">
 	<legend>Outputs</legend>
 	<p class="note" id="{idPrefix}-outputs-note">
-		The values this step hands to the steps after it. The agent is asked for exactly these and the step fails if one is missing or of the wrong type.
-		An empty text or list is fine. With none, the step returns any values it likes.
+		{#if gate}
+			Values the person may fill in when they answer, which the steps after the gate can read, such as a decision. Their comment is always kept as the comment. A value they leave empty is stored empty.
+		{:else}
+			The values this step hands to the steps after it. The agent is asked for exactly these and the step fails if one is missing or of the wrong type.
+			An empty text or list is fine. With none, the step returns any values it likes.
+		{/if}
 	</p>
 	{#each rows as r, i (r.key)}
 		<div class="row" role="group" aria-label="Output {i + 1}">

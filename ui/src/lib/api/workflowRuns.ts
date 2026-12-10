@@ -11,6 +11,7 @@ import type { components, paths } from './openapi';
  *   GET, POST   /api/v1/projects/{projectID}/workflow-runs
  *   GET         /api/v1/projects/{projectID}/workflow-runs/{runID}
  *   POST        /api/v1/projects/{projectID}/workflow-runs/{runID}/cancel
+ *   POST        /api/v1/projects/{projectID}/workflow-runs/{runID}/steps/{executionID}/answer   (an approval gate, IMM-3179)
  */
 export type WorkflowRun = components['schemas']['WorkflowRun'];
 export type WorkflowRunDetail = components['schemas']['WorkflowRunDetail'];
@@ -22,6 +23,7 @@ export const PROJECT_WORKFLOWS_PATH = '/api/v1/projects/{projectID}/workflows' s
 
 export const WORKFLOW_RUNS_PATH = '/api/v1/projects/{projectID}/workflow-runs' satisfies keyof paths;
 export const WORKFLOW_RUN_PATH = '/api/v1/projects/{projectID}/workflow-runs/{runID}' satisfies keyof paths;
+export const WORKFLOW_GATE_ANSWER_PATH = '/api/v1/projects/{projectID}/workflow-runs/{runID}/steps/{executionID}/answer' satisfies keyof paths;
 export const WORKFLOW_RUN_CANCEL_PATH = '/api/v1/projects/{projectID}/workflow-runs/{runID}/cancel' satisfies keyof paths;
 
 type Problem = ConstructorParameters<typeof ApiError>[2];
@@ -38,6 +40,8 @@ export interface WorkflowRunsRegistry {
 	/** `inputs` is a value for each declared input, by name. */
 	start(workflowID: string, inputs?: Record<string, string>): Promise<WorkflowRunDetail>;
 	cancel(runID: string): Promise<WorkflowRunDetail>;
+	/** Answers a waiting approval gate (IMM-3179): `answerID` is one of the gate's answers; `output` holds a value for each field it declares. The first answer wins (a second is a 409). */
+	answerGate(runID: string, executionID: string, body: { answer_id: string; comment?: string; output?: Record<string, unknown> }): Promise<WorkflowRunDetail>;
 }
 
 /** The operations over one project's workflow runs. */
@@ -78,6 +82,11 @@ export function workflowRunsRegistry(projectID: string, client?: ApiClient): Wor
 			if (!response.ok || !data) throw fail('POST', response, error);
 			return data.run as WorkflowRunDetail;
 		},
+		async answerGate(runID, executionID, body) {
+			const { data, error, response } = await c.POST(WORKFLOW_GATE_ANSWER_PATH, { params: { path: { projectID, runID, executionID } }, body });
+			if (!response.ok || !data) throw fail('POST', response, error);
+			return data.run as WorkflowRunDetail;
+		},
 		async cancel(runID) {
 			const { data, error, response } = await c.POST(WORKFLOW_RUN_CANCEL_PATH, { params: ids(runID) });
 			if (!response.ok || !data) throw fail('POST', response, error);
@@ -94,8 +103,9 @@ export function workflowRunsRegistry(projectID: string, client?: ApiClient): Wor
 export function workflowRunErrorText(e: unknown, what = 'start'): string {
 	if (e instanceof ApiError) {
 		const detail = problemText(e.problem);
+		if (e.status === 422 && what === 'answer') return detail !== '' ? `That answer was not accepted: ${detail}` : 'That answer was not accepted.';
 		if (e.status === 422) return detail !== '' ? `That run was not started: ${detail}` : 'That run was not started: the server refused it.';
-		if (e.status === 409) return 'That run has already ended.';
+		if (e.status === 409) return what === 'answer' ? 'Someone else has already answered this, or the run has ended.' : 'That run has already ended.';
 		if (e.status === 403) return `You do not have permission to ${what} workflow runs in this project.`;
 		if (e.status === 404) return 'That workflow or run is gone.';
 		if (detail !== '') return detail;

@@ -30,6 +30,10 @@ type Querier interface {
 	// UpdateProject does: its organization when that is the project's or the
 	// install's, else the project's own (the key refuses it as before).
 	AddProjectProvider(ctx context.Context, arg AddProjectProviderParams) error
+	// Answers a waiting approval gate (IMM-3179, ADR 0005 4.7). One conditional
+	// UPDATE, so the first answer wins: no rows means the execution is not a waiting
+	// gate of an open run of the project (the second answer, a cancel, a finished run).
+	AnswerWorkflowGate(ctx context.Context, arg AnswerWorkflowGateParams) (WorkflowRunStep, error)
 	// A batch of a run's events in one round trip: the i-th event is seqs[i],
 	// received_ats[i], kinds[i] and events[i] (JSON text). It is fenced
 	// (IMM-2129): the batch is stored only while the session still has
@@ -223,6 +227,9 @@ type Querier interface {
 	// deleting it would delete them by the cascade, an idle one waiting for a
 	// message among them.
 	CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
+	// The approval gates waiting in a run and in every run under it, at any depth
+	// (IMM-3179). Served by workflow_runs_parent.
+	CountWaitingGatesInTree(ctx context.Context, runID pgtype.UUID) (int32, error)
 	// The child runs of a tree (every depth), for the 200 cap.
 	CountWorkflowRunTreeChildren(ctx context.Context, rootRunID pgtype.UUID) (int32, error)
 	CountWorkflowStepGroups(ctx context.Context, workflowID pgtype.UUID) (int64, error)
@@ -742,6 +749,8 @@ type Querier interface {
 	GetWorkflowForProject(ctx context.Context, arg GetWorkflowForProjectParams) (Workflow, error)
 	GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) (WorkflowRun, error)
 	GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (WorkflowRun, error)
+	// One execution of a run of the project (IMM-3179, the answer route).
+	GetWorkflowRunStepForProject(ctx context.Context, arg GetWorkflowRunStepForProjectParams) (WorkflowRunStep, error)
 	GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams) (WorkflowStep, error)
 	GetWorkflowStepGroup(ctx context.Context, arg GetWorkflowStepGroupParams) (WorkflowStepGroup, error)
 	// Whether the project inherits a server of this name (its organization's or
@@ -833,6 +842,14 @@ type Querier interface {
 	InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSettledWorkflowRunStepParams) (WorkflowRunStep, error)
 	// A second skill of the same name in the realm is a unique violation.
 	InsertSkill(ctx context.Context, arg InsertSkillParams) (Skill, error)
+	// An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
+	// and the request the person sees, rendered now so a restart or a later edit
+	// changes nothing. Same rules as InsertWorkflowRunStep for the open run and the
+	// repeated seq. The integration outbox row of the gate (the run's project's
+	// organization is the row's; the payload carries ids and short labels only) is
+	// written by the same statement, so the gate and its notification land together
+	// or not at all, and a repeat that inserts no gate queues no second row.
+	InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWaitingWorkflowRunStepParams) (InsertWaitingWorkflowRunStepRow, error)
 	// A second workflow of the same name (ignoring case) in the organization is a
 	// unique violation.
 	InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) (Workflow, error)
@@ -1127,8 +1144,8 @@ type Querier interface {
 	// IMM-3035: the workflow run engine. Unlike the run API's queries these are not
 	// scoped to a project: the engine works from a run id it was handed by the
 	// server itself (a start, or the boot scan), never from a request.
-	// The runs the engine must pick up at boot: pending (a start that was lost) and
-	// running (an API restart). Oldest first, over workflow_runs_open.
+	// The runs the engine must pick up at boot: pending (a start that was lost),
+	// running (an API restart) and waiting (a run held at an approval gate, IMM-3179). Oldest first, over workflow_runs_open.
 	ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, error)
 	ListOrgPermissionRules(ctx context.Context, organizationID pgtype.UUID) ([]OrgPermissionRule, error)
 	// The Admin's operator view (IMM-2255): every organization with how many
@@ -1598,8 +1615,11 @@ type Querier interface {
 	// parent (IMM-3115), so the child sweep keeps it. A session already deleted
 	// records nothing.
 	MarkSessionResultUndelivered(ctx context.Context, id pgtype.UUID) error
-	// pending to running. 0 rows: the run is already final (a cancel won).
+	// pending or waiting to running. 0 rows: the run is already final (a cancel won).
 	MarkWorkflowRunRunning(ctx context.Context, id pgtype.UUID) (int64, error)
+	// running to waiting: at least one approval gate of the run waits (IMM-3179).
+	// 0 rows: the run is final (a cancel won) or already waiting.
+	MarkWorkflowRunWaiting(ctx context.Context, id pgtype.UUID) (int64, error)
 	// Gives the step's answers their id as a label, so the next statement may
 	// rename them in any order (the label index is checked per row).
 	ParkWorkflowStepAnswers(ctx context.Context, arg ParkWorkflowStepAnswersParams) error
