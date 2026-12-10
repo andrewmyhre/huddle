@@ -10,7 +10,7 @@ import (
 )
 
 // The workflow groups over the real test Postgres (IMM-3170): migration
-// 000120's table, the composite foreign key that keeps a step out of another
+// 000121's table, the composite foreign key that keeps a step out of another
 // workflow's group, and ON DELETE SET NULL (group_id), which keeps the steps
 // when their group goes. Runs only where HUDDLE_TEST_DATABASE_URL is set (CI).
 func TestWorkflowGroupsOverPostgres(t *testing.T) {
