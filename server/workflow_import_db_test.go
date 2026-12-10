@@ -22,6 +22,25 @@ inputs:
   - name: issue
     label: Issue
     required: true
+outputs:
+  - name: children
+    label: Children
+    from: steps.assess.output.children
+    type: text_list
+  - name: how
+    label: How
+    from: steps.assess.answer
+    type: text
+  - name: handled
+    label: Handled
+    from: steps.fan.output.count
+    type: number
+groups:
+  - key: planning
+    label: Planning
+    color: blue
+  - key: finishing
+    label: Finishing
 steps:
   - key: assess
     name: Assess
@@ -29,6 +48,7 @@ steps:
     canvas:
       x: 10
       "y": 20
+    group: planning
     output_fields:
       - name: children
         label: Children
@@ -44,6 +64,7 @@ steps:
   - key: fan
     name: Fan
     kind: for_each
+    group: finishing
     workflow: Rich flow
     list: steps.assess.output.children
     concurrency: 2
@@ -123,7 +144,7 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	e1 := export(rich)
-	for _, want := range []string{"kind: for_each", "kind: sub_workflow", "kind: join", "next: [fan, helper_call]", "next: []", "output_fields:", "workflow: Rich flow", "workflow: Helper", "concurrency: 2"} {
+	for _, want := range []string{"outputs:", "from: steps.fan.output.count", "type: number", "groups:", "key: planning", "color: blue", "key: finishing", "group: planning", "group: finishing", "kind: for_each", "kind: sub_workflow", "kind: join", "next: [fan, helper_call]", "next: []", "output_fields:", "workflow: Rich flow", "workflow: Helper", "concurrency: 2"} {
 		if !strings.Contains(e1, want) {
 			t.Errorf("export lacks %q:\n%s", want, e1)
 		}
@@ -131,6 +152,16 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 	g, err := pgWorkflowStore{pool: pool, Queries: q}.Graph(ctx, orgID, mustUUID(t, rich.ID))
 	if err != nil || len(g.Steps) != 4 || len(g.Links) != 6 {
 		t.Fatalf("graph: %d steps, %d links, %v", len(g.Steps), len(g.Links), err)
+	}
+	// Groups and outputs are stored, and the steps are in their groups.
+	if len(g.Groups) != 2 || g.Groups[0].Label != "Planning" || g.Groups[0].Color != "blue" || g.Groups[1].Label != "Finishing" || g.Groups[1].Color != "gray" {
+		t.Fatalf("groups %+v", g.Groups)
+	}
+	if g.Steps[0].GroupID != g.Groups[0].ID || g.Steps[1].GroupID != g.Groups[1].ID || g.Steps[2].GroupID.Valid || g.Steps[3].GroupID.Valid {
+		t.Errorf("step groups %v %v %v %v", g.Steps[0].GroupID, g.Steps[1].GroupID, g.Steps[2].GroupID, g.Steps[3].GroupID)
+	}
+	if len(rich.Outputs) != 3 || rich.Outputs[0].Name != "children" || rich.Outputs[0].Type != "text_list" || rich.Outputs[2].Type != "number" {
+		t.Errorf("outputs %+v", rich.Outputs)
 	}
 	if uuidString(g.Steps[1].CallWorkflowID) != rich.ID {
 		t.Errorf("the for_each does not call the new workflow itself")
@@ -143,6 +174,27 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 	}
 	if got, want := export(cp), strings.Replace(e1, "name: Rich flow\n", "name: Rich flow (2)\n", 1); strings.Replace(got, "workflow: Rich flow (2)", "workflow: Rich flow", 1) != strings.Replace(want, "workflow: Rich flow (2)", "workflow: Rich flow", 1) {
 		t.Fatalf("copy export differs:\n%s", got)
+	}
+
+	// The copy's groups are its own (not the original's), and the original keeps its.
+	cg, err := pgWorkflowStore{pool: pool, Queries: q}.Graph(ctx, orgID, mustUUID(t, cp.ID))
+	if err != nil || len(cg.Groups) != 2 || cg.Groups[0].ID == g.Groups[0].ID || cg.Steps[0].GroupID != cg.Groups[0].ID {
+		t.Fatalf("copy groups %+v (%v)", cg.Groups, err)
+	}
+
+	// A file that breaks a groups or outputs rule is a 400 and writes nothing:
+	// an output from a field its step lacks, and a step in an unknown group.
+	for name, bad := range map[string]string{
+		"output source": strings.Replace(richImportFixture, "from: steps.assess.output.children", "from: steps.assess.output.nope", 1),
+		"unknown group": strings.Replace(richImportFixture, "group: planning", "group: nowhere", 1),
+		"callee output": strings.Replace(richImportFixture, "from: steps.assess.answer", "from: steps.helper_call.output.result", 1),
+	} {
+		wfs0 := count("workflows")
+		_, err := imp(bad)
+		var se interface{ GetStatus() int }
+		if !errors.As(err, &se) || se.GetStatus() != http.StatusBadRequest || count("workflows") != wfs0 {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 
 	// An unknown callee is a 400 and writes nothing.
@@ -160,7 +212,7 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 	if len(probs) > 0 {
 		t.Fatal(probs)
 	}
-	plan, probs, err := planImport(doc, orgID, testSub, map[string]pgtype.UUID{"helper": mustUUID(t, w.ID)}, "Rolled back")
+	plan, probs, err := planImport(doc, orgID, testSub, map[string]pgtype.UUID{"helper": mustUUID(t, w.ID)}, nil, "Rolled back")
 	if err != nil || len(probs) > 0 {
 		t.Fatal(err, probs)
 	}

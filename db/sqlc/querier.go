@@ -862,7 +862,8 @@ type Querier interface {
 	InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error)
 	// Appends the step after the last one. No rows: no such workflow in the
 	// organization. A name the workflow already has (ignoring case) is a unique
-	// violation, as is a concurrent append that took the same position.
+	// violation, as is a concurrent append that took the same position. group_id
+	// (IMM-3171, import) is a group of the same workflow that already exists, or null.
 	InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error)
 	// No rows: the step is not in that workflow of that organization.
 	InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkflowStepAnswerParams) (WorkflowStepAnswer, error)

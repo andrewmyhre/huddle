@@ -124,14 +124,14 @@ func (q *Queries) GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams
 }
 
 const insertWorkflowStep = `-- name: InsertWorkflowStep :one
-INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, output_fields, show_outputs, position, created_by, updated_by)
+INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, output_fields, show_outputs, group_id, position, created_by, updated_by)
 SELECT $1, w.id, $2, $3, $4, $5, $6,
     $7, $8, $9,
-    $10::uuid, $11::jsonb, $12, $13::smallint, $14::jsonb, $15::jsonb,
+    $10::uuid, $11::jsonb, $12, $13::smallint, $14::jsonb, $15::jsonb, $16::uuid,
     coalesce((SELECT max(s.position) + 1 FROM workflow_steps s WHERE s.workflow_id = w.id), 0),
-    $16, $16
+    $17, $17
 FROM workflows w
-WHERE w.id = $17 AND w.organization_id = $18
+WHERE w.id = $18 AND w.organization_id = $19
 RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency, output_fields, group_id, show_outputs
 `
 
@@ -151,6 +151,7 @@ type InsertWorkflowStepParams struct {
 	Concurrency    int16
 	OutputFields   []byte
 	ShowOutputs    []byte
+	GroupID        pgtype.UUID
 	CreatedBy      string
 	WorkflowID     pgtype.UUID
 	OrganizationID pgtype.UUID
@@ -158,7 +159,8 @@ type InsertWorkflowStepParams struct {
 
 // Appends the step after the last one. No rows: no such workflow in the
 // organization. A name the workflow already has (ignoring case) is a unique
-// violation, as is a concurrent append that took the same position.
+// violation, as is a concurrent append that took the same position. group_id
+// (IMM-3171, import) is a group of the same workflow that already exists, or null.
 func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowStep,
 		arg.ID,
@@ -176,6 +178,7 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		arg.Concurrency,
 		arg.OutputFields,
 		arg.ShowOutputs,
+		arg.GroupID,
 		arg.CreatedBy,
 		arg.WorkflowID,
 		arg.OrganizationID,
