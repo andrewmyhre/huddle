@@ -82,9 +82,7 @@ func TestApprovalGateOverPostgres(t *testing.T) {
 	f := newEngineFix(t, always("Ok"))
 	id, snap := f.gateRun(f.ctx)
 	f.waitTrail(id, "A:finished:Any", "G:waiting:")
-	if st := f.get(id).Status; st != RunWaiting {
-		t.Fatalf("run is %s, want waiting", st)
-	}
+	f.waitFor("the run waiting", func() bool { return f.get(id).Status == RunWaiting }) // the run row is written just after the gate's
 	rows, err := f.q.ListWorkflowRunStepsForEngine(f.ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +244,7 @@ func TestApprovalGateLoopOverPostgres(t *testing.T) {
 	}
 	f.fake.mu.Lock()
 	defer f.fake.mu.Unlock()
-	if len(f.fake.launches) < 2 || !strings.Contains(f.fake.launches[1].Prompt, `"comment":"round 1"`) {
+	if len(f.fake.launches) < 2 || !strings.Contains(strings.ReplaceAll(f.fake.launches[1].Prompt, `": "`, `":"`), `"comment":"round 1"`) {
 		t.Fatalf("the second A did not see the comment: %d launches", len(f.fake.launches))
 	}
 }
@@ -254,10 +252,9 @@ func TestApprovalGateLoopOverPostgres(t *testing.T) {
 // The step routes and the table CHECKs for an approval step.
 func TestApprovalStepRoutesOverPostgres(t *testing.T) {
 	t.Parallel()
-	pool := testDBPool(t)
 	ctx := context.Background()
 	f := newEngineFix(t, always("Ok"))
-	_ = f
+	pool := f.pool
 	sctx := noteRequestSession(ctx, &Session{UserID: testSub})
 	var org pgtype.UUID
 	if err := pool.QueryRow(ctx, `SELECT organization_id FROM projects WHERE id = $1`, f.project).Scan(&org); err != nil {
