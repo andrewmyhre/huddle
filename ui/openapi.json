@@ -11858,6 +11858,7 @@
             "enum": [
               "pending",
               "running",
+              "waiting",
               "finished",
               "failed",
               "cancelled"

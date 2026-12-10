@@ -66,21 +66,23 @@ RETURNING *;
 -- An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
 -- and the request the person sees, rendered now so a restart or a later edit
 -- changes nothing. Same rules as InsertWorkflowRunStep for the open run and the
--- repeated seq.
-INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, request, started_at, branch, step_kind)
-SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'waiting', sqlc.arg(request)::jsonb, now(), sqlc.arg(branch), 'approval'
-FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running', 'waiting')
-ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING *;
-
--- name: EnqueueWorkflowApprovalNeeded :one
--- The integration outbox row of a gate reached (IMM-3179): the run's project's
--- organization is the row's. The payload carries ids and short labels only.
-INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
-SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, sqlc.arg(payload)::jsonb, now()
-FROM workflow_runs r JOIN projects p ON p.id = r.project_id
-WHERE r.id = sqlc.arg(run_id)
-RETURNING id;
+-- repeated seq. The integration outbox row of the gate (the run's project's
+-- organization is the row's; the payload carries ids and short labels only) is
+-- written by the same statement, so the gate and its notification land together
+-- or not at all, and a repeat that inserts no gate queues no second row.
+WITH gate AS (
+    INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, request, started_at, branch, step_kind)
+    SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'waiting', sqlc.arg(request)::jsonb, now(), sqlc.arg(branch), 'approval'
+    FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running', 'waiting')
+    ON CONFLICT (run_id, seq) DO NOTHING
+    RETURNING *
+), queued AS (
+    INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
+    SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, sqlc.arg(payload)::jsonb, now()
+    FROM gate g JOIN workflow_runs r ON r.id = g.run_id JOIN projects p ON p.id = r.project_id
+    RETURNING id
+)
+SELECT * FROM gate;
 
 -- name: FinishWorkflowRunStep :execrows
 -- Ends a running execution. 0 rows: it was cancelled meanwhile.

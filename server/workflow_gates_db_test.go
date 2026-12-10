@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/andrewmyhre/huddle/db"
 	"github.com/andrewmyhre/huddle/db/sqlc"
 )
 
@@ -409,5 +410,40 @@ func TestCancelTopRunCancelsGateInChildOverPostgres(t *testing.T) {
 	var n int
 	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM workflow_run_steps WHERE status = 'waiting' AND run_id IN ($1, $2)`, top, child).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("%d waiting executions left (%v)", n, err)
+	}
+}
+
+// A personal token is a person: it reaches the handler as the user's session
+// with no Token on the request, so it may answer, and the answer is the user's.
+// A project, organization or install token is refused whoever made it.
+func TestGateAnswerTokensOverPostgres(t *testing.T) {
+	t.Parallel()
+	f := newEngineFix(t, always("Ok"))
+	id, snap := f.gateRun(f.ctx)
+	f.waitTrail(id, "A:finished:Any", "G:waiting:")
+	rows, _ := f.q.ListWorkflowRunStepsForEngine(f.ctx, id)
+	exec := uuidString(rows[1].ID)
+	api := NewWorkflowRunAPI(f.pool, nil).WithRunner(f.eng)
+	in := func() *AnswerWorkflowGateInput {
+		x := &AnswerWorkflowGateInput{ProjectID: uuidString(f.project), RunID: uuidString(id), ExecutionID: exec}
+		x.Body.AnswerID = answerIDOf(snap, "G", "Approve")
+		return x
+	}
+	sess := noteRequestSession(f.ctx, &Session{UserID: testSub})
+	for _, tok := range []*Token{
+		{ID: "t", Scope: db.TokenScopeProject, ProjectID: uuidString(f.project), Name: "t", Role: db.CustomTokenRole},
+		{ID: "t", Scope: db.TokenScopeOrganization, Name: "t", Role: db.CustomTokenRole},
+		{ID: "t", Scope: db.TokenScopeInstall, Name: "t", Role: db.CustomTokenRole},
+	} {
+		if _, err := api.AnswerGate(noteRequestToken(sess, tok), in()); answerHTTPStatus(err) != http.StatusForbidden {
+			t.Errorf("a %s token: status %d, want 403", tok.Scope, answerHTTPStatus(err))
+		}
+	}
+	if _, err := api.AnswerGate(sess, in()); err != nil {
+		t.Fatal(err)
+	}
+	var by string
+	if err := f.pool.QueryRow(f.ctx, `SELECT answered_by FROM workflow_run_steps WHERE id = $1`, rows[1].ID).Scan(&by); err != nil || by != testSub {
+		t.Fatalf("answered_by %q (%v), want %q", by, err, testSub)
 	}
 }

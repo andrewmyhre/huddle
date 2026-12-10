@@ -10262,7 +10262,7 @@ export interface components {
              */
             parent_step_execution_id: string;
             /** @enum {string} */
-            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            status: "pending" | "running" | "waiting" | "finished" | "failed" | "cancelled";
             /**
              * Format: uuid
              * @description The workflow it runs; absent once that workflow is deleted (the run stays).

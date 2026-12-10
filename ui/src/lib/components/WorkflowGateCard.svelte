@@ -15,6 +15,7 @@
 		canAnswer = false,
 		busy = false,
 		error = null,
+		where = '',
 		onanswer
 	}: {
 		gate: WorkflowRunStep;
@@ -22,6 +23,8 @@
 		canAnswer?: boolean;
 		busy?: boolean;
 		error?: string | null;
+		/** The child run the gate is in, named when it is not the run on the page (IMM-3179). */
+		where?: string;
 		onanswer: (answerID: string, comment: string, output: Record<string, unknown>) => void;
 	} = $props();
 
@@ -50,7 +53,7 @@
 </script>
 
 <section class="gate" data-testid="gate-card" aria-labelledby="gate-{gate.id}-title">
-	<h3 id="gate-{gate.id}-title">{canAnswer ? 'Waiting for you' : 'Waiting for approval'}: {gate.step_name}</h3>
+	<h3 id="gate-{gate.id}-title">{canAnswer ? 'Waiting for you' : 'Waiting for approval'}: {gate.step_name}{where ? ` (in ${where})` : ''}</h3>
 	{#if request.message}<p class="message" data-testid="gate-message">{request.message}</p>{/if}
 	{#if (request.outputs ?? []).length > 0}
 		<div class="shown" data-testid="gate-outputs">

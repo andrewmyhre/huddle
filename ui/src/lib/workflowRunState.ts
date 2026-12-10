@@ -98,7 +98,7 @@ export function branchLabels(steps: { id: string; kind?: string }[], links: Link
 	return Object.fromEntries(Object.entries(best).map(([id, b]) => [id, b.label]));
 }
 
-export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'>): RunGraphState {
+export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'> & { children?: { parent_step_execution_id?: string; status: string }[] }): RunGraphState {
 	const ended = runEnded(run.status);
 	const execs = run.steps ?? [];
 	const links = run.snapshot?.links ?? [];
@@ -111,7 +111,9 @@ export function deriveRunGraph(run: Pick<WorkflowRunDetail, 'status' | 'snapshot
 			steps[s.id] = { state: ended ? 'skipped' : 'pending', count: 0, answer: '', error: '', chosen: [], branch: labels[s.id] };
 			continue;
 		}
-		const state: StepRunState = last.status === 'waiting' && !ended ? 'waiting' : last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' || (ended && (last.status === 'pending' || last.status === 'running' || last.status === 'waiting')) ? 'cancelled' : 'running';
+		// A sub-workflow or for-each step whose child run waits at a gate waits too (ADR 0005 4.7).
+		const childWaits = !ended && last.status === 'running' && (run.children ?? []).some((c) => c.parent_step_execution_id === last.id && c.status === 'waiting');
+		const state: StepRunState = (last.status === 'waiting' && !ended) || childWaits ? 'waiting' : last.status === 'finished' ? 'finished' : last.status === 'failed' ? 'failed' : last.status === 'cancelled' || (ended && (last.status === 'pending' || last.status === 'running' || last.status === 'waiting')) ? 'cancelled' : 'running';
 		steps[s.id] = {
 			state,
 			count: mine.length,

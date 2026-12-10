@@ -41,14 +41,8 @@ func (m *memEngineStore) InsertWaitingWorkflowRunStep(_ context.Context, a sqlc.
 	}
 	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, Status: RunWaiting, Request: a.Request, Branch: a.Branch, StepKind: kindApproval}
 	m.steps[a.RunID] = append(m.steps[a.RunID], row)
+	m.outbox = append(m.outbox, a.Payload) // the same statement in Postgres
 	return row, nil
-}
-
-func (m *memEngineStore) EnqueueWorkflowApprovalNeeded(_ context.Context, a sqlc.EnqueueWorkflowApprovalNeededParams) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.outbox = append(m.outbox, a.Payload)
-	return int64(len(m.outbox)), nil
 }
 
 // answerGate is the answer route's write, in memory: the first answer wins.
@@ -427,5 +421,17 @@ func TestGateWarnings(t *testing.T) {
 	}
 	if blocking := blockingWarnings(validateGraph(steps, nil)); len(blocking) == 0 {
 		t.Fatal("a gate with no answer must block a run")
+	}
+}
+
+func TestGateOutputErrorsSpeakToAPerson(t *testing.T) {
+	t.Parallel()
+	fields := []OutputField{{Name: "score", Label: "Score", Type: fieldNumber}}
+	_, err := gateOutput(fields, "Approve", "", map[string]any{"score": "high"}, "u1")
+	if err == nil || strings.Contains(err.Error(), "reply") || strings.Contains(err.Error(), "`") || !strings.Contains(err.Error(), "Score") || !strings.Contains(err.Error(), "must be a number") {
+		t.Fatalf("error %v", err)
+	}
+	if _, err := gateOutput(fields, "Approve", "", map[string]any{"nope": 1}, "u1"); err == nil || strings.Contains(err.Error(), "output:") {
+		t.Fatalf("error %v", err)
 	}
 }

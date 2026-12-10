@@ -171,7 +171,7 @@ type WorkflowRunChild struct {
 	ID                    string     `json:"id" format:"uuid"`
 	WorkflowID            string     `json:"workflow_id,omitempty" required:"false" format:"uuid" doc:"The workflow it runs; absent once that workflow is deleted (the run stays)."`
 	WorkflowName          string     `json:"workflow_name" doc:"The called workflow's name when the top run started."`
-	Status                string     `json:"status" enum:"pending,running,finished,failed,cancelled"`
+	Status                string     `json:"status" enum:"pending,running,waiting,finished,failed,cancelled"`
 	Error                 string     `json:"error" doc:"Why a failed child failed; empty otherwise."`
 	ParentStepExecutionID string     `json:"parent_step_execution_id" format:"uuid" doc:"The execution of the parent's step that started it."`
 	ItemIndex             int        `json:"item_index" doc:"0 for a sub-workflow step."`

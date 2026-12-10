@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ApiError } from '$lib/api';
-	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
+	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail, type WorkflowRunStep } from '$lib/api/workflowRuns';
 	import { sessionHref } from '$lib/sessions';
 	import WorkflowRunGraph from './WorkflowRunGraph.svelte';
 	import WorkflowGateCard from './WorkflowGateCard.svelte';
@@ -65,17 +65,50 @@
 	});
 
 	const live = $derived(['pending', 'running', 'waiting'].includes((run as WorkflowRunDetail | null)?.status ?? ''));
+	/** Gates waiting in the runs under this one, read from each waiting child's own run read (IMM-3179). */
+	let childGates: { run: WorkflowRunDetail; gate: WorkflowRunStep }[] = $state([]);
+	let unread: { id: string; name: string }[] = $state([]);
+	async function loadChildGates(top: WorkflowRunDetail) {
+		const found: { run: WorkflowRunDetail; gate: WorkflowRunStep }[] = [];
+		const missed: { id: string; name: string }[] = [];
+		let todo = (top.children ?? []).filter((c) => c.status === 'waiting').map((c) => ({ id: c.id, name: c.workflow_name }));
+		for (let n = 0; todo.length > 0 && n < 30; n++) {
+			const c = todo.shift() as { id: string; name: string };
+			try {
+				const r = await reg.get(c.id);
+				for (const g of r.steps ?? []) if (g.status === 'waiting') found.push({ run: r, gate: g });
+				todo.push(...(r.children ?? []).filter((x) => x.status === 'waiting').map((x) => ({ id: x.id, name: x.workflow_name })));
+			} catch {
+				missed.push(c);
+			}
+		}
+		if (top.id === runID) {
+			childGates = found;
+			unread = missed;
+		}
+	}
+	$effect(() => {
+		const r = run as WorkflowRunDetail | null;
+		if (r && r.waiting_gates > (r.steps ?? []).filter((s) => s.status === 'waiting').length) untrack(() => void loadChildGates(r));
+		else {
+			childGates = [];
+			unread = [];
+		}
+	});
+	const runLink = (id: string) => `${back}${back.includes('?') ? '&' : '?'}run=${id}`;
 	/** The approval gates waiting for an answer (IMM-3179). */
 	const gates = $derived(((run as WorkflowRunDetail | null)?.steps ?? []).filter((s) => s.status === 'waiting'));
 
-	async function answer(executionID: string, answerID: string, comment: string, output: Record<string, unknown>) {
+	async function answer(executionID: string, answerID: string, comment: string, output: Record<string, unknown>, inRun = runID) {
 		gateBusy = true;
 		gateError = null;
 		// Newer than any poll in flight, so a slow older read never hides the answer.
 		seq++;
 		inFlight = false;
 		try {
-			run = await reg.answerGate(runID, executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
+			const updated = await reg.answerGate(inRun, executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
+			if (inRun === runID) run = updated;
+			else await refresh();
 		} catch (e) {
 			gateError = workflowRunErrorText(e, 'answer');
 			if (e instanceof ApiError && e.status === 409) await refresh();
@@ -130,6 +163,12 @@
 		{#if error}<p class="error" role="alert">{error}</p>{/if}
 		{#each gates as g (g.id)}
 			<WorkflowGateCard gate={g} step={(run.snapshot?.steps ?? []).find((x) => x.id === g.step_id)} canAnswer={canRun} busy={gateBusy} error={gateError} onanswer={(a, c, o) => answer(g.id, a, c, o)} />
+		{/each}
+		{#each childGates as cg (cg.gate.id)}
+			<WorkflowGateCard gate={cg.gate} step={(cg.run.snapshot?.steps ?? []).find((x) => x.id === cg.gate.step_id)} where={cg.run.workflow_name} canAnswer={canRun} busy={gateBusy} error={gateError} onanswer={(a, c, o) => answer(cg.gate.id, a, c, o, cg.run.id)} />
+		{/each}
+		{#each unread as u (u.id)}
+			<p class="error" role="status" data-testid="gate-unread">A gate is waiting in {u.name}. <a href={runLink(u.id)}>Open that run</a> to answer it.</p>
 		{/each}
 		{#if run.error}<p class="error" role="alert">{run.error}</p>{/if}
 		{#if Object.keys(run.inputs ?? {}).length > 0}

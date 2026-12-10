@@ -161,28 +161,6 @@ func (q *Queries) CreateProfiledSession(ctx context.Context, arg CreateProfiledS
 	return i, err
 }
 
-const enqueueWorkflowApprovalNeeded = `-- name: EnqueueWorkflowApprovalNeeded :one
-INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
-SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, $1::jsonb, now()
-FROM workflow_runs r JOIN projects p ON p.id = r.project_id
-WHERE r.id = $2
-RETURNING id
-`
-
-type EnqueueWorkflowApprovalNeededParams struct {
-	Payload []byte
-	RunID   pgtype.UUID
-}
-
-// The integration outbox row of a gate reached (IMM-3179): the run's project's
-// organization is the row's. The payload carries ids and short labels only.
-func (q *Queries) EnqueueWorkflowApprovalNeeded(ctx context.Context, arg EnqueueWorkflowApprovalNeededParams) (int64, error) {
-	row := q.db.QueryRow(ctx, enqueueWorkflowApprovalNeeded, arg.Payload, arg.RunID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
 const finishWorkflowRun = `-- name: FinishWorkflowRun :execrows
 UPDATE workflow_runs SET status = $1::text, error = $2, output = $3::jsonb, finished_at = now(), updated_at = now()
 WHERE id = $4 AND status IN ('pending', 'running', 'waiting') AND $1::text IN ('finished', 'failed')
@@ -444,11 +422,19 @@ func (q *Queries) InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSe
 }
 
 const insertWaitingWorkflowRunStep = `-- name: InsertWaitingWorkflowRunStep :one
-INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, request, started_at, branch, step_kind)
-SELECT $1, r.id, $2, $3, $4, 'waiting', $5::jsonb, now(), $6, 'approval'
-FROM workflow_runs r WHERE r.id = $7 AND r.status IN ('pending', 'running', 'waiting')
-ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
+WITH gate AS (
+    INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, request, started_at, branch, step_kind)
+    SELECT $1, r.id, $2, $3, $4, 'waiting', $5::jsonb, now(), $6, 'approval'
+    FROM workflow_runs r WHERE r.id = $7 AND r.status IN ('pending', 'running', 'waiting')
+    ON CONFLICT (run_id, seq) DO NOTHING
+    RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
+), queued AS (
+    INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
+    SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, $8::jsonb, now()
+    FROM gate g JOIN workflow_runs r ON r.id = g.run_id JOIN projects p ON p.id = r.project_id
+    RETURNING id
+)
+SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at FROM gate
 `
 
 type InsertWaitingWorkflowRunStepParams struct {
@@ -459,13 +445,39 @@ type InsertWaitingWorkflowRunStepParams struct {
 	Request  []byte
 	Branch   string
 	RunID    pgtype.UUID
+	Payload  []byte
+}
+
+type InsertWaitingWorkflowRunStepRow struct {
+	ID         pgtype.UUID
+	RunID      pgtype.UUID
+	Seq        int32
+	StepID     pgtype.UUID
+	StepName   string
+	Status     string
+	AnswerID   pgtype.UUID
+	Answer     string
+	Output     []byte
+	SessionID  pgtype.UUID
+	Error      string
+	CreatedAt  pgtype.Timestamptz
+	StartedAt  pgtype.Timestamptz
+	FinishedAt pgtype.Timestamptz
+	Branch     string
+	StepKind   string
+	Request    []byte
+	AnsweredBy string
+	AnsweredAt pgtype.Timestamptz
 }
 
 // An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
 // and the request the person sees, rendered now so a restart or a later edit
 // changes nothing. Same rules as InsertWorkflowRunStep for the open run and the
-// repeated seq.
-func (q *Queries) InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWaitingWorkflowRunStepParams) (WorkflowRunStep, error) {
+// repeated seq. The integration outbox row of the gate (the run's project's
+// organization is the row's; the payload carries ids and short labels only) is
+// written by the same statement, so the gate and its notification land together
+// or not at all, and a repeat that inserts no gate queues no second row.
+func (q *Queries) InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWaitingWorkflowRunStepParams) (InsertWaitingWorkflowRunStepRow, error) {
 	row := q.db.QueryRow(ctx, insertWaitingWorkflowRunStep,
 		arg.ID,
 		arg.Seq,
@@ -474,8 +486,9 @@ func (q *Queries) InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWa
 		arg.Request,
 		arg.Branch,
 		arg.RunID,
+		arg.Payload,
 	)
-	var i WorkflowRunStep
+	var i InsertWaitingWorkflowRunStepRow
 	err := row.Scan(
 		&i.ID,
 		&i.RunID,

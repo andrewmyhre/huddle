@@ -52,6 +52,14 @@ describe('gate state and editor helpers', () => {
 		expect(stateLabel.waiting).toBe('Waiting for approval');
 	});
 
+	it('derives a sub-workflow step as waiting while its child waits at a gate', () => {
+		const snapshot = { steps: [{ id: 's1', kind: 'sub_workflow' }], links: [] } as never;
+		const steps = [{ id: 'e1', step_id: 's1', status: 'running' }] as never;
+		const children = [{ parent_step_execution_id: 'e1', status: 'waiting' }];
+		expect(deriveRunGraph({ status: 'waiting', snapshot, steps, children }).steps.s1.state).toBe('waiting');
+		expect(deriveRunGraph({ status: 'running', snapshot, steps, children: [{ parent_step_execution_id: 'e1', status: 'running' }] }).steps.s1.state).toBe('running');
+	});
+
 	it('offers earlier outputs and starts a gate with answers', () => {
 		const opts = showOutputOptions([{ id: 'b', name: 'Build', output_fields: [{ name: 'url', label: 'URL', type: 'text' }] } as never, { id: 'g', name: 'Gate' } as never], 'g');
 		expect(opts.map((o) => o.path)).toEqual(['steps.build.output', 'steps.build.output.url']);

@@ -474,9 +474,6 @@ type Querier interface {
 	// sessions_status_outbox trigger, in the status write's own transaction). Call
 	// it on the same transaction as the change it reports.
 	EnqueueIntegrationOutbox(ctx context.Context, arg EnqueueIntegrationOutboxParams) (IntegrationOutbox, error)
-	// The integration outbox row of a gate reached (IMM-3179): the run's project's
-	// organization is the row's. The payload carries ids and short labels only.
-	EnqueueWorkflowApprovalNeeded(ctx context.Context, arg EnqueueWorkflowApprovalNeededParams) (int64, error)
 	// Creates the reserved install organization on the first install provider
 	// (IMM-2727; migration 000037 leaves the row out). Idempotent on the fixed
 	// id; a different organization already holding the slug fails the insert.
@@ -848,8 +845,11 @@ type Querier interface {
 	// An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
 	// and the request the person sees, rendered now so a restart or a later edit
 	// changes nothing. Same rules as InsertWorkflowRunStep for the open run and the
-	// repeated seq.
-	InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWaitingWorkflowRunStepParams) (WorkflowRunStep, error)
+	// repeated seq. The integration outbox row of the gate (the run's project's
+	// organization is the row's; the payload carries ids and short labels only) is
+	// written by the same statement, so the gate and its notification land together
+	// or not at all, and a repeat that inserts no gate queues no second row.
+	InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWaitingWorkflowRunStepParams) (InsertWaitingWorkflowRunStepRow, error)
 	// A second workflow of the same name (ignoring case) in the organization is a
 	// unique violation.
 	InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) (Workflow, error)

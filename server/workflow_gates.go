@@ -213,7 +213,6 @@ func gateWarnings(steps []graphStep) []GraphWarning {
 type gateStore interface {
 	MarkWorkflowRunWaiting(ctx context.Context, id pgtype.UUID) (int64, error)
 	InsertWaitingWorkflowRunStep(ctx context.Context, arg sqlc.InsertWaitingWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
-	EnqueueWorkflowApprovalNeeded(ctx context.Context, arg sqlc.EnqueueWorkflowApprovalNeededParams) (int64, error)
 }
 
 // gateRequest is what a person sees at a gate, rendered when it is reached and
@@ -235,8 +234,15 @@ type gateShownItem struct {
 // Answered wakes the walk of run: an answer was written to one of its gates.
 // The send never blocks; a poll covers a lost one.
 func (e *WorkflowEngine) Answered(_ context.Context, run pgtype.UUID) {
+	// Only a run walked on this server has an entry: another server's run finds its answer by polling.
+	e.mu.Lock()
+	c := e.wakes[run]
+	e.mu.Unlock()
+	if c == nil {
+		return
+	}
 	select {
-	case e.wakeFor(run) <- struct{}{}:
+	case c <- struct{}{}:
 	default:
 	}
 }
@@ -425,26 +431,23 @@ func (w *runWalk) beginGate(ctx context.Context, b *runBranch) error {
 	if err != nil {
 		return err
 	}
+	payload, _ := json.Marshal(map[string]any{
+		"run_id": uuidString(w.run.ID), "project_id": uuidString(w.run.ProjectID), "workflow": w.snap.Name,
+		"step": step.Name, "step_execution_id": uuidString(id), "message": cutRunes(req.Message, maxGateMessagePayload),
+	})
+	// The gate and its outbox row are one statement.
 	row, err := gs.InsertWaitingWorkflowRunStep(ctx, sqlc.InsertWaitingWorkflowRunStepParams{
-		ID: id, RunID: w.run.ID, Seq: w.count, StepID: stepID, StepName: step.Name, Request: body, Branch: b.path})
+		ID: id, RunID: w.run.ID, Seq: w.count, StepID: stepID, StepName: step.Name, Request: body, Branch: b.path, Payload: payload})
 	if err != nil {
 		return e.insertLost(ctx, w.run.ID, err, "store the approval gate")
 	}
 	w.count++
 	b.state, b.exec = brGate, &row
-	// Tell the person: the notice in the session before the gate, and the
-	// outbox row an integration may deliver. Neither stops the gate.
+	// Tell the person in the session before the gate; the outbox row is written with the gate.
 	e.notice(ctx, w.sessionBefore(b), SessionNotice{
 		Code: NoticeWorkflowApprovalNeeded, Text: "Waiting for approval: " + step.Name,
 		Workflow: &WorkflowNotice{Workflow: w.snap.Name, Step: step.Name, Message: cutRunes(req.Message, maxNoticeMessage), Branch: b.path},
 	})
-	payload, _ := json.Marshal(map[string]any{
-		"run_id": uuidString(w.run.ID), "project_id": uuidString(w.run.ProjectID), "workflow": w.snap.Name,
-		"step": step.Name, "step_execution_id": uuidString(row.ID), "message": cutRunes(req.Message, maxGateMessagePayload),
-	})
-	if _, err := gs.EnqueueWorkflowApprovalNeeded(ctx, sqlc.EnqueueWorkflowApprovalNeededParams{RunID: w.run.ID, Payload: payload}); err != nil {
-		e.log.Warn("workflow run: the approval notification could not be queued", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
-	}
 	return nil
 }
 
@@ -570,7 +573,7 @@ func gateOutput(fields []OutputField, label, comment string, given map[string]an
 	sort.Strings(names)
 	for _, k := range names {
 		if !declared[k] {
-			return nil, fmt.Errorf("output: %s is not a field this gate declares", quote(k))
+			return nil, fmt.Errorf("%s is not a field this gate asks for", quote(k))
 		}
 	}
 	obj := map[string]json.RawMessage{}
@@ -589,7 +592,13 @@ func gateOutput(fields []OutputField, label, comment string, given map[string]an
 	in, _ := json.Marshal(map[string]any{"output": obj})
 	cleaned, err := validateOutput(fields, in)
 	if err != nil {
-		return nil, err
+		// validateOutput speaks of an agent's reply; this is a person's answer.
+		msg := err.Error()
+		for _, f := range fields {
+			msg = strings.ReplaceAll(msg, "output field `"+f.Name+"`", "Field "+quote(f.Label))
+			msg = strings.ReplaceAll(msg, "`"+f.Name+"`", quote(f.Label))
+		}
+		return nil, errors.New(msg)
 	}
 	var top struct {
 		Output map[string]json.RawMessage `json:"output"`
