@@ -309,6 +309,11 @@
 			case 'question_asked':
 			case 'question_answered':
 				return 'user';
+			// The launch audit (IMM-3183): a volume mount reads like a clone
+			// that succeeded; a failed clone is made an error at the row.
+			case 'repo_clone':
+			case 'volume_mount':
+				return 'other';
 			default:
 				return 'other';
 		}

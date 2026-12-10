@@ -2,20 +2,26 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 
+	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"github.com/andrewmyhre/huddle/integrations"
 )
 
 // IMM-3182: a session lists its volume mounts at its start, one volume_mount
 // event per mount per run, and the harness is told them in
-// HUDDLE_VOLUME_MOUNTS. With no volumes, neither.
+// HUDDLE_VOLUME_MOUNTS. With no volumes, neither. Each event names its run
+// (IMM-3183), and a resumed run with no mounts stores a marker so the view
+// stops showing the earlier run's mounts.
 // Kills: not recording at the first Hello (no events); recording at every
-// Hello or not once per run (count after a resume); not setting the env, or
-// setting it with no mounts (env assertions).
+// Hello, a reconnect's included (count after the second Hello of one run,
+// IMM-3183); not once per run (count after a resume); a missing or wrong run
+// (exact bodies); no marker for a resume with no mounts (marker assertion);
+// not setting the env, or setting it with no mounts (env assertions).
 func TestVolumeMountEventsAreStoredOncePerRun(t *testing.T) {
 	t.Parallel()
 	rig := newConvAPIRig(t, nil)
@@ -28,14 +34,23 @@ func TestVolumeMountEventsAreStoredOncePerRun(t *testing.T) {
 	c := rig.create(t, "hi")
 	rig.waitTurns(t, c.ID, 1)
 	waitUntil(t, "the mount events", func() bool { return strings.Count(rig.db.everything(), `"volume_mount":{`) == 2 })
+	gen := rig.storedRow(c.ID).Generation
 	all := rig.db.everything()
 	for _, want := range []string{
-		`{"volume_mount":{"name":"data","path":"/mnt/data","read_only":false}}`,
-		`{"volume_mount":{"name":"cache","path":"/mnt/cache","read_only":true}}`,
+		fmt.Sprintf(`{"volume_mount":{"name":"data","path":"/mnt/data","read_only":false,"run":%d}}`, gen),
+		fmt.Sprintf(`{"volume_mount":{"name":"cache","path":"/mnt/cache","read_only":true,"run":%d}}`, gen),
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("stored events lack %s", want)
 		}
+	}
+	// A second Hello in the same run is a reconnect (IMM-3183): it is
+	// stored, but lists no mounts again.
+	hellos := strings.Count(all, `"hello":{`)
+	rig.launcher.all()[0].send(&harnessv1.FromHarness{Msg: &harnessv1.FromHarness_Hello{Hello: &harnessv1.Hello{HarnessId: "reconnect", HarnessKind: LabHarnessClaude, HarnessVersion: "1"}}})
+	waitUntil(t, "the reconnect's Hello", func() bool { return strings.Count(rig.db.everything(), `"hello":{`) > hellos })
+	if n := strings.Count(rig.db.everything(), `"volume_mount":{`); n != 2 {
+		t.Errorf("%d mount events after a reconnect, want 2", n)
 	}
 	// A resume is a new run and lists them again.
 	rig.endIdle(t, c.ID, 0)
@@ -44,6 +59,22 @@ func TestVolumeMountEventsAreStoredOncePerRun(t *testing.T) {
 	}
 	rig.waitTurns(t, c.ID, 2)
 	waitUntil(t, "the resume's mount events", func() bool { return strings.Count(rig.db.everything(), `"volume_mount":{`) == 4 })
+	if gen2 := rig.storedRow(c.ID).Generation; gen2 == gen || !strings.Contains(rig.db.everything(), fmt.Sprintf(`"read_only":false,"run":%d}`, gen2)) {
+		t.Errorf("the resume's events do not name its run %d", gen2)
+	}
+	// A resume whose volumes were unlinked stores the marker of its run.
+	stub.set(nil, nil)
+	rig.endIdle(t, c.ID, 0)
+	if rec := rig.send(t, c.ID, "once more"); rec.Code != http.StatusAccepted {
+		t.Fatalf("resume = %d: %s", rec.Code, rec.Body)
+	}
+	rig.waitTurns(t, c.ID, 3)
+	gen3 := rig.storedRow(c.ID).Generation
+	marker := fmt.Sprintf(`{"volume_mount":{"run":%d}}`, gen3)
+	waitUntil(t, "the marker of a run with no mounts", func() bool { return strings.Contains(rig.db.everything(), marker) })
+	if n := strings.Count(rig.db.everything(), `"volume_mount":{`); n != 5 {
+		t.Errorf("%d mount events after a resume with none, want 5", n)
+	}
 
 	env := rig.launcher.all()[0].spec.Env[VolumeMountsEnv]
 	var got []VolumeMountEvent
@@ -67,7 +98,8 @@ func TestVolumeMountEventsAreStoredOncePerRun(t *testing.T) {
 	}
 }
 
-// Kills: keeping a mount with no name or a path outside /mnt/ (assertion);
+// Kills: keeping a mount with no name, a path outside /mnt/, or a path that
+// is not one folder under /mnt/ (nested, dot first, IMM-3183) (assertion);
 // not cleaning control characters (assertion); a project secret named
 // HUDDLE_VOLUME_MOUNTS surviving a launch with no mounts (assertion).
 func TestVolumeMountEventsSkipMalformedMounts(t *testing.T) {
@@ -78,6 +110,9 @@ func TestVolumeMountEventsSkipMalformedMounts(t *testing.T) {
 		{Name: "etc", Path: "/etc"},
 		{Name: "root", Path: "/mnt/"},
 		{Name: "up", Path: "/mnt/../etc"},
+		{Name: "nested", Path: "/mnt/data/sub"},
+		{Name: "dot", Path: "/mnt/.hidden"},
+		{Name: "dots", Path: "/mnt/a..b"},
 		{Name: "a\nb", Path: "/mnt/ab", ReadOnly: true},
 	}, nil)
 	want := []VolumeMountEvent{{Name: "ok", Path: "/mnt/ok"}, {Name: "a b", Path: "/mnt/ab", ReadOnly: true}}
@@ -88,5 +123,10 @@ func TestVolumeMountEventsSkipMalformedMounts(t *testing.T) {
 	applyVolumeMounts(env, nil)
 	if v, ok := env[VolumeMountsEnv]; ok {
 		t.Errorf("%s = %q with no mounts, want unset", VolumeMountsEnv, v)
+	}
+	// The env takes the same rule (IMM-3183): a nested path is not passed on.
+	applyVolumeMounts(env, []integrations.Mount{{Name: "nested", Path: "/mnt/data/sub"}})
+	if v, ok := env[VolumeMountsEnv]; ok {
+		t.Errorf("%s = %q for a nested path, want unset", VolumeMountsEnv, v)
 	}
 }

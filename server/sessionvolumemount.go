@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/andrewmyhre/huddle/integrations"
@@ -24,6 +25,10 @@ const VolumeMountsEnv = "HUDDLE_VOLUME_MOUNTS"
 // volumeMountRoot is where project volumes are mounted (/mnt/<name>).
 const volumeMountRoot = "/mnt/"
 
+// volumeMountFolder is the one folder under /mnt/ a mount may name, the
+// harness's rule (IMM-3183): no nesting, no dot first, no "..".
+var volumeMountFolder = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+
 const (
 	maxVolumeMountText = 200
 	// maxVolumeMountEvents bounds the events one run stores.
@@ -36,10 +41,28 @@ type VolumeMountEvent struct {
 	Name     string `json:"name"`
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"read_only"`
+	// Run is the session generation of the run that stored the event
+	// (IMM-3183), so the session view shows only the latest run's mounts.
+	// It is not in VolumeMountsEnv.
+	Run int64 `json:"run,omitempty"`
+}
+
+// volumeMountRunMarker is the body a resumed run with no mounts stores
+// (IMM-3183): {"volume_mount": {"run": N}}, no name, so the session view
+// knows a newer run mounts nothing and stops showing the earlier rows.
+type volumeMountRunMarker struct {
+	Run int64 `json:"run"`
+}
+
+// validVolumeMountPath reports whether path is /mnt/<folder>, one folder
+// that volumeMountFolder allows (IMM-3183), as the harness requires.
+func validVolumeMountPath(path string) bool {
+	folder, ok := strings.CutPrefix(path, volumeMountRoot)
+	return ok && volumeMountFolder.MatchString(folder) && !strings.Contains(folder, "..")
 }
 
 // volumeMountEvents are the mounts as events (IMM-3182): a mount with no name,
-// or a path outside /mnt/, is skipped.
+// or a path that is not /mnt/<folder> (IMM-3183), is skipped.
 func volumeMountEvents(mounts []integrations.Mount, scrub func(string) string) []VolumeMountEvent {
 	var out []VolumeMountEvent
 	for _, m := range mounts {
@@ -48,7 +71,7 @@ func volumeMountEvents(mounts []integrations.Mount, scrub func(string) string) [
 			Path:     cleanRepoCloneText(m.Path, maxVolumeMountText, scrub),
 			ReadOnly: m.ReadOnly,
 		}
-		if ev.Name == "" || !strings.HasPrefix(ev.Path, volumeMountRoot) || len(ev.Path) == len(volumeMountRoot) || strings.Contains(ev.Path, "..") {
+		if ev.Name == "" || !validVolumeMountPath(ev.Path) {
 			continue
 		}
 		out = append(out, ev)
@@ -74,20 +97,31 @@ func applyVolumeMounts(env map[string]string, mounts []integrations.Mount) {
 }
 
 // recordVolumeMounts stores one volume_mount event per mount of the run
-// (IMM-3182). The run calls it once, at its first Hello.
+// (IMM-3182). The run calls it once, at its first Hello. Each event carries
+// the run's generation (IMM-3183); a resumed run with no mounts stores one
+// marker instead, so the earlier run's mounts stop showing. A first run with
+// none stores nothing: there is nothing earlier to hide.
 func (r *sessionRun) recordVolumeMounts() {
 	evs := volumeMountEvents(r.mountList, r.scrub.text)
-	if len(evs) == 0 {
+	var bodies [][]byte
+	for _, ev := range evs {
+		ev.Run = r.gen
+		if body, err := json.Marshal(map[string]VolumeMountEvent{"volume_mount": ev}); err == nil {
+			bodies = append(bodies, body)
+		}
+	}
+	if len(evs) == 0 && r.resumedFrom != "" {
+		if body, err := json.Marshal(map[string]volumeMountRunMarker{"volume_mount": {Run: r.gen}}); err == nil {
+			bodies = append(bodies, body)
+		}
+	}
+	if len(bodies) == 0 {
 		return
 	}
 	now := r.c.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, ev := range evs {
-		body, err := json.Marshal(map[string]VolumeMountEvent{"volume_mount": ev})
-		if err != nil {
-			continue
-		}
+	for _, body := range bodies {
 		r.seq++
 		r.pending = append(r.pending, sessionEvent{seq: r.seq, receivedAt: now, kind: volumeMountEventKind, event: body})
 	}

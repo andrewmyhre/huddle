@@ -258,6 +258,30 @@ describe('sessionStream lists the volume mounts at the start (IMM-3182)', () => 
 		expect(entries.slice(0, 2).every((e) => e.type === 'volume_mount')).toBe(true);
 	});
 
+	it('shows only the latest run of mounts, so an unlinked volume is gone (IMM-3183)', () => {
+		const entries = sessionStream(
+			[msg],
+			[
+				mount(1, '2026-12-04T00:00:01Z', { name: 'data', path: '/mnt/data', read_only: false, run: 1 }),
+				mount(2, '2026-12-04T00:00:01Z', { name: 'old', path: '/mnt/old', read_only: false, run: 1 }),
+				mount(5, '2026-12-04T00:00:09Z', { name: 'data', path: '/mnt/data', read_only: true, run: 2 })
+			]
+		);
+		expect(entries.filter((e) => e.type === 'volume_mount').map((e) => e.detail)).toEqual(['Mounted volume data at /mnt/data (read-only)']);
+	});
+
+	it('shows no mount when the latest run mounts none, by its marker (IMM-3183)', () => {
+		const entries = sessionStream(
+			[msg],
+			[
+				mount(1, '2026-12-04T00:00:01Z', { name: 'data', path: '/mnt/data', read_only: false, run: 1 }),
+				mount(4, '2026-12-04T00:00:09Z', { run: 2 })
+			]
+		);
+		expect(entries.some((e) => e.type === 'volume_mount')).toBe(false);
+		expect(entries.map((e) => e.type)).toEqual(['user']);
+	});
+
 	it('has no mount line when the session mounts no volume', () => {
 		const entries = sessionStream([msg], [clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' })]);
 		expect(entries.some((e) => e.type === 'volume_mount')).toBe(false);
