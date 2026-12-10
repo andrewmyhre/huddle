@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RepoOutcome } from './repoClone.js';
+import type { VolumeMount } from './volumeMounts.js';
 import type { SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { create } from '@bufbuild/protobuf';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -3401,6 +3402,39 @@ describe('the session skills plugin (IMM-2879)', () => {
     runner.start();
     expect(fake.calls[0].options.plugins).toBeUndefined();
     await runner.stop();
+  });
+
+  describe('project volume mounts (IMM-3182)', () => {
+    type Sys = { append?: string } | string | undefined;
+    const mounts: VolumeMount[] = [
+      { name: 'a', path: '/mnt/a', readOnly: false },
+      { name: 'b', path: '/mnt/b', readOnly: true },
+    ];
+    const make = (opts: Omit<RunnerOptions, 'cwd'>, ms: VolumeMount[], repos: RepoOutcome[] = []) => {
+      const fake = fakeQuery();
+      const runner = new Runner(makeMapper(), { cwd: '/work', model: 'test-model', ...opts }, () => undefined, fake.queryFn);
+      runner.setRepos(repos);
+      runner.setVolumeMounts(ms);
+      runner.start();
+      return fake.calls[0].options as { systemPrompt?: Sys };
+    };
+    const line = 'Project volumes are mounted: /mnt/a, /mnt/b (read-only). They persist across sessions of the project. See session.md.';
+
+    it('names the mounts after the repositories line in the appended prompt', () => {
+      const o = make({ instructions: 'Reply in French.' }, mounts, [{ repository: 'o/r', path: '/repos/r', status: 'cloned', reason: '' }]);
+      expect((o.systemPrompt as { append: string }).append).toBe(
+        `Reply in French.\n\nLinked GitHub repositories are cloned under /repos: /repos/r. See session.md.\n\n${line}`,
+      );
+    });
+
+    it('adds the line after a profile prompt too', () => {
+      expect(make({ profile: 'coder', profilePrompt: 'PROFILE' }, mounts).systemPrompt).toBe(`PROFILE\n\n${line}`);
+    });
+
+    it('adds no line when nothing is mounted', () => {
+      expect(make({}, []).systemPrompt).toBeUndefined();
+      expect(make({ profile: 'coder', profilePrompt: 'PROFILE' }, []).systemPrompt).toBe('PROFILE');
+    });
   });
 
   describe('linked repositories (IMM-3051)', () => {

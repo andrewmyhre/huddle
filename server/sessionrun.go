@@ -23,6 +23,7 @@ import (
 	harnessv1 "github.com/andrewmyhre/huddle/harness/gen/harnessv1"
 	"github.com/andrewmyhre/huddle/harness/hub"
 	"github.com/andrewmyhre/huddle/harness/runtime"
+	"github.com/andrewmyhre/huddle/integrations"
 	"github.com/andrewmyhre/huddle/settings"
 	"github.com/andrewmyhre/huddle/skills"
 	"github.com/andrewmyhre/huddle/volumes"
@@ -781,6 +782,9 @@ type sessionRun struct {
 	// cloneList are the repositories the launch asked the harness to clone
 	// (IMM-3052), for the notice when its Hello does not say it clones.
 	cloneList []RepoClone
+	// mountList are the project volumes the run's pod mounts (IMM-3182),
+	// stored as volume_mount events at the run's first Hello.
+	mountList []integrations.Mount
 	// heldRules are the project rules the harness last took (IMM-2580), under rulesMu.
 	heldRules []storedRule
 	rulesMu   sync.Mutex
@@ -1242,6 +1246,8 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 	// The scoped GitHub token (IMM-3004), after the project's secrets so its
 	// names win, and redacted and scrubbed like one.
 	ghNames, ghValues := p.github.apply(env)
+	// The project's volume mounts, for the harness's system prompt (IMM-3182).
+	applyVolumeMounts(env, p.mounts)
 	names, values := projectSecretsDelivered(p.projectEnv, env)
 	names, values = append(names, ghNames...), append(values, ghValues...)
 	if len(names) > 0 {
@@ -1393,6 +1399,7 @@ func (c *sessionRunner) launchSession(row sqlc.Session, p labPlan, first string,
 		integ:          integrationInputsOf(p),
 		cloneRoots:     cloneRootsOf(p.github.clones),
 		cloneList:      p.github.clones,
+		mountList:      p.mounts,
 		factsDoc:       launchDoc,
 		mcpOwner:       p.mcpOwner,
 		subscription:   p.subscription, subscriptionOwner: p.subscriptionOwner,
@@ -1959,6 +1966,9 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 			if n := repoClonesUnsupportedNotice(r.cloneList, m.GetHello()); n != nil {
 				r.notice(*n)
 			}
+			// The pod is up with its volumes: list them at the start of
+			// the session (IMM-3182), once per run like the clones.
+			r.recordVolumeMounts()
 			helloed, helloWait = true, nil
 			_ = pump()
 		}

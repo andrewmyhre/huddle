@@ -573,7 +573,7 @@
 						</span>
 					{:else}
 						<!-- A server notice is the whole explanation (an image that would not start, IMM-2484): it wraps, never cut to one line. -->
-						<span class="detail" class:failed={x.result?.failed} class:wrap={x.type === 'notice' || x.type === 'repo_clone'} title={x.detail}>{x.detail}</span>
+						<span class="detail" class:failed={x.result?.failed} class:wrap={x.type === 'notice' || x.type === 'repo_clone' || x.type === 'volume_mount'} title={x.detail}>{x.detail}</span>
 					{/if}
 					{#if x.fresh}
 						<span class="turn" title="This message's turn saw none of the earlier turns">fresh</span>
