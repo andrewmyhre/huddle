@@ -798,3 +798,21 @@ func TestWorkflowEngineDeclaredOutputs(t *testing.T) {
 		eq(t, f.trail(id), []string{"Split:failed:"})
 	}
 }
+
+// A prompt reads a declared output field of an earlier step with
+// {{steps.<step>.output.<field>}} (IMM-3178): a string as it is, a list as JSON, a
+// path that leads nowhere as nothing, and a value is not expanded again.
+func TestWorkflowEnginePromptReadsEarlierStepFields(t *testing.T) {
+	t.Parallel()
+	prior := []sqlc.WorkflowRunStep{
+		{StepName: "Assess size", Status: RunFinished, Answer: "Split", Output: []byte(`{"answer":"Split","output":{"summary":"two parts {{name}}","ids":["a","b"]}}`)},
+		{StepName: "Running", Status: RunRunning, Output: []byte(`{"output":{"x":"no"}}`)},
+	}
+	declared := []WorkflowDeclaredInput{{Name: "name"}}
+	step := &RunSnapshotStep{Prompt: "{{name}}: {{ steps.assess_size.output.summary }} {{steps.assess_size.output.ids}} [{{steps.assess_size.output.gone}}] [{{steps.running.output.x}}] {{steps.assess_size.answer}} {{nope}}"}
+	got := buildStepPrompt(step, map[string]string{"name": "N"}, declared, prior)
+	want := `N: two parts {{name}} ["a","b"] [] [] Split {{nope}}`
+	if !strings.HasPrefix(got, want) {
+		t.Fatalf("got %q, want prefix %q", got, want)
+	}
+}

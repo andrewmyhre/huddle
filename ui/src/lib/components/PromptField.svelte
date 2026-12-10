@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import ValuePicker from './ValuePicker.svelte';
+	import { suggestionsOf, templateOf, type ValueOption } from '$lib/workflowValues';
 	import { applySuggestion, filterSuggestions, findOpenPlaceholder, unknownPlaceholders, type OpenPlaceholder, type PromptSuggestion } from '$lib/promptPlaceholders';
 
 	/**
@@ -9,16 +11,23 @@
 	 *
 	 * An ARIA combobox on the textarea: `aria-autocomplete="list"`, `aria-controls` the listbox and
 	 * `aria-activedescendant` the highlighted option, so focus stays in the text. The list sits under the field.
+	 *
+	 * `values` (IMM-3178) is what is available at the step, from `availableValues`. It feeds the `{{` list and an
+	 * "Insert value" menu under the field, which puts the chosen `{{...}}` at the caret, so a value is picked and
+	 * never typed. `suggestions` still works alone for a caller with a plain list.
 	 */
 	let {
 		id,
 		value = $bindable(''),
-		suggestions = [],
+		suggestions: given,
+		values,
 		rows = 5,
 		maxlength,
 		disabled = false
-	}: { id: string; value?: string; suggestions?: PromptSuggestion[]; rows?: number; maxlength?: number; disabled?: boolean } = $props();
+	}: { id: string; value?: string; suggestions?: PromptSuggestion[]; values?: ValueOption[]; rows?: number; maxlength?: number; disabled?: boolean } = $props();
 
+	const suggestions = $derived(given ?? suggestionsOf(values ?? []));
+	let focused = false;
 	let area: HTMLTextAreaElement | undefined = $state();
 	let span = $state<OpenPlaceholder | null>(null);
 	let active = $state(0);
@@ -57,6 +66,21 @@
 		area.dispatchEvent(new Event('input', { bubbles: true }));
 		await tick();
 		area.setSelectionRange(next.caret, next.caret);
+	}
+
+	/** Writes `{{path}}` over the selection (or at the end when the field was never focused) and puts the caret after it. */
+	async function insert(o: ValueOption) {
+		if (!area) return;
+		const text = templateOf(o);
+		// Where the caret was when the field lost focus; at the end if it was never focused.
+		const from = focused ? area.selectionStart : area.value.length;
+		const to = focused ? area.selectionEnd : area.value.length;
+		if (maxlength !== undefined && area.value.length - (to - from) + text.length > maxlength) return;
+		area.setRangeText(text, from, to, 'end');
+		area.dispatchEvent(new Event('input', { bubbles: true }));
+		await tick();
+		area.focus();
+		area.setSelectionRange(from + text.length, from + text.length);
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -100,6 +124,7 @@
 			if (e.key !== 'Escape') track(false);
 		}}
 		{onkeydown}
+		onfocus={() => (focused = true)}
 		onblur={() => (span = null)}
 	></textarea>
 	<ul id={listID} class="suggestions" role="listbox" aria-label="Variables" hidden={!open}>
@@ -121,6 +146,9 @@
 			{/each}
 		{/if}
 	</ul>
+	{#if values !== undefined}
+		<ValuePicker id="{id}-insert" mode="insert" options={values} {disabled} placeholder="Insert value…" label="Insert value" onpick={insert} />
+	{/if}
 	<p class="sr-only" role="status">{open ? `${matches.length} ${matches.length === 1 ? 'variable' : 'variables'} available` : ''}</p>
 	{#if unknown.length > 0}
 		<p class="warning" id={warnID}>

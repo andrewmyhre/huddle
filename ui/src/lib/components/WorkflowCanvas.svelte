@@ -5,7 +5,7 @@
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepAnswer, type StepKind, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
-	import { ADDABLE_KINDS, DEFAULT_GATE_ANSWERS, kindLabel, kindOf, listPathOptions, referenceSuggestions, showOutputOptions } from '$lib/workflowKinds';
+	import { ADDABLE_KINDS, DEFAULT_GATE_ANSWERS, kindLabel, kindOf, showOutputOptions } from '$lib/workflowKinds';
 	import StepShowOutputs from './StepShowOutputs.svelte';
 	import { linksOfOutput, planTargets, targetValues } from '$lib/workflowLinkPlan';
 	import LinkTargetsPicker from './LinkTargetsPicker.svelte';
@@ -22,7 +22,7 @@
 	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import ResourceLimitsFields from './ResourceLimitsFields.svelte';
 	import PromptField from './PromptField.svelte';
-	import { promptSuggestions } from '$lib/promptPlaceholders';
+	import { availableValues } from '$lib/workflowValues';
 	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 	import WorkflowFlowBridge, { type FlowApi } from './WorkflowFlowBridge.svelte';
 	import WorkflowGroupNode from './WorkflowGroupNode.svelte';
@@ -102,6 +102,8 @@
 	const linkOf = (stepID: string, answerID: string | null) => linksOf(stepID, answerID)[0];
 	/** The organization's workflows, for the target picker of a sub-workflow or for-each step. */
 	let workflows: Workflow[] = $state([]);
+	/** What the step being edited can use: the inputs and the fields of the steps that can run before it. */
+	const valuesAt = (id: string) => availableValues({ steps, links, workflows, inputs, selfID: id });
 	const calleeName = (s: WorkflowStep) => (s.call_workflow_id ? workflows.find((w) => w.id === s.call_workflow_id)?.name : undefined);
 
 	// ---- groups (IMM-3170) -------------------------------------------------------------------------------------------
@@ -1103,7 +1105,7 @@
 	{#if promptFor}
 		{@const gate = promptFor.kind === 'approval'}
 		<ConfirmDialog title="{gate ? 'Gate' : 'Prompt'} of {promptFor.name}" confirmLabel={gate ? 'Save gate' : 'Save prompt'} busyLabel="Saving…" danger={false} {busy} oncancel={() => (promptFor = null)} onconfirm={savePrompt}>
-			<div class="field"><label for="graph-prompt">{gate ? 'Message' : 'Prompt'}</label><PromptField id="graph-prompt" rows={12} maxlength={20000} bind:value={promptText} suggestions={gate ? referenceSuggestions(inputs, steps, promptFor.id) : promptSuggestions(inputs)} /></div>
+			<div class="field"><label for="graph-prompt">{gate ? 'Message' : 'Prompt'}</label><PromptField id="graph-prompt" rows={12} maxlength={20000} bind:value={promptText} values={valuesAt(promptFor.id)} /></div>
 			{#if gate}
 				<p class="field-note">What the person reads when the run waits here. Type {'{{'} to put in an input or an earlier step’s result. Its answers are the outputs on the card.</p>
 				<StepShowOutputs idPrefix="graph" bind:value={showText} options={showOutputOptions(steps, promptFor.id)} disabled={busy} />
@@ -1129,7 +1131,7 @@
 	{#if detailsFor}
 		{@const d = detailsFor}
 		<ConfirmDialog title="{kindLabel(kindOf(d))} {d.name}" confirmLabel="Save" busyLabel="Saving…" danger={false} {busy} oncancel={() => (detailsFor = null)} onconfirm={saveDetails}>
-			<WorkflowKindFields idPrefix="graph-call" kind={kindOf(d)} {workflows} bind:callID bind:inputMap bind:listPath bind:concurrency suggestions={referenceSuggestions(inputs, steps, d.id)} listOptions={listPathOptions(steps, d.id)} disabled={busy} />
+			<WorkflowKindFields idPrefix="graph-call" kind={kindOf(d)} {workflows} bind:callID bind:inputMap bind:listPath bind:concurrency values={valuesAt(d.id)} disabled={busy} />
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}

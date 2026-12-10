@@ -1,6 +1,4 @@
-import type { PromptSuggestion } from '$lib/promptPlaceholders';
 import type { StepKind, WorkflowStep } from '$lib/api/workflowSteps';
-import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 
 /**
  * The step kinds the editors draw (IMM-3169, ADR 0005 section 4.1). A step with no `kind` (an older run's snapshot,
@@ -45,27 +43,6 @@ export const stepSlug = (name: string): string =>
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '_')
 		.replace(/^_+|_+$/g, '');
-
-/**
- * The seam for IMM-3178 (typed pickers): the values a mapping field or list path may refer to. Today these are text
- * suggestions (the workflow's inputs, then the answer and whole output of every other step); the typed, filtered menus
- * of IMM-3178 replace this one function and the fields that call it, nothing else.
- */
-export function referenceSuggestions(inputs: WorkflowDeclaredInput[] | undefined, steps: Pick<WorkflowStep, 'id' | 'name'>[], selfID?: string): PromptSuggestion[] {
-	const out: PromptSuggestion[] = (inputs ?? []).map((i) => ({ name: i.name, label: i.label, description: i.description || undefined, kind: 'input' }));
-	for (const s of steps) {
-		if (s.id === selfID) continue;
-		const slug = stepSlug(s.name);
-		if (slug === '') continue;
-		out.push({ name: `steps.${slug}.answer`, label: `${s.name}: answer`, kind: 'step' });
-		out.push({ name: `steps.${slug}.output`, label: `${s.name}: output`, kind: 'step' });
-	}
-	return out;
-}
-
-/** Bare list paths (no braces) for a for-each: the output of every other step. */
-export const listPathOptions = (steps: Pick<WorkflowStep, 'id' | 'name'>[], selfID?: string): string[] =>
-	steps.filter((s) => s.id !== selfID && stepSlug(s.name) !== '').map((s) => `steps.${stepSlug(s.name)}.output`);
 
 /** One line saying what a call step does, for its card and the list. */
 export function callSummary(s: Pick<WorkflowStep, 'kind' | 'list_path' | 'concurrency' | 'call_workflow_id'>, calleeName: string | undefined): string {

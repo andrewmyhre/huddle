@@ -752,22 +752,50 @@ func stepSchema(step *RunSnapshotStep) (json.RawMessage, error) {
 
 var placeholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*)\s*\}\}`)
 
+// promptPlaceholder is a placeholder of a prompt: an input name, or a path into
+// an earlier step's stored output, {{steps.<step>.output.<field>}} (IMM-3178).
+var promptPlaceholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*|steps\.[A-Za-z0-9_.-]+)\s*\}\}`)
+
 // substitute replaces each {{name}} of a declared input with its value, the
 // empty string when the run was not given one. In one pass, so a value that
 // itself contains a placeholder is not expanded. A name that is not declared
-// is left as written.
-func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string) string {
+// is left as written. A {{steps.<step>.<path>}} is read from steps (the latest
+// finished execution the step can see, ADR 0005 5.6) by the template resolver
+// and is the empty string when it leads nowhere, as a gate's message does.
+func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string, steps func(slug string) (json.RawMessage, bool)) string {
 	known := make(map[string]bool, len(declared))
 	for _, d := range declared {
 		known[d.Name] = true
 	}
-	return placeholder.ReplaceAllStringFunc(prompt, func(m string) string {
-		name := placeholder.FindStringSubmatch(m)[1]
+	sc := templateScope{Steps: steps}
+	return promptPlaceholder.ReplaceAllStringFunc(prompt, func(m string) string {
+		name := promptPlaceholder.FindStringSubmatch(m)[1]
+		if strings.HasPrefix(name, "steps.") {
+			ref, err := parseListPath(name)
+			if err != nil {
+				return m
+			}
+			return renderValue(sc.resolveRef(ref))
+		}
 		if !known[name] {
 			return m
 		}
 		return values[name]
 	})
+}
+
+// priorSteps reads the stored output of the latest finished execution of the
+// step with that slug among the executions this one can see.
+func priorSteps(prior []sqlc.WorkflowRunStep) func(slug string) (json.RawMessage, bool) {
+	return func(slug string) (json.RawMessage, bool) {
+		for i := len(prior) - 1; i >= 0; i-- {
+			x := prior[i]
+			if x.Status == RunFinished && len(x.Output) > 0 && stepSlugOf(x.StepName) == slug {
+				return json.RawMessage(x.Output), true
+			}
+		}
+		return nil, false
+	}
 }
 
 // buildStepPrompt is the message of a step's session: its prompt with the
@@ -778,7 +806,7 @@ func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared [
 	if step.Skill != "" {
 		fmt.Fprintf(&b, "Use the %q skill for this step.\n\n", step.Skill)
 	}
-	b.WriteString(substitute(step.Prompt, declared, values))
+	b.WriteString(substitute(step.Prompt, declared, values, priorSteps(prior)))
 	if len(prior) > 0 {
 		b.WriteString("\n\n## Earlier steps of this workflow\n")
 		// Newest first against a total budget, so the oldest are dropped

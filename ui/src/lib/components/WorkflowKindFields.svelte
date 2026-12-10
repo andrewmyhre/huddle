@@ -2,15 +2,17 @@
 	import PromptField from './PromptField.svelte';
 	import type { Workflow } from '$lib/api/workflows';
 	import type { StepKind } from '$lib/api/workflowSteps';
-	import type { PromptSuggestion } from '$lib/promptPlaceholders';
+	import ValuePicker from './ValuePicker.svelte';
+	import { itemValues, listValues, type ValueOption } from '$lib/workflowValues';
 	import { CONCURRENCY_MAX, CONCURRENCY_MIN } from '$lib/workflowKinds';
 
 	/**
-	 * The fields of a sub-workflow or for-each step (IMM-3169): the workflow to run (a picker over the organization's
-	 * workflows), one mapping field per input of that workflow, and for a for-each the list and how many items run at
-	 * once (1 to 4). The mapping and list fields are text fields with suggestions for now (the workflow's inputs and
-	 * earlier steps, see `referenceSuggestions`); the typed pickers of IMM-3178 replace the two fields marked SEAM and
-	 * nothing around them. The parent owns the values and sends them.
+	 * The fields of a sub-workflow or for-each step (IMM-3169, IMM-3178): the workflow to run (a picker over the
+	 * organization's workflows), one mapping field per input of that workflow, and for a for-each the list and how
+	 * many items run at once (1 to 4). Nothing is typed as a path: the list is chosen from the list fields of the
+	 * steps that can run before this one, and each input's value is typed with `{{` or inserted from the same menu of
+	 * what is available (the workflow's inputs, earlier steps' fields and answers, and a for-each's item fields).
+	 * `values` comes from `availableValues` at this step; the parent owns the values and sends them.
 	 */
 	let {
 		idPrefix,
@@ -20,8 +22,7 @@
 		inputMap = $bindable({}),
 		listPath = $bindable(''),
 		concurrency = $bindable(1),
-		suggestions = [],
-		listOptions = [],
+		values = [],
 		disabled = false
 	}: {
 		idPrefix: string;
@@ -31,8 +32,8 @@
 		inputMap?: Record<string, string>;
 		listPath?: string;
 		concurrency?: number;
-		suggestions?: PromptSuggestion[];
-		listOptions?: string[];
+		/** What is available at this step: its workflow's inputs and the fields of the steps that can run before it. */
+		values?: ValueOption[];
 		disabled?: boolean;
 	} = $props();
 
@@ -46,7 +47,9 @@
 			.map((name) => ({ name, label: name, required: false, stale: true }));
 		return [...declared, ...stale];
 	});
-	const withItem = $derived<PromptSuggestion[]>(kind === 'for_each' ? [...suggestions, { name: 'item', label: 'The current item', kind: 'item' }, { name: 'item_index', label: 'The current item’s place, from 0', kind: 'item' }] : suggestions);
+	/** A for-each's mapping also reads the current item, shaped by the list chosen. */
+	const mapValues = $derived(kind === 'for_each' ? [...values, ...itemValues(values, listPath)] : values);
+	const lists = $derived(listValues(values));
 	const set = (name: string, value: string) => (inputMap = { ...inputMap, [name]: value });
 	const MAP_ERR = 'The server checks that every template is well formed when you save.';
 </script>
@@ -64,10 +67,8 @@
 {#if kind === 'for_each'}
 	<div class="field">
 		<label for="{idPrefix}-list">List to go over</label>
-		<!-- SEAM (IMM-3178): a picker over the list fields of earlier steps replaces this text field. -->
-		<input id="{idPrefix}-list" type="text" list="{idPrefix}-list-options" bind:value={listPath} {disabled} maxlength="500" autocomplete="off" aria-describedby="{idPrefix}-list-note" />
-		<datalist id="{idPrefix}-list-options">{#each listOptions as o (o)}<option value={o}></option>{/each}</datalist>
-		<p class="field-note" id="{idPrefix}-list-note">A path to a list an earlier step produced, such as steps.assess_size.output. Suggestions are the steps of this workflow.</p>
+		<ValuePicker id="{idPrefix}-list" options={lists} value={listPath} {disabled} placeholder="Choose a list…" onpick={(o) => (listPath = o.path)} describedby="{idPrefix}-list-note" />
+		<p class="field-note" id="{idPrefix}-list-note">{lists.length === 0 ? 'No earlier step declares a list yet. Add a list field to a step that runs before this one.' : 'The lists that steps running before this one declare.'}</p>
 	</div>
 	<div class="field">
 		<label for="{idPrefix}-concurrency">Items at once</label>
@@ -84,12 +85,11 @@
 	{:else if rows.length === 0}
 		<p class="field-note">That workflow takes no inputs.</p>
 	{:else}
-		<p class="field-note">Type {'{{'} to pick a value from this workflow’s inputs or an earlier step. {MAP_ERR}</p>
+		<p class="field-note">Use Insert value, or type {'{{'}, to pick a value from this workflow’s inputs{kind === 'for_each' ? ', the current item' : ''} or an earlier step. {MAP_ERR}</p>
 		{#each rows as r (r.name)}
 			<div class="map-row">
 				<label for="{idPrefix}-map-{r.name}">{r.label}{r.required ? ' (required)' : ''}{r.stale ? ' (no longer an input)' : ''}</label>
-				<!-- SEAM (IMM-3178): a typed picker per input replaces this text field. -->
-				<PromptField id="{idPrefix}-map-{r.name}" rows={2} maxlength={2000} bind:value={() => inputMap[r.name] ?? '', (v) => set(r.name, v)} suggestions={withItem} {disabled} />
+				<PromptField id="{idPrefix}-map-{r.name}" rows={2} maxlength={2000} bind:value={() => inputMap[r.name] ?? '', (v) => set(r.name, v)} values={mapValues} {disabled} />
 			</div>
 		{/each}
 	{/if}
@@ -103,8 +103,7 @@
 		padding: 0;
 		margin: 0;
 	}
-	.field select,
-	.field input {
+	.field select {
 		font: inherit;
 		min-height: 44px;
 		box-sizing: border-box;
