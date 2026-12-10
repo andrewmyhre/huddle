@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, within } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import { ApiError } from '$lib/api';
 import { workflowsRegistry, workflowStepOptions, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
@@ -234,5 +234,57 @@ describe('one workflow (IMM-2028)', () => {
 		renderTab(Page, { me: contributor });
 		expect(screen.getByRole('alert').textContent).toContain('needs a Workflow Manager');
 		expect(reg.get).not.toHaveBeenCalled();
+	});
+});
+
+describe('export as YAML (IMM-3083)', () => {
+	const exportStub = (exportYaml: WorkflowsRegistry['exportYaml']) => {
+		const reg = { get: vi.fn(async () => flow), list: vi.fn(async () => []), exportYaml: vi.fn(exportYaml) } as unknown as WorkflowsRegistry;
+		registryMock.mockReturnValue(reg);
+		return reg;
+	};
+
+	it('shows Export YAML to a reader, and nothing to someone who may not read workflows', async () => {
+		exportStub(async () => ({ filename: 'issue-flow.yaml', file: new Blob(['version: 1\n']) }));
+		const r = renderTab(Page, { me: acmeManager });
+		expect(await screen.findByRole('button', { name: 'Export YAML' })).toBeTruthy();
+		r.unmount();
+		renderTab(Page, { me: contributor });
+		expect(await screen.findByText(/needs a Workflow Manager/)).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Export YAML' })).toBeNull();
+	});
+
+	it('downloads the file under the filename the server gives', async () => {
+		const reg = exportStub(async () => ({ filename: 'issue-flow.yaml', file: new Blob(['version: 1\n']) }));
+		const createObjectURL = vi.fn(() => 'blob:export');
+		const realCreate = URL.createObjectURL;
+		const realRevoke = URL.revokeObjectURL;
+		URL.createObjectURL = createObjectURL;
+		URL.revokeObjectURL = vi.fn();
+		const downloads: string[] = [];
+		const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+			downloads.push(`${this.download}|${this.href}`);
+		});
+		try {
+			renderTab(Page, { me: acmeManager });
+			await fireEvent.click(await screen.findByRole('button', { name: 'Export YAML' }));
+			await waitFor(() => expect(downloads).toHaveLength(1));
+			expect(reg.exportYaml).toHaveBeenCalledWith(flow.id);
+			expect(downloads).toEqual(['issue-flow.yaml|blob:export']);
+			expect(createObjectURL).toHaveBeenCalledTimes(1);
+		} finally {
+			click.mockRestore();
+			URL.createObjectURL = realCreate;
+			URL.revokeObjectURL = realRevoke;
+		}
+	});
+
+	it('says why an export is refused, in the server’s words of the role', async () => {
+		exportStub(async () => {
+			throw new ApiError(403, 'x');
+		});
+		renderTab(Page, { me: acmeManager });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Export YAML' }));
+		expect((await screen.findByRole('alert')).textContent).toContain('do not have permission to read');
 	});
 });

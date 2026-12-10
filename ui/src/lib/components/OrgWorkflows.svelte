@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import { workflowsRegistry, workflowErrorText, type Workflow } from '$lib/api/workflows';
-	import { ApiError } from '$lib/api';
+	import { workflowsRegistry, workflowErrorText, WORKFLOW_YAML_MAX_BYTES, type Workflow } from '$lib/api/workflows';
+	import { ApiError, problemText, type Problem } from '$lib/api';
+	import { goto } from '$app/navigation';
 
 	/**
 	 * An organization's workflows (IMM-2028, epic IMM-1997): the list, and for
@@ -14,6 +15,10 @@
 	 * (Workflows: Create, Patch and Delete). /me only decides what to show: the
 	 * API decides, so a 403, a 409 (name taken) and a 422 are shown as it words
 	 * them.
+	 *
+	 * Import (IMM-3083) picks a .yaml or .yml file and creates a new workflow
+	 * from it, then opens that workflow. A file over 1 MiB is refused in the
+	 * browser before it is sent; a 400 lists each problem with its path.
 	 */
 	let {
 		orgID,
@@ -35,6 +40,12 @@
 	let notice: string | null = $state(null);
 	let busy = $state(false);
 	let confirm: Workflow | null = $state(null);
+
+	// Import (IMM-3083): the file input is hidden behind the Import button.
+	let fileEl: HTMLInputElement | undefined = $state();
+	let importing = $state(false);
+	let importError: string | null = $state(null);
+	let importProblems: { location: string; message: string }[] = $state([]);
 
 	// null: the form is closed; id null: a new workflow.
 	let form: { id: string | null } | null = $state(null);
@@ -100,6 +111,50 @@
 			}
 		} finally {
 			busy = false;
+		}
+	}
+
+	/** The per-field problems of a 400 (ErrorModel.errors), as location and message. */
+	function problemsOf(problem: Problem | undefined): { location: string; message: string }[] {
+		return ((problem?.errors ?? []) as { location?: string; message?: string }[]).map((x) => ({
+			location: x.location ?? 'body',
+			message: x.message ?? 'is not valid'
+		}));
+	}
+
+	async function importFile(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		// Clear the choice, so picking the same file again still fires a change.
+		input.value = '';
+		clearMessages();
+		importProblems = [];
+		if (!file) return;
+		if (!/\.ya?ml$/i.test(file.name)) {
+			importError = 'Choose a .yaml or .yml file.';
+			return;
+		}
+		if (file.size > WORKFLOW_YAML_MAX_BYTES) {
+			importError = `${file.name} is over 1 MiB, so it was not sent. A workflow file is at most 1 MiB.`;
+			return;
+		}
+		importing = true;
+		try {
+			const saved = await reg.importYaml(await file.text());
+			await goto(hrefFor(saved.id));
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 400) {
+				importProblems = problemsOf(e.problem);
+				const n = importProblems.length;
+				importError =
+					n > 0
+						? `${file.name} was not imported: ${n} ${n === 1 ? 'problem' : 'problems'} found. Nothing was written.`
+						: problemText(e.problem) || `${file.name} was not imported. Nothing was written.`;
+			} else {
+				importError = workflowErrorText(e, 'add');
+			}
+		} finally {
+			importing = false;
 		}
 	}
 
@@ -182,8 +237,29 @@
 	{#if canManage}
 		{#if form === null}
 			<div class="form-actions">
-				<button type="button" class="button primary" disabled={busy} onclick={() => open(null)}>Add a workflow</button>
+				<button type="button" class="button primary" disabled={busy || importing} onclick={() => open(null)}>Add a workflow</button>
+				<button type="button" class="button" disabled={busy || importing} onclick={() => fileEl?.click()}>
+					{importing ? 'Importing…' : 'Import a workflow'}
+				</button>
+				<input
+					bind:this={fileEl}
+					type="file"
+					accept=".yaml,.yml,application/yaml"
+					hidden
+					aria-label="Workflow YAML file"
+					onchange={importFile}
+				/>
 			</div>
+			{#if importError}
+				<p class="error" role="alert">{importError}</p>
+			{/if}
+			{#if importProblems.length > 0}
+				<ul class="problems" aria-label="Problems in the file">
+					{#each importProblems as p, i (i)}
+						<li><code>{p.location}</code>: {p.message}</li>
+					{/each}
+				</ul>
+			{/if}
 		{:else}
 			<form class="set" bind:this={formEl} onsubmit={save} aria-label={form.id === null ? 'Add a workflow' : 'Edit a workflow'} novalidate>
 				<h3>{form.id === null ? 'Add a workflow' : `Edit ${name}`}</h3>
@@ -231,6 +307,14 @@
 
 	.field-error {
 		font-size: 0.85rem;
+	}
+
+	.problems {
+		margin: 0;
+		padding-left: 1.25rem;
+		display: grid;
+		gap: var(--space-xs, 0.25rem);
+		overflow-wrap: anywhere;
 	}
 
 	.notice {

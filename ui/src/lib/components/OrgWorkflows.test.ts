@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import OrgWorkflows from './OrgWorkflows.svelte';
 import { ApiError } from '$lib/api';
-import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+import { workflowsRegistry, WORKFLOW_YAML_MAX_BYTES, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+import { goto } from '$app/navigation';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn(async () => {}) }));
 
 // The organization's Workflows list (IMM-2028, epic IMM-1997): one component
 // over a registry. The registry is replaced here; its own calls are tested in
@@ -37,6 +40,8 @@ function stub(over: Partial<WorkflowsRegistry> = {}): WorkflowsRegistry {
 		create: vi.fn(async (b) => wf({ id: 'w3', name: b.name })),
 		patch: vi.fn(async (id, b) => wf({ id, name: b.name ?? 'x' })),
 		remove: vi.fn(async () => undefined),
+		exportYaml: vi.fn(async () => ({ filename: 'issue-flow.yaml', file: new Blob(['version: 1\n']) })),
+		importYaml: vi.fn(async () => wf({ id: 'w9' })),
 		...over
 	};
 	registryMock.mockReturnValue(reg);
@@ -230,5 +235,85 @@ describe('deleting', () => {
 		await fireEvent.click(within(r).getByRole('button', { name: /Delete/ }));
 		await fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(screen.queryByRole('form')).toBeNull());
+	});
+});
+
+describe('import (IMM-3083)', () => {
+	const yamlFile = (name = 'issue-flow.yaml', body = 'version: 1\n') => new File([body], name, { type: 'application/yaml' });
+	const pick = (file: File) => {
+		const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+		return fireEvent.change(input, { target: { files: [file] } });
+	};
+	const badRequest = (errors: { location: string; message: string }[]) =>
+		new ApiError(400, 'x', { type: 'about:blank', detail: `${errors.length} problems`, errors });
+
+	it('is hidden without manage permission', async () => {
+		stub();
+		mount(false);
+		await row('Issue flow');
+		expect(screen.queryByRole('button', { name: 'Import a workflow' })).toBeNull();
+		expect(document.querySelector('input[type="file"]')).toBeNull();
+	});
+
+	it('imports the chosen file as its text, then opens the new workflow', async () => {
+		const reg = stub({ importYaml: vi.fn(async () => wf({ id: 'w9', name: 'Issue flow (2)' })) });
+		mount(true);
+		await row('Issue flow');
+		expect(screen.getByRole('button', { name: 'Import a workflow' })).toBeTruthy();
+		await pick(yamlFile('issue-flow.yaml', 'version: 1\nname: Issue flow\n'));
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/orgs/acme/workflows/w9'));
+		expect(reg.importYaml).toHaveBeenCalledWith('version: 1\nname: Issue flow\n');
+	});
+
+	it('lists each problem with its path when the file is refused with 400, and writes nothing', async () => {
+		const reg = stub({
+			importYaml: vi.fn(async () => {
+				throw badRequest([
+					{ location: 'body.steps[2].answers[0].next[1]', message: 'no step has the key "build"' },
+					{ location: 'body', message: 'version must be 1' }
+				]);
+			})
+		});
+		mount(true);
+		await row('Issue flow');
+		await pick(yamlFile());
+		const list = await screen.findByRole('list', { name: 'Problems in the file' });
+		const items = within(list).getAllByRole('listitem').map((li) => li.textContent);
+		expect(items).toEqual(['body.steps[2].answers[0].next[1]: no step has the key "build"', 'body: version must be 1']);
+		expect((await screen.findByRole('alert')).textContent).toContain('2 problems found. Nothing was written.');
+		expect(goto).not.toHaveBeenCalled();
+		expect(reg.list).toHaveBeenCalledTimes(1);
+	});
+
+	it('shows a refusal other than 400 as text, in the words of the role', async () => {
+		stub({ importYaml: vi.fn(async () => Promise.reject(problem(403))) });
+		mount(true);
+		await row('Issue flow');
+		await pick(yamlFile());
+		expect((await screen.findByRole('alert')).textContent).toContain('do not have permission to add');
+		expect(screen.queryByRole('list', { name: 'Problems in the file' })).toBeNull();
+	});
+
+	it('refuses a file over 1 MiB in the browser, without sending it', async () => {
+		const reg = stub({ importYaml: vi.fn() });
+		mount(true);
+		await row('Issue flow');
+		await pick(yamlFile('huge.yaml', 'x'.repeat(WORKFLOW_YAML_MAX_BYTES + 1)));
+		expect((await screen.findByRole('alert')).textContent).toBe(
+			'huge.yaml is over 1 MiB, so it was not sent. A workflow file is at most 1 MiB.'
+		);
+		expect(reg.importYaml).not.toHaveBeenCalled();
+		expect(goto).not.toHaveBeenCalled();
+	});
+
+	it('accepts a file exactly 1 MiB and refuses a file that is not YAML by name', async () => {
+		const reg = stub({ importYaml: vi.fn(async () => wf({ id: 'w8' })) });
+		mount(true);
+		await row('Issue flow');
+		await pick(yamlFile('notes.txt'));
+		expect((await screen.findByRole('alert')).textContent).toBe('Choose a .yaml or .yml file.');
+		expect(reg.importYaml).not.toHaveBeenCalled();
+		await pick(yamlFile('exact.yml', 'x'.repeat(WORKFLOW_YAML_MAX_BYTES)));
+		await waitFor(() => expect(reg.importYaml).toHaveBeenCalledTimes(1));
 	});
 });
