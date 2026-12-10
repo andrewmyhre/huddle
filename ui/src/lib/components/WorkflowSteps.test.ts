@@ -940,10 +940,11 @@ describe('step kinds in the list editor (IMM-3169)', () => {
 		await fireEvent.input(field('Name'), { target: { value: 'Every leaf' } });
 		await waitFor(() => expect(within(field('Workflow to run for each item')).getByRole('option', { name: 'Child flow' })).toBeTruthy());
 		await fireEvent.change(field('Workflow to run for each item'), { target: { value: 'wf-child' } });
-		await fireEvent.input(field('List to go over'), { target: { value: 'steps.check.output' } });
+		// A new step is not linked yet, so no earlier step can offer it a list: the menu says so.
+		expect(within(field('List to go over')).getAllByRole('option')).toHaveLength(1);
 		await fireEvent.change(field('Items at once'), { target: { value: '4' } });
 		await submit();
-		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Every leaf', kind: 'for_each', call_workflow_id: 'wf-child', input_map: {}, list_path: 'steps.check.output', concurrency: 4 }));
+		await waitFor(() => expect(reg.create).toHaveBeenCalledWith({ name: 'Every leaf', kind: 'for_each', call_workflow_id: 'wf-child', input_map: {}, list_path: '', concurrency: 4 }));
 		await fireEvent.click(within(await row('Code')).getByRole('button', { name: /^Edit/ }));
 		expect((field('Kind') as unknown as HTMLSelectElement).disabled).toBe(true);
 	});
@@ -1096,5 +1097,54 @@ describe('approval gates in the list editor (IMM-3179)', () => {
 		expect(body.answers.map((a: { label: string }) => a.label)).toEqual(['Approve', 'Request changes']);
 		expect(body).not.toHaveProperty('skill');
 		expect(body).not.toHaveProperty('profile');
+	});
+});
+
+describe('pickers for wiring values (IMM-3178)', () => {
+	const fields = [{ name: 'leaves', label: 'Leaves', type: 'object_list', fields: [{ name: 'title', label: 'Title', type: 'text' }] }, { name: 'note', label: 'Note', type: 'text' }];
+	const wired = () => [
+		step({ id: 's1', name: 'Code', position: 0 }),
+		step({ id: 's2', name: 'Split', prompt: '', answers: [], skill: '', profile: '', position: 1, output_fields: fields } as Partial<WorkflowStep>),
+		step({ id: 'f1', name: 'Each leaf', kind: 'for_each', call_workflow_id: 'wf-child', input_map: {}, list_path: 'steps.split.output.leaves', concurrency: 1, prompt: '', answers: [], skill: '', profile: '', position: 2 } as Partial<WorkflowStep>),
+		step({ id: 's9', name: 'Later', prompt: '', answers: [], skill: '', profile: '', position: 3, output_fields: [{ name: 'secret', label: 'Secret', type: 'text' }] } as Partial<WorkflowStep>)
+	];
+	const link = (id: string, from: string, to: string) => ({ id, workflow_id: WF, from_step_id: from, answer_id: null, to_step_id: to }) as WorkflowStepLink;
+	const edit = async (name: string) => fireEvent.click(within(await row(name)).getByRole('button', { name: /^Edit/ }));
+
+	it('maps a sub-workflow input and a for-each item by picking from the menu, with only earlier steps offered', async () => {
+		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'title', label: 'Title', required: true }] }];
+		const reg = stub({ list: vi.fn(async () => wired()) });
+		stubLinks({ links: [link('l1', 's1', 's2'), link('l2', 's2', 'f1'), link('l3', 'f1', 's9')] });
+		mount(true);
+		await edit('Each leaf');
+		const list = field('List to go over') as unknown as HTMLSelectElement;
+		expect([...list.options].map((o) => o.text)).toEqual(['Choose a list…', 'Leaves (list of objects)']);
+		const insert = screen.getByLabelText('Insert value') as HTMLSelectElement;
+		const offered = [...insert.options].map((o) => o.value).filter(Boolean);
+		expect(offered).toContain('steps.split.output.note');
+		expect(offered).toContain('item.title');
+		expect(offered).toContain('item_index');
+		// A step that only runs after this one cannot be read from it.
+		expect(offered.some((v) => v.includes('later'))).toBe(false);
+		await fireEvent.change(insert, { target: { value: 'item.title' } });
+		expect(insert.value).toBe('');
+		expect((field('Title (required)') as unknown as HTMLTextAreaElement).value).toBe('{{item.title}}');
+		await submit();
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('f1', expect.objectContaining({ input_map: { title: '{{item.title}}' }, list_path: 'steps.split.output.leaves' })));
+	});
+
+	it('inserts into a prompt at the caret from the same menu', async () => {
+		stub({ list: vi.fn(async () => wired()) });
+		stubLinks({ links: [link('l1', 's1', 's2')] });
+		render(WorkflowSteps, { orgID: ORG, workflowID: WF, canManage: true, inputs: [{ name: 'issue', label: 'Issue id', required: true, description: '' }] });
+		await edit('Split');
+		const box = field('Prompt') as unknown as HTMLTextAreaElement;
+		box.focus();
+		await fireEvent.input(box, { target: { value: 'Look at  now' } });
+		box.setSelectionRange(8, 8);
+		const insert = screen.getByLabelText('Insert value') as HTMLSelectElement;
+		expect([...insert.options].map((o) => o.value).filter(Boolean)).toEqual(['issue', 'steps.code.answer', 'steps.code.output']);
+		await fireEvent.change(insert, { target: { value: 'issue' } });
+		expect(box.value).toBe('Look at {{issue}} now');
 	});
 });

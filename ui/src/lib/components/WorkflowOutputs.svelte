@@ -2,7 +2,9 @@
 	import { onMount, untrack } from 'svelte';
 	import { workflowErrorText, workflowsRegistry, type WorkflowDeclaredOutput, type WorkflowDeclaredOutputIn } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
-	import { outputName, outputSources, TYPE_WORDS, type OutputSource } from '$lib/api/workflowOutputs';
+	import { outputName, TYPE_WORDS } from '$lib/api/workflowOutputs';
+	import { availableValues, outputValues, type ValueOption } from '$lib/workflowValues';
+	import ValuePicker from './ValuePicker.svelte';
 
 	/**
 	 * A workflow's declared outputs (IMM-3177, ADR 0005 D12/D13): the values a run hands to whoever started it,
@@ -24,7 +26,7 @@
 	const toRows = (list: WorkflowDeclaredOutput[]): Row[] =>
 		list.map((o) => ({ key: seq++, name: o.name, touched: true, label: o.label, description: o.description ?? '', from: o.from, type: o.type }));
 	let rows: Row[] = $state(untrack(() => toRows(outputs ?? [])));
-	let sources: OutputSource[] = $state([]);
+	let sources: ValueOption[] = $state([]);
 	let loadError: string | null = $state(null);
 	let busy = $state(false);
 	let error: string | null = $state(null);
@@ -38,15 +40,15 @@
 		loading = true;
 		try {
 			const steps: WorkflowStep[] = await workflowStepsRegistry(orgID, workflowID).list();
-			const callee: Record<string, WorkflowDeclaredOutput[]> = {};
+			const callee: { id: string; outputs: WorkflowDeclaredOutput[] }[] = [];
 			for (const id of new Set(steps.filter((s) => s.kind === 'sub_workflow' && s.call_workflow_id).map((s) => s.call_workflow_id as string))) {
 				try {
-					callee[id] = (await workflowsRegistry(orgID).get(id)).outputs ?? [];
+					callee.push({ id, outputs: (await workflowsRegistry(orgID).get(id)).outputs ?? [] });
 				} catch {
-					callee[id] = [];
+					callee.push({ id, outputs: [] });
 				}
 			}
-			sources = outputSources(steps, callee);
+			sources = outputValues(availableValues({ steps, workflows: callee }));
 			loadError = null;
 		} catch (err) {
 			loadError = workflowErrorText(err, 'read');
@@ -56,19 +58,7 @@
 	}
 	onMount(loadSources);
 
-	const sourceOf = (from: string) => sources.find((s) => s.from === from);
-	const known = (r: Row) => r.from === '' || sourceOf(r.from) !== undefined;
-	/** Sources grouped by step, in step order, for the menu. */
-	const groups = $derived.by(() => {
-		const out: { step: string; items: OutputSource[] }[] = [];
-		for (const s of sources) {
-			const g = out.find((x) => x.step === s.step);
-			if (g) g.items.push(s);
-			else out.push({ step: s.step, items: [s] });
-		}
-		return out;
-	});
-
+	const sourceOf = (from: string) => sources.find((s) => s.path === from);
 	function add() {
 		saved = false;
 		rows = [...rows, { key: seq++, name: '', touched: false, label: '', description: '', from: '', type: '' }];
@@ -149,15 +139,7 @@
 					<label class="field">Label<input type="text" bind:value={r.label} maxlength="100" oninput={() => (saved = false)} /></label>
 					<label class="field">
 						Taken from
-						<select value={r.from} onfocus={loadSources} onchange={(e) => choose(r, e.currentTarget.value)}>
-							<option value="">Choose a step field…</option>
-							{#if !known(r) && sources.length > 0}<option value={r.from}>(no longer available) {r.from}</option>{/if}
-							{#each groups as g (g.step)}
-								<optgroup label={g.step}>
-									{#each g.items as s (s.from)}<option value={s.from}>{s.label} ({words(s.type)})</option>{/each}
-								</optgroup>
-							{/each}
-						</select>
+						<ValuePicker options={sources} value={r.from} placeholder="Choose a step field…" onfocus={loadSources} onpick={(o) => choose(r, o.path)} />
 					</label>
 					{#if r.type}<p class="note">Type: {words(r.type)}.</p>{/if}
 					<label class="field">
@@ -209,8 +191,7 @@
 		display: grid;
 		gap: var(--space-xs, 0.25rem);
 	}
-	.field input,
-	.field select {
+	.field input {
 		min-height: 44px;
 		min-width: 0;
 	}

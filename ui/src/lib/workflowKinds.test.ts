@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { callSummary, callsWorkflow, kindOf, listPathOptions, referenceSuggestions, stepSlug, takesAnswers } from './workflowKinds';
+import { callSummary, callsWorkflow, kindOf, stepSlug, takesAnswers } from './workflowKinds';
 import { cardHeight, outputRow, outputRows } from './workflowCanvas';
 
 describe('step kinds (IMM-3169)', () => {
@@ -13,11 +13,6 @@ describe('step kinds (IMM-3169)', () => {
 	it('slugs a step name the way the engine does', () => {
 		expect(stepSlug('Assess size')).toBe('assess_size');
 		expect(stepSlug('  Split / the  issue! ')).toBe('split_the_issue');
-	});
-	it('suggests inputs and the answer and output of the other steps, the seam the typed pickers replace', () => {
-		const out = referenceSuggestions([{ name: 'issue', label: 'Issue', description: '', required: true }], [{ id: '1', name: 'Assess size' }, { id: '2', name: 'Me' }], '2');
-		expect(out.map((s) => s.name)).toEqual(['issue', 'steps.assess_size.answer', 'steps.assess_size.output']);
-		expect(listPathOptions([{ id: '1', name: 'Assess size' }, { id: '2', name: 'Me' }], '2')).toEqual(['steps.assess_size.output']);
 	});
 	it('summarises a call step', () => {
 		expect(callSummary({ kind: 'sub_workflow', call_workflow_id: null as never, concurrency: 1, list_path: '' }, undefined)).toBe('Runs no workflow chosen.');

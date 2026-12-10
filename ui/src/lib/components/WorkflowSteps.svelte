@@ -3,7 +3,7 @@
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { ANY_ANSWER, workflowStepErrorText, workflowStepsRegistry, type StepKind, type WorkflowStep } from '$lib/api/workflowSteps';
 	import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
-	import { ADDABLE_KINDS, DEFAULT_GATE_ANSWERS, callSummary, callsWorkflow, hasPrompt, kindLabel, kindOf, listPathOptions, referenceSuggestions, showOutputOptions, takesAnswers } from '$lib/workflowKinds';
+	import { ADDABLE_KINDS, DEFAULT_GATE_ANSWERS, callSummary, callsWorkflow, hasPrompt, kindLabel, kindOf, showOutputOptions, takesAnswers } from '$lib/workflowKinds';
 	import StepShowOutputs from './StepShowOutputs.svelte';
 	import { END, linksOfOutput } from '$lib/workflowLinkPlan';
 	import WorkflowKindFields from './WorkflowKindFields.svelte';
@@ -16,7 +16,7 @@
 	import StepOutputs from './StepOutputs.svelte';
 	import { outputsProblem, toFields, toRows, type FieldRow } from '$lib/api/outputFields';
 	import PromptField from './PromptField.svelte';
-	import { promptSuggestions } from '$lib/promptPlaceholders';
+	import { availableValues } from '$lib/workflowValues';
 	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 	import { limitsSummary, validateResourceLimits, type ResourceLimits } from '$lib/api/resourceLimits';
 
@@ -188,6 +188,8 @@
 		if (anyLinks.length === 0) return ENDS_THE_RUN;
 		return `${anyLinks.map((a) => (a.to_step_id ? stepName(a.to_step_id) : 'End')).join(' and ')} (follows Any)`;
 	}
+	/** What the step being edited can use: the inputs and the fields of the steps that can run before it. */
+	const valuesAt = (id: string | null) => availableValues({ steps, links, workflows, inputs, selfID: id });
 	const warningCount = $derived.by(() => validation?.warnings?.length ?? 0);
 	const warningsOf = (stepID: string): GraphWarning[] => (validation?.warnings ?? []).filter((p) => p.step_id === stepID);
 
@@ -610,7 +612,7 @@
 				{#if hasPrompt(kind)}
 				<div class="field">
 					<label for="step-prompt">{kind === 'approval' ? 'Message' : 'Prompt'}</label>
-					<PromptField id="step-prompt" rows={5} bind:value={prompt} disabled={busy} maxlength={20000} suggestions={kind === 'approval' ? referenceSuggestions(inputs, steps, form.id ?? undefined) : promptSuggestions(inputs)} />
+					<PromptField id="step-prompt" rows={5} bind:value={prompt} disabled={busy} maxlength={20000} values={valuesAt(form.id)} />
 					{#if kind === 'approval'}<p class="field-note">What the person reads when the run waits here. Type {'{{'} to put in an input or an earlier step’s result.</p>{/if}
 				</div>
 				{/if}
@@ -620,7 +622,7 @@
 				{/if}
 
 				{#if callsWorkflow(kind)}
-					<WorkflowKindFields idPrefix="step-call" {kind} {workflows} bind:callID bind:inputMap bind:listPath bind:concurrency suggestions={referenceSuggestions(inputs, steps, form.id ?? undefined)} listOptions={listPathOptions(steps, form.id ?? undefined)} disabled={busy} />
+					<WorkflowKindFields idPrefix="step-call" {kind} {workflows} bind:callID bind:inputMap bind:listPath bind:concurrency values={valuesAt(form.id)} disabled={busy} />
 				{/if}
 
 				{#if takesAnswers(kind)}

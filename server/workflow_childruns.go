@@ -167,10 +167,16 @@ type subSpec struct {
 // output of the latest finished one of the step with that slug. An execution
 // that stored none still answers, so {{steps.x.answer}} works.
 func (w *runWalk) stepOutputs(b *runBranch) func(string) (json.RawMessage, bool) {
-	visible := w.visible(b)
+	return latestStepOutput(w.visible(b))
+}
+
+// latestStepOutput reads the stored output of the latest finished execution of
+// the step with that slug among execs. An execution that stored none still
+// answers with {"answer": ...}. Gates, child-run mappings and prompts share it.
+func latestStepOutput(execs []sqlc.WorkflowRunStep) func(string) (json.RawMessage, bool) {
 	return func(slug string) (json.RawMessage, bool) {
-		for i := len(visible) - 1; i >= 0; i-- {
-			x := visible[i]
+		for i := len(execs) - 1; i >= 0; i-- {
+			x := execs[i]
 			if x.Status != RunFinished || stepSlugOf(x.StepName) != slug {
 				continue
 			}

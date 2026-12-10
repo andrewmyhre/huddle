@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -596,7 +597,7 @@ func (e *WorkflowEngine) insertLost(ctx context.Context, run pgtype.UUID, err er
 // for the answer, picks the answer and stores the result. It returns the
 // chosen answer's id, the zero value for Any. It updates exec's answer and
 // output so the caller sees what was stored.
-func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap WorkflowRunSnapshot, inputs map[string]string, step *RunSnapshotStep, exec *sqlc.WorkflowRunStep, execs []sqlc.WorkflowRunStep) (pgtype.UUID, error) {
+func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap WorkflowRunSnapshot, inputs map[string]string, step *RunSnapshotStep, exec *sqlc.WorkflowRunStep, execs []sqlc.WorkflowRunStep, steps func(slug string) (json.RawMessage, bool)) (pgtype.UUID, error) {
 	fail := func(reason string) (pgtype.UUID, error) {
 		if ctx.Err() != nil {
 			return pgtype.UUID{}, ctx.Err()
@@ -622,7 +623,7 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 		Title:   snap.Name + ": " + step.Name,
 		Profile: step.Profile, Skill: step.Skill,
 		Resources: runtime.Resources{MemoryLimit: step.MemoryLimit, MemoryRequest: step.MemoryRequest, CPULimit: step.CPULimit},
-		Prompt:    buildStepPrompt(step, inputs, declaredInputs(snap), prior), Schema: schema,
+		Prompt:    buildStepPrompt(step, inputs, declaredInputs(snap), prior, steps), Schema: schema,
 		Notices: withBranch(stepStartNotices(snap, inputs, step, exec.Seq == 0), exec.Branch),
 	}
 	if err := e.steps.StartStep(ctx, launch); err != nil {
@@ -752,17 +753,47 @@ func stepSchema(step *RunSnapshotStep) (json.RawMessage, error) {
 
 var placeholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*)\s*\}\}`)
 
+// promptPlaceholder is a placeholder of a prompt: an input name, or a path into
+// an earlier step's stored output, {{steps.<step>.output.<field>}} (IMM-3178).
+var promptPlaceholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*|steps\.[A-Za-z0-9_.-]+)\s*\}\}`)
+
+// maxPromptStepValue caps one {{steps...}} value written into a prompt, so an
+// earlier step's long output cannot swamp the prompt.
+const maxPromptStepValue = 8 * 1024
+
+// capPromptValue cuts v to maxPromptStepValue bytes (on a rune boundary) and marks the cut.
+func capPromptValue(v string) string {
+	if len(v) <= maxPromptStepValue {
+		return v
+	}
+	cut := maxPromptStepValue
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut] + " [truncated]"
+}
+
 // substitute replaces each {{name}} of a declared input with its value, the
 // empty string when the run was not given one. In one pass, so a value that
 // itself contains a placeholder is not expanded. A name that is not declared
-// is left as written.
-func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string) string {
+// is left as written. A {{steps.<step>.<path>}} is read from steps (the latest
+// finished execution the step can see, ADR 0005 5.6) by the template resolver
+// and is the empty string when it leads nowhere, as a gate's message does.
+func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string, steps func(slug string) (json.RawMessage, bool)) string {
 	known := make(map[string]bool, len(declared))
 	for _, d := range declared {
 		known[d.Name] = true
 	}
-	return placeholder.ReplaceAllStringFunc(prompt, func(m string) string {
-		name := placeholder.FindStringSubmatch(m)[1]
+	sc := templateScope{Steps: steps}
+	return promptPlaceholder.ReplaceAllStringFunc(prompt, func(m string) string {
+		name := promptPlaceholder.FindStringSubmatch(m)[1]
+		if strings.HasPrefix(name, "steps.") {
+			ref, err := parseListPath(name)
+			if err != nil {
+				return m
+			}
+			return capPromptValue(renderValue(sc.resolveRef(ref)))
+		}
 		if !known[name] {
 			return m
 		}
@@ -773,12 +804,12 @@ func substitute(prompt string, declared []WorkflowDeclaredInput, values map[stri
 // buildStepPrompt is the message of a step's session: its prompt with the
 // inputs in, the structured outputs of the executions before it (never their
 // logs), and how to finish.
-func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared []WorkflowDeclaredInput, prior []sqlc.WorkflowRunStep) string {
+func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared []WorkflowDeclaredInput, prior []sqlc.WorkflowRunStep, steps func(slug string) (json.RawMessage, bool)) string {
 	var b strings.Builder
 	if step.Skill != "" {
 		fmt.Fprintf(&b, "Use the %q skill for this step.\n\n", step.Skill)
 	}
-	b.WriteString(substitute(step.Prompt, declared, values))
+	b.WriteString(substitute(step.Prompt, declared, values, steps))
 	if len(prior) > 0 {
 		b.WriteString("\n\n## Earlier steps of this workflow\n")
 		// Newest first against a total budget, so the oldest are dropped
