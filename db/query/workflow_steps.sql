@@ -35,7 +35,7 @@ RETURNING *;
 -- values to keep. The position is not here: ReorderWorkflowSteps moves a step.
 UPDATE workflow_steps s SET name = sqlc.arg(name), prompt = sqlc.arg(prompt),
     skill_name = sqlc.arg(skill_name), profile_name = sqlc.arg(profile_name),
-    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit),
+    memory_limit = sqlc.narg(memory_limit), memory_request = sqlc.narg(memory_request), cpu_limit = sqlc.narg(cpu_limit), group_id = sqlc.narg(group_id),
     call_workflow_id = sqlc.narg(call_workflow_id)::uuid, input_map = sqlc.arg(input_map)::jsonb, list_path = sqlc.arg(list_path), concurrency = sqlc.arg(concurrency)::smallint, output_fields = sqlc.arg(output_fields)::jsonb, show_outputs = sqlc.arg(show_outputs)::jsonb, updated_by = sqlc.arg(updated_by), updated_at = now()
 WHERE s.id = sqlc.arg(id) AND s.workflow_id = sqlc.arg(workflow_id)
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id) AND w.organization_id = sqlc.arg(organization_id))

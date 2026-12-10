@@ -378,6 +378,9 @@ const (
 	// The links between a workflow's steps (IMM-2030).
 	WorkflowLinksPath = OrganizationWorkflowPath + "/links"
 	WorkflowLinkPath  = WorkflowLinksPath + "/{linkID}"
+	// The visual groups of a workflow's steps (IMM-3170).
+	WorkflowGroupsPath = OrganizationWorkflowPath + "/groups"
+	WorkflowGroupPath  = WorkflowGroupsPath + "/{groupID}"
 	// OrganizationProviderPath changes or removes one of them.
 	OrganizationProviderPath = OrganizationProvidersPath + "/{providerID}"
 	// OrganizationProviderDefaultPath reads and sets the organization's

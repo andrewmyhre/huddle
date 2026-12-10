@@ -84,7 +84,7 @@ func workflowMatrix(t *testing.T, family string) {
 			continue
 		}
 		in := "workflows"
-		if strings.Contains(r.Path, "/steps") {
+		if strings.Contains(r.Path, "/steps") || strings.Contains(r.Path, "/groups") {
 			in = "steps"
 		} else if strings.Contains(r.Path, "/links") {
 			in = "links"
@@ -95,7 +95,7 @@ func workflowMatrix(t *testing.T, family string) {
 	}
 	wantRoutes := 7
 	if family == "steps" {
-		wantRoutes = 6
+		wantRoutes = 10
 	}
 	if family == "links" {
 		wantRoutes = 3
@@ -114,6 +114,7 @@ func workflowMatrix(t *testing.T, family string) {
 		resource, names = server.WorkflowSteps, map[string]server.Verb{
 			"list-workflow-steps": server.Read, "get-workflow-step": server.Read, "create-workflow-step": server.Create,
 			"patch-workflow-step": server.Patch, "delete-workflow-step": server.Delete, "set-workflow-layout": server.Patch,
+			"list-workflow-groups": server.Read, "create-workflow-group": server.Create, "patch-workflow-group": server.Patch, "delete-workflow-group": server.Delete,
 		}
 	}
 	// The links are read with WorkflowSteps: Read and written with WorkflowLink.
@@ -142,8 +143,8 @@ func workflowMatrix(t *testing.T, family string) {
 	writes := []string{"create-workflow", "patch-workflow", "delete-workflow", "import-workflow"}
 	switch family {
 	case "steps":
-		reads = []string{"list-workflow-steps", "get-workflow-step"}
-		writes = []string{"create-workflow-step", "patch-workflow-step", "delete-workflow-step", "set-workflow-layout"}
+		reads = []string{"list-workflow-steps", "get-workflow-step", "list-workflow-groups"}
+		writes = []string{"create-workflow-step", "patch-workflow-step", "delete-workflow-step", "set-workflow-layout", "create-workflow-group", "patch-workflow-group", "delete-workflow-group"}
 	case "links":
 		reads = []string{"list-workflow-links"}
 		writes = []string{"create-workflow-link", "delete-workflow-link"}
