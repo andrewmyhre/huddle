@@ -717,3 +717,11 @@ func (a *WorkflowRunAPI) AnswerGate(ctx context.Context, in *AnswerWorkflowGateI
 	out.Body.Run = runDetailOut(r)
 	return out, nil
 }
+
+// The Postgres queries must satisfy the optional gate interfaces: a failed type
+// assertion at run time would quietly make every gate fail.
+var (
+	_ gateStore       = (*sqlc.Queries)(nil)
+	_ treeGateCounter = (*sqlc.Queries)(nil)
+	_ gateAnswerStore = pgWorkflowRunStore{}
+)
