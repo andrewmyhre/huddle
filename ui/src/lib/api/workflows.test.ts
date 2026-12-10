@@ -83,3 +83,41 @@ describe('workflowErrorText', () => {
 		expect(workflowErrorText(new Error('x'))).toBe('Something went wrong. Please try again.');
 	});
 });
+
+describe('the YAML export and import (IMM-3083)', () => {
+	const yaml = (status: number, body: string | null, headers: Record<string, string> = {}) => new Response(body, { status, headers });
+
+	it('exports with the Content-Disposition filename, and falls back when there is none', async () => {
+		const a = answering(yaml(200, 'version: 1\n', { 'content-type': 'application/yaml', 'content-disposition': 'attachment; filename=issue-flow.yaml' }));
+		const got = await workflowsRegistry('acme', a.client).exportYaml(W);
+		expect(got.filename).toBe('issue-flow.yaml');
+		expect(await got.file.text()).toBe('version: 1\n');
+		expect(`${a.seen[0].method} ${path(a.seen[0])}`).toBe(`GET /api/v1/orgs/acme/workflows/${W}/export`);
+
+		const b = answering(yaml(200, 'version: 1\n', { 'content-type': 'application/yaml' }));
+		expect((await workflowsRegistry('acme', b.client).exportYaml(W)).filename).toBe('workflow.yaml');
+	});
+
+	it('imports by sending the YAML text as is, as application/yaml, and returns the new workflow', async () => {
+		const a = answering(new Response(JSON.stringify({ workflow: { id: W, name: 'Issue flow' } }), { status: 201, headers: { 'content-type': 'application/json' } }));
+		const text = 'version: 1\nname: "Issue: flow"\n';
+		expect(await workflowsRegistry('acme', a.client).importYaml(text)).toEqual({ id: W, name: 'Issue flow' });
+		expect(`${a.seen[0].method} ${path(a.seen[0])}`).toBe('POST /api/v1/orgs/acme/workflows/import');
+		expect(a.seen[0].headers.get('content-type')).toBe('application/yaml');
+		expect(await a.seen[0].text()).toBe(text);
+	});
+
+	it('keeps the 400 problem list on the error', async () => {
+		const problems = { type: 'about:blank', detail: '1 problem', errors: [{ location: 'body.steps[0]', message: 'bad' }] };
+		const a = answering(new Response(JSON.stringify(problems), { status: 400, headers: { 'content-type': 'application/problem+json' } }));
+		const e = await workflowsRegistry('acme', a.client)
+			.importYaml('x')
+			.then(
+				() => null,
+				(x) => x
+			);
+		expect(e).toBeInstanceOf(ApiError);
+		expect(e.status).toBe(400);
+		expect(e.problem.errors).toEqual(problems.errors);
+	});
+});

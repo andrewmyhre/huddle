@@ -453,6 +453,7 @@ steps:
 - **Name clash.** A name the organization already has (ignoring case) gets ` (2)`, ` (3)` and so on, the base cut so the whole stays within 100 characters. Two imports at once that choose the same suffix: the loser chooses again, three times, then 409.
 - **Personal tokens.** A personal token with `manage_workflows` (IMM-3079) reaches both routes, decided as its user. No project, organization or install token does.
 - Export then import round-trips every field of the format: the copy exports to the same file but for its name.
+- **Buttons (IMM-3083).** The workflow page's **Export YAML** button shows for `Workflows: Read` (`canReadWorkflows`) and saves the export under the server's filename, through a blob and an object URL (`saveFile`, `ui/src/lib/api/workflows.ts`). The organization's Workflows list shows **Import a workflow** for `canManageWorkflows`: it takes a `.yaml` or `.yml` file, refuses one over 1 MiB in the browser before sending (the route's limit), sends the text as `application/yaml`, and opens the new workflow on 201. A 400 lists each problem's path and message and says nothing was written; other refusals are shown as text in the server's words. Tests: `OrgWorkflows.test.ts`, the workflow page's `page.test.ts`, `api/workflows.test.ts`.
 
 ## Composition: parallel branches, sub-workflows, for-each and groups (design, IMM-3163)
 
