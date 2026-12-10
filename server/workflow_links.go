@@ -205,7 +205,7 @@ func (a *WorkflowStepAPI) callees(ctx context.Context, org pgtype.UUID, steps []
 		} else if err != nil {
 			return nil, err
 		}
-		out[id] = &graphCallee{Name: w.Name, Inputs: inputsOf(w.Inputs)}
+		out[id] = &graphCallee{Name: w.Name, Inputs: inputsOf(w.Inputs), Outputs: outputsOf(w.Outputs)}
 	}
 	return out, nil
 }
@@ -369,6 +369,11 @@ func (a *WorkflowStepAPI) ListLinks(ctx context.Context, in *WorkflowStepsInput)
 	}
 	steps, links := graphOf(g, callees)
 	warnings := validateGraph(steps, links)
+	if w, err := a.store.GetWorkflow(ctx, org, wf); err != nil {
+		return nil, a.internal(ctx, "read the workflow", err)
+	} else {
+		warnings = append(warnings, outputWarnings(steps, outputsOf(w.Outputs))...)
+	}
 	if warnings == nil {
 		warnings = []GraphWarning{}
 	}

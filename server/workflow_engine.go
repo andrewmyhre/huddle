@@ -176,7 +176,10 @@ type WorkflowEngine struct {
 	noticed map[pgtype.UUID]struct{}
 	// wakes tell a run's walk that a gate of it was answered (workflow_gates.go).
 	wakes map[pgtype.UUID]chan struct{}
-	wg    sync.WaitGroup
+	// finals holds the declared outputs of runs whose walk ended well, until
+	// execute stores them with the run (IMM-3177).
+	finals sync.Map
+	wg     sync.WaitGroup
 }
 
 // NewWorkflowEngine returns an engine that is not running until Begin.
@@ -465,7 +468,11 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 			}
 		}
 	}
-	return w.walk(wctx)
+	if err := w.walk(wctx); err != nil {
+		return err
+	}
+	e.rememberFinalOutput(id, w)
+	return nil
 }
 
 // notice stores n in the step's session when the session layer can. It never

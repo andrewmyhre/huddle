@@ -8,6 +8,7 @@
 	import { skillsRegistry } from '$lib/api/skills';
 	import { profilesRegistry } from '$lib/api/profiles';
 	import WorkflowInputs from '$lib/components/WorkflowInputs.svelte';
+	import WorkflowOutputs from '$lib/components/WorkflowOutputs.svelte';
 	import WorkflowEditor from '$lib/components/WorkflowEditor.svelte';
 
 	/**
@@ -120,6 +121,8 @@
 		{#if exportError}<p class="error" role="alert">{exportError}</p>{/if}
 
 		<WorkflowInputs orgID={org.id} workflowID={view.workflow.id} inputs={view.workflow.inputs ?? []} {canManage} onsaved={(saved) => (savedInputs = saved)} />
+
+		<WorkflowOutputs orgID={org.id} workflowID={view.workflow.id} outputs={view.workflow.outputs ?? []} {canManage} />
 
 		<section class="steps" aria-labelledby="workflow-steps-heading" data-slot="workflow-steps">
 			<h3 id="workflow-steps-heading">Steps</h3>

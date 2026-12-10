@@ -200,7 +200,7 @@ func (q *Queries) CountWaitingGatesInTree(ctx context.Context, runID pgtype.UUID
 
 const getWorkflowForProject = `-- name: GetWorkflowForProject :one
 
-SELECT w.id, w.organization_id, w.name, w.description, w.created_by, w.updated_by, w.created_at, w.updated_at, w.inputs FROM workflows w
+SELECT w.id, w.organization_id, w.name, w.description, w.created_by, w.updated_by, w.created_at, w.updated_at, w.inputs, w.outputs FROM workflows w
 JOIN projects p ON p.organization_id = w.organization_id
 WHERE w.id = $1 AND p.id = $2
 `
@@ -230,6 +230,7 @@ func (q *Queries) GetWorkflowForProject(ctx context.Context, arg GetWorkflowForP
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Inputs,
+		&i.Outputs,
 	)
 	return i, err
 }

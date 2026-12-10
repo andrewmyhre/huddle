@@ -839,6 +839,7 @@ type Workflow struct {
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
 	Inputs         []byte
+	Outputs        []byte
 }
 
 type WorkflowRun struct {

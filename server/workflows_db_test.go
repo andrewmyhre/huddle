@@ -199,3 +199,51 @@ func TestWorkflowsOverPostgres(t *testing.T) {
 		t.Errorf("%d workflows survive their organization (%v)", n, err)
 	}
 }
+
+// Declared outputs over the real Postgres (IMM-3177, migration 000124): the
+// column round-trips, an update that sends none keeps them, one that sends a
+// list replaces them, a patch through the route clears them, and the CHECK
+// refuses a value that is not an array.
+func TestWorkflowOutputsOverPostgres(t *testing.T) {
+	t.Parallel()
+	pool := testDBPool(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	org, _ := newUUID()
+	if _, err := q.CreateOrganization(ctx, sqlc.CreateOrganizationParams{ID: org, Slug: "wf-outputs", Name: "wf-outputs", CreatedBy: testSub}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := newUUID()
+	outs := []WorkflowDeclaredOutput{{Name: "pr_url", Label: "PR", From: "steps.push.output.pr_url", Type: fieldText}}
+	w, err := q.InsertWorkflow(ctx, sqlc.InsertWorkflowParams{ID: id, OrganizationID: org, Name: "Out", Outputs: outputsJSON(outs), CreatedBy: testSub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := outputsOf(w.Outputs); len(got) != 1 || got[0].From != "steps.push.output.pr_url" || got[0].Type != fieldText {
+		t.Fatalf("inserted outputs %s", w.Outputs)
+	}
+	w, err = q.UpdateWorkflow(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: "Out", Description: "d", UpdatedBy: testSub})
+	if err != nil || len(outputsOf(w.Outputs)) != 1 {
+		t.Fatalf("an update with no outputs changed them: %s (%v)", w.Outputs, err)
+	}
+	w, err = q.UpdateWorkflow(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: "Out", Description: "d", Outputs: []byte("[]"), UpdatedBy: testSub})
+	if err != nil || len(outputsOf(w.Outputs)) != 0 {
+		t.Fatalf("an empty list did not clear them: %s (%v)", w.Outputs, err)
+	}
+	if _, err := q.UpdateWorkflow(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: "Out", Outputs: []byte(`{"a":1}`), UpdatedBy: testSub}); err == nil {
+		t.Fatal("the CHECK accepted outputs that are not an array")
+	}
+	// Through the route: the empty list needs no steps; one with a source needs it.
+	api := NewWorkflowAPI(pool, nil)
+	sctx := noteRequestSession(ctx, &Session{UserID: testSub})
+	in := &PatchWorkflowInput{OrgID: uuidString(org), WorkflowID: uuidString(id)}
+	in.Body.Outputs.Sent = true
+	in.Body.Outputs.Value = []WorkflowDeclaredOutputIn{{Name: "x", Label: "X", From: "steps.nope.answer"}}
+	if _, err := api.Patch(sctx, in); err == nil || !strings.Contains(err.Error(), "no step") {
+		t.Fatalf("an output from a missing step: %v", err)
+	}
+	in.Body.Outputs.Value = []WorkflowDeclaredOutputIn{}
+	if _, err := api.Patch(sctx, in); err != nil {
+		t.Fatal(err)
+	}
+}

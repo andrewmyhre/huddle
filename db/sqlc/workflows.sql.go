@@ -30,7 +30,7 @@ func (q *Queries) DeleteWorkflow(ctx context.Context, arg DeleteWorkflowParams) 
 }
 
 const getWorkflow = `-- name: GetWorkflow :one
-SELECT id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs FROM workflows
+SELECT id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs, outputs FROM workflows
 WHERE id = $1 AND organization_id = $2
 `
 
@@ -52,14 +52,15 @@ func (q *Queries) GetWorkflow(ctx context.Context, arg GetWorkflowParams) (Workf
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Inputs,
+		&i.Outputs,
 	)
 	return i, err
 }
 
 const insertWorkflow = `-- name: InsertWorkflow :one
-INSERT INTO workflows (id, organization_id, name, description, inputs, created_by, updated_by)
-VALUES ($1, $2, $3, $4, coalesce($5::jsonb, '[]'::jsonb), $6, $6)
-RETURNING id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs
+INSERT INTO workflows (id, organization_id, name, description, inputs, outputs, created_by, updated_by)
+VALUES ($1, $2, $3, $4, coalesce($5::jsonb, '[]'::jsonb), coalesce($6::jsonb, '[]'::jsonb), $7, $7)
+RETURNING id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs, outputs
 `
 
 type InsertWorkflowParams struct {
@@ -68,6 +69,7 @@ type InsertWorkflowParams struct {
 	Name           string
 	Description    string
 	Inputs         []byte
+	Outputs        []byte
 	CreatedBy      string
 }
 
@@ -80,6 +82,7 @@ func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) 
 		arg.Name,
 		arg.Description,
 		arg.Inputs,
+		arg.Outputs,
 		arg.CreatedBy,
 	)
 	var i Workflow
@@ -93,13 +96,14 @@ func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Inputs,
+		&i.Outputs,
 	)
 	return i, err
 }
 
 const listWorkflows = `-- name: ListWorkflows :many
 
-SELECT id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs FROM workflows
+SELECT id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs, outputs FROM workflows
 WHERE organization_id = $1
 ORDER BY lower(name), id
 `
@@ -127,6 +131,7 @@ func (q *Queries) ListWorkflows(ctx context.Context, organizationID pgtype.UUID)
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Inputs,
+			&i.Outputs,
 		); err != nil {
 			return nil, err
 		}
@@ -140,15 +145,16 @@ func (q *Queries) ListWorkflows(ctx context.Context, organizationID pgtype.UUID)
 
 const updateWorkflow = `-- name: UpdateWorkflow :one
 UPDATE workflows SET name = $1, description = $2,
-    inputs = coalesce($3::jsonb, inputs), updated_by = $4, updated_at = now()
-WHERE id = $5 AND organization_id = $6
-RETURNING id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs
+    inputs = coalesce($3::jsonb, inputs), outputs = coalesce($4::jsonb, outputs), updated_by = $5, updated_at = now()
+WHERE id = $6 AND organization_id = $7
+RETURNING id, organization_id, name, description, created_by, updated_by, created_at, updated_at, inputs, outputs
 `
 
 type UpdateWorkflowParams struct {
 	Name           string
 	Description    string
 	Inputs         []byte
+	Outputs        []byte
 	UpdatedBy      string
 	ID             pgtype.UUID
 	OrganizationID pgtype.UUID
@@ -162,6 +168,7 @@ func (q *Queries) UpdateWorkflow(ctx context.Context, arg UpdateWorkflowParams) 
 		arg.Name,
 		arg.Description,
 		arg.Inputs,
+		arg.Outputs,
 		arg.UpdatedBy,
 		arg.ID,
 		arg.OrganizationID,
@@ -177,6 +184,7 @@ func (q *Queries) UpdateWorkflow(ctx context.Context, arg UpdateWorkflowParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Inputs,
+		&i.Outputs,
 	)
 	return i, err
 }

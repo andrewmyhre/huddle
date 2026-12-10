@@ -150,6 +150,20 @@
 	const latest = $derived(new Set([...new Map((((run as WorkflowRunDetail | null)?.steps ?? []) as WorkflowRunDetail['steps'] & object).map((x) => [x.step_id, x.id] as const)).values()]));
 	const when = (t?: string) => (t ? new Date(t).toLocaleString() : '');
 	const pretty = (v: unknown) => JSON.stringify(v, null, 2);
+	/** The values of the outputs the workflow declared (IMM-3177), once the run has stored them; none for a workflow that declares none. */
+	const declared = $derived.by(() => {
+		const r = run as WorkflowRunDetail | null;
+		const list = r?.snapshot?.outputs ?? [];
+		const values = ((r?.output ?? null) as { output?: Record<string, unknown> } | null)?.output;
+		if (list.length === 0 || !values || tooLarge) return [];
+		return list.map((o) => ({ name: o.name, label: o.label, value: values[o.name] }));
+	});
+	/** The values were over the 64 KiB cap and were dropped when the run ended. */
+	const tooLarge = $derived.by(() => {
+		const out = ((run as WorkflowRunDetail | null)?.output ?? null) as { truncated?: boolean } | null;
+		return (((run as WorkflowRunDetail | null)?.snapshot?.outputs ?? []).length > 0) && out?.truncated === true;
+	});
+	const shown = (v: unknown) => (v === null || v === undefined ? 'No value: its step did not run' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 </script>
 
 <section class="run" aria-labelledby="run-heading" data-slot="workflow-run">
@@ -185,6 +199,18 @@
 				{#each Object.entries(run.inputs) as [name, value] (name)}
 					<dt>{(run.snapshot?.inputs ?? []).find((i) => i.name === name)?.label ?? name}</dt>
 					<dd>{value}</dd>
+				{/each}
+			</dl>
+		{/if}
+		{#if tooLarge}
+			<h3>Outputs</h3>
+			<p class="error" role="alert">The outputs are too large to store (over 64 KiB), so none were kept for this run.</p>
+		{:else if declared.length > 0}
+			<h3>Outputs</h3>
+			<dl aria-label="Run outputs">
+				{#each declared as o (o.name)}
+					<dt>{o.label}</dt>
+					<dd><pre class="value" class:none={o.value === null || o.value === undefined}>{shown(o.value)}</pre></dd>
 				{/each}
 			</dl>
 		{/if}
@@ -261,6 +287,14 @@
 	.error {
 		color: var(--tone-red);
 		overflow-wrap: anywhere;
+	}
+	.value {
+		margin: 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.value.none {
+		color: var(--ink-dim);
 	}
 	.status[data-status='failed'] {
 		color: var(--tone-red);

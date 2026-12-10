@@ -7273,10 +7273,10 @@ export interface components {
         };
         GraphWarning: {
             /**
-             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers.
+             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers.
              * @enum {string}
              */
-            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list" | "gate_without_answers";
+            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list" | "gate_without_answers" | "missing_output_source";
             /** @description A sentence a person can read. */
             message: string;
             /**
@@ -8395,6 +8395,8 @@ export interface components {
             inputs?: components["schemas"]["WorkflowDeclaredInputIn"][] | null;
             /** @description Omit to keep. Not null; the same rules as on create. */
             name?: string;
+            /** @description Omit to keep. Not null; the whole new list (an empty list removes every output). Each is taken from a field of one of the workflow's steps: 422 for an unknown step or field, or a type that does not match. */
+            outputs?: components["schemas"]["WorkflowDeclaredOutputIn"][] | null;
         };
         PatchWorkflowStepInputBody: {
             /** @description Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create. */
@@ -10113,6 +10115,8 @@ export interface components {
              * @description The organization the workflow belongs to.
              */
             organization_id: string;
+            /** @description The outputs a run produces, in order, each taken from a step's field (IMM-3177). A workflow that calls this one reads them as steps.<step>.output.<name>. */
+            outputs: components["schemas"]["WorkflowDeclaredOutput"][] | null;
             /** Format: date-time */
             updated_at: string;
             /** @description The OIDC subject of the person who last changed it. */
@@ -10137,6 +10141,35 @@ export interface components {
             name: string;
             /** @description Omitted is false. */
             required?: boolean;
+        };
+        WorkflowDeclaredOutput: {
+            /** @description At most 500 characters; empty when none. */
+            description: string;
+            /** @description For an object_list: the fields of each object. */
+            fields?: components["schemas"]["OutputSubField"][] | null;
+            /** @description The step field it is taken from: steps.<step>.output.<field>, or steps.<step>.answer. */
+            from: string;
+            /** @description What a person sees: 1 to 100 characters once trimmed. */
+            label: string;
+            /** @description What a caller reads: steps.<step>.output.<name>. A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow. */
+            name: string;
+            /**
+             * @description The type of the source field when the workflow was saved.
+             * @enum {string}
+             */
+            type: "text" | "number" | "yes_no" | "text_list" | "object_list";
+        };
+        WorkflowDeclaredOutputIn: {
+            /** @description At most 500 characters. Omitted is empty. */
+            description?: string;
+            /** @description The source: steps.<step>.output.<field> for a field a prompt step declares, a declared output of the workflow a sub-workflow step calls, or a for-each count; steps.<step>.answer for a step's chosen answer. The step is named by its slug (lowercase, digits and underscores). */
+            from: string;
+            /** @description 1 to 100 characters once trimmed. */
+            label: string;
+            /** @description A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow. */
+            name: string;
+            /** @description The type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked. */
+            type?: string;
         };
         WorkflowGroup: {
             /** @description The colour of the group's box, one of gray, blue, green, amber, red, purple, teal or pink. */
@@ -10370,6 +10403,8 @@ export interface components {
             /** @description Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. */
             links: components["schemas"]["RunSnapshotLink"][] | null;
             name: string;
+            /** @description The outputs the workflow declared when the run started; the run's output holds their values. Absent when none, and in a run stored before outputs. */
+            outputs?: components["schemas"]["WorkflowDeclaredOutput"][] | null;
             /** @description In the workflow's order; the first is where the run starts. */
             steps: components["schemas"]["RunSnapshotStep"][] | null;
             /** Format: uuid */

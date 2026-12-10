@@ -567,8 +567,14 @@ func (e *WorkflowEngine) subStepOutput(ctx context.Context, child sqlc.WorkflowR
 // finalRunOutput is the output a finished run is stored with (4.6, 6.4): the
 // last finished execution by seq, as {answer, output}: its answer label and the
 // output object it stored. A workflow that declares its own outputs (IMM-3177)
-// will compute them here instead.
+// has them resolved by the walk instead (workflow_outputs.go).
 func (e *WorkflowEngine) finalRunOutput(ctx context.Context, run pgtype.UUID) json.RawMessage {
+	if out, ok := e.takeFinalOutput(run, func(b json.RawMessage) bool {
+		size, err := e.q.WorkflowOutputSize(ctx, b)
+		return err == nil && size <= maxStepOutputBytes
+	}); ok {
+		return out
+	}
 	execs, err := e.q.ListWorkflowRunStepsForEngine(ctx, run)
 	if err != nil {
 		e.log.Warn("workflow run: read the steps for the final output failed", zap.String("run", uuidString(run)), zap.Error(err))

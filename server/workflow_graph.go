@@ -46,17 +46,18 @@ const (
 	warnUnreachable = "unreachable"
 	warnNoExit      = "no_exit"
 
-	warnMissingWorkflow  = "missing_workflow"
-	warnNoListPath       = "no_list_path"
-	warnJoinSingleBranch = "join_single_branch"
-	warnJoinWithoutSplit = "join_without_split"
-	warnJoinsDisagree    = "joins_disagree"
-	warnUnknownStepRef   = "unknown_step_ref"
-	warnAmbiguousStepRef = "ambiguous_step_ref"
-	warnMissingInput     = "missing_input"
-	warnUndeclaredInput  = "undeclared_input"
-	warnUnknownField     = "unknown_field"
-	warnNotAList         = "not_a_list"
+	warnMissingWorkflow     = "missing_workflow"
+	warnNoListPath          = "no_list_path"
+	warnJoinSingleBranch    = "join_single_branch"
+	warnJoinWithoutSplit    = "join_without_split"
+	warnJoinsDisagree       = "joins_disagree"
+	warnUnknownStepRef      = "unknown_step_ref"
+	warnAmbiguousStepRef    = "ambiguous_step_ref"
+	warnMissingInput        = "missing_input"
+	warnUndeclaredInput     = "undeclared_input"
+	warnUnknownField        = "unknown_field"
+	warnNotAList            = "not_a_list"
+	warnMissingOutputSource = "missing_output_source"
 )
 
 // Step kinds (workflow_steps.kind). An empty kind in the checker is a prompt.
@@ -75,6 +76,9 @@ type graphAnswer struct{ ID, Label string }
 type graphCallee struct {
 	Name   string
 	Inputs []WorkflowDeclaredInput
+	// Outputs are what the callee declares (IMM-3177), which a caller's step
+	// exposes as its fields.
+	Outputs []WorkflowDeclaredOutput
 }
 
 type graphStep struct {
@@ -102,7 +106,7 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }
@@ -433,11 +437,20 @@ func fieldWarnings(s graphStep, steps []graphStep, slugs map[string]int, mapName
 	seen := map[string]bool{}
 	check := func(r templateRef, isList bool) {
 		target, ok := bySlug[r.Name]
-		if r.Kind != refStep || !ok || len(target.OutputFields) == 0 || len(r.Path) < 2 || r.Path[0] != "output" {
+		if r.Kind != refStep || !ok || len(r.Path) < 2 || r.Path[0] != "output" {
+			return
+		}
+		// A prompt step's fields, or the outputs the workflow a sub-workflow
+		// step calls declares (IMM-3177); a callee with none is free output.
+		fields := target.OutputFields
+		if target.Kind == kindSubWorkflow && target.Callee != nil {
+			fields = calleeFields(target.Callee.Outputs)
+		}
+		if len(fields) == 0 {
 			return
 		}
 		expr := "steps." + r.Name + "." + strings.Join(r.Path, ".")
-		typ, found := outputPathType(target.OutputFields, r.Path[1:])
+		typ, found := outputPathType(fields, r.Path[1:])
 		switch {
 		case !found:
 			if !seen[expr] {

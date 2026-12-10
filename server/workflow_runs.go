@@ -129,12 +129,13 @@ type RunSnapshotLink struct {
 
 // WorkflowRunSnapshot is the workflow as the run walks it.
 type WorkflowRunSnapshot struct {
-	WorkflowID  string                  `json:"workflow_id" format:"uuid"`
-	Name        string                  `json:"name"`
-	Description string                  `json:"description"`
-	Inputs      []WorkflowDeclaredInput `json:"inputs"`
-	Steps       []RunSnapshotStep       `json:"steps" doc:"In the workflow's order; the first is where the run starts."`
-	Links       []RunSnapshotLink       `json:"links" doc:"Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id."`
+	WorkflowID  string                   `json:"workflow_id" format:"uuid"`
+	Name        string                   `json:"name"`
+	Description string                   `json:"description"`
+	Inputs      []WorkflowDeclaredInput  `json:"inputs"`
+	Outputs     []WorkflowDeclaredOutput `json:"outputs,omitempty" required:"false" doc:"The outputs the workflow declared when the run started; the run's output holds their values. Absent when none, and in a run stored before outputs."`
+	Steps       []RunSnapshotStep        `json:"steps" doc:"In the workflow's order; the first is where the run starts."`
+	Links       []RunSnapshotLink        `json:"links" doc:"Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id."`
 	// Called is every workflow the run can call, keyed by workflow id, each
 	// once however many steps call it, taken in the same transaction as the run
 	// (D6): through sub_workflow and for_each steps, and through theirs in turn.
@@ -316,7 +317,7 @@ func runDetailOut(r runRow) WorkflowRunDetail {
 // snapshotOf reads a workflow's steps and links into the run's snapshot.
 func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 	snap := WorkflowRunSnapshot{
-		WorkflowID: uuidString(w.ID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs),
+		WorkflowID: uuidString(w.ID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs), Outputs: outputsOfOrNil(w.Outputs),
 		Steps: make([]RunSnapshotStep, 0, len(g.Steps)), Links: make([]RunSnapshotLink, 0, len(g.Links)),
 	}
 	place := map[pgtype.UUID]int{}
@@ -390,7 +391,7 @@ func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnap
 	for _, st := range s.Steps {
 		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: graphFields(st.Kind, st.OutputFields), Prompt: st.Prompt, ShowOutputs: st.ShowOutputs}
 		if c, ok := called[st.CallWorkflowID]; ok && st.CallWorkflowID != "" {
-			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs}
+			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs, Outputs: c.Outputs}
 		}
 		for _, a := range st.Answers {
 			gs.Answers = append(gs.Answers, graphAnswer{ID: a.ID, Label: a.Label})

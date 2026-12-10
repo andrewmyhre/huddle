@@ -3743,7 +3743,7 @@
         "additionalProperties": false,
         "properties": {
           "kind": {
-            "description": "no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers.",
+            "description": "no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers.",
             "enum": [
               "no_steps",
               "unreachable",
@@ -3759,7 +3759,8 @@
               "undeclared_input",
               "unknown_field",
               "not_a_list",
-              "gate_without_answers"
+              "gate_without_answers",
+              "missing_output_source"
             ],
             "type": "string"
           },
@@ -7031,6 +7032,16 @@
           "name": {
             "description": "Omit to keep. Not null; the same rules as on create.",
             "type": "string"
+          },
+          "outputs": {
+            "description": "Omit to keep. Not null; the whole new list (an empty list removes every output). Each is taken from a field of one of the workflow's steps: 422 for an unknown step or field, or a type that does not match.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredOutputIn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -11532,6 +11543,16 @@
             "format": "uuid",
             "type": "string"
           },
+          "outputs": {
+            "description": "The outputs a run produces, in order, each taken from a step's field (IMM-3177). A workflow that calls this one reads them as steps.\u003cstep\u003e.output.\u003cname\u003e.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredOutput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -11547,6 +11568,7 @@
           "name",
           "description",
           "inputs",
+          "outputs",
           "created_by",
           "updated_by",
           "created_at",
@@ -11607,6 +11629,87 @@
         "required": [
           "name",
           "label"
+        ],
+        "type": "object"
+      },
+      "WorkflowDeclaredOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "At most 500 characters; empty when none.",
+            "type": "string"
+          },
+          "fields": {
+            "description": "For an object_list: the fields of each object.",
+            "items": {
+              "$ref": "#/components/schemas/OutputSubField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "The step field it is taken from: steps.\u003cstep\u003e.output.\u003cfield\u003e, or steps.\u003cstep\u003e.answer.",
+            "type": "string"
+          },
+          "label": {
+            "description": "What a person sees: 1 to 100 characters once trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "What a caller reads: steps.\u003cstep\u003e.output.\u003cname\u003e. A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The type of the source field when the workflow was saved.",
+            "enum": [
+              "text",
+              "number",
+              "yes_no",
+              "text_list",
+              "object_list"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "description",
+          "from",
+          "type"
+        ],
+        "type": "object"
+      },
+      "WorkflowDeclaredOutputIn": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "At most 500 characters. Omitted is empty.",
+            "type": "string"
+          },
+          "from": {
+            "description": "The source: steps.\u003cstep\u003e.output.\u003cfield\u003e for a field a prompt step declares, a declared output of the workflow a sub-workflow step calls, or a for-each count; steps.\u003cstep\u003e.answer for a step's chosen answer. The step is named by its slug (lowercase, digits and underscores).",
+            "type": "string"
+          },
+          "label": {
+            "description": "1 to 100 characters once trimmed.",
+            "type": "string"
+          },
+          "name": {
+            "description": "A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "from"
         ],
         "type": "object"
       },
@@ -12086,6 +12189,16 @@
           },
           "name": {
             "type": "string"
+          },
+          "outputs": {
+            "description": "The outputs the workflow declared when the run started; the run's output holds their values. Absent when none, and in a run stored before outputs.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeclaredOutput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "steps": {
             "description": "In the workflow's order; the first is where the run starts.",
