@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
@@ -45,10 +45,23 @@ describe('workflow editor page (IMM-3184)', () => {
 		render(Page);
 		await screen.findByRole('heading', { level: 1, name: 'Issue flow' });
 		const steps = within(screen.getByRole('list', { name: 'Workflow steps' })).getAllByTestId('flow-node');
-		expect(steps.map((s) => s.dataset.kind)).toEqual(['start', 'placeholder']);
+		expect(steps.map((s) => s.dataset.kind)).toEqual(['start', 'step']);
 		expect(steps[0].textContent).toContain('Start');
 		expect(steps[1].textContent).toContain('First step');
 		expect(steps.every((s) => !s.hasAttribute('draggable') && s.style.cssText === '')).toBe(true);
+	});
+
+	it('edits a step in place and deletes it, leaving Start', async () => {
+		registry(vi.fn().mockResolvedValue(flow));
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit title: First step' }));
+		const input = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(input, { target: { value: 'Plan' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(screen.getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Plan' }));
+		const left = within(screen.getByRole('list', { name: 'Workflow steps' })).getAllByTestId('flow-node');
+		expect(left.map((s) => s.dataset.kind)).toEqual(['start']);
 	});
 
 	it('draws no graph until the workflow loads', async () => {

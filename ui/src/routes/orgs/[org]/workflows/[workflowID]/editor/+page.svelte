@@ -3,13 +3,13 @@
 	import { listOrganizations } from '$lib/api';
 	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
-	import { emptyFlow } from '$lib/components/workflowEditor/flow';
+	import { deleteStep, emptyFlow, updateStep, type FlowNode } from '$lib/components/workflowEditor/flow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time.
 	 * For now: the workflow's title at the top and the graph below it, filling
 	 * the rest of the page at full width: the Start node and a placeholder first
-	 * step, placed and aligned automatically. It sits outside the
+	 * step, placed and aligned automatically, edited in place (not saved yet). It sits outside the
 	 * organization's tab layout so nothing else takes the space.
 	 */
 	type View =
@@ -19,6 +19,8 @@
 		| { kind: 'ready'; workflow: Workflow };
 
 	let view = $state<View>({ kind: 'loading' });
+	/** The graph being edited. Nothing is saved yet: edits live in the page until the editor learns to save. */
+	let nodes = $state<FlowNode[]>(emptyFlow());
 
 	async function load(orgRef: string, workflowID: string) {
 		view = { kind: 'loading' };
@@ -55,7 +57,7 @@
 		{:else if view.kind === 'missing'}
 			<p class="status">There is no such organization, or you are not in it.</p>
 		{:else}
-			<FlowGraph nodes={emptyFlow()} />
+			<FlowGraph {nodes} onchange={(id, change) => (nodes = updateStep(nodes, id, change))} ondelete={(id) => (nodes = deleteStep(nodes, id))} />
 		{/if}
 	</div>
 </div>

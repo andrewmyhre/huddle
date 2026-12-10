@@ -1,4 +1,5 @@
 <script lang="ts">
+	import StepCard from './StepCard.svelte';
 	import type { FlowNode } from './flow';
 
 	/**
@@ -6,23 +7,32 @@
 	 * centred column in order, joined by connectors, so nothing is dragged and
 	 * everything lines up. Branches will nest as columns side by side.
 	 */
-	let { nodes }: { nodes: FlowNode[] } = $props();
+	let {
+		nodes,
+		onchange,
+		ondelete
+	}: {
+		nodes: FlowNode[];
+		onchange: (id: string, change: { title?: string; prompt?: string }) => void;
+		ondelete: (id: string) => void;
+	} = $props();
 </script>
 
 <ol class="flow" aria-label="Workflow steps">
 	{#each nodes as node (node.id)}
 		<li class="item" data-kind={node.kind} data-testid="flow-node">
-			<div class="node {node.kind}">
-				<span class="label">{node.label}</span>
-				{#if node.hint}<span class="hint">{node.hint}</span>{/if}
-			</div>
+			{#if node.kind === 'start'}
+				<div class="start">Start</div>
+			{:else}
+				<StepCard step={node} onchange={(c) => onchange(node.id, c)} ondelete={() => ondelete(node.id)} />
+			{/if}
 		</li>
 	{/each}
 </ol>
 
 <style>
 	.flow {
-		--node-w: 16rem;
+		--node-w: 18rem;
 		--gap: 2.5rem;
 		display: flex;
 		flex-direction: column;
@@ -46,7 +56,7 @@
 		left: 50%;
 		bottom: 100%;
 		height: var(--gap);
-		border-left: 2px solid var(--divider);
+		border-left: 2px solid var(--border);
 		transform: translateX(-1px);
 	}
 
@@ -56,42 +66,19 @@
 		left: 50%;
 		top: -6px;
 		border: 5px solid transparent;
-		border-top-color: var(--divider);
+		border-top-color: var(--border);
 		transform: translateX(-5px);
 	}
 
-	.node {
-		display: grid;
-		gap: 0.15rem;
-		box-sizing: border-box;
-		width: var(--node-w);
-		padding: 0.75rem 1rem;
-		border: 1px solid var(--divider);
-		border-radius: var(--radius-xs);
-		background: var(--surface);
-		color: var(--ink);
-		text-align: center;
-	}
-
 	.start {
-		width: auto;
+		box-sizing: border-box;
 		min-width: 6rem;
 		padding: 0.5rem 1.25rem;
+		border: 1px solid var(--divider);
 		border-radius: 999px;
+		background: var(--surface);
+		color: var(--ink);
 		font-weight: var(--font-semibold);
-	}
-
-	.placeholder {
-		border-style: dashed;
-		background: transparent;
-	}
-
-	.placeholder .label {
-		font-weight: var(--font-semibold);
-	}
-
-	.hint {
-		font-size: var(--text-s);
-		opacity: 0.7;
+		text-align: center;
 	}
 </style>
