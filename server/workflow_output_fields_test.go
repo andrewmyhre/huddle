@@ -122,7 +122,7 @@ func TestDeclaredOutputSchema(t *testing.T) {
 		t.Errorf("free schema = %s", free)
 	}
 	// The prompt lists each field and its type.
-	p := buildStepPrompt(&RunSnapshotStep{Prompt: "go", Answers: []StepAnswer{{Label: "Split"}}, OutputFields: allTypes}, nil, nil, nil)
+	p := buildStepPrompt(&RunSnapshotStep{Prompt: "go", Answers: []StepAnswer{{Label: "Split"}}, OutputFields: allTypes}, nil, nil, nil, nil)
 	for _, want := range []string{`"issue_ids" (a list of text)`, `"leaves" (a list of objects)`, `each item has "size" (a number)`, "exactly the fields listed below"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, p)

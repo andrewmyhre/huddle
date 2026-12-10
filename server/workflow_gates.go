@@ -351,16 +351,7 @@ func (w *runWalk) childWaiting(ctx context.Context) bool {
 // run's inputs and the latest finished execution of each step the branch can
 // see (5.6).
 func (w *runWalk) stepsScope(b *runBranch) templateScope {
-	vis := w.visible(b)
-	return templateScope{Inputs: w.inputs, Steps: func(slug string) (json.RawMessage, bool) {
-		for i := len(vis) - 1; i >= 0; i-- {
-			x := vis[i]
-			if x.Status == RunFinished && len(x.Output) > 0 && stepSlugOf(x.StepName) == slug {
-				return json.RawMessage(x.Output), true
-			}
-		}
-		return nil, false
-	}}
+	return templateScope{Inputs: w.inputs, Steps: latestStepOutput(w.visible(b))}
 }
 
 // gateRequestFor renders the gate's message and shown outputs now. It is
