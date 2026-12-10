@@ -2,11 +2,14 @@
 	import { page } from '$app/state';
 	import { listOrganizations } from '$lib/api';
 	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
+	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
+	import { emptyFlow } from '$lib/components/workflowEditor/flow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time.
-	 * For now: the workflow's title at the top and an empty graph area that
-	 * fills the rest of the page at full width. It sits outside the
+	 * For now: the workflow's title at the top and the graph below it, filling
+	 * the rest of the page at full width: the Start node and a placeholder first
+	 * step, placed and aligned automatically. It sits outside the
 	 * organization's tab layout so nothing else takes the space.
 	 */
 	type View =
@@ -51,6 +54,8 @@
 			<p class="status error" role="alert">{view.message}</p>
 		{:else if view.kind === 'missing'}
 			<p class="status">There is no such organization, or you are not in it.</p>
+		{:else}
+			<FlowGraph nodes={emptyFlow()} />
 		{/if}
 	</div>
 </div>
@@ -83,10 +88,8 @@
 		flex: 1 1 auto;
 		width: 100%;
 		min-height: 0;
-		overflow: hidden;
-		background-color: var(--page);
-		background-image: radial-gradient(circle, color-mix(in srgb, currentColor 18%, transparent) 1px, transparent 1px);
-		background-size: 20px 20px;
+		overflow: auto;
+		background: var(--page);
 	}
 
 	.status {
