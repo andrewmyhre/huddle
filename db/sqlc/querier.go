@@ -67,6 +67,11 @@ type Querier interface {
 	CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID) (int64, error)
 	// The unfinished executions of a run that was just cancelled.
 	CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error
+	// The child runs of a run that was just cancelled, every depth, that were still
+	// open (IMM-3166): cancelled with it, by the same person.
+	CancelWorkflowRunTree(ctx context.Context, arg CancelWorkflowRunTreeParams) ([]pgtype.UUID, error)
+	// The unfinished executions of the runs of a tree that was just cancelled.
+	CancelWorkflowRunTreeSteps(ctx context.Context, arg CancelWorkflowRunTreeStepsParams) error
 	// IMM-3109: sets a typed row's reference to the digest the deploy built for
 	// its type and forgets the type, once. No rows: the row has no type (already
 	// carried over, or never typed).
@@ -218,6 +223,8 @@ type Querier interface {
 	// deleting it would delete them by the cascade, an idle one waiting for a
 	// message among them.
 	CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
+	// The child runs of a tree (every depth), for the 200 cap.
+	CountWorkflowRunTreeChildren(ctx context.Context, rootRunID pgtype.UUID) (int32, error)
 	// CreateSession for a session another one started (IMM-2652,
 	// IMM-2650). parent_id must be a session of the same project; the
 	// child's depth is the parent's plus one, taken in the statement so it
@@ -483,6 +490,7 @@ type Querier interface {
 	// Ends an open run as finished or failed. status and finished_at are set
 	// together (workflow_runs_final_check). 0 rows: the run is already final, for
 	// instance cancelled while its last step ran, and nothing is overwritten.
+	// output is the run's final output (IMM-3166), null for a run that did not finish.
 	FinishWorkflowRun(ctx context.Context, arg FinishWorkflowRunParams) (int64, error)
 	// Ends a running execution. 0 rows: it was cancelled meanwhile.
 	FinishWorkflowRunStep(ctx context.Context, arg FinishWorkflowRunStepParams) (int64, error)
@@ -501,6 +509,7 @@ type Querier interface {
 	// (in the organization itself or one of its projects). No rows: none, or not
 	// usable now.
 	GetActiveUserIntegrationConnection(ctx context.Context, arg GetActiveUserIntegrationConnectionParams) (UserIntegrationConnection, error)
+	GetChildWorkflowRun(ctx context.Context, arg GetChildWorkflowRunParams) (WorkflowRun, error)
 	GetClaudeSubscription(ctx context.Context, arg GetClaudeSubscriptionParams) (UserClaudeSubscription, error)
 	// Inbound integration events (IMM-2997, ADR 0004 section 4). The routing
 	// lookups name the kind as a literal so the planner can use the partial
@@ -743,6 +752,13 @@ type Querier interface {
 	// default's own change was.
 	InheritPermissionMode(ctx context.Context, arg InheritPermissionModeParams) error
 	InsertCasbinRule(ctx context.Context, arg InsertCasbinRuleParams) error
+	// IMM-3166 (ADR 0005 5.3): the child run of one step execution (item_index 0 for
+	// a sub-workflow). Idempotent: the unique (parent_step_execution_id, item_index)
+	// makes a repeat after a restart no row, and the caller reads the existing child.
+	// No row also when the tree already has max_children child runs (the tree cap).
+	// workflow_id is the callee when it still exists, else null: a callee deleted
+	// after the run started still runs from the snapshot.
+	InsertChildWorkflowRun(ctx context.Context, arg InsertChildWorkflowRunParams) (WorkflowRun, error)
 	InsertClaudeSubscription(ctx context.Context, arg InsertClaudeSubscriptionParams) (UserClaudeSubscription, error)
 	// toolbox is unused since IMM-3112 but written true, so a pod still on the
 	// older code (mid-deploy or after a rollback) injects the harness too.
@@ -932,6 +948,9 @@ type Querier interface {
 	ListAllProjects(ctx context.Context) ([]ListAllProjectsRow, error)
 	// Every blocked subject, for the guard's in-memory set.
 	ListBlockedSubjects(ctx context.Context) ([]string, error)
+	// The runs a run's sub-workflow steps started, in the order they began, without
+	// their snapshots (IMM-3166). Served by workflow_runs_parent.
+	ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error)
 	// User Claude subscriptions (IMM-2956): a registry of a user's own
 	// subscriptions; the credential is in a volume, never here. Every query is
 	// keyed by owner_user_id, so another user's row is simply not found, and
@@ -1396,10 +1415,17 @@ type Querier interface {
 	// The executions of a run in the order they ran.
 	ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunStepsParams) ([]WorkflowRunStep, error)
 	ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtype.UUID) ([]WorkflowRunStep, error)
+	// The runs under a run (its children, theirs, and so on) that a cancel of it must
+	// end: the ones still open, and the ones the API already marked cancelled in the
+	// same transaction (their goroutines and sessions still run). Shallowest first.
+	// Served by workflow_runs_parent.
+	ListWorkflowRunTreeToCancel(ctx context.Context, runID pgtype.UUID) ([]pgtype.UUID, error)
 	// Newest first, at most row_limit, without the snapshot (it is large and the
 	// list does not show it). workflow_id and status NULL mean every one. The keyset
 	// cursor is the (created_at, id) of the last row of the previous page: both
 	// before_* NULL is the first page. It walks workflow_runs_project_created.
+	// Top runs only (IMM-3166): the child runs of sub-workflow steps are found
+	// through their parent's children.
 	ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error)
 	// Every answer of every step of the workflow, by step then place.
 	ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowStepAnswersParams) ([]WorkflowStepAnswer, error)

@@ -842,19 +842,25 @@ type Workflow struct {
 }
 
 type WorkflowRun struct {
-	ID           pgtype.UUID
-	ProjectID    pgtype.UUID
-	WorkflowID   pgtype.UUID
-	WorkflowName string
-	Status       string
-	Inputs       []byte
-	Snapshot     []byte
-	Error        string
-	StartedBy    string
-	CancelledBy  string
-	CreatedAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
-	FinishedAt   pgtype.Timestamptz
+	ID                    pgtype.UUID
+	ProjectID             pgtype.UUID
+	WorkflowID            pgtype.UUID
+	WorkflowName          string
+	Status                string
+	Inputs                []byte
+	Snapshot              []byte
+	Error                 string
+	StartedBy             string
+	CancelledBy           string
+	CreatedAt             pgtype.Timestamptz
+	UpdatedAt             pgtype.Timestamptz
+	FinishedAt            pgtype.Timestamptz
+	ParentRunID           pgtype.UUID
+	ParentStepExecutionID pgtype.UUID
+	RootRunID             pgtype.UUID
+	Depth                 int32
+	ItemIndex             pgtype.Int4
+	Output                []byte
 }
 
 type WorkflowRunStep struct {

@@ -11546,6 +11546,11 @@
             "format": "date-time",
             "type": "string"
           },
+          "depth": {
+            "description": "How far down its run tree the run is: 0 for a top run, at most 5.",
+            "format": "int64",
+            "type": "integer"
+          },
           "error": {
             "description": "Why a failed run failed; empty otherwise.",
             "type": "string"
@@ -11566,7 +11571,27 @@
             "description": "The values the person gave, by input name.",
             "type": "object"
           },
+          "item_index": {
+            "description": "0 for the child run of a sub-workflow step; absent on a top run.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "parent_run_id": {
+            "description": "The run whose sub-workflow step started this one; absent on a top run.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "parent_step_execution_id": {
+            "description": "The execution (a row of the parent's steps) of the step that started this run; absent on a top run.",
+            "format": "uuid",
+            "type": "string"
+          },
           "project_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "root_run_id": {
+            "description": "The top run of the tree this run belongs to; absent on a top run.",
             "format": "uuid",
             "type": "string"
           },
@@ -11608,7 +11633,73 @@
           "error",
           "started_by",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "depth"
+        ],
+        "type": "object"
+      },
+      "WorkflowRunChild": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "depth": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "description": "Why a failed child failed; empty otherwise.",
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "item_index": {
+            "description": "0 for a sub-workflow step.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "parent_step_execution_id": {
+            "description": "The execution of the parent's step that started it.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "workflow_id": {
+            "description": "The workflow it runs; absent once that workflow is deleted (the run stays).",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workflow_name": {
+            "description": "The called workflow's name when the top run started.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workflow_name",
+          "status",
+          "error",
+          "parent_step_execution_id",
+          "item_index",
+          "depth",
+          "created_at"
         ],
         "type": "object"
       },
@@ -11619,9 +11710,24 @@
             "description": "The OIDC subject of the person who cancelled it.",
             "type": "string"
           },
+          "children": {
+            "description": "The runs this run's sub-workflow steps started, in the order they began; empty when none.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowRunChild"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "depth": {
+            "description": "How far down its run tree the run is: 0 for a top run, at most 5.",
+            "format": "int64",
+            "type": "integer"
           },
           "error": {
             "description": "Why a failed run failed; empty otherwise.",
@@ -11643,7 +11749,30 @@
             "description": "The values the person gave, by input name.",
             "type": "object"
           },
+          "item_index": {
+            "description": "0 for the child run of a sub-workflow step; absent on a top run.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "output": {
+            "description": "The run's final output, {answer, output}, once it finished: what a calling step takes as its result."
+          },
+          "parent_run_id": {
+            "description": "The run whose sub-workflow step started this one; absent on a top run.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "parent_step_execution_id": {
+            "description": "The execution (a row of the parent's steps) of the step that started this run; absent on a top run.",
+            "format": "uuid",
+            "type": "string"
+          },
           "project_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "root_run_id": {
+            "description": "The top run of the tree this run belongs to; absent on a top run.",
             "format": "uuid",
             "type": "string"
           },
@@ -11692,6 +11821,7 @@
         "required": [
           "snapshot",
           "steps",
+          "children",
           "id",
           "project_id",
           "workflow_name",
@@ -11700,7 +11830,8 @@
           "error",
           "started_by",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "depth"
         ],
         "type": "object"
       },

@@ -139,6 +139,11 @@ type engineStore interface {
 	InsertSettledWorkflowRunStep(ctx context.Context, arg sqlc.InsertSettledWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
 	FinishWorkflowRunStep(ctx context.Context, arg sqlc.FinishWorkflowRunStepParams) (int64, error)
 	WorkflowOutputSize(ctx context.Context, output []byte) (int32, error)
+	// Child runs (IMM-3166, workflow_childruns.go).
+	InsertChildWorkflowRun(ctx context.Context, arg sqlc.InsertChildWorkflowRunParams) (sqlc.WorkflowRun, error)
+	GetChildWorkflowRun(ctx context.Context, arg sqlc.GetChildWorkflowRunParams) (sqlc.WorkflowRun, error)
+	CountWorkflowRunTreeChildren(ctx context.Context, rootRunID pgtype.UUID) (int32, error)
+	ListWorkflowRunTreeToCancel(ctx context.Context, runID pgtype.UUID) ([]pgtype.UUID, error)
 }
 
 // WorkflowEngine runs workflow runs.
@@ -153,6 +158,11 @@ type WorkflowEngine struct {
 	maxSessions int
 	maxBranches int
 	retryDelay  time.Duration
+	// maxChildren and childPoll are the tree's child run cap and the poll for a
+	// child's end (IMM-3166); tree is the state the runs of the process share.
+	maxChildren int
+	childPoll   time.Duration
+	tree        treeState
 
 	mu     sync.Mutex
 	base   context.Context
@@ -224,6 +234,8 @@ func (e *WorkflowEngine) Start(_ context.Context, run pgtype.UUID) error {
 			delete(e.active, run)
 			e.mu.Unlock()
 			cancel(nil)
+			// A run that waits for this one (a parent) is told it ended.
+			e.tree.wake()
 		}()
 		e.execute(ctx, run)
 	}()
@@ -234,15 +246,23 @@ func (e *WorkflowEngine) Start(_ context.Context, run pgtype.UUID) error {
 // the run is marked cancelled. A run this server is not working on is cleaned
 // up in place.
 func (e *WorkflowEngine) Cancel(_ context.Context, run pgtype.UUID) error {
+	e.cancelOne(run)
+	// Cancelling a run cancels the child runs of its tree (IMM-3166).
+	e.cancelTree(run)
+	return nil
+}
+
+// cancelOne cancels one run: its goroutine when this server works on it, else
+// the rows in place.
+func (e *WorkflowEngine) cancelOne(run pgtype.UUID) {
 	e.mu.Lock()
 	cancel, ok := e.active[run]
 	e.mu.Unlock()
 	if ok {
 		cancel(errRunCancelled)
-		return nil
+		return
 	}
 	e.cancelled(run)
-	return nil
 }
 
 // cancelled marks the run and its open executions cancelled, and stops the
@@ -269,7 +289,9 @@ func (e *WorkflowEngine) stopOpen(ctx context.Context, run pgtype.UUID) {
 		return
 	}
 	for _, x := range execs {
-		if (x.Status == RunRunning || x.Status == RunPending) && x.SessionID.Valid {
+		// A cancelled execution too: the API cancels a run's rows (and a
+		// tree's) before it tells the engine, and its session is still up.
+		if (x.Status == RunRunning || x.Status == RunPending || x.Status == RunCancelled) && x.SessionID.Valid {
 			if err := e.steps.StopStep(ctx, x.SessionID); err != nil {
 				e.log.Warn("workflow run: stop the step's session failed", zap.String("run", uuidString(run)), zap.Error(err))
 			}
@@ -320,13 +342,19 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 				e.log.Warn("workflow run: cancel the open steps failed", zap.String("run", uuidString(id)), zap.Error(cerr))
 			}
 			scancel()
+			// And the child runs it was waiting for (IMM-3166).
+			e.cancelTree(id)
 		}
 	}
 	// Detached: a failure to record the end must not depend on a context that
 	// may have just ended.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	n, err := e.q.FinishWorkflowRun(wctx, sqlc.FinishWorkflowRunParams{ID: id, Status: status, Error: reason})
+	var output json.RawMessage
+	if status == RunFinished {
+		output = e.finalRunOutput(wctx, id)
+	}
+	n, err := e.q.FinishWorkflowRun(wctx, sqlc.FinishWorkflowRunParams{ID: id, Status: status, Error: reason, Output: output})
 	if err != nil {
 		e.log.Error("workflow run: record the end failed", zap.String("run", uuidString(id)), zap.Error(err))
 		return
@@ -426,7 +454,9 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 	// session is found by its id, never started twice.
 	for _, b := range w.order {
 		if b.state == brRunning {
-			w.resume(b)
+			if err := w.resume(b); err != nil {
+				return err
+			}
 		}
 	}
 	return w.walk(wctx)
@@ -436,6 +466,10 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 // takes ctx's cancellation: a notice about a stop or an end is stored while
 // ctx is being cancelled.
 func (e *WorkflowEngine) notice(ctx context.Context, session pgtype.UUID, n SessionNotice) {
+	if !session.Valid {
+		// A step with no session of its own (a sub-workflow) has no stream.
+		return
+	}
 	if nt, ok := e.steps.(StepNoticer); ok {
 		nt.NoticeStep(context.WithoutCancel(ctx), session, n)
 	}
