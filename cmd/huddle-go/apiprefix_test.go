@@ -277,6 +277,8 @@ func TestOpenAPISpecPathsCarryThePrefix(t *testing.T) {
 		"/api/v1/orgs/{orgID}/workflow-step-options": true,
 		// An organization's workflows (IMM-2028).
 		"/api/v1/orgs/{orgID}/workflows": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}": true,
+		// Export and import as YAML (IMM-3082).
+		"/api/v1/orgs/{orgID}/workflows/{workflowID}/export": true, "/api/v1/orgs/{orgID}/workflows/import": true,
 		// A workflow's steps (IMM-2029).
 		"/api/v1/orgs/{orgID}/workflows/{workflowID}/groups": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}/groups/{groupID}": true,
 		"/api/v1/orgs/{orgID}/workflows/{workflowID}/links": true, "/api/v1/orgs/{orgID}/workflows/{workflowID}/links/{linkID}": true,

@@ -34,6 +34,8 @@ type memWorkflowStore struct {
 	now  time.Time
 	// fail maps a store method to the error it answers, ahead of its work.
 	fail map[string]error
+	// graphs are the steps and links an import wrote (workflow_import_test.go).
+	graphs map[pgtype.UUID]workflowGraph
 }
 
 func (m *memWorkflowStore) GetOrganization(_ context.Context, id pgtype.UUID) (sqlc.Organization, error) {
@@ -180,6 +182,8 @@ func newWorkflowRig(t *testing.T) *workflowRig {
 	reg(Register(r, op("cw", http.MethodPost, OrganizationWorkflowsPath, Create, http.StatusCreated), a.Create))
 	reg(Register(r, op("gw", http.MethodGet, OrganizationWorkflowPath, Read, 0), a.Get))
 	reg(Register(r, op("pw", http.MethodPatch, OrganizationWorkflowPath, Patch, 0), a.Patch))
+	reg(Register(r, op("ew", http.MethodGet, WorkflowExportPath, Read, 0), a.Export))
+	reg(Register(r, op("iw", http.MethodPost, OrganizationWorkflowImportPath, Create, http.StatusCreated), a.Import))
 	reg(Register(r, op("xw", http.MethodDelete, OrganizationWorkflowPath, Delete, 0), a.Delete))
 	rig.grant(rig.orgA, Read, Create, Patch, Delete)
 	rig.h = mustBuild(t, r, log)

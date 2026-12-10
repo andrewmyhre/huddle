@@ -20467,6 +20467,62 @@
         ]
       }
     },
+    "/api/v1/orgs/{orgID}/workflows/import": {
+      "post": {
+        "description": "Creates a NEW workflow from a version 1 YAML file (the request body, at most 1 MiB), with its steps, answers, links, inputs and canvas places, in one transaction. A called workflow (sub_workflow, for_each) is found by name in this organization; the file's own name means the new workflow itself. 400 with every problem and its YAML path when the file is not valid, and nothing is written. A name the organization already has gets a suffix: \"Name (2)\", \"Name (3)\". Needs Workflows: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
+        "operationId": "import-workflow",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/yaml": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import a workflow from YAML",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
     "/api/v1/orgs/{orgID}/workflows/{workflowID}": {
       "delete": {
         "description": "Removes the workflow. 404 as for read. Needs Workflows: Delete in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
@@ -20626,6 +20682,83 @@
           }
         },
         "summary": "Rename a workflow or change its description",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/export": {
+      "get": {
+        "description": "The workflow as a version 1 YAML file (application/yaml, Content-Disposition attachment, filename \u003cslug\u003e.yaml): inputs, steps with their kinds and fields, answers, links and canvas places, by step key and never by id. Run history, ids and who changed it are not in the file. 404 as for read. Needs Workflows: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
+        "operationId": "export-workflow",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workflow's id.",
+            "in": "path",
+            "name": "workflowID",
+            "required": true,
+            "schema": {
+              "description": "The workflow's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The workflow as a version 1 YAML file.",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Export a workflow as YAML",
         "tags": [
           "workflows"
         ]

@@ -14,7 +14,7 @@ import (
 )
 
 // TestWorkflowRoutesPermissionMatrix (IMM-2028): who may call which of the
-// five workflow routes, decided by the real route table, the real role
+// workflow routes (the five, and IMM-3082's export and import), decided by the real route table, the real role
 // definitions and a memory enforcer. Each row is a person bound to one role.
 // Workflows is organization-scoped here (docs/roles.md, IMM-2254), so a
 // project-scoped Contributor reaches none of them even though that role holds
@@ -93,7 +93,7 @@ func workflowMatrix(t *testing.T, family string) {
 			routes[r.OperationID] = r
 		}
 	}
-	wantRoutes := 5
+	wantRoutes := 7
 	if family == "steps" {
 		wantRoutes = 10
 	}
@@ -107,6 +107,8 @@ func workflowMatrix(t *testing.T, family string) {
 	resource, names := server.Workflows, map[string]server.Verb{
 		"list-workflows": server.Read, "get-workflow": server.Read, "create-workflow": server.Create,
 		"patch-workflow": server.Patch, "delete-workflow": server.Delete,
+		// IMM-3082: the YAML routes hold the read and create permissions.
+		"export-workflow": server.Read, "import-workflow": server.Create,
 	}
 	if family == "steps" {
 		resource, names = server.WorkflowSteps, map[string]server.Verb{
@@ -137,8 +139,8 @@ func workflowMatrix(t *testing.T, family string) {
 			t.Errorf("%s is not organization-scoped", id)
 		}
 	}
-	reads := []string{"list-workflows", "get-workflow"}
-	writes := []string{"create-workflow", "patch-workflow", "delete-workflow"}
+	reads := []string{"list-workflows", "get-workflow", "export-workflow"}
+	writes := []string{"create-workflow", "patch-workflow", "delete-workflow", "import-workflow"}
 	switch family {
 	case "steps":
 		reads = []string{"list-workflow-steps", "get-workflow-step", "list-workflow-groups"}
