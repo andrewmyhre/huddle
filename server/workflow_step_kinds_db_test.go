@@ -12,8 +12,7 @@ import (
 // Step kinds over the real test Postgres (IMM-3164, migration 000118): the
 // kind and its fields round-trip through the routes, the table's CHECKs refuse
 // a field the kind does not have, the start route snapshots every called
-// workflow once (a workflow that calls itself too) and refuses a workflow the
-// engine cannot run yet, and a deleted callee is set to null. Runs only where
+// workflow once (a workflow that calls itself too), and a deleted callee is set to null. Runs only where
 // HUDDLE_TEST_DATABASE_URL is set (CI).
 func TestWorkflowStepKindsOverPostgres(t *testing.T) {
 	t.Parallel()
@@ -35,7 +34,7 @@ func TestWorkflowStepKindsOverPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	sctx := noteRequestSession(ctx, &Session{UserID: testSub})
-	wfAPI, stepAPI, runAPI := NewWorkflowAPI(pool, nil), NewWorkflowStepAPI(pool, nil), NewWorkflowRunAPI(pool, nil)
+	wfAPI, stepAPI := NewWorkflowAPI(pool, nil), NewWorkflowStepAPI(pool, nil)
 	mkFlow := func(name string, inputs ...WorkflowDeclaredInputIn) string {
 		in := &CreateWorkflowInput{OrgID: uuidString(org)}
 		in.Body.Name, in.Body.Inputs = name, inputs
@@ -100,13 +99,7 @@ func TestWorkflowStepKindsOverPostgres(t *testing.T) {
 		}
 	}
 
-	// The start route snapshots the callees once each, and the engine cannot run
-	// a for-each yet.
-	in := &StartWorkflowRunInput{ProjectID: uuidString(project)}
-	in.Body.WorkflowID = top
-	if _, err := runAPI.Start(sctx, in); statusOf(err) != 422 {
-		t.Errorf("starting a workflow with a for-each: %v, want 422", err)
-	}
+	// The start route snapshots the callees once each (a for-each runs since IMM-3167).
 	topID, _ := parseUUID(top)
 	snap, err := pgWorkflowRunStore{pool: pool, Queries: q}.Snapshot(ctx, project, topID)
 	if err != nil {

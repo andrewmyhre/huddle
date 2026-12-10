@@ -417,32 +417,6 @@ func blockingWarnings(all []GraphWarning) []GraphWarning {
 	return out
 }
 
-// unsupportedKinds lists, for each workflow of the run's set, the steps the
-// engine cannot execute yet: a for-each step (IMM-3167 adds it). Join steps and
-// parallel links run since IMM-3165, sub-workflow steps since IMM-3166. A run
-// of a workflow with one is refused until it lands.
-func unsupportedKinds(top WorkflowRunSnapshot) []GraphWarning {
-	var out []GraphWarning
-	check := func(s WorkflowRunSnapshot, where string) {
-		for _, st := range s.Steps {
-			if st.Kind == kindForEach {
-				out = append(out, GraphWarning{Kind: "unsupported_step_kind", StepID: st.ID,
-					Message: where + "step " + quote(st.Name) + " is a " + st.Kind + " step, which the engine cannot run yet"})
-			}
-		}
-	}
-	check(top, "")
-	ids := make([]string, 0, len(top.Called))
-	for id := range top.Called {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		check(top.Called[id], "in workflow "+quote(top.Called[id].Name)+": ")
-	}
-	return out
-}
-
 // cleanRunInputs checks the values a person gave against the declared inputs:
 // every key declared, no NUL, at most 10000 characters, every required input
 // present and not blank. A run keeps the values as given.
@@ -874,16 +848,6 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 		return nil, huma.Error422UnprocessableEntity("the workflow cannot run: a step calls a workflow that is not in this organization")
 	} else if err != nil {
 		return nil, a.internal(ctx, "read workflow", err)
-	}
-	// The engine runs prompt, join and sub-workflow steps and parallel links
-	// (IMM-3165, IMM-3166); for-each steps follow (IMM-3167), so a workflow that
-	// uses one is refused with the reason, not started and left to fail.
-	if un := unsupportedKinds(snap); len(un) > 0 {
-		details := make([]error, 0, len(un))
-		for _, w := range un {
-			details = append(details, &huma.ErrorDetail{Message: w.Message, Location: w.Kind + ":" + w.StepID})
-		}
-		return nil, huma.Error422UnprocessableEntity("the workflow cannot run yet: it uses for-each steps, which the engine does not execute yet", details...)
 	}
 	if block := runWarnings(snap); len(block) > 0 {
 		details := make([]error, 0, len(block))
