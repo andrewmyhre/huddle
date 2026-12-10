@@ -1364,7 +1364,9 @@ type Querier interface {
 	// webhook has delivered it.
 	ListSessionPullRequests(ctx context.Context, ids []pgtype.UUID) ([]ListSessionPullRequestsRow, error)
 	// IMM-3173: the workflow run each of ids is a step session of, one row at most
-	// per session (the newest run's latest execution that used it), for the sessions lists. The
+	// per session (the newest run's latest execution that used it), for the sessions lists.
+	// IMM-3181: the line is the TOP run's (a child run's step sessions group under it); the run the
+	// step ran in is step_run_id. The
 	// run must be in the session's own project. Whether the caller may read runs is
 	// the handler's check, per project: this returns the project id to check.
 	// Served by workflow_run_steps_session.
