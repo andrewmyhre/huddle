@@ -105,15 +105,15 @@ func (f *noticeFix) waitStatus(run pgtype.UUID, status string) {
 	waitUntil(f.t, "run "+status, func() bool { return f.status(run).Status == status })
 }
 
-// gateFlow is A, then the gate G, which Approve sends to B and Request changes
+// gateFlow is A, then the gate G, which Approve sends to B and Rework
 // back to A.
 func gateFlow() flowSpec {
 	return flowSpec{
 		names:   []string{"A", "G", "B"},
 		kinds:   map[string]string{"G": kindApproval},
-		answers: map[string][]string{"G": {"Approve", "Request changes"}},
+		answers: map[string][]string{"G": {"Approve", "Rework"}},
 		prompts: map[string]string{"G": "Review {{steps.a.output.note}} for {{ticket}}"},
-		links:   []string{"G:Approve>B", "G:Request changes>A", "A:*>G", "B:*>END"},
+		links:   []string{"G:Approve>B", "G:Rework>A", "A:*>G", "B:*>END"},
 		inputs:  []WorkflowDeclaredInput{{Name: "ticket", Label: "Ticket"}},
 	}
 }
@@ -177,8 +177,8 @@ func TestApprovalGateRequestChangesLoopsWithTheComment(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.waitRows(id, "A@:finished:Any", "G@:waiting:")
-	f.answerGate(id, snap, "G", "Request changes", "use a queue", nil)
-	f.waitRows(id, "A@:finished:Any", "G@:finished:Request changes", "A@:finished:Any", "G@:waiting:")
+	f.answerGate(id, snap, "G", "Rework", "use a queue", nil)
+	f.waitRows(id, "A@:finished:Any", "G@:finished:Rework", "A@:finished:Any", "G@:waiting:")
 	// The second A sees the gate's comment in its context.
 	a2 := f.sess.launches[1]
 	if !strings.Contains(a2.Prompt, `"comment":"use a queue"`) {
@@ -204,7 +204,7 @@ func TestApprovalGateLoopCapFailsTheFourthRound(t *testing.T) {
 			return len(rows) > 0 && rows[len(rows)-1] == "G@:waiting:"
 
 		})
-		f.answerGate(id, snap, "G", "Request changes", "again", nil)
+		f.answerGate(id, snap, "G", "Rework", "again", nil)
 	}
 	f.eng.Wait()
 	r := f.status(id)
@@ -224,7 +224,7 @@ func TestApprovalGateSecondAnswerLoses(t *testing.T) {
 	if !f.answerGate(id, snap, "G", "Approve", "", nil) {
 		t.Fatal("first answer lost")
 	}
-	if f.answerGate(id, snap, "G", "Request changes", "", nil) {
+	if f.answerGate(id, snap, "G", "Rework", "", nil) {
 		t.Fatal("a second answer won")
 	}
 	f.eng.Wait()
