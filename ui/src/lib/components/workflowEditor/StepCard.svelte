@@ -1,0 +1,249 @@
+<script lang="ts">
+	import { tick } from 'svelte';
+	import { autosize } from './autosize';
+	import { UNTITLED, type StepNode } from './flow';
+
+	/**
+	 * One step in the new editor (IMM-3184). Everything is edited in place:
+	 * hovering (or focusing) the card shows its actions (more, delete), the
+	 * title outlines on hover and turns into a text field on click, and the
+	 * prompt does the same as a multi-line field that sizes itself to its text.
+	 */
+	let {
+		step,
+		onchange,
+		ondelete
+	}: {
+		step: StepNode;
+		onchange: (change: { title?: string; prompt?: string }) => void;
+		ondelete: () => void;
+	} = $props();
+
+	let editing: 'title' | 'prompt' | null = $state(null);
+	let draft = $state('');
+	let menuOpen = $state(false);
+	let titleInput: HTMLInputElement | undefined = $state();
+	let promptInput: HTMLTextAreaElement | undefined = $state();
+
+	async function edit(field: 'title' | 'prompt') {
+		draft = step[field];
+		editing = field;
+		await tick();
+		const el = field === 'title' ? titleInput : promptInput;
+		el?.focus();
+		el?.setSelectionRange(el.value.length, el.value.length);
+	}
+
+	function commit() {
+		if (editing === null) return;
+		const field = editing;
+		editing = null;
+		const value = field === 'title' ? draft.trim() || step.title : draft.replace(/\s+$/, '');
+		if (value !== step[field]) onchange({ [field]: value });
+	}
+
+	function cancel() {
+		editing = null;
+	}
+
+	function titleKey(e: KeyboardEvent) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			commit();
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			cancel();
+		}
+	}
+
+	function promptKey(e: KeyboardEvent) {
+		// Enter adds a line; Ctrl or Cmd with Enter saves, as does leaving the field.
+		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+			e.preventDefault();
+			commit();
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			cancel();
+		}
+	}
+
+	function menuKey(e: KeyboardEvent) {
+		if (e.key === 'Escape') menuOpen = false;
+	}
+
+	const empty = $derived(step.prompt.trim() === '');
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="card" class:empty class:active={editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey}>
+	<div class="actions" data-testid="step-actions">
+		<div class="menu-wrap">
+			<button type="button" class="icon" aria-label="More actions for {step.title}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
+				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3" cy="8" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="13" cy="8" r="1.5" /></svg>
+			</button>
+			{#if menuOpen}
+				<div class="menu" role="menu" aria-label="More actions">
+					<span class="menu-empty" role="menuitem" aria-disabled="true">Nothing here yet</span>
+				</div>
+			{/if}
+		</div>
+		<button type="button" class="icon" aria-label="Delete {step.title}" onclick={ondelete}>
+			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+		</button>
+	</div>
+
+	{#if editing === 'title'}
+		<input bind:this={titleInput} bind:value={draft} class="title field" aria-label="Step title" onkeydown={titleKey} onblur={commit} />
+	{:else}
+		<button type="button" class="title editable" aria-label="Edit title: {step.title}" onclick={() => edit('title')}>{step.title || UNTITLED}</button>
+	{/if}
+
+	{#if editing === 'prompt'}
+		<textarea bind:this={promptInput} bind:value={draft} class="prompt field" rows="1" aria-label="Step prompt" placeholder="What should this step do?" use:autosize onkeydown={promptKey} onblur={commit}></textarea>
+	{:else}
+		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}>{empty ? 'Add a prompt…' : step.prompt}</button>
+	{/if}
+</div>
+
+<style>
+	.card {
+		position: relative;
+		display: grid;
+		gap: 0.35rem;
+		box-sizing: border-box;
+		width: var(--node-w, 18rem);
+		padding: 0.75rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--surface);
+		color: var(--ink);
+	}
+
+	.card.empty {
+		border-style: dashed;
+	}
+
+	/* The actions float above the card's top right corner, shown on hover or while anything in the card has focus. */
+	.actions {
+		position: absolute;
+		top: 0;
+		right: 0.5rem;
+		transform: translateY(-50%);
+		z-index: 1;
+		display: flex;
+		gap: 0.125rem;
+		padding: 0.125rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--surface);
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 120ms ease;
+	}
+
+	.card:hover .actions,
+	.card:focus-within .actions,
+	.card.active .actions {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.icon {
+		display: grid;
+		place-items: center;
+		width: 1.75rem;
+		height: 1.75rem;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+		fill: currentColor;
+	}
+
+	.icon:hover,
+	.icon:focus-visible {
+		background: var(--divider);
+	}
+
+	.menu-wrap {
+		position: relative;
+	}
+
+	.menu {
+		position: absolute;
+		top: calc(100% + 0.25rem);
+		right: 0;
+		z-index: 2;
+		min-width: 10rem;
+		padding: 0.25rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		box-shadow: 0 6px 20px var(--shadow);
+	}
+
+	.menu-empty {
+		display: block;
+		padding: 0.375rem 0.5rem;
+		font-size: var(--text-s);
+		opacity: 0.6;
+	}
+
+	/* Read mode: plain text that shows an outline on hover, so it reads as editable. */
+	.editable {
+		display: block;
+		width: 100%;
+		margin: 0;
+		padding: 0.25rem 0.375rem;
+		border: 1px solid transparent;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: text;
+	}
+
+	.editable:hover,
+	.editable:focus-visible {
+		border-color: var(--divider);
+		outline: none;
+	}
+
+	.field {
+		display: block;
+		box-sizing: border-box;
+		width: 100%;
+		margin: 0;
+		padding: 0.25rem 0.375rem;
+		border: 1px solid var(--accent);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		color: inherit;
+		font: inherit;
+	}
+
+	.title {
+		font-weight: var(--font-semibold);
+		overflow-wrap: anywhere;
+	}
+
+	.prompt {
+		font-size: var(--text-s);
+		line-height: 1.4;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	textarea.prompt {
+		resize: none;
+		field-sizing: content;
+		min-height: calc(1.4em + 0.5rem + 2px);
+	}
+
+	.prompt.placeholder {
+		opacity: 0.6;
+	}
+</style>
