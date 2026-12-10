@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.uber.org/zap"
@@ -16,7 +17,13 @@ type SessionWorkflowRun struct {
 	WorkflowName string `json:"workflow_name" doc:"The workflow's name when the run started (a run keeps it after the workflow is renamed or deleted)."`
 	Status       string `json:"status" enum:"pending,running,finished,failed,cancelled" doc:"The run's status."`
 	StepName     string `json:"step_name" doc:"The step the session runs, as the run's snapshot names it."`
-	Seq          int    `json:"seq" doc:"The step's place in the run, 0-based, in the order the steps ran: the order of the steps under the run's line."`
+	Seq          int    `json:"seq" doc:"The step's place in its own run, 0-based, in the order the steps ran."`
+	// IMM-3181: a child run's step sessions group under the TOP run's line, so
+	// run_id, workflow_name and status above are the top run's. These name the run
+	// the step actually ran in, set only when that is a child run.
+	StepRunID        string `json:"step_run_id,omitempty" format:"uuid" doc:"The child run the step ran in (IMM-3181), when it is not the run above; absent for a step of the top run."`
+	StepWorkflowName string `json:"step_workflow_name,omitempty" doc:"The child run's workflow name; absent when step_run_id is."`
+	At               string `json:"at,omitempty" format:"date-time" doc:"When the step started, to order the steps of a run tree under one line (seq is per run)."`
 }
 
 var workflowRunsRead = Permission{Resource: WorkflowRuns, Verb: Read}
@@ -61,6 +68,13 @@ func (a *SessionAPI) workflowRunsOf(ctx context.Context, ids []pgtype.UUID) (map
 		}
 		out[uuidString(r.SessionID)] = &SessionWorkflowRun{
 			RunID: uuidString(r.RunID), WorkflowName: r.WorkflowName, Status: r.RunStatus, StepName: r.StepName, Seq: int(r.Seq),
+		}
+		if r.StepRunID.Valid && r.StepRunID != r.RunID {
+			w := out[uuidString(r.SessionID)]
+			w.StepRunID, w.StepWorkflowName = uuidString(r.StepRunID), r.StepWorkflowName
+		}
+		if r.StepAt.Valid {
+			out[uuidString(r.SessionID)].At = r.StepAt.Time.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	return out, nil

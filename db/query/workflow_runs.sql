@@ -92,14 +92,18 @@ WHERE run_id IN (SELECT r.id FROM workflow_runs r WHERE r.root_run_id = sqlc.arg
 
 -- name: ListSessionWorkflowRuns :many
 -- IMM-3173: the workflow run each of ids is a step session of, one row at most
--- per session (the newest run's latest execution that used it), for the sessions lists. The
+-- per session (the newest run's latest execution that used it), for the sessions lists.
+-- IMM-3181: the line is the TOP run's (a child run's step sessions group under it); the run the
+-- step ran in is step_run_id. The
 -- run must be in the session's own project. Whether the caller may read runs is
 -- the handler's check, per project: this returns the project id to check.
 -- Served by workflow_run_steps_session.
-SELECT DISTINCT ON (st.session_id) st.session_id, s.project_id, r.id AS run_id, r.workflow_name,
-    r.status AS run_status, st.step_name, st.seq
+SELECT DISTINCT ON (st.session_id) st.session_id, s.project_id, top.id AS run_id, top.workflow_name,
+    top.status AS run_status, st.step_name, st.seq, r.id AS step_run_id, r.workflow_name AS step_workflow_name,
+    st.created_at AS step_at
 FROM workflow_run_steps st
 JOIN workflow_runs r ON r.id = st.run_id
+JOIN workflow_runs top ON top.id = COALESCE(r.root_run_id, r.id)
 JOIN sessions s ON s.id = st.session_id AND s.project_id = r.project_id
 WHERE st.session_id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY st.session_id, r.created_at DESC, st.seq DESC;

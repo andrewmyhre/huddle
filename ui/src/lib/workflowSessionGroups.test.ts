@@ -27,4 +27,20 @@ describe('groupByRun (IMM-3173)', () => {
 		expect(runHeading(run('r1', 0, 'failed'))).toBe('Issue flow - Failed');
 		expect(runHref(run('r1', 0), { slug: 'web', organization_slug: 'acme' })).toBe('/projects/web?tab=workflows&run=r1&org=acme');
 	});
+
+	it('groups a child run\'s step sessions under the top run, in the order they started (IMM-3181)', () => {
+		const top = (seq: number, at: string) => ({ ...run('top', seq, 'running', 'Deliver'), at });
+		const kid = (seq: number, at: string) => ({ ...run('top', seq, 'running', 'Deliver'), step_run_id: 'kid', step_workflow_name: 'Issue flow', at });
+		const out = groupByRun([row('child-1', kid(0, '2026-12-09T10:02:00Z')), row('plan', top(0, '2026-12-09T10:01:00Z')), row('child-2', kid(1, '2026-12-09T10:03:00Z')), row('other', run('r2', 0))]);
+		expect(out).toHaveLength(2);
+		const e = out[0];
+		expect(e.kind === 'run' && e.run.run_id).toBe('top');
+		expect(e.kind === 'run' && e.rows.map((r) => r.id)).toEqual(['plan', 'child-1', 'child-2']);
+	});
+
+	it('orders by parsed time, so a fractional second sorts after the whole second', () => {
+		const at = (t: string) => ({ ...run('top', 0), at: t });
+		const out = groupByRun([row('late', at('2026-12-09T10:00:00.5Z')), row('early', at('2026-12-09T10:00:00Z'))]);
+		expect(out[0].kind === 'run' && out[0].rows.map((r) => r.id)).toEqual(['early', 'late']);
+	});
 });

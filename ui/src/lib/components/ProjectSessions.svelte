@@ -155,7 +155,7 @@
 		<button type="button" class="row" disabled={opening !== null || !canOpen(c)} onclick={() => open(c)}>
 			<span class="title">{label(c)}</span>
 			<span class="meta">
-				{opening === c.id ? 'Opening…' : stateText(c)} · {new Date(c.updated_at).toLocaleString()}{c.status === 'failed' ? ' · read only' : !canOpen(c) ? ' · you cannot resume sessions here' : ''}
+				{#if c.workflow_run?.step_workflow_name}<span data-testid="row-child-workflow">{c.workflow_run.step_workflow_name}: {c.workflow_run.step_name} · </span>{/if}{opening === c.id ? 'Opening…' : stateText(c)} · {new Date(c.updated_at).toLocaleString()}{c.status === 'failed' ? ' · read only' : !canOpen(c) ? ' · you cannot resume sessions here' : ''}
 			</span>
 		</button>
 		{#if group === 'Active' && isDismissable(c.status) && mayDismiss}

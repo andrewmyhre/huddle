@@ -184,9 +184,10 @@
 				<span class="pip" role="img" aria-label={sessionStateText(r)}>{#if sessionState(r) === 'working' || sessionState(r) === 'starting'}<StateIcon state="running" size={12} stroke={3} />{/if}</span>
 				<span class="text">
 					<span class="line1" title={label}><span class="name">{r.title || 'Untitled'}</span></span>
-					{#if line2 || branch}
+					{#if line2 || branch || r.workflow_run?.step_workflow_name}
 						<span class="line2">
 							{#if line2}<span class="orgname" data-testid="row-details">{line2}</span>{/if}
+							{#if r.workflow_run?.step_workflow_name}<span class="orgname" data-testid="row-child-workflow">{r.workflow_run.step_workflow_name}: {r.workflow_run.step_name}</span>{/if}
 							{#if branch}<span class="branch" data-testid="row-branch" title={branch}>{branch}</span>{/if}
 						</span>
 					{/if}

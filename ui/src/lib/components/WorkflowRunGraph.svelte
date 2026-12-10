@@ -23,7 +23,7 @@
 	 * steps. Editing the workflow never changes it: nothing here reads the live workflow. The pointer pans and zooms
 	 * it; the executions list under it is the keyboard and screen-reader path.
 	 */
-	let { run }: { run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'> } = $props();
+	let { run, runHref }: { run: Pick<WorkflowRunDetail, 'status' | 'snapshot' | 'steps'> & { children?: WorkflowRunDetail['children'] }; runHref?: (runID: string) => string } = $props();
 
 	let flow: FlowApi | undefined = $state();
 	let nodes: Node[] = $state.raw([]);
@@ -72,7 +72,7 @@
 		const startAt = defaultStartAt(snapSteps[0] ? places[snapSteps[0].id] : undefined);
 		const obstacles: Rect[] = [{ x: startAt.x, y: startAt.y, w: START_W, h: START_H }, ...snapSteps.map((s) => cardRect(s, places[s.id], 0))];
 		const n: Node[] = [{ id: START_ID, type: 'start', position: startAt, data: {}, width: START_W, height: START_H, draggable: false, connectable: false, selectable: false, deletable: false, focusable: false } satisfies StartFlowNode];
-		snapSteps.forEach((s, index) => n.push({ id: s.id, type: kindOf(s), position: places[s.id], data: { step: s, index, warnings: [], callee: (s as { call_workflow_name?: string }).call_workflow_name, run: graph.steps[s.id] }, width: CARD_W, height: cardHeight(s, 0), draggable: false, connectable: false, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode));
+		snapSteps.forEach((s, index) => n.push({ id: s.id, type: kindOf(s), position: places[s.id], data: { step: s, index, warnings: [], callee: (s as { call_workflow_name?: string }).call_workflow_name, run: graph.steps[s.id], runHref }, width: CARD_W, height: cardHeight(s, 0), draggable: false, connectable: false, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode));
 		nodes = n;
 
 		const base = { type: 'link', interactionWidth: 0, selectable: false, deletable: false, focusable: false, ariaRole: 'img' } as const;

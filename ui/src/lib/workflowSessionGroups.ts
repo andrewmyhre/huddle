@@ -31,8 +31,20 @@ export function runHref(run: SessionRun, project: { slug: string; organization_s
 }
 
 /**
+ * The order of a run tree's step sessions under one line (IMM-3181): by when each step started, since `seq` counts per
+ * run; a row without a time (an older server) falls back to `seq`.
+ */
+function byStart(a: SessionRun | undefined, b: SessionRun | undefined): number {
+	// Parsed, not compared as text: RFC 3339 times with and without a fraction do not sort as strings.
+	const x = a?.at ? Date.parse(a.at) : NaN;
+	const y = b?.at ? Date.parse(b.at) : NaN;
+	if (!Number.isNaN(x) && !Number.isNaN(y) && x !== y) return x - y;
+	return (a?.seq ?? 0) - (b?.seq ?? 0);
+}
+
+/**
  * Group a list's workflow step sessions by run (IMM-3173). A run's line takes the place of the first of its sessions in
- * `rows`, wherever the others are, and its steps follow in run order (`seq`). An ordinary session, and a step session
+ * `rows`, wherever the others are, and its steps follow in the order they started. A child run's steps (IMM-3181) group under the TOP run's line: the server sends the top run as `run_id`, with `step_run_id` naming the child. An ordinary session, and a step session
  * the caller may not read the run of (the server leaves `workflow_run` out), stays a plain row in its place. The run's
  * status is the one the server sent with the row, so a refresh of the list updates the line.
  */
@@ -54,6 +66,6 @@ export function groupByRun<T extends { workflow_run?: SessionRun }>(rows: readon
 		at.set(run.run_id, entry);
 		out.push(entry);
 	}
-	for (const entry of at.values()) entry.rows.sort((a, b) => (a.workflow_run?.seq ?? 0) - (b.workflow_run?.seq ?? 0));
+	for (const entry of at.values()) entry.rows.sort((a, b) => byStart(a.workflow_run, b.workflow_run));
 	return out;
 }
