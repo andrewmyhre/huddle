@@ -28,21 +28,21 @@ func (m *memEngineStore) MarkWorkflowRunWaiting(_ context.Context, id pgtype.UUI
 	return 0, nil
 }
 
-func (m *memEngineStore) InsertWaitingWorkflowRunStep(_ context.Context, a sqlc.InsertWaitingWorkflowRunStepParams) (sqlc.WorkflowRunStep, error) {
+func (m *memEngineStore) InsertWaitingWorkflowRunStep(_ context.Context, a sqlc.InsertWaitingWorkflowRunStepParams) (sqlc.InsertWaitingWorkflowRunStepRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if r := m.runs[a.RunID]; r == nil || !isOpen(r.Status) {
-		return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
+		return sqlc.InsertWaitingWorkflowRunStepRow{}, pgx.ErrNoRows
 	}
 	for _, s := range m.steps[a.RunID] {
 		if s.Seq == a.Seq {
-			return sqlc.WorkflowRunStep{}, pgx.ErrNoRows
+			return sqlc.InsertWaitingWorkflowRunStepRow{}, pgx.ErrNoRows
 		}
 	}
 	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, Status: RunWaiting, Request: a.Request, Branch: a.Branch, StepKind: kindApproval}
 	m.steps[a.RunID] = append(m.steps[a.RunID], row)
 	m.outbox = append(m.outbox, a.Payload) // the same statement in Postgres
-	return row, nil
+	return sqlc.InsertWaitingWorkflowRunStepRow(row), nil
 }
 
 // answerGate is the answer route's write, in memory: the first answer wins.

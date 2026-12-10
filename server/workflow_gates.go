@@ -212,7 +212,7 @@ func gateWarnings(steps []graphStep) []GraphWarning {
 // saying so.
 type gateStore interface {
 	MarkWorkflowRunWaiting(ctx context.Context, id pgtype.UUID) (int64, error)
-	InsertWaitingWorkflowRunStep(ctx context.Context, arg sqlc.InsertWaitingWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
+	InsertWaitingWorkflowRunStep(ctx context.Context, arg sqlc.InsertWaitingWorkflowRunStepParams) (sqlc.InsertWaitingWorkflowRunStepRow, error)
 }
 
 // gateRequest is what a person sees at a gate, rendered when it is reached and
@@ -436,11 +436,12 @@ func (w *runWalk) beginGate(ctx context.Context, b *runBranch) error {
 		"step": step.Name, "step_execution_id": uuidString(id), "message": cutRunes(req.Message, maxGateMessagePayload),
 	})
 	// The gate and its outbox row are one statement.
-	row, err := gs.InsertWaitingWorkflowRunStep(ctx, sqlc.InsertWaitingWorkflowRunStepParams{
+	gateRow, err := gs.InsertWaitingWorkflowRunStep(ctx, sqlc.InsertWaitingWorkflowRunStepParams{
 		ID: id, RunID: w.run.ID, Seq: w.count, StepID: stepID, StepName: step.Name, Request: body, Branch: b.path, Payload: payload})
 	if err != nil {
 		return e.insertLost(ctx, w.run.ID, err, "store the approval gate")
 	}
+	row := sqlc.WorkflowRunStep(gateRow)
 	w.count++
 	b.state, b.exec = brGate, &row
 	// Tell the person in the session before the gate; the outbox row is written with the gate.
