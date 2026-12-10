@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
@@ -38,6 +38,24 @@ describe('workflow editor page (IMM-3184)', () => {
 		const graph = screen.getByRole('region', { name: 'Workflow graph' });
 		expect(graph.dataset.testid).toBe('workflow-graph');
 		expect(registryMock).toHaveBeenCalledWith(acme.id);
+	});
+
+	it('draws Start, then a placeholder first step, in order with no positions to drag', async () => {
+		registry(vi.fn().mockResolvedValue(flow));
+		render(Page);
+		await screen.findByRole('heading', { level: 1, name: 'Issue flow' });
+		const steps = within(screen.getByRole('list', { name: 'Workflow steps' })).getAllByTestId('flow-node');
+		expect(steps.map((s) => s.dataset.kind)).toEqual(['start', 'placeholder']);
+		expect(steps[0].textContent).toContain('Start');
+		expect(steps[1].textContent).toContain('First step');
+		expect(steps.every((s) => !s.hasAttribute('draggable') && s.style.cssText === '')).toBe(true);
+	});
+
+	it('draws no graph until the workflow loads', async () => {
+		registry(vi.fn().mockRejectedValue(new ApiError(404, 'GET')));
+		render(Page);
+		await screen.findByRole('alert');
+		expect(screen.queryByRole('list', { name: 'Workflow steps' })).toBeNull();
 	});
 
 	it('says so when the workflow cannot be read', async () => {
