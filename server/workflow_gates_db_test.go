@@ -188,6 +188,7 @@ func TestApprovalGateSurvivesARestartOverPostgres(t *testing.T) {
 	base1, stop1 := context.WithCancel(f.ctx)
 	id, snap := f.gateRun(base1)
 	f.waitTrail(id, "A:finished:Any", "G:waiting:")
+	f.waitFor("the run waiting", func() bool { return f.get(id).Status == RunWaiting })
 	stop1()
 	f.eng.Wait()
 	if st := f.get(id).Status; st != RunWaiting {
