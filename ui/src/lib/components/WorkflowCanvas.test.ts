@@ -1634,7 +1634,11 @@ describe('step kinds on the canvas (IMM-3169)', () => {
 
 	it('edits a for-each: the list, concurrency 1 to 4, and its own mapping', async () => {
 		workflowList = [{ id: 'wf-child', name: 'Child flow', inputs: [{ name: 'issue', label: 'Issue', required: true }] }];
-		const { reg } = stub({ list: vi.fn(async () => kindSteps()) });
+		// Check declares a list and is linked before Each leaf, so the list is offered from the menu, not typed.
+		linkList = [linkRow({ id: 'lc', from_step_id: 's2', answer_id: null, to_step_id: 'f1' })];
+		const withList = kindSteps();
+		withList[1] = step({ id: 's2', name: 'Check', prompt: '', answers: [], position: 1, canvas_x: 700, canvas_y: 100, output_fields: [{ name: 'leaves', label: 'Leaves', type: 'object_list', fields: [{ name: 'title', label: 'Title', type: 'text' }] }] } as Partial<WorkflowStep>);
+		const { reg } = stub({ list: vi.fn(async () => withList) });
 		mount(true);
 		await ready();
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit loop of Each leaf' }));
@@ -1642,10 +1646,14 @@ describe('step kinds on the canvas (IMM-3169)', () => {
 		expect([...conc.options].map((o) => o.value)).toEqual(['1', '2', '3', '4']);
 		expect(conc.value).toBe('3');
 		await fireEvent.change(conc, { target: { value: '4' } });
-		await fireEvent.input(screen.getByLabelText('List to go over'), { target: { value: 'steps.check.output' } });
-		await fireEvent.input(screen.getByLabelText('Issue (required)'), { target: { value: '{{item}}' } });
+		const list = screen.getByLabelText('List to go over') as HTMLSelectElement;
+		// The saved path no step offers any more stays visible, marked, so it can be replaced.
+		expect([...list.options].map((o) => o.text)).toEqual(['Choose a list…', '(no longer available) steps.split.output', 'Leaves (list of objects)']);
+		await fireEvent.change(list, { target: { value: 'steps.check.output.leaves' } });
+		// The item's fields follow the chosen list: pick one into the input instead of typing a path.
+		await fireEvent.change(screen.getByLabelText('Insert value'), { target: { value: 'item.title' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('f1', { call_workflow_id: 'wf-child', input_map: { issue: '{{item}}' }, list_path: 'steps.check.output', concurrency: 4 }));
+		await waitFor(() => expect(reg.patch).toHaveBeenCalledWith('f1', { call_workflow_id: 'wf-child', input_map: { issue: '{{item.title}}' }, list_path: 'steps.check.output.leaves', concurrency: 4 }));
 	});
 
 	it('shows the server’s warnings on the card of a new kind', async () => {

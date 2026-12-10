@@ -4,7 +4,10 @@ import WorkflowOutputs from './WorkflowOutputs.svelte';
 import { ApiError } from '$lib/api';
 import { workflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry } from '$lib/api/workflowSteps';
-import { outputSources, stepSlug } from '$lib/api/workflowOutputs';
+import { stepSlug } from '$lib/api/workflowOutputs';
+import { availableValues, outputValues } from '$lib/workflowValues';
+
+const outputSources = (st: unknown[], callee: Record<string, unknown[]> = {}) => outputValues(availableValues({ steps: st as never, workflows: Object.entries(callee).map(([id, outputs]) => ({ id, outputs })) as never })).map((o) => ({ from: o.path }));
 
 // The workflow outputs form (IMM-3177): sources are chosen from menus, never typed.
 vi.mock('$lib/api/workflows', async (importOriginal) => {

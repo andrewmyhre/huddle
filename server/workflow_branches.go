@@ -495,6 +495,8 @@ func (w *runWalk) resume(b *runBranch) error {
 func (w *runWalk) spawn(b *runBranch, exec sqlc.WorkflowRunStep) {
 	step, e := b.step, w.e
 	prior := w.priorOf(b, exec)
+	// What {{steps...}} in the prompt reads: every visible finished execution, a join's included.
+	steps := w.stepOutputs(b)
 	w.inflight++
 	w.wg.Add(1)
 	go func() {
@@ -502,7 +504,7 @@ func (w *runWalk) spawn(b *runBranch, exec sqlc.WorkflowRunStep) {
 		// The slot taken for this step goes back when it ends, whoever reads the result.
 		defer e.tree.release(w.treeRoot())
 		x := exec
-		answer, err := e.runStep(w.wctx, w.run, w.snap, w.inputs, step, &x, prior)
+		answer, err := e.runStep(w.wctx, w.run, w.snap, w.inputs, step, &x, prior, steps)
 		select {
 		case w.results <- stepOutcome{b: b, exec: x, answer: answer, err: err}:
 		case <-w.wctx.Done():

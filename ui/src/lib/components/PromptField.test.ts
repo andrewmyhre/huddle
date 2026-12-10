@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import PromptField from './PromptField.svelte';
 import type { PromptSuggestion } from '$lib/promptPlaceholders';
 
@@ -147,5 +147,37 @@ describe('the prompt field', () => {
 		await type(box, '{{x}}');
 		expect(screen.queryByRole('option')).toBeNull();
 		expect(screen.getByText(/No input is named/)).toBeTruthy();
+	});
+});
+
+describe('the values menu (IMM-3178)', () => {
+	const values = [
+		{ path: 'issue', group: 'Workflow inputs', label: 'Issue id', type: 'text', source: 'input' },
+		{ path: 'steps.split.output.ids', group: 'Split', label: 'Ids', type: 'text_list', source: 'step' }
+	] as never[];
+	it('lists the values grouped, inserts the chosen one at the caret and resets the menu', async () => {
+		render(PromptField, { props: { id: 'p', value: 'Fix  now', values } });
+		const box = document.getElementById('p') as HTMLTextAreaElement;
+		box.focus();
+		box.setSelectionRange(4, 4);
+		const menu = screen.getByLabelText('Insert value') as HTMLSelectElement;
+		expect([...menu.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['Workflow inputs', 'Split']);
+		await fireEvent.change(menu, { target: { value: 'steps.split.output.ids' } });
+		expect(box.value).toBe('Fix {{steps.split.output.ids}} now');
+		expect(menu.value).toBe('');
+	});
+	it('feeds the {{ list from the same values and closes the braces after a dotted path', async () => {
+		render(PromptField, { props: { id: 'p', value: '', values } });
+		const box = document.getElementById('p') as HTMLTextAreaElement;
+		await type(box, 'Do {{steps.sp');
+		const options = within(screen.getByRole('listbox')).getAllByRole('option');
+		expect(options).toHaveLength(1);
+		expect(options[0].textContent).toContain('Split: Ids');
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(box.value).toBe('Do {{steps.split.output.ids}}');
+	});
+	it('shows no menu when no values are given', () => {
+		render(PromptField, { props: { id: 'p', value: '', suggestions } });
+		expect(screen.queryByLabelText('Insert value')).toBeNull();
 	});
 });
