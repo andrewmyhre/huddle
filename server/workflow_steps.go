@@ -142,6 +142,13 @@ type changeStepIn struct {
 	// SetAnswers replaces the answers with Answers; false keeps them.
 	SetAnswers bool
 	Answers    []answerIn
+	// Group is the step's group, invalid for none (IMM-3170); the caller sends
+	// the value to keep. errGroupNotFound if it is not a group of the workflow.
+	Group pgtype.UUID
+	// SetGroup says Group is to be written; otherwise the step keeps the group
+	// it has when the lock is held, so a name edit cannot undo a regroup that
+	// landed after the caller read the step.
+	SetGroup bool
 	// Position, when not nil, moves the step to that place.
 	Position *int
 }
@@ -169,6 +176,8 @@ type workflowStepStore interface {
 	SetLayout(ctx context.Context, org, workflow pgtype.UUID, in []layoutIn) ([]stepRow, error)
 	// The links between the steps (workflow_links.go).
 	workflowLinkStore
+	// The visual groups of the steps (workflow_groups.go).
+	workflowGroupStore
 }
 
 type pgWorkflowStepStore struct {
@@ -396,9 +405,18 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 				return err
 			}
 		}
+		group := cur.GroupID
+		if in.SetGroup {
+			group = in.Group
+		}
+		if group.Valid && group != cur.GroupID {
+			if _, err := q.GetWorkflowStepGroup(ctx, sqlc.GetWorkflowStepGroupParams{ID: group, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
+				return groupErr(err)
+			}
+		}
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
-			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
+			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
 			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
@@ -558,6 +576,7 @@ type WorkflowStep struct {
 	ListPath       string            `json:"list_path" doc:"For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds."`
 	Concurrency    int               `json:"concurrency" doc:"For for_each: how many items run at once, 1 to 4 (1 runs them in list order); 1 on the other kinds."`
 	OutputFields   []OutputField     `json:"output_fields" doc:"For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. Always empty on the other kinds."`
+	GroupID        *string           `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
 	Position       int               `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
 	CanvasX        *float64          `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
 	CanvasY        *float64          `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
@@ -596,8 +615,13 @@ func workflowStepOut(s stepRow) WorkflowStep {
 		c := uuidString(s.CallWorkflowID)
 		callee = &c
 	}
+	var gid *string
+	if s.GroupID.Valid {
+		g := uuidString(s.GroupID)
+		gid = &g
+	}
 	return WorkflowStep{
-		CanvasX: cx, CanvasY: cy,
+		GroupID: gid, CanvasX: cx, CanvasY: cy,
 		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency), OutputFields: outputFieldsOf(s.OutputFields),
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
@@ -675,6 +699,7 @@ type PatchWorkflowStepInput struct {
 		ListPath       OmittableNullable[string]    `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"Omit to keep. Null or an empty string clears it. Otherwise as on create."`
 		Concurrency    Omittable[int]               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"Omit to keep. Not null. Otherwise as on create."`
 		OutputFields   Omittable[[]OutputField]     `json:"output_fields,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new declaration, in order (an empty list goes back to free output). Otherwise as on create. It applies to runs started afterwards."`
+		GroupID        OmittableNullable[string]    `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
 		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 	}
 }
@@ -728,6 +753,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("a layout entry names a step that is not in this workflow")
 	case errors.Is(err, errAnswerID):
 		return huma.Error422UnprocessableEntity("an answer id is not one of this step's answers")
+	case errors.Is(err, errGroupNotFound):
+		return huma.Error422UnprocessableEntity("group_id is not a group of this workflow")
 	case errors.Is(err, errCalleeGone):
 		return huma.Error422UnprocessableEntity("call_workflow_id is not a workflow of this organization")
 	case errors.Is(err, errStepNotFound):
@@ -1200,6 +1227,15 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	}
 	if err := checkKindFields(cur.Kind, c.Prompt, c.Skill, c.Profile, c.Resources, c.stepKindFields, answerCount); err != nil {
 		return nil, err
+	}
+	if in.Body.GroupID.Sent {
+		c.SetGroup = true
+		c.Group = pgtype.UUID{}
+		if !in.Body.GroupID.Null {
+			if c.Group, err = parseUUID(in.Body.GroupID.Value); err != nil || !c.Group.Valid {
+				return nil, huma.Error422UnprocessableEntity("group_id is not a uuid")
+			}
+		}
 	}
 	if in.Body.Position.Sent {
 		pos := in.Body.Position.Value

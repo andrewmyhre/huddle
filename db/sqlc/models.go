@@ -905,6 +905,7 @@ type WorkflowStep struct {
 	ListPath       string
 	Concurrency    int16
 	OutputFields   []byte
+	GroupID        pgtype.UUID
 }
 
 type WorkflowStepAnswer struct {
@@ -913,6 +914,17 @@ type WorkflowStepAnswer struct {
 	Label     string
 	Position  int32
 	Condition string
+}
+
+type WorkflowStepGroup struct {
+	ID         pgtype.UUID
+	WorkflowID pgtype.UUID
+	Label      string
+	Color      string
+	CreatedBy  string
+	UpdatedBy  string
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
 }
 
 type WorkflowStepLink struct {

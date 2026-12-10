@@ -2,6 +2,7 @@ import { getContext, setContext } from 'svelte';
 import type { Node } from '@xyflow/svelte';
 import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { Rect } from '$lib/workflowCanvas';
+import type { GroupColor, WorkflowGroup } from '$lib/api/workflowGroups';
 import type { LinkRunState, StepRunView } from '$lib/workflowRunState';
 
 /**
@@ -38,6 +39,11 @@ export interface CanvasContext {
 	selectLink(id: string): void;
 	hoverLink(id: string | null): void;
 	removeLink(id: string): void;
+	/** The visual groups (IMM-3170): collapse and expand are the browser's, the rest are writes. */
+	toggleGroup(id: string): void;
+	renameGroup(group: WorkflowGroup, input: HTMLInputElement): void;
+	recolorGroup(group: WorkflowGroup, color: GroupColor): void;
+	askDeleteGroup(group: WorkflowGroup): void;
 }
 
 const KEY = Symbol('workflow-graph');
@@ -56,6 +62,13 @@ export interface StepNodeData extends Record<string, unknown> {
 }
 /** The node type of a step is its kind, so each kind has its own card component. */
 export type StepFlowNode = Node<StepNodeData, 'prompt' | 'join' | 'sub_workflow' | 'for_each'>;
+export interface GroupNodeData extends Record<string, unknown> {
+	group: WorkflowGroup;
+	collapsed: boolean;
+	/** How many steps are in the group. */
+	count: number;
+}
+export type GroupFlowNode = Node<GroupNodeData, 'group'>;
 export type StartFlowNode = Node<Record<string, unknown>, 'start'>;
 
 export interface LinkEdgeData extends Record<string, unknown> {
@@ -66,6 +79,8 @@ export interface LinkEdgeData extends Record<string, unknown> {
 	obstacles: Rect[];
 	/** The link from Start has no source handle to move. */
 	start: boolean;
+	/** An end of the link is a collapsed group (IMM-3170): the line stands for the links of its steps and cannot be edited. */
+	grouped?: boolean;
 	/** The link's mid point is drawn by the edge from its own route. */
 	canManage: boolean;
 	/** Set on a run's graph (IMM-3174): taken is highlighted, dim is faded. */

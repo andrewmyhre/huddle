@@ -2562,6 +2562,23 @@
         ],
         "type": "object"
       },
+      "CreateWorkflowGroupInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "description": "The colour of the box: gray, blue, green, amber, red, purple, teal or pink. Omitted is gray.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The group's heading: 1 to 100 characters once trimmed, no NUL character.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
       "CreateWorkflowInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -5744,6 +5761,24 @@
         ],
         "type": "object"
       },
+      "ListWorkflowGroupsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "type": "object"
+      },
       "ListWorkflowLinksOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6927,6 +6962,20 @@
         },
         "type": "object"
       },
+      "PatchWorkflowGroupInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "description": "Omit to keep. Not null; one of gray, blue, green, amber, red, purple, teal or pink.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Omit to keep. Not null; the same rules as on create.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PatchWorkflowInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6982,6 +7031,14 @@
           "cpu_limit": {
             "description": "Omit to keep. Null or an empty string clears it.",
             "maxLength": 32,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "description": "Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170).",
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -11481,6 +11538,67 @@
         ],
         "type": "object"
       },
+      "WorkflowGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "description": "The colour of the group's box, one of gray, blue, green, amber, red, purple, teal or pink.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "description": "The OIDC subject of the person who created it.",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "description": "The group's heading: 1 to 100 characters, no leading or trailing space.",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "The OIDC subject of the person who last changed it.",
+            "type": "string"
+          },
+          "workflow_id": {
+            "description": "The workflow the group belongs to.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workflow_id",
+          "label",
+          "color",
+          "created_by",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowGroupOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/WorkflowGroup"
+          }
+        },
+        "required": [
+          "group"
+        ],
+        "type": "object"
+      },
       "WorkflowLayoutStep": {
         "additionalProperties": false,
         "properties": {
@@ -12052,6 +12170,14 @@
             "description": "The OIDC subject of the person who created it.",
             "type": "string"
           },
+          "group_id": {
+            "description": "The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -12147,6 +12273,7 @@
           "list_path",
           "concurrency",
           "output_fields",
+          "group_id",
           "position",
           "canvas_x",
           "canvas_y",
@@ -20779,6 +20906,257 @@
           }
         },
         "summary": "Export a workflow as YAML",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/groups": {
+      "get": {
+        "description": "The groups, oldest first: a label and a colour each. Membership is the step's group_id. Groups are visual only and never affect a run. 404 for a workflow another organization has. Needs WorkflowSteps: Read in the organization (a Workflow Manager, Organization Owner, Organization Manager or Organization Admin); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
+        "operationId": "list-workflow-groups",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workflow's id.",
+            "in": "path",
+            "name": "workflowID",
+            "required": true,
+            "schema": {
+              "description": "The workflow's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowGroupsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a workflow's visual step groups",
+        "tags": [
+          "workflows"
+        ]
+      },
+      "post": {
+        "description": "Adds a group with a label (1 to 100 characters) and optionally a colour (default gray); put steps in it by setting their group_id. At most 50 groups per workflow. 422 for a bad label or colour or past the limit. Needs WorkflowSteps: Create in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
+        "operationId": "create-workflow-group",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workflow's id.",
+            "in": "path",
+            "name": "workflowID",
+            "required": true,
+            "schema": {
+              "description": "The workflow's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkflowGroupInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowGroupOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Add a visual group to a workflow",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/orgs/{orgID}/workflows/{workflowID}/groups/{groupID}": {
+      "delete": {
+        "description": "Removes the group; its steps stay, in no group. 404 as for patch. Needs WorkflowSteps: Delete in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
+        "operationId": "delete-workflow-group",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workflow's id.",
+            "in": "path",
+            "name": "workflowID",
+            "required": true,
+            "schema": {
+              "description": "The workflow's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The group's id.",
+            "in": "path",
+            "name": "groupID",
+            "required": true,
+            "schema": {
+              "description": "The group's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a workflow group, keeping its steps",
+        "tags": [
+          "workflows"
+        ]
+      },
+      "patch": {
+        "description": "Changes the label or colour; a field left out is kept. 404 for a group of another workflow or organization. Needs WorkflowSteps: Patch in the organization (a Workflow Manager or Organization Owner); every project, organization and install token is refused (a personal token with manage_workflows is not, and is decided as its user).",
+        "operationId": "patch-workflow-group",
+        "parameters": [
+          {
+            "description": "The organization's id or its slug.",
+            "in": "path",
+            "name": "orgID",
+            "required": true,
+            "schema": {
+              "description": "The organization's id or its slug.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workflow's id.",
+            "in": "path",
+            "name": "workflowID",
+            "required": true,
+            "schema": {
+              "description": "The workflow's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The group's id.",
+            "in": "path",
+            "name": "groupID",
+            "required": true,
+            "schema": {
+              "description": "The group's id.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchWorkflowGroupInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowGroupOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rename or recolour a workflow group",
         "tags": [
           "workflows"
         ]

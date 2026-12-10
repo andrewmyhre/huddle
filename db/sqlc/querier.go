@@ -225,6 +225,7 @@ type Querier interface {
 	CountUnendedSessionDescendants(ctx context.Context, id pgtype.UUID) (int64, error)
 	// The child runs of a tree (every depth), for the 200 cap.
 	CountWorkflowRunTreeChildren(ctx context.Context, rootRunID pgtype.UUID) (int32, error)
+	CountWorkflowStepGroups(ctx context.Context, workflowID pgtype.UUID) (int64, error)
 	// CreateSession for a session another one started (IMM-2652,
 	// IMM-2650). parent_id must be a session of the same project; the
 	// child's depth is the parent's plus one, taken in the statement so it
@@ -431,6 +432,8 @@ type Querier interface {
 	DeleteWorkflowStep(ctx context.Context, arg DeleteWorkflowStepParams) (int64, error)
 	// Removes the step's answers whose id is not listed.
 	DeleteWorkflowStepAnswersExcept(ctx context.Context, arg DeleteWorkflowStepAnswersExceptParams) error
+	// The foreign key clears group_id on the group's steps and keeps them.
+	DeleteWorkflowStepGroup(ctx context.Context, arg DeleteWorkflowStepGroupParams) (int64, error)
 	DeleteWorkflowStepLink(ctx context.Context, arg DeleteWorkflowStepLinkParams) (int64, error)
 	DirectoryOrganizationExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	DirectoryProjectExists(ctx context.Context, id pgtype.UUID) (bool, error)
@@ -740,6 +743,7 @@ type Querier interface {
 	GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) (WorkflowRun, error)
 	GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (WorkflowRun, error)
 	GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams) (WorkflowStep, error)
+	GetWorkflowStepGroup(ctx context.Context, arg GetWorkflowStepGroupParams) (WorkflowStepGroup, error)
 	// Whether the project inherits a server of this name (its organization's or
 	// the install's): a server the project creates of that name shadows it, and
 	// the always-allow rules stored for the inherited one must not carry over.
@@ -845,6 +849,8 @@ type Querier interface {
 	InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error)
 	// No rows: the step is not in that workflow of that organization.
 	InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkflowStepAnswerParams) (WorkflowStepAnswer, error)
+	// No rows: no such workflow in the organization.
+	InsertWorkflowStepGroup(ctx context.Context, arg InsertWorkflowStepGroupParams) (WorkflowStepGroup, error)
 	// No rows: the from step is not in that workflow of that organization. A target
 	// or an answer that does not belong is a foreign key violation, and the same
 	// target twice from one output (or a second End) is a unique violation.
@@ -1429,6 +1435,10 @@ type Querier interface {
 	ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error)
 	// Every answer of every step of the workflow, by step then place.
 	ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowStepAnswersParams) ([]WorkflowStepAnswer, error)
+	// IMM-3170: the visual groups of a workflow's steps (ADR 0005 section 4.4).
+	// Every query names the workflow and the organization, as the step queries do.
+	// Oldest first.
+	ListWorkflowStepGroups(ctx context.Context, arg ListWorkflowStepGroupsParams) ([]WorkflowStepGroup, error)
 	// IMM-2030: the links between a workflow's steps. As for the steps, every query
 	// names both the workflow and the organization and finds a link only through
 	// that pair.
@@ -1921,6 +1931,8 @@ type Querier interface {
 	// Sets the name, the prompt and the skill; the caller sends the
 	// values to keep. The position is not here: ReorderWorkflowSteps moves a step.
 	UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStepParams) (WorkflowStep, error)
+	// The caller sends the values to keep.
+	UpdateWorkflowStepGroup(ctx context.Context, arg UpdateWorkflowStepGroupParams) (WorkflowStepGroup, error)
 	// One check of one commit (IMM-2954). The last delivery wins for a key.
 	// Rows untouched for 30 days are deleted here.
 	UpsertGitHubCheckOutcome(ctx context.Context, arg UpsertGitHubCheckOutcomeParams) error

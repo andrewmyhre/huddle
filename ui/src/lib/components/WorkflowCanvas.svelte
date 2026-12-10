@@ -12,6 +12,7 @@
 	import WorkflowJoinNode from './WorkflowJoinNode.svelte';
 	import WorkflowSubWorkflowNode from './WorkflowSubWorkflowNode.svelte';
 	import WorkflowForEachNode from './WorkflowForEachNode.svelte';
+	import { workflowGroupErrorText, workflowGroupsRegistry, type GroupColor, type WorkflowGroup } from '$lib/api/workflowGroups';
 	import { workflowLinkErrorText, workflowLinksRegistry, type WorkflowStepLink, type WorkflowValidation } from '$lib/api/workflowLinks';
 	import { ApiError } from '$lib/api';
 	import NamePicker, { type NameList } from './NamePicker.svelte';
@@ -22,11 +23,13 @@
 	import { promptSuggestions } from '$lib/promptPlaceholders';
 	import type { WorkflowDeclaredInput } from '$lib/api/workflows';
 	import WorkflowFlowBridge, { type FlowApi } from './WorkflowFlowBridge.svelte';
+	import WorkflowGroupNode from './WorkflowGroupNode.svelte';
 	import WorkflowLinkEdge from './WorkflowLinkEdge.svelte';
 	import WorkflowStartNode from './WorkflowStartNode.svelte';
 	import WorkflowStepNode from './WorkflowStepNode.svelte';
-	import { setCanvasContext, type CanvasContext, type LinkEdgeData, type StartFlowNode, type StepFlowNode } from './workflowCanvasContext';
+	import { setCanvasContext, type CanvasContext, type GroupFlowNode, type LinkEdgeData, type StartFlowNode, type StepFlowNode } from './workflowCanvasContext';
 	import { validateResourceLimits, type ResourceLimits } from '$lib/api/resourceLimits';
+	import { DEFAULT_GROUP_COLOR, GROUP_COLORS, collapsedBox, groupBox, groupNodeID, loadCollapsed, regroup, saveCollapsed } from '$lib/workflowGroups';
 	import { ANY_HANDLE, CARD_W, IN_HANDLE, MAX_ZOOM, MIN_ZOOM, START_H, START_HANDLE, START_ID, START_W, autoLayout, cardHeight, cardRect, defaultStartAt, dropRadius, placeAt, type Point, type Rect } from '$lib/workflowCanvas';
 
 	type FinalConnectionState = Parameters<OnConnectEnd>[1];
@@ -45,6 +48,10 @@
 	 * step, and dragging its output to a card makes that card first. A double-click on empty canvas, or a link dragged
 	 * to empty canvas, creates a step there. There is no End node: an unlinked output ends the run, and an explicit
 	 * "Ends the run" is a link with no target, shown as a small marker on the output.
+	 *
+	 * IMM-3170: visual groups. A group is a labelled box drawn around its member cards (no geometry is stored); a card
+	 * dropped inside a box joins it and one dropped outside leaves it. A collapsed group (kept in this browser) is one
+	 * box, and the links that cross its edge end on it. Groups never change how a run executes.
 	 */
 	let {
 		orgID,
@@ -61,9 +68,13 @@
 	const TAP = 6;
 	const reg = $derived(workflowStepsRegistry(orgID, workflowID));
 	const linkReg = $derived(workflowLinksRegistry(orgID, workflowID));
+	const groupReg = $derived(workflowGroupsRegistry(orgID, workflowID));
 
 	let steps: WorkflowStep[] = $state([]);
 	let links: WorkflowStepLink[] = $state([]);
+	let groups: WorkflowGroup[] = $state([]);
+	/** The groups drawn as one box: a view preference of this browser, not a shared edit. */
+	let collapsed: Set<string> = $state.raw(new Set());
 	let validation: WorkflowValidation | null = $state(null);
 	let skillNames: string[] = $state([]);
 	let skillComplete = $state(false);
@@ -90,6 +101,26 @@
 	/** The organization's workflows, for the target picker of a sub-workflow or for-each step. */
 	let workflows: Workflow[] = $state([]);
 	const calleeName = (s: WorkflowStep) => (s.call_workflow_id ? workflows.find((w) => w.id === s.call_workflow_id)?.name : undefined);
+
+	// ---- groups (IMM-3170) -------------------------------------------------------------------------------------------
+
+	const rectOf = (st: WorkflowStep): Rect => cardRect(st, at(st.id), warningsOf(st.id).length);
+	const membersOf = (groupID: string) => steps.filter((st) => st.group_id === groupID);
+	/** The box around a group's members, or null while it has none (nothing to draw). */
+	const boxOf = (g: WorkflowGroup): Rect | null => groupBox(membersOf(g.id).map(rectOf));
+	const isCollapsed = (groupID: string) => collapsed.has(groupID) && groups.some((g) => g.id === groupID) && membersOf(groupID).length > 0;
+	/** The collapsed group a step is hidden in, if any. */
+	const hiddenIn = (stepID: string): WorkflowGroup | null => {
+		const gid = stepByID(stepID)?.group_id;
+		return gid && isCollapsed(gid) ? (groups.find((g) => g.id === gid) ?? null) : null;
+	};
+	/** What is drawn of each group: its box (one small box when collapsed). */
+	const groupBoxes = $derived(
+		groups.flatMap((g) => {
+			const b = boxOf(g);
+			return b ? [{ group: g, box: isCollapsed(g.id) ? collapsedBox(b) : b, collapsed: isCollapsed(g.id), count: membersOf(g.id).length }] : [];
+		})
+	);
 
 	/** The Start node's saved place (this browser, per workflow); until it is moved it sits left of the first step. */
 	let startSaved: Point | null = $state(null);
@@ -126,6 +157,7 @@
 			steps = await reg.list();
 			if (!silent) moved = {};
 			await loadLinks();
+			await loadGroups();
 		} catch (e) {
 			const text = e instanceof ApiError && e.status === 403 ? 'You do not have permission to see this workflow’s steps.' : 'Could not load the steps. Please try again.';
 			if (silent) actionError = text;
@@ -135,6 +167,23 @@
 			}
 		} finally {
 			loading = false;
+		}
+	}
+
+	/** The groups only decorate the graph: when they cannot be read the steps and links are still shown, ungrouped. */
+	async function loadGroups() {
+		try {
+			groups = await groupReg.list();
+		} catch {
+			// Not known to be gone: keep the remembered collapse state.
+			groups = [];
+			return;
+		}
+		// A collapsed group that is gone is forgotten.
+		const known = new Set(groups.map((g) => g.id));
+		if ([...collapsed].some((id) => !known.has(id))) {
+			collapsed = new Set([...collapsed].filter((id) => known.has(id)));
+			saveCollapsed(workflowID, collapsed);
 		}
 	}
 
@@ -152,6 +201,7 @@
 
 	onMount(async () => {
 		loadStart();
+		collapsed = loadCollapsed(workflowID);
 		void workflowsRegistry(orgID)
 			.list()
 			.then((w) => (workflows = w))
@@ -178,21 +228,25 @@
 	let flow: FlowApi | undefined = $state();
 	let nodes: Node[] = $state.raw([]);
 	let edges: Edge[] = $state.raw([]);
-	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, start: WorkflowStartNode };
+	const nodeTypes = { prompt: WorkflowStepNode, join: WorkflowJoinNode, sub_workflow: WorkflowSubWorkflowNode, for_each: WorkflowForEachNode, start: WorkflowStartNode, group: WorkflowGroupNode };
 	const edgeTypes = { link: WorkflowLinkEdge };
 	const START_EDGE = 'edge-start';
 
 	/** Every card's rectangle and Start's: what a link keeps clear of. */
-	const obstacles = $derived<Rect[]>([startRect, ...steps.map((s) => cardRect(s, at(s.id), warningsOf(s.id).length))]);
+	const obstacles = $derived<Rect[]>([startRect, ...steps.filter((s) => !hiddenIn(s.id)).map(rectOf), ...groupBoxes.filter((b) => b.collapsed).map((b) => b.box)]);
 
 	// Pre effects: the flow is built before the page that shows it, so it opens on the steps and Fit has them to fit.
 	$effect.pre(() => {
-		const out: Node[] = [
+		// The groups come first, so every card is drawn over its box.
+		const out: Node[] = groupBoxes.map(
+			(b) => ({ id: groupNodeID(b.group.id), type: 'group', position: { x: b.box.x, y: b.box.y }, data: { group: b.group, collapsed: b.collapsed, count: b.count }, width: b.box.w, height: b.box.h, draggable: false, connectable: false, selectable: false, deletable: false, focusable: false }) satisfies GroupFlowNode
+		);
+		out.push(
 			{ id: START_ID, type: 'start', position: startAt, data: {}, width: START_W, height: START_H, draggable: canManage, connectable: canManage, selectable: false, deletable: false, focusable: false } satisfies StartFlowNode
-		];
+		);
 		steps.forEach((s, index) => {
 			const warnings = warningsOf(s.id).map((w) => w.message);
-			out.push({ id: s.id, type: kindOf(s), position: at(s.id), data: { step: s, index, warnings, callee: calleeName(s) }, width: CARD_W, height: cardHeight(s, warnings.length), dragHandle: '.handle', draggable: canManage, connectable: canManage, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode);
+			out.push({ id: s.id, type: kindOf(s), position: at(s.id), data: { step: s, index, warnings, callee: calleeName(s) }, width: CARD_W, height: cardHeight(s, warnings.length), dragHandle: '.handle', hidden: !!hiddenIn(s.id), draggable: canManage, connectable: canManage, selectable: false, deletable: false, focusable: false } satisfies StepFlowNode);
 		});
 		nodes = out;
 	});
@@ -202,15 +256,36 @@
 		const out: Edge[] = [];
 		const first = steps[0];
 		if (first) {
-			const data: LinkEdgeData = { label: 'Start', toName: first.name, obstacles, start: true, canManage };
-			out.push({ ...base, id: START_EDGE, source: START_ID, sourceHandle: START_HANDLE, target: first.id, targetHandle: IN_HANDLE, data, ariaLabel: `Link from Start to ${first.name}` });
+			// A first step inside a collapsed group is reached through the group's box.
+			const into = hiddenIn(first.id);
+			const toName = into ? into.label : first.name;
+			const data: LinkEdgeData = { label: 'Start', toName, obstacles, start: true, canManage, grouped: !!into };
+			out.push({ ...base, id: START_EDGE, source: START_ID, sourceHandle: START_HANDLE, target: into ? groupNodeID(into.id) : first.id, targetHandle: IN_HANDLE, data, ariaLabel: `Link from Start to ${toName}`, ...(into ? { focusable: false, ariaRole: 'img' as const } : {}) });
 		}
+		const seen = new Set<string>();
 		for (const l of links) {
 			const from = stepByID(l.from_step_id);
 			// An explicit "Ends the run" (no target) is a marker on the output, not a line.
 			if (!from || !l.to_step_id) continue;
 			const to = stepByID(l.to_step_id);
 			if (!to) continue;
+			const fromBox = hiddenIn(from.id);
+			const toBox = hiddenIn(to.id);
+			if (fromBox || toBox) {
+				// A link inside one collapsed group is hidden with its cards; one that crosses its edge ends on the box, once per pair.
+				if (fromBox && toBox && fromBox.id === toBox.id) continue;
+				const source = fromBox ? groupNodeID(fromBox.id) : from.id;
+				const sourceHandle = fromBox ? START_HANDLE : (l.answer_id ?? ANY_HANDLE);
+				const target = toBox ? groupNodeID(toBox.id) : to.id;
+				const key = `${source}|${sourceHandle}|${target}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				const fromName = fromBox ? fromBox.label : `${l.answer_id ? ((from.answers ?? []).find((x) => x.id === l.answer_id)?.label ?? 'answer') : ANY_ANSWER} of ${from.name}`;
+				const toName = toBox ? toBox.label : to.name;
+				const data: LinkEdgeData = { label: fromName, toName, obstacles, start: false, canManage, grouped: true };
+				out.push({ ...base, id: `grouped:${l.id}`, source, sourceHandle, target, targetHandle: IN_HANDLE, data, ariaLabel: `Link from ${fromName} to ${toName}`, focusable: false, ariaRole: 'img' });
+				continue;
+			}
 			const label = `${l.answer_id ? ((from.answers ?? []).find((x) => x.id === l.answer_id)?.label ?? 'answer') : ANY_ANSWER} of ${from.name}`;
 			const data: LinkEdgeData = { label, toName: to.name, obstacles, start: false, canManage };
 			out.push({ ...base, id: l.id, source: from.id, sourceHandle: l.answer_id ?? ANY_HANDLE, target: to.id, targetHandle: IN_HANDLE, data, ariaLabel: `Link from ${label} to ${to.name}` });
@@ -336,6 +411,25 @@
 		if (was.x === x && was.y === y) return;
 		moved = { ...moved, [targetNode.id]: { x, y } };
 		scheduleSave();
+		regroupStep(targetNode.id);
+	}
+
+	/**
+	 * A card dropped inside a group's box joins that group, and one dropped outside the box of its own group leaves
+	 * it (IMM-3170). The boxes tested are those of the other members, so the box the card is being dragged out of has
+	 * already shrunk back around the rest.
+	 */
+	function regroupStep(stepID: string) {
+		const st = stepByID(stepID);
+		if (!st) return;
+		const r = rectOf(st);
+		const open = groups.filter((g) => !isCollapsed(g.id)).map((g) => ({ id: g.id, others: membersOf(g.id).filter((m) => m.id !== stepID).map(rectOf) }));
+		const to = regroup({ x: r.x + r.w / 2, y: r.y + r.h / 2 }, st.group_id ?? null, open);
+		if (!to.change) return;
+		void run(async () => {
+			await reg.patch(stepID, { group_id: to.group });
+			await load(true);
+		});
 	}
 
 	/** A double-click on empty canvas creates a step there. */
@@ -445,7 +539,7 @@
 	let partialCreate = false;
 	/** A link's new output was linked and its old one has not been cleared yet (IMM-3045). */
 	let partialMove = false;
-	async function run(what: () => Promise<void>, kind: 'step' | 'link' = 'step') {
+	async function run(what: () => Promise<void>, kind: 'step' | 'link' | 'group' = 'step') {
 		busy = true;
 		actionError = null;
 		partialCreate = false;
@@ -453,7 +547,7 @@
 		try {
 			await what();
 		} catch (e) {
-			actionError = kind === 'link' ? workflowLinkErrorText(e, 'change') : workflowStepErrorText(e, 'change');
+			actionError = kind === 'link' ? workflowLinkErrorText(e, 'change') : kind === 'group' ? workflowGroupErrorText(e, 'change') : workflowStepErrorText(e, 'change');
 			// A step that exists on the server but not on the canvas: say so, and read the workflow again so it shows.
 			if (partialCreate) actionError = `A step was created, but the rest of the change failed. ${actionError}`;
 			if (partialMove) actionError = `The new link was made, but the old output could not be cleared. ${actionError}`;
@@ -581,12 +675,85 @@
 		});
 	}
 
+	// ---- groups: collapse, create, rename, recolour, delete ---------------------------------------------------------
+
+	function toggleGroup(id: string) {
+		const next = new Set(collapsed);
+		if (!next.delete(id)) next.add(id);
+		collapsed = next;
+		saveCollapsed(workflowID, next);
+	}
+
+	async function renameGroup(g: WorkflowGroup, input: HTMLInputElement) {
+		const label = input.value.trim();
+		if (label === g.label) return;
+		if (label === '') {
+			actionError = 'Give the group a name.';
+			input.value = g.label;
+			return;
+		}
+		await run(async () => {
+			await groupReg.patch(g.id, { label });
+			await load(true);
+		}, 'group');
+		// A refused rename leaves the field showing what the server has.
+		const cur = groups.find((x) => x.id === g.id);
+		if (cur) input.value = cur.label;
+	}
+
+	async function recolorGroup(g: WorkflowGroup, tint: GroupColor) {
+		if (tint === g.color) return;
+		await run(async () => {
+			await groupReg.patch(g.id, { color: tint });
+			await load(true);
+		}, 'group');
+	}
+
+	let confirmDeleteGroup: WorkflowGroup | null = $state(null);
+	async function removeGroup(g: WorkflowGroup) {
+		await run(async () => {
+			await groupReg.remove(g.id);
+			confirmDeleteGroup = null;
+			await load(true);
+		}, 'group');
+	}
+
+	/** The form that groups steps: a label, a colour and the steps to put in it. */
+	let newGroup: { label: string; tint: GroupColor; members: Record<string, boolean> } | null = $state(null);
+	let newGroupError: string | null = $state(null);
+	function openNewGroup() {
+		actionError = null;
+		newGroupError = null;
+		let n = groups.length + 1;
+		while (groups.some((g) => g.label === `Group ${n}`)) n++;
+		newGroup = { label: `Group ${n}`, tint: DEFAULT_GROUP_COLOR, members: {} };
+	}
+	async function saveNewGroup() {
+		const f = newGroup;
+		if (!f) return;
+		const label = f.label.trim();
+		if (label === '') {
+			newGroupError = 'Give the group a name.';
+			return;
+		}
+		const ids = steps.filter((st) => f.members[st.id]).map((st) => st.id);
+		await run(async () => {
+			const made = await groupReg.create({ label, color: f.tint });
+			for (const id of ids) await reg.patch(id, { group_id: made.id });
+			newGroup = null;
+			await load(true);
+		}, 'group');
+	}
+	const groupName = (id: string | null | undefined) => groups.find((g) => g.id === id)?.label;
+
 	// ---- dialogs -----------------------------------------------------------------------------------------------------
 
 	let promptFor: WorkflowStep | null = $state(null);
 	let promptText = $state('');
 	let skillText = $state('');
 	let profileText = $state('');
+	/** The group the step is in, by id; empty for none (IMM-3170). */
+	let groupText = $state('');
 	let outputRows: FieldRow[] = $state([]);
 	let limitsText: ResourceLimits = $state({ memory_limit: '', memory_request: '', cpu_limit: '' });
 	// The install's ceiling, read by the fields when this person may (IMM-3094).
@@ -597,6 +764,7 @@
 		promptText = s.prompt ?? '';
 		skillText = s.skill ?? '';
 		profileText = s.profile ?? '';
+		groupText = s.group_id ?? '';
 		outputRows = toRows(s.output_fields);
 		limitsText = { memory_limit: s.memory_limit ?? '', memory_request: s.memory_request ?? '', cpu_limit: s.cpu_limit ?? '' };
 	}
@@ -611,7 +779,7 @@
 		// A field emptied that had a value is cleared with null; one never set is left out.
 		const lim = (k: keyof ResourceLimits) => (limitsText[k].trim() !== '' ? limitsText[k].trim() : s[k] ? null : undefined);
 		await run(async () => {
-			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...((s.kind ?? 'prompt') === 'prompt' && (outputRows.length > 0 || s.output_fields?.length) ? { output_fields: toFields(outputRows) } : {}), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
+			await reg.patch(s.id, { prompt: promptText, skill: skillText.trim(), profile: profileText.trim(), ...(groupText !== (s.group_id ?? '') ? { group_id: groupText || null } : {}), ...((s.kind ?? 'prompt') === 'prompt' && (outputRows.length > 0 || s.output_fields?.length) ? { output_fields: toFields(outputRows) } : {}), ...Object.fromEntries((['memory_limit', 'memory_request', 'cpu_limit'] as const).map((k) => [k, lim(k)]).filter(([, v]) => v !== undefined)) });
 			promptFor = null;
 			await load(true);
 		});
@@ -815,12 +983,16 @@
 		askDelete: (s) => (confirmDelete = s),
 		selectLink: (id) => (selectedLink = id),
 		hoverLink: (id) => (hoverId = id),
-		removeLink: (id) => void removeLink(id)
+		removeLink: (id) => void removeLink(id),
+		toggleGroup,
+		renameGroup: (g, input) => void renameGroup(g, input),
+		recolorGroup: (g, color) => void recolorGroup(g, color),
+		askDeleteGroup: (g) => (confirmDeleteGroup = g)
 	};
 	setCanvasContext(ctx);
 
 	/** A dialog hides the page behind it, so a refused write is shown inside it. */
-	const dialogOpen = $derived(promptFor !== null || detailsFor !== null || output !== null || confirmDelete !== null || confirmMove !== null);
+	const dialogOpen = $derived(promptFor !== null || detailsFor !== null || output !== null || confirmDelete !== null || confirmMove !== null || newGroup !== null || confirmDeleteGroup !== null);
 </script>
 <svelte:window onblur={() => selecting(false)} onpointerup={() => !relinkingId && !reconnecting && selecting(false)} />
 
@@ -874,8 +1046,8 @@
 				onnodedragstop={onNodeDragStop}
 				onmovestart={() => selecting(true)}
 				onmoveend={() => selecting(false)}
-				onedgeclick={({ edge }) => canManage && (selectedLink = edge.id)}
-				onedgepointerenter={({ edge, event }) => canManage && event.pointerType === 'mouse' && (hoverId = edge.id)}
+				onedgeclick={({ edge }) => canManage && !edge.data?.grouped && (selectedLink = edge.id)}
+				onedgepointerenter={({ edge, event }) => canManage && !edge.data?.grouped && event.pointerType === 'mouse' && (hoverId = edge.id)}
 				onedgepointerleave={() => (hoverId = null)}
 				onpaneclick={paneClick}
 			>
@@ -898,6 +1070,11 @@
 								<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="3.5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M13 1.5v5M10.5 4h5" stroke="currentColor" stroke-width="1.4" /></svg>
 							</button>
 						{/if}
+						{#if canManage}
+							<button type="button" class="glyph" aria-label="Group steps" title="Group steps" disabled={busy || steps.length === 0} onclick={openNewGroup}>
+								<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 2" /><rect x="4.5" y="5" width="7" height="6" rx="1" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+							</button>
+						{/if}
 						<button type="button" class="glyph" aria-label="Zoom out" title="Zoom out" onclick={() => flow?.zoomOut()}>−</button>
 						<button type="button" class="glyph" aria-label="Zoom in" title="Zoom in" onclick={() => flow?.zoomIn()}>+</button>
 						<button type="button" class="glyph" aria-label="Fit" title="Fit" onclick={() => flow?.fit()}>
@@ -915,6 +1092,14 @@
 			<div class="field"><label for="graph-skill">Skill (optional)</label><NamePicker id="graph-skill" label="Skill (optional)" bind:value={skillText} names={skillNames} status={skillStatus} complete={skillComplete} disabled={busy} resetKey={promptFor.id} /></div>
 			<div class="field"><label for="graph-profile">Profile (optional)</label><NamePicker id="graph-profile" label="Profile (optional)" bind:value={profileText} names={profileNames} status={profileStatus} complete={profileComplete} disabled={busy} describedby="graph-profile-note" resetKey={promptFor.id} /></div>
 			<p class="field-note" id="graph-profile-note">The profile the step runs on, None is the project’s default. Choose Other for a name that is not listed.</p>
+			{#if groups.length > 0}
+				<label class="field">Group (optional)
+					<select value={groupText} onchange={(e) => (groupText = e.currentTarget.value)} disabled={busy}>
+						<option value="">No group</option>
+						{#each groups as g (g.id)}<option value={g.id}>{g.label}</option>{/each}
+					</select>
+				</label>
+			{/if}
 			<ResourceLimitsFields idPrefix="graph" bind:value={limitsText} disabled={busy} bind:ceiling={limitsCeiling} />
 			{#if (promptFor.kind ?? 'prompt') === 'prompt'}<StepOutputs idPrefix="graph" bind:rows={outputRows} disabled={busy} />{/if}
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
@@ -945,6 +1130,33 @@
 			{#if outputError}<p class="error" role="alert">{outputError}</p>{/if}
 			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 			{#if o.answer}<button type="button" class="button danger" disabled={busy} onclick={removeAnswer}>Remove answer</button>{/if}
+		</ConfirmDialog>
+	{/if}
+
+	{#if newGroup}
+		{@const f = newGroup}
+		<ConfirmDialog title="Group steps" confirmLabel="Create group" busyLabel="Creating…" danger={false} {busy} oncancel={() => (newGroup = null)} onconfirm={saveNewGroup}>
+			<label class="field">Name<input type="text" maxlength="100" bind:value={f.label} /></label>
+			<label class="field">Colour
+				<select value={f.tint} onchange={(e) => (f.tint = e.currentTarget.value as GroupColor)}>{#each GROUP_COLORS as c (c)}<option value={c}>{c}</option>{/each}</select>
+			</label>
+			<fieldset class="field">
+				<legend>Steps in the group</legend>
+				{#each steps as st (st.id)}
+					<label class="check"><input type="checkbox" bind:checked={f.members[st.id]} />{st.name}{#if st.group_id && groupName(st.group_id)} <span class="field-note">(now in {groupName(st.group_id)})</span>{/if}</label>
+				{/each}
+			</fieldset>
+			<p class="field-note">A group is only a box on the graph: it does not change how the workflow runs. Drag a card into or out of the box to change who is in it.</p>
+			{#if newGroupError}<p class="error" role="alert">{newGroupError}</p>{/if}
+			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
+		</ConfirmDialog>
+	{/if}
+
+	{#if confirmDeleteGroup}
+		{@const d = confirmDeleteGroup}
+		<ConfirmDialog title="Delete group {d.label}?" confirmLabel="Delete group" busyLabel="Deleting…" {busy} oncancel={() => (confirmDeleteGroup = null)} onconfirm={() => removeGroup(d)}>
+			<p>This removes the box only. Its steps and their links stay.</p>
+			{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 		</ConfirmDialog>
 	{/if}
 
@@ -1144,6 +1356,17 @@
 	.error {
 		margin: 0;
 		color: var(--tone-red);
+	}
+	.check {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs, 0.25rem);
+		min-height: 44px;
+		font-weight: normal;
+	}
+	.check input {
+		width: auto;
+		min-height: 0;
 	}
 	.warning {
 		color: var(--tone-amber);
