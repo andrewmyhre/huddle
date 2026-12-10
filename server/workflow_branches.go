@@ -53,8 +53,8 @@ const (
 // A run whose splits nest so deep that a path would pass it fails the branch.
 const maxBranchPath = 500
 
-// Limits of one run. The session cap is the ADR's 6.3 (8 prompt sessions at once);
-// IMM-3166 widens it to the whole run tree. A split that would pass the
+// Limits of one run. The session cap is the ADR's 6.3: 8 prompt sessions at
+// once in the whole run tree (IMM-3166, treeState). A split that would pass the
 // branch cap fails its branch.
 const (
 	maxRunSessions = 8
@@ -114,6 +114,9 @@ type runWalk struct {
 	wg       sync.WaitGroup
 	results  chan stepOutcome
 	inflight int
+	// starved is set when a ready prompt step found every session slot of the
+	// run tree taken: the walk waits for a slot to free (treeState.signal).
+	starved bool
 }
 
 // stepOutcome is how a prompt step in flight ended.
@@ -322,6 +325,9 @@ func (w *runWalk) priorOf(b *runBranch, exec sqlc.WorkflowRunStep) []sqlc.Workfl
 // the prompt steps in flight until the root branch ends or fails.
 func (w *runWalk) walk(ctx context.Context) error {
 	for {
+		// Taken before the state is looked at, so a slot that frees, or a run
+		// that ends, after the look wakes the select below.
+		changed := w.e.tree.signal()
 		for {
 			progressed, err := w.progress(ctx)
 			if err != nil {
@@ -337,7 +343,7 @@ func (w *runWalk) walk(ctx context.Context) error {
 		case brFailed:
 			return stepFailure{w.root.reason}
 		}
-		if w.inflight == 0 {
+		if w.inflight == 0 && !w.starved {
 			return stepFailure{"the run cannot go on: no branch is running or ready to begin"}
 		}
 		select {
@@ -346,6 +352,7 @@ func (w *runWalk) walk(ctx context.Context) error {
 			if err := w.finished(ctx, o); err != nil {
 				return err
 			}
+		case <-changed:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -356,6 +363,7 @@ func (w *runWalk) walk(ctx context.Context) error {
 // says whether anything changed.
 func (w *runWalk) progress(ctx context.Context) (bool, error) {
 	progressed := false
+	w.starved = false
 	for i := 0; i < len(w.order); i++ {
 		b := w.order[i]
 		switch b.state {
@@ -366,11 +374,21 @@ func (w *runWalk) progress(ctx context.Context) (bool, error) {
 			}
 			progressed = progressed || ok
 		case brReady:
-			if b.step.Kind != kindJoin && w.inflight >= w.sessionCap() {
-				// Every session slot is taken: the branch waits its turn.
-				continue
+			held := false
+			if needsSession(b.step.Kind) {
+				if !w.e.tree.acquire(w.treeRoot(), w.sessionCap()) {
+					// Every session slot of the run tree is taken: the branch waits its turn.
+					w.starved = true
+					continue
+				}
+				held = true
 			}
-			if err := w.begin(ctx, b); err != nil {
+			err := w.begin(ctx, b)
+			if held && (err != nil || b.state != brRunning) {
+				// The step did not start a session (it failed first): give the slot back.
+				w.e.tree.release(w.treeRoot())
+			}
+			if err != nil {
 				return progressed, err
 			}
 			progressed = true
@@ -379,6 +397,7 @@ func (w *runWalk) progress(ctx context.Context) (bool, error) {
 	return progressed, nil
 }
 
+// sessionCap is how many prompt sessions the whole run tree may have at once.
 func (w *runWalk) sessionCap() int {
 	if w.e.maxSessions > 0 {
 		return w.e.maxSessions
@@ -403,6 +422,8 @@ func (w *runWalk) begin(ctx context.Context, b *runBranch) error {
 	case "", kindPrompt:
 	case kindJoin:
 		return w.passThrough(ctx, b)
+	case kindSubWorkflow:
+		return w.beginSubWorkflow(ctx, b)
 	default:
 		w.failBranch(b, fmt.Sprintf("step %q is a %s step, which the engine cannot run yet", step.Name, step.Kind))
 		return nil
@@ -426,8 +447,14 @@ func (w *runWalk) begin(ctx context.Context, b *runBranch) error {
 
 // resume awaits a step that was in flight when the engine stopped: its
 // session is found by id (started if the crash came before it), never twice.
-func (w *runWalk) resume(b *runBranch) {
+func (w *runWalk) resume(b *runBranch) error {
+	if b.step.Kind == kindSubWorkflow {
+		return w.resumeSub(w.wctx, b)
+	}
+	// The session it holds counts against the tree's cap, whatever the cap says.
+	w.e.tree.force(w.treeRoot())
 	w.spawn(b, *b.exec)
+	return nil
 }
 
 // spawn runs one execution of b's step on a helper goroutine: it starts the
@@ -439,6 +466,8 @@ func (w *runWalk) spawn(b *runBranch, exec sqlc.WorkflowRunStep) {
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
+		// The slot taken for this step goes back when it ends, whoever reads the result.
+		defer e.tree.release(w.treeRoot())
 		x := exec
 		answer, err := e.runStep(w.wctx, w.run, w.snap, w.inputs, step, &x, prior)
 		select {

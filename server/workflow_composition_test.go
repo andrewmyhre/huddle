@@ -426,10 +426,16 @@ func TestUnsupportedKindsRefuseARun(t *testing.T) {
 	if got := unsupportedKinds(join); len(got) != 0 {
 		t.Errorf("a join and parallel links run: %+v", got)
 	}
+	// Sub-workflow steps run since IMM-3166; for-each steps are still refused.
 	sub := prompt
 	sub.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "s", Name: "S", Kind: kindSubWorkflow})
-	if got := unsupportedKinds(sub); len(got) != 1 || got[0].StepID != "s" || !strings.Contains(got[0].Message, "sub_workflow step") {
-		t.Errorf("a sub-workflow: %+v", got)
+	if got := unsupportedKinds(sub); len(got) != 0 {
+		t.Errorf("a sub-workflow runs: %+v", got)
+	}
+	each := prompt
+	each.Steps = append(append([]RunSnapshotStep(nil), prompt.Steps...), RunSnapshotStep{ID: "s", Name: "S", Kind: kindForEach})
+	if got := unsupportedKinds(each); len(got) != 1 || got[0].StepID != "s" || !strings.Contains(got[0].Message, "for_each step") {
+		t.Errorf("a for-each: %+v", got)
 	}
 	nested := prompt
 	nested.Called = map[string]WorkflowRunSnapshot{"w": {Name: "Child", Steps: []RunSnapshotStep{{ID: "f", Name: "F", Kind: kindForEach}}}}

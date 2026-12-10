@@ -93,7 +93,7 @@ Migration 000118 gives every step a `kind`: `prompt` (the default, and every ste
 
 A template is text with `{{ ... }}` expressions: `{{name}}` (an input of the calling run), `{{steps.<step>.<path>}}` where `<step>` is the step's name as a slug (lowercase, every run of other characters becomes `_`: "Assess size" is `assess_size`) and `<path>` is dot-separated keys and array indexes into the step's stored `{answer, output}`, and in a for-each `{{item}}`, `{{item.<path>}}` and `{{item_index}}`. Save checks only that a template and a list path are **well formed** (422 otherwise) and, as warnings, that the step they name exists; a path into a step that declares output fields is also checked against them (*Declared step outputs*), and a path into a free output is not. The parser and resolver are pure functions in `server/workflow_templates.go` (`parseTemplate`, `templateRefs`, `parseListPath`, `renderTemplate`, `resolveListPath`) that the engine issues reuse: a string value is inserted as it is, a number, boolean, object or array as compact JSON, a missing path or null as the empty string, and a value is not expanded again.
 
-The engine runs join steps and parallel links since IMM-3165 (see *Parallel branches*); sub-workflow and for-each steps follow (IMM-3166, IMM-3167): see *Runs*. The editors draw and edit all of them (IMM-3169): see *Step kinds and parallel links in the editors*.
+The engine runs join steps and parallel links since IMM-3165 (see *Parallel branches*); sub-workflow steps run since IMM-3166 (see *Sub-workflow steps and child runs*) and for-each steps follow (IMM-3167). The editors draw and edit all of them (IMM-3169): see *Step kinds and parallel links in the editors*.
 
 ### Declared step outputs (IMM-3176)
 
@@ -336,7 +336,7 @@ A run is one execution of an organization's workflow **in a project**. The route
 **Start** takes `workflow_id` and `inputs` (name to string). It is 404 for a workflow of another organization than the project's (the query joins the two). It is **422**, storing nothing, for:
 
 - a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`), or with a `missing_workflow`, `no_list_path`, `missing_input` or `undeclared_input` warning, in the workflow or in any workflow it can call (the message then says `in workflow "X"`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
-- **a workflow the engine cannot execute yet** (IMM-3164): a step of kind `sub_workflow` or `for_each`, in the workflow or in any workflow it can call. The details have locations `unsupported_step_kind:<step id>`. Join steps and parallel links stopped being refused with IMM-3165. This refusal goes when IMM-3166 (sub-workflow) and IMM-3167 (for-each) land;
+- **a workflow the engine cannot execute yet** (IMM-3164): a step of kind `for_each` (sub-workflow steps run since IMM-3166), in the workflow or in any workflow it can call. The details have locations `unsupported_step_kind:<step id>`. Join steps and parallel links stopped being refused with IMM-3165. This refusal goes when IMM-3166 (sub-workflow) and IMM-3167 (for-each) land;
 - an input the workflow does not declare;
 - a required input that is missing or blank;
 - a value over 10000 characters, or a NUL character.
@@ -421,9 +421,27 @@ Built on ADR 0005 sections 4.3, 5.1, 5.2, 5.5, 5.6 and 7 (`server/workflow_branc
 
 **Notices.** `workflow_step_started` and `workflow_step_answered` carry the `branch` (absent in the root branch) and say it in their text; an answered notice names every next step (`next_step` is `B, C` after a split) and says "the branch ends" for a branch that ends. A join has no session, so it has no notices; the run's end notice goes to the session of the last execution that has one.
 
-**Caps.** At most 8 prompt sessions run at once in a run (ADR 6.3): a split that would pass it queues the extra branches, which begin in link order as slots free. IMM-3166 widens this to the whole run tree. A run may have at most 100 branches: a split that would pass it fails its own branch with the reason. A join's output lists only the branches that waited at it or failed; one that ended early does not contribute. Sub-workflow and for-each steps still fail a branch and are refused at start.
+**Caps.** At most 8 prompt sessions run at once in a run (ADR 6.3): a split that would pass it queues the extra branches, which begin in link order as slots free. Since IMM-3166 the cap is the whole run tree's (*Sub-workflow steps and child runs*). A run may have at most 100 branches: a split that would pass it fails its own branch with the reason. A join's output lists only the branches that waited at it or failed; one that ended early does not contribute. For-each steps still fail a branch and are refused at start.
 
 Tests: `server/workflow_branches_test.go` (in memory: concurrency, join, early end, failure rule, nesting, visibility, loop cap, cancel, restart, lost seq, notices) and `workflow_branches_db_test.go` (join, failure rule, cancel and restart over Postgres).
+
+## Sub-workflow steps and child runs (IMM-3166)
+
+Built on ADR 0005 sections 5.3 to 5.5, 6.3 to 6.5 and 7 (`server/workflow_childruns.go`; migration 000122). A `sub_workflow` step starts a **child run** of the workflow it calls and waits for it.
+
+- **The child is an ordinary run** (`workflow_runs`): same project, `started_by` the top run's starter, walked by its own goroutine. New columns: `parent_run_id`, `parent_step_execution_id`, `root_run_id` (the top run), `depth` (0 to 5), `item_index` (0 for a sub-workflow) and `output`. `UNIQUE (parent_step_execution_id, item_index)` makes creation idempotent: the insert is `ON CONFLICT DO NOTHING` followed by a read, so a restart never makes a second child.
+- **Snapshot.** The child's snapshot is the callee's entry of the TOP run's `called` map (D6); its own calls resolve through the top run's map by `root_run_id`. Nothing in the tree reads the live tables after the start, so a callee edited or deleted mid-run still runs as it was.
+- **Mapping.** Each `input_map` value is rendered with the shared resolver (`workflow_templates.go`): `{{name}}` reads the calling run's inputs, `{{steps.<step>.<path>}}` the latest finished execution of that step the branch can see. The values then go through the start route's input rules; an undeclared input, a missing required one or a value over 10000 characters fails the step. A step name two steps share as a slug fails the step if the mapping refers to it.
+- **Result.** The step's execution is a row of its own (`step_kind` `sub_workflow`, no session) that stays `running` while the child runs. When the child finishes its output is `{answer, output, run_id}`: the child's last answer label, its final output, and its id. A run's final output (`workflow_runs.output`) is `{answer, output}` of its last finished execution until IMM-3177 adds declared workflow outputs. The label is matched against the step's declared answers like a prompt step's (D9): no match is Any. A failed or cancelled child fails the step, naming the workflow and the child's run id.
+- **Recursion and caps.** A workflow may call itself. A sub-workflow step in a run at depth 5 fails its branch ("workflow X would run 6 levels deep; runs nest at most 5 deep"); a tree may start at most 200 child runs (the 201st fails its branch). At most 8 prompt sessions run at once in the whole tree (an in-memory semaphore keyed by the top run); a waiting sub-workflow step holds no slot, so the caps cannot deadlock. A step that finds the tree's slots taken waits and is woken when one frees or a run ends.
+- **Permission.** Before a sub-workflow step starts and before every step of every run in the tree, the engine checks that the starter still holds `Workflows: Run`, `AgentMessages: Create` and `AgentConversations: Create`; a failed check fails that branch.
+- **Waiting.** The parent waits on an in-process signal sent when any run ends, with a 15 second poll as a backstop.
+- **Cancel.** Cancelling the top run cancels every open run under it, at every depth, with their open steps, in the same transaction; the engine then stops each goroutine and the session of every open step. Cancelling a child run directly is 409 ("cancel the run that started it").
+- **Restart.** `Begin` resumes every open run, children included. A parent rebuilds from its rows: a running sub-workflow row is awaited through its child, found by (execution, 0) or created if the crash came first.
+- **API.** The runs list shows top runs only. A run carries `parent_run_id`, `parent_step_execution_id`, `root_run_id`, `depth` and `item_index`; the run read also returns `children` (id, workflow, status, error, `parent_step_execution_id`, `item_index`, depth) and `output`. The UI draws the links in IMM-3181.
+
+Tests: `server/workflow_childruns_test.go` (in memory: success, failure, answer branching, recursion depth cap, child cap, tree session cap, cancel cascade, restart in flight and before creation, idempotent creation, permission, mapping) and `workflow_childruns_db_test.go` (the same over Postgres, the table's CHECKs, the 409 and the list).
+
 
 ## Progress in the session stream (IMM-3093)
 

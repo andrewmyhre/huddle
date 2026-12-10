@@ -10139,6 +10139,11 @@ export interface components {
             cancelled_by?: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description How far down its run tree the run is: 0 for a top run, at most 5.
+             */
+            depth: number;
             /** @description Why a failed run failed; empty otherwise. */
             error: string;
             /**
@@ -10152,8 +10157,28 @@ export interface components {
             inputs: {
                 [key: string]: string;
             };
+            /**
+             * Format: int64
+             * @description 0 for the child run of a sub-workflow step; absent on a top run.
+             */
+            item_index?: number;
+            /**
+             * Format: uuid
+             * @description The run whose sub-workflow step started this one; absent on a top run.
+             */
+            parent_run_id?: string;
+            /**
+             * Format: uuid
+             * @description The execution (a row of the parent's steps) of the step that started this run; absent on a top run.
+             */
+            parent_step_execution_id?: string;
             /** Format: uuid */
             project_id: string;
+            /**
+             * Format: uuid
+             * @description The top run of the tree this run belongs to; absent on a top run.
+             */
+            root_run_id?: string;
             /** @description The OIDC subject of the person who started it. */
             started_by: string;
             /**
@@ -10171,11 +10196,49 @@ export interface components {
             /** @description The workflow's name when the run started. */
             workflow_name: string;
         };
+        WorkflowRunChild: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            depth: number;
+            /** @description Why a failed child failed; empty otherwise. */
+            error: string;
+            /** Format: date-time */
+            finished_at?: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: int64
+             * @description 0 for a sub-workflow step.
+             */
+            item_index: number;
+            /**
+             * Format: uuid
+             * @description The execution of the parent's step that started it.
+             */
+            parent_step_execution_id: string;
+            /** @enum {string} */
+            status: "pending" | "running" | "finished" | "failed" | "cancelled";
+            /**
+             * Format: uuid
+             * @description The workflow it runs; absent once that workflow is deleted (the run stays).
+             */
+            workflow_id?: string;
+            /** @description The called workflow's name when the top run started. */
+            workflow_name: string;
+        };
         WorkflowRunDetail: {
             /** @description The OIDC subject of the person who cancelled it. */
             cancelled_by?: string;
+            /** @description The runs this run's sub-workflow steps started, in the order they began; empty when none. */
+            children: components["schemas"]["WorkflowRunChild"][] | null;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: int64
+             * @description How far down its run tree the run is: 0 for a top run, at most 5.
+             */
+            depth: number;
             /** @description Why a failed run failed; empty otherwise. */
             error: string;
             /**
@@ -10189,8 +10252,30 @@ export interface components {
             inputs: {
                 [key: string]: string;
             };
+            /**
+             * Format: int64
+             * @description 0 for the child run of a sub-workflow step; absent on a top run.
+             */
+            item_index?: number;
+            /** @description The run's final output, {answer, output}, once it finished: what a calling step takes as its result. */
+            output?: unknown;
+            /**
+             * Format: uuid
+             * @description The run whose sub-workflow step started this one; absent on a top run.
+             */
+            parent_run_id?: string;
+            /**
+             * Format: uuid
+             * @description The execution (a row of the parent's steps) of the step that started this run; absent on a top run.
+             */
+            parent_step_execution_id?: string;
             /** Format: uuid */
             project_id: string;
+            /**
+             * Format: uuid
+             * @description The top run of the tree this run belongs to; absent on a top run.
+             */
+            root_run_id?: string;
             snapshot: components["schemas"]["WorkflowRunSnapshot"];
             /** @description The OIDC subject of the person who started it. */
             started_by: string;

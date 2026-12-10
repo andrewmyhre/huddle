@@ -19,7 +19,8 @@ WHERE id = sqlc.arg(id) AND status IN ('pending', 'running');
 -- Ends an open run as finished or failed. status and finished_at are set
 -- together (workflow_runs_final_check). 0 rows: the run is already final, for
 -- instance cancelled while its last step ran, and nothing is overwritten.
-UPDATE workflow_runs SET status = sqlc.arg(status)::text, error = sqlc.arg(error), finished_at = now(), updated_at = now()
+-- output is the run's final output (IMM-3166), null for a run that did not finish.
+UPDATE workflow_runs SET status = sqlc.arg(status)::text, error = sqlc.arg(error), output = sqlc.narg(output)::jsonb, finished_at = now(), updated_at = now()
 WHERE id = sqlc.arg(id) AND status IN ('pending', 'running') AND sqlc.arg(status)::text IN ('finished', 'failed');
 
 -- name: CancelWorkflowRunByEngine :execrows
@@ -65,6 +66,44 @@ WHERE id = sqlc.arg(id) AND status IN ('pending', 'running');
 -- The size the output CHECK measures (pg_column_size of the jsonb value), so
 -- the engine refuses an over-cap output itself instead of failing the write.
 SELECT pg_column_size(sqlc.arg(output)::jsonb)::int AS size;
+
+-- name: InsertChildWorkflowRun :one
+-- IMM-3166 (ADR 0005 5.3): the child run of one step execution (item_index 0 for
+-- a sub-workflow). Idempotent: the unique (parent_step_execution_id, item_index)
+-- makes a repeat after a restart no row, and the caller reads the existing child.
+-- No row also when the tree already has max_children child runs (the tree cap).
+-- workflow_id is the callee when it still exists, else null: a callee deleted
+-- after the run started still runs from the snapshot.
+INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by,
+    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index)
+SELECT sqlc.arg(id), p.project_id, (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id)), sqlc.arg(workflow_name),
+    sqlc.arg(inputs)::jsonb, sqlc.arg(snapshot)::jsonb, p.started_by,
+    p.id, sqlc.arg(parent_step_execution_id), COALESCE(p.root_run_id, p.id), p.depth + 1, sqlc.arg(item_index)
+FROM workflow_runs p
+WHERE p.id = sqlc.arg(parent_run_id) AND p.status IN ('pending', 'running')
+  AND (SELECT count(*) FROM workflow_runs c WHERE c.root_run_id = COALESCE(p.root_run_id, p.id)) < sqlc.arg(max_children)::int
+ON CONFLICT (parent_step_execution_id, item_index) DO NOTHING
+RETURNING *;
+
+-- name: GetChildWorkflowRun :one
+SELECT * FROM workflow_runs
+WHERE parent_step_execution_id = sqlc.arg(parent_step_execution_id) AND item_index = sqlc.arg(item_index);
+
+-- name: CountWorkflowRunTreeChildren :one
+-- The child runs of a tree (every depth), for the 200 cap.
+SELECT count(*)::int AS children FROM workflow_runs WHERE root_run_id = sqlc.arg(root_run_id);
+
+-- name: ListWorkflowRunTreeToCancel :many
+-- The runs under a run (its children, theirs, and so on) that a cancel of it must
+-- end: the ones still open, and the ones the API already marked cancelled in the
+-- same transaction (their goroutines and sessions still run). Shallowest first.
+-- Served by workflow_runs_parent.
+WITH RECURSIVE tree AS (
+    SELECT c.id, c.depth, c.status, c.created_at FROM workflow_runs c WHERE c.parent_run_id = sqlc.arg(run_id)
+    UNION ALL
+    SELECT c.id, c.depth, c.status, c.created_at FROM workflow_runs c JOIN tree t ON c.parent_run_id = t.id
+)
+SELECT id FROM tree WHERE status IN ('pending', 'running', 'cancelled') ORDER BY depth, created_at, id;
 
 -- name: CreateProfiledSession :one
 -- CreateSession for a workflow step that runs under a profile: the row and the
