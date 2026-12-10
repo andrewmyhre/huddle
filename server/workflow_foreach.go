@@ -1,0 +1,420 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"go.uber.org/zap"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
+)
+
+// For-each fan-out (IMM-3167, ADR 0005 sections 6.2, 6.3, 6.4 and 7).
+//
+// A for-each step reads the list at its list_path in an earlier step's stored
+// output and starts one child run of the workflow it calls per item, the item
+// bound to the child's inputs through the step's input map ({{item}},
+// {{item.<field>}}, {{item_index}}). At most the step's concurrency (1 to 4)
+// children run at once, and they are created in list order as slots free, so
+// concurrency 1 is a strict burn-down. When a child fails or is cancelled no
+// further item is started (D7): the running ones finish, the rest are recorded
+// as skipped, and the step fails with every item's result. When all finish the
+// step finishes with {items, count, finished, failed, skipped}.
+//
+// Like a sub-workflow step, the step's execution is a row of its own that stays
+// running (step_kind for_each, no session) and a helper goroutine does the
+// waiting, so a restart rebuilds "in flight" from the row and finds the
+// children again by (execution, item index); only the items with no child yet
+// are started.
+
+// maxForEachItems is how many items one for-each may run over (D14).
+const maxForEachItems = 50
+
+// forEachPlan is what a for-each step runs: the callee as it was when the top
+// run began and the inputs of each item, worked out before any child starts, so
+// a mapping that fails to fit fails the step with no child created.
+type forEachPlan struct {
+	calleeID    string
+	callee      WorkflowRunSnapshot
+	inputs      []map[string]string
+	concurrency int
+}
+
+// forEachPlanOf resolves the step. A reason is worded for the person who reads
+// the run.
+func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan, string, error) {
+	step := b.step
+	called, err := w.calledMap(ctx)
+	if err != nil {
+		return forEachPlan{}, "", err
+	}
+	callee, ok := called[step.CallWorkflowID]
+	if step.CallWorkflowID == "" || !ok {
+		return forEachPlan{}, fmt.Sprintf("step %q calls a workflow that is not in the run's snapshot", step.Name), nil
+	}
+	if int(w.run.Depth) >= maxRunDepth {
+		return forEachPlan{}, fmt.Sprintf("workflow %q would run %d levels deep; runs nest at most %d deep", callee.Name, w.run.Depth+1, maxRunDepth), nil
+	}
+	slugs := map[string]int{}
+	for i := range w.snap.Steps {
+		slugs[stepSlugOf(w.snap.Steps[i].Name)]++
+	}
+	listRef, err := parseListPath(strings.TrimSpace(step.ListPath))
+	if err != nil {
+		return forEachPlan{}, fmt.Sprintf("the list path %q is not valid: %s", step.ListPath, err), nil
+	}
+	if slugs[listRef.Name] > 1 {
+		return forEachPlan{}, fmt.Sprintf("the list path refers to steps.%s, but more than one step has that name as a path", listRef.Name), nil
+	}
+	keys := make([]string, 0, len(step.InputMap))
+	for k := range step.InputMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		refs, err := templateRefs(step.InputMap[k])
+		if err != nil {
+			return forEachPlan{}, fmt.Sprintf("the mapping of input %q is not a valid template: %s", k, err), nil
+		}
+		for _, r := range refs {
+			if r.Kind == refStep && slugs[r.Name] > 1 {
+				return forEachPlan{}, fmt.Sprintf("the mapping of input %q refers to steps.%s, but more than one step has that name as a path", k, r.Name), nil
+			}
+		}
+	}
+	sc := templateScope{Inputs: w.inputs, Steps: w.stepOutputs(b)}
+	list, err := resolveListPath(step.ListPath, sc)
+	if err != nil {
+		return forEachPlan{}, fmt.Sprintf("%s is not a list", step.ListPath), nil
+	}
+	if len(list) > maxForEachItems {
+		return forEachPlan{}, fmt.Sprintf("the list %s has %d items, and a for-each may run over at most %d", step.ListPath, len(list), maxForEachItems), nil
+	}
+	plan := forEachPlan{calleeID: step.CallWorkflowID, callee: callee, concurrency: step.Concurrency}
+	if plan.concurrency < 1 {
+		plan.concurrency = 1
+	}
+	if plan.concurrency > maxConcurrency {
+		plan.concurrency = maxConcurrency
+	}
+	for i, item := range list {
+		isc := sc
+		isc.HasItem, isc.Item, isc.ItemIndex = true, item, i
+		given := make(map[string]string, len(keys))
+		for _, k := range keys {
+			v, err := renderTemplate(step.InputMap[k], isc)
+			if err != nil {
+				return forEachPlan{}, fmt.Sprintf("the mapping of input %q failed for item %d: %s", k, i, err), nil
+			}
+			given[k] = v
+		}
+		in, err := cleanRunInputs(callee.Inputs, given)
+		if err != nil {
+			return forEachPlan{}, fmt.Sprintf("the inputs for workflow %q are not accepted for item %d: %s", callee.Name, i, err), nil
+		}
+		plan.inputs = append(plan.inputs, in)
+	}
+	return plan, "", nil
+}
+
+// beginForEach starts the for-each step a ready branch is at. An empty list
+// finishes the step at once with no child runs.
+func (w *runWalk) beginForEach(ctx context.Context, b *runBranch) error {
+	e, step := w.e, b.step
+	if missing, ok := e.missingPermission(ctx, w.run); !ok {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return w.failSubStepKind(ctx, b, kindForEach, fmt.Sprintf("the person who started the run no longer holds %s in the project, so step %q was not started", missing, step.Name))
+	}
+	plan, reason, err := w.forEachPlanOf(ctx, b)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return w.failSubStepKind(ctx, b, kindForEach, reason)
+	}
+	limit := e.maxChildren
+	if limit == 0 {
+		limit = maxTreeChildren
+	}
+	if n, err := e.q.CountWorkflowRunTreeChildren(ctx, w.treeRoot()); err != nil {
+		return fmt.Errorf("count the tree's child runs: %w", err)
+	} else if int(n)+len(plan.inputs) > limit {
+		return w.failSubStepKind(ctx, b, kindForEach, treeCapReason(limit))
+	}
+	if len(plan.inputs) == 0 {
+		out := forEachOutput(e, ctx, nil)
+		x, err := e.insertSettledKind(ctx, w, b.path, step, kindForEach, RunFinished, anyAnswer, out, "")
+		if err != nil {
+			return err
+		}
+		b.execs = append(b.execs, x)
+		w.advance(b, step, x)
+		return nil
+	}
+	exec, err := e.beginKindExecution(ctx, w.run.ID, w.count, step, b.path, kindForEach)
+	if err != nil {
+		return err
+	}
+	w.count++
+	b.state, b.exec = brRunning, &exec
+	w.startForEach(b, exec, plan, "")
+	return nil
+}
+
+// resumeForEach awaits a for-each step that was in flight when the engine
+// stopped: the items that have a child are awaited, the ones that do not are
+// started.
+func (w *runWalk) resumeForEach(ctx context.Context, b *runBranch) error {
+	plan, reason, err := w.forEachPlanOf(ctx, b)
+	if err != nil {
+		return err
+	}
+	w.startForEach(b, *b.exec, plan, reason)
+	return nil
+}
+
+// failSubStepKind records a step of the kind that failed before it started and
+// fails the branch with the words a failed prompt step gives.
+func (w *runWalk) failSubStepKind(ctx context.Context, b *runBranch, kind, reason string) error {
+	x, err := w.e.insertSettledKind(ctx, w, b.path, b.step, kind, RunFailed, "", nil, reason)
+	if err != nil {
+		return err
+	}
+	b.execs = append(b.execs, x)
+	w.failBranch(b, fmt.Sprintf("step %q failed: %s", b.step.Name, reason))
+	return nil
+}
+
+// startForEach runs the fan-out on a helper goroutine, which reports back as a
+// prompt step's helper does.
+func (w *runWalk) startForEach(b *runBranch, exec sqlc.WorkflowRunStep, plan forEachPlan, reason string) {
+	step, e := b.step, w.e
+	w.inflight++
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		x := exec
+		var answer pgtype.UUID
+		var err error
+		if reason != "" {
+			err = e.failSubExecution(w.wctx, step, &x, reason)
+		} else {
+			err = e.runForEach(w.wctx, w.run, step, &x, plan)
+		}
+		select {
+		case w.results <- stepOutcome{b: b, exec: x, answer: answer, err: err}:
+		case <-w.wctx.Done():
+		}
+	}()
+}
+
+// forEachItem is one item's result in the step's output (6.4).
+type forEachItem struct {
+	Index  int             `json:"index"`
+	RunID  string          `json:"run_id,omitempty"`
+	Status string          `json:"status"`
+	Answer string          `json:"answer"`
+	Output json.RawMessage `json:"output,omitempty"`
+	// reason is why a failed item failed, for the step's error.
+	reason string
+}
+
+// The statuses of an item.
+const (
+	itemFinished  = "finished"
+	itemFailed    = "failed"
+	itemCancelled = "cancelled"
+	itemSkipped   = "skipped"
+)
+
+// forEachOutput is the step's stored output, {answer, output: {items, count,
+// finished, failed, skipped}}. Over the output cap the per-item outputs are
+// dropped and truncated is set, rather than failing a run whose work all
+// succeeded.
+func forEachOutput(e *WorkflowEngine, ctx context.Context, items []forEachItem) json.RawMessage {
+	build := func(withOutput bool) json.RawMessage {
+		list := make([]forEachItem, len(items))
+		copy(list, items)
+		counts := map[string]int{}
+		for i := range list {
+			counts[list[i].Status]++
+			if !withOutput {
+				list[i].Output = nil
+			}
+		}
+		out := map[string]any{
+			"items": list, "count": len(list), "finished": counts[itemFinished],
+			"failed": counts[itemFailed] + counts[itemCancelled], "skipped": counts[itemSkipped],
+		}
+		if !withOutput {
+			out["truncated"] = true
+		}
+		b, _ := json.Marshal(map[string]any{"answer": anyAnswer, "output": out})
+		return b
+	}
+	full := build(true)
+	if size, err := e.q.WorkflowOutputSize(ctx, full); err == nil && size <= maxStepOutputBytes {
+		return full
+	}
+	return build(false)
+}
+
+// runForEach runs one execution of a for-each step to its end.
+func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, step *RunSnapshotStep, exec *sqlc.WorkflowRunStep, plan forEachPlan) error {
+	n := len(plan.inputs)
+	poll := e.childPoll
+	if poll == 0 {
+		poll = childPollInterval
+	}
+	spec := func(i int) subSpec {
+		return subSpec{calleeID: plan.calleeID, callee: plan.callee, inputs: plan.inputs[i]}
+	}
+	children := make([]*sqlc.WorkflowRun, n)
+	open := map[int]bool{}
+	stopped := false
+	next := 0
+	// A restart finds the children it made; the launch order is list order, so
+	// the ones missing are a suffix.
+	for i := 0; i < n; i++ {
+		c, err := e.q.GetChildWorkflowRun(ctx, sqlc.GetChildWorkflowRunParams{ParentStepExecutionID: exec.ID, ItemIndex: pgtype.Int4{Int32: int32(i), Valid: true}})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("look for the child run: %w", err)
+		}
+		children[i] = &c
+		if i >= next {
+			next = i + 1
+		}
+		open[i] = true
+	}
+	launchFailure := ""
+	for {
+		// Taken before the read, so an end between the read and the wait is seen.
+		changed := e.tree.signal()
+		for i := range open {
+			r, err := e.q.GetWorkflowRunForEngine(ctx, children[i].ID)
+			if err != nil {
+				return fmt.Errorf("read the child run: %w", err)
+			}
+			children[i] = &r
+			if isOpenRun(r.Status) {
+				// Idempotent: a child already being walked here is left alone.
+				if err := e.Start(ctx, r.ID); err != nil && !errors.Is(err, errEngineNotStarted) {
+					return err
+				}
+				continue
+			}
+			delete(open, i)
+			if r.Status != RunFinished {
+				stopped = true
+			}
+		}
+		for !stopped && next < n && len(open) < plan.concurrency {
+			c, err := e.childRunAt(ctx, run, exec, spec(next), int32(next))
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				var f stepFailure
+				if errors.As(err, &f) {
+					launchFailure = fmt.Sprintf("item %d could not start: %s", next, f.reason)
+					stopped = true
+					break
+				}
+				return err
+			}
+			children[next] = &c
+			open[next] = true
+			if err := e.Start(ctx, c.ID); err != nil && !errors.Is(err, errEngineNotStarted) {
+				return err
+			}
+			next++
+		}
+		if len(open) == 0 && (stopped || next >= n) {
+			break
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	items := make([]forEachItem, n)
+	var problems []string
+	skipped := 0
+	for i := 0; i < n; i++ {
+		it := forEachItem{Index: i, Status: itemSkipped}
+		if c := children[i]; c != nil {
+			it.RunID = uuidString(c.ID)
+			var final struct {
+				Answer string          `json:"answer"`
+				Output json.RawMessage `json:"output"`
+			}
+			_ = json.Unmarshal(c.Output, &final)
+			switch c.Status {
+			case RunFinished:
+				it.Status, it.Answer, it.Output = itemFinished, final.Answer, final.Output
+				if it.Answer == "" {
+					it.Answer = anyAnswer
+				}
+				if len(it.Output) == 0 {
+					it.Output = json.RawMessage(`{}`)
+				}
+			case RunCancelled:
+				it.Status = itemCancelled
+				problems = append(problems, fmt.Sprintf("item %d (run %s) was cancelled", i, it.RunID))
+			default:
+				it.Status = itemFailed
+				reason := strings.TrimSpace(c.Error)
+				if reason == "" {
+					reason = "it did not say why"
+				}
+				problems = append(problems, fmt.Sprintf("item %d (run %s) failed: %s", i, it.RunID, reason))
+			}
+		} else {
+			skipped++
+		}
+		items[i] = it
+	}
+	if launchFailure != "" {
+		problems = append(problems, launchFailure)
+	}
+	output := forEachOutput(e, ctx, items)
+	if len(problems) > 0 {
+		reason := strings.Join(problems, "; ")
+		if skipped > 0 {
+			reason += fmt.Sprintf("; %d later item(s) were skipped", skipped)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if rows, err := e.q.FinishWorkflowRunStep(context.WithoutCancel(ctx), sqlc.FinishWorkflowRunStepParams{ID: exec.ID, Status: RunFailed, Error: reason, Output: output}); err != nil {
+			return fmt.Errorf("record the failed step: %w", err)
+		} else if rows == 0 {
+			return errRunClosed
+		}
+		return stepFailure{fmt.Sprintf("step %q failed: %s", step.Name, reason)}
+	}
+	if rows, err := e.q.FinishWorkflowRunStep(context.WithoutCancel(ctx), sqlc.FinishWorkflowRunStepParams{ID: exec.ID, Status: RunFinished, Answer: anyAnswer, Output: output}); err != nil {
+		return fmt.Errorf("record the step's answer: %w", err)
+	} else if rows == 0 {
+		return errRunClosed
+	}
+	exec.Answer, exec.Output = anyAnswer, output
+	e.log.Info("workflow for-each finished", zap.String("run", uuidString(run.ID)), zap.Int("items", n))
+	return nil
+}

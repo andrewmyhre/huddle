@@ -139,6 +139,10 @@ func (w *runWalk) calledMap(ctx context.Context) (map[string]WorkflowRunSnapshot
 	if !w.run.RootRunID.Valid {
 		return w.snap.Called, nil
 	}
+	// Read once per walk: the top run's snapshot is frozen (D6).
+	if w.calledRead {
+		return w.called, nil
+	}
 	root, err := w.e.q.GetWorkflowRunForEngine(ctx, w.run.RootRunID)
 	if err != nil {
 		return nil, fmt.Errorf("read the top run of the tree: %w", err)
@@ -147,6 +151,7 @@ func (w *runWalk) calledMap(ctx context.Context) (map[string]WorkflowRunSnapshot
 	if err := json.Unmarshal(root.Snapshot, &top); err != nil {
 		return nil, stepFailure{"the top run's snapshot could not be read: " + err.Error()}
 	}
+	w.called, w.calledRead = top.Called, true
 	return top.Called, nil
 }
 
@@ -325,6 +330,12 @@ func (w *runWalk) startSub(b *runBranch, exec sqlc.WorkflowRunStep, spec subSpec
 // beginSubExecution stores the running execution of a sub-workflow step: no
 // session, so a restart finds the step by its row and the child by its id.
 func (e *WorkflowEngine) beginSubExecution(ctx context.Context, run pgtype.UUID, seq int32, step *RunSnapshotStep, branch string) (sqlc.WorkflowRunStep, error) {
+	return e.beginKindExecution(ctx, run, seq, step, branch, kindSubWorkflow)
+}
+
+// beginKindExecution stores the running execution of a step with no session of
+// its own (a sub-workflow or for-each step).
+func (e *WorkflowEngine) beginKindExecution(ctx context.Context, run pgtype.UUID, seq int32, step *RunSnapshotStep, branch, kind string) (sqlc.WorkflowRunStep, error) {
 	execID, err := newUUID()
 	if err != nil {
 		return sqlc.WorkflowRunStep{}, err
@@ -334,7 +345,7 @@ func (e *WorkflowEngine) beginSubExecution(ctx context.Context, run pgtype.UUID,
 		return sqlc.WorkflowRunStep{}, stepFailure{fmt.Sprintf("step %q has no valid id in the snapshot", step.Name)}
 	}
 	row, err := e.q.InsertWorkflowRunStep(ctx, sqlc.InsertWorkflowRunStepParams{
-		ID: execID, RunID: run, Seq: seq, StepID: stepID, StepName: step.Name, Branch: branch, StepKind: kindSubWorkflow,
+		ID: execID, RunID: run, Seq: seq, StepID: stepID, StepName: step.Name, Branch: branch, StepKind: kind,
 	})
 	if err != nil {
 		return sqlc.WorkflowRunStep{}, e.insertLost(ctx, run, err, "store the step")
@@ -438,7 +449,13 @@ func (e *WorkflowEngine) runSubWorkflow(ctx context.Context, run sqlc.WorkflowRu
 // project, as the root's starter. The insert is idempotent on (execution, 0), so
 // a restart that comes back finds the child it made.
 func (e *WorkflowEngine) childRun(ctx context.Context, run sqlc.WorkflowRun, exec *sqlc.WorkflowRunStep, spec subSpec) (sqlc.WorkflowRun, error) {
-	index := pgtype.Int4{Int32: 0, Valid: true}
+	return e.childRunAt(ctx, run, exec, spec, 0)
+}
+
+// childRunAt is childRun for the item at the index: 0 for a sub-workflow, the
+// item's index for a for-each (IMM-3167).
+func (e *WorkflowEngine) childRunAt(ctx context.Context, run sqlc.WorkflowRun, exec *sqlc.WorkflowRunStep, spec subSpec, at int32) (sqlc.WorkflowRun, error) {
+	index := pgtype.Int4{Int32: at, Valid: true}
 	if c, err := e.q.GetChildWorkflowRun(ctx, sqlc.GetChildWorkflowRunParams{ParentStepExecutionID: exec.ID, ItemIndex: index}); err == nil {
 		return c, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {

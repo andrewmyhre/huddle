@@ -329,7 +329,7 @@ func (w *runWalk) childWaiting(ctx context.Context) bool {
 	}
 	subs := false
 	for _, b := range w.order {
-		if b.state == brRunning && b.step != nil && b.step.Kind == kindSubWorkflow {
+		if b.state == brRunning && b.step != nil && (b.step.Kind == kindSubWorkflow || b.step.Kind == kindForEach) {
 			subs = true
 			break
 		}
