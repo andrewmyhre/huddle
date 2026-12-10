@@ -232,7 +232,7 @@ func (q *Queries) ListSessionWorkflowRuns(ctx context.Context, ids []pgtype.UUID
 }
 
 const listWorkflowRunSteps = `-- name: ListWorkflowRunSteps :many
-SELECT s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at FROM workflow_run_steps s
+SELECT s.id, s.run_id, s.seq, s.step_id, s.step_name, s.status, s.answer_id, s.answer, s.output, s.session_id, s.error, s.created_at, s.started_at, s.finished_at, s.branch, s.step_kind FROM workflow_run_steps s
 WHERE s.run_id = $1
   AND s.run_id IN (SELECT r.id FROM workflow_runs r WHERE r.id = $1 AND r.project_id = $2)
 ORDER BY s.seq
@@ -268,6 +268,8 @@ func (q *Queries) ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunS
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.Branch,
+			&i.StepKind,
 		); err != nil {
 			return nil, err
 		}

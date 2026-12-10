@@ -29,6 +29,17 @@ describe('WorkflowNotice elements (IMM-3093)', () => {
 		expect(b.getByTestId('workflow-branch').textContent).toContain('the run ends');
 	});
 
+	it('names the parallel branch a step ran in (IMM-3165)', () => {
+		const a = render(WorkflowNotice, { notice: view('workflow_step_started', 'x', { step: 'Build', step_number: 2, step_count: 5, branch: '3.0' }) });
+		expect(a.getByTestId('workflow-step').textContent?.replace(/\s+/g, ' ').trim()).toBe('Step 2 of 5: Build (branch 3.0)');
+		cleanup();
+		const b = render(WorkflowNotice, { notice: view('workflow_step_answered', 'x', { answer: 'Ok', branch: '3.0' }) });
+		expect(b.getByTestId('workflow-branch').textContent?.replace(/\s+/g, ' ').trim()).toBe('Answer: Ok, the branch ends (branch 3.0)');
+		cleanup();
+		const c = render(WorkflowNotice, { notice: view('workflow_step_answered', 'x', { answer: 'Ok', next_step: 'B, C' }) });
+		expect(c.getByTestId('workflow-branch').textContent?.replace(/\s+/g, ' ').trim()).toBe('Answer: Ok, next: B, C');
+	});
+
 	it('renders the run start card with its inputs, or none', () => {
 		const a = render(WorkflowNotice, { notice: view('workflow_run_started', 'x', { workflow: 'Ship', inputs: [{ label: 'Repository', value: 'huddle' }] }) });
 		expect(a.getByTestId('workflow-run-start').textContent).toContain('Ship');

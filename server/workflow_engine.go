@@ -136,6 +136,7 @@ type engineStore interface {
 	GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (sqlc.WorkflowRun, error)
 	MarkWorkflowRunRunning(ctx context.Context, id pgtype.UUID) (int64, error)
 	InsertWorkflowRunStep(ctx context.Context, arg sqlc.InsertWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
+	InsertSettledWorkflowRunStep(ctx context.Context, arg sqlc.InsertSettledWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
 	FinishWorkflowRunStep(ctx context.Context, arg sqlc.FinishWorkflowRunStepParams) (int64, error)
 	WorkflowOutputSize(ctx context.Context, output []byte) (int32, error)
 }
@@ -146,6 +147,12 @@ type WorkflowEngine struct {
 	steps StepSessions
 	may   PermissionCheck
 	log   *zap.Logger
+
+	// Limits that tests lower; zero is the default (maxRunSessions,
+	// maxRunBranches, seqRetryDelay).
+	maxSessions int
+	maxBranches int
+	retryDelay  time.Duration
 
 	mu     sync.Mutex
 	base   context.Context
@@ -239,28 +246,34 @@ func (e *WorkflowEngine) Cancel(_ context.Context, run pgtype.UUID) error {
 }
 
 // cancelled marks the run and its open executions cancelled, and stops the
-// session of the last execution, whichever status the API already gave it.
+// session of every open execution (a run with parallel branches has several),
+// whichever status the API already gave the run.
 func (e *WorkflowEngine) cancelled(run pgtype.UUID) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.baseCtx()), 30*time.Second)
 	defer cancel()
 	if _, err := e.q.CancelWorkflowRunByEngine(ctx, run); err != nil {
 		e.log.Warn("workflow run: mark cancelled failed", zap.String("run", uuidString(run)), zap.Error(err))
 	}
-	execs, err := e.q.ListWorkflowRunStepsForEngine(ctx, run)
-	if err != nil {
-		e.log.Warn("workflow run: read the steps to cancel failed", zap.String("run", uuidString(run)), zap.Error(err))
-		return
-	}
-	if len(execs) > 0 {
-		if last := execs[len(execs)-1]; last.SessionID.Valid {
-			if err := e.steps.StopStep(ctx, last.SessionID); err != nil {
-				e.log.Warn("workflow run: stop the step's session failed", zap.String("run", uuidString(run)), zap.Error(err))
-			}
-		}
-	}
+	e.stopOpen(ctx, run)
 	e.runEndNotice(ctx, run, RunCancelled, "cancelled")
 	if err := e.q.CancelOpenWorkflowRunSteps(ctx, run); err != nil {
 		e.log.Warn("workflow run: cancel the open steps failed", zap.String("run", uuidString(run)), zap.Error(err))
+	}
+}
+
+// stopOpen stops the session of every execution of the run still open.
+func (e *WorkflowEngine) stopOpen(ctx context.Context, run pgtype.UUID) {
+	execs, err := e.q.ListWorkflowRunStepsForEngine(ctx, run)
+	if err != nil {
+		e.log.Warn("workflow run: read the steps to stop failed", zap.String("run", uuidString(run)), zap.Error(err))
+		return
+	}
+	for _, x := range execs {
+		if (x.Status == RunRunning || x.Status == RunPending) && x.SessionID.Valid {
+			if err := e.steps.StopStep(ctx, x.SessionID); err != nil {
+				e.log.Warn("workflow run: stop the step's session failed", zap.String("run", uuidString(run)), zap.Error(err))
+			}
+		}
 	}
 }
 
@@ -285,6 +298,12 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 	if ctx.Err() != nil || errors.Is(err, errRunClosed) {
 		return
 	}
+	if errors.Is(err, errLeftToOtherEngine) {
+		// Nothing is stopped, closed or marked: the run belongs to the engine
+		// whose rows keep appearing, and a restart's Begin resumes it if not.
+		e.log.Warn("workflow run: another engine is writing this run's steps; leaving it to that engine", zap.String("run", uuidString(id)))
+		return
+	}
 	status, reason := RunFinished, ""
 	if err != nil {
 		status = RunFailed
@@ -294,6 +313,13 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 		} else {
 			e.log.Error("workflow run: the engine could not continue", zap.String("run", uuidString(id)), zap.Error(err))
 			reason = "the engine could not continue: " + err.Error()
+			// Branches may still hold sessions: stop them and close their rows.
+			sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			e.stopOpen(sctx, id)
+			if cerr := e.q.CancelOpenWorkflowRunSteps(sctx, id); cerr != nil {
+				e.log.Warn("workflow run: cancel the open steps failed", zap.String("run", uuidString(id)), zap.Error(cerr))
+			}
+			scancel()
 		}
 	}
 	// Detached: a failure to record the end must not depend on a context that
@@ -317,9 +343,45 @@ func (e *WorkflowEngine) execute(ctx context.Context, id pgtype.UUID) {
 	e.log.Info("workflow run ended", zap.String("run", uuidString(id)), zap.String("status", status), zap.String("reason", reason))
 }
 
-// walk runs the steps. It returns nil when the run reaches its end (finished)
-// and an error otherwise: a stepFailure for an expected reason.
+// errLeftToOtherEngine: this engine lost the seq of its next write to another
+// engine over and over with no row appearing in between, so it stops walking and
+// leaves the run, and every session the other engine started, alone.
+var errLeftToOtherEngine = errors.New("another engine is walking this run")
+
+// walk runs the steps of the run: a tree of branches (workflow_branches.go).
+// It returns nil when the run reaches its end (finished) and an error
+// otherwise: a stepFailure for an expected reason. Another engine taking a seq
+// first means this one rebuilds from the rows and carries on. Only
+// consecutive losses count: an attempt that found more rows than the one before
+// it saw the other engine make progress, so the count starts again.
 func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
+	delay := e.retryDelay
+	if delay == 0 {
+		delay = seqRetryDelay
+	}
+	lost, seen := 0, -1
+	for {
+		rows := 0
+		err := e.walkOnce(ctx, id, &rows)
+		if !errors.Is(err, errSeqLost) {
+			return err
+		}
+		if rows > seen {
+			lost = 0
+		}
+		seen = rows
+		if lost++; lost > maxSeqLosses {
+			return errLeftToOtherEngine
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int) error {
 	run, err := e.q.GetWorkflowRunForEngine(ctx, id)
 	if err != nil {
 		return fmt.Errorf("read the run: %w", err)
@@ -347,85 +409,27 @@ func (e *WorkflowEngine) walk(ctx context.Context, id pgtype.UUID) error {
 	if err != nil {
 		return fmt.Errorf("read the run's steps: %w", err)
 	}
-	stepOf := func(stepID string) *RunSnapshotStep {
-		for i := range snap.Steps {
-			if snap.Steps[i].ID == stepID {
-				return &snap.Steps[i]
-			}
-		}
-		return nil
+	*rows = len(execs)
+	// The helper goroutines of the in-flight steps end with wctx; the walk
+	// returns only once they have, so nothing writes after it.
+	wctx, stop := context.WithCancel(ctx)
+	w := newRunWalk(e, wctx, run, snap, inputs)
+	defer func() {
+		stop()
+		w.wg.Wait()
+	}()
+	w.place(w.root, snap.Steps[0].ID)
+	if err := w.replay(execs); err != nil {
+		return err
 	}
-
-	// Where the run is: the first step; or the execution a restart interrupted;
-	// or the step after the last finished one (a restart between two steps).
-	cur := &snap.Steps[0]
-	var inFlight *sqlc.WorkflowRunStep
-	if len(execs) > 0 {
-		last := execs[len(execs)-1]
-		step := stepOf(uuidString(last.StepID))
-		if step == nil {
-			return stepFailure{fmt.Sprintf("step %q is not in the run's snapshot", last.StepName)}
-		}
-		switch last.Status {
-		case RunRunning, RunPending:
-			cur, inFlight = step, &execs[len(execs)-1]
-		case RunFinished:
-			to := nextStepID(snap, step.ID, uuidString(last.AnswerID))
-			if to == "" {
-				return nil
-			}
-			if cur = stepOf(to); cur == nil {
-				return stepFailure{"a link leads to a step that is not in the run's snapshot"}
-			}
-		default:
-			return stepFailure{fmt.Sprintf("step %q ended %s: %s", last.StepName, last.Status, last.Error)}
+	// Steps that were running when the engine stopped are awaited again: the
+	// session is found by its id, never started twice.
+	for _, b := range w.order {
+		if b.state == brRunning {
+			w.resume(b)
 		}
 	}
-
-	for {
-		var exec sqlc.WorkflowRunStep
-		if inFlight != nil {
-			exec, inFlight = *inFlight, nil
-		} else {
-			seen := 0
-			for _, x := range execs {
-				if uuidString(x.StepID) == cur.ID {
-					seen++
-				}
-			}
-			if seen >= maxStepExecutions {
-				return stepFailure{fmt.Sprintf("step %q would run a %s time: a step may run %d times in a run, so the run stops here (a loop that never ends)", cur.Name, ordinal(seen+1), maxStepExecutions)}
-			}
-			if missing, ok := e.missingPermission(ctx, run); !ok {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return stepFailure{fmt.Sprintf("the person who started the run no longer holds %s in the project, so step %q was not started", missing, cur.Name)}
-			}
-			exec, err = e.beginExecution(ctx, id, len(execs), cur)
-			if err != nil {
-				return err
-			}
-			execs = append(execs, exec)
-		}
-		answerID, err := e.runStep(ctx, run, snap, inputs, cur, &exec, execs)
-		if err != nil {
-			return err
-		}
-		execs[len(execs)-1].Status = RunFinished
-		execs[len(execs)-1].AnswerID = answerID
-		execs[len(execs)-1].Output = exec.Output
-		execs[len(execs)-1].Answer = exec.Answer
-		to := nextStepID(snap, cur.ID, uuidString(answerID))
-		next := stepOf(to)
-		e.notice(ctx, exec.SessionID, stepAnsweredNotice(snap, cur, exec.Answer, next))
-		if to == "" {
-			return nil
-		}
-		if cur = next; cur == nil {
-			return stepFailure{"a link leads to a step that is not in the run's snapshot"}
-		}
-	}
+	return w.walk(wctx)
 }
 
 // notice stores n in the step's session when the session layer can. It never
@@ -457,7 +461,15 @@ func (e *WorkflowEngine) runEndNotice(ctx context.Context, run pgtype.UUID, stat
 		e.log.Warn("workflow run: read the steps for the end notice failed", zap.String("run", uuidString(run)), zap.Error(err))
 		return
 	}
-	if len(execs) == 0 || !execs[len(execs)-1].SessionID.Valid {
+	// The last execution that has a session: a join has none.
+	last := -1
+	for i := len(execs) - 1; i >= 0; i-- {
+		if execs[i].SessionID.Valid {
+			last = i
+			break
+		}
+	}
+	if last < 0 {
 		return
 	}
 	var name string
@@ -467,7 +479,7 @@ func (e *WorkflowEngine) runEndNotice(ctx context.Context, run pgtype.UUID, stat
 			name = snap.Name
 		}
 	}
-	e.notice(ctx, execs[len(execs)-1].SessionID, runFinishedNotice(name, status, reason, len(execs)))
+	e.notice(ctx, execs[last].SessionID, runFinishedNotice(name, status, reason, len(execs)))
 }
 
 // missingPermission is the first permission the run's starter no longer holds.
@@ -494,11 +506,11 @@ func ordinal(n int) string {
 	return fmt.Sprintf("%dth", n)
 }
 
-// beginExecution stores the next execution of step with its session id
-// already chosen, before any session exists: a restart that finds the row
-// awaits that session (or starts it, if the crash came first) instead of
-// starting a second one.
-func (e *WorkflowEngine) beginExecution(ctx context.Context, run pgtype.UUID, seq int, step *RunSnapshotStep) (sqlc.WorkflowRunStep, error) {
+// beginExecution stores the next execution of step, in branch, with its
+// session id already chosen, before any session exists: a restart that finds
+// the row awaits that session (or starts it, if the crash came first) instead
+// of starting a second one.
+func (e *WorkflowEngine) beginExecution(ctx context.Context, run pgtype.UUID, seq int32, step *RunSnapshotStep, branch string) (sqlc.WorkflowRunStep, error) {
 	execID, err := newUUID()
 	if err != nil {
 		return sqlc.WorkflowRunStep{}, err
@@ -512,16 +524,25 @@ func (e *WorkflowEngine) beginExecution(ctx context.Context, run pgtype.UUID, se
 		return sqlc.WorkflowRunStep{}, stepFailure{fmt.Sprintf("step %q has no valid id in the snapshot", step.Name)}
 	}
 	row, err := e.q.InsertWorkflowRunStep(ctx, sqlc.InsertWorkflowRunStepParams{
-		ID: execID, RunID: run, Seq: int32(seq), StepID: stepID, StepName: step.Name, SessionID: sessionID,
+		ID: execID, RunID: run, Seq: seq, StepID: stepID, StepName: step.Name, SessionID: sessionID, Branch: branch, StepKind: kindPrompt,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		// The run ended (a cancel) or another worker took this seq.
-		return sqlc.WorkflowRunStep{}, errRunClosed
-	}
 	if err != nil {
-		return sqlc.WorkflowRunStep{}, fmt.Errorf("store the step: %w", err)
+		return sqlc.WorkflowRunStep{}, e.insertLost(ctx, run, err, "store the step")
 	}
 	return row, nil
+}
+
+// insertLost is the error of an insert that stored no row: the run ended (a
+// cancel), or the seq was taken by another engine walking the run, which makes
+// this one rebuild from the rows (errSeqLost).
+func (e *WorkflowEngine) insertLost(ctx context.Context, run pgtype.UUID, err error, what string) error {
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if r, gerr := e.q.GetWorkflowRunForEngine(ctx, run); gerr == nil && (r.Status == RunPending || r.Status == RunRunning) {
+		return errSeqLost
+	}
+	return errRunClosed
 }
 
 // runStep runs one execution to its end: starts (or finds) its session, waits
@@ -555,7 +576,7 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 		Profile: step.Profile, Skill: step.Skill,
 		Resources: runtime.Resources{MemoryLimit: step.MemoryLimit, MemoryRequest: step.MemoryRequest, CPULimit: step.CPULimit},
 		Prompt:    buildStepPrompt(step, inputs, declaredInputs(snap), prior), Schema: schema,
-		Notices: stepStartNotices(snap, inputs, step, exec.Seq == 0),
+		Notices: withBranch(stepStartNotices(snap, inputs, step, exec.Seq == 0), exec.Branch),
 	}
 	if err := e.steps.StartStep(ctx, launch); err != nil {
 		return fail("could not start its session: " + err.Error())
@@ -653,25 +674,6 @@ func chooseAnswer(step *RunSnapshotStep, output json.RawMessage) (pgtype.UUID, s
 		return pgtype.UUID{}, anyAnswer
 	}
 	return id, step.Answers[pick].Label
-}
-
-// nextStepID follows the link of the answer chosen (answerID empty is Any):
-// the answer's own link wins, then the step's Any link, then the run ends. ""
-// is the end, whether it is an explicit End link or none at all.
-func nextStepID(snap WorkflowRunSnapshot, stepID, answerID string) string {
-	if answerID != "" {
-		for _, l := range snap.Links {
-			if l.FromStepID == stepID && l.AnswerID == answerID {
-				return l.ToStepID
-			}
-		}
-	}
-	for _, l := range snap.Links {
-		if l.FromStepID == stepID && l.AnswerID == "" {
-			return l.ToStepID
-		}
-	}
-	return ""
 }
 
 // stepSchema is the JSON Schema of a step's reply: an object whose answer is

@@ -11788,6 +11788,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "branch": {
+            "description": "The parallel branch the execution ran in: empty for the root branch, otherwise a path such as 9.0 (the split's seq, then the link's place) or 4.1/9.0 inside another branch. A join's execution is in the branch that split.",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -11807,7 +11811,7 @@
             "description": "The structured output the agent returned."
           },
           "seq": {
-            "description": "0 for the first execution; a step in a loop runs more than once.",
+            "description": "0 for the first execution; a step in a loop runs more than once, and the branches of a split number theirs in the order they began.",
             "format": "int64",
             "type": "integer"
           },
@@ -11835,6 +11839,16 @@
             "format": "uuid",
             "type": "string"
           },
+          "step_kind": {
+            "description": "The step's kind, copied from the run's snapshot. A join has no session.",
+            "enum": [
+              "prompt",
+              "join",
+              "sub_workflow",
+              "for_each"
+            ],
+            "type": "string"
+          },
           "step_name": {
             "type": "string"
           }
@@ -11844,6 +11858,8 @@
           "seq",
           "step_id",
           "step_name",
+          "branch",
+          "step_kind",
           "status",
           "answer",
           "error",

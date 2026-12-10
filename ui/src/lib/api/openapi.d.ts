@@ -10145,6 +10145,8 @@ export interface components {
              * @description The declared answer the agent chose.
              */
             answer_id?: string;
+            /** @description The parallel branch the execution ran in: empty for the root branch, otherwise a path such as 9.0 (the split's seq, then the link's place) or 4.1/9.0 inside another branch. A join's execution is in the branch that split. */
+            branch: string;
             /** Format: date-time */
             created_at: string;
             error: string;
@@ -10156,7 +10158,7 @@ export interface components {
             output?: unknown;
             /**
              * Format: int64
-             * @description 0 for the first execution; a step in a loop runs more than once.
+             * @description 0 for the first execution; a step in a loop runs more than once, and the branches of a split number theirs in the order they began.
              */
             seq: number;
             /**
@@ -10173,6 +10175,11 @@ export interface components {
              * @description The step in the run's snapshot (the live step may be gone).
              */
             step_id: string;
+            /**
+             * @description The step's kind, copied from the run's snapshot. A join has no session.
+             * @enum {string}
+             */
+            step_kind: "prompt" | "join" | "sub_workflow" | "for_each";
             step_name: string;
         };
         WorkflowStep: {

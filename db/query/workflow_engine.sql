@@ -38,8 +38,19 @@ SELECT * FROM workflow_run_steps WHERE run_id = sqlc.arg(run_id) ORDER BY seq;
 -- name: InsertWorkflowRunStep :one
 -- Records the start of one execution. Idempotent per (run, seq): a repeat after
 -- a restart is no row (the caller reads the existing one). Only for an open run.
-INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at)
-SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'running', sqlc.arg(session_id), now()
+-- branch and step_kind are the execution's place in the run (IMM-3165).
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind)
+SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'running', sqlc.arg(session_id), now(), sqlc.arg(branch), COALESCE(NULLIF(sqlc.arg(step_kind)::text, ''), 'prompt')
+FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running')
+ON CONFLICT (run_id, seq) DO NOTHING
+RETURNING *;
+
+-- name: InsertSettledWorkflowRunStep :one
+-- A join: no session and no waiting, so its row is written already ended (a
+-- crash cannot leave one half done). Same rules as InsertWorkflowRunStep for
+-- the open run and the repeated seq.
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, answer, output, error, started_at, finished_at, branch, step_kind)
+SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), sqlc.arg(status)::text, sqlc.arg(answer), sqlc.narg(output)::jsonb, sqlc.arg(error), now(), now(), sqlc.arg(branch), COALESCE(NULLIF(sqlc.arg(step_kind)::text, ''), 'prompt')
 FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running')
 ON CONFLICT (run_id, seq) DO NOTHING
 RETURNING *;

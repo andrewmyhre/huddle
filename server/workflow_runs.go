@@ -157,10 +157,14 @@ type WorkflowRun struct {
 
 // WorkflowRunStep is one execution of one step of a run.
 type WorkflowRunStep struct {
-	ID         string          `json:"id" format:"uuid"`
-	Seq        int             `json:"seq" doc:"0 for the first execution; a step in a loop runs more than once."`
-	StepID     string          `json:"step_id" format:"uuid" doc:"The step in the run's snapshot (the live step may be gone)."`
-	StepName   string          `json:"step_name"`
+	ID       string `json:"id" format:"uuid"`
+	Seq      int    `json:"seq" doc:"0 for the first execution; a step in a loop runs more than once, and the branches of a split number theirs in the order they began."`
+	StepID   string `json:"step_id" format:"uuid" doc:"The step in the run's snapshot (the live step may be gone)."`
+	StepName string `json:"step_name"`
+	// Branch is the parallel branch the execution ran in (IMM-3165, ADR 0005 5.2): "" is
+	// the root branch, a split at seq 9 opens 9.0, 9.1, and inside branch 4.1 they are 4.1/9.0.
+	Branch     string          `json:"branch" doc:"The parallel branch the execution ran in: empty for the root branch, otherwise a path such as 9.0 (the split's seq, then the link's place) or 4.1/9.0 inside another branch. A join's execution is in the branch that split."`
+	StepKind   string          `json:"step_kind" enum:"prompt,join,sub_workflow,for_each" doc:"The step's kind, copied from the run's snapshot. A join has no session."`
 	Status     string          `json:"status" enum:"pending,running,finished,failed,cancelled"`
 	AnswerID   string          `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"The declared answer the agent chose."`
 	Answer     string          `json:"answer" doc:"The chosen answer's label, Any when none matched, empty until the step has answered."`
@@ -216,7 +220,7 @@ func runFields(id, project, workflow pgtype.UUID, name, status string, inputs []
 
 func runStepOut(s sqlc.WorkflowRunStep) WorkflowRunStep {
 	return WorkflowRunStep{
-		ID: uuidString(s.ID), Seq: int(s.Seq), StepID: uuidString(s.StepID), StepName: s.StepName, Status: s.Status,
+		ID: uuidString(s.ID), Seq: int(s.Seq), StepID: uuidString(s.StepID), StepName: s.StepName, Branch: s.Branch, StepKind: s.StepKind, Status: s.Status,
 		AnswerID: runUUID(s.AnswerID), Answer: s.Answer, Output: json.RawMessage(s.Output), SessionID: runUUID(s.SessionID),
 		Error: s.Error, CreatedAt: s.CreatedAt.Time, StartedAt: tsPtr(s.StartedAt), FinishedAt: tsPtr(s.FinishedAt),
 	}
@@ -369,39 +373,18 @@ func blockingWarnings(all []GraphWarning) []GraphWarning {
 	return out
 }
 
-// unsupportedKinds lists, for each workflow of the run's set, what the engine
-// cannot execute yet: a step that is not a prompt step, and an output that
-// links to more than one step (IMM-3165 to IMM-3167 add them). A run of such a
-// workflow is refused until they land.
+// unsupportedKinds lists, for each workflow of the run's set, the steps the
+// engine cannot execute yet: a sub-workflow or for-each step (IMM-3166 and
+// IMM-3167 add them). Join steps and parallel links run since IMM-3165. A run
+// of such a workflow is refused until they land.
 func unsupportedKinds(top WorkflowRunSnapshot) []GraphWarning {
 	var out []GraphWarning
 	check := func(s WorkflowRunSnapshot, where string) {
 		for _, st := range s.Steps {
-			if st.Kind != "" && st.Kind != kindPrompt {
+			if st.Kind == kindSubWorkflow || st.Kind == kindForEach {
 				out = append(out, GraphWarning{Kind: "unsupported_step_kind", StepID: st.ID,
 					Message: where + "step " + quote(st.Name) + " is a " + st.Kind + " step, which the engine cannot run yet"})
 			}
-		}
-		type output struct{ from, answer string }
-		n := map[output]int{}
-		for _, l := range s.Links {
-			n[output{l.FromStepID, l.AnswerID}]++
-		}
-		keys := make([]output, 0, len(n))
-		for k, c := range n {
-			if c > 1 {
-				keys = append(keys, k)
-			}
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if keys[i].from != keys[j].from {
-				return keys[i].from < keys[j].from
-			}
-			return keys[i].answer < keys[j].answer
-		})
-		for _, k := range keys {
-			out = append(out, GraphWarning{Kind: "unsupported_parallel_links", StepID: k.from,
-				Message: where + "an output of a step links to more than one step (a parallel split), which the engine cannot run yet"})
 		}
 	}
 	check(top, "")
@@ -831,15 +814,16 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	} else if err != nil {
 		return nil, a.internal(ctx, "read workflow", err)
 	}
-	// The engine runs prompt steps and one link per output only (IMM-3165 to
-	// IMM-3167 add the rest), so a workflow that uses anything else is refused
-	// with the reason, not started and left to fail.
+	// The engine runs prompt and join steps and parallel links (IMM-3165);
+	// sub-workflow and for-each steps follow (IMM-3166, IMM-3167), so a
+	// workflow that uses them is refused with the reason, not started and left
+	// to fail.
 	if un := unsupportedKinds(snap); len(un) > 0 {
 		details := make([]error, 0, len(un))
 		for _, w := range un {
 			details = append(details, &huma.ErrorDetail{Message: w.Message, Location: w.Kind + ":" + w.StepID})
 		}
-		return nil, huma.Error422UnprocessableEntity("the workflow cannot run yet: it uses join, sub-workflow or for-each steps, or parallel links, which the engine does not execute yet", details...)
+		return nil, huma.Error422UnprocessableEntity("the workflow cannot run yet: it uses sub-workflow or for-each steps, which the engine does not execute yet", details...)
 	}
 	if block := runWarnings(snap); len(block) > 0 {
 		details := make([]error, 0, len(block))
