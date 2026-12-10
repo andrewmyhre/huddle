@@ -44,7 +44,7 @@
 		{#if run}
 			{#if run.state === 'failed' && run.error}<p class="prompt run-error" title={run.error}>{run.error}</p>
 			{:else if run.state === 'finished'}<p class="prompt" title={run.answer}>Answer: {run.answer || 'Any'}</p>
-			{:else}<p class="prompt">{run.state === 'skipped' ? 'The run never got here.' : run.state === 'pending' ? 'Waiting for its turn.' : run.state === 'running' ? 'Working on it.' : 'Stopped.'}</p>{/if}
+			{:else}<p class="prompt">{run.state === 'waiting' ? 'Waiting for a person to answer.' : run.state === 'skipped' ? 'The run never got here.' : run.state === 'pending' ? 'Waiting for its turn.' : run.state === 'running' ? 'Working on it.' : 'Stopped.'}</p>{/if}
 			{#if run.sessionID}<a class="session nodrag nopan" href={sessionHref(run.sessionID)}>Open session<span class="sr-only"> of {s.name}</span></a>{/if}
 		{:else}
 			{@render body()}
@@ -303,6 +303,10 @@
 	.badge[data-badge='running'] {
 		color: var(--accent);
 	}
+	.badge[data-badge='waiting'] {
+		color: var(--accent);
+		font-weight: 600;
+	}
 	.badge[data-badge='finished'] {
 		color: var(--tone-green, var(--ink));
 	}
@@ -314,6 +318,10 @@
 	}
 	.card[data-run-state='failed'] {
 		border-color: var(--tone-red);
+		border-width: 2px;
+	}
+	.card[data-run-state='waiting'] {
+		border-color: var(--accent);
 		border-width: 2px;
 	}
 	.card[data-run-state='running'] {

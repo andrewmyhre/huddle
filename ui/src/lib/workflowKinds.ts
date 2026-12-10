@@ -10,6 +10,7 @@ import type { WorkflowDeclaredInput } from '$lib/api/workflows';
  *   join          waits for the branches of a parallel split; Any only
  *   sub_workflow  runs another workflow as one step; declared answers (matched by label) plus Any
  *   for_each      runs another workflow once per item of a list; Any only
+ *   approval      waits for a person to answer (IMM-3179); declared answers (at least one) plus Any
  */
 export const kindOf = (s: { kind?: StepKind }): StepKind => s.kind ?? 'prompt';
 
@@ -18,7 +19,8 @@ export const ADDABLE_KINDS: { kind: StepKind; label: string }[] = [
 	{ kind: 'prompt', label: 'Prompt' },
 	{ kind: 'join', label: 'Join' },
 	{ kind: 'sub_workflow', label: 'Sub-workflow' },
-	{ kind: 'for_each', label: 'For each' }
+	{ kind: 'for_each', label: 'For each' },
+	{ kind: 'approval', label: 'Approval' }
 ];
 
 export const kindLabel = (k: StepKind): string => ADDABLE_KINDS.find((x) => x.kind === k)?.label ?? 'Step';
@@ -26,7 +28,13 @@ export const kindLabel = (k: StepKind): string => ADDABLE_KINDS.find((x) => x.ki
 /** Kinds that call another workflow. */
 export const callsWorkflow = (k: StepKind) => k === 'sub_workflow' || k === 'for_each';
 /** Kinds that declare answers (a join and a for-each have Any only; the server refuses answers on them). */
-export const takesAnswers = (k: StepKind) => k === 'prompt' || k === 'sub_workflow';
+export const takesAnswers = (k: StepKind) => k === 'prompt' || k === 'sub_workflow' || k === 'approval';
+
+/** The answers a new approval step starts with: the server needs at least one, and these two are what most gates want. */
+export const DEFAULT_GATE_ANSWERS = ['Approve', 'Request changes'];
+
+/** Kinds whose `prompt` is the text a person reads (an approval gate's message) or an agent is sent. */
+export const hasPrompt = (k: StepKind) => k === 'prompt' || k === 'approval';
 
 export const CONCURRENCY_MIN = 1;
 export const CONCURRENCY_MAX = 4;
@@ -67,4 +75,32 @@ export function callSummary(s: Pick<WorkflowStep, 'kind' | 'list_path' | 'concur
 		return `Runs ${target} for each item of ${list}, ${s.concurrency ?? 1} at a time.`;
 	}
 	return `Runs ${target}.`;
+}
+
+/** One earlier output a gate may show: the path sent to the server and what a person calls it. */
+export interface ShownOutputOption {
+	path: string;
+	label: string;
+}
+
+/**
+ * The earlier outputs an approval gate can show (IMM-3179): for every other step, its whole output and each field it
+ * declares. Picked from a list, never typed.
+ */
+export function showOutputOptions(steps: Pick<WorkflowStep, 'id' | 'name' | 'output_fields'>[], selfID?: string): ShownOutputOption[] {
+	const out: ShownOutputOption[] = [];
+	for (const s of steps) {
+		const slug = stepSlug(s.name);
+		if (s.id === selfID || slug === '') continue;
+		out.push({ path: `steps.${slug}.output`, label: `${s.name}: everything it returned` });
+		for (const f of s.output_fields ?? []) out.push({ path: `steps.${slug}.output.${f.name}`, label: `${s.name}: ${f.label}` });
+	}
+	return out;
+}
+
+/** One line saying what an approval gate asks, for its card and the list. */
+export function gateSummary(s: Pick<WorkflowStep, 'prompt' | 'answers'>): string {
+	const msg = (s.prompt ?? '').trim();
+	const answers = (s.answers ?? []).map((a) => a.label).join(', ');
+	return `${msg || 'No message yet.'}${answers ? ` Answers: ${answers}.` : ''}`;
 }

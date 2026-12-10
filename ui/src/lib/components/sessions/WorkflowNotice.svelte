@@ -14,6 +14,14 @@
 	<p class="wfbranch" data-testid="workflow-branch" data-workflow-notice={notice.code}>
 		<span class="wflabel">Answer:</span> {d.answer}{#if d.next_step}, <span class="wflabel">next:</span> {d.next_step}{:else}, {d.branch ? 'the branch ends' : 'the run ends'}{/if}{#if d.branch}{' '}(branch {d.branch}){/if}
 	</p>
+{:else if notice.code === 'workflow_approval_needed'}
+	<p class="wfbranch wfapproval" data-testid="workflow-approval-needed" data-workflow-notice={notice.code}>
+		<span class="wflabel">Waiting for approval:</span> {d.step}{#if d.message}, {d.message}{/if}
+	</p>
+{:else if notice.code === 'workflow_approval_answered'}
+	<p class="wfbranch" data-testid="workflow-approval-answered" data-workflow-notice={notice.code}>
+		<span class="wflabel">Approval answered:</span> {d.answer}{#if d.answered_by} <span class="wflabel">by</span> {d.answered_by}{/if}
+	</p>
 {:else}
 	<section class="wfcard" data-testid={notice.code === 'workflow_run_started' ? 'workflow-run-start' : 'workflow-run-end'} data-workflow-notice={notice.code}>
 		<h3>{notice.code === 'workflow_run_started' ? 'Workflow run started' : d.outcome === 'failed' ? 'Workflow run failed' : d.outcome === 'cancelled' ? 'Workflow run cancelled' : 'Workflow run finished'}{#if d.workflow}: {d.workflow}{/if}</h3>

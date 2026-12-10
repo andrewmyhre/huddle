@@ -5,6 +5,7 @@
 	import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 	import { sessionHref } from '$lib/sessions';
 	import WorkflowRunGraph from './WorkflowRunGraph.svelte';
+	import WorkflowGateCard from './WorkflowGateCard.svelte';
 
 	/**
 	 * One run (IMM-3036): its status, the inputs it was given, and each step execution in the order it ran, with
@@ -28,6 +29,8 @@
 	let confirming = $state(false);
 	let busy = $state(false);
 	let cancelError: string | null = $state(null);
+	let gateError: string | null = $state(null);
+	let gateBusy = $state(false);
 
 	// A response is applied only if it is the newest request's: a slow older answer never overwrites a newer
 	// one (a final state above all), and a change of runID starts a newer request, so an answer for the previous
@@ -61,7 +64,25 @@
 		untrack(() => void refresh());
 	});
 
-	const live = $derived((run as WorkflowRunDetail | null)?.status === 'pending' || (run as WorkflowRunDetail | null)?.status === 'running');
+	const live = $derived(['pending', 'running', 'waiting'].includes((run as WorkflowRunDetail | null)?.status ?? ''));
+	/** The approval gates waiting for an answer (IMM-3179). */
+	const gates = $derived(((run as WorkflowRunDetail | null)?.steps ?? []).filter((s) => s.status === 'waiting'));
+
+	async function answer(executionID: string, answerID: string, comment: string, output: Record<string, unknown>) {
+		gateBusy = true;
+		gateError = null;
+		// Newer than any poll in flight, so a slow older read never hides the answer.
+		seq++;
+		inFlight = false;
+		try {
+			run = await reg.answerGate(runID, executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
+		} catch (e) {
+			gateError = workflowRunErrorText(e, 'answer');
+			if (e instanceof ApiError && e.status === 409) await refresh();
+		} finally {
+			gateBusy = false;
+		}
+	}
 	$effect(() => {
 		if (!live) return;
 		const t = setInterval(() => {
@@ -102,11 +123,14 @@
 	{:else}
 		<h2 id="run-heading">{run.workflow_name}</h2>
 		<p>
-			Status: <strong class="status" data-status={run.status}>{run.status}</strong>
+			Status: <strong class="status" data-status={run.status}>{run.status === 'waiting' ? 'waiting for approval' : run.status}</strong>
 			{#if canRun && live}<button type="button" class="button" onclick={() => ((cancelError = null), (confirming = true))}>Cancel run</button>{/if}
 		</p>
 		<p class="meta">Started by {run.started_by} on {when(run.created_at)}{run.finished_at ? `, ended ${when(run.finished_at)}` : ''}</p>
 		{#if error}<p class="error" role="alert">{error}</p>{/if}
+		{#each gates as g (g.id)}
+			<WorkflowGateCard gate={g} step={(run.snapshot?.steps ?? []).find((x) => x.id === g.step_id)} canAnswer={canRun} busy={gateBusy} error={gateError} onanswer={(a, c, o) => answer(g.id, a, c, o)} />
+		{/each}
 		{#if run.error}<p class="error" role="alert">{run.error}</p>{/if}
 		{#if Object.keys(run.inputs ?? {}).length > 0}
 			<h3>Inputs</h3>

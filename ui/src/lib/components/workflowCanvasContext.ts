@@ -61,7 +61,7 @@ export interface StepNodeData extends Record<string, unknown> {
 	run?: StepRunView;
 }
 /** The node type of a step is its kind, so each kind has its own card component. */
-export type StepFlowNode = Node<StepNodeData, 'prompt' | 'join' | 'sub_workflow' | 'for_each'>;
+export type StepFlowNode = Node<StepNodeData, 'prompt' | 'join' | 'sub_workflow' | 'for_each' | 'approval'>;
 export interface GroupNodeData extends Record<string, unknown> {
 	group: WorkflowGroup;
 	collapsed: boolean;
