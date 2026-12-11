@@ -4,7 +4,7 @@ import source from './StepCard.svelte?raw';
 import StepCard from './StepCard.svelte';
 import type { StepNode } from './flow';
 
-const step: StepNode = { id: 's1', title: 'Plan', prompt: '' };
+const step: StepNode = { id: 's1', title: 'Plan', prompt: '', output: null };
 
 function setup(s: StepNode = step) {
 	const onchange = vi.fn();

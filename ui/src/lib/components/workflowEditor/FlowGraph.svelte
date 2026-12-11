@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
-	import { moveStep, UNTITLED, type DropTarget, type Flow, type StepNode } from './flow';
+	import { moveStep, UNTITLED, type DropTarget, type Flow, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
@@ -23,7 +23,7 @@
 		onadd
 	}: {
 		flow: Flow;
-		onchange: (id: string, change: { title?: string; prompt?: string }) => void;
+		onchange: (id: string, change: StepChange) => void;
 		ondelete: (id: string) => void;
 		onmove: (id: string, target: DropTarget) => void;
 		onadd: () => void;
@@ -178,12 +178,13 @@
 {/if}
 
 <style>
-	/* The editor's colours, from the app's tokens so night mode follows: Start is green, steps are blue, a
+	/* The editor's colours, from the app's tokens so night mode follows: Start is green, steps are blue, outputs amber, a
 	   group is purple. Tweak them here. */
 	.flow {
 		--wf-start: var(--tone-green);
 		--wf-step: var(--tone-blue);
 		--wf-group: var(--tone-purple);
+		--wf-output: var(--tone-amber);
 		--line: var(--border);
 		--node-w: 18rem;
 		--gap: 2.5rem;
