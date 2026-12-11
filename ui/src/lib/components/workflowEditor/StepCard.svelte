@@ -110,7 +110,7 @@
 				</div>
 			{/if}
 		</div>
-		<button type="button" class="icon" aria-label="Delete {step.title}" onclick={ondelete}>
+		<button type="button" class="icon delete" aria-label="Delete {step.title}" onclick={ondelete}>
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 		</button>
 	</div>
@@ -129,21 +129,28 @@
 </div>
 
 <style>
+	/* A step: a raised card with the step colour down its left edge (--wf-step, set by the graph). */
 	.card {
 		position: relative;
 		display: grid;
 		gap: 0.35rem;
 		box-sizing: border-box;
 		width: var(--node-w, 18rem);
-		padding: 0.75rem;
+		padding: 0.75rem 0.75rem 0.75rem 0.875rem;
 		border: 1px solid var(--divider);
+		border-left: 4px solid var(--wf-step, var(--tone-blue));
 		border-radius: var(--radius-xs);
-		background: var(--surface);
+		background: var(--surface-raised);
 		color: var(--ink);
+		box-shadow: 0 1px 2px var(--shadow);
 	}
 
+	/* Not set up yet: dashed, and the colour muted until it has a prompt. */
 	.card.empty {
 		border-style: dashed;
+		border-left-style: solid;
+		border-left-color: color-mix(in srgb, var(--wf-step, var(--tone-blue)) 35%, transparent);
+		box-shadow: none;
 	}
 
 	/* The actions float above the card's top right corner, shown on hover or while anything in the card has focus. */
@@ -158,7 +165,8 @@
 		padding: 0.125rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
-		background: var(--surface);
+		background: var(--surface-raised);
+		box-shadow: 0 2px 8px var(--shadow);
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 120ms ease;
@@ -187,7 +195,12 @@
 
 	.icon:hover,
 	.icon:focus-visible {
-		background: var(--divider);
+		background: var(--hover);
+	}
+
+	.icon.delete:hover,
+	.icon.delete:focus-visible {
+		color: var(--red);
 	}
 
 	/* The grip takes the whole touch gesture, so dragging it does not scroll the page. */
@@ -237,7 +250,8 @@
 
 	.editable:hover,
 	.editable:focus-visible {
-		border-color: var(--divider);
+		border-color: color-mix(in srgb, var(--wf-step, var(--tone-blue)) 55%, transparent);
+		background: color-mix(in srgb, var(--wf-step, var(--tone-blue)) 5%, transparent);
 		outline: none;
 	}
 
@@ -247,7 +261,7 @@
 		width: 100%;
 		margin: 0;
 		padding: 0.25rem 0.375rem;
-		border: 1px solid var(--accent);
+		border: 1px solid var(--wf-step, var(--tone-blue));
 		border-radius: var(--radius-xs);
 		background: var(--page);
 		color: inherit;
@@ -282,6 +296,6 @@
 	}
 
 	.prompt.placeholder {
-		opacity: 0.6;
+		color: var(--ink-dim);
 	}
 </style>

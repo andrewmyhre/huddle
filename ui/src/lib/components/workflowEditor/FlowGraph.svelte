@@ -6,7 +6,7 @@
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
 	 * rows in a centred column joined by connectors; a row of several steps is
-	 * a group, side by side, joined by a bar above and below.
+	 * a group, side by side inside a container.
 	 *
 	 * Grouping is a drag. Dragging a step near another previews it beside that
 	 * step (the others shift to make room); dragging it into the gap between
@@ -145,20 +145,15 @@
 	<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
 		<div class="start">Start</div>
 	</li>
-	{#each shown.rows as row, i (row.id)}
-		<li class="row" class:group={row.steps.length > 1} class:after-group={i > 0 && shown.rows[i - 1].steps.length > 1} class:last={i === shown.rows.length - 1} data-row-id={row.id} animate:flip={{ duration: 160 }}>
+	{#each shown.rows as row (row.id)}
+		<li class="row" class:group={row.steps.length > 1} data-row-id={row.id} aria-label={row.steps.length > 1 ? `Group of ${row.steps.length} steps` : undefined} animate:flip={{ duration: 160 }}>
 			{#if row.steps.length > 1}
-				<span class="bar top" aria-hidden="true"></span>
-				<span class="bar bottom" aria-hidden="true"></span>
+				<span class="group-label" aria-hidden="true">Group · {row.steps.length} steps</span>
 			{/if}
 			{#each row.steps as step (step.id)}
 				{@const lifted = drag?.id === step.id}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="cell" data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
-					{#if row.steps.length > 1}
-						<span class="stub top" aria-hidden="true"></span>
-						<span class="stub bottom" aria-hidden="true"></span>
-					{/if}
 					{#if lifted && drag?.target}
 						<div class="slot" data-slot style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
@@ -170,7 +165,7 @@
 			{/each}
 		</li>
 	{/each}
-	<li class="add-item" class:after-group={(shown.rows.at(-1)?.steps.length ?? 0) > 1}>
+	<li class="add-item">
 		<button type="button" class="add" onclick={onadd}>+ Add step</button>
 	</li>
 </ol>
@@ -183,11 +178,17 @@
 {/if}
 
 <style>
+	/* The editor's colours, from the app's tokens so night mode follows: Start is green, steps are blue, a
+	   group is purple. Tweak them here. */
 	.flow {
+		--wf-start: var(--tone-green);
+		--wf-step: var(--tone-blue);
+		--wf-group: var(--tone-purple);
+		--line: var(--border);
 		--node-w: 18rem;
 		--gap: 2.5rem;
-		--col-gap: 1.5rem;
-		--line: var(--border);
+		--col-gap: 1rem;
+		--group-pad: 1rem;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -215,12 +216,35 @@
 		gap: var(--col-gap);
 	}
 
+	/* A group: its steps side by side inside one container. */
+	.row.group {
+		padding: calc(var(--group-pad) + 0.5rem) var(--group-pad) var(--group-pad);
+		border: 1.5px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
+		border-radius: var(--radius-m);
+		background: color-mix(in srgb, var(--wf-group) 7%, var(--page));
+	}
+
+	.group-label {
+		position: absolute;
+		top: 0;
+		left: var(--group-pad);
+		transform: translateY(-50%);
+		padding: 0.1rem 0.5rem;
+		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
+		border-radius: 999px;
+		background: var(--page);
+		color: var(--wf-group);
+		font-size: var(--text-s);
+		font-weight: var(--font-semibold);
+		white-space: nowrap;
+	}
+
 	.cell {
 		position: relative;
 		width: var(--node-w);
 	}
 
-	/* The line into a row, from the centre of whatever is above. Around a group it stops (or starts) at the bar. */
+	/* The line into a row (or the add button), from the centre of whatever is above, with an arrowhead. */
 	.row::before,
 	.add-item::before {
 		content: '';
@@ -232,22 +256,7 @@
 		transform: translateX(-1px);
 	}
 
-	.row.after-group::before,
-	.add-item.after-group::before {
-		top: calc(-0.5 * var(--gap));
-		height: calc(0.5 * var(--gap));
-	}
-
-	.row.group::before {
-		height: calc(0.5 * var(--gap));
-	}
-
-	.row.group.after-group::before {
-		display: none;
-	}
-
-	/* The arrowhead into a single step. A group's steps each get their own, on their stubs. */
-	.row:not(.group)::after {
+	.row::after {
 		content: '';
 		position: absolute;
 		left: 50%;
@@ -257,55 +266,22 @@
 		transform: translateX(-5px);
 	}
 
-	/* A group's bars run from the centre of its first step to the centre of its last. */
-	.bar {
-		position: absolute;
-		left: calc(var(--node-w) / 2);
-		right: calc(var(--node-w) / 2);
-		border-top: 2px solid var(--line);
+	.row.group::before {
+		top: calc(-1 * var(--gap) - 1.5px);
 	}
 
-	.bar.top {
-		top: calc(-0.5 * var(--gap) - 1px);
-	}
-
-	.bar.bottom {
-		bottom: calc(-0.5 * var(--gap) - 1px);
-	}
-
-	.stub {
-		position: absolute;
-		left: 50%;
-		height: calc(0.5 * var(--gap));
-		border-left: 2px solid var(--line);
-		transform: translateX(-1px);
-	}
-
-	.stub.top {
-		top: calc(-0.5 * var(--gap));
-	}
-
-	.stub.top::after {
-		content: '';
-		position: absolute;
-		bottom: -1px;
-		left: -6px;
-		border: 5px solid transparent;
-		border-top-color: var(--line);
-	}
-
-	.stub.bottom {
-		bottom: calc(-0.5 * var(--gap));
+	.row.group::after {
+		top: -7.5px;
 	}
 
 	.start {
 		box-sizing: border-box;
 		min-width: 6rem;
 		padding: 0.5rem 1.25rem;
-		border: 1px solid var(--divider);
+		border: 1.5px solid color-mix(in srgb, var(--wf-start) 55%, transparent);
 		border-radius: 999px;
-		background: var(--surface);
-		color: var(--ink);
+		background: color-mix(in srgb, var(--wf-start) 12%, var(--page));
+		color: var(--wf-start);
 		font-weight: var(--font-semibold);
 		text-align: center;
 	}
@@ -314,9 +290,9 @@
 	.slot {
 		box-sizing: border-box;
 		width: 100%;
-		border: 2px dashed var(--accent);
+		border: 2px dashed var(--wf-step);
 		border-radius: var(--radius-xs);
-		background: color-mix(in srgb, var(--accent) 8%, transparent);
+		background: color-mix(in srgb, var(--wf-step) 8%, transparent);
 	}
 
 	/* The dragged step's own place while no target is chosen: faded, so the flow does not jump. */
@@ -331,9 +307,10 @@
 		display: grid;
 		gap: 0.35rem;
 		padding: 0.75rem 1.125rem;
-		border: 1px solid var(--accent);
+		border: 1px solid var(--wf-step);
+		border-left: 4px solid var(--wf-step);
 		border-radius: var(--radius-xs);
-		background: var(--surface);
+		background: var(--surface-raised);
 		color: var(--ink);
 		box-shadow: 0 10px 28px var(--shadow);
 		pointer-events: none;
@@ -353,17 +330,18 @@
 	.add {
 		min-height: var(--touch, 44px);
 		padding: 0.25rem 1rem;
-		border: 1px dashed var(--border);
+		border: 1.5px dashed color-mix(in srgb, var(--wf-step) 55%, transparent);
 		border-radius: 999px;
-		background: transparent;
-		color: inherit;
+		background: var(--page);
+		color: var(--wf-step);
 		font: inherit;
+		font-weight: var(--font-semibold);
 		cursor: pointer;
 	}
 
 	.add:hover,
 	.add:focus-visible {
 		border-style: solid;
-		background: var(--surface);
+		background: color-mix(in srgb, var(--wf-step) 8%, var(--page));
 	}
 </style>
