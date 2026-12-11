@@ -282,14 +282,13 @@
 		background: var(--hover);
 	}
 
-	/* The ghost output node hangs below the card (in the gap before the next row), shown with the actions. The wrap
-	   starts at the card's edge so moving the pointer down onto it keeps the card hovered. */
+	/* The ghost output tab hangs from the card's bottom edge (in the gap before the next row), shown with the
+	   actions. It is part of the card, so moving the pointer down onto it keeps the card hovered. */
 	.ghost-wrap {
 		position: absolute;
 		top: 100%;
 		left: 50%;
 		z-index: 1;
-		padding-top: 0.375rem;
 		transform: translateX(-50%);
 		opacity: 0;
 		pointer-events: none;
@@ -303,10 +302,12 @@
 		pointer-events: auto;
 	}
 
+	/* Like an output tab: hanging from the card's bottom edge. */
 	.ghost-output {
-		padding: 0.125rem 0.625rem;
-		border: 1.5px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
-		border-radius: 999px;
+		padding: 0.125rem 0.625rem 0.2rem;
+		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		border-top: 0;
+		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
 		background: var(--page);
 		color: var(--wf-output, var(--tone-amber));
 		font: inherit;
