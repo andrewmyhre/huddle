@@ -2,7 +2,7 @@
 	import { onMount, setContext, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
-	import { listOrganizations } from '$lib/api';
+	import { getMe, listOrganizations, listProjects, projectAccess } from '$lib/api';
 	import { isUUID } from '$lib/activity';
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
@@ -11,7 +11,13 @@
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
-	import EditorToolbar, { type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
+	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
+	import RunDialog from '$lib/components/workflowEditor/RunDialog.svelte';
+	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
+	import type { ProjectWorkflow } from '$lib/api/workflowRuns';
+	import { projectWorkflowsHref } from '$lib/routing';
+	import { EditorRunState, runnableProjects } from '$lib/components/workflowEditor/run.svelte';
 	import { emptyHistory, historyKey, NAMING, namingRegistry, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
@@ -45,6 +51,9 @@
 	 * IMM-3200: a committed prompt that writes {{name}} for a new valid name creates that input, saved the same way.
 	 * IMM-3201: every committed change saves at once (no wait), and undo and redo step through them, from the toolbar
 	 * or Ctrl or Cmd+Z, Ctrl or Cmd+Shift+Z and Ctrl+Y outside a text field.
+	 * IMM-3212: Run in the toolbar starts the workflow in a project of its organization where the person may run
+	 * workflows and read runs, the save queue flushed first; while the run is live it is Stop (confirmed), and a line
+	 * under the toolbar gives the run's status and links to its page. The run is in `run` (EditorRunState).
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -116,6 +125,17 @@
 	let leaving = false;
 	/** The latest load: an earlier one that finishes after it changes nothing (IMM-3191). */
 	let loads = 0;
+	/** IMM-3212: the run started from here (IMM-3213 and IMM-3214 build on it). */
+	const run = new EditorRunState();
+	/**
+	 * IMM-3212: the organization's projects where the person may run workflows and read runs; null while read, and
+	 * 'failed' when the read failed.
+	 */
+	let runProjects = $state<RunnableProject[] | null | 'failed'>(null);
+	/** IMM-3212: the Run dialog open, with the workflow as it will run. */
+	let runTarget = $state<ProjectWorkflow | null>(null);
+	let askStop = $state(false);
+	let stopError = $state('');
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
 		const mine = ++loads;
@@ -140,6 +160,11 @@
 		restore = new Map();
 		workflowList = null;
 		leaveError = '';
+		run.reset();
+		runProjects = null;
+		runTarget = null;
+		askStop = false;
+		stopError = '';
 		// IMM-3191: only a workflow id; anything else gets no link back.
 		parent = parentID && isUUID(parentID) ? { href: `/orgs/${orgRef}/workflows/${parentID}/editor`, name: null } : null;
 		try {
@@ -149,6 +174,7 @@
 				view = { kind: 'missing' };
 				return;
 			}
+			void loadRunProjects(org.id, mine);
 			const stepsApi = workflowStepsRegistry(org.id, workflowID);
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
 			const groupsApi = workflowGroupsRegistry(org.id, workflowID);
@@ -200,6 +226,17 @@
 			}
 		} catch (e) {
 			if (mine === loads) view = { kind: 'error', message: workflowErrorText(e, 'read') };
+		}
+	}
+
+	/** IMM-3212: the projects Run offers (runnableProjects). */
+	async function loadRunProjects(organizationID: string, mine: number) {
+		try {
+			const [me, projects] = await Promise.all([getMe(), listProjects()]);
+			if (mine !== loads) return;
+			runProjects = runnableProjects(projects, organizationID, projectAccess(me));
+		} catch {
+			if (mine === loads) runProjects = 'failed';
 		}
 	}
 
@@ -493,6 +530,39 @@
 
 	// IMM-3209: a phone starts the floating panel collapsed.
 	onMount(() => narrow.watch());
+	// IMM-3212: no reads of the run once the page is gone.
+	onMount(() => () => run.reset());
+
+	/** IMM-3212: opens the Run dialog with the workflow's inputs as the flush will save them. */
+	function openRun() {
+		if (view.kind !== 'ready') return;
+		finishNaming();
+		const w = view.workflow;
+		const declared = toServerInputs($state.snapshot(inputs)).map((i) => ({ name: i.name, label: i.label, required: i.required ?? false, description: i.description ?? '' }));
+		runTarget = { id: w.id, name: w.name, description: w.description ?? '', inputs: declared };
+	}
+
+	/** IMM-3212: the edits reach the server before the run starts; null once they have, else why not. */
+	async function flushForRun(): Promise<string | null> {
+		finishNaming();
+		return saveFirst();
+	}
+
+	async function stopRun() {
+		stopError = '';
+		const why = await run.stop();
+		if (why) stopError = why;
+		else askStop = false;
+	}
+
+	/** IMM-3212: Run, held with the reason when no project qualifies; Stop while the run is live. */
+	const runButton = $derived.by((): RunButton | undefined => {
+		if (run.live) return { mode: 'stop', busy: run.stopping, onclick: () => ((stopError = ''), (askStop = true)) };
+		if (runProjects === null) return undefined;
+		if (runProjects === 'failed') return { mode: 'run', blocked: "Your projects couldn't be read, so this workflow can't be run here. Reload to try again.", onclick: () => {} };
+		if (runProjects.length === 0) return { mode: 'run', blocked: 'None of your projects in this organization lets you both run workflows and read their runs.', onclick: () => {} };
+		return { mode: 'run', onclick: openRun };
+	});
 	const used = $derived(usedInputs(flow, inputs));
 	const prompted = $derived(placeholders(flow));
 
@@ -557,7 +627,19 @@
 		canUndo={undoStack.past.length > 0 || unnamed !== null}
 		canRedo={undoStack.future.length > 0 && unnamed === null}
 		keepFocus={unnamed !== null}
-		{status} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
+		{status} run={runButton} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
+{/snippet}
+
+<!-- IMM-3212: the run's status and a link to its page; IMM-3213 replaces it with the run bar. -->
+{#snippet runLine()}
+	{#if run.current}
+		{@const r = run.current}
+		<p class="run-line" data-testid="editor-run-line">
+			<span role="status">Run {r.status === 'waiting' ? 'waiting for approval' : r.status}</span>
+			<a href={projectWorkflowsHref(r.project, { run: r.id })}>Open run</a>
+			{#if run.error}<span class="error" role="alert">{run.error}</span>{/if}
+		</p>
+	{/if}
 {/snippet}
 
 <div class="editor" data-testid="workflow-editor-page">
@@ -604,12 +686,31 @@
 		{#if view.kind === 'ready'}
 			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
 			<div class="float" data-testid="editor-panel">
-				{#if view.editable}<div class="float-tools">{@render toolbar()}</div>{/if}
+				{#if view.editable}<div class="float-tools">{@render toolbar()}{@render runLine()}</div>{/if}
 				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} phone={narrow.current} onchange={editInputs} />
 			</div>
 		{/if}
 	</div>
 </div>
+
+{#if runTarget && Array.isArray(runProjects)}
+	<RunDialog
+		projects={runProjects}
+		workflow={runTarget}
+		flush={flushForRun}
+		oncancel={() => (runTarget = null)}
+		onstarted={(project, detail) => {
+			runTarget = null;
+			run.started(project, detail);
+		}} />
+{/if}
+
+{#if askStop && run.current}
+	<ConfirmDialog title="Stop this run?" confirmLabel="Stop run" busyLabel="Stopping…" busy={run.stopping} oncancel={() => (askStop = false)} onconfirm={stopRun}>
+		<p>Steps that have not finished are cancelled. The run can't be resumed.</p>
+		{#if stopError}<p class="error" role="alert">{stopError}</p>{/if}
+	</ConfirmDialog>
+{/if}
 
 <style>
 	/* Fill the shell's main pane: take back the page padding and use the full viewport height. */
@@ -686,6 +787,18 @@
 		background: var(--surface-raised);
 		box-shadow: 0 2px 12px var(--shadow);
 		overflow: hidden;
+	}
+
+	/* IMM-3212: the run's status under the toolbar. */
+	.run-line {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 0.125rem 0.25rem 0.25rem;
+		font-size: var(--text-s);
+		overflow-wrap: anywhere;
 	}
 
 	.float-tools {

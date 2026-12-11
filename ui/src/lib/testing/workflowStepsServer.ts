@@ -4,6 +4,7 @@ import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } fro
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowsRegistry } from '$lib/api/workflows';
+import type { WorkflowRunDetail, WorkflowRunsRegistry } from '$lib/api/workflowRuns';
 
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
 const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
@@ -43,6 +44,11 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * changes. Omitted keeps the list, null is a 422. Its writes are in `calls` as ['workflow', body].
  * Loops (IMM-3194): a link may go back to an earlier step or to its own step, as on the server; an answer link is that
  * answer's own output, End included, and removing the answer removes its links.
+ *
+ * IMM-3212: `runs`, a project's runs of this workflow (server/workflow_runs.go): `start` is a 422 for an input the
+ * workflow does not declare and for a required one missing or blank, else a pending run; `cancel` of a live run
+ * (pending, running, waiting) cancels it, of an ended one is a 409. Starts and cancels are in `calls` as
+ * ['run-start', workflowID, inputs] and ['run-cancel', runID]; `setRunStatus` moves a run as the engine would.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -378,9 +384,40 @@ export function workflowStepsServer(
 		}
 	} as unknown as WorkflowsRegistry;
 
+	const runs = new Map<string, WorkflowRunDetail>();
+	const runsApi = {
+		async start(workflowID: string, given: Record<string, string> = {}) {
+			write(['run-start', workflowID, given]);
+			const declared = workflow?.inputs ?? [];
+			for (const k of Object.keys(given)) if (!declared.some((i) => i.name === k)) throw refuse(`the workflow declares no input ${k}`);
+			for (const i of declared) if (i.required && (given[i.name] ?? '').trim() === '') throw refuse(`the required input ${i.name} is missing`);
+			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [] } as unknown as WorkflowRunDetail;
+			runs.set(run.id, run);
+			return clone(run);
+		},
+		async get(runID: string) {
+			const run = runs.get(runID);
+			if (!run) throw new ApiError(404, 'GET');
+			return clone(run);
+		},
+		async cancel(runID: string) {
+			write(['run-cancel', runID]);
+			const run = runs.get(runID);
+			if (!run) throw new ApiError(404, 'POST');
+			if (!['pending', 'running', 'waiting'].includes(run.status)) throw conflict('the run has already ended');
+			run.status = 'cancelled';
+			return clone(run);
+		}
+	} as unknown as WorkflowRunsRegistry;
+
 	return {
 		steps: stepsApi,
 		workflow: workflowApi,
+		runs: runsApi,
+		setRunStatus(runID: string, status: WorkflowRunDetail['status']) {
+			const run = runs.get(runID);
+			if (run) run.status = status;
+		},
 		links: linksApi,
 		groups: groupsApi,
 		calls,

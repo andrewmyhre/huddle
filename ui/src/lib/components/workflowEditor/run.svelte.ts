@@ -1,0 +1,114 @@
+import { ApiError, type Project, type ProjectAccess } from '$lib/api';
+import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRun, type WorkflowRunDetail, type WorkflowRunsRegistry } from '$lib/api/workflowRuns';
+import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
+import { runPoller, type Poller } from './runPoller';
+
+export type RunStatus = WorkflowRun['status'];
+
+/**
+ * IMM-3212: the run started from the editor: its id, the project it runs in, its status, and the run as last read.
+ * IMM-3213 draws the steps' state from `detail` and IMM-3214 opens a step's session from it.
+ */
+export type EditorRun = { id: string; project: RunnableProject; status: RunStatus; detail: WorkflowRunDetail };
+
+/** IMM-3212: a run in these may still change: the editor shows Stop and keeps reading it. */
+export const LIVE_STATUSES: readonly RunStatus[] = ['pending', 'running', 'waiting'];
+export const isLive = (status: RunStatus | undefined): boolean => status !== undefined && LIVE_STATUSES.includes(status);
+
+/**
+ * IMM-3212: the projects the editor's Run offers: those of the workflow's organization where the person may run
+ * workflows (as the home page's Run workflow, IMM-3172) and read runs (WorkflowRuns: Read), so the run can be followed.
+ */
+export function runnableProjects(projects: readonly Project[], organizationID: string, access: Pick<ProjectAccess, 'canRunWorkflows' | 'canReadWorkflowRuns'>): RunnableProject[] {
+	return projects
+		.filter((p) => p.organization_id === organizationID && access.canRunWorkflows(p.id, p.organization_id) && access.canReadWorkflowRuns(p.id, p.organization_id))
+		.map((p) => ({ id: p.id, name: p.name, slug: p.slug, organization_slug: p.organization_slug }));
+}
+
+/**
+ * IMM-3212: the editor page's run state. `started` stores a run and reads it every `pollMs` while it is live;
+ * `stop` cancels it. A read or a cancel that fails says so in `error`; the run stays as last known.
+ */
+export class EditorRunState {
+	current = $state<EditorRun | null>(null);
+	error = $state('');
+	/** A cancel in flight. */
+	stopping = $state(false);
+	readonly live = $derived(isLive(this.current?.status));
+
+	#registry: (projectID: string) => WorkflowRunsRegistry;
+	#pollMs: number;
+	#poller: Poller | null = null;
+
+	constructor(opts: { registry?: (projectID: string) => WorkflowRunsRegistry; pollMs?: number } = {}) {
+		this.#registry = opts.registry ?? ((id) => workflowRunsRegistry(id));
+		this.#pollMs = opts.pollMs ?? 3000;
+	}
+
+	/** A run the dialog started: stored, read again at once, and polled while live. */
+	started(project: RunnableProject, detail: WorkflowRunDetail) {
+		this.reset();
+		this.#set(project, detail);
+		const api = this.#registry(project.id);
+		const id = detail.id;
+		this.#poller = runPoller(
+			() => api.get(id),
+			(d) => this.#current(id) && this.#set(project, d),
+			{ intervalMs: this.#pollMs, onError: (e) => this.#current(id) && (this.error = workflowRunErrorText(e, 'see')) }
+		);
+		void this.refresh();
+	}
+
+	/** Reads the run now (after start and after stop). */
+	async refresh() {
+		await this.#poller?.refresh();
+		this.#follow();
+	}
+
+	/** Cancels the live run. Null once cancelled, else why not (a 409 reads the run again: it has ended). */
+	async stop(): Promise<string | null> {
+		const run = this.current;
+		if (!run || this.stopping) return null;
+		this.stopping = true;
+		this.error = '';
+		// A poll answer from before the cancel must not overwrite the cancelled run.
+		this.#poller?.supersede();
+		try {
+			const d = await this.#registry(run.project.id).cancel(run.id);
+			if (this.#current(run.id)) this.#set(run.project, d);
+			await this.refresh();
+			return null;
+		} catch (e) {
+			const why = workflowRunErrorText(e, 'cancel');
+			if (e instanceof ApiError && e.status === 409) await this.refresh();
+			return why;
+		} finally {
+			this.stopping = false;
+		}
+	}
+
+	/** Forgets the run and stops reading it (another workflow loaded, or the page left). */
+	reset() {
+		this.#poller?.stop();
+		this.#poller = null;
+		this.current = null;
+		this.error = '';
+	}
+
+	#current(id: string) {
+		return this.current?.id === id;
+	}
+
+	#set(project: RunnableProject, detail: WorkflowRunDetail) {
+		this.current = { id: detail.id, project, status: detail.status, detail };
+		this.error = '';
+		this.#follow();
+	}
+
+	/** Polls while the run is live, and not after. */
+	#follow() {
+		if (!this.#poller) return;
+		if (this.live) this.#poller.start();
+		else this.#poller.stop();
+	}
+}
