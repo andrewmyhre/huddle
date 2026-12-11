@@ -9,7 +9,7 @@
 
 	/**
 	 * IMM-3201: the editor's toolbar: Undo and Redo (disabled with nothing to undo or redo, their shortcut in the
-	 * tooltip) and the save status, with Retry after a failed save. Above the inputs panel, or in the title bar on a phone.
+	 * tooltip) and the save status, with Retry after a failed save. At the top of the editor's floating panel (IMM-3209).
 	 * A labelled group, not an ARIA toolbar: its few buttons each take Tab, with no arrow-key roving (IMM-3201 review).
 	 * Only the status text is a live region; Retry sits beside it.
 	 */
@@ -41,8 +41,13 @@
 </script>
 
 <div class="toolbar" role="group" aria-label="Editor" data-testid="editor-toolbar">
-	<button type="button" class="tool" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" title={shortcutTitle('undo', mac)} disabled={!canUndo} onpointerdown={hold} onclick={onundo}><span aria-hidden="true">↶</span></button>
-	<button type="button" class="tool" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}><span aria-hidden="true">↷</span></button>
+	<button type="button" class="tool" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" title={shortcutTitle('undo', mac)} disabled={!canUndo} onpointerdown={hold} onclick={onundo}>
+		<!-- IMM-3209: square 16 by 16 arrows, not tall text glyphs. -->
+		<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M5.5 3.5L2.5 6.5l3 3M2.5 6.5h7a3.5 3.5 0 0 1 0 7H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>
+	</button>
+	<button type="button" class="tool" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}>
+		<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 3.5l3 3-3 3M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>
+	</button>
 	<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
 		{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
 	</p>
@@ -58,18 +63,18 @@
 		font-size: var(--text-s);
 	}
 
+	/* IMM-3209: a square button around a square icon. */
 	.tool {
 		display: grid;
 		place-items: center;
-		min-width: 2rem;
-		height: 2rem;
-		padding: 0 0.375rem;
+		flex: none;
+		width: 1.75rem;
+		height: 1.75rem;
+		padding: 0;
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;
 		color: var(--ink);
-		font: inherit;
-		font-size: 1.1em;
 		cursor: pointer;
 	}
 

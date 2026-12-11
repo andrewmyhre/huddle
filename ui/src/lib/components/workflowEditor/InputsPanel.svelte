@@ -2,7 +2,7 @@
 	/** Where the panel's collapsed state is kept, per browser (IMM-3199). */
 	export const COLLAPSED_KEY = 'huddle.workflowEditor.inputsCollapsed';
 
-	/** Best effort, as the save journal: a browser that blocks site storage just starts open. */
+	/** Best effort, as the save journal: a browser that blocks site storage just starts expanded. */
 	function storage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
 		try {
 			return globalThis.localStorage ?? null;
@@ -24,7 +24,7 @@
 			if (collapsed) storage()?.setItem(COLLAPSED_KEY, '1');
 			else storage()?.removeItem(COLLAPSED_KEY);
 		} catch {
-			// Full or blocked: it is open again next time.
+			// Full or blocked: it is expanded again next time.
 		}
 	}
 </script>
@@ -33,25 +33,28 @@
 	import { getContext, tick, untrack } from 'svelte';
 	import { autosize } from './autosize';
 	import { NAMING, type Naming, type Unnamed } from './history';
-	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUT_LABEL, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
+	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
+	import { slugName } from './prompts';
 
 	/**
-	 * The workflow's inputs, listed discreetly on the side of the new editor (IMM-3199, owner 2026-12-11). Each input
-	 * reads and behaves like an output field of a step (Outcomes.svelte): its name is edited in place (Enter or leaving
-	 * saves, Escape cancels, a name another input has or the server would refuse turns red and stays), and hovering,
-	 * focusing or tapping it shows a small toolbar: its label, Required, its description, remove. A "+ Input" ghost adds
-	 * one, required, and starts naming it. An input no step's prompt mentions is dimmed as unused; it is never removed
-	 * for that, as a calling workflow's for-each may pass it.
+	 * The workflow's inputs, in the new editor's floating panel (IMM-3199; IMM-3209, owner 2026-12-11). Expanded, each
+	 * input shows its name and its description, each edited in place on a click (Enter or leaving saves, Escape cancels; a
+	 * description takes several lines and saves on Ctrl or Cmd+Enter), a Required checkbox and a small remove shown on
+	 * hover, focus or a tap. A name is sanitized as it is committed (IMM-3209: "Customer email" is customer_email; one
+	 * another input has or the server would refuse turns red and stays). The name is the only identifier shown: the
+	 * label the server needs is set from it on a rename. A "+ Input" ghost adds one, required, and starts naming it. An
+	 * input no step's prompt mentions is dimmed as unused; it is never removed for that, as a calling workflow's for-each
+	 * may pass it.
 	 *
-	 * Beside the graph it collapses to a narrow rail, remembered per browser; on a phone the page shows it as a sheet
-	 * and passes `collapsible={false}`. Read-only shows the inputs with nothing to edit.
+	 * Collapsed (IMM-3209), it lists each input's name on one compact line; the state is remembered per browser, and a
+	 * phone starts collapsed (`startCollapsed`). Read-only shows the inputs with nothing to edit.
 	 */
 	let {
 		inputs,
 		used,
 		onchange,
 		readonly = false,
-		collapsible = true,
+		startCollapsed = false,
 		placeholders = new Set(),
 		note = ''
 	}: {
@@ -68,14 +71,15 @@
 		 */
 		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }, unnamed?: Unnamed) => void;
 		readonly?: boolean;
-		collapsible?: boolean;
+		/** IMM-3209: start collapsed whatever this browser remembers (a phone). */
+		startCollapsed?: boolean;
 	} = $props();
 
-	type Part = 'name' | 'label' | 'description';
+	type Part = 'name' | 'description';
 	let editing: { part: Part; id: string } | null = $state(null);
-	/** The input last pressed: its toolbar stays open until a press lands outside the panel (as Outcomes, IMM-3187). */
+	/** The input last pressed: its remove stays shown until a press lands outside the panel (as Outcomes, IMM-3187). */
 	let selected: string | null = $state(null);
-	let collapsed = $state(untrack(() => collapsible) && readCollapsed());
+	let collapsed = $state(untrack(() => startCollapsed) || readCollapsed());
 	let root: HTMLElement | undefined = $state();
 	let draft = $state('');
 	/** Why the name being edited was refused: the field turns red and this is its accessible description. */
@@ -83,7 +87,7 @@
 	let field: HTMLInputElement | HTMLTextAreaElement | undefined = $state();
 	const uid = $props.id();
 
-	/** Pressing a toolbar button or the ghost keeps focus where it is, so a name being edited does not save under the press. */
+	/** Pressing Required, remove or the ghost keeps focus where it is, so a name being edited does not save under the press. */
 	const keepFocus = (e: PointerEvent) => e.preventDefault();
 
 	function outside(e: PointerEvent) {
@@ -91,7 +95,6 @@
 	}
 
 	const nameOf = (i: InputDraft) => i.name || 'Unnamed input';
-	const labelOf = (i: InputDraft) => i.label.trim() || labelFromName(i.name);
 	const isEditing = (part: Part, id: string) => editing?.part === part && editing.id === id;
 	const full = $derived(inputs.length >= MAX_INPUTS);
 
@@ -102,11 +105,11 @@
 
 	async function edit(part: Part, i: InputDraft) {
 		if (readonly) return;
-		// IMM-3201: the Label and Description buttons keep focus: what was being edited is finished first, not left half done.
+		// IMM-3201: what was being edited is finished first, not left half done.
 		if (editing && !isEditing(part, i.id)) commit(true);
 		if (!inputs.some((x) => x.id === i.id)) return;
 		i = inputs.find((x) => x.id === i.id)!;
-		draft = part === 'name' ? i.name : part === 'label' ? labelOf(i) : i.description;
+		draft = part === 'name' ? i.name : i.description;
 		clash = '';
 		selected = i.id;
 		editing = { part, id: i.id };
@@ -185,10 +188,13 @@
 			return;
 		}
 		if (part === 'name') {
-			const name = draft.trim();
+			// IMM-3209: sanitized as the one-tap prompt fix does: "Customer email" is customer_email; nothing left cancels.
+			const name = slugName(draft);
 			clash = name === '' ? '' : nameProblem(inputs, id, name, cur.name === '' ? undefined : placeholders);
 			if (clash) {
 				if (leaving) cancel();
+				// The refused name as it would be saved, so what clashes is what is shown.
+				else draft = name;
 				return;
 			}
 			editing = null;
@@ -198,18 +204,12 @@
 				return;
 			}
 			if (name === cur.name) return;
-			// The label follows the name until it is set to something else.
-			const label = cur.label.trim() === '' || cur.label === labelFromName(cur.name) ? labelFromName(name) : cur.label;
-			send(update(id, { name, label }), undefined, cur.name === '' ? undefined : { from: cur.name, to: name });
+			// IMM-3209: no label in the editor: a new name sets it (the server needs one). A label set by hand elsewhere
+			// (the classic editor) is kept until the input is renamed.
+			send(update(id, { name, label: labelFromName(name) }), undefined, cur.name === '' ? undefined : { from: cur.name, to: name });
 			return;
 		}
 		editing = null;
-		if (part === 'label') {
-			// An emptied label is the name's again: the server needs one.
-			const label = draft.trim().slice(0, MAX_INPUT_LABEL) || labelFromName(cur.name);
-			if (label !== cur.label) send(update(id, { label }));
-			return;
-		}
 		const description = draft.replace(/\s+$/, '').slice(0, MAX_INPUT_DESCRIPTION);
 		if (description !== cur.description) send(update(id, { description }));
 	}
@@ -227,7 +227,7 @@
 			e.preventDefault();
 			commit();
 		} else if (e.key === 'Escape') {
-			// IMM-3199: the Escape cancels the edit only; the phone's sheet around the panel stays open.
+			// IMM-3199: the Escape cancels the edit only.
 			e.preventDefault();
 			e.stopPropagation();
 			cancel();
@@ -249,25 +249,27 @@
 
 <svelte:window onpointerdown={outside} />
 
-<aside class="inputs-panel" class:collapsed class:sheet={!collapsible} aria-label="Inputs" data-testid="inputs-panel" bind:this={root}>
-	{#if collapsed}
-		<button type="button" class="rail" aria-expanded="false" aria-label="Show inputs ({inputs.length})" onclick={toggle}>
-			<span class="rail-label">Inputs</span>
-			<span class="count">{inputs.length}</span>
+<aside class="inputs-panel" class:collapsed aria-label="Inputs" data-testid="inputs-panel" bind:this={root}>
+	<header class="panel-head">
+		<h2>Inputs</h2>
+		<span class="count" aria-hidden="true">{inputs.length}</span>
+		<button type="button" class="collapse" aria-expanded={!collapsed} aria-label={collapsed ? `Expand inputs (${inputs.length})` : 'Collapse inputs'} onclick={toggle}>
+			<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d={collapsed ? 'M4 6l4 4 4-4' : 'M4 10l4-4 4 4'} stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 		</button>
-	{:else}
-		<header class="panel-head">
-			<h2>Inputs</h2>
-			<span class="count" aria-hidden="true">{inputs.length}</span>
-			{#if collapsible}
-				<button type="button" class="collapse" aria-expanded="true" aria-label="Collapse inputs" onclick={toggle}>
-					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
-				</button>
-			{/if}
-		</header>
-		{#if inputs.length === 0 && readonly}
-			<p class="empty">No inputs.</p>
+	</header>
+	{#if inputs.length === 0 && (readonly || collapsed)}
+		<p class="empty">No inputs.</p>
+	{/if}
+	{#if collapsed}
+		<!-- IMM-3209: collapsed, one compact line per input: its name. -->
+		{#if inputs.length > 0}
+			<ul class="list compact" aria-label="Workflow inputs">
+				{#each inputs as i (i.id)}
+					<li class="input" class:unused={i.name !== '' && !used.has(i.name)} data-testid="input-row"><span class="name text">{nameOf(i)}</span></li>
+				{/each}
+			</ul>
 		{/if}
+	{:else}
 		{#if inputs.length > 0}
 			<ul class="list" aria-label="Workflow inputs">
 				{#each inputs as i (i.id)}
@@ -282,28 +284,26 @@
 							{:else}
 								<button type="button" class="name editable" class:unset={!i.name} aria-label="Edit input name: {nameOf(i)}" onclick={() => edit('name', i)}>{nameOf(i)}</button>
 							{/if}
-							{#if i.required}<span class="mark" title="Required">required</span>{/if}
 							{#if unused}<span class="mark unused-mark" title="No step's prompt uses this input">unused</span>{/if}
-						</div>
-						{#if isEditing('label', i.id)}
-							<input bind:this={field} bind:value={draft} class="label edit" maxlength={MAX_INPUT_LABEL} aria-label="Input label" placeholder={labelFromName(i.name)} onkeydown={key} onblur={() => commit()} />
-						{:else if i.name}
-							<span class="label text">{labelOf(i)}</span>
-						{/if}
-						{#if isEditing('description', i.id)}
-							<textarea bind:this={field} bind:value={draft} class="description edit" rows="1" maxlength={MAX_INPUT_DESCRIPTION} aria-label="Input description" placeholder="Help for whoever starts a run" use:autosize onkeydown={descriptionKey} onblur={() => commit()}></textarea>
-						{:else if i.description}
-							<p class="description text">{i.description}</p>
-						{/if}
-						{#if !readonly}
-							<div class="tools" role="toolbar" aria-label="Input {nameOf(i)}">
-								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit label of {nameOf(i)}" onclick={() => edit('label', i)}>Label</button>
-								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required: {nameOf(i)}" onclick={() => toggleRequired(i.id)}>Required</button>
-								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit description of {nameOf(i)}" onclick={() => edit('description', i)}>Description</button>
-								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => remove(i.id)}>
+							{#if readonly}
+								{#if i.required}<span class="mark">required</span>{/if}
+							{:else}
+								<!-- IMM-3209: Required is a checkbox on the row; the press keeps focus, so a name being edited does not save under it. -->
+								<label class="required" onpointerdown={keepFocus}>
+									<input type="checkbox" checked={i.required} aria-label="Required: {nameOf(i)}" onchange={() => toggleRequired(i.id)} />
+									<span aria-hidden="true">Required</span>
+								</label>
+								<button type="button" class="remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => remove(i.id)}>
 									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 								</button>
-							</div>
+							{/if}
+						</div>
+						{#if readonly}
+							{#if i.description}<p class="description text">{i.description}</p>{/if}
+						{:else if isEditing('description', i.id)}
+							<textarea bind:this={field} bind:value={draft} class="description edit" rows="1" maxlength={MAX_INPUT_DESCRIPTION} aria-label="Input description" placeholder="Help for whoever starts a run" use:autosize onkeydown={descriptionKey} onblur={() => commit()}></textarea>
+						{:else}
+							<button type="button" class="description editable" class:unset={!i.description} aria-label="Edit description of {nameOf(i)}" onclick={() => edit('description', i)}>{i.description || 'Add a description'}</button>
 						{/if}
 					</li>
 				{/each}
@@ -313,63 +313,34 @@
 			<button type="button" class="ghost" onpointerdown={keepFocus} disabled={full} aria-label="Add an input" title={full ? `A workflow takes at most ${MAX_INPUTS} inputs` : undefined} onclick={addInput}>+ Input</button>
 			{#if full}<p class="note">A workflow takes at most {MAX_INPUTS} inputs.</p>{/if}
 		{/if}
-		{#if note}<p class="note" role="status" data-testid="inputs-note">{note}</p>{/if}
 	{/if}
+	{#if note}<p class="note" role="status" data-testid="inputs-note">{note}</p>{/if}
 </aside>
 
 <style>
-	/* The input colour (--wf-input) may be set by a theme; green (Start's colour, where inputs enter) by default. The look follows an output field's. */
+	/* The input colour (--wf-input) may be set by a theme; green (Start's colour, where inputs enter) by default. The
+	   look follows an output field's. IMM-3209: the page's floating panel draws the border and the shadow. */
 	.inputs-panel {
 		box-sizing: border-box;
 		display: flex;
 		flex-direction: column;
 		gap: 0.25rem;
-		width: 15rem;
+		width: 18rem;
+		max-width: 100%;
 		min-width: 0;
-		max-height: 100%;
-		padding: 0.5rem;
+		min-height: 0;
+		padding: 0.25rem 0.5rem 0.5rem;
 		overflow: auto;
-		border-left: 1px solid var(--divider);
 		background: var(--surface-raised);
 		color: var(--ink);
 		font-size: var(--text-s);
 	}
 
+	/* IMM-3209: collapsed, only as wide as its names need, within reason. */
 	.inputs-panel.collapsed {
 		width: auto;
-		padding: 0;
-	}
-
-	/* On a phone the sheet is as wide as the screen. */
-	.inputs-panel.sheet {
-		width: 100%;
-		border-left: 0;
-	}
-
-	.rail {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.5rem;
-		height: 100%;
-		min-width: 2rem;
-		padding: 0.75rem 0.25rem;
-		border: 0;
-		background: transparent;
-		color: var(--ink-dim);
-		font: inherit;
-		cursor: pointer;
-	}
-
-	.rail:hover,
-	.rail:focus-visible {
-		background: var(--hover);
-		color: var(--ink);
-	}
-
-	.rail-label {
-		writing-mode: vertical-rl;
-		font-weight: var(--font-semibold);
+		min-width: 9rem;
+		max-width: 14rem;
 	}
 
 	.panel-head {
@@ -417,35 +388,45 @@
 
 	.list {
 		display: grid;
-		gap: 0.25rem;
+		gap: 0.375rem;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
 
+	.list.compact {
+		gap: 0;
+	}
+
+	.list.compact .name {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.input {
-		position: relative;
 		display: grid;
 		gap: 0.0625rem;
 		min-width: 0;
 	}
 
-	/* Unused: no step's prompt mentions it. Dimmed, its toolbar still whole. */
-	.input.unused .line,
-	.input.unused .label,
+	/* Unused: no step's prompt mentions it. Dimmed, its controls still whole. */
+	.input.unused .name,
+	.input.unused .mark,
 	.input.unused .description {
 		opacity: 0.6;
 	}
 
 	.line {
 		display: flex;
-		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.25rem;
 		min-width: 0;
 	}
 
 	.name {
+		min-width: 0;
 		color: var(--wf-input, var(--tone-green));
 		font-family: var(--font-mono);
 		font-weight: var(--font-semibold);
@@ -461,15 +442,9 @@
 		font-style: italic;
 	}
 
-	.label.text,
 	.description.text {
 		margin: 0;
-		padding: 0 0.25rem;
 		color: var(--ink-dim);
-		overflow-wrap: anywhere;
-	}
-
-	.description.text {
 		font-size: 0.9em;
 		white-space: pre-wrap;
 	}
@@ -502,6 +477,18 @@
 		color: var(--ink-dim);
 	}
 
+	.description.editable {
+		color: var(--ink-dim);
+		font-size: 0.9em;
+		white-space: pre-wrap;
+	}
+
+	/* IMM-3209: the muted prompt of an input with no description. */
+	.description.editable.unset {
+		font-style: italic;
+		opacity: 0.7;
+	}
+
 	.editable:hover,
 	.editable:focus-visible {
 		border-color: color-mix(in srgb, var(--wf-input, var(--tone-green)) 60%, transparent);
@@ -517,6 +504,7 @@
 
 	input.name.edit {
 		field-sizing: content;
+		max-width: 100%;
 		color: var(--ink);
 	}
 
@@ -524,6 +512,7 @@
 		width: 100%;
 		resize: none;
 		field-sizing: content;
+		font-size: 0.9em;
 	}
 
 	/* A name refused (IMM-3199, as Outcomes): red, with the reason only for a screen reader. */
@@ -532,70 +521,52 @@
 		color: var(--red);
 	}
 
-	/* The toolbar floats below the input, shown on hover, focus or a tap. */
-	.tools {
-		position: absolute;
-		top: calc(100% + 0.125rem);
-		left: 0;
-		z-index: 3;
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.125rem;
-		padding: 0.125rem;
-		border: 1px solid var(--divider);
+	/* IMM-3209: Required, a checkbox on the row. */
+	.required {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.2rem;
+		margin-left: auto;
+		color: var(--ink-dim);
+		font-size: 0.8em;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.required input {
+		margin: 0;
+		accent-color: var(--wf-input, var(--tone-green));
+	}
+
+	/* IMM-3209: remove, small, shown on hover, focus or a tap. */
+	.remove {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 1.25rem;
+		height: 1.25rem;
+		padding: 0;
+		border: 0;
 		border-radius: var(--radius-xs);
-		background: var(--surface-raised);
-		box-shadow: 0 2px 8px var(--shadow);
+		background: transparent;
+		color: var(--ink-dim);
+		cursor: pointer;
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 120ms ease;
 	}
 
-	/* A bridge over the gap between the input and its toolbar, so moving down to it keeps the input hovered. */
-	.tools::after {
-		content: '';
-		position: absolute;
-		bottom: 100%;
-		left: 0;
-		right: 0;
-		height: 0.25rem;
-	}
-
-	.input.selected .tools,
-	.input:hover .tools,
-	.input:focus-within .tools {
+	/* Hidden, it takes no press: a first tap on a phone shows it, a second removes. */
+	.input.selected .remove,
+	.input:hover .remove,
+	.input:focus-within .remove {
 		opacity: 1;
 		pointer-events: auto;
 	}
 
-	.tool {
-		display: grid;
-		place-items: center;
-		min-width: 1.5rem;
-		height: 1.5rem;
-		padding: 0 0.375rem;
-		border: 0;
-		border-radius: var(--radius-xs);
-		background: transparent;
-		color: var(--ink);
-		font: inherit;
-		font-size: 0.85em;
-		cursor: pointer;
-	}
-
-	.tool:hover,
-	.tool:focus-visible {
+	.remove:hover,
+	.remove:focus-visible {
 		background: var(--hover);
-	}
-
-	.tool[aria-pressed='true'] {
-		background: color-mix(in srgb, var(--wf-input, var(--tone-green)) 18%, transparent);
-		color: var(--wf-input, var(--tone-green));
-		font-weight: var(--font-semibold);
-	}
-
-	.tool.remove:hover,
-	.tool.remove:focus-visible {
 		color: var(--red);
 	}
 
