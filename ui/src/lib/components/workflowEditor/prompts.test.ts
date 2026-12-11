@@ -112,4 +112,15 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		expect(classify('steps.each_issue.output.count', { inputs: [], values })).toBe('step');
 		expect(classify('steps.after.output.count', { inputs: [], values })).toBe('unknown');
 	});
+
+	it('slugs step titles as the engine does, with Unicode lowercasing (IMM-3200)', () => {
+		const st = (id: string, title: string): StepNode => ({ id, title, prompt: '', outcomes: [] });
+		const flow: Flow = { rows: [{ id: 'r1', steps: [st('a', 'Aİb')] }, { id: 'r2', steps: [st('b', 'Straße')] }, { id: 'r3', steps: [st('c', 'Me')] }] };
+		const values = stepValues(flow, 'c', []);
+		expect(values.map((v) => v.path)).toEqual(['steps.aib.answer', 'steps.aib.output', 'steps.stra_e.answer', 'steps.stra_e.output']);
+		const s = { inputs: [], values };
+		expect(classify('steps.aib.answer', s)).toBe('step');
+		expect(classify('steps.ai_b.answer', s)).toBe('unknown');
+		expect(classify('steps.stra_e.output', s)).toBe('step');
+	});
 });

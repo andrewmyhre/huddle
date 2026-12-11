@@ -2,6 +2,7 @@ import { availableValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
 import { modeOf, UNTITLED, type Flow, type OutputType } from './flow';
+import { slugOf } from './serverFlow';
 
 /**
  * IMM-3200: the placeholders a step's prompt writes, as the new editor reads them. Pure code, so the rules are
@@ -109,12 +110,13 @@ const SERVER_TYPE = { text: 'text', number: 'number', list: 'text_list' } as con
  * `for_each` step on the server, under its name as saved, with its counts (IMM-3200).
  */
 export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], savedName: (fieldId: string) => string | undefined = () => undefined): ValueOption[] {
-	const all: { id: string; name: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType] }[] }[] = [];
+	const all: { id: string; name: string; slug: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType] }[] }[] = [];
 	const before: string[] = [];
 	let found = false;
 	for (const r of flow.rows) {
 		if (r.forEach) {
-			all.push({ id: r.id, name: r.forEach.name.trim(), kind: 'for_each', output_fields: [] });
+			const name = r.forEach.name.trim();
+			all.push({ id: r.id, name, slug: slugOf(name), kind: 'for_each', output_fields: [] });
 			if (!found) before.push(r.id);
 			continue;
 		}
@@ -127,9 +129,12 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 		for (const s of r.steps) {
 			const fields = s.outcomes.flatMap((o) => o.fields);
 			const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
+			const title = s.title.trim() || UNTITLED;
 			all.push({
 				id: s.id,
-				name: s.title.trim() || UNTITLED,
+				name: title,
+				// The engine's slug (Go's Unicode lowercasing), not the classic editor's ASCII one (IMM-3200).
+				slug: slugOf(title),
 				output_fields: fields.flatMap((f, i) => {
 					const name = savedName(f.id) ?? names[i];
 					return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type] }] : [];
