@@ -384,6 +384,13 @@ func New(opts Options) (*Driver, error) {
 // empty. A memory limit set below the default request lowers the request to
 // match, so the pod is never asked for more than it may use.
 func (d *Driver) resourcesFor(r runtime.Resources) corev1.ResourceRequirements {
+	return d.resourcesWith(r, true)
+}
+
+// resourcesWith is resourcesFor with the configured memory request (IMM-3205)
+// applied or not: a login pod is a short sign-in and keeps the driver's own
+// request.
+func (d *Driver) resourcesWith(r runtime.Resources, floor bool) corev1.ResourceRequirements {
 	out := corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
 	for k, v := range d.resources.Requests {
 		out.Requests[k] = v.DeepCopy()
@@ -405,7 +412,7 @@ func (d *Driver) resourcesFor(r runtime.Resources) corev1.ResourceRequirements {
 	// (IMM-3205), but never lifts a request above the limit: a pod on the
 	// driver's 2Gi default limit asks for 2Gi, one whose image raises the limit
 	// asks for the full floor.
-	if !d.memFloor.IsZero() {
+	if floor && !d.memFloor.IsZero() {
 		req, lim := out.Requests[corev1.ResourceMemory], out.Limits[corev1.ResourceMemory]
 		if req.Cmp(d.memFloor) < 0 {
 			req = d.memFloor.DeepCopy()

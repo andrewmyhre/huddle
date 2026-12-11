@@ -1676,6 +1676,10 @@ func TestPodPlacementAndMemoryRequest(t *testing.T) {
 	if login.Spec.Affinity == nil || len(login.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) != 1 {
 		t.Errorf("login pod affinity = %+v, want the same preferred term", login.Spec.Affinity)
 	}
+	// The login pod keeps the driver's own request, not the agent floor.
+	if q := login.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]; q.Cmp(resource.MustParse(DefaultMemoryRequest)) != 0 {
+		t.Errorf("login pod memory request = %s, want %s", q.String(), DefaultMemoryRequest)
+	}
 
 	// The configured request is the default and a floor under an image's own.
 	for name, c := range map[string]struct {
