@@ -1,12 +1,11 @@
 <script lang="ts">
-	import { onMount, setContext, tick, untrack } from 'svelte';
+	import { onMount, setContext, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
 	import { isUUID } from '$lib/activity';
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
-	import { inertOutside } from '$lib/inertOutside';
 	import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
@@ -39,11 +38,13 @@
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
-	 * IMM-3199: the workflow's inputs are listed in a panel beside the graph (a sheet on a phone) and saved with the
-	 * same queue as the steps, through the workflow PATCH; renaming one rewrites {{old}} in the step prompts too.
+	 * IMM-3199: the workflow's inputs are listed in a panel and saved with the same queue as the steps, through the
+	 * workflow PATCH; renaming one rewrites {{old}} in the step prompts too. IMM-3209: the panel floats over the graph's
+	 * top-right corner, with the toolbar at its top, and collapses to the inputs' names (a phone starts collapsed to a
+	 * pill of Undo, Redo and "Inputs N", with the graph's first row below it).
 	 * IMM-3200: a committed prompt that writes {{name}} for a new valid name creates that input, saved the same way.
-	 * IMM-3201: every committed change saves at once (no wait), and undo and redo step through them, from a toolbar above
-	 * the inputs (in the title bar on a phone) or Ctrl or Cmd+Z, Ctrl or Cmd+Shift+Z and Ctrl+Y outside a text field.
+	 * IMM-3201: every committed change saves at once (no wait), and undo and redo step through them, from the toolbar
+	 * or Ctrl or Cmd+Z, Ctrl or Cmd+Shift+Z and Ctrl+Y outside a text field.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -69,8 +70,6 @@
 	let savedInputs: WorkflowDeclaredInputIn[] = [];
 	/** IMM-3199: input renames whose prompt rewrite is not yet on the server, in order (journalled while it is not). */
 	let renames: Rename[] = [];
-	/** IMM-3199: on a phone the inputs open as a sheet from the title bar. */
-	let inputsSheet = $state(false);
 	/** IMM-3199: opened from a parent, a rename may break the parent's for-each map: said under the inputs. */
 	let renameHint = $state('');
 	/** IMM-3201: the states before each change, and those undo left; the present one's kept records and rename. */
@@ -87,8 +86,6 @@
 	setContext(NAMING, naming);
 	/** IMM-3201: deleted steps undo brought back, by editor id, with their server records: planSave re-creates them from these. */
 	let restore = new Map<string, WorkflowStep>();
-	let inputsButton: HTMLButtonElement | undefined = $state();
-	let sheet: HTMLElement | undefined = $state();
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
 	let saved: Saved = { steps: [], links: [], groups: [] };
@@ -192,20 +189,11 @@
 				}
 			}
 			renameJournal.write(editable ? renames : resumable);
-			const sheetWasOpen = inputsSheet;
-			inputsSheet = false;
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
 			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
 			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
-			// IMM-3199: a reload closed the sheet: focus goes back to the Inputs button, as closing it does, unless the
-			// person has put it somewhere since.
-			if (sheetWasOpen)
-				void tick().then(() => {
-					const at = document.activeElement;
-					if (at === null || at === document.body) inputsButton?.focus();
-				});
 			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
 				dirty = true;
 				void save();
@@ -343,11 +331,6 @@
 		if (!way) return;
 		e.preventDefault();
 		travel(way);
-	}
-
-	function keydown(e: KeyboardEvent) {
-		sheetEscape(e);
-		historyKeys(e);
 	}
 
 	/** Writes what changed since the last save. One save at a time: an edit during it saves again after. */
@@ -508,55 +491,10 @@
 		};
 	});
 
-	// IMM-3199: the inputs panel sits beside the graph, or opens as a sheet on a phone.
+	// IMM-3209: a phone starts the floating panel collapsed.
 	onMount(() => narrow.watch());
 	const used = $derived(usedInputs(flow, inputs));
 	const prompted = $derived(placeholders(flow));
-
-	/**
-	 * IMM-3199: the phone's inputs sheet is modal, as ModalDialog: open, focus moves into it, Tab and Shift+Tab wrap
-	 * inside it and the page behind is inert; Done or Escape closes it and focus goes back to the Inputs button.
-	 */
-	async function openSheet() {
-		inputsSheet = true;
-		await tick();
-		(sheet?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled])') ?? sheet)?.focus();
-	}
-
-	async function closeSheet() {
-		inputsSheet = false;
-		await tick();
-		inputsButton?.focus();
-	}
-
-	$effect(() => {
-		if (!inputsSheet || !sheet) return;
-		return inertOutside(sheet);
-	});
-
-	/** IMM-3199: Escape anywhere closes the sheet, unless something in it used it first (cancelling an edit). */
-	function sheetEscape(e: KeyboardEvent) {
-		if (!inputsSheet || e.key !== 'Escape' || e.defaultPrevented) return;
-		e.preventDefault();
-		void closeSheet();
-	}
-
-	/** Tab and Shift+Tab wrap between the sheet's first and last control (IMM-3199). */
-	function sheetTab(e: KeyboardEvent) {
-		if (e.key !== 'Tab' || !sheet) return;
-		const items = [...sheet.querySelectorAll<HTMLElement>('input:not([disabled]), textarea:not([disabled]), button:not([disabled])')];
-		if (items.length === 0) return;
-		const first = items[0];
-		const last = items[items.length - 1];
-		const at = document.activeElement;
-		if (e.shiftKey && (at === first || at === sheet)) {
-			e.preventDefault();
-			last.focus();
-		} else if (!e.shiftKey && at === last) {
-			e.preventDefault();
-			first.focus();
-		}
-	}
 
 	/**
 	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
@@ -609,7 +547,7 @@
 	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
 </script>
 
-<svelte:window onbeforeunload={beforeunload} onkeydown={keydown} />
+<svelte:window onbeforeunload={beforeunload} onkeydown={historyKeys} />
 
 <svelte:head><title>{title} - Workflow editor</title></svelte:head>
 
@@ -630,13 +568,6 @@
 		{/if}
 		<h1>{title}</h1>
 		{#if leaveError}<p class="leave-error" role="alert">{leaveError}</p>{/if}
-		{#if view.kind === 'ready' && view.editable && narrow.current}
-			<!-- IMM-3201: on a phone the toolbar sits in the title bar, beside the Inputs button. -->
-			<div class="bar-tools">{@render toolbar()}</div>
-		{/if}
-		{#if view.kind === 'ready' && narrow.current}
-			<button type="button" class="inputs-button" aria-expanded={inputsSheet} aria-controls="workflow-inputs-sheet" bind:this={inputsButton} onclick={() => (inputsSheet ? closeSheet() : openSheet())}>Inputs ({inputs.length})</button>
-		{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
 		<p class="notice" role="note">
@@ -670,20 +601,14 @@
 				/>
 			{/if}
 		</div>
-		{#if view.kind === 'ready' && !narrow.current}
-			<div class="side">
-				{#if view.editable}<div class="side-tools">{@render toolbar()}</div>{/if}
-				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} onchange={editInputs} />
+		{#if view.kind === 'ready'}
+			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
+			<div class="float" data-testid="editor-panel">
+				{#if view.editable}<div class="float-tools">{@render toolbar()}</div>{/if}
+				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} phone={narrow.current} onchange={editInputs} />
 			</div>
 		{/if}
 	</div>
-	{#if view.kind === 'ready' && narrow.current && inputsSheet}
-		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->
-		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-modal="true" aria-label="Workflow inputs" tabindex="-1" bind:this={sheet} onkeydown={sheetTab}>
-			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={closeSheet}>Done</button>
-			<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} collapsible={false} onchange={editInputs} />
-		</div>
-	{/if}
 </div>
 
 <style>
@@ -737,68 +662,63 @@
 		background: var(--page);
 	}
 
-	/* The graph, with the inputs panel on its right edge (IMM-3199). */
+	/* The graph at full width, the floating panel over its top-right corner (IMM-3209). */
 	.body {
+		position: relative;
 		display: flex;
 		flex: 1 1 auto;
 		min-height: 0;
 	}
 
-	.inputs-button {
-		margin-left: auto;
-		white-space: nowrap;
-	}
-
-	/* IMM-3201: the toolbar in the phone's title bar, before the Inputs button. */
-	.bar-tools {
-		margin-left: auto;
-		min-width: 0;
-	}
-
-	.bar-tools + .inputs-button {
-		margin-left: 0;
-	}
-
-	/* IMM-3201: the toolbar above the inputs panel. */
-	.side {
+	/* IMM-3209: the floating panel: never over the title bar (it sits in the body below it), clear of the graph's
+	   scrollbar, scrolling inside when long. Collapsed it is small, so the graph's controls stay reachable. */
+	.float {
+		position: absolute;
+		top: 0.5rem;
+		right: 1.25rem;
+		z-index: 10;
 		display: flex;
 		flex-direction: column;
-		flex: none;
-		max-width: 15rem;
-		min-height: 0;
+		max-width: calc(100% - 1.75rem);
+		max-height: calc(100% - 1rem);
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		box-shadow: 0 2px 12px var(--shadow);
+		overflow: hidden;
 	}
 
-	.side-tools {
+	.float-tools {
 		flex: none;
-		padding: 0.25rem 0.5rem;
-		border-left: 1px solid var(--divider);
+		max-width: 18rem;
+		padding: 0.125rem 0.25rem;
 		border-bottom: 1px solid var(--divider);
-		background: var(--surface-raised);
 	}
 
-	.side :global(.inputs-panel) {
+	.float :global(.inputs-panel) {
 		flex: 1 1 auto;
-		min-height: 0;
 	}
 
-	/* IMM-3199: the phone's inputs sheet, over the lower part of the page. */
-	.sheet {
-		position: fixed;
-		inset: auto 0 0 0;
-		z-index: 20;
-		display: flex;
-		flex-direction: column;
-		max-height: 70dvh;
-		border-top: 1px solid var(--divider);
-		border-radius: var(--radius-xs) var(--radius-xs) 0 0;
-		background: var(--surface-raised);
-		box-shadow: 0 -2px 12px var(--shadow);
+	/* IMM-3209 (owner 2026-12-11): on a phone, collapsed is one small pill: Undo, Redo and "Inputs N", side by side. A
+	   save message stays, but "Saving" and "Saved" are only read out. */
+	.float:has(:global(.inputs-panel.pill)) {
+		flex-direction: row;
+		align-items: center;
 	}
 
-	.sheet-close {
-		align-self: flex-end;
-		margin: 0.5rem 0.5rem 0;
-		min-height: 44px;
+	.float:has(:global(.inputs-panel.pill)) .float-tools {
+		border-right: 1px solid var(--divider);
+		border-bottom: 0;
+	}
+
+	.float:has(:global(.inputs-panel.pill)) .float-tools :global(.save-status:not(.error):not(.paused)) {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 
 	.graph-area {
@@ -808,6 +728,13 @@
 		min-height: 0;
 		overflow: auto;
 		background: var(--page);
+	}
+
+	/* IMM-3209: on a phone the graph's first row starts below the collapsed pill (top 0.5rem, about 2.25rem tall). */
+	@media (max-width: 760px) {
+		.graph-area {
+			--flow-pad-top: 3.5rem;
+		}
 	}
 
 	.status {

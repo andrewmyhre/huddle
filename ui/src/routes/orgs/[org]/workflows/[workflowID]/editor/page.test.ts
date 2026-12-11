@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
+import pageSource from './+page.svelte?raw';
+import graphSource from '$lib/components/workflowEditor/FlowGraph.svelte?raw';
 import { beforeNavigate, goto } from '$app/navigation';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
@@ -1055,7 +1057,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		const title = screen.getByRole('textbox', { name: 'Step title' });
 		await fireEvent.input(title, { target: { value: 'plan' } });
 		await fireEvent.keyDown(title, { key: 'Enter' });
-		await fireEvent.click(within(side).getByRole('button', { name: 'Required: issue' }));
+		await fireEvent.click(within(side).getByRole('checkbox', { name: 'Required: issue' }));
 		await fireEvent.blur(window);
 		await waitFor(() => expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false));
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
@@ -1174,7 +1176,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		render(Page);
 		const side = await panel();
 		server.failNext(new ApiError(500, 'PATCH'));
-		await fireEvent.click(within(side).getByRole('button', { name: 'Required: issue' }));
+		await fireEvent.click(within(side).getByRole('checkbox', { name: 'Required: issue' }));
 		await fireEvent.blur(window);
 		const status = await screen.findByTestId('save-status');
 		await waitFor(() => expect(status.textContent).toContain('The inputs were not saved.'));
@@ -1184,52 +1186,51 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false);
 	});
 
-	it('on a phone opens the inputs as a sheet from the title bar', async () => {
+	it('floats the inputs over the graph’s top-right corner, the graph keeping its full width (IMM-3209)', async () => {
+		setup();
+		render(Page);
+		const side = await panel();
+		const float = screen.getByTestId('editor-panel');
+		expect(float.contains(side)).toBe(true);
+		// Over the graph, below the title bar: not a column beside the graph, not in the header.
+		expect(float.closest('.body')).toBeTruthy();
+		expect(float.closest('header')).toBeNull();
+		expect(screen.getByTestId('workflow-graph').contains(float)).toBe(false);
+		expect(pageSource).toMatch(/\.float \{[^}]*position: absolute;[^}]*top: [^;]+;[^}]*right: [^;]+;[^}]*max-height: [^;]+;/);
+		expect(pageSource).toMatch(/\.graph-area \{[^}]*width: 100%;/);
+		// No Inputs button or sheet any more.
+		expect(screen.queryByRole('button', { name: /^Inputs \(/ })).toBeNull();
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('on a phone the panel starts as a pill with no names; expanded, inputs are added there, with no sheet (IMM-3209)', async () => {
 		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
 		const server = setup();
 		render(Page);
-		const button = await screen.findByRole('button', { name: 'Inputs (1)' });
-		expect(screen.queryByRole('complementary', { name: 'Inputs' })).toBeNull();
-		expect(button.getAttribute('aria-expanded')).toBe('false');
-		await fireEvent.click(button);
-		const sheet = screen.getByRole('dialog', { name: 'Workflow inputs' });
-		expect(button.getAttribute('aria-expanded')).toBe('true');
-		expect(within(sheet).queryByRole('button', { name: 'Collapse inputs' })).toBeNull();
-		await fireEvent.click(within(sheet).getByRole('button', { name: 'Add an input' }));
-		await name(await within(sheet).findByRole('textbox', { name: 'Input name' }), 'repo');
+		const side = await panel();
+		expect(screen.queryByRole('button', { name: /^Inputs \(/ })).toBeNull();
+		expect(screen.queryByRole('dialog')).toBeNull();
+		// IMM-3209 (owner 2026-12-11): collapsed on a phone is a pill, Undo, Redo and "Inputs N" in a row, no names.
+		expect(side.classList.contains('pill')).toBe(true);
+		expect(within(side).queryAllByTestId('input-row')).toHaveLength(0);
+		expect(pageSource).toMatch(/\.float:has\(:global\(\.inputs-panel\.pill\)\) \{[^}]*flex-direction: row;/);
+		// The graph's first row starts below the pill.
+		expect(pageSource).toMatch(/@media \(max-width: 760px\) \{\s*\.graph-area \{\s*--flow-pad-top: [^;]+;/);
+		expect(graphSource).toMatch(/padding: var\(--flow-pad-top, 2\.5rem\) /);
+		expect(within(side).queryByRole('button', { name: 'Add an input' })).toBeNull();
+		// The toolbar is in the panel, above the inputs, collapsed or not.
+		const bar = screen.getByRole('group', { name: 'Editor' });
+		expect(screen.getByTestId('editor-panel').contains(bar)).toBe(true);
+		const expand = within(side).getByRole('button', { name: 'Expand inputs (1)' });
+		await fireEvent.click(expand);
+		await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+		await name(await within(side).findByRole('textbox', { name: 'Input name' }), 'Repo URL');
 		await fireEvent.blur(window);
-		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'repo']));
-		await fireEvent.click(within(sheet).getByRole('button', { name: 'Close inputs' }));
-		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
-	});
-
-	it('on a phone the sheet is modal: focus moves in, Escape while naming only cancels, Escape or Done closes back to the button (IMM-3199)', async () => {
-		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
-		setup();
-		render(Page);
-		const button = await screen.findByRole('button', { name: 'Inputs (1)' });
-		await fireEvent.click(button);
-		const sheet = screen.getByRole('dialog', { name: 'Workflow inputs' });
-		expect(sheet.getAttribute('aria-modal')).toBe('true');
-		await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
-		// Done returns focus to the Inputs button.
-		await fireEvent.click(within(sheet).getByRole('button', { name: 'Close inputs' }));
-		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
-		await waitFor(() => expect(document.activeElement).toBe(button));
-		// Escape while naming cancels the name and keeps the sheet.
-		await fireEvent.click(button);
-		const again = screen.getByRole('dialog', { name: 'Workflow inputs' });
-		await fireEvent.click(within(again).getByRole('button', { name: 'Edit input name: issue' }));
-		const textbox = await within(again).findByRole('textbox', { name: 'Input name' });
-		await fireEvent.input(textbox, { target: { value: 'ticket' } });
-		await fireEvent.keyDown(textbox, { key: 'Escape' });
-		expect(screen.getByRole('dialog', { name: 'Workflow inputs' })).toBe(again);
-		expect(within(again).queryByRole('textbox', { name: 'Input name' })).toBeNull();
-		expect(within(again).getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
-		// Escape otherwise closes, focus back on the button.
-		await fireEvent.keyDown(within(again).getByRole('button', { name: 'Close inputs' }), { key: 'Escape' });
-		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
-		await waitFor(() => expect(document.activeElement).toBe(button));
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => [i.name, i.label])).toEqual([['issue', 'Issue'], ['repo_url', 'Repo url']]));
+		// Escape while naming only cancels; nothing else closes.
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await fireEvent.keyDown(within(side).getByRole('textbox', { name: 'Input name' }), { key: 'Escape' });
+		expect(within(side).getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
 	});
 
 	it('read-only shows the inputs with nothing to edit', async () => {
@@ -1288,8 +1289,15 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		const server = setup();
 		render(Page);
 		const bar = await toolbar();
-		// Beside the inputs, above them.
-		expect(bar.closest('.side')?.querySelector('[data-testid="inputs-panel"]')).toBeTruthy();
+		// IMM-3209: at the top of the floating panel, above the inputs.
+		const float = screen.getByTestId('editor-panel');
+		expect(float.contains(bar)).toBe(true);
+		expect(bar.compareDocumentPosition(within(float).getByTestId('inputs-panel')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		// IMM-3209: square icons, not text glyphs.
+		expect([...bar.querySelectorAll('button[aria-label="Undo"] svg, button[aria-label="Redo"] svg')].map((i) => [i.getAttribute('width'), i.getAttribute('height')])).toEqual([
+			['16', '16'],
+			['16', '16']
+		]);
 		expect(button('Undo').disabled).toBe(true);
 		expect(button('Redo').disabled).toBe(true);
 		expect(button('Undo').title).toBe('Undo (Ctrl+Z)');
@@ -1477,18 +1485,21 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		render(Page);
 		await screen.findByRole('note');
 		expect(screen.queryByRole('group', { name: 'Editor' })).toBeNull();
+		// IMM-3209: the floating panel still shows the inputs.
+		expect(within(screen.getByTestId('editor-panel')).getAllByTestId('input-row')).toHaveLength(1);
 		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
 		expect(await fireEvent.keyDown(document.body, { key: 'y', ctrlKey: true })).toBe(true);
 		expect(server.calls).toEqual([]);
 	});
 
-	it('on a phone the toolbar sits in the title bar beside the Inputs button', async () => {
+	it('on a phone the toolbar sits at the top of the collapsed floating panel, not in the title bar (IMM-3209)', async () => {
 		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
 		setup();
 		render(Page);
 		const bar = await toolbar();
-		expect(bar.closest('header')).toBeTruthy();
-		expect(within(bar.closest('header')!).getByRole('button', { name: 'Inputs (1)' })).toBeTruthy();
+		expect(bar.closest('header')).toBeNull();
+		expect(screen.getByTestId('editor-panel').contains(bar)).toBe(true);
+		expect(screen.getByRole('button', { name: 'Expand inputs (1)' })).toBeTruthy();
 	});
 
 	it('undo of an input rename restores the input and the prompts, journalled as the reverse rename', async () => {
@@ -1543,7 +1554,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		// The steps pause on a problem, then an input edit that is no rename waits with them.
 		await retitle('Build', 'plan');
 		await waitFor(() => expect(status.textContent).toContain('Rename one to save.'));
-		await fireEvent.click(within(side).getByRole('button', { name: 'Required: ticket' }));
+		await fireEvent.click(within(side).getByRole('checkbox', { name: 'Required: ticket' }));
 		await waitFor(() => expect(status.textContent).toContain('Rename one to save.'));
 		expect(status.textContent).not.toContain('renamed input waits');
 	});
@@ -2093,7 +2104,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			const side = screen.getByRole('complementary', { name: 'Inputs' });
 			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
 			await fireEvent.input(within(side).getByRole('textbox', { name: 'Input name' }), { target: { value: 'customer' } });
-			const required = within(side).getByRole('button', { name: 'Required: issue' });
+			const required = within(side).getByRole('checkbox', { name: 'Required: issue' });
 			expect(await fireEvent.pointerDown(required)).toBe(false);
 			await fireEvent.click(required);
 			await waitFor(() => expect(server.state().workflow?.inputs?.find((i) => i.name === 'issue')?.required).toBe(false));

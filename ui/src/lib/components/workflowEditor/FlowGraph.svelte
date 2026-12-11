@@ -359,7 +359,8 @@
 		align-items: center;
 		gap: var(--gap);
 		margin: 0;
-		padding: 2.5rem 1rem;
+		/* IMM-3209: the page may push the first row down, clear of its floating panel. */
+		padding: var(--flow-pad-top, 2.5rem) 1rem 2.5rem;
 		list-style: none;
 	}
 
