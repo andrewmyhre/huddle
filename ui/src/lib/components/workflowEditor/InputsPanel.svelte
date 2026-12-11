@@ -240,7 +240,7 @@
 						{#if !readonly}
 							<div class="tools" role="toolbar" aria-label="Input {nameOf(i)}">
 								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit label of {nameOf(i)}" onclick={() => edit('label', i)}>Label</button>
-								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required" onclick={() => onchange(update(i.id, { required: !i.required }))}>Required</button>
+								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required: {nameOf(i)}" onclick={() => onchange(update(i.id, { required: !i.required }))}>Required</button>
 								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit description of {nameOf(i)}" onclick={() => edit('description', i)}>Description</button>
 								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => onchange(without(i.id))}>
 									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>

@@ -117,11 +117,11 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 
 	it('toggles Required', async () => {
 		const onchange = live([input('a', 'issue')]);
-		const required = screen.getByRole('button', { name: 'Required' });
+		const required = screen.getByRole('button', { name: 'Required: issue' });
 		expect(required.getAttribute('aria-pressed')).toBe('true');
 		await fireEvent.click(required);
 		expect(onchange).toHaveBeenLastCalledWith([input('a', 'issue', { required: false })]);
-		expect(screen.getByRole('button', { name: 'Required' }).getAttribute('aria-pressed')).toBe('false');
+		expect(screen.getByRole('button', { name: 'Required: issue' }).getAttribute('aria-pressed')).toBe('false');
 	});
 
 	it('edits a multi-line description: Enter adds a line, Ctrl+Enter saves, Escape cancels', async () => {

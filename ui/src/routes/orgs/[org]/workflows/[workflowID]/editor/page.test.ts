@@ -927,7 +927,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		render(Page);
 		const side = await panel();
 		server.failNext(new ApiError(500, 'PATCH'));
-		await fireEvent.click(within(side).getByRole('button', { name: 'Required' }));
+		await fireEvent.click(within(side).getByRole('button', { name: 'Required: issue' }));
 		await fireEvent.blur(window);
 		const status = await screen.findByTestId('save-status');
 		await waitFor(() => expect(status.textContent).toContain('The inputs were not saved.'));
