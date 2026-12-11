@@ -14,16 +14,35 @@
 		stepTitle,
 		fields,
 		onchange,
-		onforeach
+		onforeach,
+		readonly = false
 	}: {
 		stepTitle: string;
 		fields: OutputFieldDraft[];
 		onchange: (fields: OutputFieldDraft[] | null) => void;
 		/** Fan out over a list output: a for-each after the step (IMM-3184). */
 		onforeach?: (fieldId: string) => void;
+		/** For reading only (IMM-3189): names as text, no toolbar, no ghost node. */
+		readonly?: boolean;
 	} = $props();
 
 	let editing: string | null = $state(null);
+	/**
+	 * The node last pressed: its toolbar stays open until a press lands outside the outputs. A touch screen has no
+	 * hover, and a tapped button may not take focus (iOS), so hover and focus alone would hide the toolbar mid-tap.
+	 */
+	let selected: string | null = $state(null);
+	let root: HTMLUListElement | undefined = $state();
+
+	/**
+	 * Pressing a toolbar button or the ghost keeps focus where it is. Otherwise the press blurs the field being edited,
+	 * which saves it and re-renders, the layout shifts, and the click lands beside the button it was meant for.
+	 */
+	const keepFocus = (e: PointerEvent) => e.preventDefault();
+
+	function outside(e: PointerEvent) {
+		if (root && e.target instanceof Node && !root.contains(e.target)) selected = null;
+	}
 	let draft = $state('');
 	let input: HTMLInputElement | undefined = $state();
 
@@ -38,6 +57,7 @@
 	};
 
 	async function edit(f: OutputFieldDraft) {
+		if (readonly) return;
 		draft = f.label;
 		editing = f.id;
 		await tick();
@@ -94,31 +114,39 @@
 	}
 </script>
 
-<ul class="outputs" aria-label="Outputs of {stepTitle}" data-testid="output-nodes">
+<svelte:window onpointerdown={outside} />
+
+<ul class="outputs" aria-label="Outputs of {stepTitle}" data-testid="output-nodes" bind:this={root}>
 	{#each fields as f (f.id)}
-		<li class="node" data-testid="output-node" data-type={f.type}>
+		<li class="node" class:selected={selected === f.id} data-testid="output-node" data-type={f.type} onpointerdown={() => (selected = f.id)}>
 			<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
-			{#if editing === f.id}
+			{#if readonly}
+				<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
+			{:else if editing === f.id}
 				<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Output name" placeholder="Name" onkeydown={key} onblur={commit} />
 			{:else}
 				<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit output: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit(f)}>{nameOf(f)}</button>
 			{/if}
+			{#if !readonly}
 			<div class="tools" role="toolbar" aria-label="Output {nameOf(f)}">
 				{#each OUTPUT_TYPES as t (t.value)}
-					<button type="button" class="tool" aria-pressed={f.type === t.value} aria-label="{t.label} output" onclick={() => retype(f.id, t.value)}>{t.label}</button>
+					<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} output" onclick={() => retype(f.id, t.value)}>{t.label}</button>
 				{/each}
 				{#if f.type === 'list' && onforeach}
-					<button type="button" class="tool foreach" aria-label="For each item of {nameOf(f)}" title="Run steps once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
+					<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run steps once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
 				{/if}
-				<button type="button" class="tool remove" aria-label="Remove output {nameOf(f)}" onclick={() => onchange(without(f.id))}>
+				<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove output {nameOf(f)}" onclick={() => onchange(without(f.id))}>
 					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 				</button>
 			</div>
+			{/if}
 		</li>
 	{/each}
+	{#if !readonly}
 	<li class="ghost-slot">
-		<button type="button" class="ghost-node" aria-label="Add an output to {stepTitle}" onclick={add}>+</button>
+		<button type="button" class="ghost-node" onpointerdown={keepFocus} aria-label="Add an output to {stepTitle}" onclick={add}>+</button>
 	</li>
+	{/if}
 </ul>
 
 <style>
@@ -178,7 +206,14 @@
 		text-align: left;
 	}
 
-	.editable.unset {
+	/* A read-only name (IMM-3189). */
+	.text {
+		padding: 0.1rem 0.25rem;
+		overflow-wrap: anywhere;
+	}
+
+	.editable.unset,
+	.text.unset {
 		color: var(--ink-dim);
 	}
 
@@ -225,6 +260,7 @@
 		height: 0.375rem;
 	}
 
+	.node.selected .tools,
 	.node:hover .tools,
 	.node:focus-within .tools {
 		opacity: 1;

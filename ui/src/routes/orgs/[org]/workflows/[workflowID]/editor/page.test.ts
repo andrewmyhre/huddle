@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
+import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { acme } from '$lib/testing/orgFixtures';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
@@ -16,8 +18,19 @@ vi.mock('$lib/api/workflows', async (importOriginal) => {
 	return { ...actual, workflowsRegistry: vi.fn() };
 });
 
+vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowStepsRegistry: vi.fn() };
+});
+vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowLinksRegistry: vi.fn() };
+});
+
 const orgsMock = vi.mocked(listOrganizations);
 const registryMock = vi.mocked(workflowsRegistry);
+const stepsMock = vi.mocked(workflowStepsRegistry);
+const linksMock = vi.mocked(workflowLinksRegistry);
 
 const flow = { id: '11111111-1111-4111-8111-111111111111', organization_id: acme.id, name: 'Issue flow' } as Workflow;
 
@@ -25,10 +38,55 @@ function registry(get: WorkflowsRegistry['get']) {
 	registryMock.mockReturnValue({ get } as WorkflowsRegistry);
 }
 
+function step(id: string, name: string, position: number, extra: Partial<WorkflowStep> = {}): WorkflowStep {
+	return {
+		id,
+		name,
+		prompt: '',
+		position,
+		kind: 'prompt',
+		answers: [],
+		output_fields: [],
+		...extra
+	} as WorkflowStep;
+}
+function link(id: string, from: string, to: string | null): WorkflowStepLink {
+	return {
+		id,
+		from_step_id: from,
+		to_step_id: to,
+		answer_id: null
+	} as WorkflowStepLink;
+}
+
+/** The steps and links registries, holding the given graph. */
+function graph(steps: WorkflowStep[] = [], links: WorkflowStepLink[] = []) {
+	let n = 0;
+	const api = {
+		list: vi.fn().mockResolvedValue(steps),
+		create: vi.fn(async (body: { name: string; prompt?: string }) =>
+			step(`new-${++n}`, body.name, steps.length, {
+				prompt: body.prompt ?? ''
+			})
+		),
+		patch: vi.fn(async (id: string, body: object) => ({ ...steps.find((s) => s.id === id)!, ...body }) as WorkflowStep),
+		remove: vi.fn().mockResolvedValue(undefined)
+	};
+	const linksApi = {
+		list: vi.fn().mockResolvedValue({ links, validation: { ok: true, warnings: [] } }),
+		set: vi.fn(async (from: string, _a: string | null, to: string | null) => link(`link-${++n}`, from, to)),
+		remove: vi.fn().mockResolvedValue(undefined)
+	};
+	stepsMock.mockReturnValue(api as unknown as WorkflowStepsRegistry);
+	linksMock.mockReturnValue(linksApi as unknown as WorkflowLinksRegistry);
+	return { steps: api, links: linksApi };
+}
+
 describe('workflow editor page (IMM-3184)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		orgsMock.mockResolvedValue([acme]);
+		graph();
 	});
 
 	it('shows the workflow title above the graph area', async () => {
@@ -82,5 +140,144 @@ describe('workflow editor page (IMM-3184)', () => {
 		registry(vi.fn());
 		render(Page);
 		expect(await screen.findByText('There is no such organization, or you are not in it.')).toBeTruthy();
+	});
+});
+
+describe('workflow editor page: load and save (IMM-3189)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+	});
+
+	const stepTitles = () =>
+		within(screen.getByRole('list', { name: 'Workflow steps' }))
+			.getAllByTestId('flow-node')
+			.filter((s) => s.dataset.kind === 'step')
+			.map((s) => s.textContent ?? '');
+
+	async function rename(from: string, to: string) {
+		await fireEvent.click(await screen.findByRole('button', { name: `Edit title: ${from}` }));
+		const input = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(input, { target: { value: to } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+	}
+
+	it('loads a sequence of steps in link order', async () => {
+		const api = graph([step('a', 'Plan', 1), step('b', 'Build', 0)], [link('l1', 'b', 'a')]);
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Build' });
+		expect(stepTitles().map((t) => (t.includes('Build') ? 'Build' : t.includes('Plan') ? 'Plan' : t))).toEqual(['Build', 'Plan']);
+		expect(stepsMock).toHaveBeenCalledWith(acme.id, flow.id);
+		expect(linksMock).toHaveBeenCalledWith(acme.id, flow.id);
+		expect(api.steps.list).toHaveBeenCalled();
+		expect(screen.queryByRole('note')).toBeNull();
+	});
+
+	it('saves an edit a moment later and says so', async () => {
+		const api = graph([step('a', 'Plan', 0)]);
+		render(Page);
+		await rename('Plan', 'Plan it');
+		expect(api.steps.patch).not.toHaveBeenCalled();
+		await waitFor(() => expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' }), { timeout: 2000 });
+		expect((await screen.findByTestId('save-status')).textContent).toContain('Saved');
+	});
+
+	it('creates the placeholder step only once it is edited, then links a new step after it', async () => {
+		const api = graph();
+		render(Page);
+		await rename('First step', 'Plan');
+		await waitFor(
+			() =>
+				expect(api.steps.create).toHaveBeenCalledWith({
+					name: 'Plan',
+					kind: 'prompt',
+					prompt: ''
+				}),
+			{ timeout: 2000 }
+		);
+		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await waitFor(() => expect(api.links.set).toHaveBeenCalledWith('new-1', null, 'new-2'), { timeout: 2000 });
+		expect(api.steps.create).toHaveBeenCalledTimes(2);
+	});
+
+	it('saves at once when the window loses focus', async () => {
+		const api = graph([step('a', 'Plan', 0)]);
+		render(Page);
+		await rename('Plan', 'Plan it');
+		await fireEvent.blur(window);
+		expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' });
+	});
+
+	it('shows a failed save with Retry', async () => {
+		const api = graph([step('a', 'Plan', 0)]);
+		api.steps.patch.mockRejectedValueOnce(new ApiError(409, 'PATCH'));
+		render(Page);
+		await rename('Plan', 'Plan it');
+		await fireEvent.blur(window);
+		const status = await screen.findByTestId('save-status');
+		await waitFor(() => expect(status.textContent).toContain('A step with that name already exists in this workflow.'));
+		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(status.textContent).toContain('Saved'));
+		expect(api.steps.patch).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows a graph it cannot draw read-only, pointing to the classic editor, with nothing to edit', async () => {
+		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
+		const api = graph([step('a', 'Plan', 0, { output_fields: fields }), step('b', 'Build', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);
+		render(Page);
+		const note = await screen.findByRole('note');
+		expect(note.textContent).toContain("This workflow has parts the new editor can't show yet.");
+		expect(within(note).getByRole('link', { name: 'Open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		expect(stepTitles()).toHaveLength(3);
+		expect(stepTitles()[0]).toContain('Plan');
+		expect(stepTitles()[0]).toContain('Summary');
+		// No way in to edit: no buttons in the graph at all (titles, prompts, outputs, actions, ghosts, Add step).
+		const list = screen.getByRole('list', { name: 'Workflow steps' });
+		expect(within(list).queryAllByRole('button')).toEqual([]);
+		expect(screen.queryByTestId('step-actions')).toBeNull();
+		expect(screen.queryByRole('textbox')).toBeNull();
+		await fireEvent.click(screen.getByText('Plan'));
+		expect(screen.queryByRole('textbox')).toBeNull();
+		await fireEvent.blur(window);
+		expect(screen.queryByTestId('save-status')).toBeNull();
+		expect(api.steps.patch).not.toHaveBeenCalled();
+		expect(api.steps.create).not.toHaveBeenCalled();
+	});
+
+	it('shows a workflow with a grouped step read-only', async () => {
+		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
+		render(Page);
+		expect((await screen.findByRole('note')).textContent).toContain("can't show yet");
+		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
+	});
+
+	it('asks before leaving with edits not yet saved, and not once they are', async () => {
+		const api = graph([step('a', 'Plan', 0), step('b', 'Build', 1)], [link('l1', 'a', 'b')]);
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Plan' });
+		const leave = () => {
+			const e = new Event('beforeunload', { cancelable: true });
+			window.dispatchEvent(e);
+			return e.defaultPrevented;
+		};
+		expect(leave()).toBe(false);
+		// Waiting to save: leaving asks (and starts the save).
+		await rename('Plan', 'Plan it');
+		expect(leave()).toBe(true);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' });
+		expect(leave()).toBe(false);
+		// Paused on a problem: still unsaved.
+		await rename('Build', 'plan it');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
+		expect(leave()).toBe(true);
+		// Failed: still unsaved.
+		api.steps.patch.mockRejectedValueOnce(new ApiError(500, 'PATCH'));
+		await rename('plan it', 'Build it');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(within(screen.getByTestId('save-status')).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		expect(leave()).toBe(true);
 	});
 });

@@ -123,9 +123,16 @@ export function deleteStep(flow: Flow, id: string): Flow {
 	return { rows: prune(flow.rows.map((r) => ({ ...r, steps: r.steps.filter((s) => s.id !== id) }))) };
 }
 
-/** The flow with a new placeholder step as its last row. */
+/**
+ * The flow with a new placeholder step as its last row. Its title is one no
+ * other step has (New step, New step 2, ...), because the server refuses two
+ * steps of one workflow with the same name (IMM-3189).
+ */
 export function addStep(flow: Flow): Flow {
-	const step: StepNode = { id: nextId(flow, 'step'), title: 'New step', prompt: '', output: null };
+	const taken = new Set(steps(flow).map((s) => s.title.trim().toLowerCase()));
+	let title = 'New step';
+	for (let i = 2; taken.has(title.toLowerCase()); i++) title = `New step ${i}`;
+	const step: StepNode = { id: nextId(flow, 'step'), title, prompt: '', output: null };
 	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
 }
 

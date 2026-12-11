@@ -45,6 +45,19 @@ describe('output nodes (IMM-3184)', () => {
 		expect(onchange).toHaveBeenLastCalledWith([node('a', 'Blue')]);
 	});
 
+	it('keeps a tapped node\'s toolbar open (no hover on touch) until a press lands outside the outputs', async () => {
+		render(OutputNodes, { stepTitle: 'Find', fields: [node('a', 'Issues', 'list')], onchange: vi.fn(), onforeach: vi.fn() });
+		const tab = screen.getByTestId('output-node');
+		expect(tab.classList.contains('selected')).toBe(false);
+		await fireEvent.pointerDown(tab);
+		expect(tab.classList.contains('selected')).toBe(true);
+		expect(source).toMatch(/\.node\.selected \.tools,\s*\.node:hover \.tools,\s*\.node:focus-within \.tools \{[^}]*opacity: 1;/);
+		await fireEvent.pointerDown(screen.getByRole('button', { name: 'List output' }));
+		expect(tab.classList.contains('selected')).toBe(true);
+		await fireEvent.pointerDown(document.body);
+		expect(tab.classList.contains('selected')).toBe(false);
+	});
+
 	it('offers For each on a list output only', async () => {
 		const onforeach = vi.fn();
 		render(OutputNodes, { stepTitle: 'Find', fields: [node('a', 'Issues', 'list'), node('b', 'Count', 'number')], onchange: vi.fn(), onforeach });
