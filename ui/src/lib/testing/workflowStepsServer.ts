@@ -34,6 +34,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * steps.<slug>.<path>, at most 500 characters, empty a draft) and `concurrency` other than 1 (1 to 4). A patch may not
  * send null for input_map or concurrency; null call_workflow_id or list_path clears it. Step names are unique ignoring
  * case (409).
+ *
+ * Loops (IMM-3194): a link may go back to an earlier step or to its own step, as on the server; an answer link is that
+ * answer's own output, End included, and removing the answer removes its links.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -165,6 +168,8 @@ export function workflowStepsServer(
 			const step = settle(cur, body);
 			if (body.group_id !== undefined) step.group_id = body.group_id;
 			steps.set(id, step);
+			// IMM-3194: removing an answer removes the links that name it (ON DELETE CASCADE, 000082).
+			links = links.filter((l) => l.from_step_id !== id || !l.answer_id || (step.answers ?? []).some((a) => a.id === l.answer_id));
 			if (body.position !== undefined) {
 				const rest = ordered().filter((s) => s.id !== id);
 				renumber([...rest.slice(0, body.position), step, ...rest.slice(body.position)]);
