@@ -1,40 +1,60 @@
 import { ApiError } from '$lib/api';
 import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField } from '$lib/api/outputFields';
+import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { steps as flowSteps, type Flow, type Outcome, type OutputType, type StepNode } from './flow';
+import { modeOf, steps as flowSteps, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
- * in order and links between their outputs; the editor keeps rows. For now the
- * editor draws and saves only a plain sequence: prompt steps, each step's Any
- * output linked to the next one. A step's named outcomes are its declared
- * answers, each with its own fields (IMM-3197); the answers have no links of
- * their own, so every outcome follows Any to the next row. The last step's Any
- * is left unlinked, which the server treats as the end of the run (an explicit
- * End link found there on load is kept: it means the same).
+ * in order and links between their outputs; the editor keeps rows. A plain row
+ * is a prompt step whose Any output links to the next row. A step's named
+ * outcomes are its declared answers, each with its own fields (IMM-3197); the
+ * answers have no links of their own, so every outcome follows Any. The last
+ * row's Any is left unlinked, which the server treats as the end of the run (an
+ * explicit End link found there on load is kept: it means the same).
+ *
+ * A group row (IMM-3190) is a server step group (`workflow_step_groups`) whose
+ * members carry its `group_id`, so a load can tell it from plain rows:
+ * - sequential: members chained left to right by Any; the row before links to
+ *   the first, the last links to the row after;
+ * - parallel: the row before splits its Any to every member, each member's Any
+ *   goes to a hidden `join` step the editor owns (after the members, in no
+ *   group), and the join's Any goes to the row after. A run starts at the step
+ *   at position 0, so a parallel group as the first row gets a second hidden
+ *   join at position 0 as its start: a join outside any split passes through at
+ *   once (ADR 0005 4.3 rule 4) and its Any splits to the members.
+ * Hidden steps are keyed in `Ids.steps` as `join:<row id>` and `start:<row id>`
+ * and named `Join: <group label>` and `Start: <group label>` (with a number when
+ * a step already has that name).
  *
  * The pure parts: `fromServer` (server state to a flow, or a read-only flow
- * when it is not a sequence) and `planSave` (a flow and the last saved state to
- * a list of operations). `applyPlan` runs the operations, keeping the saved
- * state and the id maps up to date after each one, so a failure part way leaves
- * them true to the server and a retry plans only what is left.
+ * when it is not one the editor builds) and `planSave` (a flow and the last
+ * saved state to a list of operations). `applyPlan` runs the operations,
+ * keeping the saved state and the id maps up to date after each one, so a
+ * failure part way leaves them true to the server and a retry plans only what
+ * is left.
  */
 
 /** What the server holds, as last read or written: steps in order, and every link. */
 export interface Saved {
 	steps: WorkflowStep[];
 	links: WorkflowStepLink[];
+	/** The workflow's step groups (IMM-3190); absent is none. */
+	groups?: WorkflowGroup[];
 }
 
 /**
  * Editor step id to server step id, output tab id to its saved field name (kept once saved: later steps read it), and
  * named outcome id to its server answer id (IMM-3197: kept across renames, so links and conditions stay with it).
+ * A parallel group's hidden join steps are in `steps` under `join:<row id>` and `start:<row id>` (IMM-3190).
  */
 export interface Ids {
 	steps: Map<string, string>;
 	fields: Map<string, string>;
 	answers: Map<string, string>;
+	/** Group row id to its server step group id (IMM-3190). */
+	groups: Map<string, string>;
 }
 
 const FROM_SERVER: Partial<Record<OutputField['type'], OutputType>> = {
@@ -139,39 +159,122 @@ function resumable(s: WorkflowStep, journal: Journal | undefined): Record<string
 	return names.every((n) => labels.has(entry[n].toLowerCase())) ? entry : null;
 }
 
-/**
- * The steps in the order the new editor draws them, or null when the graph is
- * not a plain sequence: every step a prompt step whose answers and fields fit
- * the editor's outcomes, outputs it can show and no visual group, and Any links
- * that walk from the first step (by position) through every step once, with no
- * split, join or loop. An answer with links of its own (a branch) is not drawn
- * yet (IMM-3197). A step half way to named outcomes fits when the journal has a matching entry for it.
- */
-export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal): WorkflowStep[] | null {
-	const ordered = [...steps].sort((a, b) => a.position - b.position);
-	// A step in a visual group (group_id) is not drawn by the new editor yet, so it is read-only too (IMM-3189).
-	const plain = (s: WorkflowStep) =>
-		kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]) && !s.group_id;
-	if (!ordered.every(plain)) return null;
-	const byId = new Map(ordered.map((s) => [s.id, s]));
-	const next = new Map<string, string | null>();
-	for (const l of links) {
-		if (l.answer_id || !byId.has(l.from_step_id) || next.has(l.from_step_id)) return null;
-		next.set(l.from_step_id, l.to_step_id);
-	}
-	const chain: WorkflowStep[] = [];
-	for (let at: string | null = ordered[0]?.id ?? null; at !== null; at = next.get(at) ?? null) {
-		const s = byId.get(at);
-		if (!s || chain.includes(s)) return null;
-		chain.push(s);
-	}
-	return chain.length === ordered.length ? chain : null;
+/** A parallel group's hidden join, and the hidden start of one that is the first row, by row id (IMM-3190). */
+export const joinKey = (rowId: string) => `join:${rowId}`;
+export const startKey = (rowId: string) => `start:${rowId}`;
+const isHiddenKey = (id: string) => id.startsWith('join:') || id.startsWith('start:');
+
+/** One row as loaded (IMM-3190): its steps in order, and for a group its server group, mode and hidden steps. */
+export interface LoadedRow {
+	steps: WorkflowStep[];
+	group?: string;
+	mode?: GroupMode;
+	join?: WorkflowStep;
+	start?: WorkflowStep;
 }
 
 /**
- * The flow for what the server holds. `editable` is false when it is not a
- * plain sequence: the flow then shows its steps in position order, with the
- * outputs it can show, for reading only.
+ * The rows the new editor draws, or null when the graph is not one it builds. Every visible step is a prompt step
+ * whose answers and fields fit the editor's outcomes and outputs it can show (a step half way to named outcomes fits
+ * when the journal has a matching entry for it, IMM-3197); no answer has links of its own. From the first step by
+ * position, Any links walk through every step once (IMM-3190):
+ * - a step in no group is a plain row, followed by its Any targets;
+ * - one step in a group of 2 or more is a sequential group: the members chained by Any, in that order;
+ * - several targets at once are a parallel group: exactly the members of one group, each linked only to the same join
+ *   step (in no group), followed by the join's targets. A join at position 0 splitting to such a group is its start.
+ * A group of one, a group around steps that are not one row, a join no group owns, a split or join anywhere else, a
+ * loop or a step left out is read-only.
+ */
+export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal): LoadedRow[] | null {
+	const ordered = [...steps].sort((a, b) => a.position - b.position);
+	const shown = (s: WorkflowStep) => kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
+	const hidden = (s: WorkflowStep) => kindOf(s) === 'join' && !s.group_id;
+	if (!ordered.every((s) => shown(s) || hidden(s))) return null;
+	const byId = new Map(ordered.map((s) => [s.id, s]));
+	const next = new Map<string, WorkflowStep[]>();
+	const ends = new Set<string>();
+	for (const l of links) {
+		if (l.answer_id || !byId.has(l.from_step_id)) return null;
+		if (l.to_step_id === null) {
+			ends.add(l.from_step_id);
+			continue;
+		}
+		const to = byId.get(l.to_step_id);
+		if (!to) return null;
+		next.set(l.from_step_id, [...(next.get(l.from_step_id) ?? []), to]);
+	}
+	// An End link means the same as none, and never shares an output with a step link.
+	for (const id of ends) if (next.has(id)) return null;
+	const targets = (s: WorkflowStep) => [...(next.get(s.id) ?? [])].sort((a, b) => a.position - b.position);
+	const members = (g: string) => ordered.filter((s) => s.group_id === g);
+	const seen = new Set<string>();
+	const visit = (s: WorkflowStep) => {
+		if (seen.has(s.id)) return false;
+		seen.add(s.id);
+		return true;
+	};
+
+	const rows: LoadedRow[] = [];
+	const first = ordered[0];
+	if (!first) return rows;
+	let start: WorkflowStep | undefined;
+	let entries = [first];
+	if (kindOf(first) === 'join') {
+		start = first;
+		visit(first);
+		entries = targets(first);
+		if (entries.length < 2) return null;
+	}
+	while (entries.length > 0) {
+		const head = entries[0];
+		if (entries.length === 1 && !head.group_id) {
+			if (kindOf(head) !== 'prompt' || !visit(head)) return null;
+			rows.push({ steps: [head] });
+			entries = targets(head);
+			continue;
+		}
+		const g = head.group_id;
+		if (!g || rows.some((r) => r.group === g)) return null;
+		const group = members(g);
+		if (group.length < 2) return null;
+		if (entries.length === 1) {
+			// Sequential: the members one after another, each linked only to the next.
+			const chain: WorkflowStep[] = [];
+			for (let at: WorkflowStep | undefined = head; ; ) {
+				if (!at || at.group_id !== g || !visit(at)) return null;
+				chain.push(at);
+				if (chain.length === group.length) break;
+				const t = targets(at);
+				at = t.length === 1 ? t[0] : undefined;
+			}
+			rows.push({ steps: chain, group: g, mode: 'sequential' });
+			entries = targets(chain[chain.length - 1]);
+			continue;
+		}
+		// Parallel: the split reaches exactly the group's members, and each goes only to one shared join.
+		if (entries.length !== group.length || entries.some((e) => e.group_id !== g)) return null;
+		let join: WorkflowStep | undefined;
+		for (const m of group) {
+			const t = targets(m);
+			if (!visit(m) || t.length !== 1 || kindOf(t[0]) !== 'join' || (join && t[0] !== join)) return null;
+			join = t[0];
+		}
+		if (!join || !visit(join)) return null;
+		rows.push({ steps: group, group: g, mode: 'parallel', join, ...(start && rows.length === 0 ? { start } : {}) });
+		entries = targets(join);
+	}
+	return seen.size === ordered.length ? rows : null;
+}
+
+/** The visible steps in the order the new editor draws them, or null when it cannot draw them (see rowsOf). */
+export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal): WorkflowStep[] | null {
+	return rowsOf(steps, links, journal)?.flatMap((r) => r.steps) ?? null;
+}
+
+/**
+ * The flow for what the server holds. `editable` is false when it is not one
+ * the editor builds: the flow then shows its steps in position order, one to a
+ * row, with the outputs it can show, for reading only.
  *
  * `resumed` are the server ids of steps loaded from their journal entry (IMM-3197): half way to named outcomes, with
  * the second write still to do, so the flow is unsaved as loaded. Other entries are stale or unmatched.
@@ -181,11 +284,12 @@ export function fromServer(
 	links: WorkflowStepLink[],
 	journal?: Journal
 ): { flow: Flow; ids: Ids; editable: boolean; resumed: string[] } {
-	const chain = chainOf(steps, links, journal);
-	const shown = chain ?? [...steps].sort((a, b) => a.position - b.position);
-	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
+	const loaded = rowsOf(steps, links, journal);
+	const editable = loaded !== null;
+	const shown: LoadedRow[] = loaded ?? [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] }));
+	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	const resumed: string[] = [];
-	const rows = shown.map((s, i) => {
+	const node = (s: WorkflowStep): StepNode => {
 		ids.steps.set(s.id, s.id);
 		const drafts = (fs: OutputField[]) =>
 			fs
@@ -196,7 +300,7 @@ export function fromServer(
 					return { id, label: f.label, type: FROM_SERVER[f.type]! };
 				});
 		let outcomes: Outcome[];
-		const entry = chain !== null && !outcomesFit(s) ? resumable(s, journal) : null;
+		const entry = editable && !outcomesFit(s) ? resumable(s, journal) : null;
 		if (entry) resumed.push(s.id);
 		if (answersOf(s).length > 0 && (outcomesFit(s) || entry)) {
 			// Its answers as named outcomes in order, each with its own fields (IMM-3197): by answer_id, or by the
@@ -212,10 +316,17 @@ export function fromServer(
 			const output = drafts(fieldsOf(s));
 			outcomes = output.length > 0 ? [{ id: `saved-${s.id}-outcome`, label: null, fields: output }] : [];
 		}
-		const step: StepNode = { id: s.id, title: s.name, prompt: s.prompt ?? '', outcomes };
-		return { id: `row-${i + 1}`, steps: [step] };
+		return { id: s.id, title: s.name, prompt: s.prompt ?? '', outcomes };
+	};
+	const rows = shown.map((r, i): Row => {
+		const id = `row-${i + 1}`;
+		// IMM-3190: the row's server group and hidden joins, so a save keeps them.
+		if (r.group) ids.groups.set(id, r.group);
+		if (r.join) ids.steps.set(joinKey(id), r.join.id);
+		if (r.start) ids.steps.set(startKey(id), r.start.id);
+		return { id, steps: r.steps.map(node), ...(r.mode ? { mode: r.mode } : {}) };
 	});
-	return { flow: { rows }, ids, editable: chain !== null, resumed };
+	return { flow: { rows }, ids, editable, resumed };
 }
 
 /**
@@ -238,7 +349,8 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
  */
 export function forgetGone(flow: Flow, ids: Ids): void {
 	const present = new Set(flowSteps(flow).map((s) => s.id));
-	for (const k of [...ids.steps.keys()]) if (!present.has(k)) ids.steps.delete(k);
+	// A hidden join is kept (IMM-3190): it has nothing of its own, so a row that reuses its key may reuse it too.
+	for (const k of [...ids.steps.keys()]) if (!present.has(k) && !isHiddenKey(k)) ids.steps.delete(k);
 }
 
 type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers'>>;
@@ -259,7 +371,12 @@ type Patch = {
 	journal?: Record<string, string>;
 };
 
-/** One write. Steps are named by editor id (a step created earlier in the same plan has no server id until then). */
+/**
+ * One write. Steps are named by editor id (a step created earlier in the same plan has no server id until then). A
+ * `link` with `add` adds one more target to the step's Any (a parallel split); without, it replaces Any's links. A
+ * `group` creates a group row's server group, `member` puts a step in a row's group (null: in none), and `ungroup`
+ * removes a group, its steps staying in no group (IMM-3190).
+ */
 export type Op =
 	| { op: 'remove'; serverId: string }
 	| {
@@ -270,12 +387,18 @@ export type Op =
 	  }
 	| Patch
 	| { op: 'move'; stepId: string; position: number }
-	| { op: 'link'; stepId: string; to: string }
-	| { op: 'unlink'; linkId: string };
+	| { op: 'link'; stepId: string; to: string; add?: true }
+	| { op: 'unlink'; linkId: string }
+	| { op: 'group'; rowId: string; label: string }
+	| { op: 'ungroup'; groupId: string }
+	| { op: 'member'; stepId: string; rowId: string | null };
 
 export type Plan = { ops: Op[] } | { problem: string };
 
-export const GROUPS_NOT_SAVED = "Groups and for-each aren't saved yet";
+export const GROUPS_NOT_SAVED = "For-each isn't saved yet";
+
+/** The server's cap on one output's links (IMM-3190), so on a parallel group's steps. */
+const MAX_BRANCHES = 10;
 
 const MAX_ANSWER = 50;
 /** The server's cap on a step's answers (IMM-3197), so on its named outcomes. */
@@ -371,14 +494,26 @@ const sameFields = (a: OutputField[], b: OutputField[]) => {
 	return norm(a) === norm(b);
 };
 
+/** A step the save writes, in server order: a row's step, or a parallel group's hidden join or start (IMM-3190). */
+interface Item {
+	id: string;
+	kind: 'step' | 'join' | 'start';
+	node?: StepNode;
+	row: Row;
+}
+
+const isGroup = (r: Row) => r.steps.length > 1;
+const isParallel = (r: Row) => isGroup(r) && modeOf(r) === 'parallel';
+const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').trimEnd();
+
 /**
  * The writes that make the server hold the flow: removes, field changes,
- * creates, moves, then links, in that order (a removed step frees its name
- * before another takes it, and a create appends, so moves come after). Or a
- * problem to show instead, when the flow cannot be saved as it is.
+ * creates, groups, moves, then links, in that order (a removed step frees its
+ * name before another takes it, and a create appends, so moves come after). Or
+ * a problem to show instead, when the flow cannot be saved as it is.
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
-	if (flow.rows.some((r) => r.forEach || r.steps.length > 1)) return { problem: GROUPS_NOT_SAVED };
+	if (flow.rows.some((r) => r.forEach)) return { problem: GROUPS_NOT_SAVED };
 	const order = flowSteps(flow);
 	const seen = new Map<string, string>();
 	for (const s of order) {
@@ -388,18 +523,91 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		if (seen.has(key)) return { problem: `Two steps are called “${name}”. Rename one to save.` };
 		seen.set(key, name);
 	}
+	// IMM-3190: the row before a parallel group links to every one of its steps, and an output holds at most 10 links.
+	if (flow.rows.some((r) => isParallel(r) && r.steps.length > MAX_BRANCHES)) return { problem: `A parallel group runs at most ${MAX_BRANCHES} steps. Move one out to save.` };
 
 	const byServerId = new Map(saved.steps.map((s) => [s.id, s]));
-	const kept = new Set(order.map((s) => ids.steps.get(s.id)).filter((id): id is string => id !== undefined && byServerId.has(id)));
+
+	// Groups (IMM-3190): a group row keeps its server group while it has one; a group the editor owned whose row is no
+	// longer a group is removed (its steps stay, in no group); a new group row gets a new group.
+	const savedGroups = saved.groups ?? [];
+	const groupIds = new Set([...savedGroups.map((g) => g.id), ...saved.steps.flatMap((s) => (s.group_id ? [s.group_id] : []))]);
+	const rowGroup = new Map<string, string>();
+	for (const r of flow.rows.filter(isGroup)) {
+		const g = ids.groups.get(r.id);
+		if (g && groupIds.has(g) && ![...rowGroup.values()].includes(g)) rowGroup.set(r.id, g);
+	}
+	const keptGroups = new Set(rowGroup.values());
+	const dropped = new Set([...ids.groups.values()].filter((g) => groupIds.has(g) && !keptGroups.has(g)));
+	const ungroups: Op[] = [...dropped].map((groupId) => ({ op: 'ungroup', groupId }));
+	const labels = new Set(savedGroups.map((g) => g.label.toLowerCase()));
+	const labelOf = new Map<string, string>();
+	const newGroups: Op[] = [];
+	for (const r of flow.rows.filter(isGroup)) {
+		const g = rowGroup.get(r.id);
+		if (g) {
+			labelOf.set(r.id, savedGroups.find((x) => x.id === g)?.label ?? 'Group');
+			continue;
+		}
+		let n = 1;
+		while (labels.has(`group ${n}`)) n++;
+		const label = `Group ${n}`;
+		labels.add(label.toLowerCase());
+		labelOf.set(r.id, label);
+		newGroups.push({ op: 'group', rowId: r.id, label });
+	}
+
+	// Every step the server holds, in order: a parallel group's members, then its join (and its start before them when it is the first row).
+	const items: Item[] = [];
+	flow.rows.forEach((r, i) => {
+		if (isParallel(r) && i === 0) items.push({ id: startKey(r.id), kind: 'start', row: r });
+		for (const s of r.steps) items.push({ id: s.id, kind: 'step', node: s, row: r });
+		if (isParallel(r)) items.push({ id: joinKey(r.id), kind: 'join', row: r });
+	});
+	const serverOf = (id: string) => {
+		const sid = ids.steps.get(id);
+		return sid === undefined ? undefined : byServerId.get(sid);
+	};
+	// A hidden step keeps its name unless a step takes it; else Join: <group label> (or Start:), numbered when taken.
+	const hidden = items.filter((it) => it.kind !== 'step');
+	const names = new Map<string, string>();
+	const taken = new Set(seen.keys());
+	for (const h of hidden) {
+		const before = serverOf(h.id);
+		if (before && !taken.has(before.name.toLowerCase())) {
+			names.set(h.id, before.name);
+			taken.add(before.name.toLowerCase());
+		}
+	}
+	for (const h of hidden) {
+		if (names.has(h.id)) continue;
+		const prefix = h.kind === 'join' ? 'Join: ' : 'Start: ';
+		const base = prefix + cut(labelOf.get(h.row.id) ?? 'Group', MAX_STEP_NAME - runes(prefix) - 4);
+		let name = base;
+		for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+		names.set(h.id, name);
+		taken.add(name.toLowerCase());
+	}
+	for (const name of names.values()) seen.set(name.toLowerCase(), name);
+
+	const kept = new Set(items.map((it) => ids.steps.get(it.id)).filter((id): id is string => id !== undefined && byServerId.has(id)));
 	const removes: Op[] = saved.steps.filter((s) => !kept.has(s.id)).map((s) => ({ op: 'remove', serverId: s.id }));
 	const patches: Patch[] = [];
 	const creates: Op[] = [];
 	// Writes that wait for an earlier one (IMM-3197): a created step's answers, and fields naming a new answer.
 	const after: Patch[] = [];
 
-	for (const s of order) {
-		const serverId = ids.steps.get(s.id);
+	for (const it of items) {
+		const serverId = ids.steps.get(it.id);
 		const before = serverId ? byServerId.get(serverId) : undefined;
+		if (!it.node) {
+			// A hidden join (IMM-3190): only a name, and the kind on create.
+			const name = names.get(it.id)!;
+			if (!before) creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join' }, fieldNames: [] });
+			else if (name !== before.name) patches.push({ op: 'patch', stepId: it.id, body: { name }, fieldNames: [] });
+			continue;
+		}
+		const s = it.node;
 		const out = outputOf(s, before, ids);
 		if ('problem' in out) return out;
 		const name = s.title.trim();
@@ -449,34 +657,75 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		if (split) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
 	}
 
+	// Membership (IMM-3190): a group row's steps in its group, every other step in none. A step of a group being removed is in none.
+	const members: Op[] = [];
+	for (const it of items) {
+		const before = serverOf(it.id);
+		const had = before?.group_id && !dropped.has(before.group_id) ? before.group_id : null;
+		const rowId = it.kind === 'step' && isGroup(it.row) ? it.row.id : null;
+		const same = rowId === null ? had === null : rowGroup.get(rowId) !== undefined && had === rowGroup.get(rowId);
+		if (!same) members.push({ op: 'member', stepId: it.id, rowId });
+	}
+
 	// The server's order once the removes and creates are done (a create appends), moved step by step into the flow's.
-	const toEditor = new Map(order.flatMap((s) => (ids.steps.has(s.id) ? [[ids.steps.get(s.id)!, s.id] as const] : [])));
+	const toEditor = new Map(items.flatMap((it) => (ids.steps.has(it.id) ? [[ids.steps.get(it.id)!, it.id] as const] : [])));
 	const current = saved.steps.filter((s) => kept.has(s.id)).map((s) => toEditor.get(s.id)!);
 	current.push(...creates.map((c) => (c as Extract<Op, { op: 'create' }>).stepId));
 	const moves: Op[] = [];
-	order.forEach((s, i) => {
-		if (current[i] === s.id) return;
-		current.splice(current.indexOf(s.id), 1);
-		current.splice(i, 0, s.id);
-		moves.push({ op: 'move', stepId: s.id, position: i });
+	items.forEach((it, i) => {
+		if (current[i] === it.id) return;
+		current.splice(current.indexOf(it.id), 1);
+		current.splice(i, 0, it.id);
+		moves.push({ op: 'move', stepId: it.id, position: i });
 	});
 
-	// Each step's Any goes to the next row's step; the last one's is left unlinked (an End link there stays: it means the same).
+	// Where each step's Any goes (IMM-3190): a row's exit (a plain step, a sequential group's last step, a parallel
+	// group's join) to the next row's entries (its step, its first step, or every step of a parallel group); inside a
+	// sequential group each step to the next; in a parallel group each step to the join, and a start to every step.
+	const entriesOf = (r: Row) => (isParallel(r) ? r.steps.map((s) => s.id) : [r.steps[0].id]);
+	const exitOf = (r: Row) => (isParallel(r) ? joinKey(r.id) : r.steps[r.steps.length - 1].id);
+	const want = new Map<string, string[]>();
+	flow.rows.forEach((r, i) => {
+		if (isParallel(r)) {
+			if (i === 0) want.set(startKey(r.id), entriesOf(r));
+			for (const s of r.steps) want.set(s.id, [joinKey(r.id)]);
+		} else r.steps.slice(0, -1).forEach((s, k) => want.set(s.id, [r.steps[k + 1].id]));
+		want.set(exitOf(r), i + 1 < flow.rows.length ? entriesOf(flow.rows[i + 1]) : []);
+	});
+
+	// Each output changes only where it differs: an unlinked last exit (an End link there stays: it means the same),
+	// links added to or removed from a split that keeps some, or the first target set (replacing the rest) and the others added.
 	const anyLinks = saved.links.filter((l) => l.answer_id === null && kept.has(l.from_step_id) && (l.to_step_id === null || kept.has(l.to_step_id)));
+	const keptId = (id: string) => {
+		const sid = ids.steps.get(id);
+		return sid !== undefined && kept.has(sid) ? sid : undefined;
+	};
 	const links: Op[] = [];
-	order.forEach((s, i) => {
-		const serverId = ids.steps.get(s.id);
-		const from = serverId && kept.has(serverId) ? anyLinks.filter((l) => l.from_step_id === serverId) : [];
-		const next = order[i + 1];
-		if (next) {
-			const to = ids.steps.get(next.id);
-			if (!(from.length === 1 && to !== undefined && from[0].to_step_id === to)) links.push({ op: 'link', stepId: s.id, to: next.id });
-		} else {
+	for (const it of items) {
+		const serverId = keptId(it.id);
+		const from = serverId ? anyLinks.filter((l) => l.from_step_id === serverId) : [];
+		const to = want.get(it.id) ?? [];
+		if (to.length === 0) {
 			for (const l of from) if (l.to_step_id !== null) links.push({ op: 'unlink', linkId: l.id });
+			continue;
 		}
-	});
+		const targets = new Set(to.map(keptId));
+		const have = new Set(from.map((l) => l.to_step_id));
+		const extra = from.filter((l) => l.to_step_id === null || !targets.has(l.to_step_id));
+		const missing = to.filter((id) => {
+			const sid = keptId(id);
+			return sid === undefined || !have.has(sid);
+		});
+		if (extra.length === 0 && missing.length === 0) continue;
+		if (extra.length === from.length || have.has(null)) {
+			to.forEach((id, k) => links.push(k === 0 ? { op: 'link', stepId: it.id, to: id } : { op: 'link', stepId: it.id, to: id, add: true }));
+			continue;
+		}
+		for (const l of extra) links.push({ op: 'unlink', linkId: l.id });
+		for (const id of missing) links.push({ op: 'link', stepId: it.id, to: id, add: true });
+	}
 
-	return { ops: [...removes, ...renameOrder(patches, saved, kept, ids, seen), ...creates, ...after, ...moves, ...links] };
+	return { ops: [...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...creates, ...after, ...newGroups, ...members, ...moves, ...links] };
 }
 
 const MAX_STEP_NAME = 100;
@@ -556,6 +805,7 @@ const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
  * stops at the first failure with a SaveFailed in the person's words. A remove
  * of something already gone counts as done. With a journal, a patch's entry is
  * written before it, and a step's entry goes once its fields are written (IMM-3197).
+ * A plan with group writes needs `groupsApi` (IMM-3190).
  */
 export async function applyPlan(
 	ops: Op[],
@@ -563,7 +813,8 @@ export async function applyPlan(
 	ids: Ids,
 	stepsApi: WorkflowStepsRegistry,
 	linksApi: WorkflowLinksRegistry,
-	journal?: SaveJournal
+	journal?: SaveJournal,
+	groupsApi?: WorkflowGroupsRegistry
 ): Promise<void> {
 	const serverId = (stepId: string) => {
 		const id = ids.steps.get(stepId);
@@ -616,8 +867,34 @@ export async function applyPlan(
 				}
 				case 'link': {
 					const from = serverId(o.stepId);
-					const link = await linksApi.set(from, null, serverId(o.to));
-					saved.links = [...saved.links.filter((l) => !(l.from_step_id === from && l.answer_id === null)), link];
+					// IMM-3190: an added target joins Any's links; otherwise the link replaces them.
+					const link = o.add ? await linksApi.set(from, null, serverId(o.to), true) : await linksApi.set(from, null, serverId(o.to));
+					saved.links = [...saved.links.filter((l) => o.add || !(l.from_step_id === from && l.answer_id === null)), link];
+					break;
+				}
+				case 'group': {
+					if (!groupsApi) throw new SaveFailed('Something went wrong. Please try again.');
+					const group = await groupsApi.create({ label: o.label });
+					saved.groups = [...(saved.groups ?? []), group];
+					ids.groups.set(o.rowId, group.id);
+					break;
+				}
+				case 'ungroup':
+					if (!groupsApi) throw new SaveFailed('Something went wrong. Please try again.');
+					try {
+						await groupsApi.remove(o.groupId);
+					} catch (e) {
+						if (!gone(e)) throw e;
+					}
+					// The server keeps the group's steps, in no group.
+					saved.groups = (saved.groups ?? []).filter((g) => g.id !== o.groupId);
+					saved.steps = saved.steps.map((s) => (s.group_id === o.groupId ? { ...s, group_id: null } : s));
+					for (const [k, v] of ids.groups) if (v === o.groupId) ids.groups.delete(k);
+					break;
+				case 'member': {
+					const group = o.rowId === null ? null : ids.groups.get(o.rowId);
+					if (group === undefined) throw new SaveFailed('Something went wrong. Please try again.');
+					replace(await stepsApi.patch(serverId(o.stepId), { group_id: group }));
 					break;
 				}
 				case 'unlink':
@@ -631,7 +908,9 @@ export async function applyPlan(
 			}
 		} catch (e) {
 			if (e instanceof SaveFailed) throw e;
-			throw new SaveFailed(o.op === 'link' || o.op === 'unlink' ? workflowLinkErrorText(e) : workflowStepErrorText(e));
+			throw new SaveFailed(
+				o.op === 'link' || o.op === 'unlink' ? workflowLinkErrorText(e) : o.op === 'group' || o.op === 'ungroup' ? workflowGroupErrorText(e) : workflowStepErrorText(e)
+			);
 		}
 	}
 }

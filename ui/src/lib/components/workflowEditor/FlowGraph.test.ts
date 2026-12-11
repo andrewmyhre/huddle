@@ -21,10 +21,9 @@ describe('group controls (IMM-3184)', () => {
 		expect(group.querySelectorAll('.fork')).toHaveLength(2);
 		expect(group.querySelectorAll('.join')).toHaveLength(2);
 		expect(screen.getByRole('button', { name: 'Parallel' }).getAttribute('aria-pressed')).toBe('true');
-		const rule = screen.getByRole('combobox', { name: /Continue when/ }) as HTMLSelectElement;
-		expect(rule.value).toBe('all_succeed');
-		await fireEvent.change(rule, { target: { value: 'first' } });
-		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { waitFor: 'first' });
+		// Decision 2A (IMM-3190): only All succeed, as plain text, until IMM-3193.
+		expect(screen.queryByRole('combobox', { name: /Continue when/ })).toBeNull();
+		expect(group.textContent).toContain('Continue when all succeed');
 		await fireEvent.click(screen.getByRole('button', { name: 'Sequential' }));
 		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { mode: 'sequential' });
 	});
@@ -33,7 +32,7 @@ describe('group controls (IMM-3184)', () => {
 		setup(flow('sequential'));
 		const group = screen.getByRole('listitem', { name: 'Sequential group of 2 steps' });
 		expect(group.querySelector('.fork, .join')).toBeNull();
-		expect(screen.queryByRole('combobox', { name: /Continue when/ })).toBeNull();
+		expect(group.textContent).not.toContain('Continue when');
 		expect(screen.getByRole('button', { name: 'Sequential' }).getAttribute('aria-pressed')).toBe('true');
 	});
 
@@ -61,8 +60,9 @@ describe('for-each containers (IMM-3184)', () => {
 		expect(fe.textContent).toContain('For each');
 		await fireEvent.change(screen.getByRole('combobox', { name: 'Items at a time' }), { target: { value: '3' } });
 		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { stepId: 'q', fieldId: 'issues', concurrency: 3 } });
-		const rule = screen.getByRole('combobox', { name: /Continue when/ }) as HTMLSelectElement;
-		expect([...rule.options].map((o) => o.value)).toEqual(['all_succeed', 'all_finish']);
+		// Decision 2A (IMM-3190): the engine stops at a failed item and fails, so only All succeed shows.
+		expect(screen.queryByRole('combobox', { name: /Continue when/ })).toBeNull();
+		expect(fe.textContent).toContain('Continue when all succeed');
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove for each over Issues' }));
 		expect(onremoveforeach).toHaveBeenCalledWith('row-2');
 	});

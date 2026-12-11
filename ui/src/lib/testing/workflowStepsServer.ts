@@ -2,6 +2,7 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
+import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 
 type Body = Partial<StepFields> & { position?: number; group_id?: string | null };
 
@@ -13,14 +14,36 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * the list as sent and answer labels unique ignoring case. As strict as the server on the rest too: at most 20 answers
  * and 20 fields, a label of 1 to 50 characters with no NUL, answer ids that are uuids and not listed twice; answer ids
  * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail.
+ *
+ * IMM-3190: links, join steps and groups as the server holds them (server/workflow_links.go, workflow_groups.go,
+ * workflow_steps.go): step names unique ignoring case (409); a kind fixed at create, a join with no prompt, answers or
+ * fields (422); a position in 0 to n-1; a link's ends of this workflow and its answer of the from step (422); `add`
+ * adds a target (409 if linked already, 422 past 10 links or for End beside step links), otherwise the link replaces
+ * the output's; a group label of 1 to 100 characters trimmed with no NUL, at most 50 groups; `group_id` a group of
+ * this workflow (422) or null; deleting a group keeps its steps, in no group.
  */
-export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: WorkflowStepLink[] = []) {
+export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: WorkflowStepLink[] = [], initialGroups: WorkflowGroup[] = []) {
 	const steps = new Map<string, WorkflowStep>(initial.map((s) => [s.id, clone(s)]));
 	let links = initialLinks.map(clone);
+	let groups = initialGroups.map(clone);
 	let n = 0;
 	const calls: [string, ...unknown[]][] = [];
 	let failing: ApiError | null = null;
 	const refuse = (detail: string) => new ApiError(422, 'PATCH', { detail } as ConstructorParameters<typeof ApiError>[2]);
+	const conflict = (detail: string) => new ApiError(409, 'POST', { detail } as ConstructorParameters<typeof ApiError>[2]);
+	/** A step name the server takes: 1 to 100 characters trimmed, no other step's ignoring case (IMM-3190). */
+	const checkName = (name: string, self?: string) => {
+		const n = name.trim();
+		if (n === '' || Array.from(n).length > 100) throw refuse('name must be 1 to 100 characters');
+		if ([...steps.values()].some((s) => s.id !== self && s.name.toLowerCase() === n.toLowerCase())) throw conflict('a step with that name already exists in this workflow');
+	};
+	/** A join step has only Any: no prompt, answers or fields (IMM-3190). */
+	const checkKind = (s: WorkflowStep) => {
+		if (s.kind !== 'join') return;
+		if ((s.prompt ?? '') !== '') throw refuse('a join step has no prompt');
+		if ((s.answers ?? []).length > 0) throw refuse('a join step has no answers: it has only the implicit Any output');
+		if ((s.output_fields ?? []).length > 0) throw refuse('a join step has no output_fields');
+	};
 	const write = (call: [string, ...unknown[]]) => {
 		calls.push(clone(call));
 		if (failing) {
@@ -84,16 +107,24 @@ export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: 
 			write(['create', body]);
 			if ((body.output_fields ?? []).some((f) => f.answer_id)) throw refuse('a new step has no answers to name');
 			if ((body.answers ?? []).some((a) => a.id)) throw refuse('a new step has no answer ids');
+			checkName(body.name);
 			const blank = { id: `s${++n}`, name: body.name, prompt: '', position: steps.size, kind: body.kind ?? 'prompt', answers: [], output_fields: [] } as unknown as WorkflowStep;
 			const step = settle(blank, body);
+			checkKind(step);
 			steps.set(step.id, step);
 			return clone(step);
 		},
-		async patch(id, body) {
+		async patch(id, body: Body) {
 			write(['patch', id, body]);
 			const cur = steps.get(id);
 			if (!cur) throw new ApiError(404, 'PATCH');
+			if (body.kind !== undefined && body.kind !== cur.kind) throw refuse('a step kind cannot change');
+			if (body.name !== undefined) checkName(body.name, id);
+			if (body.position !== undefined && (body.position < 0 || body.position >= steps.size)) throw refuse('position is out of range');
+			if (body.group_id && !groups.some((g) => g.id === body.group_id)) throw refuse('group_id is not a group of this workflow');
 			const step = settle(cur, body);
+			checkKind(step);
+			if (body.group_id !== undefined) step.group_id = body.group_id;
 			steps.set(id, step);
 			if (body.position !== undefined) {
 				const rest = ordered().filter((s) => s.id !== id);
@@ -116,24 +147,68 @@ export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: 
 		async list() {
 			return { links: clone(links), validation: { ok: true, warnings: [] } };
 		},
-		async set(from: string, answer: string | null, to: string | null) {
-			write(['link', from, answer, to]);
+		async set(from: string, answer: string | null, to: string | null, add = false) {
+			write(add ? ['link', from, answer, to, true] : ['link', from, answer, to]);
+			const source = steps.get(from);
+			if (!source) throw refuse('from_step_id is not a step of this workflow');
+			if (to !== null && !steps.has(to)) throw refuse('to_step_id is not a step of this workflow');
+			if (answer !== null && !(source.answers ?? []).some((a) => a.id === answer)) throw refuse('answer_id is not an answer of the from step');
+			const output = links.filter((l) => l.from_step_id === from && l.answer_id === answer);
+			if (add) {
+				if (output.some((l) => l.to_step_id === to)) throw conflict('the output already links to that target');
+				if (output.length >= 10) throw refuse('an output may hold at most 10 links');
+				if (output.length > 0 && (to === null || output.some((l) => l.to_step_id === null))) throw refuse('an End link may not share an output with step links');
+			}
 			const link = { id: `link-${++n}`, from_step_id: from, answer_id: answer, to_step_id: to } as WorkflowStepLink;
-			links = [...links.filter((l) => !(l.from_step_id === from && l.answer_id === answer)), link];
+			links = [...(add ? links : links.filter((l) => !output.includes(l))), link];
 			return clone(link);
 		},
 		async remove(id: string) {
 			write(['unlink', id]);
+			if (!links.some((l) => l.id === id)) throw new ApiError(404, 'DELETE');
 			links = links.filter((l) => l.id !== id);
 		}
 	} as unknown as WorkflowLinksRegistry;
 
+	const label = (l: string) => {
+		const t = l.trim();
+		if (t === '' || Array.from(t).length > 100 || t.includes('\u0000')) throw refuse('label must be 1 to 100 characters with no NUL character');
+		return t;
+	};
+	const groupsApi: WorkflowGroupsRegistry = {
+		async list() {
+			return clone(groups);
+		},
+		async create(body) {
+			write(['group', body]);
+			if (groups.length >= 50) throw refuse('a workflow may have at most 50 groups');
+			const group = { id: uuid(), label: label(body.label), color: body.color ?? ('gray' as GroupColor) } as WorkflowGroup;
+			groups = [...groups, group];
+			return clone(group);
+		},
+		async patch(id, body) {
+			write(['patch group', id, body]);
+			const cur = groups.find((g) => g.id === id);
+			if (!cur) throw new ApiError(404, 'PATCH');
+			const next = { ...cur, ...(body.label !== undefined ? { label: label(body.label) } : {}), ...(body.color ? { color: body.color } : {}) };
+			groups = groups.map((g) => (g.id === id ? next : g));
+			return clone(next);
+		},
+		async remove(id) {
+			write(['ungroup', id]);
+			if (!groups.some((g) => g.id === id)) throw new ApiError(404, 'DELETE');
+			groups = groups.filter((g) => g.id !== id);
+			for (const s of steps.values()) if (s.group_id === id) s.group_id = null;
+		}
+	};
+
 	return {
 		steps: stepsApi,
 		links: linksApi,
+		groups: groupsApi,
 		calls,
 		/** The graph as the server holds it now. */
-		state: () => ({ steps: clone(ordered()), links: clone(links) }),
+		state: () => ({ steps: clone(ordered()), links: clone(links), groups: clone(groups) }),
 		failNext(e: ApiError = new ApiError(500, 'PATCH')) {
 			failing = e;
 		}

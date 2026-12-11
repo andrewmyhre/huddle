@@ -5,6 +5,7 @@ import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
+import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { acme } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 
@@ -27,11 +28,21 @@ vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowLinksRegistry: vi.fn() };
 });
+vi.mock('$lib/api/workflowGroups', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowGroupsRegistry: vi.fn() };
+});
 
 const orgsMock = vi.mocked(listOrganizations);
 const registryMock = vi.mocked(workflowsRegistry);
 const stepsMock = vi.mocked(workflowStepsRegistry);
 const linksMock = vi.mocked(workflowLinksRegistry);
+const groupsMock = vi.mocked(workflowGroupsRegistry);
+
+/** No step groups (IMM-3190), for the tests that do not use the fake server's. */
+function noGroups() {
+	groupsMock.mockReturnValue({ list: vi.fn().mockResolvedValue([]), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowGroupsRegistry);
+}
 
 const flow = { id: '11111111-1111-4111-8111-111111111111', organization_id: acme.id, name: 'Issue flow' } as Workflow;
 
@@ -86,6 +97,7 @@ function graph(steps: WorkflowStep[] = [], links: WorkflowStepLink[] = []) {
 describe('workflow editor page (IMM-3184)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		noGroups();
 		orgsMock.mockResolvedValue([acme]);
 		graph();
 	});
@@ -147,6 +159,7 @@ describe('workflow editor page (IMM-3184)', () => {
 describe('workflow editor page: load and save (IMM-3189)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		noGroups();
 		orgsMock.mockResolvedValue([acme]);
 		registry(vi.fn().mockResolvedValue(flow));
 	});
@@ -371,6 +384,52 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
 		expect(server.calls).toEqual([]);
 		expect(screen.queryByRole('button', { name: 'Edit outcome: Done' })).toBeNull();
+	});
+
+	it('saves a parallel group made by dragging, and loads the same group back (IMM-3190)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0), step('b', 'Build', 1), step('c', 'Docs', 2)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		// jsdom lays nothing out: each step's card is a 200 by 100 box, a row apart, in a 400 wide graph.
+		const top: Record<string, number> = { a: 0, b: 200, c: 400 };
+		const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			const el = this as HTMLElement;
+			const id = el.dataset.stepId ?? el.querySelector<HTMLElement>('[data-step-id]')?.dataset.stepId;
+			const y = id !== undefined && !el.matches('ol') ? top[id] : 0;
+			const [w, h] = el.matches('ol') ? [400, 600] : [200, 100];
+			return { left: 0, top: y, right: w, bottom: y + h, width: w, height: h, x: 0, y, toJSON: () => ({}) } as DOMRect;
+		});
+		try {
+			const { unmount } = render(Page);
+			const grip = await screen.findByRole('button', { name: 'Drag Docs to group or move it' });
+			await fireEvent.pointerDown(grip, { clientX: 100, clientY: 450, pointerType: 'mouse', button: 0 });
+			// Beside Build, on its right: Docs joins Build's row, a parallel group.
+			await fireEvent.pointerMove(window, { clientX: 230, clientY: 250, pointerType: 'mouse' });
+			await fireEvent.pointerUp(window, { clientX: 230, clientY: 250, pointerType: 'mouse' });
+			expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+			await fireEvent.blur(window);
+			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+			const held = server.state();
+			expect(held.groups.map((g) => g.label)).toEqual(['Group 1']);
+			expect(held.steps.map((s) => [s.name, s.kind])).toEqual([
+				['Plan', 'prompt'],
+				['Build', 'prompt'],
+				['Docs', 'prompt'],
+				['Join: Group 1', 'join']
+			]);
+			unmount();
+			// Reloaded: the same group, editable, its join not drawn.
+			render(Page);
+			const group = await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' });
+			expect(within(group).getByRole('button', { name: 'Edit title: Build' })).toBeTruthy();
+			expect(within(group).getByRole('button', { name: 'Edit title: Docs' })).toBeTruthy();
+			expect(group.textContent).toContain('Continue when all succeed');
+			expect(screen.queryByRole('note')).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Edit title: Join: Group 1' })).toBeNull();
+		} finally {
+			rect.mockRestore();
+		}
 	});
 
 	it('shows a workflow with a grouped step read-only', async () => {

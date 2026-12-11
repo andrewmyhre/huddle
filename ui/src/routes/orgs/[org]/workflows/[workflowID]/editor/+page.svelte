@@ -5,6 +5,7 @@
 	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
+	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
@@ -19,7 +20,8 @@
 	 * happen (600ms after the last one, or at once when the window loses focus
 	 * or the page is left), with what is happening in the title bar. A workflow
 	 * that is not a plain sequence of steps is shown read-only, pointing to the
-	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191).
+	 * classic editor. Groups save as server step groups, a parallel one with a
+	 * hidden join step (IMM-3190); for-each is not saved yet (IMM-3191).
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
@@ -40,9 +42,9 @@
 	let status = $state<SaveStatus>({ kind: 'idle' });
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
-	let saved: Saved = { steps: [], links: [] };
-	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
-	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; journal: SaveJournal } | null = null;
+	let saved: Saved = { steps: [], links: [], groups: [] };
+	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
+	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; groups: WorkflowGroupsRegistry; journal: SaveJournal } | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
 	let running = false;
@@ -59,18 +61,19 @@
 			}
 			const stepsApi = workflowStepsRegistry(org.id, workflowID);
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
-			const [workflow, steps, graph] = await Promise.all([workflowsRegistry(org.id).get(workflowID), stepsApi.list(), linksApi.list()]);
+			const groupsApi = workflowGroupsRegistry(org.id, workflowID);
+			const [workflow, steps, graph, groups] = await Promise.all([workflowsRegistry(org.id).get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list()]);
 			const journal = storedJournal(workflowID);
 			const loaded = fromServer(steps, graph.links, journal.read());
 			// IMM-3197: only entries for steps loaded half way stay; their second write is still to do.
 			journal.keep(loaded.resumed);
-			saved = { steps, links: graph.links };
+			saved = { steps, links: graph.links, groups };
 			ids = loaded.ids;
 			// No steps yet: the placeholder first step, saved once it is edited.
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
 			dirty = false;
 			status = { kind: 'idle' };
-			if (loaded.editable) api = { steps: stepsApi, links: linksApi, journal };
+			if (loaded.editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal };
 			view = { kind: 'ready', workflow, orgRef, editable: loaded.editable };
 			if (api && loaded.resumed.length > 0) {
 				dirty = true;
@@ -117,7 +120,7 @@
 		running = true;
 		status = { kind: 'saving' };
 		try {
-			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal);
+			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal, api.groups);
 			status = { kind: 'saved' };
 		} catch (e) {
 			dirty = true;
