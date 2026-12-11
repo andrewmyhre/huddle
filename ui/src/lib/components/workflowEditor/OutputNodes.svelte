@@ -3,10 +3,10 @@
 	import { newField, OUTPUT_TYPES, type OutputFieldDraft, type OutputType } from './flow';
 
 	/**
-	 * A step's output nodes (IMM-3184): a row of small nodes under the step, one
-	 * per value the step hands on. A node's name is edited in place like the
-	 * step's title; hovering (or focusing) a node shows a little toolbar to set
-	 * its type (text, number, list) or remove it. A ghost node at the end adds
+	 * A step's output nodes (IMM-3184): tabs on the step card's bottom edge, one
+	 * per value the step hands on, so they read as the step's own exits. A node's name is edited in place like the
+	 * step's title; hovering (or focusing) a node shows a little toolbar under it
+	 * to set its type (text, number, list) or remove it. A ghost tab at the end adds
 	 * one, shown with the step's other hover controls. Together the nodes are
 	 * the structured output handed to the step's agent.
 	 */
@@ -116,27 +116,17 @@
 </ul>
 
 <style>
-	/* The output colour (--wf-output) is set by the graph; amber by default. */
+	/* The output colour (--wf-output) is set by the graph; amber by default. The tabs hang from the card's bottom
+	   edge: same border and surface as the card, no top border, rounded below. */
 	.outputs {
 		position: relative;
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: center;
-		gap: 0.375rem;
-		margin: 0.75rem 0 0;
+		gap: 0.25rem;
+		margin: -1px 0.75rem 0;
 		padding: 0;
 		list-style: none;
-	}
-
-	/* The short dotted line joining the outputs to their step. */
-	.outputs::before {
-		content: '';
-		position: absolute;
-		left: 50%;
-		bottom: 100%;
-		height: 0.75rem;
-		border-left: 2px dotted var(--wf-output, var(--tone-amber));
-		transform: translateX(-1px);
 	}
 
 	.node {
@@ -145,12 +135,14 @@
 		align-items: center;
 		gap: 0.25rem;
 		max-width: 100%;
-		padding: 0.125rem 0.25rem 0.125rem 0.5rem;
-		border: 1.5px solid color-mix(in srgb, var(--wf-output, var(--tone-amber)) 55%, transparent);
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 10%, var(--page));
+		padding: 0.125rem 0.375rem 0.2rem 0.5rem;
+		border: 1px solid var(--divider);
+		border-top: 2px solid var(--wf-output, var(--tone-amber));
+		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+		background: var(--surface-raised);
 		color: var(--ink);
 		font-size: var(--text-s);
+		box-shadow: 0 1px 2px var(--shadow);
 	}
 
 	.mark {
@@ -197,10 +189,10 @@
 		background: var(--page);
 	}
 
-	/* The node's toolbar floats above it, shown on hover or focus. */
+	/* The node's toolbar floats below it, shown on hover or focus. */
 	.tools {
 		position: absolute;
-		bottom: calc(100% + 0.25rem);
+		top: calc(100% + 0.25rem);
 		left: 50%;
 		z-index: 3;
 		display: flex;
@@ -217,11 +209,11 @@
 		white-space: nowrap;
 	}
 
-	/* A bridge over the gap between the node and its toolbar, so moving up to it keeps the node hovered. */
+	/* A bridge over the gap between the node and its toolbar, so moving down to it keeps the node hovered. */
 	.tools::after {
 		content: '';
 		position: absolute;
-		top: 100%;
+		bottom: 100%;
 		left: 0;
 		right: 0;
 		height: 0.375rem;
@@ -264,17 +256,27 @@
 		color: var(--red);
 	}
 
-	/* The ghost node: keeps its place so the row does not jump, shown with the step's other hover controls. */
+	/* The ghost tab sits just past the last tab, out of the row's flow, so it never wraps or shifts the tabs; it
+	   shows with the step's other hover controls. */
+	.ghost-slot {
+		position: absolute;
+		top: 0;
+		left: 100%;
+		margin-left: 0.25rem;
+	}
+
 	.ghost-node {
 		min-width: 1.75rem;
-		height: 1.75rem;
-		padding: 0 0.5rem;
-		border: 1.5px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
-		border-radius: 999px;
+		padding: 0.25rem 0.5rem 0.3rem;
+		font-size: var(--text-s);
+		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		border-top: 0;
+		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
 		background: var(--page);
 		color: var(--wf-output, var(--tone-amber));
-		font: inherit;
+		font-family: inherit;
 		font-weight: var(--font-semibold);
+		line-height: 1.4;
 		cursor: pointer;
 		opacity: 0;
 		pointer-events: none;
