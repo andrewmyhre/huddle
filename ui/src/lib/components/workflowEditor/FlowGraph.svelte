@@ -165,9 +165,9 @@
 		>
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
-					<button type="button" class="mode" aria-pressed={mode === 'parallel'} title="Run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉ Parallel</button>
-					<button type="button" class="mode" aria-pressed={mode === 'sequential'} title="Run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential' })}>→ Sequential</button>
-					<span class="count">· {row.steps.length} steps</span>
+					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
+					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential' })}>→</button>
+					<span class="count">{row.steps.length} steps</span>
 				</div>
 				{#if mode === 'parallel'}
 					<label class="join-label">
@@ -277,12 +277,16 @@
 	}
 
 	.mode {
-		padding: 0.05rem 0.5rem;
+		min-width: 1.75rem;
+		padding: 0.05rem 0.375rem;
+		font-size: 1.05em;
+		line-height: 1.2;
 		border: 0;
 		border-radius: 999px;
 		background: transparent;
 		color: inherit;
-		font: inherit;
+		font-family: inherit;
+		font-weight: inherit;
 		opacity: 0.6;
 		cursor: pointer;
 	}
