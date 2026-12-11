@@ -71,6 +71,17 @@ const (
 	// SessionLabel is runtime.Spec.SessionID, on the pod of a launch that
 	// has one (IMM-2129), so LiveHarnesses can list a session's pods.
 	SessionLabel = "huddle-go/session"
+	// TypeLabel and TypeAgent mark every harness pod as an agent (IMM-3203),
+	// for cluster-wide filtering. Only pods carry them (the login pod is
+	// TypeLogin); no selector in the driver uses them.
+	TypeLabel = "huddle-go/type"
+	TypeAgent = "agent"
+	// TypeLogin marks the pod of a claude-login launch instead (never
+	// TypeAgent, so deleting agents by label spares a sign-in).
+	TypeLogin = "login"
+	// EnvLabel is the install (dev, prod) that launched the pod, from
+	// Options.Env; absent when that is empty.
+	EnvLabel = "huddle-go/env"
 	// LaunchIDAnnotation is the launch id itself.
 	LaunchIDAnnotation = "huddle-go/launch-id"
 )
@@ -204,6 +215,10 @@ type Options struct {
 	// custom CIDR rule (IMM-2762) may never open; see egress.CIDRFloor. With
 	// none the driver refuses every custom CIDR rule.
 	EgressFloorCIDRs []string
+	// Env is the huddle-go/env label value on every harness pod (IMM-3203),
+	// for example dev or prod. It must be a valid label value. Empty leaves
+	// the label off.
+	Env string
 	// Resources are the container's requests and limits; a zero value
 	// takes the Default* sizes.
 	Resources corev1.ResourceRequirements
@@ -236,6 +251,7 @@ type Driver struct {
 	priv      []Endpoint
 	apiserver Endpoint
 	floor     egress.CIDRFloor
+	env       string
 	resources corev1.ResourceRequirements
 	poll      time.Duration
 	deadline  time.Duration
@@ -291,6 +307,10 @@ func New(opts Options) (*Driver, error) {
 			return nil, fmt.Errorf("kube: apiserver endpoint %s port %d", opts.APIServer.CIDR, opts.APIServer.Port)
 		}
 	}
+	env := strings.TrimSpace(opts.Env)
+	if errs := validation.IsValidLabelValue(env); len(errs) > 0 {
+		return nil, fmt.Errorf("kube: env %q is not a label value: %s", env, strings.Join(errs, "; "))
+	}
 	floor, err := egress.NewCIDRFloor(opts.EgressFloorCIDRs)
 	if err != nil {
 		return nil, fmt.Errorf("kube: %w", err)
@@ -326,7 +346,7 @@ func New(opts Options) (*Driver, error) {
 	}
 	return &Driver{
 		client: opts.Client, ns: opts.Namespace, repo: repo, prefix: prefix, vols: opts.Volumes,
-		hub: opts.Hub, providers: opts.Providers, priv: opts.PrivateProviders, apiserver: opts.APIServer, floor: floor, resources: res, poll: poll,
+		hub: opts.Hub, providers: opts.Providers, priv: opts.PrivateProviders, apiserver: opts.APIServer, floor: floor, env: env, resources: res, poll: poll,
 		deadline: deadline, timeout: timeout, log: log,
 	}, nil
 }
@@ -976,6 +996,26 @@ func (d *Driver) labels(launchID, projectID string) map[string]string {
 	}
 }
 
+// podMeta is meta for a pod: it adds the type and env labels (IMM-3203).
+func (d *Driver) podMeta(launchID, projectID string) metav1.ObjectMeta {
+	m := d.meta(launchID, projectID)
+	d.markAgent(m.Labels)
+	return m
+}
+
+// markAgent adds huddle-go/type=agent, and huddle-go/env when configured.
+func (d *Driver) markAgent(l map[string]string) {
+	l[TypeLabel] = TypeAgent
+	d.markEnv(l)
+}
+
+// markEnv adds huddle-go/env when configured.
+func (d *Driver) markEnv(l map[string]string) {
+	if d.env != "" {
+		l[EnvLabel] = d.env
+	}
+}
+
 func (d *Driver) meta(launchID, projectID string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
 		Name:        ObjectName(launchID),
@@ -1002,7 +1042,7 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 		files = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &fs}}
 		sessions = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &ss}}
 	}
-	meta := d.meta(launchID, spec.ProjectID)
+	meta := d.podMeta(launchID, spec.ProjectID)
 	if spec.SessionID != "" {
 		meta.Labels[SessionLabel] = spec.SessionID
 	}

@@ -446,6 +446,7 @@ The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`
 | `host` | empty | The public hostname. Required. |
 | `platform.minVersion` | `0.2.0` | Oldest `huddle-platform` chart version this app accepts, plain `MAJOR.MINOR.PATCH`. Passed to the api as `HUDDLE_PLATFORM_MIN_VERSION` and checked by a Helm `lookup`. |
 | `agentsNamespace` | `huddle-go-agents` | Namespace of harness pods and the files broker. Must equal the platform chart's. |
+| `environment` | empty | Names the install (`dev`, `prod`): becomes the `huddle-go/env` label on every agent pod, next to the always-set `huddle-go/type=agent`. A label value; empty leaves `huddle-go/env` off. |
 | `api.image.repository` | `huddle-go-api` | Image path under `registry`. |
 | `api.image.digest` | `sha256:set-by-pipeline` | Image digest. A placeholder in the source tree; real in a published chart version. |
 | `api.commit` | empty | If set, stamped as the Deployment annotation `huddle-go/commit`. |
