@@ -5,7 +5,7 @@ import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import { addForEach, addOutcome, addRepeat, addStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, chainOf, forgetGone, fromServer, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -1989,5 +1989,45 @@ describe('Repeat containers (IMM-3194)', () => {
 		const next = updateRow(moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' }), 'row-2', { mode: 'parallel' });
 		const creates = opsOf(next, saved, ids).filter((o) => o.op === 'create');
 		expect(creates.map((o) => (o as Extract<Op, { op: 'create' }>).body.name)).toEqual(['Join: Group 1 2']);
+	});
+});
+
+describe('undo of a delete (IMM-3201)', () => {
+	const A1 = '00000000-0000-4000-8000-0000000000a1';
+	const hidden = { skill: 'review', profile: 'big', memory_limit: '2Gi', memory_request: '1Gi', cpu_limit: '1' };
+
+	it('goneRecords keeps the server records of the steps a change deletes, by editor id', () => {
+		const { flow, ids, saved } = loaded();
+		expect(goneRecords(flow, saved, ids).size).toBe(0);
+		const kept = goneRecords(deleteStep(flow, 'b'), saved, ids);
+		expect([...kept.keys()]).toEqual(['b']);
+		expect(kept.get('b')).toBe(saved.steps[1]);
+	});
+
+	it('planSave re-creates a restored step with its hidden settings and its answers’ conditions; without, plain', async () => {
+		const steps = [step('a', 0), step('b', 1, { ...hidden, answers: [{ id: A1, label: 'Approved', condition: 'When it holds' }] } as Partial<WorkflowStep>), step('c', 2)];
+		const server = workflowStepsServer(steps, chain);
+		const { flow, ids, saved } = loaded(steps);
+		const gone = deleteStep(flow, 'b');
+		const kept = goneRecords(gone, saved, ids);
+		forgetGone(gone, ids);
+		await applyPlan(opsOf(gone, saved, ids), saved, ids, server.steps, server.links);
+		expect(server.state().steps.map((s) => s.name)).toEqual(['A', 'C']);
+
+		// Undo: the flow as it was, the step's record given back.
+		forgetGone(flow, ids);
+		const plain = opsOf(flow, saved, ids).find((o) => o.op === 'create');
+		expect(plain).toMatchObject({ body: { name: 'B', kind: 'prompt', prompt: 'do b' } });
+		expect(Object.keys((plain as Extract<Op, { op: 'create' }>).body)).not.toContain('skill');
+		const plan = planSave(flow, saved, ids, kept);
+		if ('problem' in plan) throw new Error(plan.problem);
+		expect(plan.ops.find((o) => o.op === 'create')).toMatchObject({ body: { name: 'B', ...hidden } });
+		await applyPlan(plan.ops, saved, ids, server.steps, server.links);
+		const back = server.state().steps.find((s) => s.name === 'B')!;
+		expect(back.id).not.toBe('b');
+		expect(back).toMatchObject(hidden);
+		expect(back.answers!.map((a) => [a.label, a.condition])).toEqual([['Approved', 'When it holds']]);
+		expect(server.state().steps.map((s) => s.name)).toEqual(['A', 'B', 'C']);
+		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id]).sort()).toEqual([['a', back.id], [back.id, 'c']].sort());
 	});
 });
