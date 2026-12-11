@@ -52,11 +52,16 @@ export function labelFromName(name: string): string {
 	return (words.charAt(0).toUpperCase() + words.slice(1)).slice(0, MAX_INPUT_LABEL);
 }
 
-/** Why a name is refused, or '' when it is fine: the server's name rule, and unique among the other inputs. */
-export function nameProblem(inputs: InputDraft[], id: string, name: string): string {
+/**
+ * Why a name is refused, or '' when it is fine: the server's name rule, and unique among the other inputs. For a rename,
+ * `prompts` are the placeholders the step prompts use (IMM-3199): one no input declares is refused, as renaming onto it
+ * would merge the two.
+ */
+export function nameProblem(inputs: InputDraft[], id: string, name: string, prompts?: Set<string>): string {
 	if (name.length > MAX_INPUT_NAME) return `A name is at most ${MAX_INPUT_NAME} characters`;
 	if (!NAME.test(name)) return 'A name starts with a lowercase letter, then lowercase letters, digits or underscores';
 	if (inputs.some((i) => i.id !== id && i.name === name)) return 'Another input is called that';
+	if (prompts?.has(name) && !inputs.some((i) => i.name === name)) return `Prompts already use {{${name}}}`;
 	return '';
 }
 
@@ -120,6 +125,15 @@ export function addRename(list: { from: string; to: string }[], r: { from: strin
  */
 export const pendingRenames = (list: { from: string; to: string }[], declared: string[]) =>
 	list.filter((r) => r.from !== r.to && NAME.test(r.from) && NAME.test(r.to) && !declared.includes(r.from) && declared.includes(r.to));
+
+const PLACEHOLDER = new RegExp(`\\{\\{${SPACE}([a-z][a-z0-9_]*)${SPACE}\\}\\}`, 'g');
+
+/** IMM-3199: every name the step prompts write as `{{name}}`, declared as an input or not. */
+export function placeholders(flow: Flow): Set<string> {
+	const names = new Set<string>();
+	for (const r of flow.rows) for (const s of r.steps) for (const m of s.prompt.matchAll(PLACEHOLDER)) names.add(m[1]);
+	return names;
+}
 
 /** The names some step's prompt mentions: an input not among them is shown as unused. */
 export function usedInputs(flow: Flow, inputs: InputDraft[]): Set<string> {

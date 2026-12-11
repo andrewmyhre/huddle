@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Flow } from './flow';
-import { addRename, fromServerInputs, labelFromName, mentions, nameProblem, newInput, pendingRenames, renameInFlow, renameInText, toServerInputs, usedInputs, type InputDraft } from './inputs';
+import { addRename, fromServerInputs, labelFromName, mentions, nameProblem, newInput, pendingRenames, placeholders, renameInFlow, renameInText, toServerInputs, usedInputs, type InputDraft } from './inputs';
 import { storedRenames } from './serverFlow';
 
 const input = (name: string, extra: Partial<InputDraft> = {}): InputDraft => ({ ...newInput(), name, label: labelFromName(name), ...extra });
@@ -30,6 +30,15 @@ describe('workflow inputs in the new editor (IMM-3199)', () => {
 		const flow = flowOf('Fix {{ issue }} for {{customer_name}}', '{{steps.repo.output.url}}');
 		expect([...usedInputs(flow, [input('issue'), input('customer'), input('repo'), input('customer_name')])].sort()).toEqual(['customer_name', 'issue']);
 		expect(mentions('{{issue_id}}', 'issue')).toBe(false);
+	});
+
+	it('lists the placeholders the prompts write, declared or not', () => {
+		const flow = flowOf('Fix {{ issue }} in {{repo}}', '{{steps.plan.output.x}} {{Bad}} {{\u00a0nbsp}}');
+		expect([...placeholders(flow)].sort()).toEqual(['issue', 'repo']);
+		const list = [input('issue')];
+		expect(nameProblem(list, list[0].id, 'repo', placeholders(flow))).toBe('Prompts already use {{repo}}');
+		expect(nameProblem(list, list[0].id, 'issue', placeholders(flow))).toBe('');
+		expect(nameProblem(list, list[0].id, 'repo')).toBe('');
 	});
 
 	it('takes only the spaces the engine takes inside the braces, not a no-break space', () => {

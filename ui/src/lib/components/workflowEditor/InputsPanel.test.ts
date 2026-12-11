@@ -7,9 +7,9 @@ import { MAX_INPUTS, type InputDraft } from './inputs';
 const input = (id: string, name: string, extra: Partial<InputDraft> = {}): InputDraft => ({ id, name, label: name ? name[0].toUpperCase() + name.slice(1).replace(/_/g, ' ') : '', required: true, description: '', ...extra });
 
 /** Renders the panel with a parent that keeps what it changes, as the editor page does. */
-function live(inputs: InputDraft[], extra: { used?: Set<string>; readonly?: boolean; collapsible?: boolean } = {}) {
+function live(inputs: InputDraft[], extra: { used?: Set<string>; readonly?: boolean; collapsible?: boolean; placeholders?: Set<string> } = {}) {
 	const onchange = vi.fn();
-	const props = () => ({ inputs, used: extra.used ?? new Set(inputs.map((i) => i.name)), onchange, readonly: extra.readonly, collapsible: extra.collapsible });
+	const props = () => ({ inputs, used: extra.used ?? new Set(inputs.map((i) => i.name)), onchange, readonly: extra.readonly, collapsible: extra.collapsible, placeholders: extra.placeholders });
 	const view = render(InputsPanel, props());
 	onchange.mockImplementation((next: InputDraft[]) => {
 		inputs = next;
@@ -81,6 +81,23 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(screen.queryByRole('textbox', { name: 'Input name' })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
 		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('refuses renaming onto a placeholder the prompts already use, but names a new input after one', async () => {
+		const onchange = live([input('a', 'issue')], { placeholders: new Set(['issue', 'repo']) });
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: issue' }));
+		const name = screen.getByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(name, { target: { value: 'repo' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(name.getAttribute('aria-invalid')).toBe('true');
+		expect(document.getElementById(name.getAttribute('aria-describedby')!)!.textContent).toBe('Prompts already use {{repo}}');
+		expect(onchange).not.toHaveBeenCalled();
+		await fireEvent.keyDown(name, { key: 'Escape' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
+		const fresh = await screen.findByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(fresh, { target: { value: 'repo' } });
+		await fireEvent.keyDown(fresh, { key: 'Enter' });
+		expect(onchange.mock.lastCall![0].map((i: InputDraft) => i.name)).toEqual(['issue', 'repo']);
 	});
 
 	it('edits the label in place from the toolbar; emptied, it is the name’s again', async () => {

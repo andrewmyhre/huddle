@@ -50,11 +50,14 @@
 		used,
 		onchange,
 		readonly = false,
-		collapsible = true
+		collapsible = true,
+		placeholders = new Set()
 	}: {
 		inputs: InputDraft[];
 		/** The input names some step's prompt mentions. */
 		used: Set<string>;
+		/** IMM-3199: every `{{name}}` the step prompts write: renaming onto one no input declares is refused. */
+		placeholders?: Set<string>;
 		/** The whole new list; `rename` when a named input took a new name, so the page rewrites the prompts. */
 		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }) => void;
 		readonly?: boolean;
@@ -125,7 +128,7 @@
 		}
 		if (part === 'name') {
 			const name = draft.trim();
-			clash = name === '' ? '' : nameProblem(inputs, id, name);
+			clash = name === '' ? '' : nameProblem(inputs, id, name, cur.name === '' ? undefined : placeholders);
 			if (clash) {
 				if (leaving) cancel();
 				return;

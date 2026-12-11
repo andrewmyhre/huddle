@@ -12,7 +12,7 @@
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
-	import { addRename, fromServerInputs, pendingRenames, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
+	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, forEachSource, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
@@ -371,6 +371,7 @@
 	// IMM-3199: the inputs panel sits beside the graph, or opens as a sheet on a phone.
 	onMount(() => narrow.watch());
 	const used = $derived(usedInputs(flow, inputs));
+	const prompted = $derived(placeholders(flow));
 
 	/**
 	 * IMM-3199: the phone's inputs sheet is modal, as ModalDialog: open, focus moves into it, Tab and Shift+Tab wrap
@@ -525,14 +526,14 @@
 			{/if}
 		</div>
 		{#if view.kind === 'ready' && !narrow.current}
-			<InputsPanel {inputs} {used} readonly={!view.editable} onchange={editInputs} />
+			<InputsPanel {inputs} {used} placeholders={prompted} readonly={!view.editable} onchange={editInputs} />
 		{/if}
 	</div>
 	{#if view.kind === 'ready' && narrow.current && inputsSheet}
 		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->
 		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-modal="true" aria-label="Workflow inputs" tabindex="-1" bind:this={sheet} onkeydown={sheetTab}>
 			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={closeSheet}>Done</button>
-			<InputsPanel {inputs} {used} readonly={!view.editable} collapsible={false} onchange={editInputs} />
+			<InputsPanel {inputs} {used} placeholders={prompted} readonly={!view.editable} collapsible={false} onchange={editInputs} />
 		</div>
 	{/if}
 </div>
