@@ -329,8 +329,9 @@ func (w *runWalk) replay(rows []sqlc.WorkflowRunStep) error {
 			w.advance(b, step, r)
 		default:
 			// A cancelled row fails its branch too (D3). A first join's losers
-			// stay cancelled without this: the join's row, stored before their
-			// cancels, comes after theirs and closes the split (IMM-3193).
+			// fail their branches here too: the join's row is stored before their
+			// cancels, so in seq order each loser's branch fails first and then the
+			// join's row closes the split (IMM-3193).
 			b.execs = append(b.execs, r)
 			w.failBranch(b, fmt.Sprintf("step %q ended %s: %s", r.StepName, r.Status, r.Error))
 		}
@@ -911,7 +912,7 @@ func (w *runWalk) releaseFirst(ctx context.Context, b *runBranch, winner *runBra
 	}
 	if late {
 		out := w.joinOutput(ctx, sp.children, winner)
-		if _, err := w.e.q.SetWorkflowJoinOutput(context.WithoutCancel(ctx), sqlc.SetWorkflowJoinOutputParams{ID: x.ID, Output: out}); err != nil {
+		if _, err := w.e.q.SetWorkflowJoinOutput(context.WithoutCancel(ctx), sqlc.SetWorkflowJoinOutputParams{ID: x.ID, RunID: w.run.ID, Output: out}); err != nil {
 			w.e.log.Warn("workflow run: store a first join's output again failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
 		} else {
 			x.Output = out

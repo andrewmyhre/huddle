@@ -48,8 +48,9 @@ WHERE id = sqlc.arg(id) AND status IN ('pending', 'running', 'waiting');
 -- name: SetWorkflowJoinOutput :execrows
 -- IMM-3193: rewrites a first join's output when a branch it cancelled had
 -- ended on its own as the cancel came, so the join lists what the row says.
+-- Only the run's own finished join row, as insertSettled stored it.
 UPDATE workflow_run_steps SET output = sqlc.arg(output)::jsonb
-WHERE id = sqlc.arg(id) AND step_kind = 'join';
+WHERE id = sqlc.arg(id) AND run_id = sqlc.arg(run_id) AND step_kind = 'join' AND status = 'finished';
 
 -- name: ListChildWorkflowRunsOfStep :many
 -- IMM-3193: the child runs one execution started (a sub_workflow's one, a

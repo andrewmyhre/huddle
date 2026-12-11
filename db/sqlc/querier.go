@@ -1876,6 +1876,7 @@ type Querier interface {
 	SetSharedMCPServerStatus(ctx context.Context, arg SetSharedMCPServerStatusParams) (int64, error)
 	// IMM-3193: rewrites a first join's output when a branch it cancelled had
 	// ended on its own as the cancel came, so the join lists what the row says.
+	// Only the run's own finished join row, as insertSettled stored it.
 	SetWorkflowJoinOutput(ctx context.Context, arg SetWorkflowJoinOutputParams) (int64, error)
 	// Gives the listed answers of the step their label and place, in one
 	// statement. ids, labels, positions, conditions and set_conditions are the

@@ -442,12 +442,38 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 			const group = await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' });
 			expect(within(group).getByRole('button', { name: 'Edit title: Build' })).toBeTruthy();
 			expect(within(group).getByRole('button', { name: 'Edit title: Docs' })).toBeTruthy();
-			expect(group.textContent).toContain('Continue when all succeed');
+			expect((within(group).getByRole('combobox', { name: 'Continue when' }) as HTMLSelectElement).value).toBe('all_succeed');
 			expect(screen.queryByRole('note')).toBeNull();
 			expect(screen.queryByRole('button', { name: 'Edit title: Join: Group 1' })).toBeNull();
 		} finally {
 			rect.mockRestore();
 		}
+	});
+
+	it('saves First to finish on a parallel group’s join, and loads it back (IMM-3193)', async () => {
+		const G = 'bbbbbbbb-0000-4000-8000-000000000001';
+		const inG = { group_id: G };
+		const server = workflowStepsServer(
+			[step('a', 'Plan', 0), step('b', 'Build', 1, inG), step('c', 'Docs', 2, inG), step('j', 'Join: Group 1', 3, { kind: 'join', prompt: '' })],
+			[link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j')],
+			[{ id: G, label: 'Group 1', color: 'gray' } as never]
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		const { unmount } = render(Page);
+		const group = await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' });
+		await fireEvent.change(within(group).getByRole('combobox', { name: 'Continue when' }), { target: { value: 'first' } });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		// Only the hidden join changes.
+		expect(server.calls).toEqual([['patch', 'j', { join_rule: 'first' }]]);
+		expect(server.state().steps.find((s) => s.id === 'j')!.join_rule).toBe('first');
+		unmount();
+		render(Page);
+		const back = await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' });
+		expect((within(back).getByRole('combobox', { name: 'Continue when' }) as HTMLSelectElement).value).toBe('first');
+		expect(screen.queryByRole('note')).toBeNull();
 	});
 
 	it('makes a Repeat from the step menu, saves it as a loop, and loads the same Repeat back (IMM-3194)', async () => {
