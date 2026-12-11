@@ -2,7 +2,7 @@ import { ApiError } from '$lib/api';
 import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField } from '$lib/api/outputFields';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { steps as flowSteps, type Flow, type Outcome, type OutputType, type StepNode } from './flow';
+import { forEachSource, forEachWarning, steps as flowSteps, type Flow, type Outcome, type OutputType, type Row, type StepNode } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -13,6 +13,10 @@ import { steps as flowSteps, type Flow, type Outcome, type OutputType, type Step
  * their own, so every outcome follows Any to the next row. The last step's Any
  * is left unlinked, which the server treats as the end of the run (an explicit
  * End link found there on load is kept: it means the same).
+ *
+ * A for-each container is a `for_each` step in the row order (IMM-3191), with the Any links of any row. It calls a
+ * workflow (`call_workflow_id`, `input_map`) over `list_path`, `steps.<source step name as a slug>.output.<field>`,
+ * which names a list field of an earlier step; a rename of that step changes the path, and the next save writes it.
  *
  * The pure parts: `fromServer` (server state to a flow, or a read-only flow
  * when it is not a sequence) and `planSave` (a flow and the last saved state to
@@ -52,6 +56,39 @@ const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_fields ?? [];
 const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`;
 const answersOf = (s: WorkflowStep | undefined) => s?.answers ?? [];
+
+/**
+ * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
+ * string with full case mapping, where İ becomes i plus a combining dot and Σ depends on its neighbours; the simple
+ * mapping Go uses is the first code point of the character's own lowercase.
+ */
+const lowerRune = (c: string) => String.fromCodePoint(c.toLowerCase().codePointAt(0) ?? c.codePointAt(0)!);
+
+/** A step's name as the server reads it in a path (IMM-3191, server stepSlugOf): lowercase, other runs become _. */
+export const slugOf = (name: string) =>
+	Array.from(name, lowerRune)
+		.join('')
+		.replace(/[^a-z0-9]+/g, '_')
+		.replace(/^_+|_+$/g, '');
+
+/** The list path of a list field of a step (IMM-3191). */
+export const listPathOf = (stepName: string, field: string) => `steps.${slugOf(stepName.trim())}.output.${field}`;
+
+const LIST_PATH = /^steps\.([a-z0-9_]+)\.output\.([A-Za-z_][A-Za-z0-9_-]*)$/;
+
+/**
+ * The step and list field a for_each step's list path names (IMM-3191): a prompt step among `before`, the only step of
+ * `all` with that slug, and one of its list fields. Null for any other shape, which the new editor does not draw.
+ * A named outcome's field (answer_id) loads too, so the container can say why it cannot run and saving pauses.
+ */
+function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]): { step: WorkflowStep; field: OutputField } | null {
+	const m = LIST_PATH.exec(s.list_path ?? '');
+	if (!m) return null;
+	const named = all.filter((x) => slugOf(x.name) === m[1]);
+	if (named.length !== 1 || !before.includes(named[0]) || kindOf(named[0]) !== 'prompt') return null;
+	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && f.type === 'text_list');
+	return field ? { step: named[0], field } : null;
+}
 
 /**
  * Whether a step's fields fit the editor's outcomes (IMM-3197): with no answers, every field is shared (the implicit
@@ -142,7 +179,8 @@ function resumable(s: WorkflowStep, journal: Journal | undefined): Record<string
 /**
  * The steps in the order the new editor draws them, or null when the graph is
  * not a plain sequence: every step a prompt step whose answers and fields fit
- * the editor's outcomes, outputs it can show and no visual group, and Any links
+ * the editor's outcomes, outputs it can show and no visual group (or a for_each
+ * step over an earlier step's list field, IMM-3191), and Any links
  * that walk from the first step (by position) through every step once, with no
  * split, join or loop. An answer with links of its own (a branch) is not drawn
  * yet (IMM-3197). A step half way to named outcomes fits when the journal has a matching entry for it.
@@ -151,7 +189,10 @@ export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journa
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
 	// A step in a visual group (group_id) is not drawn by the new editor yet, so it is read-only too (IMM-3189).
 	const plain = (s: WorkflowStep) =>
-		kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]) && !s.group_id;
+		!s.group_id &&
+		(kindOf(s) === 'for_each'
+			? answersOf(s).length === 0 && fieldsOf(s).length === 0
+			: kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]));
 	if (!ordered.every(plain)) return null;
 	const byId = new Map(ordered.map((s) => [s.id, s]));
 	const next = new Map<string, string | null>();
@@ -165,7 +206,9 @@ export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journa
 		if (!s || chain.includes(s)) return null;
 		chain.push(s);
 	}
-	return chain.length === ordered.length ? chain : null;
+	if (chain.length !== ordered.length) return null;
+	// A for_each reads a list field of a step before it (IMM-3191).
+	return chain.every((s, i) => kindOf(s) !== 'for_each' || listSource(s, chain.slice(0, i), ordered) !== null) ? chain : null;
 }
 
 /**
@@ -185,7 +228,22 @@ export function fromServer(
 	const shown = chain ?? [...steps].sort((a, b) => a.position - b.position);
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
 	const resumed: string[] = [];
-	const rows = shown.map((s, i) => {
+	const rows = shown.map((s, i): Row => {
+		const source = chain !== null && kindOf(s) === 'for_each' ? listSource(s, chain.slice(0, i), shown) : null;
+		if (source) {
+			// A for-each container (IMM-3191), keyed by its row id; the mapping is kept as the server has it.
+			const id = `row-${i + 1}`;
+			ids.steps.set(id, s.id);
+			const forEach = {
+				stepId: source.step.id,
+				fieldId: savedFieldId(source.step.id, source.field.name),
+				concurrency: s.concurrency || 1,
+				workflowId: s.call_workflow_id ?? null,
+				inputMap: { ...(s.input_map ?? {}) },
+				name: s.name
+			};
+			return { id, steps: [], forEach };
+		}
 		ids.steps.set(s.id, s.id);
 		const drafts = (fs: OutputField[]) =>
 			fs
@@ -237,11 +295,12 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
  * deleted step's server row (which the next save then removes).
  */
 export function forgetGone(flow: Flow, ids: Ids): void {
-	const present = new Set(flowSteps(flow).map((s) => s.id));
+	// A for-each is keyed by its row id (IMM-3191).
+	const present = new Set([...flowSteps(flow).map((s) => s.id), ...flow.rows.flatMap((r) => (r.forEach ? [r.id] : []))]);
 	for (const k of [...ids.steps.keys()]) if (!present.has(k)) ids.steps.delete(k);
 }
 
-type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers'>>;
+type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers' | 'call_workflow_id' | 'input_map' | 'list_path' | 'concurrency'>>;
 
 /**
  * A step's patch. With `answers` in the body, `answerKeys` names the outcome each answer is, in order, so its id is
@@ -275,7 +334,7 @@ export type Op =
 
 export type Plan = { ops: Op[] } | { problem: string };
 
-export const GROUPS_NOT_SAVED = "Groups and for-each aren't saved yet";
+export const GROUPS_NOT_SAVED = "Groups aren't saved yet";
 
 const MAX_ANSWER = 50;
 /** The server's cap on a step's answers (IMM-3197), so on its named outcomes. */
@@ -366,6 +425,37 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Ou
 const sameAnswers = (want: AnswerInput[], have: WorkflowStep['answers']) =>
 	want.length === (have ?? []).length && want.every((a, i) => a.id === have![i].id && a.label === have![i].label);
 
+/** Whether two input mappings hold the same entries (IMM-3191). */
+const sameMap = (a: Record<string, string>, b: Record<string, string>) => {
+	const norm = (m: Record<string, string>) => JSON.stringify(Object.entries(m).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+	return norm(a) === norm(b);
+};
+
+/** One thing the server holds as a step, in row order (IMM-3191): a step, or a for-each container keyed by its row id. */
+type Unit = { id: string; title: string; step?: StepNode; row?: Row };
+
+/**
+ * What a for-each saves as (IMM-3191), or a problem in the person's words. `units` is the row order and `names` each
+ * field id's name as this plan saves it (filled for the steps before it).
+ */
+function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, string>): { list_path: string } | { problem: string } {
+	const source = forEachSource(flow, row);
+	if (!source) return { problem: `“${row.forEach!.name}” has lost its list. Remove it to save.` };
+	// IMM-3191: a named outcome's list is missing at run time whenever another outcome is chosen.
+	const warning = forEachWarning(flow, row);
+	if (warning) return { problem: `${warning} Remove “${row.forEach!.name}” to save.` };
+	const at = units.findIndex((u) => u.id === row.id);
+	if (units.findIndex((u) => u.id === source.step.id) > at) return { problem: `“${row.forEach!.name}” must come after “${source.step.title.trim()}”, whose list it runs over. Move it back to save.` };
+	const title = source.step.title.trim();
+	const slug = slugOf(title);
+	if (slug === '') return { problem: `Give “${title}” a name with a letter or a digit: a for-each reads its list by that name.` };
+	const same = units.find((u) => u.id !== source.step.id && slugOf(u.title.trim()) === slug);
+	if (same) return { problem: `“${title}” and “${same.title.trim()}” read the same in a for-each's list. Rename one to save.` };
+	const field = names.get(source.field.id);
+	if (!field) return { problem: 'Name the list a for-each runs over to save.' };
+	return { list_path: listPathOf(title, field) };
+}
+
 const sameFields = (a: OutputField[], b: OutputField[]) => {
 	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '']));
 	return norm(a) === norm(b);
@@ -378,8 +468,8 @@ const sameFields = (a: OutputField[], b: OutputField[]) => {
  * problem to show instead, when the flow cannot be saved as it is.
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
-	if (flow.rows.some((r) => r.forEach || r.steps.length > 1)) return { problem: GROUPS_NOT_SAVED };
-	const order = flowSteps(flow);
+	if (flow.rows.some((r) => r.steps.length > 1)) return { problem: GROUPS_NOT_SAVED };
+	const order: Unit[] = flow.rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
 	const seen = new Map<string, string>();
 	for (const s of order) {
 		const name = s.title.trim();
@@ -396,12 +486,38 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	const creates: Op[] = [];
 	// Writes that wait for an earlier one (IMM-3197): a created step's answers, and fields naming a new answer.
 	const after: Patch[] = [];
+	// Each field's name as this plan saves it, for the list paths of the for-eaches after it (IMM-3191).
+	const fieldNames = new Map<string, string>();
 
-	for (const s of order) {
-		const serverId = ids.steps.get(s.id);
+	for (const u of order) {
+		const serverId = ids.steps.get(u.id);
 		const before = serverId ? byServerId.get(serverId) : undefined;
+		if (u.row) {
+			// A for_each step (IMM-3191): its list, how many at once, and the workflow it calls with its mapping.
+			const fe = u.row.forEach!;
+			const want = forEachOf(flow, u.row, order, fieldNames);
+			if ('problem' in want) return want;
+			const name = fe.name.trim();
+			if (!before) {
+				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency };
+				if (fe.workflowId) body.call_workflow_id = fe.workflowId;
+				if (Object.keys(fe.inputMap).length > 0) body.input_map = fe.inputMap;
+				creates.push({ op: 'create', stepId: u.id, body, fieldNames: [] });
+				continue;
+			}
+			const body: Body = {};
+			if (name !== before.name) body.name = name;
+			if (want.list_path !== (before.list_path ?? '')) body.list_path = want.list_path;
+			if (fe.concurrency !== (before.concurrency || 1)) body.concurrency = fe.concurrency;
+			if (fe.workflowId !== (before.call_workflow_id ?? null)) body.call_workflow_id = fe.workflowId;
+			if (!sameMap(fe.inputMap, before.input_map ?? {})) body.input_map = fe.inputMap;
+			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: u.id, body, fieldNames: [] });
+			continue;
+		}
+		const s = u.step!;
 		const out = outputOf(s, before, ids);
 		if ('problem' in out) return out;
+		for (const [k, v] of out.names) fieldNames.set(k, v);
 		const name = s.title.trim();
 		if (!before) {
 			const body: Body & { name: string } = {

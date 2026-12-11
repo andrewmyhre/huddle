@@ -198,11 +198,10 @@ describe('outcomes (IMM-3196)', () => {
 		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved'), named('o2', 'Rejected')]);
 	});
 
-	it('offers For each on a list field of a named outcome', async () => {
-		const onforeach = vi.fn();
-		render(Outcomes, { stepTitle: 'Find', outcomes: [named('o1', 'Found', field('i', 'Issues', 'list')), named('o2', 'None')], onchange: vi.fn(), onforeach });
-		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));
-		expect(onforeach).toHaveBeenCalledWith('i');
+	it('offers For each on no list field of a named outcome (IMM-3191: missing when another is chosen)', () => {
+		render(Outcomes, { stepTitle: 'Find', outcomes: [named('o1', 'Found', field('i', 'Issues', 'list')), named('o2', 'None')], onchange: vi.fn(), onforeach: vi.fn() });
+		expect(screen.getByRole('button', { name: /Edit field: Issues/ })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'For each item of Issues' })).toBeNull();
 	});
 
 	it("keeps a tapped outcome's remove control shown until a press lands outside", async () => {

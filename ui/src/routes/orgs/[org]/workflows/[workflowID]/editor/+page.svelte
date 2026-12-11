@@ -1,12 +1,15 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
-	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
+	import { isUUID } from '$lib/activity';
+	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
-	import { addForEach, addStep, deleteStep, emptyFlow, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
+	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
+	import { addForEach, addStep, deleteStep, emptyFlow, forEachSource, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -19,7 +22,11 @@
 	 * happen (600ms after the last one, or at once when the window loses focus
 	 * or the page is left), with what is happening in the title bar. A workflow
 	 * that is not a plain sequence of steps is shown read-only, pointing to the
-	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191).
+	 * classic editor. Groups are not saved yet (IMM-3190).
+	 * A for-each calls a picked workflow (IMM-3191): opening that workflow, or
+	 * making a new one for it, saves this one first and goes to its editor with
+	 * ?parent=<this id>, where the title bar links back here. Any other move away in the app (that link, Back) saves
+ * first too, and stays put with the reason when it can't: the route is the same, so the page is not left.
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
@@ -47,19 +54,63 @@
 	let dirty = false;
 	let running = false;
 	let again = false;
+	/** The save being written, to wait on (IMM-3191). */
+	let inflight: Promise<void> = Promise.resolve();
+	/** IMM-3191: the organization's workflows, read once when a for-each needs them. */
+	let workflowsApi: WorkflowsRegistry | null = null;
+	let orgId = '';
+	let workflowList: Promise<Workflow[]> | null = null;
+	/** IMM-3191: the workflow this one was opened from (?parent=), its name once read. */
+	let parent = $state<{ href: string; name: string | null } | null>(null);
+	/** IMM-3191: why the last move to another workflow did not happen (its edits could not be saved first). */
+	let leaveError = $state('');
+	/** IMM-3191: a move away waiting on the save, so a second one does not start another. */
+	let leaving = false;
+	/** The latest load: an earlier one that finishes after it changes nothing (IMM-3191). */
+	let loads = 0;
 
-	async function load(orgRef: string, workflowID: string) {
+	async function load(orgRef: string, workflowID: string, parentID: string | null) {
+		const mine = ++loads;
+		// IMM-3191: the route is reused between workflows, so the page is not left: the edits to the workflow shown
+		// reach the server before another takes its place, or it stays with the reason.
+		clearTimeout(timer);
+		timer = undefined;
+		if (api && (dirty || running)) {
+			const why = await saveFirst();
+			if (mine !== loads) return;
+			if (why) {
+				leaveError = `Not opened: this workflow's edits are not saved. ${why}`;
+				return;
+			}
+		}
 		view = { kind: 'loading' };
 		api = null;
+		dirty = false;
+		workflowList = null;
+		leaveError = '';
+		// IMM-3191: only a workflow id; anything else gets no link back.
+		parent = parentID && isUUID(parentID) ? { href: `/orgs/${orgRef}/workflows/${parentID}/editor`, name: null } : null;
 		try {
 			const org = (await listOrganizations()).find((o) => o.slug === orgRef || o.id === orgRef);
+			if (mine !== loads) return;
 			if (!org) {
 				view = { kind: 'missing' };
 				return;
 			}
 			const stepsApi = workflowStepsRegistry(org.id, workflowID);
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
-			const [workflow, steps, graph] = await Promise.all([workflowsRegistry(org.id).get(workflowID), stepsApi.list(), linksApi.list()]);
+			orgId = org.id;
+			workflowsApi = workflowsRegistry(org.id);
+			const [workflow, steps, graph] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list()]);
+			if (mine !== loads) return;
+			// The parent's name, best effort: without it the link reads Back (IMM-3191).
+			if (parent && parentID) {
+				const link = parent;
+				workflowsApi.get(parentID).then(
+					(p) => parent === link && link && (parent = { ...link, name: p.name }),
+					() => {}
+				);
+			}
 			const journal = storedJournal(workflowID);
 			const loaded = fromServer(steps, graph.links, journal.read());
 			// IMM-3197: only entries for steps loaded half way stay; their second write is still to do.
@@ -77,17 +128,22 @@
 				timer = setTimeout(save, SAVE_AFTER_MS);
 			}
 		} catch (e) {
-			view = { kind: 'error', message: workflowErrorText(e, 'read') };
+			if (mine === loads) view = { kind: 'error', message: workflowErrorText(e, 'read') };
 		}
 	}
 
 	$effect(() => {
-		load(page.params.org ?? '', page.params.workflowID ?? '');
+		const org = page.params.org ?? '';
+		const id = page.params.workflowID ?? '';
+		const parentID = page.url?.searchParams.get('parent') ?? null;
+		// IMM-3191: load() can save first, which reads the flow and the status; only the route may re-run it.
+		untrack(() => void load(org, id, parentID));
 	});
 
 	/** An edit: shown at once, saved a moment later. A read-only flow takes none. */
 	function edit(next: Flow) {
 		if (!api) return;
+		leaveError = '';
 		flow = next;
 		forgetGone(next, ids);
 		dirty = true;
@@ -116,6 +172,8 @@
 		}
 		running = true;
 		status = { kind: 'saving' };
+		let done = () => {};
+		inflight = new Promise((r) => (done = r));
 		try {
 			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal);
 			status = { kind: 'saved' };
@@ -126,12 +184,94 @@
 			running = false;
 			// Outcomes now saved as answers stay named whatever they are called (IMM-3197).
 			flow = markSaved(flow, ids);
+			done();
 		}
 		if (again) {
 			again = false;
 			save();
 		}
 	}
+
+	/**
+	 * Saves what is waiting now, before leaving for another workflow's editor (IMM-3191). Null once the server holds
+	 * every edit, else why not: the pause or the failure the title bar shows.
+	 */
+	async function saveFirst(): Promise<string | null> {
+		if (!api) return "This workflow can't be saved here.";
+		// IMM-3191: an edit that lands while saving leaves it dirty with no failure to show: save once more.
+		for (let attempt = 0; attempt < 2; attempt++) {
+			while (running) await inflight;
+			await save();
+			while (running) await inflight;
+			if (!dirty) return null;
+			if (status.kind === 'paused' || status.kind === 'error') break;
+		}
+		if (status.kind === 'paused' || status.kind === 'error') return status.message;
+		return 'You edited while saving; try again.';
+	}
+
+	/** The organization's workflows, read once (IMM-3191); a failed read is tried again next time. */
+	function allWorkflows(): Promise<Workflow[]> {
+		if (!workflowsApi) return Promise.reject(new Error('not loaded'));
+		workflowList ??= workflowsApi.list().catch((e) => {
+			workflowList = null;
+			throw e;
+		});
+		return workflowList;
+	}
+
+	/** A workflow name no workflow of the organization has, ignoring case, within the server's 100 characters (IMM-3191). */
+	function freeName(base: string, taken: Workflow[]): string {
+		const names = new Set(taken.map((w) => w.name.toLowerCase()));
+		const cut = (suffix: string) => Array.from(base).slice(0, 100 - Array.from(suffix).length).join('').trimEnd() + suffix;
+		let name = cut('');
+		for (let i = 2; names.has(name.toLowerCase()); i++) name = cut(` ${i}`);
+		return name;
+	}
+
+	const childHref = (orgRef: string, parentID: string, id: string) => `/orgs/${orgRef}/workflows/${id}/editor?parent=${parentID}`;
+
+	/** What the for-each bodies need (IMM-3191): workflows to pick, previews, and leaving to edit one, saved first. */
+	const calls = $derived.by((): ForEachCalls | undefined => {
+		if (view.kind !== 'ready') return undefined;
+		const { workflow, orgRef } = view;
+		const href = (id: string) => childHref(orgRef, workflow.id, id);
+		return {
+			workflows: async () => (await allWorkflows()).filter((w) => w.id !== workflow.id),
+			steps: async (id) => [...(await workflowStepsRegistry(orgId, id).list())].sort((a, b) => a.position - b.position).map((s) => s.name),
+			href,
+			classic: `/orgs/${orgRef}/workflows/${workflow.id}`,
+			async open(id) {
+				if (api) {
+					const why = await saveFirst();
+					if (why) return why;
+				}
+				await goto(href(id));
+				return null;
+			},
+			async create(rowId) {
+				const why = await saveFirst();
+				if (why) return why;
+				const row = flow.rows.find((r) => r.id === rowId);
+				if (!row?.forEach || !workflowsApi) return 'That for-each is gone.';
+				const list = forEachSource(flow, row)?.field.label.trim() || 'item';
+				let created: Workflow;
+				try {
+					const name = freeName(`${workflow.name} · for each ${list}`, await allWorkflows());
+					// One input, the item: a for-each over a list of text hands each item over as text.
+					created = await workflowsApi.create({ name, inputs: [{ name: 'item', label: 'Item', required: true }] });
+				} catch (e) {
+					return workflowErrorText(e, 'create');
+				}
+				workflowList = null;
+				edit(updateRow(flow, rowId, { forEach: { ...row.forEach, workflowId: created.id, inputMap: { item: ITEM } } }));
+				const after = await saveFirst();
+				if (after) return `${after} ${created.name} was created; its link will save when the editor can save.`;
+				await goto(href(created.id));
+				return null;
+			}
+		};
+	});
 
 	/** Leaving the window or the page saves what is waiting at once. */
 	function flush() {
@@ -143,6 +283,44 @@
 	}
 
 	onDestroy(flush);
+
+	/**
+	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
+	 * runs. With edits not yet saved it is held, the edits saved, then made again; when they can't be saved it stays,
+	 * saying why. Leaving the app altogether is beforeunload's.
+	 */
+	beforeNavigate((nav) => {
+		if (nav.willUnload || !nav.to || !unsaved()) return;
+		const from = nav.from?.url;
+		const to = nav.to.url;
+		if (from && from.pathname === to.pathname && from.search === to.search) return;
+		nav.cancel();
+		if (leaving) return;
+		leaving = true;
+		const delta = nav.type === 'popstate' ? nav.delta : undefined;
+		saveFirst()
+			.then(async (why) => {
+				if (why) {
+					// IMM-3191: a failing or paused save must not trap the person: they may leave and lose the edits.
+					if (!confirm(`${why} Leave anyway and lose these edits?`)) {
+						leaveError = `Not left: this workflow's edits are not saved. ${why}`;
+						return;
+					}
+					// Nothing unsaved for this workflow now, so neither this guard nor beforeunload fires again.
+					clearTimeout(timer);
+					timer = undefined;
+					dirty = false;
+					again = false;
+				}
+				leaveError = '';
+				leaving = false;
+				if (delta) history.go(delta);
+				// IMM-3191: SvelteKit's navigation object does not expose replaceState or noScroll, so a re-issued move
+				// goes with the defaults.
+				else await goto(to);
+			})
+			.finally(() => (leaving = false));
+	});
 
 	/** Edits not yet on the server: waiting, paused, failed or being written (IMM-3189). */
 	function unsaved(): boolean {
@@ -167,7 +345,12 @@
 
 <div class="editor" data-testid="workflow-editor-page">
 	<header class="title-bar">
+		{#if parent}
+			<a class="parent" href={parent.href}>{parent.name ?? 'Back'}</a>
+			<span class="crumb" aria-hidden="true">›</span>
+		{/if}
 		<h1>{title}</h1>
+		{#if leaveError}<p class="leave-error" role="alert">{leaveError}</p>{/if}
 		{#if view.kind === 'ready' && view.editable}
 			<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
 				{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
@@ -198,6 +381,7 @@
 				onrowchange={(id, change) => edit(updateRow(flow, id, change))}
 				onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
 				onremoveforeach={(id) => edit(removeForEach(flow, id))}
+				{calls}
 			/>
 		{/if}
 	</div>
@@ -224,6 +408,16 @@
 		background: var(--page);
 	}
 
+	/* The workflow this one was opened from (IMM-3191). */
+	.parent {
+		overflow-wrap: anywhere;
+	}
+
+	.crumb {
+		margin: 0 -0.5rem;
+		color: var(--ink-dim);
+	}
+
 	h1 {
 		margin: 0;
 		font-size: 1.25rem;
@@ -235,6 +429,12 @@
 		font-size: 0.875rem;
 		color: var(--ink-dim);
 		white-space: nowrap;
+	}
+
+	.leave-error {
+		margin: 0;
+		font-size: 0.875rem;
+		color: var(--tone-red);
 	}
 
 	.retry {
