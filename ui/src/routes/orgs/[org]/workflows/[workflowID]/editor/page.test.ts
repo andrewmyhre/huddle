@@ -245,6 +245,27 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.create).not.toHaveBeenCalled();
 	});
 
+	it('pauses saving while a step has named outcomes, and saves its fields as before once back to one (IMM-3196)', async () => {
+		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
+		const api = graph([step('a', 'Plan', 0, { output_fields: fields })]);
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit field: Summary, Text' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan' }));
+		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: 'Rejected' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(screen.getByRole('button', { name: 'Edit outcome: Done' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain("Outcomes aren't saved yet"));
+		expect(api.steps.patch).not.toHaveBeenCalled();
+		// Back to a lone Done: the implicit outcome, its field saved as it was, so nothing to write.
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove outcome Rejected' }));
+		expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).not.toContain("aren't saved"));
+		expect(api.steps.patch).not.toHaveBeenCalled();
+	});
+
 	it('shows a workflow with a grouped step read-only', async () => {
 		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
 		render(Page);
