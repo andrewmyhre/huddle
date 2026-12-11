@@ -317,6 +317,32 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
 	});
 
+	it('loads and saves when the browser blocks site storage (IMM-3197)', async () => {
+		const real = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+		Object.defineProperty(globalThis, 'localStorage', {
+			get() {
+				throw new DOMException('blocked', 'SecurityError');
+			},
+			configurable: true
+		});
+		try {
+			const server = workflowStepsServer([step('a', 'Plan', 0)]);
+			stepsMock.mockReturnValue(server.steps);
+			linksMock.mockReturnValue(server.links);
+			render(Page);
+			expect(await screen.findByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
+			expect(screen.queryByRole('alert')).toBeNull();
+			await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Plan' }));
+			const input = await screen.findByRole('textbox', { name: 'Step title' });
+			await fireEvent.input(input, { target: { value: 'Plan B' } });
+			await fireEvent.keyDown(input, { key: 'Enter' });
+			await fireEvent.blur(window);
+			await waitFor(() => expect(server.state().steps[0].name).toBe('Plan B'), { timeout: 2000 });
+		} finally {
+			Object.defineProperty(globalThis, 'localStorage', real);
+		}
+	});
+
 	it('shows the same step read-only on reload with no journal (IMM-3197)', async () => {
 		localStorage.clear();
 		const answers = [{ id: '00000000-0000-4000-8000-0000000000d1', label: 'Done', condition: '' }];

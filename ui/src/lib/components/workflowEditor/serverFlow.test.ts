@@ -729,6 +729,8 @@ describe('outcomes as answers with their fields (IMM-3197)', () => {
 			const many = Array.from({ length: 21 }, (_, i) => ({ id: `o-${i}`, label: `Outcome ${i}`, fields: [] }));
 			expect(plan(many)).toEqual({ problem: 'A step has at most 20 outcomes. Remove one to save.' });
 			expect(plan(many.slice(0, 20))).not.toHaveProperty('problem');
+			// The count is checked before a blank name, as the server does (IMM-3197).
+			expect(plan([...many, { id: 'o-blank', label: '', fields: [] }])).toEqual({ problem: 'A step has at most 20 outcomes. Remove one to save.' });
 		});
 
 		it('saves nothing for Add outcome cancelled before the new one is named', () => {
@@ -860,9 +862,18 @@ describe('outcomes as answers with their fields (IMM-3197)', () => {
 			const server = workflowStepsServer([step('a', 0, { output_fields: [field('summary', 'Summary')] })]);
 			const { flow, ids, saved } = await reload(server);
 			const next = withOutcomes(flow, addOutcome(outcomesOf(flow), { id: 'o-rej', label: 'Rejected', fields: [] }));
-			const write = vi.spyOn(journal, 'write');
+			const realWrite = journal.write;
+			// The journal write goes in the server's call log, to show its place among the patches.
+			const write = vi.spyOn(journal, 'write').mockImplementation((id, fields) => {
+				server.calls.push(['journal', id]);
+				realWrite(id, fields);
+			});
 			await applyPlan(opsOf(next, saved, ids), saved, ids, server.steps, server.links, journal);
 			expect(write).toHaveBeenCalledWith('a', { summary: 'Done' });
+			// IMM-3197: the journal write comes before the first patch.
+			const order = server.calls.map((c) => c[0]);
+			expect(order.indexOf('journal')).toBeGreaterThanOrEqual(0);
+			expect(order.indexOf('journal')).toBeLessThan(order.indexOf('patch'));
 			expect(journal.read()).toEqual({});
 			// Stale entries go on load; a broken value reads as none.
 			journal.write('gone', { x: 'Y' });

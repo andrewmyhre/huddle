@@ -86,11 +86,19 @@ const isJournal = (v: unknown): v is Journal =>
 	Object.values(v).every((e) => typeof e === 'object' && e !== null && !Array.isArray(e) && Object.values(e).every((l) => typeof l === 'string'));
 
 /** The save journal of one workflow in this browser's storage (IMM-3197). A best effort: storage that fails is no journal. */
-export function storedJournal(workflowId: string, storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined = globalThis.localStorage): SaveJournal {
+export function storedJournal(workflowId: string, storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): SaveJournal {
+	// IMM-3197: reading localStorage throws when the browser blocks site storage; null is no journal.
+	const area = () => {
+		try {
+			return storage ?? globalThis.localStorage ?? null;
+		} catch {
+			return null;
+		}
+	};
 	const key = `huddle.workflowEditor.saveJournal.${workflowId}`;
 	const read = (): Journal => {
 		try {
-			const v: unknown = JSON.parse(storage?.getItem(key) ?? '{}');
+			const v: unknown = JSON.parse(area()?.getItem(key) ?? '{}');
 			return isJournal(v) ? v : {};
 		} catch {
 			return {};
@@ -98,8 +106,8 @@ export function storedJournal(workflowId: string, storage: Pick<Storage, 'getIte
 	};
 	const store = (j: Journal) => {
 		try {
-			if (Object.keys(j).length === 0) storage?.removeItem(key);
-			else storage?.setItem(key, JSON.stringify(j));
+			if (Object.keys(j).length === 0) area()?.removeItem(key);
+			else area()?.setItem(key, JSON.stringify(j));
 		} catch {
 			// Full or blocked: a reload part way then loads read-only, as with no journal.
 		}
@@ -299,6 +307,8 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Ou
 		const id = ids.answers.get(o.id);
 		return id !== undefined && stored.has(id) ? id : undefined;
 	};
+	// The server counts before it checks any label (IMM-3197).
+	if (step.outcomes.filter((o) => o.label !== null).length > MAX_ANSWERS) return { problem: `A step has at most ${MAX_ANSWERS} outcomes. Remove one to save.` };
 	const outcomes: Outcome[] = [];
 	for (const o of step.outcomes) {
 		const label = o.label?.trim();
@@ -310,7 +320,6 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Ou
 		outcomes.push(o);
 	}
 	const named = outcomes.filter((o) => o.label !== null);
-	if (named.length > MAX_ANSWERS) return { problem: `A step has at most ${MAX_ANSWERS} outcomes. Remove one to save.` };
 	const drafts = outcomes.flatMap((o) => o.fields.map((d) => ({ d, o })));
 	const savedFields = fieldsOf(saved);
 	const rows: FieldRow[] = drafts.map(({ d, o }, key) => {
