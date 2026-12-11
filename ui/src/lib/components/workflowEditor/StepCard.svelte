@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { autosize } from './autosize';
-	import OutputNode from './OutputNode.svelte';
+	import OutputNodes from './OutputNodes.svelte';
 	import { newField, UNTITLED, type StepChange, type StepNode } from './flow';
 
 	/**
@@ -13,9 +13,10 @@
 	 * screen has no hover, so tapping the card selects it and shows the actions
 	 * until something outside it is tapped.
 	 *
-	 * By default a step just does its task and succeeds or fails. It becomes a
-	 * structured output step from its menu, or from the ghost output node that
-	 * shows under it on hover or tap; its output node then sits under the card.
+	 * By default a step just does its task and succeeds or fails. A ghost output
+	 * node under it (on hover or tap, or Add an output in its menu) adds an
+	 * output node; its output nodes then sit in a row under the card, each a
+	 * named value with a type, and together they are its structured output.
 	 */
 	let {
 		step,
@@ -94,13 +95,16 @@
 
 	const empty = $derived(step.prompt.trim() === '');
 
-	/** Make this a structured output step, with one field to name. */
+	let outputs: OutputNodes | undefined = $state();
+
+	/** Add an output node and start naming it. */
 	function addOutput() {
 		menuOpen = false;
-		onchange({ output: [newField()] });
+		if (outputs) outputs.add();
+		else onchange({ output: [newField()] });
 	}
 
-	function removeOutput() {
+	function removeOutputs() {
 		menuOpen = false;
 		onchange({ output: null });
 	}
@@ -108,7 +112,7 @@
 
 <svelte:window onpointerdown={outside} />
 
-<div class="step" bind:this={root}>
+<div class="step" class:active={selected || editing !== null || menuOpen} bind:this={root}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
 	<div class="actions" data-testid="step-actions">
@@ -123,10 +127,9 @@
 			</button>
 			{#if menuOpen}
 				<div class="menu" role="menu" aria-label="More actions">
+					<button type="button" class="menu-item" role="menuitem" onclick={addOutput}>Add an output</button>
 					{#if step.output}
-						<button type="button" class="menu-item" role="menuitem" onclick={removeOutput}>Remove structured output</button>
-					{:else}
-						<button type="button" class="menu-item" role="menuitem" onclick={addOutput}>Add structured output</button>
+						<button type="button" class="menu-item" role="menuitem" onclick={removeOutputs}>Remove all outputs</button>
 					{/if}
 				</div>
 			{/if}
@@ -151,13 +154,13 @@
 	{#if !step.output}
 		<!-- The ghost output node: shown with the actions, it turns the step into a structured output step. -->
 		<div class="ghost-wrap">
-			<button type="button" class="ghost-output" aria-label="Add structured output to {step.title}" onclick={addOutput}>+ Structured output</button>
+			<button type="button" class="ghost-output" aria-label="Add an output to {step.title}" onclick={addOutput}>+ Output</button>
 		</div>
 	{/if}
 </div>
 
 {#if step.output}
-	<OutputNode stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} />
+	<OutputNodes bind:this={outputs} stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} />
 {/if}
 </div>
 
