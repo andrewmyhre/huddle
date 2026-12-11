@@ -101,6 +101,16 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(screen.getByRole('button', { name: `Edit input name: ${name}` })).toBeTruthy();
 	});
 
+	it.each(['a__b', 'name_'])('keeps a valid stored name %j as typed: focused and left, or Enter, is no write (IMM-3209)', async (name) => {
+		const onchange = live([input('a', name)]);
+		await fireEvent.click(screen.getByRole('button', { name: `Edit input name: ${name}` }));
+		await fireEvent.blur(screen.getByRole('textbox', { name: 'Input name' }));
+		await fireEvent.click(screen.getByRole('button', { name: `Edit input name: ${name}` }));
+		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Input name' }), { key: 'Enter' });
+		expect(onchange).not.toHaveBeenCalled();
+		expect(screen.getByRole('button', { name: `Edit input name: ${name}` })).toBeTruthy();
+	});
+
 	it('cancels a name that sanitizes to nothing: a new input is dropped, a named one keeps its name (IMM-3209)', async () => {
 		const onchange = live([input('a', 'issue')]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));

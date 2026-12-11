@@ -34,7 +34,7 @@
 	import { autosize } from './autosize';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
-	import { slugName } from './prompts';
+	import { isInputName, slugName } from './prompts';
 
 	/**
 	 * The workflow's inputs, in the new editor's floating panel (IMM-3199; IMM-3209, owner 2026-12-11). Expanded, each
@@ -189,7 +189,9 @@
 		}
 		if (part === 'name') {
 			// IMM-3209: sanitized as the one-tap prompt fix does: "Customer email" is customer_email; nothing left cancels.
-			const name = slugName(draft);
+			// A name the server already accepts is kept as typed, so a stored `a__b` or `name_` is not renamed by a click.
+			const typed = draft.trim();
+			const name = isInputName(typed) ? typed : slugName(draft);
 			clash = name === '' ? '' : nameProblem(inputs, id, name, cur.name === '' ? undefined : placeholders);
 			if (clash) {
 				if (leaving) cancel();
