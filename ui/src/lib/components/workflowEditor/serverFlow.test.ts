@@ -1533,3 +1533,177 @@ describe('slugOf matches the server’s stepSlugOf (IMM-3191)', () => {
 		expect(slugOf(name)).toBe(slug);
 	});
 });
+
+describe('groups and for-each together (IMM-3190, IMM-3191)', () => {
+	type Server = ReturnType<typeof workflowStepsServer>;
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
+	/** A with a list field, then B, C, D, E in a chain. */
+	const server5 = () =>
+		workflowStepsServer(
+			[step('a', 0, { output_fields: [items] }), step('b', 1), step('c', 2), step('d', 3), step('e', 4)],
+			[link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'c', 'd'), link('l4', 'd', 'e')]
+		);
+
+	function reload(server: Server) {
+		const saved = server.state() as Saved;
+		return { ...fromServer(saved.steps, saved.links), saved };
+	}
+
+	async function save(flow: Flow, saved: Saved, ids: Ids, server: Server) {
+		await applyPlan(opsOf(flow, saved, ids), saved, ids, server.steps, server.links, undefined, server.groups);
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+	}
+
+	/** What the server holds: steps as `name (kind, group label)` in order, Any links as `from > to`, and list paths. */
+	function held(server: Server) {
+		const { steps, links, groups } = server.state();
+		const name = (id: string | null) => (id === null ? 'End' : steps.find((s) => s.id === id)!.name);
+		return {
+			steps: steps.map((s) => [s.name, s.kind, s.group_id ? groups.find((g) => g.id === s.group_id)!.label : null]),
+			links: links.map((l) => `${name(l.from_step_id)} > ${name(l.to_step_id)}`).sort(),
+			lists: steps.flatMap((s) => (s.kind === 'for_each' ? [s.list_path] : []))
+		};
+	}
+
+	/** The flow as a person sees it: a row is a step title, a group its mode and titles, a for-each its settings. */
+	function shape(flow: Flow, ids: Ids) {
+		const titles = new Map(flow.rows.flatMap((r) => r.steps.map((s) => [s.id, s.title] as const)));
+		return flow.rows.map((r) => {
+			if (r.forEach) {
+				const { stepId, fieldId, concurrency, workflowId, inputMap, name } = r.forEach;
+				return { forEach: { name, over: `${titles.get(stepId)}.${ids.fields.get(fieldId)}`, concurrency, workflowId, inputMap } };
+			}
+			return r.steps.length > 1 ? { [modeOf(r)]: r.steps.map((s) => s.title) } : r.steps[0].title;
+		});
+	}
+
+	/** Moves c beside b and e beside d, in the given modes, and adds a for-each over A's list (placed by `place`). */
+	function build(flow: Flow, place: (rows: Flow['rows'], fe: Flow['rows'][number]) => Flow['rows'], second: 'parallel' | 'sequential' = 'parallel') {
+		let next = moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		next = moveStep(next, 'e', { kind: 'beside', stepId: 'd', side: 'after' });
+		next = updateRow(next, next.rows[1].id, { mode: 'parallel' });
+		next = updateRow(next, next.rows[2].id, { mode: second });
+		next = addForEach(next, 'a', 'saved-a-items');
+		const fe = next.rows.find((r) => r.forEach)!;
+		next = updateRow(next, fe.id, { forEach: { ...pickWorkflow(fe.forEach!, { id: W, inputs: [{ name: 'issue' }] }), concurrency: 2 } });
+		const rows = next.rows.filter((r) => !r.forEach);
+		return { rows: place(rows, next.rows.find((r) => r.forEach)!) };
+	}
+
+	it('saves a parallel group followed by a for-each over an earlier row’s list, and loads it back', async () => {
+		const server = server5();
+		const { flow, ids, saved } = reload(server);
+		// A, then B and C in parallel, then the for-each over A's items, then D and E in sequence.
+		const next = build(flow, (rows, fe) => [rows[0], rows[1], fe, rows[2]], 'sequential');
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['For each Items', 'for_each', null],
+				['D', 'prompt', 'Group 2'],
+				['E', 'prompt', 'Group 2']
+			],
+			links: ['A > B', 'A > C', 'B > Join: Group 1', 'C > Join: Group 1', 'D > E', 'For each Items > D', 'Join: Group 1 > For each Items'],
+			lists: ['steps.a.output.items']
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+
+	it('saves a for-each followed by a parallel group, and loads it back', async () => {
+		const server = server5();
+		const { flow, ids, saved } = reload(server);
+		// A, the for-each over A's items, then B and C in parallel, then D and E in parallel.
+		const next = build(flow, (rows, fe) => [rows[0], fe, rows[1], rows[2]]);
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['For each Items', 'for_each', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['D', 'prompt', 'Group 2'],
+				['E', 'prompt', 'Group 2'],
+				['Join: Group 2', 'join', null]
+			],
+			links: [
+				'A > For each Items',
+				'B > Join: Group 1',
+				'C > Join: Group 1',
+				'D > Join: Group 2',
+				'E > Join: Group 2',
+				'For each Items > B',
+				'For each Items > C',
+				'Join: Group 1 > D',
+				'Join: Group 1 > E'
+			],
+			lists: ['steps.a.output.items']
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+
+	it('gives the same flow after save then reload, and again after moving the for-each between the groups', async () => {
+		const server = server5();
+		const { flow, ids, saved } = reload(server);
+		const first = build(flow, (rows, fe) => [rows[0], rows[1], rows[2], fe]);
+		forgetGone(first, ids);
+		await save(first, saved, ids, server);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(first, ids));
+		expect(shape(back.flow, back.ids)).toEqual([
+			'A',
+			{ parallel: ['B', 'C'] },
+			{ parallel: ['D', 'E'] },
+			{ forEach: { name: 'For each Items', over: 'A.items', concurrency: 2, workflowId: W, inputMap: { issue: '{{item}}' } } }
+		]);
+		// Moving the for-each between the groups moves its step past the second group's join and relinks it.
+		const fe = back.flow.rows[3];
+		const moved: Flow = { rows: [back.flow.rows[0], back.flow.rows[1], fe, back.flow.rows[2]] };
+		forgetGone(moved, back.ids);
+		await save(moved, back.saved, back.ids, server);
+		expect(held(server).steps.map((s) => s[0])).toEqual(['A', 'B', 'C', 'Join: Group 1', 'For each Items', 'D', 'E', 'Join: Group 2']);
+		const again = reload(server);
+		expect(again.editable).toBe(true);
+		expect(shape(again.flow, again.ids)).toEqual(shape(moved, back.ids));
+		expect(opsOf(again.flow, again.saved, again.ids)).toEqual([]);
+	});
+
+	it('runs a for-each over a list of a parallel group’s step, and keeps the join’s name from reading as that step', async () => {
+		// IMM-3190: a closed split's steps stay visible after its join, so the list path names the member.
+		const server = workflowStepsServer(
+			[step('a', 0), step('b', 1, { name: 'Join Group 1', output_fields: [items] }), step('c', 2), step('d', 3)],
+			[link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'c', 'd')]
+		);
+		const { flow, ids, saved } = reload(server);
+		let next = updateRow(moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' }), 'row-2', { mode: 'parallel' });
+		next = addForEach(next, 'b', 'saved-b-items');
+		forgetGone(next, ids);
+		expect(shape(next, ids)).toEqual([
+			'A',
+			{ parallel: ['Join Group 1', 'C'] },
+			{ forEach: { name: 'For each Items', over: 'Join Group 1.items', concurrency: 1, workflowId: null, inputMap: {} } },
+			'D'
+		]);
+		await save(next, saved, ids, server);
+		// "Join: Group 1" reads as join_group_1 in a path, as B does, so the join takes the next number.
+		expect(held(server).steps.map((s) => s[0])).toEqual(['A', 'Join Group 1', 'C', 'Join: Group 1 2', 'For each Items', 'D']);
+		expect(held(server).lists).toEqual(['steps.join_group_1.output.items']);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+});
