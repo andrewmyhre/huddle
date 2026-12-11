@@ -149,9 +149,9 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 		{ path: 'steps.plan.answer', group: 'Plan', label: 'Answer chosen', type: 'text', source: 'step' }
 	];
 
-	function mount(prompt: string, extra: { readonly?: boolean } = {}) {
+	function mount(prompt: string, extra: { readonly?: boolean; inputCount?: number } = {}) {
 		const onchange = vi.fn();
-		const help: PromptHelp = { values: () => values };
+		const help: PromptHelp = { values: () => values, inputCount: () => extra.inputCount ?? 2 };
 		render(StepCard, { props: { step: { ...step, prompt }, onchange, ondelete: vi.fn(), readonly: extra.readonly }, context: new Map([[PROMPT_HELP, help]]) });
 		return { onchange };
 	}
@@ -161,7 +161,12 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 	it('shows each placeholder as a chip: input, step value, or red, the rest as plain text', () => {
 		const prompt = 'Fix {{ issue }} after {{steps.plan.answer}} for {{Customer Name}}, {{ghost}}, {{steps.gone.answer}} and {{item.title}}';
 		mount(prompt);
-		expect(screen.getByTestId('prompt-text').textContent).toBe(prompt);
+		// The red chips' reasons are visually hidden text, read with the button as its description.
+		const shown = screen.getByTestId('prompt-text').cloneNode(true) as HTMLElement;
+		shown.querySelectorAll('.visually-hidden').forEach((n) => n.remove());
+		expect(shown.textContent).toBe(prompt);
+		expect([...screen.getByTestId('prompt-text').querySelectorAll('.visually-hidden')].map((n) => n.textContent)).toEqual([' (not an input name)', ' (not an input)', ' (not an earlier step’s value)', ' (not an input name)']);
+		expect(screen.getByRole('button', { name: 'Edit prompt' }).getAttribute('aria-describedby')).toBe(screen.getByTestId('prompt-text').id);
 		expect(chips()).toEqual([
 			['{{ issue }}', 'input'],
 			['{{steps.plan.answer}}', 'step'],
@@ -174,10 +179,15 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 		expect(kinds).toEqual(['input', 'value', 'bad', 'bad', 'bad', 'bad']);
 		expect(source).toMatch(/\.chip\.bad \{[^}]*color: var\(--red\);/);
 		expect(source).toMatch(/\.chip\.input \{[^}]*var\(--wf-input, var\(--tone-green\)\)/);
-		// A valid name no input declares could not be created: the cap.
-		expect(screen.getByText(/No input is called \{\{ghost\}\}: a workflow takes at most 20 inputs\./)).toBeTruthy();
+		// A valid name no input declares, under the cap: it is made on the prompt's next change.
+		expect(screen.getByText(/No input is called \{\{ghost\}\}; edit the prompt to add it\./)).toBeTruthy();
 		// The clamp still applies.
 		expect(screen.getByTestId('prompt-text').classList.contains('clamp')).toBe(true);
+	});
+
+	it('blames the 20-input cap for an undeclared name only at the cap (IMM-3200)', () => {
+		mount('{{ghost}}', { inputCount: 20 });
+		expect(screen.getByText(/No input is called \{\{ghost\}\}: a workflow takes at most 20 inputs\./)).toBeTruthy();
 	});
 
 	it('builds nodes, never HTML, from the prompt', () => {

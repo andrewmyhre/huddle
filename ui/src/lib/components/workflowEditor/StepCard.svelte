@@ -139,7 +139,7 @@
 	const values = $derived(help ? help.values(step.id) : []);
 	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), values });
 
-	/** The prompt as text and chips; a valid name no input declares could not be created (the cap), so it is red too. */
+	/** The prompt as text and chips; a valid name no input declares is red too (see `undeclared`). */
 	const parts = $derived(
 		parsePrompt(step.prompt).map((p) => {
 			if (!('raw' in p)) return p;
@@ -150,10 +150,17 @@
 	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
 	const chipTitle = (kind: PlaceholderKind, token: string) =>
 		kind === 'input' ? `Input ${token}` : kind === 'step' ? `A value of an earlier step` : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
+	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). */
+	const chipReason = (kind: PlaceholderKind, token: string) =>
+		kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : '(not an input)') : '';
 	/** Each invalid token once, with the name it can become. */
 	const fixes = $derived([...new Map(parts.flatMap((p) => ('raw' in p && p.kind === 'invalid' && slugName(p.token) !== '' ? [[p.token, slugName(p.token)] as const] : []))).entries()]);
-	/** Valid names no input declares: there was no room for them (IMM-3200). */
-	const overCap = $derived([...new Set(parts.flatMap((p) => ('raw' in p && p.kind === 'unknown' && !p.token.startsWith('steps.') ? [p.token] : [])))]);
+	/**
+	 * Valid names no input declares (IMM-3200). A name is created when the prompt that writes it is committed with a
+	 * change, not on an unrelated commit: so it stays undeclared when there was no room (the 20-input cap), or when
+	 * its input was since removed, until this prompt is next changed.
+	 */
+	const undeclared = $derived([...new Set(parts.flatMap((p) => ('raw' in p && p.kind === 'unknown' && !p.token.startsWith('steps.') ? [p.token] : [])))]);
 
 	/** The one-tap fix: the token becomes the name everywhere in the prompt, which is then committed. */
 	function fix(token: string, name: string) {
@@ -231,7 +238,7 @@
 </script>
 
 <!-- IMM-3200: the prompt as text and chips, built as nodes (never as HTML). -->
-{#snippet promptParts()}{#each parts as p, i (i)}{#if 'raw' in p}<span class="chip {CHIP[p.kind]}" data-kind={p.kind} title={chipTitle(p.kind, p.token)}>{p.raw}</span>{:else}{p.text}{/if}{/each}{/snippet}
+{#snippet promptParts()}{#each parts as p, i (i)}{#if 'raw' in p}<span class="chip {CHIP[p.kind]}" data-kind={p.kind} title={chipTitle(p.kind, p.token)}>{p.raw}</span>{#if chipReason(p.kind, p.token)}<span class="visually-hidden">{` ${chipReason(p.kind, p.token)}`}</span>{/if}{:else}{p.text}{/if}{/each}{/snippet}
 
 <svelte:window onpointerdown={outside} />
 
@@ -316,12 +323,14 @@
 			<p class="sr-only" role="status">{listOpen ? `${matches.length} ${matches.length === 1 ? 'value' : 'values'} available` : ''}</p>
 		</div>
 	{:else}
-		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}><span class="clamp" data-testid="prompt-text">{#if empty}Add a prompt…{:else}{@render promptParts()}{/if}</span></button>
+		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} aria-describedby={empty ? undefined : `prompt-${step.id}-text`} onclick={() => edit('prompt')}><span class="clamp" id="prompt-{step.id}-text" data-testid="prompt-text">{#if empty}Add a prompt…{:else}{@render promptParts()}{/if}</span></button>
 		{#each fixes as [token, name] (token)}
 			<p class="prompt-note"><code class="chip bad">{`{{${token}}}`}</code> is not an input name. <button type="button" class="fix" onpointerdown={keepFocus} onclick={() => fix(token, name)}>Use {`{{${name}}}`}</button></p>
 		{/each}
-		{#if overCap.length > 0}
-			<p class="prompt-note">No input is called {overCap.map((n) => `{{${n}}}`).join(', ')}: a workflow takes at most {MAX_INPUTS} inputs.</p>
+		{#if undeclared.length > 0}
+			<p class="prompt-note">
+				No input is called {undeclared.map((n) => `{{${n}}}`).join(', ')}{(help?.inputCount() ?? 0) >= MAX_INPUTS ? `: a workflow takes at most ${MAX_INPUTS} inputs.` : '; edit the prompt to add it.'}
+			</p>
 		{/if}
 	{/if}
 	{/if}

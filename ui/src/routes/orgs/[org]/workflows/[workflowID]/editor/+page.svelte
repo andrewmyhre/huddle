@@ -206,13 +206,15 @@
 
 	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
 	function stepEdit(id: string, change: StepChange) {
-		if (!api) return;
+		// A read-only view takes no edit, whether or not the graph shows its controls.
+		if (!api || view.kind !== 'ready' || !view.editable) return;
 		if (change.prompt !== undefined) inputs = withPromptInputs(inputs, change.prompt);
 		edit(updateStep(flow, id, change));
 	}
 
 	setContext<PromptHelp>(PROMPT_HELP, {
-		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId))
+		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
+		inputCount: () => inputs.length
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */

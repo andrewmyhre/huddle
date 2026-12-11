@@ -152,10 +152,12 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 
 /**
  * IMM-3200: what the page gives each step card through Svelte context (the graph between them is left alone): the
- * values a step's prompt may use. A function, so a card reads the latest flow.
+ * values a step's prompt may use, and how many inputs the workflow declares (for the 20-input cap). Functions, so a
+ * card reads the latest flow.
  */
 export interface PromptHelp {
 	values(stepId: string): ValueOption[];
+	inputCount(): number;
 }
 
 export const PROMPT_HELP = Symbol('IMM-3200 prompt help');
