@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -431,5 +433,130 @@ func TestRestartBeforeAFirstJoinReleasesIt(t *testing.T) {
 	eq(t, f.rowsOf(id), []string{"A@:finished:Any", "B@0.0:finished:Any", "C@0.1:cancelled:", "J@:finished:Any", "D@:finished:Any"})
 	if !f.wasStopped(sessions["C"]) {
 		t.Fatalf("C's session was not stopped: %v", f.sess.stopped)
+	}
+}
+
+// join_rule over the step routes (IMM-3193): stored on a join, 422 for an
+// unknown rule, a null, or a rule on another kind; a patch keeps it when it
+// is not sent.
+func TestJoinRuleOverTheAPI(t *testing.T) {
+	rig := newStepRig(t)
+	p := rig.add(rig.flowA, map[string]any{"name": "Plan", "prompt": "plan it"})
+	if p.JoinRule != joinAllSucceed {
+		t.Errorf("a prompt step's join_rule = %q", p.JoinRule)
+	}
+	j := rig.add(rig.flowA, map[string]any{"name": "Wait", "kind": "join"})
+	if j.JoinRule != joinAllSucceed {
+		t.Errorf("a join's default join_rule = %q", j.JoinRule)
+	}
+	f := rig.add(rig.flowA, map[string]any{"name": "Race", "kind": "join", "join_rule": "first"})
+	if f.JoinRule != joinFirst {
+		t.Errorf("a first join = %+v", f)
+	}
+	post := func(body map[string]any) int {
+		return rig.send(http.MethodPost, rig.path(rig.orgA, rig.flowA, ""), body).Code
+	}
+	for name, body := range map[string]map[string]any{
+		"an unknown rule":            {"name": "x1", "kind": "join", "join_rule": "most"},
+		"a rule on a prompt step":    {"name": "x2", "join_rule": "first"},
+		"a rule on a sub-workflow":   {"name": "x3", "kind": "sub_workflow", "join_rule": "all_finish"},
+		"a rule on a for-each step":  {"name": "x4", "kind": "for_each", "join_rule": "first"},
+		"a rule on an approval step": {"name": "x5", "kind": "approval", "prompt": "ok?", "answers": lab("Yes"), "join_rule": "first"},
+	} {
+		if got := post(body); got != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status %d, want 422", name, got)
+		}
+	}
+	if got := post(map[string]any{"name": "y1", "join_rule": "all_succeed"}); got != http.StatusCreated && got != http.StatusOK {
+		t.Errorf("all_succeed on a prompt step: %d, want it stored", got)
+	}
+	patch := func(id string, body map[string]any) *httptest.ResponseRecorder {
+		return rig.send(http.MethodPatch, rig.path(rig.orgA, rig.flowA, id), body)
+	}
+	rec := patch(j.ID, map[string]any{"join_rule": "all_finish"})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); got.JoinRule != joinAllFinish {
+		t.Errorf("patched join_rule = %q", got.JoinRule)
+	}
+	rec = patch(j.ID, map[string]any{"name": "Wait for all"})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); got.JoinRule != joinAllFinish {
+		t.Errorf("a patch without join_rule changed it to %q", got.JoinRule)
+	}
+	for name, c := range map[string]struct {
+		id   string
+		body map[string]any
+	}{
+		"an unknown rule":         {j.ID, map[string]any{"join_rule": "most"}},
+		"a null rule":             {j.ID, map[string]any{"join_rule": nil}},
+		"a rule on a prompt step": {p.ID, map[string]any{"join_rule": "first"}},
+	} {
+		if got := patch(c.id, c.body).Code; got != http.StatusUnprocessableEntity {
+			t.Errorf("%s by patch: %d, want 422", name, got)
+		}
+	}
+}
+
+// join_rule in YAML (IMM-3193): exported on a join when not all_succeed,
+// round-tripped, and checked on import like the API.
+func TestJoinRuleYAMLRoundTrip(t *testing.T) {
+	t.Parallel()
+	w, steps, links, callee := yamlFixture()
+	steps[4].JoinRule = joinFirst
+	first, err := ExportWorkflowYAML(w, steps, links, callee, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(first), "join_rule: first") {
+		t.Fatalf("export lacks the join rule:\n%s", first)
+	}
+	doc, probs := ImportWorkflowYAML(first)
+	if len(probs) > 0 {
+		t.Fatalf("import refused its own export: %v\n%s", probs, first)
+	}
+	if doc.Steps[4].JoinRule != joinFirst {
+		t.Fatalf("imported join_rule = %q", doc.Steps[4].JoinRule)
+	}
+	second, err := marshalDoc(*doc)
+	if err != nil || string(first) != string(second) {
+		t.Fatalf("export, import, marshal changed the file (%v):\n--- first\n%s--- second\n%s", err, first, second)
+	}
+	// The default is left out.
+	steps[4].JoinRule = joinAllSucceed
+	plain, err := ExportWorkflowYAML(w, steps, links, callee, nil)
+	if err != nil || strings.Contains(string(plain), "join_rule") {
+		t.Fatalf("a default join rule is in the export (%v):\n%s", err, plain)
+	}
+}
+
+func TestJoinRuleYAMLImport(t *testing.T) {
+	t.Parallel()
+	step := func(extra string) string {
+		return "version: 1\nname: F\nsteps:\n  - key: a\n    name: A\n" + extra
+	}
+	for _, c := range []struct{ yaml, want string }{
+		{step("    kind: join\n    join_rule: all_finish\n"), joinAllFinish},
+		{step("    kind: join\n    join_rule: first\n"), joinFirst},
+		{step("    kind: join\n    join_rule: all_succeed\n"), ""},
+		{step("    kind: join\n"), ""},
+	} {
+		doc, probs := ImportWorkflowYAML([]byte(c.yaml))
+		if len(probs) > 0 || doc.Steps[0].JoinRule != c.want {
+			t.Errorf("%q: %v %+v", c.yaml, probs, doc)
+		}
+	}
+	for _, c := range []struct{ name, yaml, msg string }{
+		{"unknown rule", step("    kind: join\n    join_rule: most\n"), "join_rule must be"},
+		{"rule on a prompt step", step("    join_rule: first\n"), "no join_rule"},
+		{"rule on a for-each", step("    kind: for_each\n    join_rule: all_finish\n"), "no join_rule"},
+	} {
+		doc, probs := ImportWorkflowYAML([]byte(c.yaml))
+		ok := false
+		for _, p := range probs {
+			ok = ok || (p.Path == "steps[0].join_rule" && strings.Contains(p.Message, c.msg))
+		}
+		if doc != nil || !ok {
+			t.Errorf("%s: want a problem at steps[0].join_rule containing %q, got %v", c.name, c.msg, probs)
+		}
 	}
 }

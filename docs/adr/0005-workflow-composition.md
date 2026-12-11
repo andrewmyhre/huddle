@@ -99,6 +99,8 @@ A join belongs to **the innermost split that the arriving branch came from**. It
 
 Options considered: a static rule ("wait for every incoming link") deadlocks whenever a branch takes a conditional path that skips the join, which is the review loop's normal shape. The split-scoped rule needs no extra column on the join.
 
+**Addendum (IMM-3193, owner decision 2026-12-11).** A join now has a fan-in rule, `join_rule`: `all_succeed` (the rule above with D3, the default), `all_finish` (wait the same way, but carry on from the Any link even when branches failed, recording each branch's status) or `first` (release as soon as one branch waits at the join: the join runs at once in the parent with that branch first in `branches` and `output.winner` set to its path, and every branch of the split still open is cancelled, its rows closed `cancelled` and its sessions and child runs stopped). If no branch reaches the join, every rule falls back to the split's own end (fail if any branch failed). On restart a join row that closes a split with branches still open cancels them, so a crash between the join and the cancels ends the same way. See `docs/workflows.md`, *Join rules*.
+
 ### 4.4 Groups (D1)
 
 Table `workflow_step_groups`: `id`, `workflow_id` (cascade), `label` (trimmed, 1 to 100 characters, NUL refused), `created_by`, `updated_by`, `created_at`, `updated_at`, `UNIQUE (id, workflow_id)`. Membership is `workflow_steps.group_id uuid NULL` with a composite foreign key `(group_id, workflow_id)` to the group, `ON DELETE SET NULL (group_id)`, so a step cannot join another workflow's group and deleting a group keeps its steps. A step is in at most one group; groups do not nest.
