@@ -412,6 +412,50 @@ func TestSettleFieldAnswers(t *testing.T) {
 	}
 }
 
+func TestLockedFieldAnswers(t *testing.T) {
+	t.Parallel()
+	answer := func(id string) sqlc.WorkflowStepAnswer {
+		return sqlc.WorkflowStepAnswer{ID: mustUUIDNoT(id), Label: id}
+	}
+	// No was removed by another patch between this one's read and the lock
+	// (IMM-3198): the sent field naming it goes with it, not a 422.
+	cur := stepRow{WorkflowStep: sqlc.WorkflowStep{Kind: kindPrompt}, Answers: []sqlc.WorkflowStepAnswer{answer(ansYes)}}
+	in := changeStepIn{stepKindFields: stepKindFields{OutputFields: outcomeDecl}, SetOutputFields: true, ReadAnswerIDs: []string{ansYes, ansNo}}
+	got, err := lockedFieldAnswers(cur, in)
+	if err != nil || len(got) != 2 || got[0].Name != "summary" || got[1].Name != "plan" {
+		t.Errorf("raced removal = %+v, %v", got, err)
+	}
+	// Without the ids read, the same field is refused: what the store did
+	// before IMM-3198.
+	in.ReadAnswerIDs = nil
+	if _, err := lockedFieldAnswers(cur, in); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Errorf("no read ids: %v", err)
+	}
+	// An id that was never one of the step's answers is still a 422.
+	in.ReadAnswerIDs = []string{ansYes, ansNo}
+	in.OutputFields = append(append([]OutputField{}, outcomeDecl...), ofAnswer(fld("odd", fieldText), "00000000-0000-4000-8000-0000000000ff"))
+	if _, err := lockedFieldAnswers(cur, in); err == nil || !strings.Contains(err.Error(), "odd") {
+		t.Errorf("an unknown answer: %v", err)
+	}
+	// Kept (not sent) fields are pruned, as before.
+	in.OutputFields, in.SetOutputFields = outcomeDecl, false
+	if got, err := lockedFieldAnswers(cur, in); err != nil || len(got) != 2 {
+		t.Errorf("kept = %+v, %v", got, err)
+	}
+	// A patch that sets the answers keeps only those it names.
+	in.SetOutputFields, in.SetAnswers = true, true
+	in.Answers = []answerIn{{ID: mustUUIDNoT(ansYes), Label: "Yes"}}
+	cur.Answers = append(cur.Answers, answer(ansNo))
+	if got, err := lockedFieldAnswers(cur, in); err != nil || len(got) != 2 {
+		t.Errorf("answers set = %+v, %v", got, err)
+	}
+	// A gate's field may not name an answer, even one that raced away.
+	cur.Kind, in.SetAnswers = kindApproval, false
+	if _, err := lockedFieldAnswers(cur, in); err == nil {
+		t.Error("a gate's field belonged to an answer")
+	}
+}
+
 func TestCheckStepSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
