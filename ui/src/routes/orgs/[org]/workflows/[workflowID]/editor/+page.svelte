@@ -1,14 +1,17 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
 	import { isUUID } from '$lib/activity';
-	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
+	import { narrow } from '$lib/narrow.svelte';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
+	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
+	import { fromServerInputs, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, forEachSource, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
@@ -32,6 +35,8 @@
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
+	 * IMM-3199: the workflow's inputs are listed in a panel beside the graph (a sheet on a phone) and saved with the
+	 * same queue as the steps, through the workflow PATCH; renaming one rewrites {{old}} in the step prompts too.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -47,11 +52,23 @@
 	/** The graph being edited. */
 	let flow = $state<Flow>(emptyFlow());
 	let status = $state<SaveStatus>({ kind: 'idle' });
+	/** IMM-3199: the workflow's inputs being edited, and the list the server holds (as a PATCH would send it). */
+	let inputs = $state<InputDraft[]>([]);
+	let savedInputs: WorkflowDeclaredInputIn[] = [];
+	/** IMM-3199: on a phone the inputs open as a sheet from the title bar. */
+	let inputsSheet = $state(false);
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
 	let saved: Saved = { steps: [], links: [], groups: [] };
 	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
-	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; groups: WorkflowGroupsRegistry; journal: SaveJournal } | null = null;
+	let api: {
+		steps: WorkflowStepsRegistry;
+		links: WorkflowLinksRegistry;
+		groups: WorkflowGroupsRegistry;
+		journal: SaveJournal;
+		/** IMM-3199: the whole inputs list, saved with the workflow PATCH. */
+		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
+	} | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
 	let running = false;
@@ -124,9 +141,13 @@
 			ids = loaded.ids;
 			// No steps yet: the placeholder first step, saved once it is edited.
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
+			inputs = fromServerInputs(workflow.inputs);
+			savedInputs = toServerInputs(inputs);
+			inputsSheet = false;
 			dirty = false;
 			status = { kind: 'idle' };
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal };
+			const workflows = workflowsApi;
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }) };
 			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
 			if (api && loaded.resumed.length > 0) {
 				dirty = true;
@@ -156,6 +177,13 @@
 		timer = setTimeout(save, SAVE_AFTER_MS);
 	}
 
+	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
+	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
+		if (!api) return;
+		inputs = next;
+		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow);
+	}
+
 	/** Writes what changed since the last save. One save at a time: an edit during it saves again after. */
 	async function save() {
 		clearTimeout(timer);
@@ -170,8 +198,11 @@
 			status = { kind: 'paused', message: plan.problem };
 			return;
 		}
+		// IMM-3199: the inputs as the server would take them; sent whole when they differ from what it holds.
+		const list = toServerInputs($state.snapshot(inputs));
+		const inputsChanged = JSON.stringify(list) !== JSON.stringify(savedInputs);
 		dirty = false;
-		if (plan.ops.length === 0) {
+		if (plan.ops.length === 0 && !inputsChanged) {
 			if (status.kind !== 'idle') status = { kind: 'saved' };
 			return;
 		}
@@ -180,7 +211,15 @@
 		let done = () => {};
 		inflight = new Promise((r) => (done = r));
 		try {
-			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (inputsChanged) {
+				try {
+					await api.inputs(list);
+				} catch (e) {
+					throw new SaveFailed(`The inputs were not saved. ${workflowErrorText(e, 'change')}`);
+				}
+				savedInputs = list;
+			}
+			if (plan.ops.length > 0) await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal, api.groups);
 			status = { kind: 'saved' };
 		} catch (e) {
 			dirty = true;
@@ -289,6 +328,10 @@
 
 	onDestroy(flush);
 
+	// IMM-3199: the inputs panel sits beside the graph, or opens as a sheet on a phone.
+	onMount(() => narrow.watch());
+	const used = $derived(usedInputs(flow, inputs));
+
 	/**
 	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
 	 * runs. With edits not yet saved it is held, the edits saved, then made again; when they can't be saved it stays,
@@ -362,6 +405,9 @@
 				{#if status.kind === 'error'}<button type="button" class="retry" onclick={() => save()}>Retry</button>{/if}
 			</p>
 		{/if}
+		{#if view.kind === 'ready' && narrow.current}
+			<button type="button" class="inputs-button" aria-expanded={inputsSheet} aria-controls="workflow-inputs-sheet" onclick={() => (inputsSheet = !inputsSheet)}>Inputs ({inputs.length})</button>
+		{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
 		<p class="notice" role="note">
@@ -370,6 +416,7 @@
 			{:else}This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
 		</p>
 	{/if}
+	<div class="body">
 	<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
 		{#if view.kind === 'loading'}
 			<p class="status" role="status">Loading workflow…</p>
@@ -392,6 +439,17 @@
 			/>
 		{/if}
 	</div>
+	{#if view.kind === 'ready' && !narrow.current}
+		<InputsPanel {inputs} {used} readonly={!view.editable} onchange={editInputs} />
+	{/if}
+	</div>
+	{#if view.kind === 'ready' && narrow.current && inputsSheet}
+		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->
+		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-label="Workflow inputs" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (inputsSheet = false)}>
+			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={() => (inputsSheet = false)}>Done</button>
+			<InputsPanel {inputs} {used} readonly={!view.editable} collapsible={false} onchange={editInputs} />
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -454,6 +512,42 @@
 		padding: 0.5rem 1rem;
 		border-bottom: 1px solid var(--divider);
 		background: var(--page);
+	}
+
+	/* The graph, with the inputs panel on its right edge (IMM-3199). */
+	.body {
+		display: flex;
+		flex: 1 1 auto;
+		min-height: 0;
+	}
+
+	.inputs-button {
+		margin-left: auto;
+		white-space: nowrap;
+	}
+
+	.save-status + .inputs-button {
+		margin-left: 0;
+	}
+
+	/* IMM-3199: the phone's inputs sheet, over the lower part of the page. */
+	.sheet {
+		position: fixed;
+		inset: auto 0 0 0;
+		z-index: 20;
+		display: flex;
+		flex-direction: column;
+		max-height: 70dvh;
+		border-top: 1px solid var(--divider);
+		border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+		background: var(--surface-raised);
+		box-shadow: 0 -2px 12px var(--shadow);
+	}
+
+	.sheet-close {
+		align-self: flex-end;
+		margin: 0.5rem 0.5rem 0;
+		min-height: 44px;
 	}
 
 	.graph-area {
