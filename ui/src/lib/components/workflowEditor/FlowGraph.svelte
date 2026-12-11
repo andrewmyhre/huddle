@@ -155,7 +155,7 @@
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="cell" data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
 					{#if lifted && drag?.target}
-						<div class="slot" data-slot style:height="{drag.h}px" aria-hidden="true"></div>
+						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
 							<StepCard {step} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
@@ -186,7 +186,8 @@
 		--wf-group: var(--tone-purple);
 		--wf-output: var(--tone-amber);
 		--line: var(--border);
-		--node-w: 18rem;
+		--node-min: 11rem;
+		--node-max: 24rem;
 		--gap: 2.5rem;
 		--col-gap: 1rem;
 		--group-pad: 1rem;
@@ -242,7 +243,6 @@
 
 	.cell {
 		position: relative;
-		width: var(--node-w);
 	}
 
 	/* The line into a row (or the add button), from the centre of whatever is above, with an arrowhead. */
@@ -290,7 +290,6 @@
 	/* Where the dragged step will land. */
 	.slot {
 		box-sizing: border-box;
-		width: 100%;
 		border: 2px dashed var(--wf-step);
 		border-radius: var(--radius-xs);
 		background: color-mix(in srgb, var(--wf-step) 8%, transparent);
