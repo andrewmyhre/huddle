@@ -3,7 +3,27 @@
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
-	import { forEachSource, forEachWarning, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
+	import {
+		canRepeat,
+		forEachSource,
+		forEachWarning,
+		giveRepeatOutcomes,
+		MAX_CONCURRENCY,
+		MAX_REPEATS,
+		modeOf,
+		moveStep,
+		repeatLast,
+		UNTITLED,
+		unrepeat,
+		untilChoices,
+		untilOf,
+		type DropTarget,
+		type Flow,
+		type Row,
+		type RowChange,
+		type StepChange,
+		type StepNode
+	} from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
@@ -24,6 +44,10 @@
 	 * how many items run at once, its bottom edge when the flow carries on (all
 	 * must succeed: the engine's only rule), and its body picks the workflow and
 	 * shows it as nested (ForEachBody, IMM-3191). Steps are not dragged into it.
+	 * A Repeat container (IMM-3194, made from a step's ⋯ menu) runs its steps in
+	 * sequence (arrows from step to step) and back to the first (the return
+	 * arrow along its bottom) until its last step picks the outcome in its top
+	 * label; a step joins or leaves it by dragging, as with a group.
 	 * Releasing commits, Escape or releasing anywhere else puts it back. A mouse
 	 * drags the card itself; a touch screen drags from the grip in the card's
 	 * actions, so a swipe over a card still scrolls.
@@ -37,6 +61,7 @@
 		onrowchange,
 		onforeach,
 		onremoveforeach,
+		onrepeat,
 		calls,
 		readonly = false
 	}: {
@@ -49,6 +74,8 @@
 		/** Fan out over a step's list output. */
 		onforeach: (stepId: string, fieldId: string) => void;
 		onremoveforeach: (rowId: string) => void;
+		/** Wrap a step in a new Repeat container (IMM-3194). */
+		onrepeat?: (stepId: string) => void;
 		/** What a for-each body needs from the page (IMM-3191): workflows to pick, previews, and leaving to edit one. */
 		calls?: ForEachCalls;
 		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
@@ -138,6 +165,15 @@
 		}
 	}
 
+	/** IMM-3194: give a Repeat's last step the outcomes Done and Try again, and pick Done. */
+	function giveOutcomes(row: Row) {
+		const next = giveRepeatOutcomes(flow, row.id).rows.find((r) => r.id === row.id);
+		const last = next && repeatLast(next);
+		if (!next?.repeat || !last) return;
+		onchange(last.id, { outcomes: last.outcomes });
+		onrowchange(row.id, { repeat: next.repeat });
+	}
+
 	/** The click that ends a mouse drag must not also start editing what it was over. */
 	function click(e: MouseEvent) {
 		if (swallowClick) {
@@ -156,21 +192,33 @@
 	</li>
 	{#each shown.rows as row (row.id)}
 		{@const fe = row.forEach}
-		{@const group = !fe && row.steps.length > 1}
+		{@const rp = fe ? undefined : row.repeat}
+		{@const group = !fe && !rp && row.steps.length > 1}
+		{@const until = rp ? untilOf(row) : null}
+		{@const choices = rp ? untilChoices(row) : []}
+		{@const lastTitle = (rp && repeatLast(row)?.title) || UNTITLED}
 		{@const mode = modeOf(row)}
 		{@const source = fe ? forEachSource(shown, row) : null}
 		{@const listName = source?.field.label || 'a missing list'}
 		{@const warning = fe ? forEachWarning(shown, row) : null}
 		<li
 			class="row"
-			class:group={group || !!fe}
+			class:group={group || !!fe || !!rp}
 			class:foreach={!!fe}
+			class:repeat={!!rp}
 			class:parallel={group && mode === 'parallel'}
-			class:sequential={group && mode === 'sequential'}
+			class:sequential={(group && mode === 'sequential') || !!rp}
 			data-row-id={row.id}
 			data-foreach={fe ? '' : undefined}
+			data-repeat={rp ? '' : undefined}
 			data-mode={group ? mode : undefined}
-			aria-label={fe ? `For each item of ${listName}` : group ? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps` : undefined}
+			aria-label={fe
+				? `For each item of ${listName}`
+				: rp
+					? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'} until ${until?.label || 'an outcome is picked'}`
+					: group
+						? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps`
+						: undefined}
 			animate:flip={{ duration: 160 }}
 		>
 			{#if fe}
@@ -188,6 +236,33 @@
 				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
 				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
 				<ForEachBody rowId={row.id} forEach={fe} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
+			{/if}
+			{#if rp}
+				<!-- IMM-3194: what the loop stops on, one of its last step's outcomes; the engine's cap is fixed. -->
+				<div class="group-label repeat-label" class:missing={!until} role="group" aria-label="Repeat settings">
+					<span class="rp-glyph" aria-hidden="true">↻</span>
+					<span>Repeat until</span>
+					{#if choices.length > 0}
+						<select aria-label="Repeat until" value={until?.id ?? ''} disabled={readonly} onchange={(e) => onrowchange(row.id, { repeat: { untilOutcomeId: e.currentTarget.value || null } })}>
+							{#if !until}<option value="" disabled>pick an outcome</option>{/if}
+							{#each choices as o (o.id)}<option value={o.id}>{o.label?.trim() || 'Unnamed outcome'}</option>{/each}
+						</select>
+					{:else}
+						<span class="rp-need">give {lastTitle} outcomes</span>
+						{#if !readonly}
+							<button type="button" class="rp-give" aria-label="Give {lastTitle} the outcomes Done and Try again" onclick={() => giveOutcomes(row)}>Add outcomes</button>
+						{/if}
+					{/if}
+					<span class="rp-cap" title="A step runs at most {MAX_REPEATS} times in one run: a fourth time fails the run">· at most {MAX_REPEATS} times</span>
+					{#if !readonly}
+						<button type="button" class="fe-remove" aria-label="Stop repeating {lastTitle}" onclick={() => onrowchange(row.id, unrepeat(row))}>
+							<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+						</button>
+					{/if}
+				</div>
+				<!-- The way back: from the last step to the first, along the bottom (IMM-3194). -->
+				<span class="return" aria-hidden="true"></span>
+				<p class="join-label rp-note">A fourth time fails the run</p>
 			{/if}
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
@@ -208,7 +283,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} />
+							<StepCard {step} {readonly} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
@@ -239,6 +314,8 @@
 		--wf-group: var(--tone-purple);
 		--wf-output: var(--tone-amber);
 		--wf-foreach: var(--tone-teal);
+		/* IMM-3194: a Repeat container. */
+		--wf-repeat: var(--tone-pink);
 		--line: var(--border);
 		--node-min: 11rem;
 		--node-max: 24rem;
@@ -286,6 +363,84 @@
 		min-width: 14rem;
 		padding-bottom: calc(var(--group-pad) + 0.75rem);
 		border-style: dashed;
+	}
+
+	/* A Repeat (IMM-3194): a group-like container in the repeat colour, with room under its steps for the way back. */
+	.row.repeat {
+		--wf-group: var(--wf-repeat);
+		min-width: 14rem;
+		padding-bottom: calc(var(--group-pad) + 2rem);
+	}
+
+	.repeat-label {
+		gap: 0.25rem;
+		padding: 0.125rem 0.125rem 0.125rem 0.5rem;
+	}
+
+	.repeat-label select {
+		padding: 0.05rem 0.25rem;
+		border: 0;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--wf-output) 14%, transparent);
+		color: var(--wf-output);
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.repeat-label.missing .rp-need,
+	.repeat-label.missing select {
+		color: var(--red);
+	}
+
+	.rp-glyph {
+		font-size: 1.05em;
+	}
+
+	.rp-cap {
+		font-weight: normal;
+		cursor: help;
+	}
+
+	.rp-give {
+		padding: 0.05rem 0.5rem;
+		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
+		border-radius: 999px;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.rp-give:hover,
+	.rp-give:focus-visible {
+		background: color-mix(in srgb, var(--wf-group) 12%, transparent);
+	}
+
+	.rp-note {
+		color: var(--ink-dim);
+		font-size: var(--text-s);
+	}
+
+	/* The way back: down from under the last step, along the bottom, and up into the first, with an arrowhead. */
+	.return {
+		position: absolute;
+		left: calc(var(--group-pad) + 2rem);
+		right: calc(var(--group-pad) + 2rem);
+		bottom: 1rem;
+		height: calc(var(--group-pad) + 0.5rem);
+		border: 2px solid color-mix(in srgb, var(--wf-group) 55%, transparent);
+		border-top: 0;
+		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+		pointer-events: none;
+	}
+
+	.return::after {
+		content: '';
+		position: absolute;
+		top: -10px;
+		left: -6px;
+		border: 5px solid transparent;
+		border-bottom-color: color-mix(in srgb, var(--wf-group) 55%, transparent);
 	}
 
 	.foreach-label {

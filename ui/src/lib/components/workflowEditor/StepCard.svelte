@@ -25,6 +25,7 @@
 		ondelete,
 		ondragstart,
 		onforeach,
+		onrepeat,
 		readonly = false
 	}: {
 		step: StepNode;
@@ -34,6 +35,8 @@
 		ondragstart?: (e: PointerEvent) => void;
 		/** Fan out over one of its list outputs. */
 		onforeach?: (fieldId: string) => void;
+		/** Wrap it in a new Repeat container (IMM-3194); unset where it may not repeat. */
+		onrepeat?: () => void;
 		/** For reading only (IMM-3189): plain text, no actions, no ghost output. */
 		readonly?: boolean;
 	} = $props();
@@ -123,6 +126,12 @@
 		else onchange({ outcomes: withOutcome([]) });
 	}
 
+	/** IMM-3194: wrap the step in a Repeat. */
+	function repeat() {
+		menuOpen = false;
+		onrepeat?.();
+	}
+
 	function removeOutputs() {
 		menuOpen = false;
 		onchange({ outcomes: [] });
@@ -150,6 +159,9 @@
 				<div class="menu" role="menu" aria-label="More actions">
 					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
 					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+					{#if onrepeat}
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
+					{/if}
 					{#if hasOutputs}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={removeOutputs}>Remove all outputs</button>
 					{/if}

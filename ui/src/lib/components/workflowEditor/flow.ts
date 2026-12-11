@@ -357,17 +357,8 @@ export function addRepeat(flow: Flow, stepId: string): Flow {
 	return updateRow(flow, row.id, { repeat: { untilOutcomeId: first?.id ?? null } });
 }
 
-/** The flow with a Repeat container's steps out of it (IMM-3194): one step a plain row, several a sequential group. */
-export function removeRepeat(flow: Flow, rowId: string): Flow {
-	return {
-		rows: flow.rows.map((r) => {
-			if (r.id !== rowId || !r.repeat) return r;
-			const rest: Row = { ...r };
-			delete rest.repeat;
-			return r.steps.length > 1 ? { ...rest, mode: 'sequential' } : rest;
-		})
-	};
-}
+/** The change that takes a Repeat container's steps out of it (IMM-3194): one step a plain row, several a sequential group. */
+export const unrepeat = (row: Row): RowChange => ({ repeat: undefined, ...(row.steps.length > 1 ? { mode: 'sequential' as const } : {}) });
 
 /** The last step of a Repeat container, whose outcome ends the loop (IMM-3194). */
 export const repeatLast = (row: Row): StepNode | undefined => row.steps[row.steps.length - 1];
