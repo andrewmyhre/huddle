@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -274,6 +275,44 @@ func pruneFieldAnswers(fields []OutputField, answerIDs []string) []OutputField {
 		}
 	}
 	return out
+}
+
+// settleFieldAnswers is the declaration a patch leaves (IMM-3195). before is
+// the step's answer ids, after those the patch keeps, and sent says the patch
+// sent output_fields. A field of an answer the patch removes goes with it,
+// whether the fields were sent or kept: the classic editor sends both and
+// does not show answer_id, so it cannot leave such a field out itself. A sent
+// field that names an id that was never one of the step's answers, or a gate's
+// field that names any, is a 422.
+func settleFieldAnswers(fields []OutputField, before, after []string, sent, gate bool) ([]OutputField, error) {
+	if sent {
+		known := append(append(make([]string, 0, len(before)+len(after)), before...), after...)
+		if err := checkFieldAnswers(fields, known, gate); err != nil {
+			return nil, err
+		}
+	}
+	return pruneFieldAnswers(fields, after), nil
+}
+
+// checkStepSchema builds the reply schema a run of a prompt step with these
+// answers and fields would send, and refuses it as the engine would at launch
+// (IMM-3195): shared fields are repeated in every outcome, so a declaration
+// that fits the field caps can still make a schema over maxOutputSchemaBytes.
+func checkStepSchema(ctx context.Context, kind string, answers []StepAnswer, fields []OutputField) error {
+	if kind != kindPrompt || len(fields) == 0 {
+		return nil
+	}
+	raw, err := stepSchema(&RunSnapshotStep{Kind: kind, Answers: answers, OutputFields: fields})
+	if err == nil {
+		_, err = checkOutputSchema(ctx, raw)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return huma.Error422UnprocessableEntity("the step's output fields make a reply schema a run cannot send (" + err.Error() + "): use shorter descriptions or fewer fields")
+	}
+	return nil
 }
 
 // outcomesOutputSchema is the JSON Schema of the output of a step whose fields

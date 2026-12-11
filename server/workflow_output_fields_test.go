@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
 )
 
 func fld(name, typ string) OutputField {
@@ -378,6 +380,118 @@ func TestCheckAndPruneFieldAnswers(t *testing.T) {
 	}
 }
 
+func TestSettleFieldAnswers(t *testing.T) {
+	t.Parallel()
+	both := []string{ansYes, ansNo}
+	// The classic editor sends answers and fields together without showing
+	// answer_id (IMM-3195): removing No drops reason, as a patch of the answers
+	// alone does.
+	for _, sent := range []bool{true, false} {
+		got, err := settleFieldAnswers(outcomeDecl, both, []string{ansYes}, sent, false)
+		if err != nil || len(got) != 2 || got[0].Name != "summary" || got[1].Name != "plan" {
+			t.Errorf("sent %v, No removed = %+v, %v", sent, got, err)
+		}
+	}
+	if got, err := settleFieldAnswers(outcomeDecl, both, both, true, false); err != nil || len(got) != 3 {
+		t.Errorf("nothing removed = %+v, %v", got, err)
+	}
+	// An id that was never one of the step's answers is still refused.
+	stray := append([]OutputField{}, outcomeDecl...)
+	stray = append(stray, ofAnswer(fld("odd", fieldText), "00000000-0000-4000-8000-0000000000ff"))
+	if _, err := settleFieldAnswers(stray, both, both, true, false); err == nil || !strings.Contains(err.Error(), "odd") {
+		t.Errorf("an unknown answer: %v", err)
+	}
+	// Kept fields are never refused: a dangling id (an answer removed by a
+	// patch that raced this one) is pruned.
+	if got, err := settleFieldAnswers(stray, both, both, false, false); err != nil || len(got) != 3 {
+		t.Errorf("kept with a dangling id = %+v, %v", got, err)
+	}
+	// A gate's field may not name an answer, even one being removed.
+	if _, err := settleFieldAnswers(outcomeDecl, both, []string{ansYes}, true, true); err == nil {
+		t.Error("a gate's field belonged to an answer")
+	}
+}
+
+func TestCheckStepSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	answers := []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}}
+	if err := checkStepSchema(ctx, kindPrompt, answers, outcomeDecl); err != nil {
+		t.Errorf("a small declaration: %v", err)
+	}
+	// A shared list of objects with long descriptions fits once, but is
+	// repeated in each answer's outcome (IMM-3195).
+	long := strings.Repeat("d", 500)
+	shared := objList("items")
+	for i := 0; i < maxOutputFields; i++ {
+		shared.Fields = append(shared.Fields, OutputSubField{Name: fmt.Sprintf("s%d", i), Label: "S", Type: fieldText, Description: long})
+	}
+	decl := []OutputField{shared}
+	var many []StepAnswer
+	for i := 0; i < maxOutputFields-1; i++ {
+		id := fmt.Sprintf("00000000-0000-4000-8000-0000000001%02d", i)
+		many = append(many, StepAnswer{ID: id, Label: fmt.Sprintf("A%d", i)})
+		decl = append(decl, ofAnswer(fld(fmt.Sprintf("f%d", i), fieldText), id))
+	}
+	if _, err := cleanOutputFields(decl); err != nil {
+		t.Fatalf("the declaration is over a field cap: %v", err)
+	}
+	plain := make([]OutputField, 0, len(decl))
+	for _, f := range decl {
+		f.AnswerID = ""
+		plain = append(plain, f)
+	}
+	if err := checkStepSchema(ctx, kindPrompt, many, plain); err != nil {
+		t.Errorf("the same fields shared: %v", err)
+	}
+	err := checkStepSchema(ctx, kindPrompt, many, decl)
+	var se huma.StatusError
+	if !errors.As(err, &se) || se.GetStatus() != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "reply schema") {
+		t.Errorf("an oversized schema: %v, want a 422", err)
+	}
+	// A gate sends no schema.
+	if err := checkStepSchema(ctx, kindApproval, many, plain); err != nil {
+		t.Errorf("a gate: %v", err)
+	}
+}
+
+func TestOutcomesOutputSchemaNoSharedFields(t *testing.T) {
+	t.Parallel()
+	// Every field belongs to an answer: Any's outcome has no fields at all,
+	// an empty object (IMM-3195).
+	raw, err := stepSchema(&RunSnapshotStep{Answers: []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}}, OutputFields: []OutputField{ofAnswer(fld("plan", fieldText), ansYes)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkOutputSchema(context.Background(), raw); err != nil {
+		t.Fatalf("the server refuses the schema: %v\n%s", err, raw)
+	}
+	var s struct {
+		Properties struct {
+			Output struct {
+				AnyOf []struct {
+					Required    []string       `json:"required"`
+					Properties  map[string]any `json:"properties"`
+					Description string         `json:"description"`
+				} `json:"anyOf"`
+			} `json:"output"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	v := s.Properties.Output.AnyOf
+	if len(v) != 2 || strings.Join(v[0].Required, ",") != "plan" {
+		t.Fatalf("schema = %s", raw)
+	}
+	if v[1].Required == nil || len(v[1].Required) != 0 || len(v[1].Properties) != 0 || !strings.Contains(v[1].Description, `"Any" or "No"`) {
+		t.Errorf("the empty outcome = %+v, want required [] and no properties", v[1])
+	}
+	if !strings.Contains(string(raw), `"required":[]`) {
+		t.Errorf("the empty outcome's required is not []: %s", raw)
+	}
+}
+
 func TestOutcomesOutputSchema(t *testing.T) {
 	t.Parallel()
 	answers := []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}, {ID: "00000000-0000-4000-8000-0000000000a3", Label: "Later"}}
@@ -510,10 +624,9 @@ func TestStepAnswerFieldsOverTheAPI(t *testing.T) {
 		t.Fatalf("stored = %+v", got.OutputFields)
 	}
 	for name, body := range map[string]map[string]any{
-		"an unknown answer":                   {"output_fields": []any{field("x", "00000000-0000-4000-8000-0000000000ff")}},
-		"not a uuid":                          {"output_fields": []any{field("x", "nope")}},
-		"one name twice":                      {"output_fields": []any{field("x", yes), field("x", no)}},
-		"an answer removed in the same patch": {"answers": []map[string]any{{"id": yes, "label": "Yes"}}, "output_fields": []any{field("reason", no)}},
+		"an unknown answer": {"output_fields": []any{field("x", "00000000-0000-4000-8000-0000000000ff")}},
+		"not a uuid":        {"output_fields": []any{field("x", "nope")}},
+		"one name twice":    {"output_fields": []any{field("x", yes), field("x", no)}},
 	} {
 		if code := codeOf(patch(p.ID, body)); code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d, want 422", name, code)
@@ -522,11 +635,19 @@ func TestStepAnswerFieldsOverTheAPI(t *testing.T) {
 	// Answers and fields in one patch: checked against the new answers.
 	rec = patch(p.ID, map[string]any{"answers": []map[string]any{{"id": yes, "label": "Approved"}, {"id": no, "label": "No"}, {"label": "Later"}}, "output_fields": []any{field("summary", ""), field("plan", yes), field("reason", no)}})
 	rig.want(rec, http.StatusOK)
-	// Removing an answer removes its fields.
-	rec = patch(p.ID, map[string]any{"answers": []map[string]any{{"id": yes, "label": "Approved"}}})
+	// Removing an answer removes its fields. The classic editor sends the
+	// answers and every field together, and does not show answer_id, so a
+	// patch with both removes them too (IMM-3195).
+	rec = patch(p.ID, map[string]any{"answers": []map[string]any{{"id": yes, "label": "Approved"}}, "output_fields": []any{field("summary", ""), field("plan", yes), field("reason", no)}})
 	rig.want(rec, http.StatusOK)
 	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 2 || got.OutputFields[1].Name != "plan" {
-		t.Errorf("after removing No = %+v", got.OutputFields)
+		t.Errorf("after removing No with the fields sent = %+v", got.OutputFields)
+	}
+	// And so does a patch of the answers alone.
+	rec = patch(p.ID, map[string]any{"answers": []map[string]any{}})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 1 || got.OutputFields[0].Name != "summary" {
+		t.Errorf("after removing Approved = %+v", got.OutputFields)
 	}
 	// A gate's fields cannot belong to an answer.
 	g := rig.add(rig.flowA, map[string]any{"name": "Gate", "kind": "approval", "prompt": "ok?", "answers": lab("Approve")})

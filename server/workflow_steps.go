@@ -146,6 +146,10 @@ type changeStepIn struct {
 	// SetAnswers replaces the answers with Answers; false keeps them.
 	SetAnswers bool
 	Answers    []answerIn
+	// SetOutputFields says the caller sent OutputFields; otherwise they are
+	// the stored ones. Either way the store drops the fields of an answer that
+	// is gone when the lock is held (IMM-3195).
+	SetOutputFields bool
 	// Group is the step's group, invalid for none (IMM-3170); the caller sends
 	// the value to keep. errGroupNotFound if it is not a group of the workflow.
 	Group pgtype.UUID
@@ -418,6 +422,13 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 				return groupErr(err)
 			}
 		}
+		// The fields' answers are settled again against the answers as they
+		// are under the lock (IMM-3195): one removed since the caller read the
+		// step takes its fields with it.
+		before, after := keptAnswerIDs(*cur, in)
+		if in.OutputFields, err = settleFieldAnswers(in.OutputFields, before, after, in.SetOutputFields, cur.Kind == kindApproval); err != nil {
+			return err
+		}
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
@@ -436,6 +447,38 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		return err
 	})
 	return out, stepErr(err)
+}
+
+// keptAnswerIDs are the ids of cur's answers (before) and of those the change
+// leaves it (after): the kept ids of in.Answers when it sets them, otherwise
+// all of cur's (IMM-3195).
+func keptAnswerIDs(cur stepRow, in changeStepIn) (before, after []string) {
+	for _, a := range cur.Answers {
+		before = append(before, uuidString(a.ID))
+	}
+	if !in.SetAnswers {
+		return before, before
+	}
+	for _, a := range in.Answers {
+		if a.ID.Valid {
+			after = append(after, uuidString(a.ID))
+		}
+	}
+	return before, after
+}
+
+// schemaAnswers are answers as a run's snapshot has them, for building the
+// step's reply schema before it is stored (IMM-3195). A new answer has no id.
+func schemaAnswers(in []answerIn) []StepAnswer {
+	out := make([]StepAnswer, 0, len(in))
+	for _, a := range in {
+		id := ""
+		if a.ID.Valid {
+			id = uuidString(a.ID)
+		}
+		out = append(out, StepAnswer{ID: id, Label: a.Label})
+	}
+	return out
 }
 
 // setAnswers makes the step's answers the list given: an entry with an id keeps
@@ -760,6 +803,9 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("a layout entry names a step that is not in this workflow")
 	case errors.Is(err, errAnswerID):
 		return huma.Error422UnprocessableEntity("an answer id is not one of this step's answers")
+	case errors.As(err, new(huma.StatusError)):
+		// The store's own check of the fields' answers (IMM-3195).
+		return err
 	case errors.Is(err, errGroupNotFound):
 		return huma.Error422UnprocessableEntity("group_id is not a group of this workflow")
 	case errors.Is(err, errCalleeGone):
@@ -1106,6 +1152,9 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err := checkFieldAnswers(kf.OutputFields, nil, kind == kindApproval); err != nil {
 		return nil, err
 	}
+	if err := checkStepSchema(ctx, kind, schemaAnswers(answers), kf.OutputFields); err != nil {
+		return nil, err
+	}
 	if kf.CallWorkflow.Valid {
 		if err := a.checkCallee(ctx, org, kf.CallWorkflow); err != nil {
 			return nil, err
@@ -1259,27 +1308,24 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 		return nil, err
 	}
 	// Fields that belong to an answer (IMM-3195) name one the step keeps: a
-	// new declaration is checked against the answers as patched, and a patch
-	// of the answers alone removes the fields of the answers it removes. A new
-	// answer has no id yet, so no field can name it in the same patch.
-	answerIDs := make([]string, 0, answerCount)
-	if c.SetAnswers {
-		for _, a := range c.Answers {
-			if a.ID.Valid {
-				answerIDs = append(answerIDs, uuidString(a.ID))
-			}
-		}
-	} else {
+	// patch that removes an answer removes its fields, whether or not it sends
+	// output_fields, and a sent field may not name an id that was never one of
+	// the step's answers. A new answer has no id yet, so no field can name it
+	// in the same patch. The store does this again under the workflow's lock.
+	c.SetOutputFields = in.Body.OutputFields.Sent
+	before, after := keptAnswerIDs(cur, c)
+	if c.OutputFields, err = settleFieldAnswers(c.OutputFields, before, after, c.SetOutputFields, cur.Kind == kindApproval); err != nil {
+		return nil, err
+	}
+	answers := schemaAnswers(c.Answers)
+	if !c.SetAnswers {
+		answers = answers[:0]
 		for _, a := range cur.Answers {
-			answerIDs = append(answerIDs, uuidString(a.ID))
+			answers = append(answers, StepAnswer{ID: uuidString(a.ID), Label: a.Label})
 		}
 	}
-	if in.Body.OutputFields.Sent {
-		if err := checkFieldAnswers(c.OutputFields, answerIDs, cur.Kind == kindApproval); err != nil {
-			return nil, err
-		}
-	} else {
-		c.OutputFields = pruneFieldAnswers(c.OutputFields, answerIDs)
+	if err := checkStepSchema(ctx, cur.Kind, answers, c.OutputFields); err != nil {
+		return nil, err
 	}
 	if in.Body.GroupID.Sent {
 		c.SetGroup = true
