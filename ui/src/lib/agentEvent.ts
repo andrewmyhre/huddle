@@ -42,7 +42,9 @@ export type AgentEventJSON = {
 	/** What became of one linked repository's clone at launch (IMM-3041). */
 	repo_clone?: { repository?: string; path?: string; status?: string; reason?: string };
 	/** A project volume the session's pod mounts (IMM-3182). */
-	volume_mount?: { name?: string; path?: string; read_only?: boolean };
+	/** run is the session generation of the run that stored it (IMM-3183); a
+	 * resumed run with no mounts stores one with only run, a marker. */
+	volume_mount?: { name?: string; path?: string; read_only?: boolean; run?: number };
 	agent_event?: {
 		agent_id?: string;
 		at?: string;
@@ -506,9 +508,9 @@ export function repoCloneText(c: { repository?: string; path?: string; status?: 
 	}
 }
 
-/** The line of one mounted project volume (IMM-3182). */
+/** The line of one mounted project volume (IMM-3182), with the check mark of a clone that worked (IMM-3183). */
 export function volumeMountText(m: { name?: string; path?: string; read_only?: boolean } | undefined): string {
-	return `Mounted volume ${m?.name ?? ''} at ${m?.path ?? ''}${m?.read_only ? ' (read-only)' : ''}`;
+	return `Mounted volume ${m?.name ?? ''} at ${m?.path ?? ''}${m?.read_only ? ' (read-only)' : ''} \u2713`;
 }
 
 function fromEvent(e: LabEvent, names: Names, live = true): StreamEntry {
@@ -526,6 +528,8 @@ function fromEvent(e: LabEvent, names: Names, live = true): StreamEntry {
 		const failed = interruptedClone || rc?.status === 'failed';
 		entry.result = { status: failed ? 'failed' : 'ok', error: '', failed, output: '', outputTruncated: false };
 	}
+	// A mounted volume reads like a clone that worked (IMM-3183): the same ok result.
+	if (e.kind === 'volume_mount') entry.result = { status: 'ok', error: '', failed: false, output: '', outputTruncated: false };
 	if (e.kind === 'message') entry.text = ae?.message?.text ?? '';
 	else if (e.kind === 'thought') entry.text = ae?.thought?.text ?? '';
 	else if (e.kind === 'tool_started') {
@@ -558,14 +562,22 @@ export function sessionStream(messages: SessionMessage[], events: LabEvent[], li
 		return `${c?.repository ?? ''}\u0000${c?.path ?? ''}`;
 	};
 	for (const e of events) if (e.kind === 'repo_clone') lastClone.set(cloneKey(e), e.seq);
-	// Each run lists the volumes again (IMM-3182): one line per volume and
-	// path stays, the last.
+	// Each run lists the volumes again (IMM-3182): only the latest run's
+	// mounts show (IMM-3183), by the run the newest volume_mount event names,
+	// so an unlinked volume stops reading as mounted. A marker (no name) only
+	// names its run. Within the run, one line per volume and path stays, the
+	// last. Events stored before runs were named share one run, undefined.
+	const mountOf = (e: LabEvent) => (e.event as AgentEventJSON | null)?.volume_mount;
+	const mountKey = (e: LabEvent) => `${mountOf(e)?.name ?? ''}\u0000${mountOf(e)?.path ?? ''}`;
+	let latestRun: number | undefined;
+	let latestSeq = -Infinity;
+	for (const e of events) {
+		if (e.kind === 'volume_mount' && e.seq > latestSeq) [latestSeq, latestRun] = [e.seq, mountOf(e)?.run];
+	}
 	const lastMount = new Map<string, number>();
-	const mountKey = (e: LabEvent) => {
-		const m = (e.event as AgentEventJSON | null)?.volume_mount;
-		return `${m?.name ?? ''}\u0000${m?.path ?? ''}`;
-	};
-	for (const e of events) if (e.kind === 'volume_mount') lastMount.set(mountKey(e), e.seq);
+	for (const e of events) {
+		if (e.kind === 'volume_mount' && mountOf(e)?.run === latestRun && mountOf(e)?.name) lastMount.set(mountKey(e), e.seq);
+	}
 	const all = [
 		...messages.map((m, i) => ({ entry: fromMessage(m, live), rank: 0, i })),
 		...events
