@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func fld(name, typ string) OutputField {
@@ -409,6 +410,108 @@ func TestSettleFieldAnswers(t *testing.T) {
 	// A gate's field may not name an answer, even one being removed.
 	if _, err := settleFieldAnswers(outcomeDecl, both, []string{ansYes}, true, true); err == nil {
 		t.Error("a gate's field belonged to an answer")
+	}
+}
+
+func TestLockedFieldAnswers(t *testing.T) {
+	t.Parallel()
+	answer := func(id string) sqlc.WorkflowStepAnswer {
+		return sqlc.WorkflowStepAnswer{ID: mustUUIDNoT(id), Label: id}
+	}
+	// No was removed by another patch between this one's read and the lock
+	// (IMM-3198): the sent field naming it goes with it, not a 422.
+	cur := stepRow{WorkflowStep: sqlc.WorkflowStep{Kind: kindPrompt}, Answers: []sqlc.WorkflowStepAnswer{answer(ansYes)}}
+	in := changeStepIn{stepKindFields: stepKindFields{OutputFields: outcomeDecl}, SetOutputFields: true, ReadAnswerIDs: []string{ansYes, ansNo}}
+	got, err := lockedFieldAnswers(cur, in)
+	if err != nil || len(got) != 2 || got[0].Name != "summary" || got[1].Name != "plan" {
+		t.Errorf("raced removal = %+v, %v", got, err)
+	}
+	// Without the ids read, the same field is refused: what the store did
+	// before IMM-3198.
+	in.ReadAnswerIDs = nil
+	if _, err := lockedFieldAnswers(cur, in); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Errorf("no read ids: %v", err)
+	}
+	// An id that was never one of the step's answers is still a 422.
+	in.ReadAnswerIDs = []string{ansYes, ansNo}
+	in.OutputFields = append(append([]OutputField{}, outcomeDecl...), ofAnswer(fld("odd", fieldText), "00000000-0000-4000-8000-0000000000ff"))
+	if _, err := lockedFieldAnswers(cur, in); err == nil || !strings.Contains(err.Error(), "odd") {
+		t.Errorf("an unknown answer: %v", err)
+	}
+	// Kept (not sent) fields are pruned, as before.
+	in.OutputFields, in.SetOutputFields = outcomeDecl, false
+	if got, err := lockedFieldAnswers(cur, in); err != nil || len(got) != 2 {
+		t.Errorf("kept = %+v, %v", got, err)
+	}
+	// A patch that sets the answers keeps only those it names.
+	in.SetOutputFields, in.SetAnswers = true, true
+	in.Answers = []answerIn{{ID: mustUUIDNoT(ansYes), Label: "Yes"}}
+	cur.Answers = append(cur.Answers, answer(ansNo))
+	if got, err := lockedFieldAnswers(cur, in); err != nil || len(got) != 2 {
+		t.Errorf("answers set = %+v, %v", got, err)
+	}
+	// A gate's field may not name an answer, even one that raced away.
+	cur.Kind, in.SetAnswers = kindApproval, false
+	if _, err := lockedFieldAnswers(cur, in); err == nil {
+		t.Error("a gate's field belonged to an answer")
+	}
+}
+
+// racingStepStore is the in-memory store with another patch removing the
+// answer gone between Patch's read and the store's lock, and the store's own
+// settle under the lock as the Postgres store does it (IMM-3198).
+type racingStepStore struct {
+	*memStepStore
+	gone pgtype.UUID
+	read []string // the ReadAnswerIDs Update was given
+}
+
+func (r *racingStepStore) Update(ctx context.Context, in changeStepIn) (stepRow, error) {
+	r.read = in.ReadAnswerIDs
+	r.mu.Lock()
+	var cur stepRow
+	for i := range r.rows {
+		if r.rows[i].ID == in.ID {
+			kept := r.rows[i].Answers[:0:0]
+			for _, a := range r.rows[i].Answers {
+				if a.ID != r.gone {
+					kept = append(kept, a)
+				}
+			}
+			r.rows[i].Answers = kept
+			cur = r.rows[i]
+		}
+	}
+	r.mu.Unlock()
+	var err error
+	if in.OutputFields, err = lockedFieldAnswers(cur, in); err != nil {
+		return stepRow{}, err
+	}
+	return r.memStepStore.Update(ctx, in)
+}
+
+// TestPatchReadAnswerIDs: Patch hands the store the answer ids of its own read
+// of the step (IMM-3198), so a sent field naming an answer another patch
+// removed before the lock is pruned with it rather than refused.
+func TestPatchReadAnswerIDs(t *testing.T) {
+	rig := newStepRig(t)
+	p := rig.add(rig.flowA, map[string]any{"name": "Ask", "answers": lab("Yes", "No")})
+	yes, no := p.Answers[0].ID, p.Answers[1].ID
+	race := &racingStepStore{memStepStore: rig.store, gone: mustUUIDNoT(no)}
+	rig.api.store = race
+	fields := []map[string]any{
+		{"name": "summary", "label": "Summary", "type": "text"},
+		{"name": "plan", "label": "Plan", "type": "text", "answer_id": yes},
+		{"name": "reason", "label": "Reason", "type": "text", "answer_id": no},
+	}
+	rec := rig.send(http.MethodPatch, rig.path(rig.orgA, rig.flowA, p.ID), map[string]any{"output_fields": fields})
+	rig.want(rec, http.StatusOK)
+	if len(race.read) != 2 || race.read[0] != yes || race.read[1] != no {
+		t.Errorf("ReadAnswerIDs = %v, want the answers Patch read: %s %s", race.read, yes, no)
+	}
+	got := decodeStep(t, rec.Body.String())
+	if len(got.Answers) != 1 || len(got.OutputFields) != 2 || got.OutputFields[0].Name != "summary" || got.OutputFields[1].Name != "plan" {
+		t.Errorf("after the race = %+v %+v, want No's field pruned", got.Answers, got.OutputFields)
 	}
 }
 

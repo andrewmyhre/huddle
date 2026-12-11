@@ -304,3 +304,114 @@ func TestWorkflowStepWritesBumpTheWorkflowOverPostgres(t *testing.T) {
 	}
 	bumped("a delete")
 }
+
+// A PATCH that sent output_fields read the step before another removed an
+// answer (IMM-3198): under the lock the store prunes the field naming it,
+// since the caller read it as one of the step's answers, and refuses it only
+// when the caller never saw it. The store is called with the change the
+// handler would build from the earlier read, once after the removal and once
+// beside it.
+func TestWorkflowStepFieldAnswersUnderLockOverPostgres(t *testing.T) {
+	t.Parallel()
+	d := newStepDB(t, "wfs-field-answers")
+	st, err := d.add("Review", "Yes", "No")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := func(set func(*PatchWorkflowStepInput)) (WorkflowStep, error) {
+		in := &PatchWorkflowStepInput{OrgID: uuidString(d.org), WorkflowID: uuidString(d.flow), StepID: st.ID}
+		set(in)
+		out, err := d.api.Patch(d.ctx, in)
+		if err != nil {
+			return WorkflowStep{}, err
+		}
+		return out.Body.Step, nil
+	}
+	declare := func(yes, no string) []OutputField {
+		return []OutputField{
+			{Name: "summary", Label: "Summary", Type: fieldText},
+			{Name: "plan", Label: "Plan", Type: fieldText, AnswerID: yes},
+			{Name: "reason", Label: "Reason", Type: fieldText, AnswerID: no},
+		}
+	}
+	// read sets the answers to Yes and a new No, declares a field of each,
+	// and returns the step as a caller reads it.
+	read := func() WorkflowStep {
+		t.Helper()
+		got, err := patch(func(in *PatchWorkflowStepInput) {
+			in.Body.Answers.Sent, in.Body.Answers.Value = true, []AnswerInput{{ID: st.Answers[0].ID, Label: "Yes"}, {Label: "No"}}
+		})
+		if err != nil || len(got.Answers) != 2 {
+			t.Fatalf("set answers = %+v, %v", got.Answers, err)
+		}
+		if got, err = patch(func(in *PatchWorkflowStepInput) {
+			in.Body.OutputFields.Sent, in.Body.OutputFields.Value = true, declare(got.Answers[0].ID, got.Answers[1].ID)
+		}); err != nil || len(got.OutputFields) != 3 {
+			t.Fatalf("declare fields = %+v, %v", got.OutputFields, err)
+		}
+		return got
+	}
+	removeNo := func(seen WorkflowStep) error {
+		_, err := patch(func(in *PatchWorkflowStepInput) {
+			in.Body.Answers.Sent, in.Body.Answers.Value = true, []AnswerInput{{ID: seen.Answers[0].ID, Label: "Yes"}}
+		})
+		return err
+	}
+	// stale is the change a PATCH of the fields alone builds from seen.
+	id, _ := parseUUID(st.ID)
+	stale := func(seen WorkflowStep, readIDs bool) changeStepIn {
+		c := changeStepIn{ID: id, Organization: d.org, Workflow: d.flow, Name: seen.Name, Prompt: seen.Prompt, Actor: testSub,
+			stepKindFields: stepKindFields{OutputFields: declare(seen.Answers[0].ID, seen.Answers[1].ID)}, SetOutputFields: true}
+		if readIDs {
+			c.ReadAnswerIDs = []string{seen.Answers[0].ID, seen.Answers[1].ID}
+		}
+		return c
+	}
+	stored := func(when string) string {
+		t.Helper()
+		for _, s := range d.list() {
+			if s.ID == st.ID {
+				var names []string
+				for _, f := range s.OutputFields {
+					names = append(names, f.Name)
+				}
+				return strings.Join(names, "|")
+			}
+		}
+		t.Fatalf("%s: the step is gone", when)
+		return ""
+	}
+
+	// After the removal: pruned when the caller read No, a 422 when it did not.
+	seen := read()
+	if err := removeNo(seen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.api.store.Update(d.ctx, stale(seen, false)); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Errorf("a field naming an answer the caller never read: %v, want a 422", err)
+	}
+	if _, err := d.api.store.Update(d.ctx, stale(seen, true)); err != nil {
+		t.Fatalf("a field naming an answer removed after the read: %v", err)
+	}
+	if got := stored("after the removal"); got != "summary|plan" {
+		t.Errorf("fields after the removal = %s, want summary|plan", got)
+	}
+
+	// Beside the removal: whichever takes the lock first, both succeed and
+	// No's field does not outlive it.
+	for round := 0; round < 5; round++ {
+		seen := read()
+		errs := together(
+			func() error { return removeNo(seen) },
+			func() error { _, err := d.api.store.Update(d.ctx, stale(seen, true)); return err },
+		)
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: write %d: %v", round, i, err)
+			}
+		}
+		if got := stored(fmt.Sprintf("round %d", round)); got != "summary|plan" {
+			t.Errorf("round %d: fields = %s, want summary|plan", round, got)
+		}
+	}
+}

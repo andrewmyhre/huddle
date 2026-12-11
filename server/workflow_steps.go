@@ -150,6 +150,10 @@ type changeStepIn struct {
 	// the stored ones. Either way the store drops the fields of an answer that
 	// is gone when the lock is held (IMM-3195).
 	SetOutputFields bool
+	// ReadAnswerIDs are the step's answer ids when the caller read it
+	// (IMM-3198). A sent field naming one that is gone when the lock is held
+	// was raced by another patch's removal: it is pruned, not refused.
+	ReadAnswerIDs []string
 	// Group is the step's group, invalid for none (IMM-3170); the caller sends
 	// the value to keep. errGroupNotFound if it is not a group of the workflow.
 	Group pgtype.UUID
@@ -424,9 +428,8 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		}
 		// The fields' answers are settled again against the answers as they
 		// are under the lock (IMM-3195): one removed since the caller read the
-		// step takes its fields with it.
-		before, after := keptAnswerIDs(*cur, in)
-		if in.OutputFields, err = settleFieldAnswers(in.OutputFields, before, after, in.SetOutputFields, cur.Kind == kindApproval); err != nil {
+		// step takes its fields with it (IMM-3198).
+		if in.OutputFields, err = lockedFieldAnswers(*cur, in); err != nil {
 			return err
 		}
 		ml, mr, cl := resourceText(in.Resources)
@@ -465,6 +468,17 @@ func keptAnswerIDs(cur stepRow, in changeStepIn) (before, after []string) {
 		}
 	}
 	return before, after
+}
+
+// lockedFieldAnswers settles in's fields against cur, the step as read under
+// the workflow's lock (IMM-3198). An id is known if it is one of cur's answers
+// or was one when the caller read the step (in.ReadAnswerIDs), so a sent field
+// naming an answer another patch removed in between is pruned with it, and
+// only an id that was never one of the step's answers is a 422.
+func lockedFieldAnswers(cur stepRow, in changeStepIn) ([]OutputField, error) {
+	before, after := keptAnswerIDs(cur, in)
+	known := append(append(make([]string, 0, len(before)+len(in.ReadAnswerIDs)), before...), in.ReadAnswerIDs...)
+	return settleFieldAnswers(in.OutputFields, known, after, in.SetOutputFields, cur.Kind == kindApproval)
 }
 
 // schemaAnswers are answers as a run's snapshot has them, for building the
@@ -1311,9 +1325,11 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	// patch that removes an answer removes its fields, whether or not it sends
 	// output_fields, and a sent field may not name an id that was never one of
 	// the step's answers. A new answer has no id yet, so no field can name it
-	// in the same patch. The store does this again under the workflow's lock.
+	// in the same patch. The store does this again under the workflow's lock,
+	// knowing the ids read here (IMM-3198).
 	c.SetOutputFields = in.Body.OutputFields.Sent
 	before, after := keptAnswerIDs(cur, c)
+	c.ReadAnswerIDs = before
 	if c.OutputFields, err = settleFieldAnswers(c.OutputFields, before, after, c.SetOutputFields, cur.Kind == kindApproval); err != nil {
 		return nil, err
 	}
