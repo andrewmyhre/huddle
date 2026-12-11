@@ -1874,6 +1874,9 @@ type Querier interface {
 	// the same compare-and-set, keyed by the server alone, because the row belongs
 	// to no project. A personal or project row never matches.
 	SetSharedMCPServerStatus(ctx context.Context, arg SetSharedMCPServerStatusParams) (int64, error)
+	// IMM-3193: rewrites a first join's output when a branch it cancelled had
+	// ended on its own as the cancel came, so the join lists what the row says.
+	SetWorkflowJoinOutput(ctx context.Context, arg SetWorkflowJoinOutputParams) (int64, error)
 	// Gives the listed answers of the step their label and place, in one
 	// statement. ids, labels, positions, conditions and set_conditions are the
 	// same length. An answer's condition is replaced only where set_conditions is

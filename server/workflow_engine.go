@@ -145,6 +145,12 @@ type engineStore interface {
 	GetChildWorkflowRun(ctx context.Context, arg sqlc.GetChildWorkflowRunParams) (sqlc.WorkflowRun, error)
 	CountWorkflowRunTreeChildren(ctx context.Context, rootRunID pgtype.UUID) (int32, error)
 	ListWorkflowRunTreeToCancel(ctx context.Context, runID pgtype.UUID) ([]pgtype.UUID, error)
+	// Cancelling the branches a first join released without (IMM-3193,
+	// workflow_branches.go). In the interface, not asserted, so a store that
+	// lacks them does not compile rather than skipping every cancel.
+	CancelWorkflowRunStep(ctx context.Context, id pgtype.UUID) (int64, error)
+	ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExecutionID pgtype.UUID) ([]pgtype.UUID, error)
+	SetWorkflowJoinOutput(ctx context.Context, arg sqlc.SetWorkflowJoinOutputParams) (int64, error)
 }
 
 // WorkflowEngine runs workflow runs.

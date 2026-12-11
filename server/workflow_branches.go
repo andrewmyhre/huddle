@@ -115,6 +115,10 @@ type runBranch struct {
 	reason string
 	// stop cancels the context of the step in flight (IMM-3193); nil when none.
 	stop context.CancelCauseFunc
+	// late is the row of the step a first join cancelled when the step had
+	// ended on its own as the cancel came (IMM-3193): the join lists it as the
+	// row says, which is also what replay sees.
+	late *sqlc.WorkflowRunStep
 }
 
 // runWalk is the walk of one run.
@@ -296,7 +300,10 @@ func (w *runWalk) replay(rows []sqlc.WorkflowRunStep) error {
 				// A first join's row closes a split some of whose branches were
 				// still open: they were cancelled, or are now (IMM-3193).
 				for _, c := range b.split.children {
-					w.cancelBranch(c, func(x sqlc.WorkflowRunStep) { w.stops = append(w.stops, x) })
+					w.cancelBranch(c, func(x sqlc.WorkflowRunStep) sqlc.WorkflowRunStep {
+						w.stops = append(w.stops, x)
+						return x
+					})
 				}
 				b.closed = append(b.closed, b.split)
 				b.split = nil
@@ -345,9 +352,10 @@ func (w *runWalk) stepCtx(b *runBranch) (context.Context, context.CancelCauseFun
 
 // cancelBranch cancels c and every branch under it that is still open
 // (IMM-3193): a step in flight has its context cancelled, and each open
-// execution goes to stop, which ends its row cancelled and stops what it runs.
-// A branch that ended, failed or waits at a join is left as it is.
-func (w *runWalk) cancelBranch(c *runBranch, stop func(sqlc.WorkflowRunStep)) {
+// execution goes to stop, which ends its row cancelled and stops what it runs,
+// and gives the row as it ended (finished when the step won the race). A
+// branch that ended, failed or waits at a join is left as it is.
+func (w *runWalk) cancelBranch(c *runBranch, stop func(sqlc.WorkflowRunStep) sqlc.WorkflowRunStep) {
 	switch c.state {
 	case brEnded, brFailed, brCancelled, brWaiting:
 		return
@@ -357,8 +365,11 @@ func (w *runWalk) cancelBranch(c *runBranch, stop func(sqlc.WorkflowRunStep)) {
 		}
 		x := *c.exec
 		x.Status = RunCancelled
+		x = stop(x)
+		if x.Status != RunCancelled {
+			c.late = &x
+		}
 		c.execs = append(c.execs, x)
-		stop(x)
 	case brSplit:
 		for _, g := range c.split.children {
 			w.cancelBranch(g, stop)
@@ -367,25 +378,31 @@ func (w *runWalk) cancelBranch(c *runBranch, stop func(sqlc.WorkflowRunStep)) {
 	c.state, c.step, c.exec = brCancelled, nil, nil
 }
 
-// branchStore is the part of the store that cancels one branch's execution
-// (IMM-3193); the Postgres store has it.
-type branchStore interface {
-	CancelWorkflowRunStep(ctx context.Context, id pgtype.UUID) (int64, error)
-	ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExecutionID pgtype.UUID) ([]pgtype.UUID, error)
-}
-
 // stopExec ends an execution of a cancelled branch (IMM-3193): its row says
 // cancelled, its session is stopped and the child runs it started are
 // cancelled with their trees. Each part is idempotent, so a second call (when
-// the step's helper reports back, or after a restart) is harmless.
-func (w *runWalk) stopExec(ctx context.Context, x sqlc.WorkflowRunStep) {
+// the step's helper reports back, or after a restart) is harmless. It gives
+// the row as it ended: x cancelled, or the row as stored when the step had
+// ended on its own before the cancel reached it.
+func (w *runWalk) stopExec(ctx context.Context, x sqlc.WorkflowRunStep) sqlc.WorkflowRunStep {
 	e := w.e
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	bs, ok := e.q.(branchStore)
-	if ok {
-		if _, err := bs.CancelWorkflowRunStep(ctx, x.ID); err != nil {
-			e.log.Warn("workflow run: cancel a branch's step failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
+	out := x
+	out.Status = RunCancelled
+	if n, err := e.q.CancelWorkflowRunStep(ctx, x.ID); err != nil {
+		e.log.Warn("workflow run: cancel a branch's step failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
+	} else if n == 0 {
+		// The step ended as it was cancelled: what the row says is what
+		// replay will see, so that is what the walk keeps.
+		if rows, err := e.q.ListWorkflowRunStepsForEngine(ctx, w.run.ID); err != nil {
+			e.log.Warn("workflow run: read a cancelled branch's step failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
+		} else {
+			for _, r := range rows {
+				if r.ID == x.ID {
+					out = r
+				}
+			}
 		}
 	}
 	if x.SessionID.Valid {
@@ -393,21 +410,26 @@ func (w *runWalk) stopExec(ctx context.Context, x sqlc.WorkflowRunStep) {
 			e.log.Warn("workflow run: stop a cancelled branch's session failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
 		}
 	}
-	if ok {
-		ids, err := bs.ListChildWorkflowRunsOfStep(ctx, x.ID)
-		if err != nil {
-			e.log.Warn("workflow run: list a cancelled step's child runs failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
-		}
-		for _, id := range ids {
-			_ = e.Cancel(ctx, id)
-		}
+	w.cancelChildren(ctx, x)
+	return out
+}
+
+// cancelChildren cancels the child runs x started, with their trees (IMM-3193).
+func (w *runWalk) cancelChildren(ctx context.Context, x sqlc.WorkflowRunStep) {
+	e := w.e
+	ids, err := e.q.ListChildWorkflowRunsOfStep(ctx, x.ID)
+	if err != nil {
+		e.log.Warn("workflow run: list a cancelled step's child runs failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
+	}
+	for _, id := range ids {
+		_ = e.Cancel(ctx, id)
 	}
 }
 
 // stopCancelled stops the executions replay found open in cancelled branches.
 func (w *runWalk) stopCancelled(ctx context.Context) {
 	for _, x := range w.stops {
-		w.stopExec(ctx, x)
+		_ = w.stopExec(ctx, x)
 	}
 	w.stops = nil
 }
@@ -648,7 +670,7 @@ func (w *runWalk) finished(ctx context.Context, o stepOutcome) error {
 	if b.state == brCancelled {
 		// A first join released without this branch (IMM-3193): whatever the
 		// step did is not taken, and what it may have started since is stopped.
-		w.stopExec(ctx, o.exec)
+		_ = w.stopExec(ctx, o.exec)
 		return nil
 	}
 	step := b.step
@@ -717,6 +739,16 @@ func (w *runWalk) joinOutput(ctx context.Context, children []*runBranch, winner 
 				// A branch that ended before the join does not contribute (4.3).
 				continue
 			default:
+				if c.late != nil {
+					// Its step ended on its own as the first join cancelled it
+					// (IMM-3193): listed as its row says.
+					jb := joinBranch{Branch: c.path, Step: c.late.StepName, Status: c.late.Status, Answer: c.late.Answer}
+					if withOutput && len(c.late.Output) > 0 {
+						jb.Output = json.RawMessage(c.late.Output)
+					}
+					list = append(list, jb)
+					continue
+				}
 				// Open when a first join released (IMM-3193): it is cancelled.
 				jb := joinBranch{Branch: c.path, Status: RunCancelled}
 				if c.step != nil {
@@ -780,7 +812,7 @@ func (w *runWalk) settle(ctx context.Context, b *runBranch) (bool, error) {
 				joins[c.step.ID] = c.step
 				joinOrder = append(joinOrder, c.step.ID)
 			}
-			if winner == nil && joinRuleOf(c.step.JoinRule) == joinFirst {
+			if joinRuleOf(c.step.JoinRule) == joinFirst && (winner == nil || arrivedBefore(c, winner)) {
 				winner = c
 			}
 		case brFailed:
@@ -843,17 +875,47 @@ func (w *runWalk) settle(ctx context.Context, b *runBranch) (bool, error) {
 	return true, nil
 }
 
+// arrivedBefore says whether branch a reached its join before branch b
+// (IMM-3193): by the finished_at of the execution that brought it there. Live,
+// a first join releases on the one branch that just arrived, so this matters
+// after a restart, when replay can find several branches waiting: the winner
+// is the one that arrived first, as it was live. A row read back from the
+// store has finished_at; one that does not (just ended in memory) arrived
+// last. Equal or unknown times keep branch order.
+func arrivedBefore(a, b *runBranch) bool {
+	at := func(c *runBranch) pgtype.Timestamptz {
+		if n := len(c.execs); n > 0 {
+			return c.execs[n-1].FinishedAt
+		}
+		return pgtype.Timestamptz{}
+	}
+	ta, tb := at(a), at(b)
+	return ta.Valid && (!tb.Valid || ta.Time.Before(tb.Time))
+}
+
 // releaseFirst runs a first join (IMM-3193) as soon as winner waits at it: the
 // join's row is stored first, so it is what a restart sees, then every branch
-// of the split still open is cancelled and b carries on from the join.
+// of the split still open is cancelled and b carries on from the join. A
+// branch whose step ended on its own as the cancel came is listed as its row
+// says, and the join's output is stored again to say so.
 func (w *runWalk) releaseFirst(ctx context.Context, b *runBranch, winner *runBranch) error {
 	sp, join := b.split, winner.step
 	x, err := w.e.insertSettled(ctx, w, b.path, join, RunFinished, anyAnswer, w.joinOutput(ctx, sp.children, winner), "")
 	if err != nil {
 		return err
 	}
+	late := false
 	for _, c := range sp.children {
-		w.cancelBranch(c, func(x sqlc.WorkflowRunStep) { w.stopExec(ctx, x) })
+		w.cancelBranch(c, func(x sqlc.WorkflowRunStep) sqlc.WorkflowRunStep { return w.stopExec(ctx, x) })
+		late = late || c.late != nil
+	}
+	if late {
+		out := w.joinOutput(ctx, sp.children, winner)
+		if _, err := w.e.q.SetWorkflowJoinOutput(context.WithoutCancel(ctx), sqlc.SetWorkflowJoinOutputParams{ID: x.ID, Output: out}); err != nil {
+			w.e.log.Warn("workflow run: store a first join's output again failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
+		} else {
+			x.Output = out
+		}
 	}
 	b.closed = append(b.closed, sp)
 	b.split = nil
@@ -901,4 +963,18 @@ func (e *WorkflowEngine) insertSettled(ctx context.Context, w *runWalk, branch s
 	}
 	w.count++
 	return row, nil
+}
+
+// cancelOrphans is the post-check of a sub_workflow or for_each helper
+// (IMM-3193), as the prompt helper's StopStep is: when a first join cancelled
+// the branch, a child run inserted after the release listed the step's
+// children would be left running, so the step's children are listed and
+// cancelled again once the helper can start no more of them.
+func (w *runWalk) cancelOrphans(ctx context.Context, x sqlc.WorkflowRunStep) {
+	if !errors.Is(context.Cause(ctx), errBranchCancelled) {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	w.cancelChildren(cctx, x)
 }

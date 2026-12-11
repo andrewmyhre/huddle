@@ -30,6 +30,13 @@ type memEngineStore struct {
 	rejectInserts bool
 	// outbox holds the payloads of the approval notifications enqueued (IMM-3179).
 	outbox [][]byte
+	// beforeCancelStep, when set, runs inside CancelWorkflowRunStep with the
+	// lock held, before the row is looked at: a test seam for a step that ends
+	// on its own as a first join cancels it (IMM-3193).
+	beforeCancelStep func(id pgtype.UUID)
+	// beforeChild, when set, runs at the start of InsertChildWorkflowRun
+	// without the lock: a test seam for a child inserted late (IMM-3193).
+	beforeChild func(sqlc.InsertChildWorkflowRunParams)
 }
 
 func newMemEngineStore() *memEngineStore {
@@ -75,6 +82,7 @@ func (m *memEngineStore) CancelOpenWorkflowRunSteps(_ context.Context, id pgtype
 	for i := range m.steps[id] {
 		if isOpen(m.steps[id][i].Status) {
 			m.steps[id][i].Status = RunCancelled
+			m.steps[id][i].FinishedAt = memNow()
 		}
 	}
 	return nil
@@ -148,7 +156,7 @@ func (m *memEngineStore) InsertSettledWorkflowRunStep(_ context.Context, a sqlc.
 		}
 	}
 	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, Status: a.Status, Answer: a.Answer,
-		Output: a.Output, Error: a.Error, Branch: a.Branch, StepKind: a.StepKind}
+		Output: a.Output, Error: a.Error, Branch: a.Branch, StepKind: a.StepKind, FinishedAt: memNow()}
 	m.steps[a.RunID] = append(m.steps[a.RunID], row)
 	return row, nil
 }
@@ -160,6 +168,7 @@ func (m *memEngineStore) FinishWorkflowRunStep(_ context.Context, a sqlc.FinishW
 		for i := range m.steps[run] {
 			if s := &m.steps[run][i]; s.ID == a.ID && isOpen(s.Status) {
 				s.Status, s.AnswerID, s.Answer, s.Output, s.Error = a.Status, a.AnswerID, a.Answer, a.Output, a.Error
+				s.FinishedAt = memNow()
 				return 1, nil
 			}
 		}
@@ -171,10 +180,13 @@ func (m *memEngineStore) FinishWorkflowRunStep(_ context.Context, a sqlc.FinishW
 func (m *memEngineStore) CancelWorkflowRunStep(_ context.Context, id pgtype.UUID) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.beforeCancelStep != nil {
+		m.beforeCancelStep(id)
+	}
 	for run := range m.steps {
 		for i := range m.steps[run] {
 			if s := &m.steps[run][i]; s.ID == id && isOpen(s.Status) {
-				s.Status = RunCancelled
+				s.Status, s.FinishedAt = RunCancelled, memNow()
 				return 1, nil
 			}
 		}
@@ -193,6 +205,26 @@ func (m *memEngineStore) ListChildWorkflowRunsOfStep(_ context.Context, exec pgt
 		}
 	}
 	return out, nil
+}
+
+// SetWorkflowJoinOutput rewrites a join's output (IMM-3193).
+func (m *memEngineStore) SetWorkflowJoinOutput(_ context.Context, a sqlc.SetWorkflowJoinOutputParams) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for run := range m.steps {
+		for i := range m.steps[run] {
+			if s := &m.steps[run][i]; s.ID == a.ID && s.StepKind == kindJoin {
+				s.Output = a.Output
+				return 1, nil
+			}
+		}
+	}
+	return 0, nil
+}
+
+// memNow is a row's finished_at, as the SQL's now() sets it.
+func memNow() pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: time.Now(), Valid: true}
 }
 
 func (m *memEngineStore) WorkflowOutputSize(_ context.Context, b []byte) (int32, error) {

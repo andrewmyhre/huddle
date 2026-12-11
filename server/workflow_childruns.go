@@ -329,6 +329,7 @@ func (w *runWalk) startSub(b *runBranch, exec sqlc.WorkflowRunStep, spec subSpec
 		} else {
 			answer, err = e.runSubWorkflow(ctx, w.run, w.treeRoot(), step, &x, spec)
 		}
+		w.cancelOrphans(ctx, x)
 		select {
 		case w.results <- stepOutcome{b: b, exec: x, answer: answer, err: err}:
 		case <-w.wctx.Done():

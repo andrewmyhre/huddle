@@ -213,6 +213,7 @@ func (w *runWalk) startForEach(b *runBranch, exec sqlc.WorkflowRunStep, plan for
 		} else {
 			err = e.runForEach(ctx, w.run, step, &x, plan)
 		}
+		w.cancelOrphans(ctx, x)
 		select {
 		case w.results <- stepOutcome{b: b, exec: x, answer: answer, err: err}:
 		case <-w.wctx.Done():
