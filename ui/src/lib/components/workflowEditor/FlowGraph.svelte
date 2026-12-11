@@ -3,7 +3,7 @@
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
-	import { forEachSource, forEachWarning, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
+	import { forEachSource, forEachWarning, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
@@ -195,12 +195,8 @@
 					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential' })}>→</button>
 				</div>
 				{#if mode === 'parallel'}
-					<label class="join-label">
-						<span>Continue when</span>
-						<select value={waitForOf(row)} onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as RowChange['waitFor'] })}>
-							{#each WAIT_FOR as w (w.value)}<option value={w.value}>{w.label}</option>{/each}
-						</select>
-					</label>
+					<!-- Decision 2A (IMM-3190): the join waits for every step and fails if one failed, so no picker until IMM-3193. -->
+					<p class="join-label">Continue when all succeed</p>
 				{/if}
 			{/if}
 			{#each row.steps as step (step.id)}
@@ -398,29 +394,14 @@
 		align-items: center;
 		gap: 0.25rem;
 		transform: translate(-50%, 50%);
-		padding: 0.125rem 0.125rem 0.125rem 0.625rem;
+		margin: 0;
+		padding: 0.125rem 0.625rem;
 		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
 		border-radius: 999px;
 		background: var(--page);
 		color: var(--wf-group);
 		font-size: var(--text-s);
 		white-space: nowrap;
-	}
-
-	.join-label select {
-		padding: 0.05rem 0.25rem;
-		border: 0;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
-		color: inherit;
-		font: inherit;
-		font-weight: var(--font-semibold);
-		cursor: pointer;
-	}
-
-	/* A for-each's fan-in is fixed (IMM-3191): just the words, padded evenly. */
-	.foreach > .join-label {
-		padding-right: 0.625rem;
 	}
 
 	/* Parallel: every step hangs from the top edge (fork) and drops to the bottom edge (join). */

@@ -7,6 +7,7 @@
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
+	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, forEachSource, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
@@ -22,11 +23,12 @@
 	 * happen (600ms after the last one, or at once when the window loses focus
 	 * or the page is left), with what is happening in the title bar. A workflow
 	 * that is not a plain sequence of steps is shown read-only, pointing to the
-	 * classic editor. Groups are not saved yet (IMM-3190).
+	 * classic editor. Groups save as server step groups, a parallel one with a
+	 * hidden join step (IMM-3190).
 	 * A for-each calls a picked workflow (IMM-3191): opening that workflow, or
 	 * making a new one for it, saves this one first and goes to its editor with
 	 * ?parent=<this id>, where the title bar links back here. Any other move away in the app (that link, Back) saves
- * first too, and stays put with the reason when it can't: the route is the same, so the page is not left.
+	 * first too, and stays put with the reason when it can't: the route is the same, so the page is not left.
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
@@ -35,7 +37,7 @@
 		| { kind: 'loading' }
 		| { kind: 'error'; message: string }
 		| { kind: 'missing' }
-		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean };
+		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean };
 
 	type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'paused'; message: string } | { kind: 'error'; message: string };
 
@@ -47,9 +49,9 @@
 	let status = $state<SaveStatus>({ kind: 'idle' });
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
-	let saved: Saved = { steps: [], links: [] };
-	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
-	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; journal: SaveJournal } | null = null;
+	let saved: Saved = { steps: [], links: [], groups: [] };
+	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
+	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; groups: WorkflowGroupsRegistry; journal: SaveJournal } | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
 	let running = false;
@@ -99,9 +101,11 @@
 			}
 			const stepsApi = workflowStepsRegistry(org.id, workflowID);
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
+			const groupsApi = workflowGroupsRegistry(org.id, workflowID);
 			orgId = org.id;
 			workflowsApi = workflowsRegistry(org.id);
-			const [workflow, steps, graph] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list()]);
+			// IMM-3190: a failed groups read loads read-only, not an error: without the groups a save cannot tell them apart.
+			const [workflow, steps, graph, groups] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list().catch(() => null)]);
 			if (mine !== loads) return;
 			// The parent's name, best effort: without it the link reads Back (IMM-3191).
 			if (parent && parentID) {
@@ -115,14 +119,15 @@
 			const loaded = fromServer(steps, graph.links, journal.read());
 			// IMM-3197: only entries for steps loaded half way stay; their second write is still to do.
 			journal.keep(loaded.resumed);
-			saved = { steps, links: graph.links };
+			const editable = loaded.editable && groups !== null;
+			saved = { steps, links: graph.links, groups: groups ?? [] };
 			ids = loaded.ids;
 			// No steps yet: the placeholder first step, saved once it is edited.
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
 			dirty = false;
 			status = { kind: 'idle' };
-			if (loaded.editable) api = { steps: stepsApi, links: linksApi, journal };
-			view = { kind: 'ready', workflow, orgRef, editable: loaded.editable };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal };
+			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
 			if (api && loaded.resumed.length > 0) {
 				dirty = true;
 				timer = setTimeout(save, SAVE_AFTER_MS);
@@ -175,7 +180,7 @@
 		let done = () => {};
 		inflight = new Promise((r) => (done = r));
 		try {
-			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal);
+			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal, api.groups);
 			status = { kind: 'saved' };
 		} catch (e) {
 			dirty = true;
@@ -360,7 +365,9 @@
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
 		<p class="notice" role="note">
-			This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>
+			{#if view.groupsFailed}The workflow's step groups couldn't be read, so it's shown read-only: without them a save can't tell its groups apart. Reload to try again, or
+				<a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">open it in the classic editor.</a>
+			{:else}This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
 		</p>
 	{/if}
 	<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">

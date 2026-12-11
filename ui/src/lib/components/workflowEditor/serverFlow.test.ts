@@ -3,9 +3,9 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addForEach, addOutcome, addStep, deleteStep, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addStep, deleteStep, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, markSaved, planSave, SaveFailed, slugOf, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, chainOf, forgetGone, fromServer, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -235,22 +235,21 @@ describe('planSave (IMM-3189)', () => {
 		expect(opsOf(flow, saved, ids)).toEqual([]);
 	});
 
-	it('pauses for groups and for-each, and for two steps with one name', () => {
+	it('pauses for a for-each that lost its list, and for two steps with one name', () => {
 		const { flow, ids, saved } = loaded();
-		const grouped = moveStep(flow, 'b', {
-			kind: 'beside',
-			stepId: 'a',
-			side: 'after'
-		});
-		expect(planSave(grouped, saved, ids)).toEqual({
-			problem: GROUPS_NOT_SAVED
+		// IMM-3190: groups and for-each both save now (IMM-3191); a for-each whose list is gone still pauses.
+		const withForEach: Flow = {
+			rows: [...flow.rows, { id: 'row-9', steps: [], forEach: { stepId: 'a', fieldId: 'x', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each' } }]
+		};
+		expect(planSave(withForEach, saved, ids)).toEqual({
+			problem: '“For each” has lost its list. Remove it to save.'
 		});
 		expect(planSave(updateStep(flow, 'b', { title: 'a' }), saved, ids)).toEqual({ problem: 'Two steps are called “a”. Rename one to save.' });
 	});
 
 	it('creates a new step afresh when it reuses a deleted step’s editor id before the save', () => {
 		// Saved: a, then step-1 (a new step, saved as s1). Delete step-1 and add a step: it is step-1 again.
-		const ids: Ids = { steps: new Map([['a', 'a'], ['step-1', 's1']]), fields: new Map(), answers: new Map() };
+		const ids: Ids = { steps: new Map([['a', 'a'], ['step-1', 's1']]), fields: new Map(), answers: new Map(), groups: new Map() };
 		const saved: Saved = { steps: [step('a', 0), step('s1', 1, { name: 'New step', prompt: '' })], links: [link('l1', 'a', 's1')] };
 		const flow: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'a', title: 'A', prompt: 'do a', outcomes: [] }] }, { id: 'row-2', steps: [{ id: 'step-1', title: 'New step', prompt: '', outcomes: [] }] }] };
 		const gone = deleteStep(flow, 'step-1');
@@ -888,6 +887,499 @@ describe('outcomes as answers with their fields (IMM-3197)', () => {
 	});
 });
 
+describe('groups as splits and joins (IMM-3190)', () => {
+	type Server = ReturnType<typeof workflowStepsServer>;
+	const abcd = () => [step('a', 0), step('b', 1), step('c', 2), step('d', 3)];
+	const plain = () => [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'c', 'd')];
+	const G = 'bbbbbbbb-0000-4000-8000-000000000001';
+	const group = (id = G, label = 'Group 1') => ({ id, label, color: 'gray' }) as NonNullable<Saved['groups']>[number];
+
+	/** Loads what the fake server holds, as the page does. */
+	function reload(server: Server) {
+		const saved = server.state() as Saved;
+		return { ...fromServer(saved.steps, saved.links), saved };
+	}
+
+	/** Saves the flow to the fake server, checks the next plan is empty, and returns the ops. */
+	async function save(flow: Flow, saved: Saved, ids: Ids, server: Server) {
+		const ops = opsOf(flow, saved, ids);
+		await applyPlan(ops, saved, ids, server.steps, server.links, undefined, server.groups);
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+		return ops;
+	}
+
+	/** Rows by step title: a plain row is its title, a group its mode and titles. */
+	const rows = (flow: Flow) => flow.rows.map((r) => (r.steps.length > 1 ? { [modeOf(r)]: r.steps.map((s) => s.title) } : r.steps[0].title));
+
+	/** What the server holds: steps in order as `name (kind, group label)` and Any links as `from > to`. */
+	function held(server: Server) {
+		const { steps, links, groups } = server.state();
+		const name = (id: string | null) => (id === null ? 'End' : steps.find((s) => s.id === id)!.name);
+		return {
+			steps: steps.map((s) => [s.name, s.kind, s.group_id ? groups.find((g) => g.id === s.group_id)!.label : null]),
+			links: links.map((l) => `${name(l.from_step_id)} > ${name(l.to_step_id)}`).sort()
+		};
+	}
+
+	/** The fake server's graph warnings, as `kind/step name`. */
+	async function warned(server: Server) {
+		const { steps } = server.state();
+		return (await server.links.list()).validation.warnings!.map((w) => `${w.kind}/${steps.find((s) => s.id === w.step_id)?.name}`);
+	}
+
+	/** A, then B and C as a group in the given mode, then D. */
+	function grouped(mode: 'parallel' | 'sequential' = 'parallel') {
+		const server = workflowStepsServer(abcd(), plain());
+		const { flow, ids, saved } = reload(server);
+		const next = updateRow(moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' }), 'row-2', { mode });
+		forgetGone(next, ids);
+		return { server, flow: next, ids, saved };
+	}
+
+	it('saves a sequential group as a chain of its steps in one server group, and loads it back', async () => {
+		const { server, flow, ids, saved } = grouped('sequential');
+		const ops = await save(flow, saved, ids, server);
+		expect(ops).toEqual([
+			{ op: 'group', rowId: 'row-2', label: 'Group 1' },
+			{ op: 'member', stepId: 'b', rowId: 'row-2' },
+			{ op: 'member', stepId: 'c', rowId: 'row-2' }
+		]);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['D', 'prompt', null]
+			],
+			links: ['A > B', 'B > C', 'C > D']
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual(['A', { sequential: ['B', 'C'] }, 'D']);
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+
+	it('saves a parallel group as a split to its steps and a hidden join after them, and loads it back without the join', async () => {
+		const { server, flow, ids, saved } = grouped();
+		await save(flow, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['D', 'prompt', null]
+			],
+			links: ['A > B', 'A > C', 'B > Join: Group 1', 'C > Join: Group 1', 'Join: Group 1 > D']
+		});
+		// A keeps its link to B and adds C: a set would replace it.
+		expect(server.calls.filter((c) => c[0] === 'link' && c[1] === 'a')).toEqual([['link', 'a', null, 'c', true]]);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'D']);
+		expect(back.flow.rows.flatMap((r) => r.steps).map((s) => s.title)).not.toContain('Join: Group 1');
+		expect(back.ids.steps.get(joinKey('row-2'))).toBe(server.state().steps[3].id);
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+
+	it('starts a parallel first row from a hidden start join at position 0, and ends a parallel last row at its join', async () => {
+		const server = workflowStepsServer(abcd(), plain());
+		const { flow, ids, saved } = reload(server);
+		// A and B in parallel first; C and D in parallel last.
+		const next = moveStep(moveStep(flow, 'b', { kind: 'beside', stepId: 'a', side: 'after' }), 'd', { kind: 'beside', stepId: 'c', side: 'after' });
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['Start: Group 1', 'join', null],
+				['A', 'prompt', 'Group 1'],
+				['B', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['C', 'prompt', 'Group 2'],
+				['D', 'prompt', 'Group 2'],
+				['Join: Group 2', 'join', null]
+			],
+			links: [
+				'A > Join: Group 1',
+				'B > Join: Group 1',
+				'C > Join: Group 2',
+				'D > Join: Group 2',
+				'Join: Group 1 > C',
+				'Join: Group 1 > D',
+				'Start: Group 1 > A',
+				'Start: Group 1 > B'
+			]
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual([{ parallel: ['A', 'B'] }, { parallel: ['C', 'D'] }]);
+		expect(back.ids.steps.has(startKey('row-1'))).toBe(true);
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+		// The start join is a start split: no graph warning names it.
+		expect(await warned(server)).toEqual([]);
+	});
+
+	it('gives the hidden start a numbered name when a step is called Start: Group 1', async () => {
+		const server = workflowStepsServer(abcd(), plain());
+		const { flow, ids, saved } = reload(server);
+		const next = updateStep(moveStep(flow, 'b', { kind: 'beside', stepId: 'a', side: 'after' }), 'd', { title: 'Start: Group 1' });
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server).steps.map((s) => s[0])).toEqual(['Start: Group 1 2', 'A', 'B', 'Join: Group 1', 'C', 'Start: Group 1']);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual([{ parallel: ['A', 'B'] }, 'C', 'Start: Group 1']);
+		expect(await warned(server)).toEqual([]);
+	});
+
+	it('adds a hidden start when a reorder makes a parallel row first', async () => {
+		const { server, flow, ids, saved } = grouped();
+		await save(flow, saved, ids, server);
+		const at = reload(server);
+		const next = moveStep(at.flow, 'a', { kind: 'row', before: null });
+		forgetGone(next, at.ids);
+		await save(next, at.saved, at.ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['Start: Group 1', 'join', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['D', 'prompt', null],
+				['A', 'prompt', null]
+			],
+			links: ['B > Join: Group 1', 'C > Join: Group 1', 'D > A', 'Join: Group 1 > D', 'Start: Group 1 > B', 'Start: Group 1 > C']
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual([{ parallel: ['B', 'C'] }, 'D', 'A']);
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+		expect(await warned(server)).toEqual([]);
+	});
+
+	it('saves two parallel groups in a row, the first join splitting to the second group', async () => {
+		const server = workflowStepsServer([...abcd(), step('e', 4), step('f', 5)], [...plain(), link('l4', 'd', 'e'), link('l5', 'e', 'f')]);
+		const { flow, ids, saved } = reload(server);
+		const next = moveStep(moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' }), 'e', { kind: 'beside', stepId: 'd', side: 'after' });
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server).links).toEqual([
+			'A > B',
+			'A > C',
+			'B > Join: Group 1',
+			'C > Join: Group 1',
+			'D > Join: Group 2',
+			'E > Join: Group 2',
+			'Join: Group 1 > D',
+			'Join: Group 1 > E',
+			'Join: Group 2 > F'
+		]);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual(['A', { parallel: ['B', 'C'] }, { parallel: ['D', 'E'] }, 'F']);
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+		expect(await warned(server)).toEqual([]);
+	});
+
+	it('saves a parallel group after a sequential one', async () => {
+		const server = workflowStepsServer([...abcd(), step('e', 4)], [...plain(), link('l4', 'd', 'e')]);
+		const { flow, ids, saved } = reload(server);
+		let next = moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		next = updateRow(next, 'row-2', { mode: 'sequential' });
+		next = moveStep(next, 'e', { kind: 'beside', stepId: 'd', side: 'after' });
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server).links).toEqual(['A > B', 'B > C', 'C > D', 'C > E', 'D > Join: Group 2', 'E > Join: Group 2']);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual(['A', { sequential: ['B', 'C'] }, { parallel: ['D', 'E'] }]);
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+		expect(await warned(server)).toEqual([]);
+	});
+
+	it('gives a new row that reuses a gone group row’s id a new group and join, removing the old ones', async () => {
+		const server = workflowStepsServer(abcd(), plain());
+		const first = reload(server);
+		// A, B, then C and D in parallel as row-3, the last row id.
+		let next = moveStep(first.flow, 'd', { kind: 'beside', stepId: 'c', side: 'after' });
+		forgetGone(next, first.ids);
+		await save(next, first.saved, first.ids, server);
+		const at = reload(server);
+		const oldGroup = at.ids.groups.get('row-3')!;
+		const oldJoin = at.ids.steps.get(joinKey('row-3'))!;
+		next = deleteStep(at.flow, 'c');
+		forgetGone(next, at.ids);
+		next = deleteStep(next, 'd');
+		forgetGone(next, at.ids);
+		expect(at.ids.steps.has(joinKey('row-3'))).toBe(false);
+		next = addStep(next);
+		forgetGone(next, at.ids);
+		next = addStep(next);
+		forgetGone(next, at.ids);
+		expect(next.rows.map((r) => r.id)).toEqual(['row-1', 'row-2', 'row-3', 'row-4']);
+		next = moveStep(next, next.rows[3].steps[0].id, { kind: 'beside', stepId: next.rows[2].steps[0].id, side: 'after' });
+		forgetGone(next, at.ids);
+		expect(at.ids.groups.get('row-3')).toBeUndefined();
+		const ops = await save(next, at.saved, at.ids, server);
+		expect(ops).toContainEqual({ op: 'ungroup', groupId: oldGroup });
+		expect(ops).toContainEqual({ op: 'remove', serverId: oldJoin });
+		expect(ops).toContainEqual({ op: 'group', rowId: 'row-3', label: 'Group 2' });
+		expect(server.state().groups.map((g) => g.label)).toEqual(['Group 2']);
+		expect(rows(reload(server).flow)).toEqual(['A', 'B', { parallel: ['New step', 'New step 2'] }]);
+	});
+
+	it('cuts a hidden step’s name to 100 characters whatever its number', () => {
+		const label = 'x'.repeat(100);
+		for (const n of [1, 2, 10, 1000, 10000]) {
+			const name = hiddenName('Start: ', label, n);
+			expect(Array.from(name)).toHaveLength(100);
+			expect(name.endsWith(n === 1 ? 'x' : ` ${n}`)).toBe(true);
+		}
+		expect(hiddenName('Join: ', 'Group 1', 3)).toBe('Join: Group 1 3');
+	});
+
+	it('pauses when the parallel groups would open more branches than a run holds', () => {
+		// 10 parallel groups of 10 steps: 100 branches besides the root, one past the engine's 100.
+		const many = Array.from({ length: 100 }, (_, i) => step(`s${i}`, i));
+		const { flow, ids, saved } = loaded(many, many.slice(1).map((s, i) => link(`l${i}`, many[i].id, s.id)));
+		let next = flow;
+		for (let g = 0; g < 10; g++) for (let i = 1; i < 10; i++) next = moveStep(next, `s${g * 10 + i}`, { kind: 'beside', stepId: `s${g * 10 + i - 1}`, side: 'after' });
+		expect(next.rows).toHaveLength(10);
+		expect(planSave(next, saved, ids)).toEqual({ problem: 'A run has room for at most 99 parallel steps in all, and these groups have 100. Move some out of a parallel group to save.' });
+		next = moveStep(next, 's99', { kind: 'row', before: null });
+		expect('ops' in planSave(next, saved, ids)).toBe(true);
+	});
+
+	it('drops the start join once the first row is no longer a parallel group', async () => {
+		const server = workflowStepsServer(abcd(), plain());
+		const first = reload(server);
+		const next = moveStep(first.flow, 'b', { kind: 'beside', stepId: 'a', side: 'after' });
+		forgetGone(next, first.ids);
+		await save(next, first.saved, first.ids, server);
+		const back = reload(server);
+		const seq = updateRow(back.flow, 'row-1', { mode: 'sequential' });
+		await save(seq, back.saved, back.ids, server);
+		expect(held(server).steps.map((s) => s[0])).toEqual(['A', 'B', 'C', 'D']);
+		expect(held(server).links).toEqual(['A > B', 'B > C', 'C > D']);
+		expect(rows(reload(server).flow)).toEqual([{ sequential: ['A', 'B'] }, 'C', 'D']);
+	});
+
+	it('switches a group between parallel and sequential, creating and removing its join', async () => {
+		const { server, flow, ids, saved } = grouped();
+		await save(flow, saved, ids, server);
+		let at = reload(server);
+		const joinId = at.ids.steps.get(joinKey('row-2'));
+		const ops = await save(updateRow(at.flow, 'row-2', { mode: 'sequential' }), at.saved, at.ids, server);
+		expect(ops[0]).toEqual({ op: 'remove', serverId: joinId });
+		expect(held(server).links).toEqual(['A > B', 'B > C', 'C > D']);
+		expect(held(server).steps.map((s) => s[2])).toEqual([null, 'Group 1', 'Group 1', null]);
+		at = reload(server);
+		expect(rows(at.flow)).toEqual(['A', { sequential: ['B', 'C'] }, 'D']);
+		await save(updateRow(at.flow, 'row-2', { mode: 'parallel' }), at.saved, at.ids, server);
+		expect(held(server).links).toEqual(['A > B', 'A > C', 'B > Join: Group 1', 'C > Join: Group 1', 'Join: Group 1 > D']);
+		expect(rows(reload(server).flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'D']);
+	});
+
+	it('adds a step to a parallel group and takes one out, keeping its join', async () => {
+		const { server, flow, ids, saved } = grouped();
+		await save(flow, saved, ids, server);
+		let at = reload(server);
+		const joinId = at.ids.steps.get(joinKey('row-2'));
+		const added = moveStep(at.flow, 'd', { kind: 'beside', stepId: 'c', side: 'after' });
+		forgetGone(added, at.ids);
+		const ops = await save(added, at.saved, at.ids, server);
+		// A keeps its two links and gains one; D leaves the end and goes to the join.
+		expect(ops.filter((o) => o.op === 'link' || o.op === 'unlink')).toEqual([
+			{ op: 'link', stepId: 'a', to: 'd', add: true },
+			{ op: 'link', stepId: 'd', to: joinKey('row-2') },
+			{ op: 'unlink', linkId: expect.any(String) }
+		]);
+		expect(held(server).links).toEqual(['A > B', 'A > C', 'A > D', 'B > Join: Group 1', 'C > Join: Group 1', 'D > Join: Group 1']);
+		at = reload(server);
+		expect(rows(at.flow)).toEqual(['A', { parallel: ['B', 'C', 'D'] }]);
+		const out = moveStep(at.flow, 'c', { kind: 'row', before: null });
+		forgetGone(out, at.ids);
+		await save(out, at.saved, at.ids, server);
+		expect(held(server).links).toEqual(['A > B', 'A > D', 'B > Join: Group 1', 'D > Join: Group 1', 'Join: Group 1 > C']);
+		expect(server.state().steps.find((s) => s.name === 'C')!.group_id ?? null).toBeNull();
+		at = reload(server);
+		expect(rows(at.flow)).toEqual(['A', { parallel: ['B', 'D'] }, 'C']);
+		expect(at.ids.steps.get(joinKey('row-2'))).toBe(joinId);
+	});
+
+	it('ungroups a row left with one step: the server group goes, the join goes, and the steps chain again', async () => {
+		const { server, flow, ids, saved } = grouped();
+		await save(flow, saved, ids, server);
+		const at = reload(server);
+		const alone = moveStep(at.flow, 'c', { kind: 'row', before: 'row-3' });
+		forgetGone(alone, at.ids);
+		const ops = await save(alone, at.saved, at.ids, server);
+		expect(ops.filter((o) => o.op === 'ungroup' || o.op === 'member' || o.op === 'remove').map((o) => o.op)).toEqual(['remove', 'ungroup']);
+		expect(server.state().groups).toEqual([]);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['B', 'prompt', null],
+				['C', 'prompt', null],
+				['D', 'prompt', null]
+			],
+			links: ['A > B', 'B > C', 'C > D']
+		});
+		expect(rows(reload(server).flow)).toEqual(['A', 'B', 'C', 'D']);
+	});
+
+	it('mixes groups with plain rows and steps with outcomes: answers follow Any into the join', async () => {
+		const YES = 'aaaaaaaa-0000-4000-8000-000000000001';
+		const NO = 'aaaaaaaa-0000-4000-8000-000000000002';
+		const decided = step('b', 1, {
+			answers: [
+				{ id: YES, label: 'Approved', condition: '' },
+				{ id: NO, label: 'Rejected', condition: '' }
+			] as WorkflowStep['answers'],
+			output_fields: [{ name: 'reason', label: 'Reason', type: 'text', description: '', answer_id: NO }]
+		});
+		const server = workflowStepsServer([step('a', 0), decided, step('c', 2), step('d', 3), step('e', 4)], [...plain(), link('l4', 'd', 'e')]);
+		const { flow, ids, saved } = reload(server);
+		// A, B with C in parallel, D, then E. B's outcomes stay answers with no links of their own.
+		const next = moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(server.state().links.every((l) => l.answer_id === null)).toBe(true);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(rows(back.flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'D', 'E']);
+		expect(back.flow.rows[1].steps[0].outcomes.map((o) => [o.label, o.fields.map((f) => f.label)])).toEqual([
+			['Approved', []],
+			['Rejected', ['Reason']]
+		]);
+		// An outcome added to a member saves as an answer and changes no link.
+		const more = updateStep(back.flow, 'b', { outcomes: [...back.flow.rows[1].steps[0].outcomes, { id: 'o-new', label: 'Later', fields: [] }] });
+		const ops = await save(more, back.saved, back.ids, server);
+		expect(ops.map((o) => o.op)).toEqual(['patch']);
+		expect(rows(reload(server).flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'D', 'E']);
+	});
+
+	it('renames a hidden join out of the way of a step that takes its name', async () => {
+		const { server, flow, ids, saved } = grouped();
+		await save(flow, saved, ids, server);
+		const at = reload(server);
+		await save(updateStep(at.flow, 'd', { title: 'join: group 1' }), at.saved, at.ids, server);
+		expect(held(server).steps.map((s) => s[0])).toEqual(['A', 'B', 'C', 'Join: Group 1 2', 'join: group 1']);
+		expect(rows(reload(server).flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'join: group 1']);
+	});
+
+	it('completes on Retry after a failure part way through saving a group', async () => {
+		const { server, flow, ids, saved } = grouped();
+		const ops = opsOf(flow, saved, ids);
+		server.failNext();
+		await expect(applyPlan(ops, saved, ids, server.steps, server.links, undefined, server.groups)).rejects.toBeInstanceOf(SaveFailed);
+		await save(flow, saved, ids, server);
+		expect(server.state().groups).toHaveLength(1);
+		expect(rows(reload(server).flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'D']);
+	});
+
+	it('pauses on a parallel group of more than 10 steps', () => {
+		const many = Array.from({ length: 12 }, (_, i) => step(`s${i}`, i));
+		const { flow, ids, saved } = loaded(many, many.slice(1).map((s, i) => link(`l${i}`, many[i].id, s.id)));
+		let next = flow;
+		for (let i = 2; i < 12; i++) next = moveStep(next, `s${i}`, { kind: 'beside', stepId: 's1', side: 'after' });
+		expect(planSave(next, saved, ids)).toEqual({ problem: 'A parallel group runs at most 10 steps. Move one out to save.' });
+		next = moveStep(next, 's11', { kind: 'row', before: null });
+		expect('ops' in planSave(next, saved, ids)).toBe(true);
+	});
+
+	describe('fromServer', () => {
+		const J = step('j', 3, { kind: 'join', name: 'Join', prompt: '' });
+		const inG = (s: WorkflowStep) => ({ ...s, group_id: G });
+
+		it('loads a parallel group by its split, members and join, with the join hidden', () => {
+			const steps = [step('a', 0), inG(step('b', 1)), inG(step('c', 2)), J, step('d', 4)];
+			const links = [link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j'), link('l5', 'j', 'd')];
+			const { flow, ids, editable } = fromServer(steps, links);
+			expect(editable).toBe(true);
+			expect(rows(flow)).toEqual(['A', { parallel: ['B', 'C'] }, 'D']);
+			expect(ids.groups.get('row-2')).toBe(G);
+			expect(ids.steps.get(joinKey('row-2'))).toBe('j');
+			expect(opsOf(flow, { steps, links, groups: [group()] }, ids)).toEqual([]);
+		});
+
+		it.each([
+			['a classic group around steps that are not one row', [step('a', 0), inG(step('b', 1)), step('c', 2), inG(step('d', 3))], plain()],
+			['a group of one step', [step('a', 0), inG(step('b', 1)), step('c', 2), step('d', 3)], plain()],
+			['a join no group owns', [step('a', 0), step('b', 1), J], [link('l1', 'a', 'j'), link('l2', 'j', 'b')]],
+			['a split to steps in no group', [step('a', 0), step('b', 1), step('c', 2), J], [link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j')]],
+			[
+				'members going to different joins',
+				[step('a', 0), inG(step('b', 1)), inG(step('c', 2)), J, step('k', 4, { kind: 'join', prompt: '' })],
+				[link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'k')]
+			],
+			['a split to part of a group', [step('a', 0), inG(step('b', 1)), inG(step('c', 2)), inG(step('d', 3)), J], [link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j'), link('l5', 'd', 'j')]],
+			['a join in a group', [step('a', 0), inG(step('b', 1)), inG(step('c', 2)), { ...J, group_id: G }], [link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j')]],
+			['a start join with one target', [{ ...J, position: 0 }, step('a', 1)], [link('l1', 'j', 'a')]],
+			[
+				'a member with a second link',
+				[step('a', 0), inG(step('b', 1)), inG(step('c', 2)), J, step('d', 4)],
+				[link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l6', 'b', 'd'), link('l4', 'c', 'j'), link('l5', 'j', 'd')]
+			],
+			[
+				'one join shared by two groups',
+				[step('a', 0), inG(step('b', 1)), inG(step('c', 2)), J, { ...step('d', 4), group_id: 'g2' }, { ...step('e', 5), group_id: 'g2' }],
+				[link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j'), link('l5', 'j', 'd'), link('l6', 'j', 'e'), link('l7', 'd', 'j'), link('l8', 'e', 'j')]
+			]
+		])('shows %s read-only', (_, steps, links) => {
+			expect(fromServer(steps as WorkflowStep[], links).editable).toBe(false);
+		});
+	});
+
+	describe('the fake server', () => {
+		it('holds links, joins and groups to the server’s rules', async () => {
+			const server = workflowStepsServer(abcd(), []);
+			const status = (p: Promise<unknown>, code: number) => expect(p).rejects.toMatchObject({ status: code });
+			await server.links.set('a', null, 'b');
+			await status(server.links.set('a', null, 'b', true), 409);
+			await status(server.links.set('a', null, null, true), 422);
+			await server.links.set('d', null, null);
+			await status(server.links.set('d', null, 'a', true), 422);
+			await status(server.links.set('zz', null, 'a'), 422);
+			await status(server.links.set('a', null, 'zz'), 422);
+			await status(server.links.set('a', 'not-an-answer', 'b'), 422);
+			for (let i = 0; i < 9; i++) await server.steps.create({ name: `X${i}` }).then((s) => server.links.set('a', null, s.id, true));
+			const eleventh = await server.steps.create({ name: 'X10' });
+			await status(server.links.set('a', null, eleventh.id, true), 422);
+			// Without add, a link replaces the output's.
+			await server.links.set('a', null, 'c');
+			expect(server.state().links.filter((l) => l.from_step_id === 'a').map((l) => l.to_step_id)).toEqual(['c']);
+			// An added target is distinct from the one the replace left.
+			await status(server.links.set('a', null, 'c', true), 409);
+			await status(server.links.remove('gone'), 404);
+			await status(server.steps.create({ name: 'b' }), 409);
+			await status(server.steps.create({ name: 'J', kind: 'join', prompt: 'no' }), 422);
+			const join = await server.steps.create({ name: 'J', kind: 'join' });
+			await status(server.steps.patch(join.id, { kind: 'prompt' }), 422);
+			await status(server.steps.patch('a', { name: 'J' }), 409);
+			await status(server.steps.patch('a', { group_id: G }), 422);
+			await status(server.steps.patch('a', { position: 99 }), 422);
+			await status(server.groups.create({ label: '  ' }), 422);
+			const g = await server.groups.create({ label: ' Group 1 ' });
+			expect(g.label).toBe('Group 1');
+			expect((await server.steps.patch('a', { group_id: g.id })).group_id).toBe(g.id);
+			await server.groups.remove(g.id);
+			expect(server.state().steps.find((s) => s.id === 'a')!.group_id).toBeNull();
+			await status(server.groups.remove(g.id), 404);
+		});
+
+		it('warns of a join with no split upstream, except a start split, as the server does', async () => {
+			const J = step('j', 0, { kind: 'join', name: 'Start', prompt: '' });
+			const one = workflowStepsServer([J, step('a', 1), step('b', 2)], [link('l1', 'j', 'a')]);
+			expect(await warned(one)).toEqual(['join_without_split/Start']);
+			const split = workflowStepsServer([J, step('a', 1), step('b', 2)], [link('l1', 'j', 'a'), link('l2', 'j', 'b')]);
+			expect(await warned(split)).toEqual([]);
+			const later = workflowStepsServer([step('a', 0), { ...J, position: 1 }, step('b', 2), step('c', 3)], [link('l1', 'a', 'j'), link('l2', 'j', 'b'), link('l3', 'j', 'c')]);
+			expect(await warned(later)).toEqual(['join_without_split/Start']);
+		});
+	});
+});
+
 describe('for-each steps (IMM-3191)', () => {
 	const W = '00000000-0000-4000-8000-00000000aaaa';
 	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
@@ -919,7 +1411,7 @@ describe('for-each steps (IMM-3191)', () => {
 	});
 
 	it('creates a for_each after its source with the list path, concurrency, workflow and mapping, linked in the row order', async () => {
-		const server = workflowStepsServer([source(), step('c', 1)], [link('l1', 'a', 'c')], { workflows: [W] });
+		const server = workflowStepsServer([source(), step('c', 1)], [link('l1', 'a', 'c')], [], { workflows: [W] });
 		const { flow, ids, saved } = loaded(...(Object.values(server.state()) as [WorkflowStep[], WorkflowStepLink[]]));
 		let next = addForEach(flow, 'a', 'saved-a-items');
 		const row = next.rows[1];
@@ -957,7 +1449,7 @@ describe('for-each steps (IMM-3191)', () => {
 	});
 
 	it('updates the list path when the source step is renamed, and keeps the server’s mapping', async () => {
-		const server = workflowStepsServer(threeSteps(), threeLinks, { workflows: [W] });
+		const server = workflowStepsServer(threeSteps(), threeLinks, [], { workflows: [W] });
 		const { flow, ids, saved } = loaded(threeSteps(), threeLinks);
 		const ops = opsOf(updateStep(flow, 'a', { title: 'Find issues' }), saved, ids);
 		expect(ops).toEqual([
@@ -1039,5 +1531,179 @@ describe('slugOf matches the server’s stepSlugOf (IMM-3191)', () => {
 		['  -Plan-  ', 'plan']
 	])('%s reads as %s', (name, slug) => {
 		expect(slugOf(name)).toBe(slug);
+	});
+});
+
+describe('groups and for-each together (IMM-3190, IMM-3191)', () => {
+	type Server = ReturnType<typeof workflowStepsServer>;
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
+	/** A with a list field, then B, C, D, E in a chain. */
+	const server5 = () =>
+		workflowStepsServer(
+			[step('a', 0, { output_fields: [items] }), step('b', 1), step('c', 2), step('d', 3), step('e', 4)],
+			[link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'c', 'd'), link('l4', 'd', 'e')]
+		);
+
+	function reload(server: Server) {
+		const saved = server.state() as Saved;
+		return { ...fromServer(saved.steps, saved.links), saved };
+	}
+
+	async function save(flow: Flow, saved: Saved, ids: Ids, server: Server) {
+		await applyPlan(opsOf(flow, saved, ids), saved, ids, server.steps, server.links, undefined, server.groups);
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+	}
+
+	/** What the server holds: steps as `name (kind, group label)` in order, Any links as `from > to`, and list paths. */
+	function held(server: Server) {
+		const { steps, links, groups } = server.state();
+		const name = (id: string | null) => (id === null ? 'End' : steps.find((s) => s.id === id)!.name);
+		return {
+			steps: steps.map((s) => [s.name, s.kind, s.group_id ? groups.find((g) => g.id === s.group_id)!.label : null]),
+			links: links.map((l) => `${name(l.from_step_id)} > ${name(l.to_step_id)}`).sort(),
+			lists: steps.flatMap((s) => (s.kind === 'for_each' ? [s.list_path] : []))
+		};
+	}
+
+	/** The flow as a person sees it: a row is a step title, a group its mode and titles, a for-each its settings. */
+	function shape(flow: Flow, ids: Ids) {
+		const titles = new Map(flow.rows.flatMap((r) => r.steps.map((s) => [s.id, s.title] as const)));
+		return flow.rows.map((r) => {
+			if (r.forEach) {
+				const { stepId, fieldId, concurrency, workflowId, inputMap, name } = r.forEach;
+				return { forEach: { name, over: `${titles.get(stepId)}.${ids.fields.get(fieldId)}`, concurrency, workflowId, inputMap } };
+			}
+			return r.steps.length > 1 ? { [modeOf(r)]: r.steps.map((s) => s.title) } : r.steps[0].title;
+		});
+	}
+
+	/** Moves c beside b and e beside d, in the given modes, and adds a for-each over A's list (placed by `place`). */
+	function build(flow: Flow, place: (rows: Flow['rows'], fe: Flow['rows'][number]) => Flow['rows'], second: 'parallel' | 'sequential' = 'parallel') {
+		let next = moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		next = moveStep(next, 'e', { kind: 'beside', stepId: 'd', side: 'after' });
+		next = updateRow(next, next.rows[1].id, { mode: 'parallel' });
+		next = updateRow(next, next.rows[2].id, { mode: second });
+		next = addForEach(next, 'a', 'saved-a-items');
+		const fe = next.rows.find((r) => r.forEach)!;
+		next = updateRow(next, fe.id, { forEach: { ...pickWorkflow(fe.forEach!, { id: W, inputs: [{ name: 'issue' }] }), concurrency: 2 } });
+		const rows = next.rows.filter((r) => !r.forEach);
+		return { rows: place(rows, next.rows.find((r) => r.forEach)!) };
+	}
+
+	it('saves a parallel group followed by a for-each over an earlier row’s list, and loads it back', async () => {
+		const server = server5();
+		const { flow, ids, saved } = reload(server);
+		// A, then B and C in parallel, then the for-each over A's items, then D and E in sequence.
+		const next = build(flow, (rows, fe) => [rows[0], rows[1], fe, rows[2]], 'sequential');
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['For each Items', 'for_each', null],
+				['D', 'prompt', 'Group 2'],
+				['E', 'prompt', 'Group 2']
+			],
+			links: ['A > B', 'A > C', 'B > Join: Group 1', 'C > Join: Group 1', 'D > E', 'For each Items > D', 'Join: Group 1 > For each Items'],
+			lists: ['steps.a.output.items']
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+
+	it('saves a for-each followed by a parallel group, and loads it back', async () => {
+		const server = server5();
+		const { flow, ids, saved } = reload(server);
+		// A, the for-each over A's items, then B and C in parallel, then D and E in parallel.
+		const next = build(flow, (rows, fe) => [rows[0], fe, rows[1], rows[2]]);
+		forgetGone(next, ids);
+		await save(next, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: [
+				['A', 'prompt', null],
+				['For each Items', 'for_each', null],
+				['B', 'prompt', 'Group 1'],
+				['C', 'prompt', 'Group 1'],
+				['Join: Group 1', 'join', null],
+				['D', 'prompt', 'Group 2'],
+				['E', 'prompt', 'Group 2'],
+				['Join: Group 2', 'join', null]
+			],
+			links: [
+				'A > For each Items',
+				'B > Join: Group 1',
+				'C > Join: Group 1',
+				'D > Join: Group 2',
+				'E > Join: Group 2',
+				'For each Items > B',
+				'For each Items > C',
+				'Join: Group 1 > D',
+				'Join: Group 1 > E'
+			],
+			lists: ['steps.a.output.items']
+		});
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+
+	it('gives the same flow after save then reload, and again after moving the for-each between the groups', async () => {
+		const server = server5();
+		const { flow, ids, saved } = reload(server);
+		const first = build(flow, (rows, fe) => [rows[0], rows[1], rows[2], fe]);
+		forgetGone(first, ids);
+		await save(first, saved, ids, server);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(first, ids));
+		expect(shape(back.flow, back.ids)).toEqual([
+			'A',
+			{ parallel: ['B', 'C'] },
+			{ parallel: ['D', 'E'] },
+			{ forEach: { name: 'For each Items', over: 'A.items', concurrency: 2, workflowId: W, inputMap: { issue: '{{item}}' } } }
+		]);
+		// Moving the for-each between the groups moves its step past the second group's join and relinks it.
+		const fe = back.flow.rows[3];
+		const moved: Flow = { rows: [back.flow.rows[0], back.flow.rows[1], fe, back.flow.rows[2]] };
+		forgetGone(moved, back.ids);
+		await save(moved, back.saved, back.ids, server);
+		expect(held(server).steps.map((s) => s[0])).toEqual(['A', 'B', 'C', 'Join: Group 1', 'For each Items', 'D', 'E', 'Join: Group 2']);
+		const again = reload(server);
+		expect(again.editable).toBe(true);
+		expect(shape(again.flow, again.ids)).toEqual(shape(moved, back.ids));
+		expect(opsOf(again.flow, again.saved, again.ids)).toEqual([]);
+	});
+
+	it('runs a for-each over a list of a parallel group’s step, and keeps the join’s name from reading as that step', async () => {
+		// IMM-3190: a closed split's steps stay visible after its join, so the list path names the member.
+		const server = workflowStepsServer(
+			[step('a', 0), step('b', 1, { name: 'Join Group 1', output_fields: [items] }), step('c', 2), step('d', 3)],
+			[link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'c', 'd')]
+		);
+		const { flow, ids, saved } = reload(server);
+		let next = updateRow(moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' }), 'row-2', { mode: 'parallel' });
+		next = addForEach(next, 'b', 'saved-b-items');
+		forgetGone(next, ids);
+		expect(shape(next, ids)).toEqual([
+			'A',
+			{ parallel: ['Join Group 1', 'C'] },
+			{ forEach: { name: 'For each Items', over: 'Join Group 1.items', concurrency: 1, workflowId: null, inputMap: {} } },
+			'D'
+		]);
+		await save(next, saved, ids, server);
+		// "Join: Group 1" reads as join_group_1 in a path, as B does, so the join takes the next number.
+		expect(held(server).steps.map((s) => s[0])).toEqual(['A', 'Join Group 1', 'C', 'Join: Group 1 2', 'For each Items', 'D']);
+		expect(held(server).lists).toEqual(['steps.join_group_1.output.items']);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
 	});
 });
