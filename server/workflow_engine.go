@@ -647,16 +647,19 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 	if len(bytes.TrimSpace(output)) == 0 {
 		output = replyObject(res.Reply)
 	}
+	// The answer is read first: when fields belong to answers (IMM-3195), it
+	// picks the outcome whose fields the reply must have.
+	answerID, label := chooseAnswer(step, output)
 	if len(step.OutputFields) > 0 {
 		// The reply is checked here, whatever the schema asked: a missing or
-		// mistyped field fails the step, and what was not declared is dropped.
-		cleaned, err := validateOutput(step.OutputFields, output)
+		// mistyped field fails the step, and what was not declared (or belongs
+		// to an answer not chosen) is dropped.
+		cleaned, err := validateOutcome(step.OutputFields, uuidString(answerID), output)
 		if err != nil {
 			return fail("its output is not what the step declares: " + err.Error())
 		}
 		output = cleaned
 	}
-	answerID, label := chooseAnswer(step, output)
 	if len(output) > 0 {
 		size, err := e.q.WorkflowOutputSize(ctx, output)
 		if err != nil {
@@ -734,10 +737,16 @@ func stepSchema(step *RunSnapshotStep) (json.RawMessage, error) {
 	labels = append(labels, anyAnswer)
 	answer := map[string]any{"enum": labels, "description": "Which output of this step applies."}
 	if len(step.OutputFields) > 0 {
-		// Declared fields (IMM-3176): the output is required and has exactly them.
+		// Declared fields (IMM-3176): the output is required and has exactly
+		// them, or, when fields belong to answers, exactly those of one outcome
+		// (IMM-3195).
+		output := declaredOutputSchema(step.OutputFields)
+		if hasAnswerFields(step.OutputFields) {
+			output = outcomesOutputSchema(step.OutputFields, step.Answers)
+		}
 		return json.Marshal(map[string]any{
 			"type":       "object",
-			"properties": map[string]any{"answer": answer, "output": declaredOutputSchema(step.OutputFields)},
+			"properties": map[string]any{"answer": answer, "output": output},
 			"required":   []string{"answer", "output"},
 		})
 	}
@@ -855,9 +864,22 @@ func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared [
 	}
 	fmt.Fprintf(&b, "- %q: none of the above applies\n", anyAnswer)
 	if len(step.OutputFields) > 0 {
-		b.WriteString("\nThe \"output\" object must have every one of these fields, and no others. An empty string or an empty list is fine when there is nothing to say:\n")
+		labels := map[string]string{}
+		for _, a := range step.Answers {
+			labels[a.ID] = a.Label
+		}
+		if hasAnswerFields(step.OutputFields) {
+			// IMM-3195: a field marked with an answer is for that outcome only.
+			b.WriteString("\nThe \"output\" object must have every one of these fields that applies to the answer you name, and no others: a field marked \"only when the answer is ...\" belongs to that answer alone. An empty string or an empty list is fine when there is nothing to say:\n")
+		} else {
+			b.WriteString("\nThe \"output\" object must have every one of these fields, and no others. An empty string or an empty list is fine when there is nothing to say:\n")
+		}
 		for _, f := range step.OutputFields {
-			fmt.Fprintf(&b, "- %q (%s): %s\n", f.Name, typeName(f.Type), fieldHint(f.Label, f.Description))
+			only := ""
+			if f.AnswerID != "" {
+				only = fmt.Sprintf(" (only when the answer is %q)", labels[f.AnswerID])
+			}
+			fmt.Fprintf(&b, "- %q (%s)%s: %s\n", f.Name, typeName(f.Type), only, fieldHint(f.Label, f.Description))
 			for _, sf := range f.Fields {
 				fmt.Fprintf(&b, "  - each item has %q (%s): %s\n", sf.Name, typeName(sf.Type), fieldHint(sf.Label, sf.Description))
 			}

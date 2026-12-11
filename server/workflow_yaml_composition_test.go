@@ -353,3 +353,74 @@ func TestWorkflowYAMLExportLeavesOutStaleOutputs(t *testing.T) {
 		t.Fatalf("outputs %v", names)
 	}
 }
+
+// A field that belongs to an answer (IMM-3195) names the answer by label in the
+// file; the import gives it the id of the answer it creates, and export then
+// import is the same file.
+func TestWorkflowYAMLAnswerFieldsRoundTrip(t *testing.T) {
+	w := sqlc.Workflow{ID: yid(1), Name: "Review"}
+	yes, no := uuidString(yid(20)), uuidString(yid(21))
+	steps := []stepRow{
+		{WorkflowStep: sqlc.WorkflowStep{ID: yid(10), Name: "Review", Prompt: "check", Kind: kindPrompt, OutputFields: outputFieldsJSON([]OutputField{
+			{Name: "summary", Label: "Summary", Type: fieldText}, {Name: "plan", Label: "Plan", Type: fieldTextList, AnswerID: yes}, {Name: "reason", Label: "Reason", Type: fieldText, AnswerID: no},
+		})}, Answers: []sqlc.WorkflowStepAnswer{{ID: yid(20), Label: "Approved"}, {ID: yid(21), Label: "Rejected"}}},
+	}
+	first, err := ExportWorkflowYAML(w, steps, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(first), "answer: Approved") || !strings.Contains(string(first), "answer: Rejected") {
+		t.Fatalf("export does not name the answers:\n%s", first)
+	}
+	doc, probs := ImportWorkflowYAML(first)
+	if len(probs) > 0 {
+		t.Fatalf("%v\n%s", probs, first)
+	}
+	if f := doc.Steps[0].OutputFields; len(f) != 3 || f[0].Answer != "" || f[1].Answer != "Approved" || f[2].Answer != "Rejected" {
+		t.Fatalf("fields = %+v", f)
+	}
+	second, _ := marshalDoc(*doc)
+	if string(first) != string(second) {
+		t.Fatalf("changed:\n%s\n%s", first, second)
+	}
+	plan, probs, err := planImport(doc, yid(7), "me", nil, nil, "Review")
+	if err != nil || len(probs) > 0 {
+		t.Fatalf("%v %v", err, probs)
+	}
+	st := plan.Steps[0]
+	of := st.In.OutputFields
+	if of[0].AnswerID != "" || of[1].AnswerID != uuidString(st.AnswerIDs[0]) || of[2].AnswerID != uuidString(st.AnswerIDs[1]) {
+		t.Errorf("planned fields %+v, answers %v", of, st.AnswerIDs)
+	}
+}
+
+func TestWorkflowYAMLAnswerFieldProblems(t *testing.T) {
+	file := `version: 1
+name: R
+steps:
+  - key: a
+    name: A
+    prompt: p
+    output_fields:
+      - {name: r, label: R, type: text, answer: rejected}
+      - {name: s, label: S, type: text, answer: Maybe}
+    answers:
+      - {key: rej, label: Rejected}
+  - key: g
+    name: G
+    kind: approval
+    prompt: ok?
+    output_fields:
+      - {name: w, label: W, type: text, answer: Yes}
+    answers:
+      - {key: y, label: "Yes"}
+`
+	doc, probs := ImportWorkflowYAML([]byte(file))
+	if got := problemPaths(probs); got != "steps[0].output_fields[1].answer,steps[1].output_fields[0].answer" {
+		t.Fatalf("problems %s: %v", got, probs)
+	}
+	// A label is matched ignoring case and written as the answer spells it.
+	if doc != nil && doc.Steps[0].OutputFields[0].Answer != "Rejected" {
+		t.Errorf("answer = %q", doc.Steps[0].OutputFields[0].Answer)
+	}
+}

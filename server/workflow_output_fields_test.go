@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
 )
 
 func fld(name, typ string) OutputField {
@@ -306,3 +309,349 @@ func TestStepOutputFieldsOverTheAPI(t *testing.T) {
 }
 
 func codeOf(r *httptest.ResponseRecorder) int { return r.Code }
+
+// Fields that belong to an answer (IMM-3195).
+
+const (
+	ansYes = "00000000-0000-4000-8000-0000000000a1"
+	ansNo  = "00000000-0000-4000-8000-0000000000a2"
+)
+
+func ofAnswer(f OutputField, id string) OutputField {
+	f.AnswerID = id
+	return f
+}
+
+// outcomeDecl is a step whose "No" answer has a reason and whose "Yes" answer
+// has a plan, with a summary every outcome has.
+var outcomeDecl = []OutputField{
+	fld("summary", fieldText), ofAnswer(fld("plan", fieldTextList), ansYes), ofAnswer(fld("reason", fieldText), ansNo),
+}
+
+func TestCleanOutputFieldsAnswerID(t *testing.T) {
+	t.Parallel()
+	got, err := cleanOutputFields([]OutputField{ofAnswer(fld("a", fieldText), " "+strings.ToUpper(ansYes)+" "), fld("b", fieldText)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].AnswerID != ansYes || got[1].AnswerID != "" {
+		t.Errorf("answer ids = %q %q, want the canonical id and none", got[0].AnswerID, got[1].AnswerID)
+	}
+	if _, err := cleanOutputFields([]OutputField{ofAnswer(fld("a", fieldText), "nope")}); err == nil || !strings.Contains(err.Error(), "answer_id") {
+		t.Errorf("a bad uuid: %v", err)
+	}
+	// Names stay unique across outcomes, and the cap counts every field.
+	if _, err := cleanOutputFields([]OutputField{ofAnswer(fld("a", fieldText), ansYes), ofAnswer(fld("a", fieldText), ansNo)}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("one name in two outcomes: %v", err)
+	}
+	var many []OutputField
+	for i := 0; i < maxOutputFields+1; i++ {
+		id := ansYes
+		if i%2 == 1 {
+			id = ansNo
+		}
+		many = append(many, ofAnswer(fld(fmt.Sprintf("f%d", i), fieldText), id))
+	}
+	if _, err := cleanOutputFields(many); err == nil {
+		t.Error("21 fields across outcomes were accepted")
+	}
+}
+
+func TestCheckAndPruneFieldAnswers(t *testing.T) {
+	t.Parallel()
+	if err := checkFieldAnswers(outcomeDecl, []string{ansYes, ansNo}, false); err != nil {
+		t.Errorf("both answers exist: %v", err)
+	}
+	if err := checkFieldAnswers(outcomeDecl, []string{ansYes}, false); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Errorf("a removed answer: %v", err)
+	}
+	if err := checkFieldAnswers(outcomeDecl, nil, false); err == nil {
+		t.Error("a new step has no answer ids, yet a field named one")
+	}
+	if err := checkFieldAnswers([]OutputField{fld("a", fieldText)}, nil, true); err != nil {
+		t.Errorf("a gate's shared field: %v", err)
+	}
+	if err := checkFieldAnswers(outcomeDecl, []string{ansYes, ansNo}, true); err == nil {
+		t.Error("a gate's field belonged to an answer")
+	}
+	got := pruneFieldAnswers(outcomeDecl, []string{ansYes})
+	if len(got) != 2 || got[0].Name != "summary" || got[1].Name != "plan" {
+		t.Errorf("pruned = %+v", got)
+	}
+}
+
+func TestSettleFieldAnswers(t *testing.T) {
+	t.Parallel()
+	both := []string{ansYes, ansNo}
+	// The classic editor sends answers and fields together without showing
+	// answer_id (IMM-3195): removing No drops reason, as a patch of the answers
+	// alone does.
+	for _, sent := range []bool{true, false} {
+		got, err := settleFieldAnswers(outcomeDecl, both, []string{ansYes}, sent, false)
+		if err != nil || len(got) != 2 || got[0].Name != "summary" || got[1].Name != "plan" {
+			t.Errorf("sent %v, No removed = %+v, %v", sent, got, err)
+		}
+	}
+	if got, err := settleFieldAnswers(outcomeDecl, both, both, true, false); err != nil || len(got) != 3 {
+		t.Errorf("nothing removed = %+v, %v", got, err)
+	}
+	// An id that was never one of the step's answers is still refused.
+	stray := append([]OutputField{}, outcomeDecl...)
+	stray = append(stray, ofAnswer(fld("odd", fieldText), "00000000-0000-4000-8000-0000000000ff"))
+	if _, err := settleFieldAnswers(stray, both, both, true, false); err == nil || !strings.Contains(err.Error(), "odd") {
+		t.Errorf("an unknown answer: %v", err)
+	}
+	// Kept fields are never refused: a dangling id (an answer removed by a
+	// patch that raced this one) is pruned.
+	if got, err := settleFieldAnswers(stray, both, both, false, false); err != nil || len(got) != 3 {
+		t.Errorf("kept with a dangling id = %+v, %v", got, err)
+	}
+	// A gate's field may not name an answer, even one being removed.
+	if _, err := settleFieldAnswers(outcomeDecl, both, []string{ansYes}, true, true); err == nil {
+		t.Error("a gate's field belonged to an answer")
+	}
+}
+
+func TestCheckStepSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	answers := []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}}
+	if err := checkStepSchema(ctx, kindPrompt, answers, outcomeDecl); err != nil {
+		t.Errorf("a small declaration: %v", err)
+	}
+	// A shared list of objects with long descriptions fits once, but is
+	// repeated in each answer's outcome (IMM-3195).
+	long := strings.Repeat("d", 500)
+	shared := objList("items")
+	for i := 0; i < maxOutputFields; i++ {
+		shared.Fields = append(shared.Fields, OutputSubField{Name: fmt.Sprintf("s%d", i), Label: "S", Type: fieldText, Description: long})
+	}
+	decl := []OutputField{shared}
+	var many []StepAnswer
+	for i := 0; i < maxOutputFields-1; i++ {
+		id := fmt.Sprintf("00000000-0000-4000-8000-0000000001%02d", i)
+		many = append(many, StepAnswer{ID: id, Label: fmt.Sprintf("A%d", i)})
+		decl = append(decl, ofAnswer(fld(fmt.Sprintf("f%d", i), fieldText), id))
+	}
+	if _, err := cleanOutputFields(decl); err != nil {
+		t.Fatalf("the declaration is over a field cap: %v", err)
+	}
+	plain := make([]OutputField, 0, len(decl))
+	for _, f := range decl {
+		f.AnswerID = ""
+		plain = append(plain, f)
+	}
+	if err := checkStepSchema(ctx, kindPrompt, many, plain); err != nil {
+		t.Errorf("the same fields shared: %v", err)
+	}
+	err := checkStepSchema(ctx, kindPrompt, many, decl)
+	var se huma.StatusError
+	if !errors.As(err, &se) || se.GetStatus() != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "reply schema") {
+		t.Errorf("an oversized schema: %v, want a 422", err)
+	}
+	// A gate sends no schema.
+	if err := checkStepSchema(ctx, kindApproval, many, plain); err != nil {
+		t.Errorf("a gate: %v", err)
+	}
+}
+
+func TestOutcomesOutputSchemaNoSharedFields(t *testing.T) {
+	t.Parallel()
+	// Every field belongs to an answer: Any's outcome has no fields at all,
+	// an empty object (IMM-3195).
+	raw, err := stepSchema(&RunSnapshotStep{Answers: []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}}, OutputFields: []OutputField{ofAnswer(fld("plan", fieldText), ansYes)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkOutputSchema(context.Background(), raw); err != nil {
+		t.Fatalf("the server refuses the schema: %v\n%s", err, raw)
+	}
+	var s struct {
+		Properties struct {
+			Output struct {
+				AnyOf []struct {
+					Required    []string       `json:"required"`
+					Properties  map[string]any `json:"properties"`
+					Description string         `json:"description"`
+				} `json:"anyOf"`
+			} `json:"output"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	v := s.Properties.Output.AnyOf
+	if len(v) != 2 || strings.Join(v[0].Required, ",") != "plan" {
+		t.Fatalf("schema = %s", raw)
+	}
+	if v[1].Required == nil || len(v[1].Required) != 0 || len(v[1].Properties) != 0 || !strings.Contains(v[1].Description, `"Any" or "No"`) {
+		t.Errorf("the empty outcome = %+v, want required [] and no properties", v[1])
+	}
+	if !strings.Contains(string(raw), `"required":[]`) {
+		t.Errorf("the empty outcome's required is not []: %s", raw)
+	}
+}
+
+func TestOutcomesOutputSchema(t *testing.T) {
+	t.Parallel()
+	answers := []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}, {ID: "00000000-0000-4000-8000-0000000000a3", Label: "Later"}}
+	// No field names an answer: the plain schema, unchanged.
+	plain, err := stepSchema(&RunSnapshotStep{Answers: answers, OutputFields: allTypes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "anyOf") {
+		t.Errorf("a step without answer fields got outcomes: %s", plain)
+	}
+	raw, err := stepSchema(&RunSnapshotStep{Answers: answers, OutputFields: outcomeDecl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkOutputSchema(context.Background(), raw); err != nil {
+		t.Fatalf("the server refuses the schema: %v\n%s", err, raw)
+	}
+	var s struct {
+		Type       string `json:"type"`
+		Properties struct {
+			Output struct {
+				AnyOf []struct {
+					Required    []string `json:"required"`
+					Description string   `json:"description"`
+				} `json:"anyOf"`
+			} `json:"output"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	v := s.Properties.Output.AnyOf
+	// Yes, No, then the shared outcome for Any and Later (no fields of its own).
+	if s.Type != "object" || len(v) != 3 {
+		t.Fatalf("schema = %s", raw)
+	}
+	for i, want := range []struct{ req, says string }{
+		{"summary,plan", `"Yes"`}, {"summary,reason", `"No"`}, {"summary", `"Any" or "Later"`},
+	} {
+		if got := strings.Join(v[i].Required, ","); got != want.req || !strings.Contains(v[i].Description, want.says) {
+			t.Errorf("variant %d = %v %q, want %s for %s", i, v[i].Required, v[i].Description, want.req, want.says)
+		}
+	}
+}
+
+func TestValidateOutcome(t *testing.T) {
+	t.Parallel()
+	// The chosen outcome's fields pass; another outcome's are not asked for and are dropped.
+	got, err := validateOutcome(outcomeDecl, ansYes, json.RawMessage(`{"answer":"Yes","output":{"summary":"s","plan":["a"],"reason":"stray"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(got); !strings.Contains(s, `"output":{"summary":"s","plan":["a"]}`) {
+		t.Errorf("cleaned = %s", s)
+	}
+	if _, err := validateOutcome(outcomeDecl, ansNo, json.RawMessage(`{"answer":"No","output":{"summary":"s","reason":"r"}}`)); err != nil {
+		t.Errorf("No with its reason and no plan: %v", err)
+	}
+	// A missing or mistyped field of the chosen outcome fails, naming it.
+	for name, c := range map[string]struct{ id, reply, field string }{
+		"missing own":    {ansNo, `{"answer":"No","output":{"summary":"s","plan":["a"]}}`, "reason"},
+		"missing shared": {ansYes, `{"answer":"Yes","output":{"plan":["a"]}}`, "summary"},
+		"mistyped":       {ansYes, `{"answer":"Yes","output":{"summary":"s","plan":"a"}}`, "plan"},
+	} {
+		if _, err := validateOutcome(outcomeDecl, c.id, json.RawMessage(c.reply)); err == nil || !strings.Contains(err.Error(), c.field) {
+			t.Errorf("%s: %v, want a failure naming %s", name, err, c.field)
+		}
+	}
+	// Any needs the shared fields only.
+	got, err = validateOutcome(outcomeDecl, "", json.RawMessage(`{"answer":"Any","output":{"summary":"s","plan":["x"]}}`))
+	if err != nil || !strings.Contains(string(got), `"output":{"summary":"s"}`) {
+		t.Errorf("Any = %s, %v", got, err)
+	}
+	// An outcome with no fields at all is an empty object.
+	got, err = validateOutcome([]OutputField{ofAnswer(fld("why", fieldText), ansNo)}, ansYes, json.RawMessage(`{"answer":"Yes"}`))
+	if err != nil || !strings.Contains(string(got), `"output":{}`) {
+		t.Errorf("no fields = %s, %v", got, err)
+	}
+}
+
+func TestChooseAnswerThenOutcome(t *testing.T) {
+	t.Parallel()
+	step := &RunSnapshotStep{Answers: []StepAnswer{{ID: ansYes, Label: "Yes"}, {ID: ansNo, Label: "No"}}, OutputFields: outcomeDecl}
+	id, label := chooseAnswer(step, json.RawMessage(`{"answer":"no","output":{"summary":"s","reason":"r"}}`))
+	if label != "No" || uuidString(id) != ansNo {
+		t.Fatalf("chose %q %s", label, uuidString(id))
+	}
+	if _, err := validateOutcome(step.OutputFields, uuidString(id), json.RawMessage(`{"answer":"no","output":{"summary":"s","reason":"r"}}`)); err != nil {
+		t.Error(err)
+	}
+	p := buildStepPrompt(step, nil, nil, nil, func(string) (json.RawMessage, bool) { return nil, false })
+	if !strings.Contains(p, `"reason" (text) (only when the answer is "No")`) || !strings.Contains(p, `"summary" (text): SUMMARY`) {
+		t.Errorf("prompt does not say which outcome a field is for:\n%s", p)
+	}
+}
+
+func TestOutputPathTypeAnswerField(t *testing.T) {
+	t.Parallel()
+	if typ, ok := outputPathType(outcomeDecl, []string{"plan", "0"}); !ok || typ != fieldText {
+		t.Errorf("plan.0 = %q %v", typ, ok)
+	}
+	if typ, ok := outputPathType(outcomeDecl, []string{"reason"}); !ok || typ != fieldText {
+		t.Errorf("reason = %q %v", typ, ok)
+	}
+}
+
+func TestStepAnswerFieldsOverTheAPI(t *testing.T) {
+	rig := newStepRig(t)
+	patch := func(id string, body map[string]any) *httptest.ResponseRecorder {
+		return rig.send(http.MethodPatch, rig.path(rig.orgA, rig.flowA, id), body)
+	}
+	field := func(name, answer string) map[string]any {
+		f := map[string]any{"name": name, "label": name, "type": "text"}
+		if answer != "" {
+			f["answer_id"] = answer
+		}
+		return f
+	}
+	// A new step has no answer ids yet.
+	rec := rig.send(http.MethodPost, rig.path(rig.orgA, rig.flowA, ""), map[string]any{"name": "N", "answers": lab("Yes"), "output_fields": []any{field("a", ansYes)}})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("create with an answer_id: %d, want 422", rec.Code)
+	}
+	p := rig.add(rig.flowA, map[string]any{"name": "Review", "answers": lab("Yes", "No"), "output_fields": []any{field("summary", "")}})
+	yes, no := p.Answers[0].ID, p.Answers[1].ID
+	rec = patch(p.ID, map[string]any{"output_fields": []any{field("summary", ""), field("plan", yes), field("reason", no)}})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 3 || got.OutputFields[1].AnswerID != yes || got.OutputFields[2].AnswerID != no || got.OutputFields[0].AnswerID != "" {
+		t.Fatalf("stored = %+v", got.OutputFields)
+	}
+	for name, body := range map[string]map[string]any{
+		"an unknown answer": {"output_fields": []any{field("x", "00000000-0000-4000-8000-0000000000ff")}},
+		"not a uuid":        {"output_fields": []any{field("x", "nope")}},
+		"one name twice":    {"output_fields": []any{field("x", yes), field("x", no)}},
+	} {
+		if code := codeOf(patch(p.ID, body)); code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d, want 422", name, code)
+		}
+	}
+	// Answers and fields in one patch: checked against the new answers.
+	rec = patch(p.ID, map[string]any{"answers": []map[string]any{{"id": yes, "label": "Approved"}, {"id": no, "label": "No"}, {"label": "Later"}}, "output_fields": []any{field("summary", ""), field("plan", yes), field("reason", no)}})
+	rig.want(rec, http.StatusOK)
+	// Removing an answer removes its fields. The classic editor sends the
+	// answers and every field together, and does not show answer_id, so a
+	// patch with both removes them too (IMM-3195).
+	rec = patch(p.ID, map[string]any{"answers": []map[string]any{{"id": yes, "label": "Approved"}}, "output_fields": []any{field("summary", ""), field("plan", yes), field("reason", no)}})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 2 || got.OutputFields[1].Name != "plan" {
+		t.Errorf("after removing No with the fields sent = %+v", got.OutputFields)
+	}
+	// And so does a patch of the answers alone.
+	rec = patch(p.ID, map[string]any{"answers": []map[string]any{}})
+	rig.want(rec, http.StatusOK)
+	if got := decodeStep(t, rec.Body.String()); len(got.OutputFields) != 1 || got.OutputFields[0].Name != "summary" {
+		t.Errorf("after removing Approved = %+v", got.OutputFields)
+	}
+	// A gate's fields cannot belong to an answer.
+	g := rig.add(rig.flowA, map[string]any{"name": "Gate", "kind": "approval", "prompt": "ok?", "answers": lab("Approve")})
+	if code := codeOf(patch(g.ID, map[string]any{"output_fields": []any{field("why", g.Answers[0].ID)}})); code != http.StatusUnprocessableEntity {
+		t.Errorf("a gate field with an answer: %d, want 422", code)
+	}
+}

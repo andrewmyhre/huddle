@@ -191,6 +191,55 @@ describe('planSave (IMM-3189)', () => {
 		expect(opsOf(updateStep(flow, 'a', { outcomes: [{ ...implicit, fields: [...tabs, unnamed] }] }), saved, ids)).toEqual([]);
 	});
 
+	it('keeps a saved field’s answer_id and never gives a new field one (IMM-3195)', () => {
+		const fields: OutputField[] = [
+			{ name: 'summary', label: 'Summary', type: 'text', description: '' },
+			{ name: 'reason', label: 'Reason', type: 'text', description: 'why', answer_id: 'ans-no' }
+		];
+		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
+		const implicit = flow.rows[0].steps[0].outcomes[0];
+		const tabs = implicit.fields;
+		// Loaded and saved unchanged: nothing to write, the answer_id included.
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+		const fresh = { ...newField(), label: 'Notes' };
+		const next = updateStep(flow, 'a', { outcomes: [{ ...implicit, fields: [tabs[0], { ...tabs[1], label: 'Why not' }, fresh] }] });
+		expect(opsOf(next, saved, ids)).toEqual([
+			{
+				op: 'patch',
+				stepId: 'a',
+				body: {
+					output_fields: [
+						{ name: 'summary', label: 'Summary', type: 'text', description: '' },
+						{ name: 'reason', label: 'Why not', type: 'text', description: 'why', answer_id: 'ans-no' },
+						{ name: 'notes', label: 'Notes', type: 'text', description: '' }
+					]
+				},
+				fieldNames: [
+					[tabs[0].id, 'summary'],
+					[tabs[1].id, 'reason'],
+					[fresh.id, 'notes']
+				]
+			}
+		]);
+		// A saved field of an answer removed and a new one added under its name: only the answer_id
+		// differs from what is saved, and that is a change to write, the new field shared.
+		const plain: OutputField[] = [fields[0], { ...fields[1], description: '' }];
+		const again = loaded([step('a', 0, { output_fields: plain })], []);
+		const out = again.flow.rows[0].steps[0].outcomes[0];
+		const readded = { ...newField(), label: 'Reason' };
+		expect(opsOf(updateStep(again.flow, 'a', { outcomes: [{ ...out, fields: [out.fields[0], readded] }] }), again.saved, again.ids)).toEqual([
+			{
+				op: 'patch',
+				stepId: 'a',
+				body: { output_fields: [fields[0], { name: 'reason', label: 'Reason', type: 'text', description: '' }] },
+				fieldNames: [
+					[out.fields[0].id, 'summary'],
+					[readded.id, 'reason']
+				]
+			}
+		]);
+	});
+
 	it('sends an empty list when every output goes', () => {
 		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: '' }];
 		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);

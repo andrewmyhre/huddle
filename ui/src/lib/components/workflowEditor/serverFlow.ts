@@ -142,15 +142,17 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { 
 	const savedFields = fieldsOf(saved);
 	const rows: FieldRow[] = drafts.map((d, key) => {
 		const name = ids.fields.get(d.id);
-		const description = savedFields.find((f) => f.name === name)?.description ?? '';
+		const stored = name === undefined ? undefined : savedFields.find((f) => f.name === name);
+		// A saved field keeps its answer (IMM-3195), as it keeps its description; a new one never gets one here.
 		return {
 			key,
 			name: name ?? '',
 			saved: name !== undefined,
 			label: d.label,
 			type: TO_SERVER[d.type],
-			description,
-			fields: []
+			description: stored?.description ?? '',
+			fields: [],
+			...(stored?.answer_id ? { answer_id: stored.answer_id } : {})
 		};
 	});
 	const problem = outputsProblem(rows);
@@ -163,7 +165,7 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { 
 }
 
 const sameFields = (a: OutputField[], b: OutputField[]) => {
-	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '']));
+	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '']));
 	return norm(a) === norm(b);
 };
 

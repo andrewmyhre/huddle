@@ -18,6 +18,14 @@ describe('output field names', () => {
 		b.label = 'Issue ids';
 		expect(toFields([...rows, a, b]).map((f) => f.name)).toEqual(['issue_ids', 'issue_ids_2', 'issue_ids_3']);
 	});
+	it('keep the answer a saved field belongs to (IMM-3195)', () => {
+		const id = '00000000-0000-4000-8000-000000000001';
+		const rows = toRows([
+			{ name: 'reason', label: 'Reason', type: 'text', description: '', answer_id: id },
+			{ name: 'summary', label: 'Summary', type: 'text', description: '' }
+		]);
+		expect(toFields(rows).map((f) => f.answer_id)).toEqual([id, undefined]);
+	});
 	it('leave out a row with no label, and ask for the fields of a list of objects', () => {
 		const blank = newFieldRow();
 		const list = newFieldRow();
