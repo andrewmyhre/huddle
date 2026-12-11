@@ -51,6 +51,10 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * message; else a pending run; `cancel` of a live run
  * (pending, running, waiting) cancels it, of an ended one is a 409. Starts and cancels are in `calls` as
  * ['run-start', workflowID, inputs] and ['run-cancel', runID]; `setRunStatus` moves a run as the engine would.
+ * IMM-3213: a started run carries the snapshot of the graph as it is then (its steps by position, and its links), and
+ * `advanceRun` sets its status, executions and child runs as the engine would. `answerGate` answers a waiting gate (the
+ * execution finishes with that answer and the run goes back to running), and is a 409 for a gate that is not waiting
+ * or a run that has ended; answers are in `calls` as ['run-answer', runID, executionID, body].
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -402,7 +406,8 @@ export function workflowStepsServer(
 			}
 			const missing = declared.filter((i) => i.required && (given[i.name] ?? '').trim() === '').map((i) => i.name);
 			if (missing.length > 0) throw refuse(`required inputs are missing: ${missing.join(', ')}`);
-			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [] } as unknown as WorkflowRunDetail;
+			const snapshot = { workflow_id: workflowID, name: workflow?.name ?? '', description: '', inputs: declared, steps: clone(ordered()), links: clone(links) };
+			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [], children: [], snapshot, created_at: new Date().toISOString(), waiting_gates: 0 } as unknown as WorkflowRunDetail;
 			runs.set(run.id, run);
 			return clone(run);
 		},
@@ -418,6 +423,19 @@ export function workflowStepsServer(
 			if (!['pending', 'running', 'waiting'].includes(run.status)) throw conflict('the run has already ended');
 			run.status = 'cancelled';
 			return clone(run);
+		},
+		async answerGate(runID: string, executionID: string, body: { answer_id: string; comment?: string; output?: Record<string, unknown> }) {
+			write(['run-answer', runID, executionID, body]);
+			const run = runs.get(runID);
+			if (!run) throw new ApiError(404, 'POST');
+			const gate = (run.steps ?? []).find((e) => e.id === executionID);
+			if (!gate) throw new ApiError(404, 'POST');
+			if (gate.status !== 'waiting' || !['pending', 'running', 'waiting'].includes(run.status)) throw conflict('the gate is not waiting');
+			const answer = (run.snapshot?.steps ?? []).find((s) => s.id === gate.step_id)?.answers?.find((a) => a.id === body.answer_id);
+			if (!answer) throw refuse('answer_id is not one of the gate\'s answers');
+			Object.assign(gate, { status: 'finished', answer_id: answer.id, answer: answer.label, output: { answer: answer.label, output: body.output ?? {} }, finished_at: new Date().toISOString() });
+			run.status = 'running';
+			return clone(run);
 		}
 	} as unknown as WorkflowRunsRegistry;
 
@@ -429,6 +447,13 @@ export function workflowStepsServer(
 			const run = runs.get(runID);
 			if (run) run.status = status;
 		},
+		/** IMM-3213: moves a run as the engine would: its status, executions (`steps`) and child runs, each when given. */
+		advanceRun(runID: string, next: Partial<Pick<WorkflowRunDetail, 'status' | 'steps' | 'children' | 'snapshot' | 'finished_at'>>) {
+			const run = runs.get(runID);
+			if (run) Object.assign(run, clone(next));
+		},
+		/** IMM-3213: the runs started, oldest first. */
+		runIds: () => [...runs.keys()],
 		links: linksApi,
 		groups: groupsApi,
 		calls,

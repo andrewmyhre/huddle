@@ -82,6 +82,9 @@
 		{/if}
 		{#if waitingGate && gate}
 			<WorkflowGateCard gate={last} step={gate.step} canAnswer busy={gate.busy} error={gate.error} onanswer={gate.onanswer} />
+		{:else if gate?.error}
+			<!-- A 409 ("Already answered.") reads the run again, so the gate no longer waits: its reason stays here. -->
+			<p class="error" role="alert">{gate.error}</p>
 		{/if}
 	{:else}
 		<p class="note">{card.state === 'skipped' ? 'The run ended before this step.' : 'This step has not started yet.'}</p>
