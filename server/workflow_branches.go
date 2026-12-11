@@ -329,8 +329,9 @@ func (w *runWalk) replay(rows []sqlc.WorkflowRunStep) error {
 			w.advance(b, step, r)
 		default:
 			// A cancelled row fails its branch too (D3). A first join's losers
-			// stay cancelled without this: the join's row, stored before their
-			// cancels, comes after theirs and closes the split (IMM-3193).
+			// fail their branches here too: the join's row is stored before their
+			// cancels, so in seq order each loser's branch fails first and then the
+			// join's row closes the split (IMM-3193).
 			b.execs = append(b.execs, r)
 			w.failBranch(b, fmt.Sprintf("step %q ended %s: %s", r.StepName, r.Status, r.Error))
 		}

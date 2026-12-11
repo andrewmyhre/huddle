@@ -1460,6 +1460,18 @@ describe('groups as splits and joins (IMM-3190)', () => {
 			expect(seq.flow.rows[1].waitFor).toBeUndefined();
 		});
 
+		it('forgets the rule when a group shrinks to one step, so a regrouped join starts at all succeed', async () => {
+			const { server, flow, ids, saved } = grouped();
+			const set = updateRow(flow, 'row-2', { waitFor: 'first' });
+			const one = moveStep(set, 'c', { kind: 'row', before: null });
+			expect(one.rows[1].waitFor).toBeUndefined();
+			const again = moveStep(one, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+			forgetGone(again, ids);
+			await save(again, saved, ids, server);
+			expect(rules(server)).toEqual({ 'Join: Group 1': 'all_succeed' });
+			expect(waitForOf(reload(server).flow.rows[1])).toBe('all_succeed');
+		});
+
 		it('loads a start with a rule other than all succeed read-only: the editor never makes one', () => {
 			const S = step('s', 0, { kind: 'join', name: 'Start: Group 1', prompt: '', join_rule: 'first' });
 			const J = step('j', 3, { kind: 'join', name: 'Join: Group 1', prompt: '' });

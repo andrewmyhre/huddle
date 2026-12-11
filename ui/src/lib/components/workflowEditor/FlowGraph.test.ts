@@ -39,10 +39,12 @@ describe('group controls (IMM-3184)', () => {
 		expect(options.map((o) => [o.value, o.textContent, o.title])).toEqual([
 			['all_succeed', 'All succeed', 'Wait for every step; fail if any step failed'],
 			['all_finish', 'All finish', 'Wait for every step; carry on even if some failed (fails only if every step failed)'],
-			['first', 'First to finish', 'Carry on with the first step to finish; cancel the rest']
+			['first', 'First to finish', 'Carry on with the first step to succeed; cancel the rest']
 		]);
 		// The picker's own tooltip says what the picked rule does.
 		expect(picker.title).toBe('Wait for every step; fail if any step failed');
+		// IMM-3193: the same hint is the select's description, for a keyboard and a screen reader.
+		expect(document.getElementById(picker.getAttribute('aria-describedby')!)?.textContent).toBe('Wait for every step; fail if any step failed');
 		await fireEvent.change(picker, { target: { value: 'first' } });
 		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { waitFor: 'first' });
 	});

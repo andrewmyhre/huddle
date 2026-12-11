@@ -187,7 +187,14 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 	const step = flow.rows[from].steps.find((s) => s.id === id)!;
 	// A row the step leaves empty goes.
 	const emptied = flow.rows[from].steps.length === 1;
-	const rows = flow.rows.map((r, i) => (i === from ? { ...r, steps: r.steps.filter((s) => s.id !== id) } : r));
+	// IMM-3193: a group left with under 2 steps is no group, so it forgets its mode and rule, as a reload would.
+	const rows = flow.rows.map((r, i) => {
+		if (i !== from) return r;
+		const left = r.steps.filter((s) => s.id !== id);
+		if (left.length >= 2) return { ...r, steps: left };
+		const { mode: _mode, waitFor: _waitFor, ...rest } = r;
+		return { ...rest, steps: left };
+	});
 
 	if (target.kind === 'beside') {
 		const at = rows.findIndex((r) => r.steps.some((s) => s.id === target.stepId));

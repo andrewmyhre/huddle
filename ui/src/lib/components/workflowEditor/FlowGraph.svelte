@@ -102,7 +102,7 @@
 	const WAIT_FOR_HINT: Record<WaitFor, string> = {
 		all_succeed: 'Wait for every step; fail if any step failed',
 		all_finish: 'Wait for every step; carry on even if some failed (fails only if every step failed)',
-		first: 'Carry on with the first step to finish; cancel the rest'
+		first: 'Carry on with the first step to succeed; cancel the rest'
 	};
 
 	/** Where everything is now, relative to the graph, for the drag about to start. */
@@ -277,18 +277,20 @@
 			{/if}
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
-					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
+					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" disabled={readonly} title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
 					<!-- IMM-3193: a sequential group has no fan-in, so it drops the rule. -->
-					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined })}>→</button>
+					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" disabled={readonly} title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined })}>→</button>
 				</div>
 				{#if mode === 'parallel'}
 					{@const rule = waitForOf(row)}
 					<!-- IMM-3193: the fan-in rule, saved as the group's hidden join's join_rule. -->
 					<label class="join-label wait-for">
 						<span>Continue when:</span>
-						<select aria-label="Continue when" value={rule} disabled={readonly} title={WAIT_FOR_HINT[rule]} onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as WaitFor })}>
+						<select aria-label="Continue when" value={rule} disabled={readonly} title={WAIT_FOR_HINT[rule]} aria-describedby="wait-for-hint-{row.id}" onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as WaitFor })}>
 							{#each WAIT_FOR as w (w.value)}<option value={w.value} title={WAIT_FOR_HINT[w.value]}>{w.label}</option>{/each}
 						</select>
+						<!-- IMM-3193: the title is out of reach of a keyboard and a screen reader, so the picked rule's hint is also read as the select's description. -->
+						<span class="visually-hidden" id="wait-for-hint-{row.id}">{WAIT_FOR_HINT[rule]}</span>
 					</label>
 				{/if}
 			{/if}
