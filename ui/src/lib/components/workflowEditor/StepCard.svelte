@@ -165,13 +165,21 @@
 </div>
 
 <style>
+	/* A step is as wide as its title and its output tabs need, within a minimum and a maximum (set by the graph). */
+	.step {
+		box-sizing: border-box;
+		width: max-content;
+		min-width: var(--node-min, 11rem);
+		max-width: var(--node-max, 24rem);
+	}
+
 	/* A step: a raised card with the step colour down its left edge (--wf-step, set by the graph). */
 	.card {
 		position: relative;
 		display: grid;
 		gap: 0.35rem;
 		box-sizing: border-box;
-		width: var(--node-w, 18rem);
+		width: auto;
 		padding: 0.75rem 0.75rem 0.75rem 0.875rem;
 		border: 1px solid var(--divider);
 		border-left: 4px solid var(--wf-step, var(--tone-blue));
@@ -363,7 +371,16 @@
 		overflow-wrap: anywhere;
 	}
 
+	/* The title field grows with what is typed, so the step widens to fit it. */
+	input.title {
+		field-sizing: content;
+		width: auto;
+		min-width: 100%;
+	}
+
+	/* The prompt takes the width the title and outputs give the step; it never widens it. */
 	.prompt {
+		contain: inline-size;
 		font-size: var(--text-s);
 		line-height: 1.4;
 		white-space: pre-wrap;
