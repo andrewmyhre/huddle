@@ -153,3 +153,58 @@ describe('outcomes in the graph (IMM-3196)', () => {
 		expect(onforeach).not.toHaveBeenCalled();
 	});
 });
+
+describe('Repeat containers (IMM-3194)', () => {
+	afterEach(cleanup);
+	const named = (id: string, labels: string[]) => ({ ...step(id), outcomes: labels.map((label, i) => ({ id: `${id}-o${i}`, label, fields: [] })) });
+
+	function setupR(f: Flow, readonly = false) {
+		const props = { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), onrepeat: vi.fn(), readonly };
+		render(FlowGraph, props);
+		return props;
+	}
+
+	it('draws a Repeat with its steps in sequence, the way back, its until picker and the cap', async () => {
+		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a'), named('b', ['Done', 'Again'])], repeat: { untilOutcomeId: 'b-o0' } }] });
+		const box = screen.getByRole('listitem', { name: 'Repeat of 2 steps until Done' });
+		expect(box.classList.contains('sequential')).toBe(true);
+		expect(box.querySelector('.return')).toBeTruthy();
+		expect(box.textContent).toContain('at most 3 times');
+		expect(box.textContent).toContain('A fourth time fails the run');
+		const picker = within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement;
+		expect([...picker.options].map((o) => o.textContent)).toEqual(['Done', 'Again']);
+		await fireEvent.change(picker, { target: { value: 'b-o1' } });
+		expect(p.onrowchange).toHaveBeenLastCalledWith('row-1', { repeat: { untilOutcomeId: 'b-o1' } });
+		await fireEvent.click(within(box).getByRole('button', { name: 'Stop repeating b' }));
+		expect(p.onrowchange).toHaveBeenLastCalledWith('row-1', { repeat: undefined, mode: 'sequential' });
+	});
+
+	it('asks for outcomes when the last step has none, and the button gives it Done and Try again with Done picked', async () => {
+		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a')], repeat: { untilOutcomeId: null } }] });
+		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until an outcome is picked' });
+		expect(box.textContent).toContain('give a outcomes');
+		await fireEvent.click(within(box).getByRole('button', { name: 'Give a the outcomes Done and Try again' }));
+		const outcomes = p.onchange.mock.calls[0][1].outcomes;
+		expect(p.onchange.mock.calls[0][0]).toBe('a');
+		expect(outcomes.map((o: { label: string }) => o.label)).toEqual(['Done', 'Try again']);
+		expect(p.onrowchange).toHaveBeenLastCalledWith('row-1', { repeat: { untilOutcomeId: outcomes[0].id } });
+	});
+
+	it('offers Repeat in the menu of a plain row’s step only', async () => {
+		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a')] }, { id: 'row-2', steps: [step('b'), step('c')] }, { id: 'row-3', steps: [step('d')], repeat: { untilOutcomeId: null } }] });
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for a' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat' }));
+		expect(p.onrepeat).toHaveBeenCalledWith('a');
+		for (const id of ['b', 'd']) {
+			await fireEvent.click(screen.getByRole('button', { name: `More actions for ${id}` }));
+			expect(screen.queryByRole('menuitem', { name: 'Repeat' })).toBeNull();
+		}
+	});
+
+	it('shows a Repeat read-only: the picker disabled, no buttons', () => {
+		setupR({ rows: [{ id: 'row-1', steps: [named('a', ['Done'])], repeat: { untilOutcomeId: 'a-o0' } }] }, true);
+		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until Done' });
+		expect((within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement).disabled).toBe(true);
+		expect(within(box).queryByRole('button', { name: /Stop repeating|Give/ })).toBeNull();
+	});
+});

@@ -120,3 +120,20 @@ describe('StepCard (IMM-3184)', () => {
 		expect(screen.getByRole('button', { name: 'Edit prompt' }).textContent).toBe('Do it');
 	});
 });
+
+describe('StepCard: Repeat (IMM-3194)', () => {
+	afterEach(cleanup);
+
+	it('offers Repeat in the more menu only where the step may repeat', async () => {
+		const onrepeat = vi.fn();
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), onrepeat });
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Plan' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat' }));
+		expect(onrepeat).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('menu')).toBeNull();
+		cleanup();
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn() });
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Plan' }));
+		expect(screen.queryByRole('menuitem', { name: 'Repeat' })).toBeNull();
+	});
+});

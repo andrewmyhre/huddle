@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { addStep, deleteStep, emptyFlow, moveStep, steps, updateStep, type Flow } from './flow';
+import { addRepeat, addStep, canRepeat, deleteStep, emptyFlow, giveRepeatOutcomes, moveStep, newField, newOutcome, steps, unrepeat, untilOf, updateRow, updateStep, type Flow } from './flow';
 
 /** A flow from rows of step ids: [['a'], ['b', 'c']] is a, then b and c grouped. */
 function flowOf(rows: string[][]): Flow {
@@ -201,5 +201,68 @@ describe('outcomes (IMM-3196)', () => {
 		const ok = addForEach(shared, 'q', 'issues');
 		expect(ok.rows[1].forEach).toMatchObject({ stepId: 'q', fieldId: 'issues' });
 		expect(forEachWarning(ok, ok.rows[1])).toBeNull();
+	});
+});
+
+describe('Repeat containers (IMM-3194)', () => {
+	const repeatOf = (f: Flow) => f.rows.map((r) => (r.repeat ? 'repeat' : r.steps.length > 1 ? 'group' : 'plain'));
+
+	it('wraps a step alone in its row, and refuses a step in a group or already in a repeat', () => {
+		const f = flowOf([['a'], ['b', 'c']]);
+		const wrapped = addRepeat(f, 'a');
+		expect(repeatOf(wrapped)).toEqual(['repeat', 'group']);
+		expect(wrapped.rows[0].repeat).toEqual({ untilOutcomeId: null });
+		expect(canRepeat(wrapped, 'a')).toBe(false);
+		expect(addRepeat(wrapped, 'a')).toBe(wrapped);
+		expect(canRepeat(f, 'b')).toBe(false);
+		expect(addRepeat(f, 'b')).toBe(f);
+	});
+
+	it('picks the step’s first named outcome as the until when it has one', () => {
+		const done = newOutcome('Done');
+		const f = updateStep(flowOf([['a']]), 'a', { outcomes: [done, newOutcome('Retry')] });
+		expect(untilOf(addRepeat(f, 'a').rows[0])?.id).toBe(done.id);
+	});
+
+	it('takes steps dragged beside its steps in sequence, and goes when its last step leaves', () => {
+		let f = addRepeat(flowOf([['a'], ['b'], ['c']]), 'b');
+		f = moveStep(f, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		f = moveStep(f, 'a', { kind: 'beside', stepId: 'b', side: 'before' });
+		expect(shape(f)).toEqual([['a', 'b', 'c']]);
+		expect(repeatOf(f)).toEqual(['repeat']);
+		f = moveStep(f, 'a', { kind: 'row', before: null });
+		f = moveStep(f, 'b', { kind: 'row', before: null });
+		expect(shape(f)).toEqual([['c'], ['a'], ['b']]);
+		expect(repeatOf(f)).toEqual(['repeat', 'plain', 'plain']);
+		f = moveStep(f, 'c', { kind: 'row', before: null });
+		expect(repeatOf(f)).toEqual(['plain', 'plain', 'plain']);
+	});
+
+	it('waits only for an outcome of its last step', () => {
+		let f = giveRepeatOutcomes(addRepeat(flowOf([['a'], ['b']]), 'a'), 'row-1');
+		expect(untilOf(f.rows[0])?.label).toBe('Done');
+		f = moveStep(f, 'b', { kind: 'beside', stepId: 'a', side: 'after' });
+		expect(untilOf(f.rows[0])).toBeNull();
+	});
+
+	it('gives a last step with no named outcomes Done and Try again, keeping its fields with Done, and picks Done', () => {
+		const field = newField();
+		let f = addRepeat(updateStep(flowOf([['a']]), 'a', { outcomes: [{ ...newOutcome(null), fields: [field] }] }), 'a');
+		f = giveRepeatOutcomes(f, 'row-1');
+		const outcomes = f.rows[0].steps[0].outcomes;
+		expect(outcomes.map((o) => o.label)).toEqual(['Done', 'Try again']);
+		expect(outcomes[0].fields).toEqual([field]);
+		expect(untilOf(f.rows[0])?.id).toBe(outcomes[0].id);
+		// Named already: nothing changes.
+		expect(giveRepeatOutcomes(f, 'row-1')).toBe(f);
+	});
+
+	it('stops repeating: one step a plain row, several a sequential group', () => {
+		const one = addRepeat(flowOf([['a']]), 'a');
+		expect(updateRow(one, 'row-1', unrepeat(one.rows[0])).rows[0].repeat).toBeUndefined();
+		const two = moveStep(addRepeat(flowOf([['a'], ['b']]), 'a'), 'b', { kind: 'beside', stepId: 'a', side: 'after' });
+		const out = updateRow(two, 'row-1', unrepeat(two.rows[0])).rows[0];
+		expect(out.repeat).toBeUndefined();
+		expect(out.mode).toBe('sequential');
 	});
 });

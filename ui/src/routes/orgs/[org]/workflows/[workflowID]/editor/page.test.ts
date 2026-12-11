@@ -449,6 +449,36 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		}
 	});
 
+	it('makes a Repeat from the step menu, saves it as a loop, and loads the same Repeat back (IMM-3194)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0), step('b', 'Review', 1), step('c', 'Ship', 2)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'More actions for Review' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat' }));
+		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until an outcome is picked' });
+		await fireEvent.blur(window);
+		// No outcome to stop on yet: saving pauses.
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Give “Review” outcomes'));
+		await fireEvent.click(within(box).getByRole('button', { name: 'Give Review the outcomes Done and Try again' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		const held = server.state();
+		const name = (id: string | null) => (id === null ? 'End' : held.steps.find((s) => s.id === id)!.name);
+		const review = held.steps.find((s) => s.name === 'Review')!;
+		expect(review.answers!.map((a) => a.label)).toEqual(['Done', 'Try again']);
+		expect(held.links.map((l) => `${name(l.from_step_id)}${l.answer_id ? ' [Done]' : ''} > ${name(l.to_step_id)}`).sort()).toEqual(['Plan > Review', 'Review > Review', 'Review [Done] > Ship']);
+		expect(held.links.find((l) => l.answer_id)!.answer_id).toBe(review.answers![0].id);
+		unmount();
+		// Reloaded: the same Repeat, editable, waiting for Done.
+		render(Page);
+		const back = await screen.findByRole('listitem', { name: 'Repeat of 1 step until Done' });
+		expect(within(back).getByRole('button', { name: 'Edit title: Review' })).toBeTruthy();
+		expect((within(back).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement).value).toBe(`saved-answer-${review.answers![0].id}`);
+		expect(screen.queryByRole('note')).toBeNull();
+	});
+
 	it('shows a workflow with a grouped step read-only', async () => {
 		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
 		render(Page);
