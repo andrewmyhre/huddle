@@ -19,8 +19,8 @@
 	 * happen (600ms after the last one, or at once when the window loses focus
 	 * or the page is left), with what is happening in the title bar. A workflow
 	 * that is not a plain sequence of steps is shown read-only, pointing to the
-	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191),
-	 * nor named outcomes (IMM-3196).
+	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191).
+	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -39,7 +39,7 @@
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
 	let saved: Saved = { steps: [], links: [] };
-	let ids: Ids = { steps: new Map(), fields: new Map() };
+	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
 	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry } | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;

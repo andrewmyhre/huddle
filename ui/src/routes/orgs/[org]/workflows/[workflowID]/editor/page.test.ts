@@ -6,6 +6,7 @@ import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/a
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { acme } from '$lib/testing/orgFixtures';
+import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
@@ -245,25 +246,53 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.create).not.toHaveBeenCalled();
 	});
 
-	it('pauses saving while a step has named outcomes, and saves its fields as before once back to one (IMM-3196)', async () => {
-		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
-		const api = graph([step('a', 'Plan', 0, { output_fields: fields })]);
-		render(Page);
+	it('saves a step’s two outcomes as answers with their fields, and reloads them (IMM-3197)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { output_fields: [{ name: 'summary', label: 'Summary', type: 'text', description: '' }] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		const { unmount } = render(Page);
 		await screen.findByRole('button', { name: 'Edit field: Summary, Text' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan' }));
-		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
-		await fireEvent.input(input, { target: { value: 'Rejected' } });
-		await fireEvent.keyDown(input, { key: 'Enter' });
-		expect(screen.getByRole('button', { name: 'Edit outcome: Done' })).toBeTruthy();
+		const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(name, { target: { value: 'Rejected' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to outcome Rejected' }));
+		const fieldName = await screen.findByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(fieldName, { target: { value: 'Reason' } });
+		await fireEvent.keyDown(fieldName, { key: 'Enter' });
 		await fireEvent.blur(window);
-		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain("Outcomes aren't saved yet"));
-		expect(api.steps.patch).not.toHaveBeenCalled();
-		// Back to a lone Done: the implicit outcome, its field saved as it was, so nothing to write.
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove outcome Rejected' }));
-		expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
-		await fireEvent.blur(window);
-		await waitFor(() => expect(screen.getByTestId('save-status').textContent).not.toContain("aren't saved"));
-		expect(api.steps.patch).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		// Answers first, then the fields naming them.
+		expect(server.calls.map((c) => [c[0], Object.keys(c[2] as object)])).toEqual([
+			['patch', ['answers']],
+			['patch', ['output_fields']]
+		]);
+		const held = server.state().steps[0];
+		expect(held.answers!.map((a) => a.label)).toEqual(['Done', 'Rejected']);
+		expect(held.output_fields!.map((f) => [f.name, f.answer_id])).toEqual([
+			['summary', held.answers![0].id],
+			['reason', held.answers![1].id]
+		]);
+		unmount();
+		// Reloaded: both outcomes with their fields, editable.
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit outcome: Done' });
+		expect(screen.queryByRole('note')).toBeNull();
+		const rejected = screen.getByRole('group', { name: 'Outcome Rejected' });
+		expect(within(rejected).getByRole('button', { name: 'Edit field: Reason, Text' })).toBeTruthy();
+		const done = screen.getByRole('group', { name: 'Outcome Done' });
+		expect(within(done).getByRole('button', { name: 'Edit field: Summary, Text' })).toBeTruthy();
+	});
+
+	it('shows a step with answers and shared fields read-only (IMM-3197)', async () => {
+		const fields = [
+			{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' },
+			{ name: 'reason', label: 'Reason', type: 'text' as const, description: '', answer_id: 'ans-no' }
+		];
+		graph([step('a', 'Plan', 0, { answers: [{ id: 'ans-no', label: 'Rejected', condition: '' }], output_fields: fields })]);
+		render(Page);
+		expect((await screen.findByRole('note')).textContent).toContain("can't show yet");
+		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
 	});
 
 	it('shows a workflow with a grouped step read-only', async () => {

@@ -3,8 +3,9 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addOutcome, addStep, deleteStep, moveStep, newField, tidyOutcomes, updateStep, type Flow } from './flow';
-import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, OUTCOMES_NOT_SAVED, planSave, SaveFailed, type Ids, type Op, type Saved } from './serverFlow';
+import { addOutcome, addStep, deleteStep, moveStep, newField, tidyOutcomes, updateStep, type Flow, type Outcome } from './flow';
+import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
+import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, planSave, SaveFailed, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -87,18 +88,8 @@ describe('fromServer (IMM-3189)', () => {
 		expect(flow.rows.map((r) => r.steps[0].id)).toEqual(['a', 'b', 'c']);
 	});
 
-	it('shows other kinds, declared answers and other output types read-only', () => {
+	it('shows other kinds and other output types read-only', () => {
 		expect(chainOf([step('a', 0, { kind: 'join' })], [])).toBeNull();
-		expect(
-			chainOf(
-				[
-					step('a', 0, {
-						answers: [{ id: 'x', label: 'Yes' }] as WorkflowStep['answers']
-					})
-				],
-				[]
-			)
-		).toBeNull();
 		const yesNo = step('a', 0, {
 			output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no', description: '' }]
 		});
@@ -191,50 +182,24 @@ describe('planSave (IMM-3189)', () => {
 		expect(opsOf(updateStep(flow, 'a', { outcomes: [{ ...implicit, fields: [...tabs, unnamed] }] }), saved, ids)).toEqual([]);
 	});
 
-	it('keeps a saved field’s answer_id and never gives a new field one (IMM-3195)', () => {
-		const fields: OutputField[] = [
-			{ name: 'summary', label: 'Summary', type: 'text', description: '' },
-			{ name: 'reason', label: 'Reason', type: 'text', description: 'why', answer_id: 'ans-no' }
-		];
+	it('gives a field the answer of the outcome it sits in, and none to the implicit outcome’s (IMM-3197)', () => {
+		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: 'kept' }];
 		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
 		const implicit = flow.rows[0].steps[0].outcomes[0];
-		const tabs = implicit.fields;
-		// Loaded and saved unchanged: nothing to write, the answer_id included.
-		expect(opsOf(flow, saved, ids)).toEqual([]);
 		const fresh = { ...newField(), label: 'Notes' };
-		const next = updateStep(flow, 'a', { outcomes: [{ ...implicit, fields: [tabs[0], { ...tabs[1], label: 'Why not' }, fresh] }] });
-		expect(opsOf(next, saved, ids)).toEqual([
+		expect(opsOf(updateStep(flow, 'a', { outcomes: [{ ...implicit, fields: [...implicit.fields, fresh] }] }), saved, ids)).toEqual([
 			{
 				op: 'patch',
 				stepId: 'a',
 				body: {
 					output_fields: [
-						{ name: 'summary', label: 'Summary', type: 'text', description: '' },
-						{ name: 'reason', label: 'Why not', type: 'text', description: 'why', answer_id: 'ans-no' },
+						{ name: 'summary', label: 'Summary', type: 'text', description: 'kept' },
 						{ name: 'notes', label: 'Notes', type: 'text', description: '' }
 					]
 				},
 				fieldNames: [
-					[tabs[0].id, 'summary'],
-					[tabs[1].id, 'reason'],
+					[implicit.fields[0].id, 'summary'],
 					[fresh.id, 'notes']
-				]
-			}
-		]);
-		// A saved field of an answer removed and a new one added under its name: only the answer_id
-		// differs from what is saved, and that is a change to write, the new field shared.
-		const plain: OutputField[] = [fields[0], { ...fields[1], description: '' }];
-		const again = loaded([step('a', 0, { output_fields: plain })], []);
-		const out = again.flow.rows[0].steps[0].outcomes[0];
-		const readded = { ...newField(), label: 'Reason' };
-		expect(opsOf(updateStep(again.flow, 'a', { outcomes: [{ ...out, fields: [out.fields[0], readded] }] }), again.saved, again.ids)).toEqual([
-			{
-				op: 'patch',
-				stepId: 'a',
-				body: { output_fields: [fields[0], { name: 'reason', label: 'Reason', type: 'text', description: '' }] },
-				fieldNames: [
-					[out.fields[0].id, 'summary'],
-					[readded.id, 'reason']
 				]
 			}
 		]);
@@ -244,18 +209,6 @@ describe('planSave (IMM-3189)', () => {
 		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: '' }];
 		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
 		expect(opsOf(updateStep(flow, 'a', { outcomes: [] }), saved, ids)).toEqual([{ op: 'patch', stepId: 'a', body: { output_fields: [] }, fieldNames: [] }]);
-	});
-
-	it('pauses while a step has a named outcome, and saves the implicit one as before (IMM-3196)', () => {
-		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: '' }];
-		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
-		const implicit = flow.rows[0].steps[0].outcomes[0];
-		const named = updateStep(flow, 'a', { outcomes: addOutcome([implicit], { id: 'o2', label: 'Rejected', fields: [] }) });
-		expect(planSave(named, saved, ids)).toEqual({ problem: OUTCOMES_NOT_SAVED });
-		expect(OUTCOMES_NOT_SAVED).toBe("Outcomes aren't saved yet");
-		// A lone named outcome pauses too; back to implicit, nothing has changed.
-		expect(planSave(updateStep(flow, 'a', { outcomes: [{ ...implicit, label: 'Approved' }] }), saved, ids)).toEqual({ problem: OUTCOMES_NOT_SAVED });
-		expect(opsOf(updateStep(named, 'a', { outcomes: tidyOutcomes([{ ...implicit, label: 'Done' }]) }), saved, ids)).toEqual([]);
 	});
 
 	it('moves a reordered step and relinks the chain', () => {
@@ -297,7 +250,7 @@ describe('planSave (IMM-3189)', () => {
 
 	it('creates a new step afresh when it reuses a deleted step’s editor id before the save', () => {
 		// Saved: a, then step-1 (a new step, saved as s1). Delete step-1 and add a step: it is step-1 again.
-		const ids: Ids = { steps: new Map([['a', 'a'], ['step-1', 's1']]), fields: new Map() };
+		const ids: Ids = { steps: new Map([['a', 'a'], ['step-1', 's1']]), fields: new Map(), answers: new Map() };
 		const saved: Saved = { steps: [step('a', 0), step('s1', 1, { name: 'New step', prompt: '' })], links: [link('l1', 'a', 's1')] };
 		const flow: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'a', title: 'A', prompt: 'do a', outcomes: [] }] }, { id: 'row-2', steps: [{ id: 'step-1', title: 'New step', prompt: '', outcomes: [] }] }] };
 		const gone = deleteStep(flow, 'step-1');
@@ -488,5 +441,289 @@ describe('planSave: renames that trade names (IMM-3189)', () => {
 		await applyPlan(opsOf(next, saved, ids), saved, ids, api.steps, api.links);
 		expect([api.names.get('a'), api.names.get('b')]).toEqual(['B', 'A']);
 		expect(opsOf(next, saved, ids)).toEqual([]);
+	});
+});
+
+describe('outcomes as answers with their fields (IMM-3197)', () => {
+	const answers = (...list: [string, string, string?][]) => list.map(([id, label, condition]) => ({ id, label, condition: condition ?? '' })) as WorkflowStep['answers'];
+	const field = (name: string, label: string, answer?: string): OutputField => ({ name, label, type: 'text', description: '', ...(answer ? { answer_id: answer } : {}) });
+	const outcomesOf = (flow: Flow, id = 'a') => flow.rows.flatMap((r) => r.steps).find((s) => s.id === id)!.outcomes;
+	const shape = (flow: Flow, id = 'a') => outcomesOf(flow, id).map((o) => [o.label, o.fields.map((f) => f.label)]);
+	const withOutcomes = (flow: Flow, outcomes: Outcome[], id = 'a') => updateStep(flow, id, { outcomes: tidyOutcomes(outcomes) });
+
+	/** A step with two answers, the first with a condition set in the classic editor, each with a field. */
+	const decided = () =>
+		step('a', 0, {
+			answers: answers(['ans-yes', 'Approved', 'when it is fine'], ['ans-no', 'Rejected']),
+			output_fields: [field('summary', 'Summary', 'ans-yes'), field('reason', 'Reason', 'ans-no')]
+		});
+
+	/** Loads what the fake server holds, as the page does. */
+	async function reload(server: ReturnType<typeof workflowStepsServer>) {
+		const { steps, links } = server.state();
+		const { flow, ids, editable } = fromServer(steps, links);
+		return { flow, ids, editable, saved: { steps, links } as Saved };
+	}
+
+	async function save(flow: Flow, saved: Saved, ids: Ids, server: ReturnType<typeof workflowStepsServer>) {
+		const ops = opsOf(flow, saved, ids);
+		await applyPlan(ops, saved, ids, server.steps, server.links);
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+		return ops;
+	}
+
+	describe('fromServer', () => {
+		it('loads answers as named outcomes in order, each with its own fields, and keeps their ids', () => {
+			const { flow, ids, editable, saved } = { ...loaded([decided()], []), editable: fromServer([decided()], []).editable };
+			expect(editable).toBe(true);
+			expect(shape(flow)).toEqual([
+				['Approved', ['Summary']],
+				['Rejected', ['Reason']]
+			]);
+			expect(outcomesOf(flow).map((o) => ids.answers.get(o.id))).toEqual(['ans-yes', 'ans-no']);
+			expect(opsOf(flow, saved, ids)).toEqual([]);
+			// Answers with no fields are outcomes with none.
+			const bare = fromServer([step('a', 0, { answers: answers(['x', 'Yes'], ['y', 'No']) })], []);
+			expect(bare.editable).toBe(true);
+			expect(shape(bare.flow)).toEqual([
+				['Yes', []],
+				['No', []]
+			]);
+		});
+
+		it('shows a step with answers and shared fields read-only', () => {
+			const mixed = step('a', 0, { answers: answers(['ans-yes', 'Approved']), output_fields: [field('summary', 'Summary'), field('reason', 'Reason', 'ans-yes')] });
+			expect(chainOf([mixed], [])).toBeNull();
+			const { flow, editable } = fromServer([mixed], []);
+			expect(editable).toBe(false);
+			expect(shape(flow)).toEqual([[null, ['Summary', 'Reason']]]);
+		});
+
+		it('shows a field naming an answer the step does not have read-only', () => {
+			expect(chainOf([step('a', 0, { output_fields: [field('reason', 'Reason', 'gone')] })], [])).toBeNull();
+			expect(chainOf([step('a', 0, { answers: answers(['x', 'Yes']), output_fields: [field('reason', 'Reason', 'gone')] })], [])).toBeNull();
+		});
+
+		it('shows a step whose answers have links of their own read-only', () => {
+			const steps = [decided(), step('b', 1)];
+			expect(fromServer(steps, [link('l1', 'a', 'b')]).editable).toBe(true);
+			expect(fromServer(steps, [link('l1', 'a', 'b'), link('l2', 'a', null, 'ans-no')]).editable).toBe(false);
+		});
+	});
+
+	describe('planSave and applyPlan', () => {
+		it('saves new outcomes as answers, then their fields with the new ids, and reloads them', async () => {
+			const server = workflowStepsServer([step('a', 0, { output_fields: [field('summary', 'Summary')] })]);
+			const { flow, ids, saved } = await reload(server);
+			const implicit = outcomesOf(flow)[0];
+			const reason = { ...newField(), label: 'Reason' };
+			const next = withOutcomes(flow, addOutcome([implicit], { id: 'o-rej', label: 'Rejected', fields: [reason] }));
+			const ops = await save(next, saved, ids, server);
+			expect(ops).toEqual([
+				{ op: 'patch', stepId: 'a', body: { answers: [{ label: 'Done' }, { label: 'Rejected' }] }, fieldNames: [], answerKeys: [implicit.id, 'o-rej'] },
+				{
+					op: 'patch',
+					stepId: 'a',
+					body: { output_fields: [field('summary', 'Summary'), field('reason', 'Reason')] },
+					fieldNames: [
+						[implicit.fields[0].id, 'summary'],
+						[reason.id, 'reason']
+					],
+					answerFor: [
+						[0, implicit.id],
+						[1, 'o-rej']
+					]
+				}
+			]);
+			const held = server.state().steps[0];
+			expect(held.answers!.map((a) => a.label)).toEqual(['Done', 'Rejected']);
+			const [done, rejected] = held.answers!.map((a) => a.id);
+			expect(held.output_fields).toEqual([field('summary', 'Summary', done), field('reason', 'Reason', rejected)]);
+			expect([ids.answers.get(implicit.id), ids.answers.get('o-rej')]).toEqual([done, rejected]);
+			const again = await reload(server);
+			expect(again.editable).toBe(true);
+			expect(shape(again.flow)).toEqual([
+				['Done', ['Summary']],
+				['Rejected', ['Reason']]
+			]);
+		});
+
+		it('writes answers and fields in one patch when every answer already has an id', async () => {
+			const server = workflowStepsServer([decided()]);
+			const { flow, ids, saved } = await reload(server);
+			const [yes, no] = outcomesOf(flow);
+			// Swap the order and move Reason to Approved.
+			const next = withOutcomes(flow, [{ ...no, fields: [] }, { ...yes, fields: [...yes.fields, ...no.fields] }]);
+			expect(await save(next, saved, ids, server)).toEqual([
+				{
+					op: 'patch',
+					stepId: 'a',
+					body: {
+						answers: [
+							{ id: 'ans-no', label: 'Rejected' },
+							{ id: 'ans-yes', label: 'Approved' }
+						],
+						output_fields: [field('summary', 'Summary', 'ans-yes'), field('reason', 'Reason', 'ans-yes')]
+					},
+					fieldNames: [
+						[yes.fields[0].id, 'summary'],
+						[no.fields[0].id, 'reason']
+					],
+					answerKeys: [no.id, yes.id]
+				}
+			]);
+		});
+
+		it('renames an outcome under its answer id, keeping the answer’s condition', async () => {
+			const server = workflowStepsServer([decided()]);
+			const { flow, ids, saved } = await reload(server);
+			const [yes, no] = outcomesOf(flow);
+			const next = withOutcomes(flow, [{ ...yes, label: 'Accepted' }, no]);
+			expect(await save(next, saved, ids, server)).toEqual([
+				{
+					op: 'patch',
+					stepId: 'a',
+					body: {
+						answers: [
+							{ id: 'ans-yes', label: 'Accepted' },
+							{ id: 'ans-no', label: 'Rejected' }
+						]
+					},
+					fieldNames: [
+						[yes.fields[0].id, 'summary'],
+						[no.fields[0].id, 'reason']
+					],
+					answerKeys: [yes.id, no.id]
+				}
+			]);
+			const held = server.state().steps[0];
+			expect(held.answers).toEqual(answers(['ans-yes', 'Accepted', 'when it is fine'], ['ans-no', 'Rejected']));
+			expect(held.output_fields).toEqual(decided().output_fields);
+		});
+
+		it('removes an outcome as an answer left out, its fields going with it', async () => {
+			const server = workflowStepsServer([
+				step('a', 0, {
+					answers: answers(['ans-yes', 'Approved'], ['ans-no', 'Rejected'], ['ans-later', 'Later']),
+					output_fields: [field('summary', 'Summary', 'ans-yes'), field('reason', 'Reason', 'ans-no')]
+				})
+			]);
+			const { flow, ids, saved } = await reload(server);
+			const [yes, no, later] = outcomesOf(flow);
+			const next = withOutcomes(flow, [yes, later]);
+			expect(await save(next, saved, ids, server)).toEqual([
+				{
+					op: 'patch',
+					stepId: 'a',
+					body: {
+						answers: [
+							{ id: 'ans-yes', label: 'Approved' },
+							{ id: 'ans-later', label: 'Later' }
+						]
+					},
+					fieldNames: [[yes.fields[0].id, 'summary']],
+					answerKeys: [yes.id, later.id]
+				}
+			]);
+			expect(no.fields).toHaveLength(1);
+			expect(server.state().steps[0].output_fields).toEqual([field('summary', 'Summary', 'ans-yes')]);
+		});
+
+		it('goes from named outcomes back to the implicit one: no answers, shared fields', async () => {
+			const server = workflowStepsServer([decided()]);
+			const { flow, ids, saved } = await reload(server);
+			const [yes] = outcomesOf(flow);
+			// Rejected removed, Approved renamed Done: a lone Done with fields is the implicit outcome.
+			const next = withOutcomes(flow, [{ ...yes, label: 'Done' }]);
+			expect(shape(next)).toEqual([[null, ['Summary']]]);
+			expect(await save(next, saved, ids, server)).toEqual([
+				{ op: 'patch', stepId: 'a', body: { answers: [], output_fields: [field('summary', 'Summary')] }, fieldNames: [[yes.fields[0].id, 'summary']], answerKeys: [] }
+			]);
+			const held = server.state().steps[0];
+			expect(held.answers).toEqual([]);
+			expect(held.output_fields).toEqual([field('summary', 'Summary')]);
+			expect((await reload(server)).editable).toBe(true);
+		});
+
+		it('creates a new step with outcomes, then its answers, then its fields, linked after the last', async () => {
+			const server = workflowStepsServer([step('a', 0)]);
+			const { flow, ids, saved } = await reload(server);
+			const added = addStep(flow);
+			const id = added.rows[1].steps[0].id;
+			const ok = { ...newField(), label: 'Summary' };
+			const next = updateStep(added, id, {
+				outcomes: [
+					{ id: 'o-ok', label: 'Approved', fields: [ok] },
+					{ id: 'o-no', label: 'Rejected', fields: [] }
+				]
+			});
+			expect(await save(next, saved, ids, server)).toEqual([
+				{ op: 'create', stepId: id, body: { name: 'New step', kind: 'prompt', prompt: '' }, fieldNames: [] },
+				{ op: 'patch', stepId: id, body: { answers: [{ label: 'Approved' }, { label: 'Rejected' }] }, fieldNames: [], answerKeys: ['o-ok', 'o-no'] },
+				{ op: 'patch', stepId: id, body: { output_fields: [field('summary', 'Summary')] }, fieldNames: [[ok.id, 'summary']], answerFor: [[0, 'o-ok']] },
+				{ op: 'link', stepId: 'a', to: id }
+			]);
+			const again = await reload(server);
+			expect(again.editable).toBe(true);
+			expect(shape(again.flow, ids.steps.get(id))).toEqual([
+				['Approved', ['Summary']],
+				['Rejected', []]
+			]);
+		});
+
+		it('adds an outcome beside saved ones: the saved keep their ids, the new one’s fields wait for its id', async () => {
+			const server = workflowStepsServer([decided()]);
+			const { flow, ids, saved } = await reload(server);
+			const [yes, no] = outcomesOf(flow);
+			const note = { ...newField(), label: 'Note' };
+			const next = withOutcomes(flow, [yes, no, { id: 'o-later', label: 'Later', fields: [note] }]);
+			const ops = await save(next, saved, ids, server);
+			expect(ops.map((o) => (o.op === 'patch' ? [o.body.answers, o.body.output_fields?.map((f) => f.answer_id), o.answerFor] : o.op))).toEqual([
+				[[{ id: 'ans-yes', label: 'Approved' }, { id: 'ans-no', label: 'Rejected' }, { label: 'Later' }], undefined, undefined],
+				[undefined, ['ans-yes', 'ans-no', undefined], [[2, 'o-later']]]
+			]);
+			const held = server.state().steps[0];
+			expect(held.output_fields!.map((f) => f.answer_id)).toEqual(['ans-yes', 'ans-no', ids.answers.get('o-later')]);
+			expect(held.answers![0].condition).toBe('when it is fine');
+		});
+
+		it('leaves out an outcome still being named, and pauses on one called Any', () => {
+			const { flow, ids, saved } = loaded([decided()], []);
+			const [yes, no] = outcomesOf(flow);
+			expect(opsOf(withOutcomes(flow, [yes, no, { id: 'o-new', label: '', fields: [] }]), saved, ids)).toEqual([]);
+			expect(planSave(withOutcomes(flow, [yes, { ...no, label: 'any' }]), saved, ids)).toEqual({ problem: "An outcome can't be called Any. Rename it to save." });
+		});
+
+		it('completes on Retry after a failure between the answers write and the fields write', async () => {
+			const server = workflowStepsServer([step('a', 0, { output_fields: [field('summary', 'Summary')] })]);
+			const { flow, ids, saved } = await reload(server);
+			const implicit = outcomesOf(flow)[0];
+			const next = withOutcomes(flow, addOutcome([implicit], { id: 'o-rej', label: 'Rejected', fields: [] }));
+			const ops = opsOf(next, saved, ids);
+			expect(ops).toHaveLength(2);
+			// The answers write fails: nothing changed, the retry plans the same.
+			server.failNext();
+			await expect(applyPlan(ops, saved, ids, server.steps, server.links)).rejects.toBeInstanceOf(SaveFailed);
+			expect(opsOf(next, saved, ids)).toEqual(ops);
+			// The answers land and the fields write fails: the server holds answers and shared fields for now.
+			await applyPlan(ops.slice(0, 1), saved, ids, server.steps, server.links);
+			server.failNext();
+			await expect(applyPlan(opsOf(next, saved, ids), saved, ids, server.steps, server.links)).rejects.toBeInstanceOf(SaveFailed);
+			const done = ids.answers.get(implicit.id)!;
+			expect(server.state().steps[0].output_fields).toEqual([field('summary', 'Summary')]);
+			// Retry: only the fields are left, the answer's id now known.
+			expect(opsOf(next, saved, ids)).toEqual([
+				{ op: 'patch', stepId: 'a', body: { output_fields: [field('summary', 'Summary', done)] }, fieldNames: [[implicit.fields[0].id, 'summary']] }
+			]);
+			await save(next, saved, ids, server);
+			expect(server.state().steps[0].output_fields).toEqual([field('summary', 'Summary', done)]);
+			expect((await reload(server)).editable).toBe(true);
+		});
+
+		it('fails in the person’s words when the server refuses an answer id it never had', async () => {
+			const server = workflowStepsServer([decided()]);
+			await expect(server.steps.patch('a', { output_fields: [field('summary', 'Summary', 'nope')] })).rejects.toMatchObject({ status: 422 });
+			await expect(server.steps.create({ name: 'B', output_fields: [field('summary', 'Summary', 'ans-yes')] })).rejects.toMatchObject({ status: 422 });
+		});
 	});
 });
