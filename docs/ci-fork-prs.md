@@ -88,9 +88,9 @@ mirror's digest is the source digest. CI names it as
 | `ghcr.io/andrewmyhre/ci-mirror/` (public packages, anonymous pull) | `pr.yml`, `scripts/ci-actions-services.sh`, the kind node image of `chart-install` | postgres, redis, kindest-node | `.github/workflows/ci-mirror.yml` |
 | `registry.registry.svc.cluster.local:5000/ci-mirror/` (plain HTTP) | `.woodpecker.yml` step images | golang, node, buildkit, plugin-git | Woodpecker step `mirror-ci-images` |
 
-Until the mirrors exist, CI still pulls from Docker Hub: the references switch
-in a second change (branch `feat/imm-3210-switch`), merged after the first
-`ci-mirror` run and the one-time steps below.
+The references were switched in a second change, after the mirror jobs, so
+that change must merge only once the first `ci-mirror` run and the one-time
+steps below are done; before that, CI cannot pull its images.
 
 GitHub-hosted runners cannot reach the cluster registry (LAN only, plain
 HTTP), hence two mirrors. The cluster name is the one the nodes' containerd
