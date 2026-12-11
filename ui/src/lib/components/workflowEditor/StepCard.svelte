@@ -92,6 +92,9 @@
 		if (e.key === 'Escape') menuOpen = false;
 	}
 
+	/** Pressing an action or the ghost keeps focus where it is, so saving a field being edited does not shift the layout under the press. */
+	const keepFocus = (e: PointerEvent) => e.preventDefault();
+
 	/** A press outside the card deselects it and closes its menu. */
 	function outside(e: PointerEvent) {
 		if (root && e.target instanceof Node && !root.contains(e.target)) {
@@ -130,19 +133,19 @@
 			</button>
 		{/if}
 		<div class="menu-wrap">
-			<button type="button" class="icon" aria-label="More actions for {step.title}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
+			<button type="button" class="icon" onpointerdown={keepFocus} aria-label="More actions for {step.title}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
 				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3" cy="8" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="13" cy="8" r="1.5" /></svg>
 			</button>
 			{#if menuOpen}
 				<div class="menu" role="menu" aria-label="More actions">
-					<button type="button" class="menu-item" role="menuitem" onclick={addOutput}>Add an output</button>
+					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutput}>Add an output</button>
 					{#if step.output}
-						<button type="button" class="menu-item" role="menuitem" onclick={removeOutputs}>Remove all outputs</button>
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={removeOutputs}>Remove all outputs</button>
 					{/if}
 				</div>
 			{/if}
 		</div>
-		<button type="button" class="icon delete" aria-label="Delete {step.title}" onclick={ondelete}>
+		<button type="button" class="icon delete" onpointerdown={keepFocus} aria-label="Delete {step.title}" onclick={ondelete}>
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 		</button>
 	</div>
@@ -168,7 +171,7 @@
 	{#if !step.output && !readonly}
 		<!-- The ghost output node: shown with the actions, it turns the step into a structured output step. -->
 		<div class="ghost-wrap">
-			<button type="button" class="ghost-output" aria-label="Add an output to {step.title}" onclick={addOutput}>+ Output</button>
+			<button type="button" class="ghost-output" onpointerdown={keepFocus} aria-label="Add an output to {step.title}" onclick={addOutput}>+ Output</button>
 		</div>
 	{/if}
 </div>
