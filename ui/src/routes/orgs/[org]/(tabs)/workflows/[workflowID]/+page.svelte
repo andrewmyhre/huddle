@@ -117,6 +117,8 @@
 			<button type="button" class="button" disabled={exporting} onclick={exportYaml}>
 				{exporting ? 'Exporting…' : 'Export YAML'}
 			</button>
+			<!-- The new editor (IMM-3184), a preview: it does not load or save the steps yet. -->
+			<a class="button" href="{organizationHref(org)}/workflows/{view.workflow.id}/editor" data-testid="open-new-editor">Try the new editor (preview)</a>
 		</div>
 		{#if exportError}<p class="error" role="alert">{exportError}</p>{/if}
 
