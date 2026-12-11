@@ -79,7 +79,21 @@ export interface Row {
 	 * workflow is edited on its own page, and the container only shows it, so it reads as nested.
 	 */
 	forEach?: ForEach;
+	/**
+	 * Set on a Repeat container (IMM-3194): its steps run in sequence, again and again, until the last step picks the
+	 * outcome named here. The engine lets a step run 3 times in all in a run (a fourth fails the run), so the loop goes
+	 * round at most 3 times: the first pass and 2 repeats. It never holds a group, a for-each or another repeat.
+	 */
+	repeat?: Repeat;
 }
+
+export interface Repeat {
+	/** The last step's named outcome that leaves the loop, or null until one is picked (IMM-3194). */
+	untilOutcomeId: string | null;
+}
+
+/** IMM-3194: the engine's cap on one step's executions in a run (maxStepExecutions, server/workflow_engine.go). */
+export const MAX_REPEATS = 3;
 
 export interface ForEach {
 	/** The step and the list output it fans out over. */
@@ -99,7 +113,7 @@ export const ITEM = '{{item}}';
 
 export const MAX_CONCURRENCY = 4;
 
-export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach'>>;
+export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach' | 'repeat'>>;
 
 export const modeOf = (r: Row): GroupMode => r.mode ?? 'parallel';
 export const waitForOf = (r: Row): WaitFor => r.waitFor ?? 'all_succeed';
@@ -180,7 +194,11 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 		if (at < 0) return flow;
 		const row = rows[at];
 		const i = row.steps.findIndex((s) => s.id === target.stepId) + (target.side === 'after' ? 1 : 0);
-		rows[at] = { ...row, steps: [...row.steps.slice(0, i), step, ...row.steps.slice(i)] };
+		const steps2 = [...row.steps.slice(0, i), step, ...row.steps.slice(i)];
+		// IMM-3194: a step that lands last in a Repeat with no until picked takes its first named outcome, as addRepeat does.
+		const first = step.outcomes.find((o) => o.label !== null);
+		const pick = row.repeat && !untilOf({ ...row, steps: steps2 }) && steps2[steps2.length - 1] === step && first;
+		rows[at] = { ...row, steps: steps2, ...(pick ? { repeat: { untilOutcomeId: first.id } } : {}) };
 		return { rows: prune(rows) };
 	}
 
@@ -321,4 +339,56 @@ export function pickWorkflow(fe: ForEach, w: Callee): ForEach {
 /** The called workflow's inputs the for-each does not map yet (IMM-3191). */
 export function unmappedInputs(fe: ForEach, w: Callee): string[] {
 	return (w.inputs ?? []).map((i) => i.name).filter((n) => !(n in fe.inputMap));
+}
+
+/**
+ * Whether a step may be wrapped in a new Repeat (IMM-3194): only a step alone in a plain row. A step in a group (a
+ * repeat holds steps in sequence only) or already in a repeat (the cap counts across the outer loop's passes) may not.
+ */
+export function canRepeat(flow: Flow, stepId: string): boolean {
+	const row = flow.rows.find((r) => r.steps.some((s) => s.id === stepId));
+	return !!row && !row.repeat && !row.forEach && row.steps.length === 1;
+}
+
+/**
+ * The flow with a step's row made a Repeat container (IMM-3194). The until starts as the step's first named outcome
+ * when it has any, else unset until outcomes are given. Unchanged when the step may not repeat (see canRepeat).
+ */
+export function addRepeat(flow: Flow, stepId: string): Flow {
+	if (!canRepeat(flow, stepId)) return flow;
+	const row = flow.rows.find((r) => r.steps.some((s) => s.id === stepId))!;
+	const first = row.steps[0].outcomes.find((o) => o.label !== null);
+	return updateRow(flow, row.id, { repeat: { untilOutcomeId: first?.id ?? null } });
+}
+
+/** The change that takes a Repeat container's steps out of it (IMM-3194): one step a plain row, several a sequential group. */
+export const unrepeat = (row: Row): RowChange => ({ repeat: undefined, ...(row.steps.length > 1 ? { mode: 'sequential' as const } : {}) });
+
+/** The last step of a Repeat container, whose outcome ends the loop (IMM-3194). */
+export const repeatLast = (row: Row): StepNode | undefined => row.steps[row.steps.length - 1];
+
+/** The named outcomes a Repeat may wait for: the last step's (IMM-3194). */
+export const untilChoices = (row: Row): Outcome[] => repeatLast(row)?.outcomes.filter((o) => o.label !== null) ?? [];
+
+/** The outcome a Repeat waits for, or null when none is picked or it is no longer one of the last step's (IMM-3194). */
+export function untilOf(row: Row): Outcome | null {
+	const id = row.repeat?.untilOutcomeId;
+	return untilChoices(row).find((o) => o.id === id) ?? null;
+}
+
+/** IMM-3194: the outcomes the give-outcomes button adds to a Repeat's last step, the first the until. */
+export const REPEAT_OUTCOMES = [DONE, 'Try again'];
+
+/**
+ * The flow with a Repeat's last step given the named outcomes Done and Try again, and Done picked as the until
+ * (IMM-3194). Fields of an implicit outcome stay with Done (as Add an outcome does). Unchanged when the last step has
+ * named outcomes already.
+ */
+export function giveRepeatOutcomes(flow: Flow, rowId: string): Flow {
+	const row = flow.rows.find((r) => r.id === rowId);
+	const last = row?.repeat ? repeatLast(row) : undefined;
+	if (!row || !last || hasNamedOutcome(last)) return flow;
+	const done = last.outcomes[0] ? { ...last.outcomes[0], label: DONE } : newOutcome(DONE);
+	const outcomes = [done, newOutcome(REPEAT_OUTCOMES[1])];
+	return updateRow(updateStep(flow, last.id, { outcomes }), rowId, { repeat: { untilOutcomeId: done.id } });
 }

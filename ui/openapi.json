@@ -2694,6 +2694,10 @@
             "description": "sub_workflow and for_each only: at most 20 entries, each key an input name (a lowercase letter, then lowercase letters, digits and underscores), each value a template of at most 2000 characters. 422 for a template that is not well formed.",
             "type": "object"
           },
+          "join_rule": {
+            "description": "join only (422 on the other kinds, unless all_succeed): all_succeed, all_finish or first (IMM-3193); 422 for another value. Omitted is all_succeed.",
+            "type": "string"
+          },
           "kind": {
             "description": "The step's kind, fixed from now on. Omitted is prompt. A join and a for_each step take no prompt, skill, profile, resources or answers; a join takes no called workflow, mapping or list either. An approval step takes a prompt (its message), at least one answer, show_outputs and output_fields, and no skill, profile or resources.",
             "enum": [
@@ -7102,6 +7106,10 @@
             "description": "Omit to keep. Not null; the whole new mapping. Otherwise as on create.",
             "type": "object"
           },
+          "join_rule": {
+            "description": "Omit to keep. Not null. Otherwise as on create. It applies to runs started afterwards.",
+            "type": "string"
+          },
           "kind": {
             "description": "Omit to keep. A kind cannot change: sending the step's own kind is accepted, any other is 422 (delete the step and add a new one).",
             "enum": [
@@ -9608,6 +9616,15 @@
             },
             "description": "The callee's inputs mapped to templates.",
             "type": "object"
+          },
+          "join_rule": {
+            "description": "A join step's fan-in rule (IMM-3193); absent is all_succeed, as in a run stored before join rules.",
+            "enum": [
+              "all_succeed",
+              "all_finish",
+              "first"
+            ],
+            "type": "string"
           },
           "kind": {
             "description": "The step's kind; absent in a run stored before kinds, which is a prompt step.",
@@ -12409,6 +12426,15 @@
             "description": "For sub_workflow and for_each: each input name of the called workflow mapped to a template, text with {{input}}, {{steps.\u003cstep\u003e.\u003cpath\u003e}}, and in a for_each {{item}}, {{item.\u003cpath\u003e}} and {{item_index}} expressions. Empty on the other kinds.",
             "type": "object"
           },
+          "join_rule": {
+            "description": "For join: when it releases (IMM-3193). all_succeed waits for every branch of the split and fails the run if any failed; all_finish waits for every branch and carries on even if some failed; first carries on as soon as one branch reaches the join and cancels the branches still running. all_succeed on the other kinds.",
+            "enum": [
+              "all_succeed",
+              "all_finish",
+              "first"
+            ],
+            "type": "string"
+          },
           "kind": {
             "description": "What the step does: prompt (a session sends the prompt to an agent), join (waits for the parallel branches of a split), sub_workflow (runs the called workflow as a step), for_each (runs the called workflow once per item of a list) or approval (waits for a person to answer; its prompt is the message they see). Fixed when the step is created.",
             "enum": [
@@ -12503,6 +12529,7 @@
           "input_map",
           "list_path",
           "concurrency",
+          "join_rule",
           "show_outputs",
           "output_fields",
           "group_id",

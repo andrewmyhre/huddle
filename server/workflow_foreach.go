@@ -198,18 +198,22 @@ func (w *runWalk) failSubStepKind(ctx context.Context, b *runBranch, kind, reaso
 // prompt step's helper does.
 func (w *runWalk) startForEach(b *runBranch, exec sqlc.WorkflowRunStep, plan forEachPlan, reason string) {
 	step, e := b.step, w.e
+	// Cancelled when a first join releases without b (IMM-3193).
+	ctx, cancel := w.stepCtx(b)
 	w.inflight++
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
+		defer cancel(nil)
 		x := exec
 		var answer pgtype.UUID
 		var err error
 		if reason != "" {
 			err = e.failSubExecution(w.wctx, step, &x, reason)
 		} else {
-			err = e.runForEach(w.wctx, w.run, step, &x, plan)
+			err = e.runForEach(ctx, w.run, step, &x, plan)
 		}
+		w.cancelOrphans(ctx, x)
 		select {
 		case w.results <- stepOutcome{b: b, exec: x, answer: answer, err: err}:
 		case <-w.wctx.Done():

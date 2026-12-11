@@ -14,7 +14,7 @@
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addForEach, addStep, deleteStep, emptyFlow, forEachSource, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -525,6 +525,8 @@
 					onrowchange={(id, change) => edit(updateRow(flow, id, change))}
 					onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
 					onremoveforeach={(id) => edit(removeForEach(flow, id))}
+					onrepeat={(id) => edit(addRepeat(flow, id))}
+					ongiveoutcomes={(id) => edit(giveRepeatOutcomes(flow, id))}
 					{calls}
 				/>
 			{/if}

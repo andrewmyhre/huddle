@@ -122,9 +122,12 @@ type DocStep struct {
 	// Inputs is the step's input_map (sub_workflow and for_each).
 	Inputs map[string]string `yaml:"inputs,omitempty"`
 	// List is the for_each's list_path; Concurrency its 1 to 4 (0 is absent).
-	List        string      `yaml:"list,omitempty"`
-	Concurrency *int        `yaml:"concurrency,omitempty"`
-	Answers     []DocAnswer `yaml:"answers,omitempty"`
+	List        string `yaml:"list,omitempty"`
+	Concurrency *int   `yaml:"concurrency,omitempty"`
+	// JoinRule is a join's fan-in rule (IMM-3193): all_finish or first; absent
+	// is all_succeed.
+	JoinRule string      `yaml:"join_rule,omitempty"`
+	Answers  []DocAnswer `yaml:"answers,omitempty"`
 	// Next is the link of the implicit Any output.
 	Next *Targets `yaml:"next,omitempty"`
 }
@@ -353,6 +356,9 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		d.OutputFields = docOutputFields(outputFieldsOf(s.OutputFields), answerLabels)
 		if sh := showOutputsOf(s.ShowOutputs); len(sh) > 0 {
 			d.Show = sh
+		}
+		if s.Kind == kindJoin && s.JoinRule != joinAllSucceed {
+			d.JoinRule = s.JoinRule
 		}
 		if s.Kind == kindForEach {
 			d.List = s.ListPath
@@ -638,7 +644,7 @@ func validateDocInputs(d *WorkflowDoc, p *problems) {
 var kindFieldPaths = []struct{ what, field string }{
 	{"has no prompt", "prompt"}, {"has no skill", "skill"}, {"has no profile", "profile"},
 	{"has no called workflow", "workflow"}, {"has no input_map", "inputs"},
-	{"has no output_fields", "output_fields"}, {"has no show_outputs", "show"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no answers", "answers"},
+	{"has no output_fields", "output_fields"}, {"has no show_outputs", "show"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no join_rule", "join_rule"}, {"has no answers", "answers"},
 }
 
 func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *problems) {
@@ -719,6 +725,15 @@ func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *prob
 		} else {
 			kf.Concurrency = *c
 		}
+	}
+	if r, err := cleanJoinRule(strings.TrimSpace(s.JoinRule)); err != nil {
+		p.addErr(at+".join_rule", err)
+	} else {
+		// all_succeed is the default, so it is left out like a concurrency of 1.
+		if r == joinAllSucceed {
+			r = ""
+		}
+		s.JoinRule, kf.JoinRule = r, r
 	}
 	if len(s.Show) > 0 {
 		if sh, err := cleanShowOutputs(s.Show); err != nil {

@@ -9,7 +9,7 @@ const flow = (mode?: 'parallel' | 'sequential'): Flow => ({ rows: [{ id: 'row-1'
 
 function setup(f: Flow) {
 	const onrowchange = vi.fn();
-	render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach: vi.fn() });
+	render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn() });
 	return { onrowchange };
 }
 
@@ -65,7 +65,7 @@ describe('for-each containers (IMM-3184, IMM-3191)', () => {
 		};
 		const fe = { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId, inputMap, name: 'For each Issues' };
 		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: fe }] };
-		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach, calls });
+		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach, ongiveoutcomes: vi.fn(), calls });
 		return { onrowchange, onremoveforeach, calls, fe };
 	}
 
@@ -146,10 +146,70 @@ describe('outcomes in the graph (IMM-3196)', () => {
 			]
 		};
 		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each Issues' } }] };
-		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach, onremoveforeach: vi.fn() });
+		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach, onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn() });
 		const container = screen.getByRole('listitem', { name: 'For each item of Issues' });
 		expect(within(container).getByRole('alert').textContent).toContain('“Issues” only exists when “Found” is chosen.');
 		expect(screen.queryByRole('button', { name: 'For each item of Issues' })).toBeNull();
 		expect(onforeach).not.toHaveBeenCalled();
+	});
+});
+
+describe('Repeat containers (IMM-3194)', () => {
+	afterEach(cleanup);
+	const named = (id: string, labels: string[]) => ({ ...step(id), outcomes: labels.map((label, i) => ({ id: `${id}-o${i}`, label, fields: [] })) });
+
+	function setupR(f: Flow, readonly = false) {
+		const props = { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), onrepeat: vi.fn(), ongiveoutcomes: vi.fn(), readonly };
+		render(FlowGraph, props);
+		return props;
+	}
+
+	it('draws a Repeat with its steps in sequence, the way back, its until picker and the cap', async () => {
+		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a'), named('b', ['Done', 'Again'])], repeat: { untilOutcomeId: 'b-o0' } }] });
+		const box = screen.getByRole('listitem', { name: 'Repeat of 2 steps until Done, then back to a' });
+		expect(box.classList.contains('sequential')).toBe(true);
+		expect(box.querySelector('.return')).toBeTruthy();
+		expect(box.textContent).toContain('at most 3 times');
+		expect(box.textContent).toContain('A fourth time fails the run');
+		const picker = within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement;
+		expect([...picker.options].map((o) => o.textContent)).toEqual(['Done', 'Again']);
+		await fireEvent.change(picker, { target: { value: 'b-o1' } });
+		expect(p.onrowchange).toHaveBeenLastCalledWith('row-1', { repeat: { untilOutcomeId: 'b-o1' } });
+		await fireEvent.click(within(box).getByRole('button', { name: 'Stop repeating these 2 steps' }));
+		expect(p.onrowchange).toHaveBeenLastCalledWith('row-1', { repeat: undefined, mode: 'sequential' });
+	});
+
+	it('asks for outcomes when the last step has none, and the button gives it Done and Try again with Done picked', async () => {
+		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a')], repeat: { untilOutcomeId: null } }] });
+		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until an outcome is picked, then back to a' });
+		expect(box.textContent).toContain('give a outcomes');
+		await fireEvent.click(within(box).getByRole('button', { name: 'Give a the outcomes Done and Try again' }));
+		// IMM-3194: one flow-level edit, not a step change and a row change.
+		expect(p.ongiveoutcomes).toHaveBeenCalledExactlyOnceWith('row-1');
+		expect(p.onchange).not.toHaveBeenCalled();
+		expect(p.onrowchange).not.toHaveBeenCalled();
+	});
+
+	it('names the one-step stop button after its step', () => {
+		setupR({ rows: [{ id: 'row-1', steps: [named('a', ['Done'])], repeat: { untilOutcomeId: 'a-o0' } }] });
+		expect(screen.getByRole('button', { name: 'Stop repeating a' })).toBeTruthy();
+	});
+
+	it('offers Repeat in the menu of a plain row’s step only', async () => {
+		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a')] }, { id: 'row-2', steps: [step('b'), step('c')] }, { id: 'row-3', steps: [step('d')], repeat: { untilOutcomeId: null } }] });
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for a' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat' }));
+		expect(p.onrepeat).toHaveBeenCalledWith('a');
+		for (const id of ['b', 'd']) {
+			await fireEvent.click(screen.getByRole('button', { name: `More actions for ${id}` }));
+			expect(screen.queryByRole('menuitem', { name: 'Repeat' })).toBeNull();
+		}
+	});
+
+	it('shows a Repeat read-only: the picker disabled, no buttons', () => {
+		setupR({ rows: [{ id: 'row-1', steps: [named('a', ['Done'])], repeat: { untilOutcomeId: 'a-o0' } }] }, true);
+		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until Done, then back to a' });
+		expect((within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement).disabled).toBe(true);
+		expect(within(box).queryByRole('button', { name: /Stop repeating|Give/ })).toBeNull();
 	});
 });
