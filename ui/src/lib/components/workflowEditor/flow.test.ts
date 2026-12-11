@@ -156,19 +156,21 @@ describe('outcomes (IMM-3196)', () => {
 		expect(addField(two, null, field('b')).map((o) => o.fields.length)).toEqual([0, 1]);
 	});
 
-	it('adding an outcome names the implicit one Done (same id and fields), or adds Done first to a step with none', async () => {
+	it('adding an outcome names the implicit one Done (same id and fields), or adds just the new one to a step with none (IMM-3196)', async () => {
 		const { addOutcome, newOutcome } = await import('./flow');
 		const added = newOutcome();
 		expect(addOutcome([{ id: 'o1', label: null, fields: [field('a', 'Summary')] }], added)).toEqual([{ id: 'o1', label: 'Done', fields: [field('a', 'Summary')] }, added]);
-		expect(addOutcome([], added)).toEqual([{ id: expect.any(String), label: 'Done', fields: [] }, added]);
+		expect(addOutcome([], added)).toEqual([added]);
 		const named = [{ id: 'o1', label: 'Approved', fields: [] }];
 		expect(addOutcome(named, added)).toEqual([...named, added]);
 	});
 
-	it('settles a lone Done back to implicit, and an implicit outcome with no fields to none', async () => {
+	it('settles a lone Done with fields back to implicit, and an implicit outcome with no fields to none', async () => {
 		const { tidyOutcomes } = await import('./flow');
 		expect(tidyOutcomes([{ id: 'o1', label: 'done', fields: [field('a', 'Summary')] }])).toEqual([{ id: 'o1', label: null, fields: [field('a', 'Summary')] }]);
-		expect(tidyOutcomes([{ id: 'o1', label: 'Done', fields: [] }])).toEqual([]);
+		// A lone Done with no fields stays named (IMM-3196): the first outcome of a step, just named Done, does not vanish.
+		const doneOnly = [{ id: 'o1', label: 'Done', fields: [] }];
+		expect(tidyOutcomes(doneOnly)).toBe(doneOnly);
 		expect(tidyOutcomes([{ id: 'o1', label: null, fields: [] }])).toEqual([]);
 		const lone = [{ id: 'o1', label: 'Approved', fields: [] }];
 		expect(tidyOutcomes(lone)).toBe(lone);

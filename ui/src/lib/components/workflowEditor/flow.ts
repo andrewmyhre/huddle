@@ -212,23 +212,25 @@ export const fieldsOf = (step: StepNode): OutputFieldDraft[] => step.outcomes.fl
 export const hasNamedOutcome = (step: StepNode): boolean => step.outcomes.some((o) => o.label !== null);
 
 /**
- * Outcomes as they settle after an edit (IMM-3196): a lone outcome named Done (the name the implicit one took) is
- * implicit again, and an implicit outcome with no fields goes, leaving the step with no outputs.
+ * Outcomes as they settle after an edit (IMM-3196): a lone outcome named Done (the name the implicit one took) with
+ * fields is implicit again, and an implicit outcome with no fields goes, leaving the step with no outputs. A lone Done
+ * with no fields stays named, so an outcome just named Done on a step with no outputs does not vanish.
  */
 export function tidyOutcomes(outcomes: Outcome[]): Outcome[] {
 	if (outcomes.length !== 1) return outcomes;
 	const [o] = outcomes;
-	const lone = o.label !== null && o.label.trim().toLowerCase() === DONE.toLowerCase() ? { ...o, label: null } : o;
+	const done = o.label !== null && o.label.trim().toLowerCase() === DONE.toLowerCase();
+	const lone = done && o.fields.length > 0 ? { ...o, label: null } : o;
 	if (lone.label === null && lone.fields.length === 0) return [];
 	return lone === o ? outcomes : [lone];
 }
 
 /**
- * Outcomes with a new, unnamed one at the end (IMM-3196). An implicit outcome (or none) becomes a named Done first, so
- * the step then has two to pick from. Keeps every id.
+ * Outcomes with a new, unnamed one at the end (IMM-3196). An implicit outcome becomes a named Done first, so the step
+ * then has two to pick from; a step with none gets just the new one to name. Keeps every id.
  */
 export function addOutcome(outcomes: Outcome[], added: Outcome = newOutcome()): Outcome[] {
-	if (outcomes.length === 0) return [newOutcome(DONE), added];
+	if (outcomes.length === 0) return [added];
 	return [...outcomes.map((o) => (o.label === null ? { ...o, label: DONE } : o)), added];
 }
 

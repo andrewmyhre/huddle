@@ -40,6 +40,8 @@
 	let selected: string | null = $state(null);
 	let root: HTMLElement | undefined = $state();
 	let draft = $state('');
+	/** Why the name being edited was refused (IMM-3196): another field or outcome of the step already has it. */
+	let clash = $state('');
 	let input: HTMLInputElement | undefined = $state();
 
 	/**
@@ -67,6 +69,7 @@
 	async function edit(kind: Editing['kind'], id: string, label: string) {
 		if (readonly) return;
 		draft = label;
+		clash = '';
 		editing = { kind, id };
 		await tick();
 		input?.focus();
@@ -89,11 +92,26 @@
 		await edit('outcome', o.id, '');
 	}
 
+	const same = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.toLowerCase();
+
+	/**
+	 * Names are unique within a step, case-insensitively (IMM-3196, as the server requires, IMM-3195): a field's among
+	 * all its fields across outcomes, an outcome's among its outcomes. A clash is refused in place: editing goes on, with
+	 * a short note saying why.
+	 */
+	function taken(kind: Editing['kind'], id: string, label: string): string {
+		if (label === '') return '';
+		if (kind === 'field') return outcomes.some((o) => o.fields.some((f) => f.id !== id && same(f.label, label))) ? 'Another field of this step is called that' : '';
+		return outcomes.some((o) => o.id !== id && same(o.label, label)) ? 'Another outcome of this step is called that' : '';
+	}
+
 	function commit() {
 		if (editing === null) return;
 		const { kind, id } = editing;
-		editing = null;
 		const label = draft.trim();
+		clash = taken(kind, id, label);
+		if (clash) return;
+		editing = null;
 		if (kind === 'field') {
 			const f = findField(id);
 			if (!f) return;
@@ -118,6 +136,7 @@
 		if (editing === null) return;
 		const { kind, id } = editing;
 		editing = null;
+		clash = '';
 		if (kind === 'field' && findField(id)?.label === '') change(withoutField(id));
 		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') change(withoutOutcome(id));
 	}
@@ -132,7 +151,7 @@
 		}
 	}
 
-	// A step that just got its first output (a field, or Done and a new outcome): start naming it.
+	// A step that just got its first output (a field, or a new outcome, IMM-3196): start naming it.
 	onMount(() => {
 		const unnamed = outcomes.find((o) => o.label === '');
 		const fields = outcomes.flatMap((o) => o.fields);
@@ -157,7 +176,8 @@
 					{#if readonly}
 						<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
 					{:else if isEditing('outcome', o.id)}
-						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="Outcome name" placeholder="Outcome" onkeydown={key} onblur={commit} />
+						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="Outcome name" aria-invalid={clash !== ''} placeholder="Outcome" oninput={() => (clash = '')} onkeydown={key} onblur={commit} />
+						{#if clash}<span class="clash" role="alert">{clash}</span>{/if}
 					{:else}
 						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit outcome: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
 					{/if}
@@ -177,7 +197,8 @@
 							{#if readonly}
 								<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
 							{:else if isEditing('field', f.id)}
-								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" placeholder="Name" onkeydown={key} onblur={commit} />
+								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={commit} />
+								{#if clash}<span class="clash" role="alert">{clash}</span>{/if}
 							{:else}
 								<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
 							{/if}
@@ -338,6 +359,14 @@
 		border-color: var(--wf-output, var(--tone-amber));
 		background: var(--page);
 		color: var(--ink);
+	}
+
+	/* Why a name was refused (IMM-3196). */
+	.clash {
+		color: var(--red);
+		font-size: 0.85em;
+		font-weight: normal;
+		white-space: nowrap;
 	}
 
 	/* A field's toolbar floats below it, shown on hover, focus or a tap. */

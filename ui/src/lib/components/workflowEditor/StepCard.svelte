@@ -13,7 +13,7 @@
 	 * screen has no hover, so tapping the card selects it and shows the actions
 	 * until something outside it is tapped.
 	 *
-	 * By default a step just does its task and succeeds or fails. A ghost output
+	 * By default a step just does its task and succeeds or fails. A ghost + Field
 	 * under it (on hover or tap, or Add a field in its menu) adds a field; its
 	 * outputs then sit in a section joined to the card's bottom edge: its
 	 * fields, or its outcomes (Add an outcome), each with fields of its own
@@ -182,7 +182,7 @@
 	{#if !hasOutputs && !readonly}
 		<!-- The ghost output node: shown with the actions, it turns the step into a structured output step. -->
 		<div class="ghost-wrap">
-			<button type="button" class="ghost-output" onpointerdown={keepFocus} aria-label="Add an output to {step.title}" onclick={addField}>+ Output</button>
+			<button type="button" class="ghost-output" onpointerdown={keepFocus} aria-label="Add a field to {step.title}" onclick={addField}>+ Field</button>
 		</div>
 	{/if}
 </div>

@@ -94,7 +94,7 @@ describe('StepCard (IMM-3184)', () => {
 		expect(card.classList.contains('joined')).toBe(true);
 		expect(source).toMatch(/\.card\.joined \{[^}]*border-bottom-left-radius: 0;/);
 		expect(screen.getAllByTestId('outcome').map((o) => o.getAttribute('aria-label'))).toEqual(['Outcome Approved', 'Outcome Needs changes']);
-		expect(screen.queryByRole('button', { name: 'Add an output to Plan' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Add a field to Plan' })).toBeNull();
 		const wrap = card.parentElement!;
 		await fireEvent.pointerDown(screen.getByTestId('outcomes'));
 		expect(wrap.classList.contains('active')).toBe(true);
