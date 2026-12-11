@@ -417,31 +417,31 @@
 		</p>
 	{/if}
 	<div class="body">
-	<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
-		{#if view.kind === 'loading'}
-			<p class="status" role="status">Loading workflow…</p>
-		{:else if view.kind === 'error'}
-			<p class="status error" role="alert">{view.message}</p>
-		{:else if view.kind === 'missing'}
-			<p class="status">There is no such organization, or you are not in it.</p>
-		{:else}
-			<FlowGraph
-				{flow}
-				readonly={!view.editable}
-				onchange={(id, change) => edit(updateStep(flow, id, change))}
-				ondelete={(id) => edit(deleteStep(flow, id))}
-				onmove={(id, target) => edit(moveStep(flow, id, target))}
-				onadd={() => edit(addStep(flow))}
-				onrowchange={(id, change) => edit(updateRow(flow, id, change))}
-				onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
-				onremoveforeach={(id) => edit(removeForEach(flow, id))}
-				{calls}
-			/>
+		<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
+			{#if view.kind === 'loading'}
+				<p class="status" role="status">Loading workflow…</p>
+			{:else if view.kind === 'error'}
+				<p class="status error" role="alert">{view.message}</p>
+			{:else if view.kind === 'missing'}
+				<p class="status">There is no such organization, or you are not in it.</p>
+			{:else}
+				<FlowGraph
+					{flow}
+					readonly={!view.editable}
+					onchange={(id, change) => edit(updateStep(flow, id, change))}
+					ondelete={(id) => edit(deleteStep(flow, id))}
+					onmove={(id, target) => edit(moveStep(flow, id, target))}
+					onadd={() => edit(addStep(flow))}
+					onrowchange={(id, change) => edit(updateRow(flow, id, change))}
+					onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
+					onremoveforeach={(id) => edit(removeForEach(flow, id))}
+					{calls}
+				/>
+			{/if}
+		</div>
+		{#if view.kind === 'ready' && !narrow.current}
+			<InputsPanel {inputs} {used} readonly={!view.editable} onchange={editInputs} />
 		{/if}
-	</div>
-	{#if view.kind === 'ready' && !narrow.current}
-		<InputsPanel {inputs} {used} readonly={!view.editable} onchange={editInputs} />
-	{/if}
 	</div>
 	{#if view.kind === 'ready' && narrow.current && inputsSheet}
 		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->

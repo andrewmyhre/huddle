@@ -3,6 +3,7 @@ import type { OutputField } from '$lib/api/outputFields';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
+import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowsRegistry } from '$lib/api/workflows';
 
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
 const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
@@ -34,13 +35,19 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * steps.<slug>.<path>, at most 500 characters, empty a draft) and `concurrency` other than 1 (1 to 4). A patch may not
  * send null for input_map or concurrency; null call_workflow_id or list_path clears it. Step names are unique ignoring
  * case (409).
+ *
+ * IMM-3199: with `opts.workflow`, the workflow itself, read and patched (`workflow`): a PATCH's `inputs` is the whole new
+ * list, checked as server/workflow_inputs.go does (at most 20; a name `[a-z][a-z0-9_]*` of at most 40, unique; a label
+ * of 1 to 100 characters once trimmed, stored trimmed; a description of at most 500; no NUL), else a 422 and nothing
+ * changes. Omitted keeps the list, null is a 422. Its writes are in `calls` as ['workflow', body].
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
 	initialLinks: WorkflowStepLink[] = [],
 	initialGroups: WorkflowGroup[] = [],
-	opts: { workflows?: string[] } = {}
+	opts: { workflows?: string[]; workflow?: Workflow } = {}
 ) {
+	let workflow = opts.workflow ? clone(opts.workflow) : null;
 	const steps = new Map<string, WorkflowStep>(initial.map((s) => [s.id, clone(s)]));
 	let links = initialLinks.map(clone);
 	let groups = initialGroups.map(clone);
@@ -270,13 +277,47 @@ export function workflowStepsServer(
 		}
 	};
 
+	/** IMM-3199: the server's cleanWorkflowInputs. */
+	function cleanInputs(list: WorkflowDeclaredInputIn[]): WorkflowDeclaredInput[] {
+		if (list.length > 20) throw refuse('a workflow takes at most 20 inputs');
+		const seen = new Set<string>();
+		return list.map((x, i) => {
+			const where = `inputs[${i}]: `;
+			const label = x.label.trim();
+			const len = Array.from(label).length;
+			if ([x.name, x.label, x.description ?? ''].some((v) => v.includes('\u0000'))) throw refuse(where + 'must not contain a NUL character');
+			if (x.name.length > 40 || !INPUT_NAME.test(x.name)) throw refuse(where + 'name must be a lowercase letter then lowercase letters, digits or underscores, at most 40 characters');
+			if (seen.has(x.name)) throw refuse(where + `name "${x.name}" is declared twice`);
+			if (len < 1 || len > 100) throw refuse(where + 'label must be 1 to 100 characters');
+			if (Array.from(x.description ?? '').length > 500) throw refuse(where + 'description must be at most 500 characters');
+			seen.add(x.name);
+			return { name: x.name, label, required: x.required ?? false, description: x.description ?? '' };
+		});
+	}
+
+	const workflowApi = {
+		async get(id: string) {
+			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
+			return clone(workflow);
+		},
+		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null }) {
+			write(['workflow', body]);
+			if (!workflow || workflow.id !== id) throw new ApiError(404, 'PATCH');
+			if (body.inputs === null) throw refuse('inputs may be left out but not null');
+			const next = { ...workflow, ...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}) };
+			workflow = next;
+			return clone(next);
+		}
+	} as unknown as WorkflowsRegistry;
+
 	return {
 		steps: stepsApi,
+		workflow: workflowApi,
 		links: linksApi,
 		groups: groupsApi,
 		calls,
 		/** The graph as the server holds it now. */
-		state: () => ({ steps: clone(ordered()), links: clone(links), groups: clone(groups) }),
+		state: () => ({ steps: clone(ordered()), links: clone(links), groups: clone(groups), workflow: clone(workflow) }),
 		failNext(e: ApiError = new ApiError(500, 'PATCH')) {
 			failing = e;
 		}

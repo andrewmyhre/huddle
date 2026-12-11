@@ -9,6 +9,7 @@ import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLin
 import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { acme } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
+import { narrow, NARROW_QUERY } from '$lib/narrow.svelte';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
@@ -803,5 +804,114 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			await screen.findByRole('heading', { level: 1, name: 'Fix one issue' });
 			expect((await screen.findByRole('link', { name: 'Back' })).getAttribute('href')).toBe(`/orgs/acme/workflows/${parentID}/editor`);
 		});
+	});
+});
+
+describe('workflow editor page: inputs (IMM-3199)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		narrow.current = false;
+	});
+
+	/** This workflow and its steps on the fake server. */
+	function setup(prompt = 'Fix {{issue}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ issue }}') {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt })], [], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return server;
+	}
+
+	const panel = () => screen.findByRole('complementary', { name: 'Inputs' });
+
+	async function name(textbox: HTMLElement, value: string) {
+		await fireEvent.input(textbox, { target: { value } });
+		await fireEvent.keyDown(textbox, { key: 'Enter' });
+	}
+
+	it('adds an input and renames one, rewriting the prompts, both saved; a reload shows them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const side = await panel();
+		await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+		await name(await within(side).findByRole('textbox', { name: 'Input name' }), 'customer_name');
+		await fireEvent.blur(window);
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'customer_name']));
+		expect((server.state().workflow?.inputs ?? [])[1]).toEqual({ name: 'customer_name', label: 'Customer name', required: true, description: '' });
+
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{ticket}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ ticket }}'));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect((server.state().workflow?.inputs ?? []).map((i) => [i.name, i.label])).toEqual([
+			['ticket', 'Ticket'],
+			['customer_name', 'Customer name']
+		]);
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow', 'workflow', 'patch']);
+		expect(server.calls[2][2]).toEqual({ prompt: 'Fix {{ticket}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ ticket }}' });
+
+		unmount();
+		render(Page);
+		const again = await panel();
+		const rows = within(again).getAllByTestId('input-row');
+		expect(rows.map((r) => r.querySelector('.name')?.textContent)).toEqual(['ticket', 'customer_name']);
+		// No prompt mentions customer_name yet.
+		expect(rows.map((r) => r.classList.contains('unused'))).toEqual([false, true]);
+	});
+
+	it('shows a refused inputs save with Retry', async () => {
+		const server = setup();
+		render(Page);
+		const side = await panel();
+		server.failNext(new ApiError(500, 'PATCH'));
+		await fireEvent.click(within(side).getByRole('button', { name: 'Required' }));
+		await fireEvent.blur(window);
+		const status = await screen.findByTestId('save-status');
+		await waitFor(() => expect(status.textContent).toContain('The inputs were not saved.'));
+		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(true);
+		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(status.textContent).toContain('Saved'));
+		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false);
+	});
+
+	it('on a phone opens the inputs as a sheet from the title bar', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		const server = setup();
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Inputs (1)' });
+		expect(screen.queryByRole('complementary', { name: 'Inputs' })).toBeNull();
+		expect(button.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(button);
+		const sheet = screen.getByRole('dialog', { name: 'Workflow inputs' });
+		expect(button.getAttribute('aria-expanded')).toBe('true');
+		expect(within(sheet).queryByRole('button', { name: 'Collapse inputs' })).toBeNull();
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Add an input' }));
+		await name(await within(sheet).findByRole('textbox', { name: 'Input name' }), 'repo');
+		await fireEvent.blur(window);
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'repo']));
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Close inputs' }));
+		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
+	});
+
+	it('read-only shows the inputs with nothing to edit', async () => {
+		const server = setup();
+		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')) } as unknown as WorkflowGroupsRegistry);
+		render(Page);
+		const side = await panel();
+		await screen.findByRole('note');
+		expect(within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue']);
+		expect(within(side).queryByRole('button', { name: 'Add an input' })).toBeNull();
+		expect(within(side).queryByRole('toolbar')).toBeNull();
+		await fireEvent.blur(window);
+		expect(server.calls).toEqual([]);
 	});
 });
