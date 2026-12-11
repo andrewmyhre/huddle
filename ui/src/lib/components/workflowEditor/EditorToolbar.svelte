@@ -10,6 +10,8 @@
 	/**
 	 * IMM-3201: the editor's toolbar: Undo and Redo (disabled with nothing to undo or redo, their shortcut in the
 	 * tooltip) and the save status, with Retry after a failed save. Above the inputs panel, or in the title bar on a phone.
+	 * A labelled group, not an ARIA toolbar: its few buttons each take Tab, with no arrow-key roving (IMM-3201 review).
+	 * Only the status text is a live region; Retry sits beside it.
 	 */
 	let {
 		canUndo,
@@ -38,13 +40,13 @@
 	const hold = (e: PointerEvent) => keepFocus && e.preventDefault();
 </script>
 
-<div class="toolbar" role="toolbar" aria-label="Editor" data-testid="editor-toolbar">
-	<button type="button" class="tool" aria-label="Undo" title={shortcutTitle('undo', mac)} disabled={!canUndo} onpointerdown={hold} onclick={onundo}><span aria-hidden="true">↶</span></button>
-	<button type="button" class="tool" aria-label="Redo" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}><span aria-hidden="true">↷</span></button>
+<div class="toolbar" role="group" aria-label="Editor" data-testid="editor-toolbar">
+	<button type="button" class="tool" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" title={shortcutTitle('undo', mac)} disabled={!canUndo} onpointerdown={hold} onclick={onundo}><span aria-hidden="true">↶</span></button>
+	<button type="button" class="tool" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}><span aria-hidden="true">↷</span></button>
 	<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
 		{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
-		{#if status.kind === 'error'}<button type="button" class="retry" onclick={onretry}>Retry</button>{/if}
 	</p>
+	{#if status.kind === 'error'}<button type="button" class="retry" onclick={onretry}>Retry</button>{/if}
 </div>
 
 <style>
@@ -95,6 +97,7 @@
 	}
 
 	.retry {
-		margin-left: 0.5rem;
+		flex: none;
+		margin-left: 0.25rem;
 	}
 </style>

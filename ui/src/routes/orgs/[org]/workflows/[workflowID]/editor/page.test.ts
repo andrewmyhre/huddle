@@ -243,7 +243,7 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		await fireEvent.blur(window);
 		const status = await screen.findByTestId('save-status');
 		await waitFor(() => expect(status.textContent).toContain('A step with that name already exists in this workflow.'));
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(status.textContent).toContain('Saved'));
 		expect(api.steps.patch).toHaveBeenCalledTimes(2);
 	});
@@ -577,7 +577,7 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		api.steps.patch.mockRejectedValueOnce(new ApiError(500, 'PATCH'));
 		await rename('plan it', 'Build it');
 		await fireEvent.blur(window);
-		await waitFor(() => expect(within(screen.getByTestId('save-status')).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
 		expect(leave()).toBe(true);
 	});
 });
@@ -998,7 +998,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
 		await fireEvent.blur(window);
 		const status = await screen.findByTestId('save-status');
-		await waitFor(() => expect(within(status).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
 		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
 		expect(server.state().steps[0].prompt).toContain('{{issue}}');
 		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'issue', to: 'ticket' }]);
@@ -1011,7 +1011,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		const server = setup();
 		render(Page);
 		const status = await renameWithPromptFailing(server);
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(status.textContent).toContain('Saved'));
 		expect(server.state().steps[0].prompt).toBe(rewritten);
 		expect(localStorage.getItem(renameKey)).toBeNull();
@@ -1179,7 +1179,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		const status = await screen.findByTestId('save-status');
 		await waitFor(() => expect(status.textContent).toContain('The inputs were not saved.'));
 		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(true);
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(status.textContent).toContain('Saved'));
 		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false);
 	});
@@ -1273,8 +1273,8 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		return server;
 	}
 
-	const toolbar = () => screen.findByRole('toolbar', { name: 'Editor' });
-	const button = (name: 'Undo' | 'Redo') => within(screen.getByRole('toolbar', { name: 'Editor' })).getByRole('button', { name }) as HTMLButtonElement;
+	const toolbar = () => screen.findByRole('group', { name: 'Editor' });
+	const button = (name: 'Undo' | 'Redo') => within(screen.getByRole('group', { name: 'Editor' })).getByRole('button', { name }) as HTMLButtonElement;
 	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
 
 	async function retitle(from: string, to: string) {
@@ -1294,6 +1294,9 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		expect(button('Redo').disabled).toBe(true);
 		expect(button('Undo').title).toBe('Undo (Ctrl+Z)');
 		expect(button('Redo').title).toBe('Redo (Ctrl+Y)');
+		// IMM-3201 review: the shortcuts are announced too.
+		expect(button('Undo').getAttribute('aria-keyshortcuts')).toBe('Control+Z Meta+Z');
+		expect(button('Redo').getAttribute('aria-keyshortcuts')).toBe('Control+Shift+Z Meta+Shift+Z Control+Y');
 		await retitle('Plan', 'Plan it');
 		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
 		expect(button('Undo').disabled).toBe(false);
@@ -1473,7 +1476,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')) } as unknown as WorkflowGroupsRegistry);
 		render(Page);
 		await screen.findByRole('note');
-		expect(screen.queryByRole('toolbar', { name: 'Editor' })).toBeNull();
+		expect(screen.queryByRole('group', { name: 'Editor' })).toBeNull();
 		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
 		expect(await fireEvent.keyDown(document.body, { key: 'y', ctrlKey: true })).toBe(true);
 		expect(server.calls).toEqual([]);
@@ -1504,13 +1507,17 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		server.failNext(new ApiError(500, 'PATCH'), 'patch');
 		await fireEvent.click(button('Undo'));
 		const status = screen.getByTestId('save-status');
-		await waitFor(() => expect(within(status).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		// IMM-3201 review: the status text is the live region; Retry sits beside it, not in it.
+		expect(status.getAttribute('role')).toBe('status');
+		expect(within(status).queryByRole('button')).toBeNull();
+		expect(status.textContent).toContain('Please try again.');
 		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
 		expect(server.state().steps[0].prompt).toBe('Fix {{ticket}}');
 		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'ticket', to: 'issue' }]);
 		expect(within(side).getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
 
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await saved();
 		expect(server.state().steps[0].prompt).toBe('Fix {{issue}}');
 		expect(localStorage.getItem(renameKey)).toBeNull();
@@ -1532,7 +1539,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		await fireEvent.input(textbox, { target: { value: 'ticket' } });
 		await fireEvent.keyDown(textbox, { key: 'Enter' });
 		const status = screen.getByTestId('save-status');
-		await waitFor(() => expect(within(status).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
 		// The steps pause on a problem, then an input edit that is no rename waits with them.
 		await retitle('Build', 'plan');
 		await waitFor(() => expect(status.textContent).toContain('Rename one to save.'));
