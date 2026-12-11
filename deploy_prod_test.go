@@ -333,7 +333,7 @@ func TestNothingRunsOnManual(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range doc.Steps {
-		manual := slices.ContainsFunc(s.When, func(w map[string]string) bool { return w["event"] == "manual" })
+		manual := slices.ContainsFunc(s.When, func(w map[string]any) bool { return w["event"] == "manual" })
 		if len(s.When) == 0 {
 			t.Errorf("step %s has no when:", s.Name)
 		}
@@ -341,7 +341,7 @@ func TestNothingRunsOnManual(t *testing.T) {
 			t.Errorf("step %s when = %v, runs on a manual event", s.Name, s.When)
 		}
 	}
-	checks := []map[string]string{{"event": "push"}}
+	checks := []map[string]any{{"event": "push"}}
 	for _, name := range []string{"test-db-1", "test-db-2", "test-server-1", "test-server-2", "test", "test-race", "lint", "ui-test-1", "ui-test-2", "ui-check", "harness-claude"} {
 		if s := pipelineStepNamed(t, name); !reflect.DeepEqual(s.When, checks) {
 			t.Errorf("step %s when = %v, want %v", name, s.When, checks)

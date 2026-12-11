@@ -100,7 +100,9 @@ repo names no LAN address.
 
 **Both mirrors** run `scripts/ci-mirror-images.sh <mirror prefix>`, which copies
 the lines under that prefix, reads each mirror's digest back and fails on a
-mismatch. It also prints a note when a Docker Hub tag has moved past the pinned
+mismatch. A failed copy or digest read is reported and the script goes on to
+the next image, then exits non-zero once the whole list has been tried. It
+also prints a note when a Docker Hub tag has moved past the pinned
 digest; it never follows a tag.
 
 - `ci-mirror.yml` (GitHub): `workflow_dispatch`, weekly (Monday 05:23 UTC) and a
@@ -111,8 +113,11 @@ digest; it never follows a tag.
   GHCR with the job token. `TestCIMirrorWorkflowSecurity` pins this and
   `TestCIWorkflowSet` pins that pr.yml and ci-mirror.yml are the only workflows.
 - `mirror-ci-images` (Woodpecker): runs on a push to `main` that changes the
-  list (`path:` filter), beside the other steps (`depends_on: []`); nothing
-  waits for it, so it does not change what `publish-charts` publishes. It
+  list or the script (`path:` filter), beside the other steps
+  (`depends_on: []`); nothing waits for it, so it does not change what
+  `publish-charts` publishes. It has `failure: ignore`: a failed mirror (Docker
+  Hub down, say) shows as failed but blocks nothing, so the later stages,
+  `build-harness-cli` and `publish-charts` included, still run. It
   builds crane into `ci-cache` once, as `publish-charts` does helm, and pushes
   with `--insecure` (plain HTTP, no credential). It cannot run on a manual
   event, because the manual pipeline is the prod gate (`bump-prod-pins`).
@@ -149,9 +154,10 @@ that does not exist yet fails CI:
    run gets `403`, add the repository under Package settings, Manage Actions
    access, with the Write role. Do the same for any image added later.
 2. **Seed the cluster registry.** `mirror-ci-images` runs when a push to main
-   changes the list, so the merge that adds the list seeds it. If that run
-   failed or the registry was wiped, push any change to the list (a comment
-   is enough). By hand from a host that reaches the registry, the same works
+   changes the list or the script, so the merge that adds the list seeds it.
+   A failed run is ignored by the pipeline, so check its log. If it failed or
+   the registry was wiped, push any change to the list (a comment is
+   enough). By hand from a host that reaches the registry, the same works
    with `sh scripts/ci-mirror-images.sh
    registry.registry.svc.cluster.local:5000/ci-mirror/ --insecure` (crane
    on PATH). Check with

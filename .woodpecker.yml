@@ -690,17 +690,22 @@ steps:
   # Hub into the cluster registry (plain HTTP, no credential), so the step
   # images above need not reach Docker Hub. Main push only, and only when the
   # list changes: the mirrors are pinned by digest, so nothing else changes
-  # them. It never waits for or feeds another step, so it changes nothing about
-  # what publish-charts publishes. Its own image comes straight from Docker Hub
-  # by digest, never from the mirror, so a first run on an empty registry
-  # works (docs/ci-fork-prs.md, "CI images and their mirrors").
+  # them. It never waits for or feeds another step, and `failure: ignore`
+  # means a failed mirror (Docker Hub down, say) is reported but blocks
+  # nothing: without it Woodpecker skips the later stages, publish-charts
+  # included. Its own image comes straight from Docker Hub by digest, never
+  # from the mirror, so a first run on an empty registry works
+  # (docs/ci-fork-prs.md, "CI images and their mirrors").
   - name: mirror-ci-images
     image: docker.io/library/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
+    failure: ignore
     when:
       - event: push
         branch: main
-        path: ci/mirror-images.txt
+        path:
+          - ci/mirror-images.txt
+          - scripts/ci-mirror-images.sh
     backend_options:
       kubernetes:
         resources:
