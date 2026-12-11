@@ -279,6 +279,7 @@ func (d *Driver) loginPod(launchID string, spec runtime.Spec, dial runtime.DialI
 	return &corev1.Pod{
 		ObjectMeta: meta,
 		Spec: corev1.PodSpec{
+			Affinity:                      d.affinity.DeepCopy(),
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			AutomountServiceAccountToken:  ptr(false),
 			EnableServiceLinks:            ptr(false),

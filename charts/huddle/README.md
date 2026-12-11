@@ -49,7 +49,7 @@ cutover; the test pins them literally. The broker image is
 The app must not run ahead of the `huddle-platform` it needs (prod's api once
 started pods with an init container the live admission policy still forbade).
 
-- `platform.minVersion` (default `0.2.0`) is the oldest platform allowed. It is
+- `platform.minVersion` (default `0.4.0`) is the oldest platform allowed. It is
   passed to the api as `HUDDLE_PLATFORM_MIN_VERSION`. Versions are plain
   `MAJOR.MINOR.PATCH` (CI publishes `<major>.<minor>.<pipeline>`): no `v`
   prefix, pre-release or build metadata.

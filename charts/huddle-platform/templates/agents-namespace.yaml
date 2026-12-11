@@ -8,7 +8,9 @@
 # broker (IMM-2423): its pod count is 21, and its requests totals are exactly
 # 20 times the driver's per-pod requests (harness/runtime/kube Default*) plus
 # the broker's own (files-broker.yaml, 50m/64Mi), so 20 harness pods and the
-# broker fit and a 21st harness pod is refused. The quota carries no limits
+# broker fit. The memory total is 20 x 3Gi, the request dev and prod set with
+# api.agentMemoryRequest (IMM-3205), plus 64Mi: the driver's own 512Mi default
+# would leave room to spare and a 21st harness pod is refused. The quota carries no limits
 # totals (IMM-2651): limits overcommit by design, and each pod's memory limit
 # is bounded by the LimitRange instead. The LimitRange fills in the driver's
 # default limits if a pod ever omits them (memory 2Gi, IMM-2655) and holds a
@@ -92,7 +94,7 @@ spec:
   hard:
     pods: "21"
     requests.cpu: 5050m
-    requests.memory: 10304Mi
+    requests.memory: 61504Mi
     requests.storage: 3Ti
     persistentvolumeclaims: "400"
 ---

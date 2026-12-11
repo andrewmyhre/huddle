@@ -33,7 +33,7 @@ attachmentOrigins: []   # HUDDLE_ATTACHMENT_ORIGINS, attachment store origins
 # <major>.<minor>.<pipeline>): no v prefix, pre-release or build metadata. Raise it with any change that needs a newer
 # platform (an admission policy, RBAC, a namespace object).
 platform:
-  minVersion: 0.2.0
+  minVersion: 0.4.0
 
 # ---- environment ----
 host: ""                # the public hostname, for example huddle.example.com
@@ -92,6 +92,13 @@ api:
   providerEgress: "160.79.104.0/23:443"
   privateProviderPort: 9100
   egressDiscovery: "true"
+  # Agent pod placement and memory (IMM-3205). Empty adds nothing.
+  # agentMemoryRequest is every harness container's memory request, also a
+  # floor under an image's own; the limit is unchanged.
+  agentMemoryRequest: ""
+  # agentPreferredNodes is a PREFERRED (never required) node affinity for agent
+  # and login pods: `key NotIn v1,v2` terms separated by ";".
+  agentPreferredNodes: ""
   # The base of the egress floor; the node CIDRs are appended.
   egressFloorCIDRs: "10.0.0.0/8,10.96.0.0/12,172.16.0.0/12"
   attachmentPrivateCIDRs: "10.96.0.0/12"

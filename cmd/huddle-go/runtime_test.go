@@ -115,15 +115,17 @@ func TestKubeDriverRefusesIncompleteSettings(t *testing.T) {
 		setting string
 		mut     func(*settings.Config)
 	}{
-		"image repo":   {"HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO", func(c *settings.Config) { c.KubeImageRepo = "" }},
-		"pod labels":   {"HUDDLE_RUNTIME_KUBERNETES_HUB_POD_LABELS", func(c *settings.Config) { c.KubeHubPodLabels = "" }},
-		"env label":    {"HUDDLE_RUNTIME_KUBERNETES_ENV", func(c *settings.Config) { c.KubeEnv = "not a label" }},
-		"hub port":     {"HUDDLE_RUNTIME_KUBERNETES_HUB_PORT", func(c *settings.Config) { c.KubeHubPort = 0 }},
-		"provider":     {"HUDDLE_RUNTIME_KUBERNETES_PROVIDER_EGRESS", func(c *settings.Config) { c.KubeProviderEgress = "api.anthropic.com:443" }},
-		"private host": {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "llama-swap:9100" }},
-		"private /24":  {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "192.168.77.0/24:9100" }},
-		"private 10/8": {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "10.0.0.0/8:9100" }},
-		"private ext":  {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "160.79.104.10/32:443" }},
+		"image repo":      {"HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO", func(c *settings.Config) { c.KubeImageRepo = "" }},
+		"pod labels":      {"HUDDLE_RUNTIME_KUBERNETES_HUB_POD_LABELS", func(c *settings.Config) { c.KubeHubPodLabels = "" }},
+		"env label":       {"HUDDLE_RUNTIME_KUBERNETES_ENV", func(c *settings.Config) { c.KubeEnv = "not a label" }},
+		"memory request":  {"HUDDLE_RUNTIME_KUBERNETES_MEMORY_REQUEST", func(c *settings.Config) { c.KubeMemoryRequest = "lots" }},
+		"preferred nodes": {"HUDDLE_RUNTIME_KUBERNETES_PREFERRED_NODES", func(c *settings.Config) { c.KubePreferredNodes = "class Sideways laptop" }},
+		"hub port":        {"HUDDLE_RUNTIME_KUBERNETES_HUB_PORT", func(c *settings.Config) { c.KubeHubPort = 0 }},
+		"provider":        {"HUDDLE_RUNTIME_KUBERNETES_PROVIDER_EGRESS", func(c *settings.Config) { c.KubeProviderEgress = "api.anthropic.com:443" }},
+		"private host":    {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "llama-swap:9100" }},
+		"private /24":     {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "192.168.77.0/24:9100" }},
+		"private 10/8":    {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "10.0.0.0/8:9100" }},
+		"private ext":     {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "160.79.104.10/32:443" }},
 		"apiserver two": {"HUDDLE_RUNTIME_KUBERNETES_APISERVER_EGRESS", func(c *settings.Config) {
 			c.KubeAPIServerEgress = "192.168.77.10/32:6443,192.168.77.67/32:6443"
 		}},

@@ -5,6 +5,8 @@ host: huddle-dev.immutablesoftware.dev
 agentsNamespace: huddle-go-agents
 environment: dev
 api:
+  agentMemoryRequest: 3Gi
+  agentPreferredNodes: "node.immutablesoftware.dev/class NotIn laptop"
   logLevel: debug
 secrets:
   services: { name: dev-services }
