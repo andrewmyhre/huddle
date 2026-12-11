@@ -14,13 +14,16 @@
 		stepTitle,
 		fields,
 		onchange,
-		onforeach
+		onforeach,
+		readonly = false
 	}: {
 		stepTitle: string;
 		fields: OutputFieldDraft[];
 		onchange: (fields: OutputFieldDraft[] | null) => void;
 		/** Fan out over a list output: a for-each after the step (IMM-3184). */
 		onforeach?: (fieldId: string) => void;
+		/** For reading only (IMM-3189): names as text, no toolbar, no ghost node. */
+		readonly?: boolean;
 	} = $props();
 
 	let editing: string | null = $state(null);
@@ -38,6 +41,7 @@
 	};
 
 	async function edit(f: OutputFieldDraft) {
+		if (readonly) return;
 		draft = f.label;
 		editing = f.id;
 		await tick();
@@ -98,11 +102,14 @@
 	{#each fields as f (f.id)}
 		<li class="node" data-testid="output-node" data-type={f.type}>
 			<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
-			{#if editing === f.id}
+			{#if readonly}
+				<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
+			{:else if editing === f.id}
 				<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Output name" placeholder="Name" onkeydown={key} onblur={commit} />
 			{:else}
 				<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit output: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit(f)}>{nameOf(f)}</button>
 			{/if}
+			{#if !readonly}
 			<div class="tools" role="toolbar" aria-label="Output {nameOf(f)}">
 				{#each OUTPUT_TYPES as t (t.value)}
 					<button type="button" class="tool" aria-pressed={f.type === t.value} aria-label="{t.label} output" onclick={() => retype(f.id, t.value)}>{t.label}</button>
@@ -114,11 +121,14 @@
 					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 				</button>
 			</div>
+			{/if}
 		</li>
 	{/each}
+	{#if !readonly}
 	<li class="ghost-slot">
 		<button type="button" class="ghost-node" aria-label="Add an output to {stepTitle}" onclick={add}>+</button>
 	</li>
+	{/if}
 </ul>
 
 <style>
@@ -178,7 +188,14 @@
 		text-align: left;
 	}
 
-	.editable.unset {
+	/* A read-only name (IMM-3189). */
+	.text {
+		padding: 0.1rem 0.25rem;
+		overflow-wrap: anywhere;
+	}
+
+	.editable.unset,
+	.text.unset {
 		color: var(--ink-dim);
 	}
 

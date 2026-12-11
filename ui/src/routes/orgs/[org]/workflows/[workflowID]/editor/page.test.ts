@@ -222,18 +222,62 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.patch).toHaveBeenCalledTimes(2);
 	});
 
-	it('shows a graph it cannot draw read-only, pointing to the classic editor, and never writes', async () => {
-		const api = graph([step('a', 'Plan', 0), step('b', 'Build', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);
+	it('shows a graph it cannot draw read-only, pointing to the classic editor, with nothing to edit', async () => {
+		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
+		const api = graph([step('a', 'Plan', 0, { output_fields: fields }), step('b', 'Build', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);
 		render(Page);
 		const note = await screen.findByRole('note');
 		expect(note.textContent).toContain("This workflow has parts the new editor can't show yet.");
 		expect(within(note).getByRole('link', { name: 'Open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
 		expect(stepTitles()).toHaveLength(3);
-		await rename('Plan', 'Plan it');
+		expect(stepTitles()[0]).toContain('Plan');
+		expect(stepTitles()[0]).toContain('Summary');
+		// No way in to edit: no buttons in the graph at all (titles, prompts, outputs, actions, ghosts, Add step).
+		const list = screen.getByRole('list', { name: 'Workflow steps' });
+		expect(within(list).queryAllByRole('button')).toEqual([]);
+		expect(screen.queryByTestId('step-actions')).toBeNull();
+		expect(screen.queryByRole('textbox')).toBeNull();
+		await fireEvent.click(screen.getByText('Plan'));
+		expect(screen.queryByRole('textbox')).toBeNull();
 		await fireEvent.blur(window);
-		expect(screen.getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
 		expect(screen.queryByTestId('save-status')).toBeNull();
 		expect(api.steps.patch).not.toHaveBeenCalled();
 		expect(api.steps.create).not.toHaveBeenCalled();
+	});
+
+	it('shows a workflow with a grouped step read-only', async () => {
+		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
+		render(Page);
+		expect((await screen.findByRole('note')).textContent).toContain("can't show yet");
+		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
+	});
+
+	it('asks before leaving with edits not yet saved, and not once they are', async () => {
+		const api = graph([step('a', 'Plan', 0), step('b', 'Build', 1)], [link('l1', 'a', 'b')]);
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Plan' });
+		const leave = () => {
+			const e = new Event('beforeunload', { cancelable: true });
+			window.dispatchEvent(e);
+			return e.defaultPrevented;
+		};
+		expect(leave()).toBe(false);
+		// Waiting to save: leaving asks (and starts the save).
+		await rename('Plan', 'Plan it');
+		expect(leave()).toBe(true);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' });
+		expect(leave()).toBe(false);
+		// Paused on a problem: still unsaved.
+		await rename('Build', 'plan it');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
+		expect(leave()).toBe(true);
+		// Failed: still unsaved.
+		api.steps.patch.mockRejectedValueOnce(new ApiError(500, 'PATCH'));
+		await rename('plan it', 'Build it');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(within(screen.getByTestId('save-status')).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		expect(leave()).toBe(true);
 	});
 });

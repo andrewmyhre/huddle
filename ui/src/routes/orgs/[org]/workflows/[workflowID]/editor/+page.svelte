@@ -7,7 +7,7 @@
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
-	import { applyPlan, fromServer, planSave, SaveFailed, type Ids, type Saved } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, planSave, SaveFailed, type Ids, type Saved } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -79,6 +79,7 @@
 	function edit(next: Flow) {
 		if (!api) return;
 		flow = next;
+		forgetGone(next, ids);
 		dirty = true;
 		clearTimeout(timer);
 		timer = setTimeout(save, SAVE_AFTER_MS);
@@ -131,10 +132,23 @@
 
 	onDestroy(flush);
 
+	/** Edits not yet on the server: waiting, paused, failed or being written (IMM-3189). */
+	function unsaved(): boolean {
+		return api !== null && (dirty || running || timer !== undefined);
+	}
+
+	/** Leaving with unsaved edits asks first (IMM-3189). */
+	function beforeunload(e: BeforeUnloadEvent) {
+		if (!unsaved()) return;
+		flush();
+		e.preventDefault();
+		e.returnValue = '';
+	}
+
 	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
 </script>
 
-<svelte:window onblur={flush} onpagehide={flush} />
+<svelte:window onblur={flush} onpagehide={flush} onbeforeunload={beforeunload} />
 <svelte:document onvisibilitychange={hidden} />
 
 <svelte:head><title>{title} - Workflow editor</title></svelte:head>
@@ -164,6 +178,7 @@
 		{:else}
 			<FlowGraph
 				{flow}
+				readonly={!view.editable}
 				onchange={(id, change) => edit(updateStep(flow, id, change))}
 				ondelete={(id) => edit(deleteStep(flow, id))}
 				onmove={(id, target) => edit(moveStep(flow, id, target))}

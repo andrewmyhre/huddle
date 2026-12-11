@@ -23,7 +23,8 @@
 		onchange,
 		ondelete,
 		ondragstart,
-		onforeach
+		onforeach,
+		readonly = false
 	}: {
 		step: StepNode;
 		onchange: (change: StepChange) => void;
@@ -32,6 +33,8 @@
 		ondragstart?: (e: PointerEvent) => void;
 		/** Fan out over one of its list outputs. */
 		onforeach?: (fieldId: string) => void;
+		/** For reading only (IMM-3189): plain text, no actions, no ghost output. */
+		readonly?: boolean;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -43,6 +46,7 @@
 	let promptInput: HTMLTextAreaElement | undefined = $state();
 
 	async function edit(field: 'title' | 'prompt') {
+		if (readonly) return;
 		draft = step[field];
 		editing = field;
 		await tick();
@@ -118,6 +122,7 @@
 <div class="step" class:active={selected || editing !== null || menuOpen} bind:this={root}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
+	{#if !readonly}
 	<div class="actions" data-testid="step-actions">
 		{#if ondragstart}
 			<button type="button" class="icon grip" aria-label="Drag {step.title} to group or move it" onpointerdown={ondragstart}>
@@ -141,7 +146,12 @@
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 		</button>
 	</div>
+	{/if}
 
+	{#if readonly}
+	<p class="title text">{step.title || UNTITLED}</p>
+	<p class="prompt text" class:placeholder={empty}><span class="clamp" data-testid="prompt-text">{empty ? 'No prompt' : step.prompt}</span></p>
+	{:else}
 	{#if editing === 'title'}
 		<input bind:this={titleInput} bind:value={draft} class="title field" aria-label="Step title" onkeydown={titleKey} onblur={commit} />
 	{:else}
@@ -153,8 +163,9 @@
 	{:else}
 		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}><span class="clamp" data-testid="prompt-text">{empty ? 'Add a prompt…' : step.prompt}</span></button>
 	{/if}
+	{/if}
 
-	{#if !step.output}
+	{#if !step.output && !readonly}
 		<!-- The ghost output node: shown with the actions, it turns the step into a structured output step. -->
 		<div class="ghost-wrap">
 			<button type="button" class="ghost-output" aria-label="Add an output to {step.title}" onclick={addOutput}>+ Output</button>
@@ -163,7 +174,7 @@
 </div>
 
 {#if step.output}
-	<OutputNodes bind:this={outputs} stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} {onforeach} />
+	<OutputNodes bind:this={outputs} {readonly} stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} {onforeach} />
 {/if}
 </div>
 
@@ -403,6 +414,13 @@
 		-webkit-line-clamp: 3;
 		line-clamp: 3;
 		overflow: hidden;
+	}
+
+	/* Read-only text sits where the editable buttons would (IMM-3189). */
+	.text {
+		margin: 0;
+		padding: 0.25rem 0.375rem;
+		border: 1px solid transparent;
 	}
 
 	.prompt.placeholder {

@@ -4,7 +4,7 @@ import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import { addStep, deleteStep, moveStep, newField, updateStep, type Flow } from './flow';
-import { applyPlan, chainOf, fromServer, GROUPS_NOT_SAVED, planSave, SaveFailed, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, planSave, SaveFailed, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -102,6 +102,13 @@ describe('fromServer (IMM-3189)', () => {
 		});
 		expect(chainOf([yesNo], [])).toBeNull();
 		expect(fromServer([yesNo], []).flow.rows[0].steps[0].output).toBeNull();
+	});
+
+	it('shows a workflow with a step in a visual group read-only', () => {
+		const grouped = [step('a', 0), step('b', 1, { group_id: 'g1' }), step('c', 2)];
+		expect(chainOf(grouped, chain)).toBeNull();
+		expect(fromServer(grouped, chain).editable).toBe(false);
+		expect(fromServer([step('a', 0, { group_id: null }), step('b', 1), step('c', 2)], chain).editable).toBe(true);
 	});
 });
 
@@ -224,6 +231,23 @@ describe('planSave (IMM-3189)', () => {
 		expect(planSave(updateStep(flow, 'b', { title: 'a' }), saved, ids)).toEqual({ problem: 'Two steps are called “a”. Rename one to save.' });
 	});
 
+	it('creates a new step afresh when it reuses a deleted step’s editor id before the save', () => {
+		// Saved: a, then step-1 (a new step, saved as s1). Delete step-1 and add a step: it is step-1 again.
+		const ids: Ids = { steps: new Map([['a', 'a'], ['step-1', 's1']]), fields: new Map() };
+		const saved: Saved = { steps: [step('a', 0), step('s1', 1, { name: 'New step', prompt: '' })], links: [link('l1', 'a', 's1')] };
+		const flow: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'a', title: 'A', prompt: 'do a', output: null }] }, { id: 'row-2', steps: [{ id: 'step-1', title: 'New step', prompt: '', output: null }] }] };
+		const gone = deleteStep(flow, 'step-1');
+		forgetGone(gone, ids);
+		const next = addStep(gone);
+		forgetGone(next, ids);
+		expect(next.rows[1].steps[0].id).toBe('step-1');
+		expect(opsOf(next, saved, ids)).toEqual([
+			{ op: 'remove', serverId: 's1' },
+			{ op: 'create', stepId: 'step-1', body: { name: 'New step', kind: 'prompt', prompt: '' }, fieldNames: [] },
+			{ op: 'link', stepId: 'a', to: 'step-1' }
+		]);
+	});
+
 	it('creates a step with an empty prompt (the server takes a draft step)', () => {
 		const { flow, ids, saved } = loaded([], []);
 		const next = addStep(flow);
@@ -318,5 +342,87 @@ describe('applyPlan (IMM-3189)', () => {
 		await expect(run).rejects.toBeInstanceOf(SaveFailed);
 		await expect(run).rejects.toThrow('A step with that name already exists in this workflow.');
 		expect(opsOf(next, saved, ids)).toEqual([{ op: 'patch', stepId: 'b', body: { name: 'Build' }, fieldNames: [] }]);
+	});
+});
+
+describe('planSave: renames that trade names (IMM-3189)', () => {
+	/** A fake server that enforces unique names ignoring case, like the real one. */
+	function server(saved: Saved) {
+		const names = new Map(saved.steps.map((s) => [s.id, s.name]));
+		const stepsApi = {
+			create: vi.fn(),
+			remove: vi.fn(async () => {}),
+			patch: vi.fn(async (id: string, body: { name?: string }) => {
+				if (body.name !== undefined) {
+					for (const [other, n] of names) if (other !== id && n.toLowerCase() === body.name.toLowerCase()) throw new ApiError(409, 'PATCH');
+					names.set(id, body.name);
+				}
+				return { ...saved.steps.find((s) => s.id === id)!, name: names.get(id)! } as WorkflowStep;
+			})
+		};
+		const linksApi = { set: vi.fn(), remove: vi.fn() };
+		return { names, stepsApi, steps: stepsApi as unknown as WorkflowStepsRegistry, links: linksApi as unknown as WorkflowLinksRegistry };
+	}
+
+	const titled = (flow: Flow, titles: Record<string, string>) => Object.entries(titles).reduce((f, [id, title]) => updateStep(f, id, { title }), flow);
+	const names = (ops: Op[]) => ops.map((o) => (o.op === 'patch' ? `${o.stepId}=${o.body.name}` : o.op));
+
+	async function saves(titles: Record<string, string>) {
+		const { flow, ids, saved } = loaded();
+		const next = titled(flow, titles);
+		const api = server(saved);
+		const ops = opsOf(next, saved, ids);
+		await applyPlan(ops, saved, ids, api.steps, api.links);
+		expect(opsOf(next, saved, ids)).toEqual([]);
+		return { ops, names: api.names };
+	}
+
+	it('renames a step into a name another gives up later in the flow, after it', async () => {
+		// A takes B while B takes C while C becomes D.
+		const { ops, names: held } = await saves({ a: 'B', b: 'C', c: 'D' });
+		expect(names(ops)).toEqual(['c=D', 'b=C', 'a=B']);
+		expect([held.get('a'), held.get('b'), held.get('c')]).toEqual(['B', 'C', 'D']);
+	});
+
+	it('swaps two names through a temporary one', async () => {
+		const { ops, names: held } = await saves({ a: 'B', b: 'A' });
+		expect(names(ops)).toEqual(['a=B (saving)', 'b=A', 'a=B']);
+		expect(held.get('a')).toBe('B');
+		expect(held.get('b')).toBe('A');
+	});
+
+	it('rotates three names, and a case change needs no temporary name', async () => {
+		const { ops, names: held } = await saves({ a: 'b', b: 'C', c: 'A' });
+		expect(names(ops)).toEqual(['a=b (saving)', 'c=A', 'b=C', 'a=b']);
+		expect([held.get('a'), held.get('b'), held.get('c')]).toEqual(['b', 'C', 'A']);
+		expect(names((await saves({ a: 'a' })).ops)).toEqual(['a=a']);
+	});
+
+	it('cuts the temporary name to 100 characters, unique ignoring case', () => {
+		const long = 'z'.repeat(100);
+		const { flow, ids, saved } = loaded([step('a', 0, { name: 'Y' }), step('b', 1, { name: long }), step('c', 2, { name: `${'Z'.repeat(91)} (SAVING)` })], chain);
+		const ops = opsOf(titled(flow, { a: long, b: 'Y' }), saved, ids);
+		const temp = `${'z'.repeat(89)} (saving 2)`;
+		expect(Array.from(temp)).toHaveLength(100);
+		expect(names(ops)).toEqual([`a=${temp}`, 'b=Y', `a=${long}`]);
+	});
+
+	it('completes on Retry after a failure part way through a swap', async () => {
+		const { flow, ids, saved } = loaded();
+		const next = titled(flow, { a: 'B', b: 'A' });
+		const api = server(saved);
+		api.stepsApi.patch.mockRejectedValueOnce(new Error('network')).mockImplementationOnce(async () => {
+			throw new ApiError(500, 'PATCH');
+		});
+		// The first run fails on its first write, the retry on its first again (after nothing changed).
+		await expect(applyPlan(opsOf(next, saved, ids), saved, ids, api.steps, api.links)).rejects.toBeInstanceOf(SaveFailed);
+		await expect(applyPlan(opsOf(next, saved, ids), saved, ids, api.steps, api.links)).rejects.toBeInstanceOf(SaveFailed);
+		// A run that stops after the temporary name: the retry plans from there.
+		const ops = opsOf(next, saved, ids);
+		await applyPlan(ops.slice(0, 1), saved, ids, api.steps, api.links);
+		expect(saved.steps.find((s) => s.id === 'a')!.name).toBe('B (saving)');
+		await applyPlan(opsOf(next, saved, ids), saved, ids, api.steps, api.links);
+		expect([api.names.get('a'), api.names.get('b')]).toEqual(['B', 'A']);
+		expect(opsOf(next, saved, ids)).toEqual([]);
 	});
 });

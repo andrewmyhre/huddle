@@ -48,13 +48,14 @@ const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`
 
 /**
  * The steps in the order the new editor draws them, or null when the graph is
- * not a plain sequence: every step a prompt step with no declared answers and
- * outputs it can show, and Any links that walk from the first step (by
+ * not a plain sequence: every step a prompt step with no declared answers,
+ * outputs it can show and no visual group, and Any links that walk from the first step (by
  * position) through every step once, with no split, join or loop.
  */
 export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[]): WorkflowStep[] | null {
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
-	const plain = (s: WorkflowStep) => kindOf(s) === 'prompt' && (s.answers ?? []).length === 0 && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
+	// A step in a visual group (group_id) is not drawn by the new editor yet, so it is read-only too (IMM-3189).
+	const plain = (s: WorkflowStep) => kindOf(s) === 'prompt' && (s.answers ?? []).length === 0 && fieldsOf(s).every((f) => FROM_SERVER[f.type]) && !s.group_id;
 	if (!ordered.every(plain)) return null;
 	const byId = new Map(ordered.map((s) => [s.id, s]));
 	const next = new Map<string, string | null>();
@@ -98,6 +99,17 @@ export function fromServer(steps: WorkflowStep[], links: WorkflowStepLink[]): { 
 		return { id: `row-${i + 1}`, steps: [step] };
 	});
 	return { flow: { rows }, ids, editable: chain !== null };
+}
+
+/**
+ * Forgets the server ids of editor steps the flow no longer has (IMM-3189).
+ * Call it on every edit: a new step can reuse a deleted step's editor id
+ * before the save runs, and must be created afresh, not patched onto the
+ * deleted step's server row (which the next save then removes).
+ */
+export function forgetGone(flow: Flow, ids: Ids): void {
+	const present = new Set(flowSteps(flow).map((s) => s.id));
+	for (const k of [...ids.steps.keys()]) if (!present.has(k)) ids.steps.delete(k);
 }
 
 type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields'>>;
@@ -172,7 +184,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	const byServerId = new Map(saved.steps.map((s) => [s.id, s]));
 	const kept = new Set(order.map((s) => ids.steps.get(s.id)).filter((id): id is string => id !== undefined && byServerId.has(id)));
 	const removes: Op[] = saved.steps.filter((s) => !kept.has(s.id)).map((s) => ({ op: 'remove', serverId: s.id }));
-	const patches: Op[] = [];
+	const patches: Extract<Op, { op: 'patch' }>[] = [];
 	const creates: Op[] = [];
 
 	for (const s of order) {
@@ -225,7 +237,62 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		}
 	});
 
-	return { ops: [...removes, ...patches, ...creates, ...moves, ...links] };
+	return { ops: [...removes, ...renameOrder(patches, saved, kept, ids, seen), ...creates, ...moves, ...links] };
+}
+
+const MAX_STEP_NAME = 100;
+const runes = (s: string) => Array.from(s).length;
+
+/**
+ * The patches in an order the server takes (IMM-3189). Step names are unique
+ * ignoring case, so a rename to a name another kept step still holds must wait
+ * until that step gives it up. Patches go in flow order, each as soon as the
+ * name it takes is free; what is left is a cycle (a swap, say), broken by first
+ * giving one step a temporary name no step holds, which frees its old name.
+ * Removed steps are gone by then, so their names are free.
+ */
+function renameOrder(patches: Extract<Op, { op: 'patch' }>[], saved: Saved, kept: Set<string>, ids: Ids, wanted: Map<string, string>): Op[] {
+	// Lower-cased name to the server step holding it, as the patches so far leave it.
+	const held = new Map(saved.steps.filter((s) => kept.has(s.id)).map((s) => [s.name.toLowerCase(), s.id]));
+	const free = (name: string, serverId: string) => (held.get(name.toLowerCase()) ?? serverId) === serverId;
+	const rename = (serverId: string, from: string, to: string) => {
+		if (held.get(from.toLowerCase()) === serverId) held.delete(from.toLowerCase());
+		held.set(to.toLowerCase(), serverId);
+	};
+	const current = new Map(saved.steps.map((s) => [s.id, s.name]));
+	const out: Op[] = [];
+	let pending = patches;
+	while (pending.length > 0) {
+		const left: typeof pending = [];
+		for (const p of pending) {
+			const serverId = ids.steps.get(p.stepId)!;
+			if (p.body.name !== undefined && !free(p.body.name, serverId)) {
+				left.push(p);
+				continue;
+			}
+			if (p.body.name !== undefined) {
+				rename(serverId, current.get(serverId)!, p.body.name);
+				current.set(serverId, p.body.name);
+			}
+			out.push(p);
+		}
+		if (left.length === pending.length) {
+			// A cycle: park the first step on a temporary name, cut to the server's limit and unique ignoring case.
+			const p = left[0];
+			const serverId = ids.steps.get(p.stepId)!;
+			const taken = (n: string) => held.has(n.toLowerCase()) || wanted.has(n.toLowerCase());
+			let temp = '';
+			for (let n = 1; temp === '' || taken(temp); n++) {
+				const suffix = n === 1 ? ' (saving)' : ` (saving ${n})`;
+				temp = Array.from(p.body.name!).slice(0, MAX_STEP_NAME - runes(suffix)).join('').trimEnd() + suffix;
+			}
+			out.push({ op: 'patch', stepId: p.stepId, body: { name: temp }, fieldNames: [] });
+			rename(serverId, current.get(serverId)!, temp);
+			current.set(serverId, temp);
+		}
+		pending = left;
+	}
+	return out;
 }
 
 /** A write that failed, with what to tell the person. */

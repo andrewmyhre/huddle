@@ -34,7 +34,8 @@
 		onadd,
 		onrowchange,
 		onforeach,
-		onremoveforeach
+		onremoveforeach,
+		readonly = false
 	}: {
 		flow: Flow;
 		onchange: (id: string, change: StepChange) => void;
@@ -45,6 +46,8 @@
 		/** Fan out over a step's list output. */
 		onforeach: (stepId: string, fieldId: string) => void;
 		onremoveforeach: (rowId: string) => void;
+		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
+		readonly?: boolean;
 	} = $props();
 
 	type Drag = { id: string; step: StepNode; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null; zones: Snapshot };
@@ -87,7 +90,7 @@
 	}
 
 	function cellDown(e: PointerEvent, id: string) {
-		if (e.pointerType !== 'mouse' || e.button !== 0 || drag) return;
+		if (readonly || e.pointerType !== 'mouse' || e.button !== 0 || drag) return;
 		const t = e.target as HTMLElement;
 		if (t.closest('input, textarea, .actions')) return;
 		press = { id, x: e.clientX, y: e.clientY, el: e.currentTarget as HTMLElement };
@@ -210,7 +213,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} />
+							<StepCard {step} {readonly} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
@@ -218,9 +221,11 @@
 			{/each}
 		</li>
 	{/each}
+	{#if !readonly}
 	<li class="add-item">
 		<button type="button" class="add" onclick={onadd}>+ Add step</button>
 	</li>
+	{/if}
 </ol>
 
 {#if drag}
