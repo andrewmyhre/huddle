@@ -64,7 +64,7 @@
 	const labelOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
 	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
 
-	/** Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196). */
+	/** Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196), unless it is a saved answer (IMM-3197). */
 	const change = (next: Outcome[]) => onchange(tidyOutcomes(next));
 	const mapFields = (fn: (fields: OutputFieldDraft[]) => OutputFieldDraft[]) => outcomes.map((o) => ({ ...o, fields: fn(o.fields) }));
 	const withoutField = (id: string) => mapFields((fs) => fs.filter((f) => f.id !== id));

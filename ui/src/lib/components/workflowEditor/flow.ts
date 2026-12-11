@@ -32,6 +32,11 @@ export interface Outcome {
 	/** Null for the implicit outcome; '' while a new one is being named. */
 	label: string | null;
 	fields: OutputFieldDraft[];
+	/**
+	 * Set when the outcome is one of the step's answers on the server (IMM-3197): loaded as one, or saved as one.
+	 * tidyOutcomes never makes it implicit, so a saved answer called Done keeps its id and its condition.
+	 */
+	saved?: boolean;
 }
 
 /** The name an implicit outcome takes when a second outcome is added (IMM-3196). */
@@ -214,12 +219,13 @@ export const hasNamedOutcome = (step: StepNode): boolean => step.outcomes.some((
 /**
  * Outcomes as they settle after an edit (IMM-3196): a lone outcome named Done (the name the implicit one took) with
  * fields is implicit again, and an implicit outcome with no fields goes, leaving the step with no outputs. A lone Done
- * with no fields stays named, so an outcome just named Done on a step with no outputs does not vanish.
+ * with no fields stays named, so an outcome just named Done on a step with no outputs does not vanish. A saved answer
+ * stays named whatever it is called (IMM-3197): made implicit, the next save would remove it and its condition.
  */
 export function tidyOutcomes(outcomes: Outcome[]): Outcome[] {
 	if (outcomes.length !== 1) return outcomes;
 	const [o] = outcomes;
-	const done = o.label !== null && o.label.trim().toLowerCase() === DONE.toLowerCase();
+	const done = !o.saved && o.label !== null && o.label.trim().toLowerCase() === DONE.toLowerCase();
 	const lone = done && o.fields.length > 0 ? { ...o, label: null } : o;
 	if (lone.label === null && lone.fields.length === 0) return [];
 	return lone === o ? outcomes : [lone];
