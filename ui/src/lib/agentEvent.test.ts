@@ -232,3 +232,35 @@ describe('sessionStream shows the repository clone audit (IMM-3041)', () => {
 		expect(entries.length).toBe(2);
 	});
 });
+
+describe('sessionStream lists the volume mounts at the start (IMM-3182)', () => {
+	const mount = (seq: number, at: string, volume_mount: object) => ({ seq, kind: 'volume_mount', received_at: at, event: { volume_mount } }) as unknown as LabEvent;
+	const clone = (seq: number, at: string, repo_clone: object) => ({ seq, kind: 'repo_clone', received_at: at, event: { repo_clone } }) as unknown as LabEvent;
+	const msg = { n: 1, message: 'hello', prompt_id: 'conv-c-1', turn_id: '', sent_at: '2026-12-04T00:00:00Z', completed_at: null, consumed_at: null, queued: false } as unknown as SessionMessage;
+
+	it('reads one line per mount above the clone audit, once however many runs listed it', () => {
+		const entries = sessionStream(
+			[msg],
+			[
+				clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' }),
+				mount(2, '2026-12-04T00:00:02Z', { name: 'data', path: '/mnt/data', read_only: false }),
+				mount(3, '2026-12-04T00:00:02Z', { name: 'cache', path: '/mnt/cache', read_only: true }),
+				// A resume lists them again.
+				mount(4, '2026-12-04T00:00:09Z', { name: 'data', path: '/mnt/data', read_only: false })
+			]
+		);
+		expect(entries.map((e) => e.detail)).toEqual([
+			'Mounted volume cache at /mnt/cache (read-only)',
+			'Mounted volume data at /mnt/data',
+			'Cloned acme/api to /repos/api ✓',
+			'hello'
+		]);
+		expect(entries.slice(0, 2).every((e) => e.type === 'volume_mount')).toBe(true);
+	});
+
+	it('has no mount line when the session mounts no volume', () => {
+		const entries = sessionStream([msg], [clone(1, '2026-12-04T00:00:01Z', { repository: 'acme/api', path: '/repos/api', status: 'cloned' })]);
+		expect(entries.some((e) => e.type === 'volume_mount')).toBe(false);
+		expect(entries.map((e) => e.type)).toEqual(['repo_clone', 'user']);
+	});
+});

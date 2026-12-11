@@ -22,6 +22,7 @@ import { packagedCli } from './cliPath.js';
 import { subscriptionDenyRules } from './subscription.js';
 import { READ_DIRS, SESSION_CONTEXT_ENV } from './sessionContext.js';
 import { repoPromptLine, repoUsable, type RepoOutcome } from './repoClone.js';
+import { volumePromptLine, type VolumeMount } from './volumeMounts.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
@@ -2118,6 +2119,16 @@ export class Runner {
   private repos: RepoOutcome[] = [];
 
   /**
+   * The project volumes the pod mounts (IMM-3182), set before the first
+   * query: they add a line to the system prompt after the repositories' one.
+   */
+  setVolumeMounts(mounts: readonly VolumeMount[]): void {
+    this.volumeMounts = [...mounts];
+  }
+
+  private volumeMounts: VolumeMount[] = [];
+
+  /**
    * What this session's picked rules say about a call: 'deny' when a deny
    * rule matches (deny wins, as the SDK's own rules do), 'allow' when only
    * an allow rule does, undefined when none does.
@@ -2284,7 +2295,8 @@ export class Runner {
     delete options.env[SESSION_CONTEXT_ENV];
     delete options.env[SESSION_GOAL_ENV];
     // IMM-3051: where the linked repositories were cloned, from what actually happened.
-    const appended = [this.opts.instructions, repoPromptLine(this.repos)].filter((x) => x).join('\n\n');
+    // IMM-3182: and the project volumes the pod mounts.
+    const appended = [this.opts.instructions, repoPromptLine(this.repos), volumePromptLine(this.volumeMounts)].filter((x) => x).join('\n\n');
     if (appended) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: appended };
     if (this.profile) {
       // IMM-2883: the profile REPLACES the default prompt (a string systemPrompt

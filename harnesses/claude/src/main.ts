@@ -25,6 +25,7 @@ import { chooseSession } from './session.js';
 import { BranchWatcher } from './branch.js';
 import { GOAL_STOP_LIMIT_ENV, GoalEnforcer, goalStopLimit, parseGoalEnv, SESSION_GOAL_ENV, type GoalSpec } from './goal.js';
 import { cloneRepos, describeRepos, parseRepoClones, repoSection, REPO_CLONES_ENV, sendRepoCloneReport } from './repoClone.js';
+import { parseVolumeMounts, VOLUME_MOUNTS_ENV } from './volumeMounts.js';
 import { claimHeartbeat, createWorktree, endWorktree, reportSharedEarly, sweepWorktrees } from './worktree.js';
 import { create } from '@bufbuild/protobuf';
 import { GoalOutcomeSchema, GoalProposalSchema, WorktreeReportSchema } from './gen/huddle/harness/v1/harness_pb.js';
@@ -336,6 +337,10 @@ async function main(): Promise<number> {
     runner.setRepos(outcomes);
     setRepoSection(repoSection(outcomes), undefined, report);
   }
+  // The project volumes the pod mounts (IMM-3182), named in the system prompt.
+  const volumeMounts = parseVolumeMounts(process.env[VOLUME_MOUNTS_ENV]);
+  if (volumeMounts.ignored.length > 0) report(new Error(`${VOLUME_MOUNTS_ENV}: ignoring entries that could not be used: ${volumeMounts.ignored.join(', ')}`));
+  runner.setVolumeMounts(volumeMounts.mounts);
   await reportSharedEarly(sharedReason, (m) => hub.sendWorktreeReport(m), () => stopping);
   // At start, beside the session and never awaited: a slow git must not hold up its start. The stream
   // may not be up yet, so it retries until a report is out.
