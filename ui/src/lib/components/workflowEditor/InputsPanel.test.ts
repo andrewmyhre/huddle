@@ -88,7 +88,8 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 	it.each([
 		['Customer email', 'customer_email', 'Customer email'],
 		['2nd step', 'v2nd_step', 'V2nd step'],
-		['ünïcode', 'n_code', 'N code'],
+		['ünïcode', 'unicode', 'Unicode'],
+		['Café crème', 'cafe_creme', 'Cafe creme'],
 		['done?!', 'done', 'Done'],
 		['  --Ticket ID--  ', 'ticket_id', 'Ticket id']
 	])('sanitizes the name %j as it is committed, to %s (IMM-3209)', async (typed, name, label) => {
@@ -111,18 +112,46 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(screen.getByRole('button', { name: `Edit input name: ${name}` })).toBeTruthy();
 	});
 
-	it('cancels a name that sanitizes to nothing: a new input is dropped, a named one keeps its name (IMM-3209)', async () => {
+	it.each(['日本語', '!!!'])('refuses %j, which sanitizes to nothing, in red with a hidden reason (IMM-3209)', async (typed) => {
+		const onchange = live([input('a', 'issue')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
+		onchange.mockClear();
+		const box = await screen.findByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(box, { target: { value: typed } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		// A new input is not dropped: it stays open, red, as typed.
+		expect(onchange).not.toHaveBeenCalled();
+		expect(screen.getByRole('textbox', { name: 'Input name' })).toBe(box);
+		expect((box as HTMLInputElement).value).toBe(typed);
+		expect(box.getAttribute('aria-invalid')).toBe('true');
+		const reason = document.getElementById(box.getAttribute('aria-describedby')!)!;
+		expect(reason.textContent).toBe('Use letters a to z or digits');
+		expect(reason.classList.contains('visually-hidden')).toBe(true);
+		await fireEvent.keyDown(box, { key: 'Escape' });
+		expect(onchange.mock.lastCall![2]).toBe('drop');
+		onchange.mockClear();
+		// A named one is not restored silently either.
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: issue' }));
+		const again = screen.getByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(again, { target: { value: typed } });
+		await fireEvent.keyDown(again, { key: 'Enter' });
+		expect(onchange).not.toHaveBeenCalled();
+		expect(again.getAttribute('aria-invalid')).toBe('true');
+		expect(document.getElementById(again.getAttribute('aria-describedby')!)!.textContent).toBe('Use letters a to z or digits');
+	});
+
+	it('cancels a name left blank: a new input is dropped, a named one keeps its name', async () => {
 		const onchange = live([input('a', 'issue')]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
 		const box = await screen.findByRole('textbox', { name: 'Input name' });
-		await fireEvent.input(box, { target: { value: '?! ' } });
+		await fireEvent.input(box, { target: { value: '  ' } });
 		await fireEvent.keyDown(box, { key: 'Enter' });
 		expect(onchange.mock.lastCall![0]).toEqual([input('a', 'issue')]);
 		expect(onchange.mock.lastCall![2]).toBe('drop');
 		onchange.mockClear();
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: issue' }));
 		const again = screen.getByRole('textbox', { name: 'Input name' });
-		await fireEvent.input(again, { target: { value: '***' } });
+		await fireEvent.input(again, { target: { value: '' } });
 		await fireEvent.keyDown(again, { key: 'Enter' });
 		expect(onchange).not.toHaveBeenCalled();
 		expect(screen.getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();

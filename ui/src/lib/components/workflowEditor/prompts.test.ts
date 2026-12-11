@@ -46,6 +46,16 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		expect(slugName('!!!')).toBe('');
 		expect(slugName('A'.repeat(39) + ' b')).toBe('a'.repeat(39));
 		expect(slugName('X'.repeat(50))).toHaveLength(40);
+		// IMM-3209: accents are folded, not dropped; a script with no a to z leaves nothing.
+		expect(slugName('ünïcode')).toBe('unicode');
+		expect(slugName('Café crème')).toBe('cafe_creme');
+		expect(slugName('日本語')).toBe('');
+	});
+
+	it('offers {{unicode}} for {{ünïcode}} (IMM-3209)', () => {
+		const [token] = tokens('Hi {{ünïcode}}');
+		expect(classify(token, scope())).toBe('invalid');
+		expect(slugName(token)).toBe('unicode');
 	});
 
 	it('rewrites every placeholder of one token, and only that one', () => {

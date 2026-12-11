@@ -64,10 +64,13 @@ export function classify(token: string, scope: PromptScope): PlaceholderKind {
 
 /**
  * IMM-3200: the one-tap fix for an invalid token: lowercase, runs of other characters become `_`, `_` trimmed from the
- * ends, a letter in front of a leading digit, cut to 40. '' when nothing is left.
+ * ends, a letter in front of a leading digit, cut to 40. '' when nothing is left. IMM-3209: accents are folded first,
+ * so "Café crème" is cafe_creme.
  */
 export function slugName(token: string): string {
 	let s = token
+		.normalize('NFD')
+		.replace(/\p{M}/gu, '')
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '_')
 		.replace(/^_+|_+$/g, '');

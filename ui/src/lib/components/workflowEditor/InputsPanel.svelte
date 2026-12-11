@@ -192,15 +192,17 @@
 			// A name the server already accepts is kept as typed, so a stored `a__b` or `name_` is not renamed by a click.
 			const typed = draft.trim();
 			const name = isInputName(typed) ? typed : slugName(draft);
-			clash = name === '' ? '' : nameProblem(inputs, id, name, cur.name === '' ? undefined : placeholders);
+			// IMM-3209: text that sanitizes to nothing ("日本語", "!!!") is refused as a clash is, not silently dropped.
+			if (name === '' && typed !== '') clash = 'Use letters a to z or digits';
+			else clash = name === '' ? '' : nameProblem(inputs, id, name, cur.name === '' ? undefined : placeholders);
 			if (clash) {
 				if (leaving) cancel();
 				// The refused name as it would be saved, so what clashes is what is shown.
-				else draft = name;
+				else if (name !== '') draft = name;
 				return;
 			}
 			editing = null;
-			// One that never got a name is dropped; a named one keeps its name when emptied.
+			// One left blank: one that never got a name is dropped; a named one keeps its name.
 			if (name === '') {
 				if (cur.name === '') send(without(id), 'drop');
 				return;
