@@ -3,7 +3,7 @@
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
-	import { forEachSource, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
+	import { forEachSource, forEachWarning, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
@@ -160,6 +160,7 @@
 		{@const mode = modeOf(row)}
 		{@const source = fe ? forEachSource(shown, row) : null}
 		{@const listName = source?.field.label || 'a missing list'}
+		{@const warning = fe ? forEachWarning(shown, row) : null}
 		<li
 			class="row"
 			class:group={group || !!fe}
@@ -186,7 +187,7 @@
 				</div>
 				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
 				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
-				<ForEachBody rowId={row.id} forEach={fe} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
+				<ForEachBody rowId={row.id} forEach={fe} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
 			{/if}
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">

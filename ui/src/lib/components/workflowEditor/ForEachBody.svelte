@@ -40,10 +40,13 @@
 		forEach: fe,
 		calls,
 		onpick,
+		warning = null,
 		readonly = false
 	}: {
 		rowId: string;
 		forEach: ForEach;
+		/** Why it cannot run as it is (IMM-3191: a list of a named outcome), shown above the rest. */
+		warning?: string | null;
 		calls?: ForEachCalls;
 		onpick: (next: ForEach) => void;
 		readonly?: boolean;
@@ -101,6 +104,7 @@
 </script>
 
 <div class="fe-body" data-testid="foreach-body">
+	{#if warning}<p class="fe-warning" role="alert">{warning} A for-each runs whatever outcome is chosen, so it needs a list every outcome has.</p>{/if}
 	{#if fe.workflowId}
 		<div class="called">
 			<span class="called-label">Runs</span>
@@ -285,6 +289,11 @@
 	.choice.new {
 		color: var(--wf-foreach);
 		font-weight: var(--font-semibold);
+	}
+
+	.fe-warning {
+		margin: 0;
+		color: var(--tone-amber);
 	}
 
 	.fe-error {

@@ -135,7 +135,7 @@ describe('for-each containers (IMM-3184, IMM-3191)', () => {
 describe('outcomes in the graph (IMM-3196)', () => {
 	afterEach(cleanup);
 
-	it('fans out over a list field of a named outcome, and names that list on the for-each', async () => {
+	it('offers no for-each over a named outcome’s list, and warns on a for-each over one (IMM-3191)', async () => {
 		const onforeach = vi.fn();
 		const src = {
 			id: 'q',
@@ -148,8 +148,9 @@ describe('outcomes in the graph (IMM-3196)', () => {
 		};
 		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each Issues' } }] };
 		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach, onremoveforeach: vi.fn() });
-		expect(screen.getByRole('listitem', { name: 'For each item of Issues' })).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));
-		expect(onforeach).toHaveBeenCalledWith('q', 'issues');
+		const container = screen.getByRole('listitem', { name: 'For each item of Issues' });
+		expect(within(container).getByRole('alert').textContent).toContain('“Issues” only exists when “Found” is chosen.');
+		expect(screen.queryByRole('button', { name: 'For each item of Issues' })).toBeNull();
+		expect(onforeach).not.toHaveBeenCalled();
 	});
 });

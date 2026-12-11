@@ -243,14 +243,32 @@ export function addField(outcomes: Outcome[], outcomeId: string | null, field: O
 	return outcomes.map((o) => (o.id === id ? { ...o, fields: [...o.fields, field] } : o));
 }
 
-/** The step and output a for-each fans out over, or null when either is gone or the output is no longer a list. */
-export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: OutputFieldDraft } | null {
+/**
+ * The step and output a for-each fans out over, and the outcome holding it, or null when either is gone or the output
+ * is no longer a list. The outcome may be a named one (loaded so, or made before IMM-3191 ruled it out): see forEachWarning.
+ */
+export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: OutputFieldDraft; outcome: Outcome } | null {
 	if (!row.forEach) return null;
 	const step = steps(flow).find((s) => s.id === row.forEach!.stepId);
 	// A list field in any of the step's outcomes (IMM-3196).
-	const field = step ? fieldsOf(step).find((f) => f.id === row.forEach!.fieldId) : undefined;
-	return step && field && field.type === 'list' ? { step, field } : null;
+	const outcome = step?.outcomes.find((o) => o.fields.some((f) => f.id === row.forEach!.fieldId));
+	const field = outcome?.fields.find((f) => f.id === row.forEach!.fieldId);
+	return step && outcome && field && field.type === 'list' ? { step, field, outcome } : null;
 }
+
+/**
+ * Why a for-each cannot run as it is, or null (IMM-3191): its list is a field of a named outcome, so it is missing at
+ * run time whenever another outcome is chosen, and the container (linked by Any) runs whatever was chosen.
+ */
+export function forEachWarning(flow: Flow, row: Row): string | null {
+	const source = forEachSource(flow, row);
+	if (!source || source.outcome.label === null) return null;
+	return `“${source.field.label.trim() || 'This list'}” only exists when “${source.outcome.label.trim() || 'an unnamed outcome'}” is chosen.`;
+}
+
+/** Whether a for-each may run over a step's field (IMM-3191): a list of the implicit outcome, there whatever happens. */
+export const canForEach = (step: StepNode, fieldId: string): boolean =>
+	step.outcomes.some((o) => o.label === null && o.fields.some((f) => f.id === fieldId && f.type === 'list'));
 
 /** Every name a step or a for-each of the flow holds, lower-cased: the server's step names are unique ignoring case. */
 const takenNames = (flow: Flow) => new Set([...steps(flow).map((s) => s.title.trim()), ...flow.rows.flatMap((r) => (r.forEach ? [r.forEach.name] : []))].map((n) => n.toLowerCase()));
@@ -271,7 +289,10 @@ export function addForEach(flow: Flow, stepId: string, fieldId: string): Flow {
 	if (flow.rows.some((r) => r.forEach?.stepId === stepId && r.forEach.fieldId === fieldId)) return flow;
 	const at = flow.rows.findIndex((r) => r.steps.some((s) => s.id === stepId));
 	if (at < 0) return flow;
-	const field = fieldsOf(flow.rows[at].steps.find((s) => s.id === stepId)!).find((f) => f.id === fieldId);
+	const step = flow.rows[at].steps.find((s) => s.id === stepId)!;
+	// IMM-3191: only over a list every run of the step has.
+	if (!canForEach(step, fieldId)) return flow;
+	const field = fieldsOf(step).find((f) => f.id === fieldId);
 	const name = uniqueName(`For each ${field?.label.trim() || 'item'}`, takenNames(flow));
 	const row: Row = { id: nextId(flow, 'row'), steps: [], forEach: { stepId, fieldId, concurrency: 1, workflowId: null, inputMap: {}, name } };
 	return { rows: [...flow.rows.slice(0, at + 1), row, ...flow.rows.slice(at + 1)] };

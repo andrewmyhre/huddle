@@ -179,8 +179,8 @@ describe('outcomes (IMM-3196)', () => {
 		expect(tidyOutcomes(two)).toBe(two);
 	});
 
-	it('fans out over a list field in a named outcome, and lists every field of a step', async () => {
-		const { addForEach, fieldsOf, forEachSource, hasNamedOutcome } = await import('./flow');
+	it('fans out over no list field of a named outcome (IMM-3191), finds and warns about one loaded so, and lists every field of a step', async () => {
+		const { addForEach, fieldsOf, forEachSource, forEachWarning, hasNamedOutcome } = await import('./flow');
 		const f = flowOf([['q'], ['b']]);
 		f.rows[0].steps[0].outcomes = [
 			{ id: 'o1', label: 'Found', fields: [field('s', 'Summary')] },
@@ -189,8 +189,17 @@ describe('outcomes (IMM-3196)', () => {
 		expect(fieldsOf(f.rows[0].steps[0]).map((x) => x.id)).toEqual(['s', 'issues']);
 		expect(hasNamedOutcome(f.rows[0].steps[0])).toBe(true);
 		expect(hasNamedOutcome(f.rows[1].steps[0])).toBe(false);
-		const fe = addForEach(f, 'q', 'issues');
+		expect(addForEach(f, 'q', 'issues')).toBe(f);
+		// As loaded from the server, or made before the rule: found, with why it cannot run.
+		const fe: typeof f = { rows: [f.rows[0], { id: 'row-9', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each Issues' } }, f.rows[1]] };
 		expect(forEachSource(fe, fe.rows[1])?.field.label).toBe('Issues');
+		expect(forEachSource(fe, fe.rows[1])?.outcome.label).toBe('More');
+		expect(forEachWarning(fe, fe.rows[1])).toBe('“Issues” only exists when “More” is chosen.');
 		expect(forEachSource(updateStep(fe, 'q', { outcomes: [{ id: 'o1', label: 'Found', fields: [] }] }), fe.rows[1])).toBeNull();
+		// The implicit outcome's list: a for-each, with nothing to warn about.
+		const shared = updateStep(f, 'q', { outcomes: [{ id: 'o0', label: null, fields: [field('issues', 'Issues', 'list')] }] });
+		const ok = addForEach(shared, 'q', 'issues');
+		expect(ok.rows[1].forEach).toMatchObject({ stepId: 'q', fieldId: 'issues' });
+		expect(forEachWarning(ok, ok.rows[1])).toBeNull();
 	});
 });

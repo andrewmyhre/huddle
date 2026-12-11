@@ -3,9 +3,9 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addForEach, addOutcome, addStep, deleteStep, moveStep, newField, pickWorkflow, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addStep, deleteStep, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, markSaved, planSave, SaveFailed, slugOf, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -996,5 +996,48 @@ describe('for-each steps (IMM-3191)', () => {
 		expect(planSave(updateStep(flow, 'a', { title: '!!' }), saved, ids)).toEqual({ problem: 'Give “!!” a name with a letter or a digit: a for-each reads its list by that name.' });
 		expect(planSave(updateStep(flow, 'c', { title: 'a.' }), saved, ids)).toEqual({ problem: '“A” and “a.” read the same in a for-each\'s list. Rename one to save.' });
 		expect(fe.forEach).toBeTruthy();
+	});
+});
+
+describe('for-each over a named outcome’s list (IMM-3191)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
+	const answers = [
+		{ id: 'ans-found', label: 'Found', condition: '' },
+		{ id: 'ans-none', label: 'None', condition: '' }
+	];
+	const links = [link('l1', 'a', 'fe'), link('l2', 'fe', 'c')];
+	const forEach = step('fe', 1, { name: 'For each Items', kind: 'for_each', prompt: '', list_path: 'steps.a.output.items', concurrency: 1, call_workflow_id: W, input_map: { item: '{{item}}' } });
+
+	it('loads one from the server, and pauses saving with why', () => {
+		const steps = [step('a', 0, { answers, output_fields: [{ ...items, answer_id: 'ans-found' }] }), forEach, step('c', 2)];
+		const { flow, ids, saved } = loaded(steps, links);
+		expect(flow.rows[1].forEach).toMatchObject({ stepId: 'a', fieldId: 'saved-a-items' });
+		expect(planSave(flow, saved, ids)).toEqual({ problem: '“Items” only exists when “Found” is chosen. Remove “For each Items” to save.' });
+	});
+
+	it('pauses when the step of a for-each gets named outcomes, and has nothing to save before', () => {
+		const steps = [step('a', 0, { output_fields: [items] }), forEach, step('c', 2)];
+		const { flow, ids, saved } = loaded(steps, links);
+		const named = updateStep(flow, 'a', { outcomes: addOutcome(flow.rows[0].steps[0].outcomes, newOutcome('None')) });
+		expect(planSave(named, saved, ids)).toEqual({ problem: '“Items” only exists when “Done” is chosen. Remove “For each Items” to save.' });
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+	});
+});
+
+describe('slugOf matches the server’s stepSlugOf (IMM-3191)', () => {
+	// Expected values from Go: strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(s), "_"), "_").
+	it.each([
+		['Aİb', 'aib'],
+		['Straße', 'stra_e'],
+		['ǅ', ''],
+		['ǅx', 'x'],
+		['KELVIN', 'kelvin'],
+		['ΑΣ b', 'b'],
+		['Step 2 of 10', 'step_2_of_10'],
+		['__Plan it__', 'plan_it'],
+		['  -Plan-  ', 'plan']
+	])('%s reads as %s', (name, slug) => {
+		expect(slugOf(name)).toBe(slug);
 	});
 });

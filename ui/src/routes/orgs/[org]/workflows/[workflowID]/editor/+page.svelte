@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
+	import { isUUID } from '$lib/activity';
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
@@ -24,7 +25,8 @@
 	 * classic editor. Groups are not saved yet (IMM-3190).
 	 * A for-each calls a picked workflow (IMM-3191): opening that workflow, or
 	 * making a new one for it, saves this one first and goes to its editor with
-	 * ?parent=<this id>, where the title bar links back here.
+	 * ?parent=<this id>, where the title bar links back here. Any other move away in the app (that link, Back) saves
+ * first too, and stays put with the reason when it can't: the route is the same, so the page is not left.
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
@@ -60,14 +62,37 @@
 	let workflowList: Promise<Workflow[]> | null = null;
 	/** IMM-3191: the workflow this one was opened from (?parent=), its name once read. */
 	let parent = $state<{ href: string; name: string | null } | null>(null);
+	/** IMM-3191: why the last move to another workflow did not happen (its edits could not be saved first). */
+	let leaveError = $state('');
+	/** IMM-3191: a move away waiting on the save, so a second one does not start another. */
+	let leaving = false;
+	/** The latest load: an earlier one that finishes after it changes nothing (IMM-3191). */
+	let loads = 0;
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
+		const mine = ++loads;
+		// IMM-3191: the route is reused between workflows, so the page is not left: the edits to the workflow shown
+		// reach the server before another takes its place, or it stays with the reason.
+		clearTimeout(timer);
+		timer = undefined;
+		if (api && (dirty || running)) {
+			const why = await saveFirst();
+			if (mine !== loads) return;
+			if (why) {
+				leaveError = `Not opened: this workflow's edits are not saved. ${why}`;
+				return;
+			}
+		}
 		view = { kind: 'loading' };
 		api = null;
+		dirty = false;
 		workflowList = null;
-		parent = parentID ? { href: `/orgs/${orgRef}/workflows/${parentID}/editor`, name: null } : null;
+		leaveError = '';
+		// IMM-3191: only a workflow id; anything else gets no link back.
+		parent = parentID && isUUID(parentID) ? { href: `/orgs/${orgRef}/workflows/${parentID}/editor`, name: null } : null;
 		try {
 			const org = (await listOrganizations()).find((o) => o.slug === orgRef || o.id === orgRef);
+			if (mine !== loads) return;
 			if (!org) {
 				view = { kind: 'missing' };
 				return;
@@ -77,8 +102,9 @@
 			orgId = org.id;
 			workflowsApi = workflowsRegistry(org.id);
 			const [workflow, steps, graph] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list()]);
+			if (mine !== loads) return;
 			// The parent's name, best effort: without it the link reads Back (IMM-3191).
-			if (parentID) {
+			if (parent && parentID) {
 				const link = parent;
 				workflowsApi.get(parentID).then(
 					(p) => parent === link && link && (parent = { ...link, name: p.name }),
@@ -102,7 +128,7 @@
 				timer = setTimeout(save, SAVE_AFTER_MS);
 			}
 		} catch (e) {
-			view = { kind: 'error', message: workflowErrorText(e, 'read') };
+			if (mine === loads) view = { kind: 'error', message: workflowErrorText(e, 'read') };
 		}
 	}
 
@@ -113,6 +139,7 @@
 	/** An edit: shown at once, saved a moment later. A read-only flow takes none. */
 	function edit(next: Flow) {
 		if (!api) return;
+		leaveError = '';
 		flow = next;
 		forgetGone(next, ids);
 		dirty = true;
@@ -230,7 +257,7 @@
 				workflowList = null;
 				edit(updateRow(flow, rowId, { forEach: { ...row.forEach, workflowId: created.id, inputMap: { item: ITEM } } }));
 				const after = await saveFirst();
-				if (after) return after;
+				if (after) return `${after} ${created.name} was created; its link will save when the editor can save.`;
 				await goto(href(created.id));
 				return null;
 			}
@@ -247,6 +274,34 @@
 	}
 
 	onDestroy(flush);
+
+	/**
+	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
+	 * runs. With edits not yet saved it is held, the edits saved, then made again; when they can't be saved it stays,
+	 * saying why. Leaving the app altogether is beforeunload's.
+	 */
+	beforeNavigate((nav) => {
+		if (nav.willUnload || !nav.to || !unsaved()) return;
+		const from = nav.from?.url;
+		const to = nav.to.url;
+		if (from && from.pathname === to.pathname && from.search === to.search) return;
+		nav.cancel();
+		if (leaving) return;
+		leaving = true;
+		const delta = nav.type === 'popstate' ? nav.delta : undefined;
+		saveFirst()
+			.then(async (why) => {
+				if (why) {
+					leaveError = `Not left: this workflow's edits are not saved. ${why}`;
+					return;
+				}
+				leaveError = '';
+				leaving = false;
+				if (delta) history.go(delta);
+				else await goto(to);
+			})
+			.finally(() => (leaving = false));
+	});
 
 	/** Edits not yet on the server: waiting, paused, failed or being written (IMM-3189). */
 	function unsaved(): boolean {
@@ -276,6 +331,7 @@
 			<span class="crumb" aria-hidden="true">›</span>
 		{/if}
 		<h1>{title}</h1>
+		{#if leaveError}<p class="leave-error" role="alert">{leaveError}</p>{/if}
 		{#if view.kind === 'ready' && view.editable}
 			<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
 				{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
@@ -354,6 +410,12 @@
 		font-size: 0.875rem;
 		color: var(--ink-dim);
 		white-space: nowrap;
+	}
+
+	.leave-error {
+		margin: 0;
+		font-size: 0.875rem;
+		color: var(--tone-red);
 	}
 
 	.retry {

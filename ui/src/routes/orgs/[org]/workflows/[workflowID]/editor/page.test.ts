@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
-import { goto } from '$app/navigation';
+import { beforeNavigate, goto } from '$app/navigation';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -11,7 +11,7 @@ import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, listOrganizations: vi.fn() };
@@ -516,6 +516,102 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 		expect(gotoMock).not.toHaveBeenCalled();
 	});
 
+	it('says the new workflow was made when its link cannot be saved yet', async () => {
+		const { server, workflows } = setup();
+		const made = workflows.create.getMockImplementation()!;
+		workflows.create.mockImplementation(async (body) => {
+			// The second save, pointing the for-each at the new workflow, fails.
+			server.failNext(new ApiError(500, 'PATCH'));
+			return made(body);
+		});
+		render(Page);
+		const container = await addForEach();
+		await fireEvent.click(await within(container).findByRole('button', { name: 'New workflow…' }));
+		const alert = await within(container).findByRole('alert');
+		expect(alert.textContent).toContain('The server refused that (500). Please try again.');
+		expect(alert.textContent).toContain('Issue flow · for each Items was created; its link will save when the editor can save.');
+		expect(gotoMock).not.toHaveBeenCalled();
+	});
+
+	describe('moving to another workflow in the app with edits not saved', () => {
+		const page = route.page as { params: { org: string; workflowID: string }; url?: URL };
+		const here = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=${W}`);
+		type Nav = { type: string; willUnload: boolean; delta?: number; from: { url: URL }; to: { url: URL } | null; cancel: () => void };
+		const guard = () => vi.mocked(beforeNavigate).mock.calls.at(-1)![0] as unknown as (n: Nav) => void;
+		const nav = (href: string, extra: Partial<Nav> = {}): Nav => ({ type: 'link', willUnload: false, from: { url: here }, to: { url: new URL(href, here) }, cancel: vi.fn(), ...extra });
+		const back = `/orgs/acme/workflows/${W}/editor`;
+		beforeEach(() => {
+			page.url = here;
+			gotoMock.mockImplementation(async () => void order.push('goto'));
+		});
+		afterEach(() => {
+			delete page.url;
+			gotoMock.mockReset();
+		});
+
+		async function renameFirst(to: string) {
+			await fireEvent.click(await screen.findByRole('button', { name: 'Edit title: Find issues' }));
+			const input = screen.getByRole('textbox', { name: 'Step title' });
+			await fireEvent.input(input, { target: { value: to } });
+			await fireEvent.keyDown(input, { key: 'Enter' });
+		}
+
+		it('saves before following the parent link, then follows it', async () => {
+			const { server } = setup();
+			render(Page);
+			const link = await screen.findByRole('link', { name: 'Fix one issue' });
+			expect(link.getAttribute('href')).toBe(back);
+			await renameFirst('Find them');
+			const n = nav(back);
+			guard()(n);
+			expect(n.cancel).toHaveBeenCalled();
+			await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+			expect(String(gotoMock.mock.calls[0][0])).toBe(`http://localhost${back}`);
+			expect(order).toEqual(['step patch', 'goto']);
+			expect(server.state().steps[0].name).toBe('Find them');
+		});
+
+		it('saves before going Back in the browser, then goes back', async () => {
+			setup();
+			const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+			render(Page);
+			await renameFirst('Find them');
+			const n = nav(back, { type: 'popstate', delta: -1 });
+			guard()(n);
+			expect(n.cancel).toHaveBeenCalled();
+			await waitFor(() => expect(go).toHaveBeenCalledWith(-1));
+			expect(order).toEqual(['step patch']);
+			expect(gotoMock).not.toHaveBeenCalled();
+			go.mockRestore();
+		});
+
+		it('stays, saying why, while saving is paused', async () => {
+			setup();
+			render(Page);
+			await addForEach();
+			await renameFirst('!!');
+			const n = nav(back);
+			guard()(n);
+			expect(n.cancel).toHaveBeenCalled();
+			const why = await screen.findByText(/Give “!!” a name with a letter or a digit/, { selector: '[role="alert"]' });
+			expect(why.closest('header')).toBeTruthy();
+			expect(gotoMock).not.toHaveBeenCalled();
+		});
+
+		it('lets a move through with nothing to save, and leaving the app to beforeunload', async () => {
+			setup();
+			render(Page);
+			await screen.findByRole('button', { name: 'Edit title: Find issues' });
+			const n = nav(back);
+			guard()(n);
+			expect(n.cancel).not.toHaveBeenCalled();
+			await renameFirst('Find them');
+			const out = nav('https://example.com/', { type: 'leave', willUnload: true });
+			guard()(out);
+			expect(out.cancel).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('opened from a parent', () => {
 		const page = route.page as { params: { org: string; workflowID: string }; url?: URL };
 		const parentID = flow.id;
@@ -535,6 +631,15 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			const back = await screen.findByRole('link', { name: 'Issue flow' });
 			expect(back.getAttribute('href')).toBe(`/orgs/acme/workflows/${parentID}/editor`);
 			expect(back.closest('header')?.textContent).toMatch(/Issue flow\s*›\s*Fix one issue/);
+		});
+
+		it('ignores a ?parent= that is not a workflow id', async () => {
+			setup();
+			page.url = new URL(`http://localhost/orgs/acme/workflows/${W}/editor?parent=..%2F..%2Fadmin`);
+			render(Page);
+			await screen.findByRole('heading', { level: 1, name: 'Fix one issue' });
+			expect(screen.queryByRole('link', { name: 'Back' })).toBeNull();
+			expect(screen.queryByText('›')).toBeNull();
 		});
 
 		it('links Back when the parent cannot be read', async () => {

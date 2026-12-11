@@ -2,7 +2,7 @@ import { ApiError } from '$lib/api';
 import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField } from '$lib/api/outputFields';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { forEachSource, steps as flowSteps, type Flow, type Outcome, type OutputType, type Row, type StepNode } from './flow';
+import { forEachSource, forEachWarning, steps as flowSteps, type Flow, type Outcome, type OutputType, type Row, type StepNode } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -57,10 +57,17 @@ const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_field
 const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`;
 const answersOf = (s: WorkflowStep | undefined) => s?.answers ?? [];
 
+/**
+ * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
+ * string with full case mapping, where İ becomes i plus a combining dot and Σ depends on its neighbours; the simple
+ * mapping Go uses is the first code point of the character's own lowercase.
+ */
+const lowerRune = (c: string) => String.fromCodePoint(c.toLowerCase().codePointAt(0) ?? c.codePointAt(0)!);
+
 /** A step's name as the server reads it in a path (IMM-3191, server stepSlugOf): lowercase, other runs become _. */
 export const slugOf = (name: string) =>
-	name
-		.toLowerCase()
+	Array.from(name, lowerRune)
+		.join('')
 		.replace(/[^a-z0-9]+/g, '_')
 		.replace(/^_+|_+$/g, '');
 
@@ -72,6 +79,7 @@ const LIST_PATH = /^steps\.([a-z0-9_]+)\.output\.([A-Za-z_][A-Za-z0-9_-]*)$/;
 /**
  * The step and list field a for_each step's list path names (IMM-3191): a prompt step among `before`, the only step of
  * `all` with that slug, and one of its list fields. Null for any other shape, which the new editor does not draw.
+ * A named outcome's field (answer_id) loads too, so the container can say why it cannot run and saving pauses.
  */
 function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]): { step: WorkflowStep; field: OutputField } | null {
 	const m = LIST_PATH.exec(s.list_path ?? '');
@@ -433,6 +441,9 @@ type Unit = { id: string; title: string; step?: StepNode; row?: Row };
 function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, string>): { list_path: string } | { problem: string } {
 	const source = forEachSource(flow, row);
 	if (!source) return { problem: `“${row.forEach!.name}” has lost its list. Remove it to save.` };
+	// IMM-3191: a named outcome's list is missing at run time whenever another outcome is chosen.
+	const warning = forEachWarning(flow, row);
+	if (warning) return { problem: `${warning} Remove “${row.forEach!.name}” to save.` };
 	const at = units.findIndex((u) => u.id === row.id);
 	if (units.findIndex((u) => u.id === source.step.id) > at) return { problem: `“${row.forEach!.name}” must come after “${source.step.title.trim()}”, whose list it runs over. Move it back to save.` };
 	const title = source.step.title.trim();
