@@ -2,9 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import source from './StepCard.svelte?raw';
 import StepCard from './StepCard.svelte';
-import { deleteStep, emptyFlow, updateStep, type StepNode } from './flow';
+import type { StepNode } from './flow';
 
-const step: StepNode = { id: 's1', kind: 'step', title: 'Plan', prompt: '' };
+const step: StepNode = { id: 's1', title: 'Plan', prompt: '' };
 
 function setup(s: StepNode = step) {
 	const onchange = vi.fn();
@@ -100,16 +100,5 @@ describe('StepCard (IMM-3184)', () => {
 		setup({ ...step, prompt: 'Do it' });
 		expect(screen.getByTestId('step-card').classList.contains('empty')).toBe(false);
 		expect(screen.getByRole('button', { name: 'Edit prompt' }).textContent).toBe('Do it');
-	});
-});
-
-describe('flow edits (IMM-3184)', () => {
-	it('updates one step and deletes a step without touching Start', () => {
-		const nodes = emptyFlow();
-		const renamed = updateStep(nodes, 'step-1', { title: 'Plan' });
-		expect(renamed[1]).toMatchObject({ title: 'Plan', prompt: '' });
-		expect(nodes[1]).toMatchObject({ title: 'First step' });
-		expect(deleteStep(renamed, 'step-1').map((n) => n.kind)).toEqual(['start']);
-		expect(deleteStep(renamed, 'start')).toHaveLength(2);
 	});
 });

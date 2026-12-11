@@ -15,11 +15,14 @@
 	let {
 		step,
 		onchange,
-		ondelete
+		ondelete,
+		ondragstart
 	}: {
 		step: StepNode;
 		onchange: (change: { title?: string; prompt?: string }) => void;
 		ondelete: () => void;
+		/** A press on the grip: starts a drag at once (a touch screen drags from here, IMM-3184). */
+		ondragstart?: (e: PointerEvent) => void;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -92,6 +95,11 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={card} class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
 	<div class="actions" data-testid="step-actions">
+		{#if ondragstart}
+			<button type="button" class="icon grip" aria-label="Drag {step.title} to group or move it" onpointerdown={ondragstart}>
+				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="6" cy="4" r="1.3" /><circle cx="10" cy="4" r="1.3" /><circle cx="6" cy="8" r="1.3" /><circle cx="10" cy="8" r="1.3" /><circle cx="6" cy="12" r="1.3" /><circle cx="10" cy="12" r="1.3" /></svg>
+			</button>
+		{/if}
 		<div class="menu-wrap">
 			<button type="button" class="icon" aria-label="More actions for {step.title}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
 				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3" cy="8" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="13" cy="8" r="1.5" /></svg>
@@ -180,6 +188,12 @@
 	.icon:hover,
 	.icon:focus-visible {
 		background: var(--divider);
+	}
+
+	/* The grip takes the whole touch gesture, so dragging it does not scroll the page. */
+	.grip {
+		touch-action: none;
+		cursor: grab;
 	}
 
 	.menu-wrap {
