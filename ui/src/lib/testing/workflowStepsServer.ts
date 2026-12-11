@@ -4,6 +4,9 @@ import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } fro
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 
+/** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
+const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
+
 type Body = Partial<StepFields> & { position?: number; group_id?: string | null };
 
 /**
@@ -247,7 +250,7 @@ export function workflowStepsServer(
 		async create(body) {
 			write(['group', body]);
 			if (groups.length >= 50) throw refuse('a workflow may have at most 50 groups');
-			const group = { id: uuid(), label: label(body.label), color: body.color ?? ('gray' as GroupColor) } as WorkflowGroup;
+			const group = { id: uuid(), label: label(body.label), color: body.color ?? DEFAULT_GROUP_TOKEN } as WorkflowGroup;
 			groups = [...groups, group];
 			return clone(group);
 		},
