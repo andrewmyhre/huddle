@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
 )
 
 // Join rules over Postgres (IMM-3193): all_finish and first against the real
@@ -62,5 +66,58 @@ func TestJoinFirstOverPostgres(t *testing.T) {
 	}
 	if !stopped {
 		t.Fatalf("C's session was not stopped: %v", f.fake.stopped)
+	}
+}
+
+// ListChildWorkflowRunsOfStep is what a first join cancels a loser's children
+// by (IMM-3193): the child runs of that one execution, in item order, and
+// none of another execution's.
+func TestListChildWorkflowRunsOfStepOverPostgres(t *testing.T) {
+	t.Parallel()
+	f := newEngineFix(t, always("Ok"))
+	top, child := parentAndChild()
+	id := f.insertRun(top, nil, RunRunning)
+	exec := func(seq int32) pgtype.UUID {
+		execID, _ := newUUID()
+		if _, err := f.q.InsertWorkflowRunStep(f.ctx, sqlc.InsertWorkflowRunStepParams{ID: execID, RunID: id, Seq: seq, StepID: stepUUID(top.Steps[1].ID), StepName: "S", StepKind: kindForEach}); err != nil {
+			t.Fatal(err)
+		}
+		return execID
+	}
+	a, b, none := exec(0), exec(1), exec(2)
+	spec := subSpec{calleeID: child.WorkflowID, callee: child, inputs: map[string]string{"q": "x"}}
+	var want []pgtype.UUID
+	for _, at := range []int32{1, 0} {
+		c, err := f.eng.childRunAt(f.ctx, f.get(id), &sqlc.WorkflowRunStep{ID: a}, spec, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append([]pgtype.UUID{c.ID}, want...)
+	}
+	if _, err := f.eng.childRunAt(f.ctx, f.get(id), &sqlc.WorkflowRunStep{ID: b}, spec, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.q.ListChildWorkflowRunsOfStep(f.ctx, a)
+	if err != nil || len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("children of a = %v (%v), want %v", got, err, want)
+	}
+	if got, err := f.q.ListChildWorkflowRunsOfStep(f.ctx, none); err != nil || len(got) != 0 {
+		t.Fatalf("children of an execution with none = %v (%v)", got, err)
+	}
+	// SetWorkflowJoinOutput rewrites a join's output only.
+	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: a, Output: []byte(`{}`)}); err != nil || n != 0 {
+		t.Fatalf("set the output of a for_each row: %d rows (%v)", n, err)
+	}
+	joinID, _ := newUUID()
+	if _, err := f.q.InsertSettledWorkflowRunStep(f.ctx, sqlc.InsertSettledWorkflowRunStepParams{ID: joinID, RunID: id, Seq: 3, StepID: stepUUID(top.Steps[1].ID), StepName: "J",
+		Status: RunFinished, Answer: anyAnswer, Output: []byte(`{"answer":"Any","output":{"branches":[]}}`), StepKind: kindJoin}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: joinID, Output: []byte(`{"answer":"Any","output":{"winner":"0.0"}}`)}); err != nil || n != 1 {
+		t.Fatalf("set a join's output: %d rows (%v)", n, err)
+	}
+	rows, err := f.q.ListWorkflowRunStepsForEngine(f.ctx, id)
+	if err != nil || len(rows) != 4 || !strings.Contains(string(rows[3].Output), "winner") {
+		t.Fatalf("rows after the rewrite: %d (%v)", len(rows), err)
 	}
 }
