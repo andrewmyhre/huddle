@@ -167,7 +167,6 @@
 				<div class="group-label" role="group" aria-label="How this group runs">
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
 					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential' })}>→</button>
-					<span class="count">{row.steps.length} steps</span>
 				</div>
 				{#if mode === 'parallel'}
 					<label class="join-label">
@@ -256,7 +255,7 @@
 		background: color-mix(in srgb, var(--wf-group) 7%, var(--page));
 	}
 
-	/* The top label: the group's mode, as a two-way switch, and its size. */
+	/* The top label: the group's mode, as a two-way switch. */
 	.group-label {
 		position: absolute;
 		top: 0;
@@ -301,11 +300,6 @@
 		opacity: 1;
 	}
 
-	.count {
-		padding-right: 0.375rem;
-		color: var(--ink-dim);
-		font-weight: normal;
-	}
 
 	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */
 	.join-label {
