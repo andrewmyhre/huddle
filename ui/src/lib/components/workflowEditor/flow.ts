@@ -33,10 +33,30 @@ export interface StepNode {
 
 export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'output'>>;
 
+/** How a group runs its steps: side by side at once, or one after another. */
+export type GroupMode = 'parallel' | 'sequential';
+/** When a parallel group lets the flow continue (its fan-in). */
+export type WaitFor = 'all_succeed' | 'all_finish' | 'first';
+
+export const WAIT_FOR: { value: WaitFor; label: string }[] = [
+	{ value: 'all_succeed', label: 'All succeed' },
+	{ value: 'all_finish', label: 'All finish' },
+	{ value: 'first', label: 'First to finish' }
+];
+
 export interface Row {
 	id: string;
 	steps: StepNode[];
+	/** Only matters once the row is a group. Parallel when unset. */
+	mode?: GroupMode;
+	/** Only matters for a parallel group. All succeed when unset. */
+	waitFor?: WaitFor;
 }
+
+export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor'>>;
+
+export const modeOf = (r: Row): GroupMode => r.mode ?? 'parallel';
+export const waitForOf = (r: Row): WaitFor => r.waitFor ?? 'all_succeed';
 
 export interface Flow {
 	rows: Row[];
@@ -67,6 +87,11 @@ function nextId(flow: Flow, prefix: 'row' | 'step'): string {
 /** The flow with one step's fields changed. */
 export function updateStep(flow: Flow, id: string, change: StepChange): Flow {
 	return { rows: flow.rows.map((r) => ({ ...r, steps: r.steps.map((s) => (s.id === id ? { ...s, ...change } : s)) })) };
+}
+
+/** The flow with one row's group settings changed. */
+export function updateRow(flow: Flow, id: string, change: RowChange): Flow {
+	return { rows: flow.rows.map((r) => (r.id === id ? { ...r, ...change } : r)) };
 }
 
 /** The flow without one step; a row left empty goes too. */

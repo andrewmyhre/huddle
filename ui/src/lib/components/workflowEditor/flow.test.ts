@@ -61,3 +61,25 @@ describe('moving a step (IMM-3184)', () => {
 		expect(shape(moveStep(f, 'a', { kind: 'beside', stepId: 'c', side: 'after' }))).toEqual([['b', 'c', 'a']]);
 	});
 });
+
+describe('group settings (IMM-3184)', () => {
+	it('runs a group in parallel, waiting for all to succeed, until told otherwise', async () => {
+		const { modeOf, updateRow, waitForOf } = await import('./flow');
+		const f = flowOf([['a', 'b']]);
+		expect(modeOf(f.rows[0])).toBe('parallel');
+		expect(waitForOf(f.rows[0])).toBe('all_succeed');
+		const seq = updateRow(f, 'row-1', { mode: 'sequential' });
+		expect(modeOf(seq.rows[0])).toBe('sequential');
+		expect(waitForOf(updateRow(f, 'row-1', { waitFor: 'first' }).rows[0])).toBe('first');
+		expect(modeOf(f.rows[0])).toBe('parallel');
+	});
+
+	it('keeps a group its settings when a step joins or leaves it', async () => {
+		const { modeOf, updateRow } = await import('./flow');
+		const f = updateRow(flowOf([['a', 'b'], ['c']]), 'row-1', { mode: 'sequential' });
+		const joined = moveStep(f, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		expect(shape(joined)).toEqual([['a', 'b', 'c']]);
+		expect(modeOf(joined.rows[0])).toBe('sequential');
+		expect(modeOf(moveStep(joined, 'c', { kind: 'row', before: null }).rows[0])).toBe('sequential');
+	});
+});
