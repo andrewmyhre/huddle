@@ -27,7 +27,7 @@
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addApproval, addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -817,6 +817,7 @@
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
 					onadd={() => graphEdit(() => addStep(flow))}
+					onaddapproval={() => graphEdit(() => addApproval(flow))}
 					onrowchange={(id, change) => graphEdit(() => updateRow(flow, id, change))}
 					onforeach={(stepId, fieldId) => graphEdit(() => addForEach(flow, stepId, fieldId))}
 					onremoveforeach={(id) => graphEdit(() => removeForEach(flow, id))}

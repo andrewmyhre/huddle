@@ -1,7 +1,7 @@
 import { availableValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { modeOf, UNTITLED, type Flow, type OutputType } from './flow';
+import { fieldsOf, modeOf, UNTITLED, type Flow, type OutputType } from './flow';
 import { slugOf } from './serverFlow';
 
 /**
@@ -130,7 +130,8 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 			found = true;
 		} else if (!found) before.push(...r.steps.map((s) => s.id));
 		for (const s of r.steps) {
-			const fields = s.outcomes.flatMap((o) => o.fields);
+			// IMM-3230: a gate's shared fields too.
+			const fields = fieldsOf(s);
 			const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
 			const title = s.title.trim() || UNTITLED;
 			all.push({

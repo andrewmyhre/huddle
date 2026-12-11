@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { forEachSource, forEachWarning, modeOf, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
+import { forEachSource, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -88,6 +88,8 @@ const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_fields ?? [];
 const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`;
 const answersOf = (s: WorkflowStep | undefined) => s?.answers ?? [];
+/** IMM-3230: a step the editor draws as a card: a prompt step or an approval gate. */
+const isCardKind = (s: WorkflowStep) => kindOf(s) === 'prompt' || kindOf(s) === 'approval';
 
 /**
  * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
@@ -291,7 +293,9 @@ export interface LoadedRow {
  */
 export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal): LoadedRow[] | null {
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
-	const shown = (s: WorkflowStep) => kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
+	// IMM-3230: an approval gate's fields never name an answer (the server refuses it), so its outputs always fit.
+	const fits = (s: WorkflowStep) => (kindOf(s) === 'approval' ? fieldsOf(s).every((f) => !f.answer_id) : kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null));
+	const shown = (s: WorkflowStep) => fits(s) && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
 	const hidden = (s: WorkflowStep) => kindOf(s) === 'join' && !s.group_id;
 	// IMM-3190: a for_each step (IMM-3191) is a row of its own, in no group, with no answers or fields.
 	const forEach = (s: WorkflowStep) => kindOf(s) === 'for_each' && !s.group_id && answersOf(s).length === 0 && fieldsOf(s).length === 0;
@@ -336,7 +340,7 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 			if (t.length !== 1 || ends.has(at.id)) return null;
 			if (t[0] === head) break;
 			at = t[0];
-			if (at.group_id || kindOf(at) !== 'prompt' || seen.has(at.id) || chain.includes(at)) return null;
+			if (at.group_id || !isCardKind(at) || seen.has(at.id) || chain.includes(at)) return null;
 			chain.push(at);
 		}
 		const last = chain[chain.length - 1];
@@ -377,7 +381,7 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 				entries = targets(head);
 				continue;
 			}
-			if (kindOf(head) !== 'prompt') return null;
+			if (!isCardKind(head)) return null;
 			const loop = seen.has(head.id) ? null : repeatAt(head);
 			if (loop) {
 				// IMM-3194: a Repeat, followed by its until's targets.
@@ -458,6 +462,15 @@ export function fromServer(
 					ids.fields.set(id, f.name);
 					return { id, label: f.label, type: FROM_SERVER[f.type]! };
 				});
+		if (kindOf(s) === 'approval') {
+			// IMM-3230: a gate's answers as named outcomes with no fields, and its fields shared, whatever is answered.
+			const outcomes = answersOf(s).map((a): Outcome => {
+				const id = `saved-answer-${a.id}`;
+				ids.answers.set(id, a.id);
+				return { id, label: a.label, fields: [], saved: true };
+			});
+			return { id: s.id, title: s.name, prompt: s.prompt ?? '', kind: 'approval', outcomes, showOutputs: [...(s.show_outputs ?? [])], gateFields: drafts(fieldsOf(s)) };
+		}
 		let outcomes: Outcome[];
 		const entry = editable && !outcomesFit(s) ? resumable(s, journal) : null;
 		if (entry) resumed.push(s.id);
@@ -632,6 +645,8 @@ export type Op =
 			stepId: string;
 			body: Body & { name: string };
 			fieldNames: [string, string][];
+			/** IMM-3230: an approval gate is created with its answers: the outcome each is, in order. */
+			answerKeys?: string[];
 	  }
 	| Patch
 	| { op: 'move'; stepId: string; position: number }
@@ -675,22 +690,23 @@ interface Output {
  * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. Conditions are never
  * sent, so the server keeps those set in the classic editor.
  */
-function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Output | { problem: string } {
+function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'outcome'): Output | { problem: string } {
+	const Noun = noun[0].toUpperCase() + noun.slice(1);
 	const stored = new Set(answersOf(saved).map((a) => a.id));
 	const answerId = (o: Outcome) => {
 		const id = ids.answers.get(o.id);
 		return id !== undefined && stored.has(id) ? id : undefined;
 	};
 	// The server counts before it checks any label (IMM-3197).
-	if (step.outcomes.filter((o) => o.label !== null).length > MAX_ANSWERS) return { problem: `A step has at most ${MAX_ANSWERS} outcomes. Remove one to save.` };
+	if (step.outcomes.filter((o) => o.label !== null).length > MAX_ANSWERS) return { problem: `A step has at most ${MAX_ANSWERS} ${noun}s. Remove one to save.` };
 	const outcomes: Outcome[] = [];
 	for (const o of step.outcomes) {
 		const label = o.label?.trim();
 		// The server's checks on an answer, in its order (IMM-3197): blank, over 50 characters, a NUL character, Any.
-		if (label === '') return { problem: 'Name every outcome to save.' };
-		if (label !== undefined && Array.from(label).length > MAX_ANSWER) return { problem: `Outcome names are at most ${MAX_ANSWER} characters. Shorten “${label}” to save.` };
-		if (label !== undefined && label.includes('\u0000')) return { problem: "An outcome name can't contain a NUL character. Rename it to save." };
-		if (label !== undefined && label.toLowerCase() === ANY_ANSWER.toLowerCase()) return { problem: `An outcome can't be called ${ANY_ANSWER}. Rename it to save.` };
+		if (label === '') return { problem: `Name every ${noun} to save.` };
+		if (label !== undefined && Array.from(label).length > MAX_ANSWER) return { problem: `${Noun} names are at most ${MAX_ANSWER} characters. Shorten “${label}” to save.` };
+		if (label !== undefined && label.includes('\u0000')) return { problem: `An ${noun} name can't contain a NUL character. Rename it to save.` };
+		if (label !== undefined && label.toLowerCase() === ANY_ANSWER.toLowerCase()) return { problem: `An ${noun} can't be called ${ANY_ANSWER}. Rename it to save.` };
 		outcomes.push(o);
 	}
 	const named = outcomes.filter((o) => o.label !== null);
@@ -769,6 +785,32 @@ function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, strin
 	const field = names.get(source.field.id);
 	if (!field) return { problem: 'Name the list a for-each runs over to save.' };
 	return { list_path: listPathOf(title, field) };
+}
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * IMM-3230: what an approval gate saves as, or a problem in the person's words: its answers (named outcomes, at least
+ * one), its shared fields (none called comment: the output has the person's comment already) and its shown outputs
+ * (at most 10 earlier-output paths), as the server checks them (server/workflow_gates.go).
+ */
+function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { out: Output; show: string[] } | { problem: string } {
+	const title = step.title.trim() || UNTITLED;
+	if (!step.outcomes.some((o) => o.label !== null)) return { problem: `Give “${title}” at least one answer, such as Approve, to save.` };
+	// Its fields as one implicit outcome ahead of its answers, so outputOf writes them shared (no answer_id).
+	const shared: Outcome = { id: `gate-fields:${step.id}`, label: null, fields: step.gateFields ?? [] };
+	const answers = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] }));
+	const out = outputOf({ ...step, outcomes: [shared, ...answers] }, saved, ids, 'answer');
+	if ('problem' in out) return out;
+	if (out.fields.some((f) => f.name === GATE_COMMENT)) return { problem: `“${title}” already keeps the person's comment: name its field something other than Comment to save.` };
+	const show: string[] = [];
+	for (const p of step.showOutputs ?? []) {
+		if (show.length >= MAX_SHOW_OUTPUTS) return { problem: `“${title}” shows at most ${MAX_SHOW_OUTPUTS} outputs. Remove one to save.` };
+		const why = showOutputProblem(show, p);
+		if (why) return { problem: `“${title}”: ${why}` };
+		show.push(p.trim());
+	}
+	return { out, show };
 }
 
 const sameFields = (a: OutputField[], b: OutputField[]) => {
@@ -949,6 +991,38 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			continue;
 		}
 		const s = it.node;
+		if (isGate(s)) {
+			// IMM-3230: an approval gate, written whole on create (the server needs its answers then) and patched where it differs.
+			const gate = gateOf(s, before, ids);
+			if ('problem' in gate) return gate;
+			const out = gate.out;
+			for (const [k, v] of out.names) fieldNames.set(k, v);
+			const name = s.title.trim();
+			if (!before) {
+				// IMM-3201: a deleted gate brought back by undo takes back its answers' conditions.
+				const record = restore?.get(s.id);
+				const back = record && kindOf(record) === 'approval' ? record : undefined;
+				const body: Body & { name: string } = {
+					name,
+					kind: 'approval',
+					prompt: s.prompt,
+					answers: back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers,
+					...(out.fields.length > 0 ? { output_fields: out.fields } : {}),
+					...(gate.show.length > 0 ? { show_outputs: gate.show } : {})
+				};
+				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, answerKeys: out.answerKeys });
+				continue;
+			}
+			const body: Body = {};
+			if (name !== before.name) body.name = name;
+			if (s.prompt !== (before.prompt ?? '')) body.prompt = s.prompt;
+			const answersChange = !sameAnswers(out.answers, before.answers);
+			if (answersChange) body.answers = out.answers;
+			if (!sameFields(out.fields, fieldsOf(before))) body.output_fields = out.fields;
+			if (!sameList(gate.show, before.show_outputs ?? [])) body.show_outputs = gate.show;
+			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: out.names, ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
+			continue;
+		}
 		const out = outputOf(s, before, ids);
 		if ('problem' in out) return out;
 		for (const [k, v] of out.names) fieldNames.set(k, v);
@@ -1225,6 +1299,12 @@ export async function applyPlan(
 					saved.steps = [...saved.steps, step];
 					ids.steps.set(o.stepId, step.id);
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
+					// IMM-3230: a gate's answers, made with it, by label (unique ignoring case).
+					o.answerKeys?.forEach((key, i) => {
+						const label = o.body.answers![i].label.toLowerCase();
+						const answer = answersOf(step).find((a) => a.label.toLowerCase() === label);
+						if (answer) ids.answers.set(key, answer.id);
+					});
 					break;
 				}
 				case 'patch': {
