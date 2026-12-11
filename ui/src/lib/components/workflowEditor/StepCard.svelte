@@ -137,7 +137,7 @@
 	// IMM-3200: what the prompt may use, from the page; with none (a card on its own), nothing is known.
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
 	const values = $derived(help ? help.values(step.id) : []);
-	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), reserved: help?.reserved() ?? [], values });
+	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), values });
 
 	/** The prompt as text and chips; a valid name no input declares could not be created (the cap), so it is red too. */
 	const parts = $derived(
@@ -147,9 +147,9 @@
 			return { ...p, kind: kind === 'new' ? ('unknown' as const) : kind };
 		})
 	);
-	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', reserved: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
 	const chipTitle = (kind: PlaceholderKind, token: string) =>
-		kind === 'input' ? `Input ${token}` : kind === 'step' ? `A value of an earlier step` : kind === 'reserved' ? 'The for-each item' : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
+		kind === 'input' ? `Input ${token}` : kind === 'step' ? `A value of an earlier step` : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
 	/** Each invalid token once, with the name it can become. */
 	const fixes = $derived([...new Map(parts.flatMap((p) => ('raw' in p && p.kind === 'invalid' && slugName(p.token) !== '' ? [[p.token, slugName(p.token)] as const] : []))).entries()]);
 	/** Valid names no input declares: there was no room for them (IMM-3200). */

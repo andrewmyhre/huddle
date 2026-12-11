@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import type { Flow, StepNode } from './flow';
 import { labelFromName, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { classify, FOR_EACH_RESERVED, isInputName, parsePrompt, replaceToken, slugName, stepValues, withPromptInputs, type PromptScope } from './prompts';
+import { classify, isInputName, parsePrompt, replaceToken, slugName, stepValues, withPromptInputs, type PromptScope } from './prompts';
 
 const input = (name: string): InputDraft => ({ ...newInput(), name, label: labelFromName(name) });
 const tokens = (text: string) => parsePrompt(text).flatMap((p) => ('raw' in p ? [p.token] : []));
 
-const scope = (extra: Partial<PromptScope> = {}): PromptScope => ({ inputs: ['issue'], reserved: [], values: [], ...extra });
+const scope = (extra: Partial<PromptScope> = {}): PromptScope => ({ inputs: ['issue'], values: [], ...extra });
 
 describe('prompt placeholders in the new editor (IMM-3200)', () => {
 	it('splits a prompt into text and placeholders, trimming only the engine’s spaces', () => {
@@ -17,18 +17,19 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		expect(parsePrompt('{{a}}').map((p) => ('raw' in p ? p.raw : p.text)).join('')).toBe('{{a}}');
 	});
 
-	it('classifies each placeholder: input, step value, reserved, new, unknown, invalid', () => {
+	it('classifies each placeholder: input, step value, new, unknown, invalid', () => {
 		const values = [{ path: 'steps.plan.output.ids', group: 'Plan', label: 'Ids', type: 'text_list' as const, source: 'step' as const }];
-		const s = scope({ values, reserved: FOR_EACH_RESERVED });
+		const s = scope({ values });
 		expect(classify('issue', s)).toBe('input');
 		expect(classify('steps.plan.output.ids', s)).toBe('step');
 		expect(classify('steps.plan.output.ids.0', s)).toBe('step');
 		expect(classify('steps.plan.output.idsx', s)).toBe('unknown');
 		expect(classify('steps.other.answer', s)).toBe('unknown');
-		expect(classify('item', s)).toBe('reserved');
-		expect(classify('item_index', s)).toBe('reserved');
-		expect(classify('item.title', s)).toBe('reserved');
-		expect(classify('item', scope())).toBe('new');
+		// IMM-3200: the for-each item names are ordinary: only declared inputs are filled in, and a dotted name never is.
+		expect(classify('item', s)).toBe('new');
+		expect(classify('item_index', s)).toBe('new');
+		expect(classify('item', scope({ inputs: ['item'] }))).toBe('input');
+		expect(classify('item.title', s)).toBe('invalid');
 		expect(classify('customer_name', s)).toBe('new');
 		expect(classify('Customer Name', s)).toBe('invalid');
 		expect(classify('2x', s)).toBe('invalid');
@@ -53,7 +54,7 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 
 	it('creates an input, required with its label, for each new valid name a committed prompt writes', () => {
 		const inputs = [input('issue')];
-		const next = withPromptInputs(inputs, 'Fix {{issue}} for {{customer_name}}, {{ customer_name }}, {{repo}}, {{Bad Name}}, {{steps.plan.answer}}, {{item}}', []);
+		const next = withPromptInputs(inputs, 'Fix {{issue}} for {{customer_name}}, {{ customer_name }}, {{repo}}, {{Bad Name}}, {{steps.plan.answer}}, {{item}}');
 		expect(next.slice(0, 1)).toEqual(inputs);
 		expect(next.slice(1).map((i) => [i.name, i.label, i.required, i.description])).toEqual([
 			['customer_name', 'Customer name', true, ''],
@@ -62,19 +63,20 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		]);
 		expect(new Set(next.map((i) => i.id)).size).toBe(next.length);
 		// Nothing new: the same list.
-		expect(withPromptInputs(inputs, 'Fix {{issue}} {{Bad}}', [])).toBe(inputs);
+		expect(withPromptInputs(inputs, 'Fix {{issue}} {{Bad}}')).toBe(inputs);
 	});
 
-	it('never creates a reserved name: a steps path or, in a for-each’s workflow, the item', () => {
+	it('never creates a steps path or a dotted name; item and item_index are created like any name (IMM-3200)', () => {
 		const inputs = [input('issue')];
-		expect(withPromptInputs(inputs, '{{item}} {{item_index}} {{item.title}} {{steps.x.answer}}', FOR_EACH_RESERVED)).toBe(inputs);
+		expect(withPromptInputs(inputs, '{{item.title}} {{steps.x.answer}}')).toBe(inputs);
+		expect(withPromptInputs(inputs, '{{item}} {{item_index}}').map((i) => i.name)).toEqual(['issue', 'item', 'item_index']);
 	});
 
 	it('stops at the 20-input cap', () => {
 		const inputs = Array.from({ length: MAX_INPUTS - 1 }, (_, i) => input(`in_${i}`));
-		const next = withPromptInputs(inputs, '{{first}} {{second}}', []);
+		const next = withPromptInputs(inputs, '{{first}} {{second}}');
 		expect(next.map((i) => i.name).slice(-2)).toEqual(['in_18', 'first']);
-		expect(withPromptInputs(next, '{{first}} {{second}}', [])).toBe(next);
+		expect(withPromptInputs(next, '{{first}} {{second}}')).toBe(next);
 	});
 
 	it('offers the inputs and the earlier steps’ fields, not a parallel sibling, a later step or an ambiguous one', () => {

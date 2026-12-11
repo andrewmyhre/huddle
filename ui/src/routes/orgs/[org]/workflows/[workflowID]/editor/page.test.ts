@@ -1070,7 +1070,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => [i.name, i.label])).toEqual([['issue', 'Issue'], ['customer_name', 'Customer name']]));
 	});
 
-	it('opened from a parent, {{item}} and {{item_index}} are not made inputs (IMM-3200)', async () => {
+	it('opened from a parent, {{item}} and {{item_index}} are made inputs like any name; {{item.x}} is not (IMM-3200)', async () => {
 		const page = route.page as { url?: URL };
 		page.url = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=00000000-0000-4000-8000-00000000aaaa`);
 		try {
@@ -1079,10 +1079,10 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 			const side = await panel();
 			await fireEvent.click(await screen.findByRole('button', { name: 'Edit prompt' }));
 			const area = screen.getByRole('combobox', { name: 'Step prompt' });
-			await fireEvent.input(area, { target: { value: 'Do {{item}} at {{item_index}} for {{who}}' } });
+			await fireEvent.input(area, { target: { value: 'Do {{item}} at {{item_index}} for {{who}} on {{item.title}}' } });
 			await fireEvent.blur(area);
-			expect(within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue', 'who']);
-			expect([...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.getAttribute('data-kind'))).toEqual(['reserved', 'reserved', 'input']);
+			expect(within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue', 'item', 'item_index', 'who']);
+			expect([...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.getAttribute('data-kind'))).toEqual(['input', 'input', 'input', 'invalid']);
 		} finally {
 			delete page.url;
 		}

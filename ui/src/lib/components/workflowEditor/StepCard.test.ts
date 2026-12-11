@@ -149,18 +149,18 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 		{ path: 'steps.plan.answer', group: 'Plan', label: 'Answer chosen', type: 'text', source: 'step' }
 	];
 
-	function mount(prompt: string, extra: { readonly?: boolean; reserved?: string[] } = {}) {
+	function mount(prompt: string, extra: { readonly?: boolean } = {}) {
 		const onchange = vi.fn();
-		const help: PromptHelp = { values: () => values, reserved: () => extra.reserved ?? [] };
+		const help: PromptHelp = { values: () => values };
 		render(StepCard, { props: { step: { ...step, prompt }, onchange, ondelete: vi.fn(), readonly: extra.readonly }, context: new Map([[PROMPT_HELP, help]]) });
 		return { onchange };
 	}
 
 	const chips = () => [...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => [c.textContent, c.getAttribute('data-kind')]);
 
-	it('shows each placeholder as a chip: input, step value, reserved, or red, the rest as plain text', () => {
-		const prompt = 'Fix {{ issue }} after {{steps.plan.answer}} for {{Customer Name}}, {{ghost}}, {{steps.gone.answer}} and {{item}}';
-		mount(prompt, { reserved: ['item', 'item_index'] });
+	it('shows each placeholder as a chip: input, step value, or red, the rest as plain text', () => {
+		const prompt = 'Fix {{ issue }} after {{steps.plan.answer}} for {{Customer Name}}, {{ghost}}, {{steps.gone.answer}} and {{item.title}}';
+		mount(prompt);
 		expect(screen.getByTestId('prompt-text').textContent).toBe(prompt);
 		expect(chips()).toEqual([
 			['{{ issue }}', 'input'],
@@ -168,10 +168,10 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 			['{{Customer Name}}', 'invalid'],
 			['{{ghost}}', 'unknown'],
 			['{{steps.gone.answer}}', 'unknown'],
-			['{{item}}', 'reserved']
+			['{{item.title}}', 'invalid']
 		]);
 		const kinds = [...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.className.split(' ').find((x) => ['input', 'value', 'bad'].includes(x)));
-		expect(kinds).toEqual(['input', 'value', 'bad', 'bad', 'bad', 'value']);
+		expect(kinds).toEqual(['input', 'value', 'bad', 'bad', 'bad', 'bad']);
 		expect(source).toMatch(/\.chip\.bad \{[^}]*color: var\(--red\);/);
 		expect(source).toMatch(/\.chip\.input \{[^}]*var\(--wf-input, var\(--tone-green\)\)/);
 		// A valid name no input declares could not be created: the cap.

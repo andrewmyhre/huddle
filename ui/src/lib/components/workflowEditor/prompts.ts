@@ -9,13 +9,13 @@ import { modeOf, UNTITLED, type Flow, type OutputType } from './flow';
  * carriage return, space; not NBSP) allowed inside the braces. A token is one of:
  * - `input`: a declared input of this workflow;
  * - `step`: a value of an earlier step (`steps.<slug>...`) the editor can see;
- * - `reserved`: a value the engine gives that is not an input (`item`, `item_index`, `item.<field>` in a for-each's
- *   workflow), never created as an input;
  * - `new`: a valid input name (`[a-z][a-z0-9_]*`, at most 40) no input declares yet: committing the prompt creates it;
  * - `unknown`: a `steps.` path the editor can't see, or a valid name that could not be created (the 20-input cap);
- * - `invalid`: anything else, such as `{{Customer Name}}` or `{{2x}}`, which the engine leaves as written.
+ * - `invalid`: anything else, such as `{{Customer Name}}`, `{{2x}}` or `{{item.title}}`, which the engine leaves as written.
+ * Only `steps.` paths are reserved. `item` and `item_index` are ordinary names: the engine fills in declared inputs only,
+ * and a parent's for-each passes its item through its input map to one of this workflow's own inputs (IMM-3200).
  */
-export type PlaceholderKind = 'input' | 'step' | 'reserved' | 'new' | 'unknown' | 'invalid';
+export type PlaceholderKind = 'input' | 'step' | 'new' | 'unknown' | 'invalid';
 
 export type PromptPart = { text: string } | { raw: string; token: string; start: number; end: number };
 
@@ -43,21 +43,9 @@ export function parsePrompt(text: string): PromptPart[] {
 	return out;
 }
 
-/** IMM-3200: the names the engine gives a for-each's workflow (opened from a parent): never made inputs. */
-export const FOR_EACH_RESERVED = ['item', 'item_index'];
-
-/** Whether a token is reserved: a `steps.` path, or the for-each item names in `reserved` (with `item.<field>`). */
-export function isReserved(token: string, reserved: Iterable<string>): boolean {
-	if (token.startsWith('steps.')) return true;
-	const set = new Set(reserved);
-	return set.has(token) || (set.has('item') && token.startsWith('item.'));
-}
-
 export interface PromptScope {
 	/** The declared input names. */
 	inputs: Iterable<string>;
-	/** The for-each item names, when the workflow is a for-each's (IMM-3200). */
-	reserved: Iterable<string>;
 	/** The values the step can see: a `steps.` token is a step value when it is one of these or inside one. */
 	values: ValueOption[];
 }
@@ -69,7 +57,6 @@ export function classify(token: string, scope: PromptScope): PlaceholderKind {
 		const known = scope.values.some((v) => v.source === 'step' && (token === v.path || token.startsWith(`${v.path}.`)));
 		return known ? 'step' : 'unknown';
 	}
-	if (isReserved(token, scope.reserved)) return 'reserved';
 	if (isInputName(token)) return 'new';
 	return 'invalid';
 }
@@ -95,15 +82,15 @@ export function replaceToken(text: string, from: string, to: string): string {
 }
 
 /**
- * IMM-3200: the inputs once a committed prompt is taken in: each valid name it writes that no input declares and that
- * is not reserved is added, in the order the prompt first writes it, required, its label from its name, while there is
+ * IMM-3200: the inputs once a committed prompt is taken in: each valid name it writes that no input declares is added
+ * (a `steps.` path is never a valid name), in the order the prompt first writes it, required, its label from its name, while there is
  * room under the 20-input cap. The same list when nothing is added.
  */
-export function withPromptInputs(inputs: InputDraft[], prompt: string, reserved: Iterable<string>): InputDraft[] {
+export function withPromptInputs(inputs: InputDraft[], prompt: string): InputDraft[] {
 	const have = new Set(inputs.map((i) => i.name));
 	const add: InputDraft[] = [];
 	for (const p of parsePrompt(prompt)) {
-		if (!('raw' in p) || !isInputName(p.token) || have.has(p.token) || isReserved(p.token, reserved)) continue;
+		if (!('raw' in p) || !isInputName(p.token) || have.has(p.token)) continue;
 		if (inputs.length + add.length >= MAX_INPUTS) break;
 		have.add(p.token);
 		add.push({ ...newInput(), name: p.token, label: labelFromName(p.token) });
@@ -154,11 +141,10 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 
 /**
  * IMM-3200: what the page gives each step card through Svelte context (the graph between them is left alone): the
- * values a step's prompt may use, and the reserved for-each item names. Functions, so a card reads the latest flow.
+ * values a step's prompt may use. A function, so a card reads the latest flow.
  */
 export interface PromptHelp {
 	values(stepId: string): ValueOption[];
-	reserved(): string[];
 }
 
 export const PROMPT_HELP = Symbol('IMM-3200 prompt help');
