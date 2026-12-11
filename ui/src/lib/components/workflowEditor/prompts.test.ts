@@ -100,4 +100,16 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		// In a parallel group the sibling runs at the same time.
 		expect(stepValues(flow, 'h', []).map((v) => v.path)).not.toContain('steps.side.answer');
 	});
+
+	it('offers a for-each row above the step as a step with its counts, not one below (IMM-3200)', () => {
+		const st = (id: string, title: string): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }] });
+		const each = (id: string, name: string): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId: 'a', fieldId: 'a-f', concurrency: 1, workflowId: null, inputMap: {}, name: ` ${name} ` } });
+		const flow: Flow = { rows: [{ id: 'r1', steps: [st('a', 'Plan')] }, each('fe', 'Each issue'), { id: 'r3', steps: [st('b', 'Sum')] }, each('fe2', 'After')] };
+		const values = stepValues(flow, 'b', []);
+		const counts = ['count', 'finished', 'failed', 'skipped'].map((c) => `steps.each_issue.output.${c}`);
+		expect(values.map((v) => v.path)).toEqual(['steps.plan.answer', 'steps.plan.output.ids', 'steps.each_issue.answer', ...counts]);
+		expect(values.filter((v) => v.path.startsWith('steps.each_issue.output.')).every((v) => v.group === 'Each issue' && v.type === 'number')).toBe(true);
+		expect(classify('steps.each_issue.output.count', { inputs: [], values })).toBe('step');
+		expect(classify('steps.after.output.count', { inputs: [], values })).toBe('unknown');
+	});
 });

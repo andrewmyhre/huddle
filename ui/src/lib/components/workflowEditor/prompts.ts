@@ -105,13 +105,19 @@ const SERVER_TYPE = { text: 'text', number: 'number', list: 'text_list' } as con
  * (`availableValues`): the inputs, then the steps that run before it in flow order (the rows above it, and in a
  * sequential group or a repeat the steps to its left), each with its answer and its outcomes' fields. A step whose
  * name another step shares is left out there, as its path would be ambiguous. `savedName` gives a field's stored name
- * when it has one; else the name it will be saved under.
+ * when it has one; else the name it will be saved under. A for-each row has no steps of its own but is a real
+ * `for_each` step on the server, under its name as saved, with its counts (IMM-3200).
  */
 export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], savedName: (fieldId: string) => string | undefined = () => undefined): ValueOption[] {
-	const all: { id: string; name: string; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType] }[] }[] = [];
+	const all: { id: string; name: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType] }[] }[] = [];
 	const before: string[] = [];
 	let found = false;
 	for (const r of flow.rows) {
+		if (r.forEach) {
+			all.push({ id: r.id, name: r.forEach.name.trim(), kind: 'for_each', output_fields: [] });
+			if (!found) before.push(r.id);
+			continue;
+		}
 		const at = r.steps.findIndex((s) => s.id === stepId);
 		if (at >= 0) {
 			// Beside it in a parallel group runs at the same time: not before.
