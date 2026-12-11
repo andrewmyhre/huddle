@@ -260,7 +260,7 @@ func TestInfraKillRelaunchKeepsAuto(t *testing.T) {
 			rig.waitHarnessGone(t, c.ID)
 			rig.endReasonInStore(t, c.ID, reason)
 			rig.send(t, c.ID, "run pwd")
-			rig.waitPending(t, c.ID)
+			rig.waitTurns(t, c.ID, 2)
 			if got := rig.get(t, c.ID).Body.Conversation.PermissionMode; got != PermissionModeAuto {
 				t.Fatalf("mode after a relaunch following %q = %q, want auto", reason, got)
 			}
