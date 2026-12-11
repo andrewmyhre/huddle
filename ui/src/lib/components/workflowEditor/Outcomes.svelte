@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { getContext, onMount, tick } from 'svelte';
 	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType } from './flow';
+	import { NAMING, type Naming, type Unnamed } from './history';
 
 	/**
 	 * A step's outputs as outcomes (IMM-3196): one section joined to the step card's bottom edge, as wide as the card,
@@ -23,7 +24,8 @@
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
-		onchange: (outcomes: Outcome[]) => void;
+		/** IMM-3201: `unnamed` marks an add not yet named, or its undoing, so the page keeps the add and its name as one undo entry. */
+		onchange: (outcomes: Outcome[], unnamed?: Unnamed) => void;
 		/** Fan out over a list field: a for-each after the step (IMM-3184). */
 		onforeach?: (fieldId: string) => void;
 		/** For reading only (IMM-3189): names as text, no toolbars, no ghosts. */
@@ -64,15 +66,48 @@
 	const labelOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
 	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
 
-	/** Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196), unless it is a saved answer (IMM-3197). */
-	const change = (next: Outcome[]) => onchange(tidyOutcomes(next));
-	const mapFields = (fn: (fields: OutputFieldDraft[]) => OutputFieldDraft[]) => outcomes.map((o) => ({ ...o, fields: fn(o.fields) }));
-	const withoutField = (id: string) => mapFields((fs) => fs.filter((f) => f.id !== id));
-	const withoutOutcome = (id: string) => outcomes.filter((o) => o.id !== id);
-	const findField = (id: string) => outcomes.flatMap((o) => o.fields).find((f) => f.id === id);
+	/** IMM-3201: the page's registry of the name in progress, and whether a change of this component's own is being sent. */
+	const naming = getContext<Naming | undefined>(NAMING);
+	let sending = false;
+
+	/**
+	 * Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196), unless it is a saved answer (IMM-3197).
+	 * IMM-3201: returns the outcomes sent, so a change made right after one (a name finished first) builds on it.
+	 */
+	function change(next: Outcome[], unnamed?: Unnamed): Outcome[] {
+		const tidy = tidyOutcomes(next);
+		sending = true;
+		try {
+			if (unnamed) onchange(tidy, unnamed);
+			else onchange(tidy);
+		} finally {
+			sending = false;
+		}
+		return tidy;
+	}
+	const mapFields = (fn: (fields: OutputFieldDraft[]) => OutputFieldDraft[], from = outcomes) => from.map((o) => ({ ...o, fields: fn(o.fields) }));
+	const withoutField = (id: string, from = outcomes) => mapFields((fs) => fs.filter((f) => f.id !== id), from);
+	const withoutOutcome = (id: string, from = outcomes) => from.filter((o) => o.id !== id);
+	const findField = (id: string, from = outcomes) => from.flatMap((o) => o.fields).find((f) => f.id === id);
+	/** IMM-3201: a field or outcome added and not yet named: changes to it are part of its add. */
+	const blank = (id: string, from = outcomes) => findField(id, from)?.label === '' || from.find((o) => o.id === id)?.label === '';
+
+	/**
+	 * IMM-3201: while an added field or outcome is named, the page may ask for its name to be finished before another
+	 * edit (a drag, a step deleted, a menu action), so the add and its name are one undo entry before that edit. A change
+	 * this component sends itself is not another edit: it finishes its own name first where it must.
+	 */
+	$effect(() => {
+		if (!naming || readonly || editing === null || !blank(editing.id)) return;
+		return naming.hold(() => {
+			if (!sending) commit(true);
+		});
+	});
 
 	async function edit(kind: Editing['kind'], id: string, label: string) {
 		if (readonly) return;
+		// IMM-3201: a name being edited elsewhere in the outputs is finished first, not left behind half done.
+		if (editing && !isEditing(kind, id)) commit(true);
 		draft = label;
 		clash = '';
 		editing = { kind, id };
@@ -83,16 +118,19 @@
 
 	/** Add a field to an outcome (null: the last) and start naming it. */
 	export async function addField(outcomeId: string | null = null) {
+		// IMM-3201: a name being edited is committed first, so it is its own undo entry, not part of this add.
+		const base = commit(true);
 		const f = newField();
-		change(withField(outcomes, outcomeId, f));
+		change(withField(base, outcomeId, f), 'add');
 		await tick();
 		await edit('field', f.id, '');
 	}
 
 	/** Add an outcome (the implicit one becomes Done) and start naming it. */
 	export async function addOutcome() {
+		const base = commit(true);
 		const o = newOutcome();
-		change(withOutcome(outcomes, o));
+		change(withOutcome(base, o), 'add');
 		await tick();
 		await edit('outcome', o.id, '');
 	}
@@ -110,43 +148,47 @@
 		return outcomes.some((o) => o.id !== id && same(o.label, label)) ? 'Another outcome of this step is called that' : '';
 	}
 
-	function commit(leaving = false) {
-		if (editing === null) return;
+	/** Saves the name being edited (`leaving`: cancels it when refused). IMM-3201: returns the outcomes after it. */
+	function commit(leaving = false): Outcome[] {
+		if (editing === null) return outcomes;
 		const { kind, id } = editing;
 		const label = draft.trim();
 		clash = taken(kind, id, label);
-		if (clash) {
-			if (leaving) cancel();
-			return;
-		}
+		if (clash) return leaving ? cancel() : outcomes;
 		editing = null;
 		if (kind === 'field') {
 			const f = findField(id);
-			if (!f) return;
+			if (!f) return outcomes;
 			// A field that never got a name is dropped; a named one keeps its name when emptied.
-			if (label === '') {
-				if (f.label === '') change(withoutField(id));
-				return;
-			}
-			if (label !== f.label) change(mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, label } : x))));
-			return;
+			if (label === '') return f.label === '' ? change(withoutField(id), 'drop') : outcomes;
+			return label !== f.label ? change(mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, label } : x)))) : outcomes;
 		}
 		const o = outcomes.find((x) => x.id === id);
-		if (!o) return;
-		if (label === '') {
-			if (o.label === '') change(withoutOutcome(id));
-			return;
-		}
-		if (label !== o.label) change(outcomes.map((x) => (x.id === id ? { ...x, label } : x)));
+		if (!o) return outcomes;
+		if (label === '') return o.label === '' ? change(withoutOutcome(id), 'drop') : outcomes;
+		return label !== o.label ? change(outcomes.map((x) => (x.id === id ? { ...x, label } : x))) : outcomes;
 	}
 
-	function cancel() {
-		if (editing === null) return;
+	/** Drops the edit (and the item, if it never got a name). IMM-3201: returns the outcomes after it. */
+	function cancel(): Outcome[] {
+		if (editing === null) return outcomes;
 		const { kind, id } = editing;
 		editing = null;
 		clash = '';
-		if (kind === 'field' && findField(id)?.label === '') change(withoutField(id));
-		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') change(withoutOutcome(id));
+		if (kind === 'field' && findField(id)?.label === '') return change(withoutField(id), 'drop');
+		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') return change(withoutOutcome(id), 'drop');
+		return outcomes;
+	}
+
+	/**
+	 * IMM-3201: removes a field or outcome. The one being named is cancelled first; a name in progress on another is
+	 * finished first, as its own edit, and the removal builds on what that left.
+	 */
+	function remove(kind: Editing['kind'], id: string) {
+		const base = isEditing(kind, id) ? cancel() : commit(true);
+		const present = kind === 'field' ? findField(id, base) !== undefined : base.some((o) => o.id === id);
+		if (!present) return;
+		change(kind === 'field' ? withoutField(id, base) : withoutOutcome(id, base), blank(id, base) ? 'drop' : undefined);
 	}
 
 	function key(e: KeyboardEvent) {
@@ -168,7 +210,13 @@
 	});
 
 	function retype(id: string, type: OutputType) {
-		change(mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f))));
+		// IMM-3201: retyping the field being named is part of its add; retyping another finishes that name first.
+		const base = editing && editing.id !== id ? commit(true) : outcomes;
+		if (findField(id, base) === undefined) return;
+		change(
+			mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f)), base),
+			blank(id, base) ? 'add' : undefined
+		);
 	}
 </script>
 
@@ -191,7 +239,7 @@
 					{/if}
 					{#if !readonly}
 						<span class="head-tools">
-							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove outcome {outcomeName(o)}" onclick={() => change(withoutOutcome(o.id))}>
+							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove outcome {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
 								<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 							</button>
 						</span>
@@ -221,7 +269,7 @@
 									{#if f.type === 'list' && o.label === null && onforeach}
 										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
 									{/if}
-									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => change(withoutField(f.id))}>
+									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => remove('field', f.id)}>
 										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 									</button>
 								</div>

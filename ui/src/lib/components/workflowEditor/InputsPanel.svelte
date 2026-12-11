@@ -30,8 +30,9 @@
 </script>
 
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { getContext, tick, untrack } from 'svelte';
 	import { autosize } from './autosize';
+	import { NAMING, type Naming, type Unnamed } from './history';
 	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUT_LABEL, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
 
 	/**
@@ -61,8 +62,11 @@
 		placeholders?: Set<string>;
 		/** IMM-3199: a short hint shown under the inputs, such as a parent's for-each to update after a rename. */
 		note?: string;
-		/** The whole new list; `rename` when a named input took a new name, so the page rewrites the prompts. */
-		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }) => void;
+		/**
+		 * The whole new list; `rename` when a named input took a new name, so the page rewrites the prompts. IMM-3201:
+		 * `unnamed` marks an input added and not yet named, or its undoing, so the add and its name are one undo entry.
+		 */
+		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }, unnamed?: Unnamed) => void;
 		readonly?: boolean;
 		collapsible?: boolean;
 	} = $props();
@@ -98,6 +102,10 @@
 
 	async function edit(part: Part, i: InputDraft) {
 		if (readonly) return;
+		// IMM-3201: the Label and Description buttons keep focus: what was being edited is finished first, not left half done.
+		if (editing && !isEditing(part, i.id)) commit(true);
+		if (!inputs.some((x) => x.id === i.id)) return;
+		i = inputs.find((x) => x.id === i.id)!;
 		draft = part === 'name' ? i.name : part === 'label' ? labelOf(i) : i.description;
 		clash = '';
 		selected = i.id;
@@ -112,14 +120,61 @@
 	export async function addInput() {
 		if (readonly || full) return;
 		collapsed = false;
+		// IMM-3201: a name being edited is committed first, so it is its own undo entry, not part of this add.
+		commit(true);
 		const i = newInput();
-		onchange([...inputs, i]);
+		send([...inputs, i], 'add');
 		await tick();
 		await edit('name', i);
 	}
 
 	const without = (id: string) => inputs.filter((i) => i.id !== id);
 	const update = (id: string, change: Partial<InputDraft>) => inputs.map((i) => (i.id === id ? { ...i, ...change } : i));
+	/** IMM-3201: an input added and not yet named: changes to it are part of its add. */
+	const blank = (id: string) => inputs.find((i) => i.id === id)?.name === '';
+	/** IMM-3201: the page's registry of the name in progress, and whether a change of this panel's own is being sent. */
+	const naming = getContext<Naming | undefined>(NAMING);
+	let sending = false;
+
+	/** IMM-3201: every change goes through here; `unnamed` marks it as part of an unnamed input's add. */
+	function send(next: InputDraft[], unnamed?: Unnamed, rename?: { from: string; to: string }) {
+		sending = true;
+		try {
+			if (unnamed) onchange(next, rename, unnamed);
+			else if (rename) onchange(next, rename);
+			else onchange(next);
+		} finally {
+			sending = false;
+		}
+	}
+
+	/**
+	 * IMM-3201: while an added input is named, the page may ask for its name to be finished before another edit (a step
+	 * dragged or deleted, a group's mode changed), so the add and its name are one undo entry before that edit. A change
+	 * the panel sends itself is not another edit: it finishes its own name first where it must.
+	 */
+	$effect(() => {
+		if (!naming || readonly || editing === null || editing.part !== 'name' || !blank(editing.id)) return;
+		return naming.hold(() => {
+			if (!sending) commit(true);
+		});
+	});
+
+	/** IMM-3201: Required on an input: part of the add of the one being named; on another, its name in progress is finished first. */
+	function toggleRequired(id: string) {
+		if (editing && editing.id !== id) commit(true);
+		const cur = inputs.find((i) => i.id === id);
+		if (!cur) return;
+		send(update(id, { required: !cur.required }), blank(id) ? 'add' : undefined);
+	}
+
+	/** IMM-3201: removes an input. The one being edited is cancelled first (dropped if unnamed); another's name in progress is finished first. */
+	function remove(id: string) {
+		if (editing?.id === id) cancel();
+		else commit(true);
+		if (!inputs.some((i) => i.id === id)) return;
+		send(without(id), blank(id) ? 'drop' : undefined);
+	}
 
 	function commit(leaving = false) {
 		if (editing === null) return;
@@ -139,24 +194,24 @@
 			editing = null;
 			// One that never got a name is dropped; a named one keeps its name when emptied.
 			if (name === '') {
-				if (cur.name === '') onchange(without(id));
+				if (cur.name === '') send(without(id), 'drop');
 				return;
 			}
 			if (name === cur.name) return;
 			// The label follows the name until it is set to something else.
 			const label = cur.label.trim() === '' || cur.label === labelFromName(cur.name) ? labelFromName(name) : cur.label;
-			onchange(update(id, { name, label }), cur.name === '' ? undefined : { from: cur.name, to: name });
+			send(update(id, { name, label }), undefined, cur.name === '' ? undefined : { from: cur.name, to: name });
 			return;
 		}
 		editing = null;
 		if (part === 'label') {
 			// An emptied label is the name's again: the server needs one.
 			const label = draft.trim().slice(0, MAX_INPUT_LABEL) || labelFromName(cur.name);
-			if (label !== cur.label) onchange(update(id, { label }));
+			if (label !== cur.label) send(update(id, { label }));
 			return;
 		}
 		const description = draft.replace(/\s+$/, '').slice(0, MAX_INPUT_DESCRIPTION);
-		if (description !== cur.description) onchange(update(id, { description }));
+		if (description !== cur.description) send(update(id, { description }));
 	}
 
 	function cancel() {
@@ -164,7 +219,7 @@
 		const { part, id } = editing;
 		editing = null;
 		clash = '';
-		if (part === 'name' && inputs.find((i) => i.id === id)?.name === '') onchange(without(id));
+		if (part === 'name' && inputs.find((i) => i.id === id)?.name === '') send(without(id), 'drop');
 	}
 
 	function key(e: KeyboardEvent) {
@@ -243,9 +298,9 @@
 						{#if !readonly}
 							<div class="tools" role="toolbar" aria-label="Input {nameOf(i)}">
 								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit label of {nameOf(i)}" onclick={() => edit('label', i)}>Label</button>
-								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required: {nameOf(i)}" onclick={() => onchange(update(i.id, { required: !i.required }))}>Required</button>
+								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required: {nameOf(i)}" onclick={() => toggleRequired(i.id)}>Required</button>
 								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit description of {nameOf(i)}" onclick={() => edit('description', i)}>Description</button>
-								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => onchange(without(i.id))}>
+								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => remove(i.id)}>
 									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 								</button>
 							</div>

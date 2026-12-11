@@ -191,11 +191,10 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(screen.queryByRole('note')).toBeNull();
 	});
 
-	it('saves an edit a moment later and says so', async () => {
+	it('saves an edit at once and says so (IMM-3201)', async () => {
 		const api = graph([step('a', 'Plan', 0)]);
 		render(Page);
 		await rename('Plan', 'Plan it');
-		expect(api.steps.patch).not.toHaveBeenCalled();
 		await waitFor(() => expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' }), { timeout: 2000 });
 		expect((await screen.findByTestId('save-status')).textContent).toContain('Saved');
 	});
@@ -218,12 +217,22 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.create).toHaveBeenCalledTimes(2);
 	});
 
-	it('saves at once when the window loses focus', async () => {
+	it('saves each committed change at once, with no timer, and not while typing (IMM-3201)', async () => {
 		const api = graph([step('a', 'Plan', 0)]);
 		render(Page);
-		await rename('Plan', 'Plan it');
-		await fireEvent.blur(window);
-		expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' });
+		await screen.findByRole('button', { name: 'Edit title: Plan' });
+		vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+		try {
+			await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Plan' }));
+			const input = screen.getByRole('textbox', { name: 'Step title' });
+			await fireEvent.input(input, { target: { value: 'Plan it' } });
+			expect(api.steps.patch).not.toHaveBeenCalled();
+			await fireEvent.keyDown(input, { key: 'Enter' });
+			expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' });
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('shows a failed save with Retry', async () => {
@@ -234,7 +243,7 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		await fireEvent.blur(window);
 		const status = await screen.findByTestId('save-status');
 		await waitFor(() => expect(status.textContent).toContain('A step with that name already exists in this workflow.'));
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(status.textContent).toContain('Saved'));
 		expect(api.steps.patch).toHaveBeenCalledTimes(2);
 	});
@@ -293,9 +302,10 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		await fireEvent.keyDown(fieldName, { key: 'Enter' });
 		await fireEvent.blur(window);
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
-		// Answers first, then the fields naming them.
+		// Answers first, then the fields naming them; then, saved at once on its own (IMM-3201), the new field.
 		expect(server.calls.map((c) => [c[0], Object.keys(c[2] as object)])).toEqual([
 			['patch', ['answers']],
+			['patch', ['output_fields']],
 			['patch', ['output_fields']]
 		]);
 		const held = server.state().steps[0];
@@ -546,9 +556,15 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 			return e.defaultPrevented;
 		};
 		expect(leave()).toBe(false);
-		// Waiting to save: leaving asks (and starts the save).
+		// Being saved: leaving asks.
+		let landed = () => {};
+		api.steps.patch.mockImplementationOnce(async (id: string, body: object) => {
+			await new Promise<void>((r) => (landed = r));
+			return { ...step('a', 'Plan', 0), ...body } as WorkflowStep;
+		});
 		await rename('Plan', 'Plan it');
 		expect(leave()).toBe(true);
+		landed();
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
 		expect(api.steps.patch).toHaveBeenCalledWith('a', { name: 'Plan it' });
 		expect(leave()).toBe(false);
@@ -561,7 +577,7 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		api.steps.patch.mockRejectedValueOnce(new ApiError(500, 'PATCH'));
 		await rename('plan it', 'Build it');
 		await fireEvent.blur(window);
-		await waitFor(() => expect(within(screen.getByTestId('save-status')).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
 		expect(leave()).toBe(true);
 	});
 });
@@ -585,11 +601,27 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 	function setup(all: Workflow[] = [flow, fix]) {
 		const server = workflowStepsServer([step('a', 'Find issues', 0, { output_fields: [items] })], [], [], { workflows: [W, NEW] });
 		const steps = server.steps;
+		// IMM-3201: writes held until released (to act while one is in flight), and writes that fail, by kind.
+		let gate: Promise<void> | null = null;
+		const failing: Record<string, number> = { 'step create': 0, 'step patch': 0 };
 		const write = (what: string, fn: (...a: never[]) => Promise<unknown>) =>
 			(async (...a: never[]) => {
 				order.push(what);
+				if (gate) await gate;
+				if (failing[what] > 0) {
+					failing[what]--;
+					throw new ApiError(500, what === 'step create' ? 'POST' : 'PATCH');
+				}
 				return fn(...a);
 			}) as never;
+		const hold = () => {
+			let release = () => {};
+			gate = new Promise((r) => (release = r));
+			return () => {
+				gate = null;
+				release();
+			};
+		};
 		const tracked = { ...steps, create: write('step create', steps.create), patch: write('step patch', steps.patch) } as WorkflowStepsRegistry;
 		const childSteps = { list: vi.fn().mockResolvedValue([step('x2', 'Fix it', 1), step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
 		stepsMock.mockImplementation((_org, id) => (id === flow.id ? tracked : childSteps));
@@ -603,7 +635,7 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			})
 		};
 		registryMock.mockReturnValue(workflows as unknown as WorkflowsRegistry);
-		return { server, workflows };
+		return { server, workflows, failing, hold };
 	}
 
 	async function addForEach() {
@@ -646,10 +678,11 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 	});
 
 	it('does not create or navigate when the parent cannot be saved, and says why', async () => {
-		const { server, workflows } = setup();
+		const { workflows, failing } = setup();
+		// IMM-3201: the for-each's own save at once fails, and so does the one New workflow… makes first.
+		failing['step create'] = 2;
 		render(Page);
 		const container = await addForEach();
-		server.failNext(new ApiError(500, 'POST'));
 		await fireEvent.click(await within(container).findByRole('button', { name: 'New workflow…' }));
 		expect((await within(container).findByRole('alert')).textContent).toContain('The server refused that (500). Please try again.');
 		expect(workflows.create).not.toHaveBeenCalled();
@@ -671,11 +704,11 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 	});
 
 	it('says the new workflow was made when its link cannot be saved yet', async () => {
-		const { server, workflows } = setup();
+		const { workflows, failing } = setup();
 		const made = workflows.create.getMockImplementation()!;
 		workflows.create.mockImplementation(async (body) => {
-			// The second save, pointing the for-each at the new workflow, fails.
-			server.failNext(new ApiError(500, 'PATCH'));
+			// The second save, pointing the for-each at the new workflow, fails: at once and when tried again (IMM-3201).
+			failing['step patch'] = 2;
 			return made(body);
 		});
 		render(Page);
@@ -714,14 +747,16 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 		}
 
 		it('saves before following the parent link, then follows it', async () => {
-			const { server } = setup();
+			const { server, hold } = setup();
 			render(Page);
 			const link = await screen.findByRole('link', { name: 'Fix one issue' });
 			expect(link.getAttribute('href')).toBe(back);
+			const release = hold();
 			await renameFirst('Find them');
 			const n = nav(back);
 			guard()(n);
 			expect(n.cancel).toHaveBeenCalled();
+			release();
 			await waitFor(() => expect(gotoMock).toHaveBeenCalled());
 			expect(String(gotoMock.mock.calls[0][0])).toBe(`http://localhost${back}`);
 			expect(order).toEqual(['step patch', 'goto']);
@@ -729,13 +764,15 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 		});
 
 		it('saves before going Back in the browser, then goes back', async () => {
-			setup();
+			const { hold } = setup();
 			const go = vi.spyOn(history, 'go').mockImplementation(() => {});
 			render(Page);
+			const release = hold();
 			await renameFirst('Find them');
 			const n = nav(back, { type: 'popstate', delta: -1 });
 			guard()(n);
 			expect(n.cancel).toHaveBeenCalled();
+			release();
 			await waitFor(() => expect(go).toHaveBeenCalledWith(-1));
 			expect(order).toEqual(['step patch']);
 			expect(gotoMock).not.toHaveBeenCalled();
@@ -796,6 +833,8 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 				return {
 					...reg,
 					patch: (async (...a: Parameters<typeof patch>) => {
+						// IMM-3201: the save starts as the edit commits; the next edit comes once the page has drawn it.
+						await new Promise((r) => setTimeout(r, 0));
 						if (n++ < times) {
 							const next = `${name} ${n}`;
 							await fireEvent.click(screen.getByRole('button', { name: `Edit title: ${name}` }));
@@ -820,7 +859,7 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			expect(order.filter((o) => o === 'step patch').length).toBe(2);
 		});
 
-		it('says so when edits keep landing while saving (IMM-3191)', async () => {
+		it('waits while edits keep landing while saving, each saved, then moves (IMM-3201)', async () => {
 			setup();
 			editDuringSaves(5);
 			const ask = vi.fn((_message: string) => false);
@@ -828,9 +867,9 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			render(Page);
 			await renameFirst('Find them');
 			guard()(nav(back));
-			await screen.findByText(/You edited while saving; try again\./, { selector: '[role="alert"]' });
-			expect(ask.mock.calls[0][0]).toMatch(/^You edited while saving; try again\. Leave anyway/);
-			expect(gotoMock).not.toHaveBeenCalled();
+			await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+			expect(order.filter((o) => o === 'step patch').length).toBe(6);
+			expect(ask).not.toHaveBeenCalled();
 		});
 
 		it('lets a move through with nothing to save, and leaving the app to beforeunload', async () => {
@@ -959,7 +998,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
 		await fireEvent.blur(window);
 		const status = await screen.findByTestId('save-status');
-		await waitFor(() => expect(within(status).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
 		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
 		expect(server.state().steps[0].prompt).toContain('{{issue}}');
 		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'issue', to: 'ticket' }]);
@@ -972,7 +1011,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		const server = setup();
 		render(Page);
 		const status = await renameWithPromptFailing(server);
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(status.textContent).toContain('Saved'));
 		expect(server.state().steps[0].prompt).toBe(rewritten);
 		expect(localStorage.getItem(renameKey)).toBeNull();
@@ -1140,7 +1179,7 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		const status = await screen.findByTestId('save-status');
 		await waitFor(() => expect(status.textContent).toContain('The inputs were not saved.'));
 		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(true);
-		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(status.textContent).toContain('Saved'));
 		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false);
 	});
@@ -1204,5 +1243,872 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(within(side).queryByRole('toolbar')).toBeNull();
 		await fireEvent.blur(window);
 		expect(server.calls).toEqual([]);
+	});
+});
+
+describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const renameKey = `huddle.workflowEditor.renameJournal.${flow.id}`;
+	const A1 = '00000000-0000-4000-8000-0000000000a1';
+	const A2 = '00000000-0000-4000-8000-0000000000a2';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		narrow.current = false;
+	});
+
+	/** Plan then Build on the fake server, with the workflow's one input. */
+	function setup(steps: WorkflowStep[] = [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' }), step('b', 'Build', 1)], links: WorkflowStepLink[] = [link('l1', 'a', 'b')]) {
+		const server = workflowStepsServer(steps, links, [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return server;
+	}
+
+	const toolbar = () => screen.findByRole('group', { name: 'Editor' });
+	const button = (name: 'Undo' | 'Redo') => within(screen.getByRole('group', { name: 'Editor' })).getByRole('button', { name }) as HTMLButtonElement;
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	async function retitle(from: string, to: string) {
+		await fireEvent.click(await screen.findByRole('button', { name: `Edit title: ${from}` }));
+		const input = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(input, { target: { value: to } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+	}
+
+	it('undo saves the old value and redo the new; the buttons are disabled with nothing to do, a new change clears redo', async () => {
+		const server = setup();
+		render(Page);
+		const bar = await toolbar();
+		// Beside the inputs, above them.
+		expect(bar.closest('.side')?.querySelector('[data-testid="inputs-panel"]')).toBeTruthy();
+		expect(button('Undo').disabled).toBe(true);
+		expect(button('Redo').disabled).toBe(true);
+		expect(button('Undo').title).toBe('Undo (Ctrl+Z)');
+		expect(button('Redo').title).toBe('Redo (Ctrl+Y)');
+		// IMM-3201 review: the shortcuts are announced too.
+		expect(button('Undo').getAttribute('aria-keyshortcuts')).toBe('Control+Z Meta+Z');
+		expect(button('Redo').getAttribute('aria-keyshortcuts')).toBe('Control+Shift+Z Meta+Shift+Z Control+Y');
+		await retitle('Plan', 'Plan it');
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+		expect(button('Undo').disabled).toBe(false);
+		expect(button('Redo').disabled).toBe(true);
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan'));
+		await saved();
+		expect(screen.getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
+		expect(button('Undo').disabled).toBe(true);
+		expect(button('Redo').disabled).toBe(false);
+
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+		expect(button('Redo').disabled).toBe(true);
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan'));
+		await retitle('Build', 'Make');
+		await waitFor(() => expect(server.state().steps[1].name).toBe('Make'));
+		expect(button('Redo').disabled).toBe(true);
+		expect(button('Undo').disabled).toBe(false);
+	});
+
+	it('a prompt that creates {{customer}} saves at once; one undo takes back the prompt and the input, one redo puts both back (IMM-3201)', async () => {
+		const server = setup();
+		render(Page);
+		await toolbar();
+		const side = screen.getByTestId('inputs-panel');
+		const names = () => within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent);
+		const serverNames = () => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit prompt' }));
+		const area = screen.getByRole('combobox', { name: 'Step prompt' });
+		await fireEvent.input(area, { target: { value: 'Fix {{issue}} for {{customer}}' } });
+		await fireEvent.blur(area);
+		expect(names()).toEqual(['issue', 'customer']);
+		// Saved at once, no window blur: the inputs PATCH and the step write in the one save.
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue', 'customer']));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue']));
+		await saved();
+		expect(names()).toEqual(['issue']);
+		// One entry: nothing left to undo.
+		expect(button('Undo').disabled).toBe(true);
+
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue', 'customer']));
+		await saved();
+		expect(names()).toEqual(['issue', 'customer']);
+		expect(button('Redo').disabled).toBe(true);
+	});
+
+	it('the one-tap slug fix and the input it creates are one undo entry (IMM-3201)', async () => {
+		const server = setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}} for {{Customer Name}}' }), step('b', 'Build', 1)]);
+		render(Page);
+		await toolbar();
+		const serverNames = () => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Use {{customer_name}}' }));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer_name}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue', 'customer_name']));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{Customer Name}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue']));
+		expect(button('Undo').disabled).toBe(true);
+	});
+
+	it('undo of a delete re-creates the step with the settings the editor does not show, its answers’ conditions and its link', async () => {
+		const server = setup([
+			step('a', 'Plan', 0, {
+				prompt: 'Think',
+				skill: 'review',
+				profile: 'big',
+				memory_limit: '2Gi',
+				cpu_limit: '1',
+				answers: [
+					{ id: A1, label: 'Approved', condition: 'When the plan holds' },
+					{ id: A2, label: 'Rejected', condition: '' }
+				]
+			} as Partial<WorkflowStep>),
+			step('b', 'Build', 1)
+		]);
+		render(Page);
+		await toolbar();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Delete Plan' }));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Build']));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+		await saved();
+		const back = server.state().steps[0];
+		expect(back.id).not.toBe('a');
+		expect(back).toMatchObject({ prompt: 'Think', skill: 'review', profile: 'big', memory_limit: '2Gi', cpu_limit: '1' });
+		expect(back.answers!.map((a) => [a.label, a.condition])).toEqual([
+			['Approved', 'When the plan holds'],
+			['Rejected', '']
+		]);
+		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id])).toEqual([[back.id, 'b']]);
+
+		// Deleted again by redo and brought back again by undo: the same settings.
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Build']));
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+		await saved();
+		expect(server.state().steps[0]).toMatchObject({ skill: 'review', profile: 'big' });
+		expect(server.state().steps[0].answers!.map((a) => a.condition)).toEqual(['When the plan holds', '']);
+	});
+
+	it('a new step that takes a deleted step’s place is created plain; undoing back to the deleted one restores its settings', async () => {
+		const server = setup([step('a', 'Plan', 0), step('b', 'Build', 1, { skill: 'builder' } as Partial<WorkflowStep>)]);
+		render(Page);
+		await toolbar();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Delete Build' }));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(2));
+		await saved();
+		expect(server.state().steps[1].skill ?? '').toBe('');
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+		await saved();
+		expect(server.state().steps[1].skill).toBe('builder');
+	});
+
+	it('Ctrl or Cmd+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo; in a text field they are the browser’s', async () => {
+		const server = setup();
+		render(Page);
+		await toolbar();
+		await retitle('Plan', 'Plan it');
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(false);
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan'));
+		await fireEvent.keyDown(document.body, { key: 'Z', ctrlKey: true, shiftKey: true });
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+		await fireEvent.keyDown(document.body, { key: 'z', metaKey: true });
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan'));
+		await fireEvent.keyDown(document.body, { key: 'y', ctrlKey: true });
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+		await saved();
+
+		// Editing a title: Ctrl+Z is left to the text field.
+		const writes = server.calls.length;
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Plan it' }));
+		const input = screen.getByRole('textbox', { name: 'Step title' });
+		expect(await fireEvent.keyDown(input, { key: 'z', ctrlKey: true })).toBe(true);
+		expect(screen.getByRole('textbox', { name: 'Step title' })).toBe(input);
+		expect(server.calls.length).toBe(writes);
+		expect(button('Redo').disabled).toBe(true);
+
+		// IMM-3201 review: nor in a select, or while an input method composes.
+		await fireEvent.keyDown(input, { key: 'Escape' });
+		const select = document.createElement('select');
+		document.body.append(select);
+		expect(await fireEvent.keyDown(select, { key: 'z', ctrlKey: true })).toBe(true);
+		select.remove();
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true, isComposing: true })).toBe(true);
+		expect(server.calls.length).toBe(writes);
+		expect(button('Redo').disabled).toBe(true);
+	});
+
+	it('read-only has no toolbar and takes no shortcut', async () => {
+		const server = setup();
+		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')) } as unknown as WorkflowGroupsRegistry);
+		render(Page);
+		await screen.findByRole('note');
+		expect(screen.queryByRole('group', { name: 'Editor' })).toBeNull();
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
+		expect(await fireEvent.keyDown(document.body, { key: 'y', ctrlKey: true })).toBe(true);
+		expect(server.calls).toEqual([]);
+	});
+
+	it('on a phone the toolbar sits in the title bar beside the Inputs button', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		setup();
+		render(Page);
+		const bar = await toolbar();
+		expect(bar.closest('header')).toBeTruthy();
+		expect(within(bar.closest('header')!).getByRole('button', { name: 'Inputs (1)' })).toBeTruthy();
+	});
+
+	it('undo of an input rename restores the input and the prompts, journalled as the reverse rename', async () => {
+		const server = setup();
+		render(Page);
+		const side = await screen.findByRole('complementary', { name: 'Inputs' });
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		const textbox = within(side).getByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(textbox, { target: { value: 'ticket' } });
+		await fireEvent.keyDown(textbox, { key: 'Enter' });
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{ticket}}'));
+		await saved();
+		expect(localStorage.getItem(renameKey)).toBeNull();
+
+		// The undo's prompt write fails: the inputs are back to issue, the prompt still says ticket, the journal says so.
+		server.failNext(new ApiError(500, 'PATCH'), 'patch');
+		await fireEvent.click(button('Undo'));
+		const status = screen.getByTestId('save-status');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		// IMM-3201 review: the status text is the live region; Retry sits beside it, not in it.
+		expect(status.getAttribute('role')).toBe('status');
+		expect(within(status).queryByRole('button')).toBeNull();
+		expect(status.textContent).toContain('Please try again.');
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
+		expect(server.state().steps[0].prompt).toBe('Fix {{ticket}}');
+		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'ticket', to: 'issue' }]);
+		expect(within(side).getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await saved();
+		expect(server.state().steps[0].prompt).toBe('Fix {{issue}}');
+		expect(localStorage.getItem(renameKey)).toBeNull();
+
+		// Redo renames again, prompts too.
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{ticket}}'));
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
+	});
+
+	it('a held-back input edit that is not a rename does not say the renamed input waits (IMM-3199 review)', async () => {
+		const server = setup();
+		render(Page);
+		const side = await screen.findByRole('complementary', { name: 'Inputs' });
+		// A rename whose inputs land and whose prompt write fails: it stays journalled.
+		server.failNext(new ApiError(500, 'PATCH'), 'patch');
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		const textbox = within(side).getByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(textbox, { target: { value: 'ticket' } });
+		await fireEvent.keyDown(textbox, { key: 'Enter' });
+		const status = screen.getByTestId('save-status');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		// The steps pause on a problem, then an input edit that is no rename waits with them.
+		await retitle('Build', 'plan');
+		await waitFor(() => expect(status.textContent).toContain('Rename one to save.'));
+		await fireEvent.click(within(side).getByRole('button', { name: 'Required: ticket' }));
+		await waitFor(() => expect(status.textContent).toContain('Rename one to save.'));
+		expect(status.textContent).not.toContain('renamed input waits');
+	});
+
+	it('a change that changes nothing (a type set to the type it has) is neither kept nor saved (IMM-3201 review)', async () => {
+		const server = setup([step('a', 'Plan', 0, { output_fields: [{ name: 'summary', label: 'Summary', type: 'text', description: '' }] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
+		render(Page);
+		await toolbar();
+		const tools = await screen.findByRole('toolbar', { name: 'Field Summary' });
+		await fireEvent.click(within(tools).getByRole('button', { name: 'Text field' }));
+		expect(button('Undo').disabled).toBe(true);
+		expect(screen.getByTestId('save-status').textContent?.trim()).toBe('');
+		expect(server.calls).toEqual([]);
+		// A real change is kept.
+		await fireEvent.click(within(tools).getByRole('button', { name: 'Number field' }));
+		await waitFor(() => expect(server.state().steps[0].output_fields![0].type).toBe('number'));
+		expect(button('Undo').disabled).toBe(false);
+	});
+
+	it('undoing back to the start of a workflow that had no steps leaves it with none on the server; redo writes the step again (IMM-3201 review)', async () => {
+		const server = setup([], []);
+		render(Page);
+		await toolbar();
+		await retitle('First step', 'Plan');
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(2));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps).toEqual([]));
+		await saved();
+		// The placeholder is shown again, and not written.
+		expect(screen.getByRole('button', { name: 'Edit title: First step' })).toBeTruthy();
+		expect(server.state().steps).toEqual([]);
+
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps).toHaveLength(2));
+		await saved();
+		await fireEvent.click(button('Undo'));
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps).toEqual([]));
+		await saved();
+	});
+
+	describe('undo with saves in flight, failing, and of deletes (IMM-3201 review)', () => {
+		const W = '22222222-2222-4222-8222-222222222222';
+		const names = (server: ReturnType<typeof setup>) => server.state().steps.map((s) => s.name);
+		/** The links as names: `From [answer] > To`. */
+		const links = (server: ReturnType<typeof setup>) => {
+			const held = server.state();
+			const name = (id: string | null) => (id === null ? 'End' : held.steps.find((s) => s.id === id)!.name);
+			const answer = (id: string | null) => (id === null ? '' : ` [${held.steps.flatMap((s) => s.answers ?? []).find((a) => a.id === id)!.label}]`);
+			return held.links.map((l) => `${name(l.from_step_id)}${answer(l.answer_id)} > ${name(l.to_step_id)}`).sort();
+		};
+		/** The steps' writes, held while `hold()`'s release is not called: to act while a save is in flight. */
+		function gated(server: ReturnType<typeof setup>) {
+			let gate: Promise<void> | null = null;
+			const wrap = <F extends (...a: never[]) => Promise<unknown>>(fn: F) => (async (...a: Parameters<F>) => {
+				if (gate) await gate;
+				return fn(...a);
+			}) as unknown as F;
+			stepsMock.mockReturnValue({ ...server.steps, create: wrap(server.steps.create), patch: wrap(server.steps.patch), remove: wrap(server.steps.remove) } as WorkflowStepsRegistry);
+			return () => {
+				let release = () => {};
+				gate = new Promise((r) => (release = r));
+				return () => {
+					gate = null;
+					release();
+				};
+			};
+		}
+
+		it('undo while a save is running: the server ends as the undone flow', async () => {
+			const server = setup();
+			const hold = gated(server);
+			render(Page);
+			await toolbar();
+			const release = hold();
+			await retitle('Plan', 'Plan it');
+			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saving'));
+			await fireEvent.click(button('Undo'));
+			expect(screen.getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
+			release();
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Build']));
+			await saved();
+			expect(names(server)).toEqual(['Plan', 'Build']);
+			expect(button('Redo').disabled).toBe(false);
+		});
+
+		it('undo after a failed save, then Retry: the server ends as the undone flow', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			server.failNext(new ApiError(500, 'PATCH'), 'patch');
+			await retitle('Plan', 'Plan it');
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+			server.failNext(new ApiError(500, 'PATCH'), 'patch');
+			await retitle('Build', 'Make');
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+			expect(names(server)).toEqual(['Plan', 'Build']);
+
+			// Undo takes back Make; its save, of Plan it, fails too.
+			server.failNext(new ApiError(500, 'PATCH'), 'patch');
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+			expect(names(server)).toEqual(['Plan', 'Build']);
+			await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+			await saved();
+			expect(names(server)).toEqual(['Plan it', 'Build']);
+			expect(screen.getByRole('button', { name: 'Edit title: Plan it' })).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Edit title: Build' })).toBeTruthy();
+		});
+
+		it('two deletes are undone in order, each with its place and links', async () => {
+			const server = setup([step('a', 'Plan', 0), step('b', 'Build', 1), step('c', 'Ship', 2)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Delete Build' }));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Ship']));
+			await saved();
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Ship' }));
+			await waitFor(() => expect(names(server)).toEqual(['Plan']));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Ship']));
+			await saved();
+			expect(links(server)).toEqual(['Plan > Ship']);
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Build', 'Ship']));
+			await saved();
+			expect(links(server)).toEqual(['Build > Ship', 'Plan > Build']);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('deleting a Repeat’s last step and undoing it restores the step, its until and the loop', async () => {
+			const server = setup(
+				[step('a', 'Plan', 0), step('b', 'Review', 1, { answers: [{ id: A1, label: 'Done', condition: '' }, { id: A2, label: 'Try again', condition: '' }] } as Partial<WorkflowStep>), step('c', 'Ship', 2)],
+				[link('l1', 'a', 'b'), link('l2', 'b', 'b'), { ...link('l3', 'b', 'c'), answer_id: A1 }]
+			);
+			render(Page);
+			await toolbar();
+			expect(await screen.findByRole('listitem', { name: 'Repeat of 1 step until Done, then back to Review' })).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Review' }));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Ship']));
+			await saved();
+			expect(screen.queryByRole('listitem', { name: /^Repeat/ })).toBeNull();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Review', 'Ship']));
+			await saved();
+			const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until Done, then back to Review' });
+			const review = server.state().steps[1];
+			expect((within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement).selectedOptions[0].textContent).toBe('Done');
+			expect(review.answers!.map((a) => a.label)).toEqual(['Done', 'Try again']);
+			expect(links(server)).toEqual(['Plan > Review', 'Review > Review', 'Review [Done] > Ship']);
+		});
+
+		it('deleting a for-each’s list source and undoing it leaves the for-each resolving its list', async () => {
+			const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+			const server = setup(
+				[
+					step('a', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>),
+					step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: W, input_map: { item: '{{item}}' } } as Partial<WorkflowStep>),
+					step('c', 'Ship', 2)
+				],
+				[link('l1', 'a', 'fe'), link('l2', 'fe', 'c')]
+			);
+			render(Page);
+			await toolbar();
+			expect(await screen.findByRole('listitem', { name: 'For each item of Items' })).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Find' }));
+			// Its list gone, the for-each holds the save back: nothing is written.
+			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('“For each Items” has lost its list.'));
+			expect(screen.getByRole('listitem', { name: 'For each item of a missing list' })).toBeTruthy();
+			expect(server.calls).toEqual([]);
+
+			// Undo brings the step back (re-created from its kept record, as any undone delete is) and the list with it.
+			await fireEvent.click(button('Undo'));
+			await saved();
+			expect(screen.getByRole('listitem', { name: 'For each item of Items' })).toBeTruthy();
+			const find = server.state().steps.find((s) => s.name === 'Find')!;
+			expect(find.output_fields!.map((f) => f.name)).toEqual(['items']);
+			expect(server.state().steps.find((s) => s.kind === 'for_each')).toMatchObject({ list_path: 'steps.find.output.items', call_workflow_id: W });
+			expect(links(server)).toEqual(['Find > For each Items', 'For each Items > Ship']);
+		});
+	});
+
+	describe('an item added and then named is one undo entry (IMM-3201 review)', () => {
+		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
+		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
+		const answers = (server: ReturnType<typeof setup>) => (server.state().steps[0].answers ?? []).map((a) => a.label);
+		const fieldLabels = (server: ReturnType<typeof setup>) => (server.state().steps[0].output_fields ?? []).map((f) => f.label);
+		const inputNames = (server: ReturnType<typeof setup>) => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+
+		it('an outcome: one undo takes the add and its name away whole; cancelled, it leaves no entry', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+			await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Outcome name' }), { key: 'Escape' });
+			await saved();
+			expect(button('Undo').disabled).toBe(true);
+			expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+			await fireEvent.input(name, { target: { value: 'Approved' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(answers(server)).toContain('Approved'));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(answers(server)).toEqual([]));
+			await saved();
+			expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+			expect(screen.getByRole('button', { name: 'Edit field: Summary, Text' })).toBeTruthy();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('a field: one undo takes the add and its name away whole; cancelled, it leaves no entry', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
+			await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Field name' }), { key: 'Escape' });
+			expect(button('Undo').disabled).toBe(true);
+			expect(server.calls).toEqual([]);
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add a field to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Field name' });
+			await fireEvent.input(name, { target: { value: 'Risk' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary', 'Risk']));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await saved();
+			expect(screen.queryByRole('button', { name: /^Edit field: (Unnamed field|Risk)/ })).toBeNull();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('an input: one undo takes the add and its name away whole; cancelled, it leaves no entry', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.keyDown(within(side).getByRole('textbox', { name: 'Input name' }), { key: 'Escape' });
+			expect(button('Undo').disabled).toBe(true);
+
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			const name = within(side).getByRole('textbox', { name: 'Input name' });
+			await fireEvent.input(name, { target: { value: 'customer' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue', 'customer']));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue']));
+			await saved();
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('Undo pressed while a new outcome is named takes the add back and nothing else, leaving no blank', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await retitle('Plan', 'Plan it');
+			await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+			await saved();
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan it' }));
+			const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+			await fireEvent.input(name, { target: { value: 'Appr' } });
+			expect(button('Redo').disabled).toBe(true);
+			// The press keeps focus in the name, so it is neither committed nor cancelled before the undo.
+			expect(await fireEvent.pointerDown(button('Undo'))).toBe(false);
+			await fireEvent.click(button('Undo'));
+			await saved();
+			expect(screen.queryByRole('textbox', { name: 'Outcome name' })).toBeNull();
+			expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+			expect(answers(server)).toEqual([]);
+			// The retitle is still there, and still the one change to undo.
+			expect(server.state().steps[0].name).toBe('Plan it');
+			expect(button('Undo').disabled).toBe(false);
+			expect(button('Redo').disabled).toBe(true);
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps[0].name).toBe('Plan'));
+			expect(button('Undo').disabled).toBe(true);
+			// Outside naming, a press on Undo moves focus as any button does.
+			expect(await fireEvent.pointerDown(button('Redo'))).toBe(true);
+		});
+	});
+
+	describe('an edit while a new item is named finishes the name first (IMM-3201 review)', () => {
+		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
+		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
+		const answers = (server: ReturnType<typeof setup>) => (server.state().steps.find((s) => s.name === 'Plan')!.answers ?? []).map((a) => a.label);
+		const fieldLabels = (server: ReturnType<typeof setup>) => (server.state().steps.find((s) => s.name === 'Plan')!.output_fields ?? []).map((f) => f.label);
+		const inputNames = (server: ReturnType<typeof setup>) => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+		const status = () => screen.getByTestId('save-status').textContent ?? '';
+		/** The steps in a server step group (a group record is kept when emptied, so its members say whether there is one). */
+		const grouped = (server: ReturnType<typeof setup>) => server.state().steps.filter((s) => s.group_id).map((s) => s.name);
+		/** Nothing blank is left: no name being edited, no unnamed outcome, field or input, and saving is not paused. */
+		async function noBlank() {
+			await saved();
+			expect(screen.queryByRole('textbox', { name: /^(Outcome|Field|Input) name$/ })).toBeNull();
+			expect(screen.queryByRole('button', { name: /Unnamed (outcome|field|input)/ })).toBeNull();
+			expect(status()).not.toContain('Name every');
+		}
+
+		/** jsdom lays nothing out: each step's card is a 200 by 100 box, a row apart, in a 400 wide graph. */
+		function layout(top: Record<string, number>) {
+			return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+				const el = this as HTMLElement;
+				const id = el.dataset.stepId ?? el.querySelector<HTMLElement>('[data-step-id]')?.dataset.stepId;
+				const y = id !== undefined && !el.matches('ol') ? (top[id] ?? 0) : 0;
+				const [w, h] = el.matches('ol') ? [400, 600] : [200, 100];
+				return { left: 0, top: y, right: w, bottom: y + h, width: w, height: h, x: 0, y, toJSON: () => ({}) } as DOMRect;
+			});
+		}
+
+		/** Drags Build beside Plan, on its right: the two become a parallel group. The grip keeps focus where it is. */
+		async function dragBuildBesidePlan() {
+			const grip = screen.getByRole('button', { name: 'Drag Build to group or move it' });
+			expect(await fireEvent.pointerDown(grip, { clientX: 100, clientY: 250, pointerType: 'mouse', button: 0 })).toBe(false);
+			await fireEvent.pointerMove(window, { clientX: 230, clientY: 50, pointerType: 'mouse' });
+			await fireEvent.pointerUp(window, { clientX: 230, clientY: 50, pointerType: 'mouse' });
+			// The graph swallows the click that ends a drag until the next task: let it pass, as a person's next press would.
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		it('an outcome named after a drag began: the drag is one entry, the add and its name the one before it', async () => {
+			const server = withOutputs();
+			const rect = layout({ a: 0, b: 200 });
+			try {
+				render(Page);
+				await toolbar();
+				await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+				const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+				await fireEvent.input(name, { target: { value: 'Approved' } });
+				await dragBuildBesidePlan();
+				expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+				await waitFor(() => expect(grouped(server)).toEqual(['Plan', 'Build']));
+				await noBlank();
+				expect(answers(server)).toEqual(['Done', 'Approved']);
+
+				// One Undo takes the drag back and nothing else.
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(grouped(server)).toEqual([]));
+				await noBlank();
+				expect(screen.queryByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeNull();
+				expect(answers(server)).toEqual(['Done', 'Approved']);
+				expect(screen.getByRole('button', { name: 'Edit outcome: Approved' })).toBeTruthy();
+
+				// The next takes the outcome away whole: no blank one comes back.
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(answers(server)).toEqual([]));
+				await noBlank();
+				expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+				expect(fieldLabels(server)).toEqual(['Summary']);
+				expect(button('Undo').disabled).toBe(true);
+
+				// Redo puts them back in order.
+				await fireEvent.click(button('Redo'));
+				await waitFor(() => expect(answers(server)).toEqual(['Done', 'Approved']));
+				await fireEvent.click(button('Redo'));
+				await waitFor(() => expect(grouped(server)).toEqual(['Plan', 'Build']));
+				await noBlank();
+			} finally {
+				rect.mockRestore();
+			}
+		});
+
+		it('an outcome left unnamed when a drag began: the add is dropped, the drag is the one entry', async () => {
+			const server = withOutputs();
+			const rect = layout({ a: 0, b: 200 });
+			try {
+				render(Page);
+				await toolbar();
+				await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+				await screen.findByRole('textbox', { name: 'Outcome name' });
+				await dragBuildBesidePlan();
+				expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+				await waitFor(() => expect(grouped(server)).toEqual(['Plan', 'Build']));
+				await noBlank();
+				expect(answers(server)).toEqual([]);
+				expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(grouped(server)).toEqual([]));
+				await noBlank();
+				expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+				expect(answers(server)).toEqual([]);
+				expect(button('Undo').disabled).toBe(true);
+			} finally {
+				rect.mockRestore();
+			}
+		});
+
+		it('a field named after another step was deleted: the delete is one entry, the add and its name the one before it', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Field name' });
+			await fireEvent.input(name, { target: { value: 'Risk' } });
+			// Delete keeps focus in the name, so it does not blur it.
+			const del = screen.getByRole('button', { name: 'Delete Build' });
+			expect(await fireEvent.pointerDown(del)).toBe(false);
+			await fireEvent.click(del);
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+			await noBlank();
+			expect(fieldLabels(server)).toEqual(['Summary', 'Risk']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+			await noBlank();
+			expect(fieldLabels(server)).toEqual(['Summary', 'Risk']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await noBlank();
+			expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('an input named after a group’s mode changed: the mode is one entry, the add and its name the one before it', async () => {
+			const G = 'bbbbbbbb-0000-4000-8000-000000000001';
+			const inG = { group_id: G };
+			const server = workflowStepsServer(
+				[step('a', 'Plan', 0), step('b', 'Build', 1, inG), step('c', 'Docs', 2, inG), step('j', 'Join: Group 1', 3, { kind: 'join', prompt: '' })],
+				[link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j')],
+				[{ id: G, label: 'Group 1', color: 'gray' } as never],
+				{ workflow: declared }
+			);
+			stepsMock.mockReturnValue(server.steps);
+			linksMock.mockReturnValue(server.links);
+			groupsMock.mockReturnValue(server.groups);
+			registryMock.mockReturnValue(server.workflow);
+			render(Page);
+			await toolbar();
+			const group = await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' });
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.input(within(side).getByRole('textbox', { name: 'Input name' }), { target: { value: 'customer' } });
+			await fireEvent.click(within(group).getByRole('button', { name: 'Sequential' }));
+			expect(await screen.findByRole('listitem', { name: 'Sequential group of 2 steps' })).toBeTruthy();
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue', 'customer']));
+			await noBlank();
+
+			await fireEvent.click(button('Undo'));
+			expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue', 'customer']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue']));
+			await noBlank();
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+			expect(screen.getByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('an input left unnamed when another step was deleted: the add is dropped, the delete is the one entry', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Build' }));
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue']);
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+			await noBlank();
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('removing another field of the step while an outcome is named: two entries, each undone whole', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+			await fireEvent.input(await screen.findByRole('textbox', { name: 'Outcome name' }), { target: { value: 'Approved' } });
+			const remove = screen.getByRole('button', { name: 'Remove field Summary' });
+			expect(await fireEvent.pointerDown(remove)).toBe(false);
+			await fireEvent.click(remove);
+			await waitFor(() => expect(fieldLabels(server)).toEqual([]));
+			await noBlank();
+			expect(answers(server)).toEqual(['Done', 'Approved']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await noBlank();
+			expect(answers(server)).toEqual(['Done', 'Approved']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(answers(server)).toEqual([]));
+			await noBlank();
+			expect(screen.getByRole('button', { name: 'Edit field: Summary, Text' })).toBeTruthy();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('retyping the field being named is part of its add: still one entry with its name', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Field name' });
+			const list = within(screen.getByRole('toolbar', { name: 'Field Unnamed field' })).getByRole('button', { name: 'List field' });
+			await fireEvent.pointerDown(list);
+			await fireEvent.click(list);
+			// Still being named: the retype did not finish (and so drop) the empty name.
+			expect(screen.getByRole('textbox', { name: 'Field name' })).toBe(name);
+			await fireEvent.input(name, { target: { value: 'Risks' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary', 'Risks']));
+			await noBlank();
+			expect(server.state().steps[0].output_fields!.find((f) => f.label === 'Risks')!.type).toBe('text_list');
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await noBlank();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('Required on another input while one is named: two entries, each undone whole', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.input(within(side).getByRole('textbox', { name: 'Input name' }), { target: { value: 'customer' } });
+			const required = within(side).getByRole('button', { name: 'Required: issue' });
+			expect(await fireEvent.pointerDown(required)).toBe(false);
+			await fireEvent.click(required);
+			await waitFor(() => expect(server.state().workflow?.inputs?.find((i) => i.name === 'issue')?.required).toBe(false));
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue', 'customer']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().workflow?.inputs?.find((i) => i.name === 'issue')?.required).toBe(true));
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue', 'customer']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue']));
+			await noBlank();
+			expect(button('Undo').disabled).toBe(true);
+		});
 	});
 });

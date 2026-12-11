@@ -27,6 +27,8 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 	it('adds an input from + Input, required, and names it with a label from the name', async () => {
 		const onchange = live([]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
+		// IMM-3201: the blank add is marked, so the page keeps it and its name as one undo entry; the name is not.
+		expect(onchange.mock.lastCall![2]).toBe('add');
 		const name = await screen.findByRole('textbox', { name: 'Input name' });
 		expect(document.activeElement).toBe(name);
 		await fireEvent.input(name, { target: { value: 'customer_name' } });
@@ -35,6 +37,7 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(last[0]).toEqual([{ id: expect.any(String), name: 'customer_name', label: 'Customer name', required: true, description: '' }]);
 		// A new input is no rename: nothing to rewrite.
 		expect(last[1]).toBeUndefined();
+		expect(last[2]).toBeUndefined();
 		expect(rows()[0].textContent).toContain('customer_name');
 		expect(rows()[0].textContent).toContain('Customer name');
 	});
@@ -44,6 +47,7 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
 		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Input name' }), { key: 'Escape' });
 		expect(onchange.mock.lastCall![0]).toEqual([input('a', 'issue')]);
+		expect(onchange.mock.lastCall![2]).toBe('drop');
 	});
 
 	it('renames in place, asking for the prompts to be rewritten; the label follows a default one', async () => {

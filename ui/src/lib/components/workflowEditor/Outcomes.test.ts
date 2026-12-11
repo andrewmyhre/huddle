@@ -52,10 +52,12 @@ describe('fields of the implicit outcome (IMM-3184, IMM-3196)', () => {
 		const onchange = live(implicit(field('a', 'Blue')));
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to Review' }));
 		expect((onchange.mock.lastCall![0] as Outcome[])[0].fields).toHaveLength(2);
+		// IMM-3201: the blank add is marked, so the page keeps it and its name as one undo entry.
+		expect(onchange.mock.lastCall![1]).toBe('add');
 		const input = await screen.findByRole('textbox', { name: 'Field name' });
 		expect(document.activeElement).toBe(input);
 		await fireEvent.keyDown(input, { key: 'Escape' });
-		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Blue')));
+		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Blue')), 'drop');
 	});
 
 	it("keeps a tapped field's toolbar open (no hover on touch) until a press lands outside the outputs", async () => {
@@ -142,7 +144,7 @@ describe('outcomes (IMM-3196)', () => {
 		const onchange = live(implicit(field('a', 'Summary')));
 		await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Review' }));
 		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Outcome name' }), { key: 'Escape' });
-		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Summary')));
+		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Summary')), 'drop');
 		expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
 	});
 
@@ -316,7 +318,7 @@ describe('names are unique within a step (IMM-3196)', () => {
 		expect(input.getAttribute('aria-invalid')).toBe('true');
 		expect(reason(input)).toBe('Another outcome of this step is called that');
 		await fireEvent.keyDown(input, { key: 'Escape' });
-		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')]);
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')], 'drop');
 		expect(screen.queryByRole('textbox')).toBeNull();
 	});
 
@@ -336,7 +338,7 @@ describe('names are unique within a step (IMM-3196)', () => {
 		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
 		await fireEvent.input(input, { target: { value: 'approved' } });
 		await fireEvent.blur(input);
-		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')]);
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')], 'drop');
 		expect(screen.queryByRole('textbox')).toBeNull();
 	});
 
@@ -365,7 +367,7 @@ describe('every outcomes change is tidied the same way (IMM-3196)', () => {
 		await fireEvent.keyDown(input, { key: 'Enter' });
 		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Done')]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to outcome Done' }));
-		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [expect.objectContaining({ label: '' })] }]);
+		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [expect.objectContaining({ label: '' })] }], 'add');
 		const name = await screen.findByRole('textbox', { name: 'Field name' });
 		await fireEvent.input(name, { target: { value: 'Summary' } });
 		await fireEvent.keyDown(name, { key: 'Enter' });

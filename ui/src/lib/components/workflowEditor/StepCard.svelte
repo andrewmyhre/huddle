@@ -2,6 +2,7 @@
 	import { getContext, tick } from 'svelte';
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
+	import type { Unnamed } from './history';
 	import { addField as withField, addOutcome as withOutcome, UNTITLED, type StepChange, type StepNode } from './flow';
 	import { MAX_INPUTS } from './inputs';
 	import { classify, parsePrompt, PROMPT_HELP, replaceToken, slugName, type PlaceholderKind, type PromptHelp } from './prompts';
@@ -38,7 +39,8 @@
 		readonly = false
 	}: {
 		step: StepNode;
-		onchange: (change: StepChange) => void;
+		/** IMM-3201: `unnamed` marks an output added and not yet named, or its undoing (one undo entry with its name). */
+		onchange: (change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: () => void;
 		/** A press on the grip: starts a drag at once (a touch screen drags from here, IMM-3184). */
 		ondragstart?: (e: PointerEvent) => void;
@@ -215,14 +217,14 @@
 	function addField() {
 		menuOpen = false;
 		if (outputs) outputs.addField();
-		else onchange({ outcomes: withField([], null) });
+		else onchange({ outcomes: withField([], null) }, 'add');
 	}
 
 	/** Add an outcome and start naming it (IMM-3196). */
 	function addOutcome() {
 		menuOpen = false;
 		if (outputs) outputs.addOutcome();
-		else onchange({ outcomes: withOutcome([]) });
+		else onchange({ outcomes: withOutcome([]) }, 'add');
 	}
 
 	/** IMM-3194: wrap the step in a Repeat. */
@@ -344,7 +346,7 @@
 </div>
 
 {#if hasOutputs}
-	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes) => onchange({ outcomes })} {onforeach} />
+	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} />
 {/if}
 </div>
 

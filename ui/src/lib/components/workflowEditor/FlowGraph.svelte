@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { flushSync, getContext } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
+	import { NAMING, type Naming, type Unnamed } from './history';
 	import {
 		canRepeat,
 		forEachSource,
@@ -71,7 +73,8 @@
 		readonly = false
 	}: {
 		flow: Flow;
-		onchange: (id: string, change: StepChange) => void;
+		/** IMM-3201: `unnamed` as StepCard's. */
+		onchange: (id: string, change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: (id: string) => void;
 		onmove: (id: string, target: DropTarget) => void;
 		onadd: () => void;
@@ -126,7 +129,16 @@
 	let press: { id: string; x: number; y: number; el: HTMLElement } | null = null;
 	let swallowClick = false;
 
+	/** IMM-3201: the page's registry of a name in progress (an added outcome, field or input). */
+	const naming = getContext<Naming | undefined>(NAMING);
+
 	function begin(e: PointerEvent, id: string, el: HTMLElement) {
+		// IMM-3201: the grip keeps focus, so a name being given to an added item is finished first (its own undo entry,
+		// before the drop's), and drawn before the drag measures where everything is.
+		if (naming) {
+			naming.finish();
+			flushSync();
+		}
 		const step = flow.rows.flatMap((r) => r.steps).find((s) => s.id === id);
 		if (!step) return;
 		const r = el.getBoundingClientRect();
@@ -303,7 +315,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
+							<StepCard {step} {readonly} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
