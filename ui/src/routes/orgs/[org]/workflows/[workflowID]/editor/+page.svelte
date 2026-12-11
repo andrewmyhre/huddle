@@ -60,6 +60,8 @@
 	let renames: Rename[] = [];
 	/** IMM-3199: on a phone the inputs open as a sheet from the title bar. */
 	let inputsSheet = $state(false);
+	/** IMM-3199: opened from a parent, a rename may break the parent's for-each map: said under the inputs. */
+	let renameHint = $state('');
 	let inputsButton: HTMLButtonElement | undefined = $state();
 	let sheet: HTMLElement | undefined = $state();
 
@@ -112,6 +114,7 @@
 		api = null;
 		dirty = false;
 		renames = [];
+		renameHint = '';
 		workflowList = null;
 		leaveError = '';
 		// IMM-3191: only a workflow id; anything else gets no link back.
@@ -201,6 +204,7 @@
 		if (!api) return;
 		inputs = next;
 		if (rename) renames = addRename(renames, rename);
+		if (rename && parent) renameHint = `The parent's for-each maps ${rename.from}; update it there.`;
 		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow);
 	}
 
@@ -526,14 +530,14 @@
 			{/if}
 		</div>
 		{#if view.kind === 'ready' && !narrow.current}
-			<InputsPanel {inputs} {used} placeholders={prompted} readonly={!view.editable} onchange={editInputs} />
+			<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} onchange={editInputs} />
 		{/if}
 	</div>
 	{#if view.kind === 'ready' && narrow.current && inputsSheet}
 		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->
 		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-modal="true" aria-label="Workflow inputs" tabindex="-1" bind:this={sheet} onkeydown={sheetTab}>
 			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={closeSheet}>Done</button>
-			<InputsPanel {inputs} {used} placeholders={prompted} readonly={!view.editable} collapsible={false} onchange={editInputs} />
+			<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} collapsible={false} onchange={editInputs} />
 		</div>
 	{/if}
 </div>

@@ -884,6 +884,8 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
 		expect(server.state().steps[0].prompt).toContain('{{issue}}');
 		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'issue', to: 'ticket' }]);
+		// Not opened from a parent: no hint about one.
+		expect(screen.queryByTestId('inputs-note')).toBeNull();
 		return status;
 	}
 
@@ -941,6 +943,22 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
 		expect(server.calls.map((c) => c[0])).toEqual(['workflow']);
 		expect(server.state().steps[1].name).toBe('Build');
+	});
+
+	it('opened from a parent, a rename says to update the parent’s for-each map (IMM-3199)', async () => {
+		const page = route.page as { url?: URL };
+		page.url = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=00000000-0000-4000-8000-00000000aaaa`);
+		try {
+			setup();
+			render(Page);
+			const side = await panel();
+			expect(within(side).queryByTestId('inputs-note')).toBeNull();
+			await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+			await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+			expect(within(side).getByTestId('inputs-note').textContent).toBe("The parent's for-each maps issue; update it there.");
+		} finally {
+			delete page.url;
+		}
 	});
 
 	it('shows a refused inputs save with Retry', async () => {

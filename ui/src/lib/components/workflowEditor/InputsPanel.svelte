@@ -51,13 +51,16 @@
 		onchange,
 		readonly = false,
 		collapsible = true,
-		placeholders = new Set()
+		placeholders = new Set(),
+		note = ''
 	}: {
 		inputs: InputDraft[];
 		/** The input names some step's prompt mentions. */
 		used: Set<string>;
 		/** IMM-3199: every `{{name}}` the step prompts write: renaming onto one no input declares is refused. */
 		placeholders?: Set<string>;
+		/** IMM-3199: a short hint shown under the inputs, such as a parent's for-each to update after a rename. */
+		note?: string;
 		/** The whole new list; `rename` when a named input took a new name, so the page rewrites the prompts. */
 		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }) => void;
 		readonly?: boolean;
@@ -255,6 +258,7 @@
 			<button type="button" class="ghost" onpointerdown={keepFocus} disabled={full} aria-label="Add an input" title={full ? `A workflow takes at most ${MAX_INPUTS} inputs` : undefined} onclick={addInput}>+ Input</button>
 			{#if full}<p class="note">A workflow takes at most {MAX_INPUTS} inputs.</p>{/if}
 		{/if}
+		{#if note}<p class="note" role="status" data-testid="inputs-note">{note}</p>{/if}
 	{/if}
 </aside>
 
