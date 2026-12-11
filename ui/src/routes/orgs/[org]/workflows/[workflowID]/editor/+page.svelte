@@ -13,7 +13,7 @@
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import EditorToolbar, { type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
-	import { emptyHistory, historyKey, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
+	import { emptyHistory, historyKey, NAMING, namingRegistry, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
@@ -78,6 +78,13 @@
 	let current: Pick<Entry, 'kept' | 'rename' | 'placeholder'> = { kept: new Map() };
 	/** IMM-3201: the state before an outcome, field or input added and not yet named: its add and its name are one entry. */
 	let unnamed = $state.raw<Entry | null>(null);
+	/**
+	 * IMM-3201: the name being given to an added item, finished before any other edit is computed (see Naming): pressing a
+	 * step's grip or Delete does not blur the name field, so without this the edit would land between the add and its
+	 * name, splitting them into two undo entries or keeping the blank item.
+	 */
+	const naming = namingRegistry();
+	setContext(NAMING, naming);
 	/** IMM-3201: deleted steps undo brought back, by editor id, with their server records: planSave re-creates them from these. */
 	let restore = new Map<string, WorkflowStep>();
 	let inputsButton: HTMLButtonElement | undefined = $state();
@@ -221,6 +228,7 @@
 	 * one that changes nothing (IMM-3201: a drop back in place) is neither kept nor saved.
 	 * IMM-3201: an add not yet named (`unnamed` add) is shown and saved (paused while unnamed) but not kept; the change
 	 * that names it is kept as one entry from the state before the add, and dropping it again (`unnamed` drop) keeps nothing.
+	 * IMM-3201: a caller other than the naming itself calls finishNaming() before computing `next` from the flow.
 	 */
 	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed) {
 		if (!api) return;
@@ -243,10 +251,26 @@
 		show(next, nextInputs);
 	}
 
+	/**
+	 * IMM-3201: finishes a name in progress (committed as one entry with its add, or the add dropped when the name is
+	 * empty or taken) before another edit; that edit then builds on the flow and inputs it left. The naming component
+	 * ignores this for the changes it sends itself, so the naming commit passing through here is not finished twice.
+	 */
+	function finishNaming() {
+		if (api) naming.finish();
+	}
+
+	/** IMM-3201: a graph edit built from the flow after any name in progress is finished. */
+	function graphEdit(make: () => Flow) {
+		finishNaming();
+		edit(make());
+	}
+
 	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
 	function stepEdit(id: string, change: StepChange, draft?: Unnamed) {
 		// A read-only view takes no edit, whether or not the graph shows its controls.
 		if (!api || view.kind !== 'ready' || !view.editable) return;
+		finishNaming();
 		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
 		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt) : inputs, undefined, draft);
 	}
@@ -259,6 +283,7 @@
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
 	function editInputs(next: InputDraft[], rename?: { from: string; to: string }, draft?: Unnamed) {
 		if (!api) return;
+		finishNaming();
 		if (rename) journalRename(rename);
 		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow, next, rename, draft);
 	}
@@ -449,6 +474,7 @@
 			href,
 			classic: `/orgs/${orgRef}/workflows/${workflow.id}`,
 			async open(id) {
+				finishNaming();
 				if (api) {
 					const why = await saveFirst();
 					if (why) return why;
@@ -457,6 +483,7 @@
 				return null;
 			},
 			async create(rowId) {
+				finishNaming();
 				const why = await saveFirst();
 				if (why) return why;
 				const row = flow.rows.find((r) => r.id === rowId);
@@ -471,7 +498,8 @@
 					return workflowErrorText(e, 'create');
 				}
 				workflowList = null;
-				edit(updateRow(flow, rowId, { forEach: { ...row.forEach, workflowId: created.id, inputMap: { item: ITEM } } }));
+				const fe = row.forEach;
+				graphEdit(() => updateRow(flow, rowId, { forEach: { ...fe, workflowId: created.id, inputMap: { item: ITEM } } }));
 				const after = await saveFirst();
 				if (after) return `${after} ${created.name} was created; its link will save when the editor can save.`;
 				await goto(href(created.id));
@@ -630,14 +658,14 @@
 					{flow}
 					readonly={!view.editable}
 					onchange={stepEdit}
-					ondelete={(id) => edit(deleteStep(flow, id))}
-					onmove={(id, target) => edit(moveStep(flow, id, target))}
-					onadd={() => edit(addStep(flow))}
-					onrowchange={(id, change) => edit(updateRow(flow, id, change))}
-					onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
-					onremoveforeach={(id) => edit(removeForEach(flow, id))}
-					onrepeat={(id) => edit(addRepeat(flow, id))}
-					ongiveoutcomes={(id) => edit(giveRepeatOutcomes(flow, id))}
+					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
+					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
+					onadd={() => graphEdit(() => addStep(flow))}
+					onrowchange={(id, change) => graphEdit(() => updateRow(flow, id, change))}
+					onforeach={(stepId, fieldId) => graphEdit(() => addForEach(flow, stepId, fieldId))}
+					onremoveforeach={(id) => graphEdit(() => removeForEach(flow, id))}
+					onrepeat={(id) => graphEdit(() => addRepeat(flow, id))}
+					ongiveoutcomes={(id) => graphEdit(() => giveRepeatOutcomes(flow, id))}
 					{calls}
 				/>
 			{/if}

@@ -1,9 +1,10 @@
 <script lang="ts">
+	import { flushSync, getContext } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
-	import type { Unnamed } from './history';
+	import { NAMING, type Naming, type Unnamed } from './history';
 	import {
 		canRepeat,
 		forEachSource,
@@ -128,7 +129,16 @@
 	let press: { id: string; x: number; y: number; el: HTMLElement } | null = null;
 	let swallowClick = false;
 
+	/** IMM-3201: the page's registry of a name in progress (an added outcome, field or input). */
+	const naming = getContext<Naming | undefined>(NAMING);
+
 	function begin(e: PointerEvent, id: string, el: HTMLElement) {
+		// IMM-3201: the grip keeps focus, so a name being given to an added item is finished first (its own undo entry,
+		// before the drop's), and drawn before the drag measures where everything is.
+		if (naming) {
+			naming.finish();
+			flushSync();
+		}
 		const step = flow.rows.flatMap((r) => r.steps).find((s) => s.id === id);
 		if (!step) return;
 		const r = el.getBoundingClientRect();

@@ -23,6 +23,37 @@ export const emptyHistory = <T>(): History<T> => ({ past: [], future: [] });
  */
 export type Unnamed = 'add' | 'drop';
 
+/** IMM-3201: the context key of the page's Naming registry. */
+export const NAMING = Symbol('IMM-3201 naming');
+
+/**
+ * IMM-3201: the name being given to an item just added (an outcome, a field or an input), finished on request. Pressing
+ * a step's grip or Delete keeps focus, so the name field does not blur; any edit other than the naming itself asks
+ * this first, so the add and its name land as one undo entry (or none, when left empty) before that edit, not around
+ * it. The component naming holds its finish here while it names; holding again replaces it.
+ */
+export interface Naming {
+	/** Holds `finish` (commit the name, or cancel when it is empty or taken); the returned function lets it go. */
+	hold(finish: () => void): () => void;
+	/** Finishes the name in progress, if any. Synchronous: the edit it makes has landed when this returns. */
+	finish(): void;
+}
+
+export function namingRegistry(): Naming {
+	let held: (() => void) | null = null;
+	return {
+		hold(finish) {
+			held = finish;
+			return () => {
+				if (held === finish) held = null;
+			};
+		},
+		finish() {
+			held?.();
+		}
+	};
+}
+
 /** IMM-3201: whether two plain values (states of the flow or the inputs) are the same; a key set to undefined counts as missing. */
 export function sameValue(a: unknown, b: unknown): boolean {
 	if (Object.is(a, b)) return true;

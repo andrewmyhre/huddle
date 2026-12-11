@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { emptyHistory, HISTORY_LIMIT, historyKey, isTextField, pushHistory, redoHistory, sameValue, shortcutTitle, undoHistory, type History } from './history';
+import { emptyHistory, HISTORY_LIMIT, historyKey, isTextField, namingRegistry, pushHistory, redoHistory, sameValue, shortcutTitle, undoHistory, type History } from './history';
 import { renameInFlow } from './inputs';
 import type { Flow } from './flow';
 
@@ -132,5 +132,33 @@ describe('shortcutTitle (IMM-3201)', () => {
 		expect(shortcutTitle('redo', false)).toBe('Redo (Ctrl+Y)');
 		expect(shortcutTitle('undo', true)).toBe('Undo (⌘Z)');
 		expect(shortcutTitle('redo', true)).toBe('Redo (⇧⌘Z)');
+	});
+});
+
+describe('namingRegistry (IMM-3201)', () => {
+	it('finishes nothing with nothing held', () => {
+		expect(() => namingRegistry().finish()).not.toThrow();
+	});
+
+	it('finishes what is held, each time it is asked, until it is let go', () => {
+		const naming = namingRegistry();
+		let finished = 0;
+		const release = naming.hold(() => finished++);
+		naming.finish();
+		naming.finish();
+		expect(finished).toBe(2);
+		release();
+		naming.finish();
+		expect(finished).toBe(2);
+	});
+
+	it('holding again replaces the earlier one, whose late release does not let go of the new', () => {
+		const naming = namingRegistry();
+		const calls: string[] = [];
+		const first = naming.hold(() => calls.push('first'));
+		naming.hold(() => calls.push('second'));
+		first();
+		naming.finish();
+		expect(calls).toEqual(['second']);
 	});
 });

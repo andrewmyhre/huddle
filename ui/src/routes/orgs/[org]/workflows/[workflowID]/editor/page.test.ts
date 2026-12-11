@@ -1848,4 +1848,267 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			expect(await fireEvent.pointerDown(button('Redo'))).toBe(true);
 		});
 	});
+
+	describe('an edit while a new item is named finishes the name first (IMM-3201 review)', () => {
+		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
+		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
+		const answers = (server: ReturnType<typeof setup>) => (server.state().steps.find((s) => s.name === 'Plan')!.answers ?? []).map((a) => a.label);
+		const fieldLabels = (server: ReturnType<typeof setup>) => (server.state().steps.find((s) => s.name === 'Plan')!.output_fields ?? []).map((f) => f.label);
+		const inputNames = (server: ReturnType<typeof setup>) => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+		const status = () => screen.getByTestId('save-status').textContent ?? '';
+		/** The steps in a server step group (a group record is kept when emptied, so its members say whether there is one). */
+		const grouped = (server: ReturnType<typeof setup>) => server.state().steps.filter((s) => s.group_id).map((s) => s.name);
+		/** Nothing blank is left: no name being edited, no unnamed outcome, field or input, and saving is not paused. */
+		async function noBlank() {
+			await saved();
+			expect(screen.queryByRole('textbox', { name: /^(Outcome|Field|Input) name$/ })).toBeNull();
+			expect(screen.queryByRole('button', { name: /Unnamed (outcome|field|input)/ })).toBeNull();
+			expect(status()).not.toContain('Name every');
+		}
+
+		/** jsdom lays nothing out: each step's card is a 200 by 100 box, a row apart, in a 400 wide graph. */
+		function layout(top: Record<string, number>) {
+			return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+				const el = this as HTMLElement;
+				const id = el.dataset.stepId ?? el.querySelector<HTMLElement>('[data-step-id]')?.dataset.stepId;
+				const y = id !== undefined && !el.matches('ol') ? (top[id] ?? 0) : 0;
+				const [w, h] = el.matches('ol') ? [400, 600] : [200, 100];
+				return { left: 0, top: y, right: w, bottom: y + h, width: w, height: h, x: 0, y, toJSON: () => ({}) } as DOMRect;
+			});
+		}
+
+		/** Drags Build beside Plan, on its right: the two become a parallel group. The grip keeps focus where it is. */
+		async function dragBuildBesidePlan() {
+			const grip = screen.getByRole('button', { name: 'Drag Build to group or move it' });
+			expect(await fireEvent.pointerDown(grip, { clientX: 100, clientY: 250, pointerType: 'mouse', button: 0 })).toBe(false);
+			await fireEvent.pointerMove(window, { clientX: 230, clientY: 50, pointerType: 'mouse' });
+			await fireEvent.pointerUp(window, { clientX: 230, clientY: 50, pointerType: 'mouse' });
+			// The graph swallows the click that ends a drag until the next task: let it pass, as a person's next press would.
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		it('an outcome named after a drag began: the drag is one entry, the add and its name the one before it', async () => {
+			const server = withOutputs();
+			const rect = layout({ a: 0, b: 200 });
+			try {
+				render(Page);
+				await toolbar();
+				await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+				const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+				await fireEvent.input(name, { target: { value: 'Approved' } });
+				await dragBuildBesidePlan();
+				expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+				await waitFor(() => expect(grouped(server)).toEqual(['Plan', 'Build']));
+				await noBlank();
+				expect(answers(server)).toEqual(['Done', 'Approved']);
+
+				// One Undo takes the drag back and nothing else.
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(grouped(server)).toEqual([]));
+				await noBlank();
+				expect(screen.queryByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeNull();
+				expect(answers(server)).toEqual(['Done', 'Approved']);
+				expect(screen.getByRole('button', { name: 'Edit outcome: Approved' })).toBeTruthy();
+
+				// The next takes the outcome away whole: no blank one comes back.
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(answers(server)).toEqual([]));
+				await noBlank();
+				expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+				expect(fieldLabels(server)).toEqual(['Summary']);
+				expect(button('Undo').disabled).toBe(true);
+
+				// Redo puts them back in order.
+				await fireEvent.click(button('Redo'));
+				await waitFor(() => expect(answers(server)).toEqual(['Done', 'Approved']));
+				await fireEvent.click(button('Redo'));
+				await waitFor(() => expect(grouped(server)).toEqual(['Plan', 'Build']));
+				await noBlank();
+			} finally {
+				rect.mockRestore();
+			}
+		});
+
+		it('an outcome left unnamed when a drag began: the add is dropped, the drag is the one entry', async () => {
+			const server = withOutputs();
+			const rect = layout({ a: 0, b: 200 });
+			try {
+				render(Page);
+				await toolbar();
+				await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+				await screen.findByRole('textbox', { name: 'Outcome name' });
+				await dragBuildBesidePlan();
+				expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+				await waitFor(() => expect(grouped(server)).toEqual(['Plan', 'Build']));
+				await noBlank();
+				expect(answers(server)).toEqual([]);
+				expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(grouped(server)).toEqual([]));
+				await noBlank();
+				expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+				expect(answers(server)).toEqual([]);
+				expect(button('Undo').disabled).toBe(true);
+			} finally {
+				rect.mockRestore();
+			}
+		});
+
+		it('a field named after another step was deleted: the delete is one entry, the add and its name the one before it', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Field name' });
+			await fireEvent.input(name, { target: { value: 'Risk' } });
+			// Delete keeps focus in the name, so it does not blur it.
+			const del = screen.getByRole('button', { name: 'Delete Build' });
+			expect(await fireEvent.pointerDown(del)).toBe(false);
+			await fireEvent.click(del);
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+			await noBlank();
+			expect(fieldLabels(server)).toEqual(['Summary', 'Risk']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+			await noBlank();
+			expect(fieldLabels(server)).toEqual(['Summary', 'Risk']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await noBlank();
+			expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('an input named after a group’s mode changed: the mode is one entry, the add and its name the one before it', async () => {
+			const G = 'bbbbbbbb-0000-4000-8000-000000000001';
+			const inG = { group_id: G };
+			const server = workflowStepsServer(
+				[step('a', 'Plan', 0), step('b', 'Build', 1, inG), step('c', 'Docs', 2, inG), step('j', 'Join: Group 1', 3, { kind: 'join', prompt: '' })],
+				[link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j')],
+				[{ id: G, label: 'Group 1', color: 'gray' } as never],
+				{ workflow: declared }
+			);
+			stepsMock.mockReturnValue(server.steps);
+			linksMock.mockReturnValue(server.links);
+			groupsMock.mockReturnValue(server.groups);
+			registryMock.mockReturnValue(server.workflow);
+			render(Page);
+			await toolbar();
+			const group = await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' });
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.input(within(side).getByRole('textbox', { name: 'Input name' }), { target: { value: 'customer' } });
+			await fireEvent.click(within(group).getByRole('button', { name: 'Sequential' }));
+			expect(await screen.findByRole('listitem', { name: 'Sequential group of 2 steps' })).toBeTruthy();
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue', 'customer']));
+			await noBlank();
+
+			await fireEvent.click(button('Undo'));
+			expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue', 'customer']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue']));
+			await noBlank();
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+			expect(screen.getByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('an input left unnamed when another step was deleted: the add is dropped, the delete is the one entry', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Build' }));
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue']);
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan', 'Build']));
+			await noBlank();
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('removing another field of the step while an outcome is named: two entries, each undone whole', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+			await fireEvent.input(await screen.findByRole('textbox', { name: 'Outcome name' }), { target: { value: 'Approved' } });
+			const remove = screen.getByRole('button', { name: 'Remove field Summary' });
+			expect(await fireEvent.pointerDown(remove)).toBe(false);
+			await fireEvent.click(remove);
+			await waitFor(() => expect(fieldLabels(server)).toEqual([]));
+			await noBlank();
+			expect(answers(server)).toEqual(['Done', 'Approved']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await noBlank();
+			expect(answers(server)).toEqual(['Done', 'Approved']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(answers(server)).toEqual([]));
+			await noBlank();
+			expect(screen.getByRole('button', { name: 'Edit field: Summary, Text' })).toBeTruthy();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('retyping the field being named is part of its add: still one entry with its name', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Field name' });
+			const list = within(screen.getByRole('toolbar', { name: 'Field Unnamed field' })).getByRole('button', { name: 'List field' });
+			await fireEvent.pointerDown(list);
+			await fireEvent.click(list);
+			// Still being named: the retype did not finish (and so drop) the empty name.
+			expect(screen.getByRole('textbox', { name: 'Field name' })).toBe(name);
+			await fireEvent.input(name, { target: { value: 'Risks' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary', 'Risks']));
+			await noBlank();
+			expect(server.state().steps[0].output_fields!.find((f) => f.label === 'Risks')!.type).toBe('text_list');
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await noBlank();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('Required on another input while one is named: two entries, each undone whole', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.input(within(side).getByRole('textbox', { name: 'Input name' }), { target: { value: 'customer' } });
+			const required = within(side).getByRole('button', { name: 'Required: issue' });
+			expect(await fireEvent.pointerDown(required)).toBe(false);
+			await fireEvent.click(required);
+			await waitFor(() => expect(server.state().workflow?.inputs?.find((i) => i.name === 'issue')?.required).toBe(false));
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue', 'customer']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().workflow?.inputs?.find((i) => i.name === 'issue')?.required).toBe(true));
+			await noBlank();
+			expect(inputNames(server)).toEqual(['issue', 'customer']);
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue']));
+			await noBlank();
+			expect(button('Undo').disabled).toBe(true);
+		});
+	});
 });
