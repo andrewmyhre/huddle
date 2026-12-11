@@ -83,3 +83,60 @@ describe('group settings (IMM-3184)', () => {
 		expect(modeOf(moveStep(joined, 'c', { kind: 'row', before: null }).rows[0])).toBe('sequential');
 	});
 });
+
+describe('for-each (IMM-3184)', () => {
+	const withList = (): Flow => {
+		const f = flowOf([['q'], ['b'], ['c']]);
+		f.rows[0].steps[0].output = [{ id: 'issues', label: 'Issues', type: 'list' }];
+		return f;
+	};
+
+	it('adds an empty for-each right after the step with the list, once per output', async () => {
+		const { addForEach, forEachSource } = await import('./flow');
+		const f = addForEach(withList(), 'q', 'issues');
+		expect(shape(f)).toEqual([['q'], [], ['b'], ['c']]);
+		expect(f.rows[1].forEach).toEqual({ stepId: 'q', fieldId: 'issues', concurrency: 1 });
+		expect(forEachSource(f, f.rows[1])?.field.label).toBe('Issues');
+		expect(addForEach(f, 'q', 'issues')).toBe(f);
+	});
+
+	it('takes a step dropped into its empty body, keeps its place when the last step leaves, and lets steps join beside', async () => {
+		const { addForEach } = await import('./flow');
+		const f = addForEach(withList(), 'q', 'issues');
+		const fe = f.rows[1].id;
+		const into = moveStep(f, 'b', { kind: 'into', rowId: fe });
+		expect(shape(into)).toEqual([['q'], ['b'], ['c']]);
+		expect(into.rows[1].forEach).toBeTruthy();
+		const two = moveStep(into, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		expect(shape(two)).toEqual([['q'], ['b', 'c']]);
+		const out = moveStep(moveStep(two, 'b', { kind: 'row', before: null }), 'c', { kind: 'row', before: null });
+		expect(shape(out)).toEqual([['q'], [], ['b'], ['c']]);
+		expect(out.rows[1].forEach).toBeTruthy();
+		expect(shape(deleteStep(into, 'b'))).toEqual([['q'], [], ['c']]);
+	});
+
+	it('refuses to drop into a row that is not a for-each', () => {
+		const f = flowOf([['a'], ['b']]);
+		expect(moveStep(f, 'a', { kind: 'into', rowId: 'row-2' })).toBe(f);
+	});
+
+	it('removing a for-each keeps its steps where it was, in sequence', async () => {
+		const { addForEach, modeOf, removeForEach } = await import('./flow');
+		let f = addForEach(withList(), 'q', 'issues');
+		const fe = f.rows[1].id;
+		f = moveStep(f, 'b', { kind: 'into', rowId: fe });
+		f = moveStep(f, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		const plain = removeForEach(f, fe);
+		expect(shape(plain)).toEqual([['q'], ['b', 'c']]);
+		expect(plain.rows[1].forEach).toBeUndefined();
+		expect(modeOf(plain.rows[1])).toBe('sequential');
+		expect(shape(removeForEach(addForEach(withList(), 'q', 'issues'), 'row-4'))).toEqual([['q'], ['b'], ['c']]);
+	});
+
+	it('loses its source when the output stops being a list or goes', async () => {
+		const { addForEach, forEachSource, updateStep } = await import('./flow');
+		const f = addForEach(withList(), 'q', 'issues');
+		expect(forEachSource(updateStep(f, 'q', { output: [{ id: 'issues', label: 'Issues', type: 'text' }] }), f.rows[1])).toBeNull();
+		expect(forEachSource(updateStep(f, 'q', { output: null }), f.rows[1])).toBeNull();
+	});
+});

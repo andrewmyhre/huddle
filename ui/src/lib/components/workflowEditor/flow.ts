@@ -49,11 +49,26 @@ export interface Row {
 	steps: StepNode[];
 	/** Only matters once the row is a group. Parallel when unset. */
 	mode?: GroupMode;
-	/** Only matters for a parallel group. All succeed when unset. */
+	/** Only matters for a parallel group (and a for-each). All succeed when unset. */
 	waitFor?: WaitFor;
+	/**
+	 * Set on a for-each container: its steps run once per item of a step's list
+	 * output, up to `concurrency` items at a time (the server allows 1 to 4). A
+	 * for-each stays when its last step leaves it, as an empty body to drop into.
+	 */
+	forEach?: ForEach;
 }
 
-export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor'>>;
+export interface ForEach {
+	/** The step and the list output it fans out over. */
+	stepId: string;
+	fieldId: string;
+	concurrency: number;
+}
+
+export const MAX_CONCURRENCY = 4;
+
+export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach'>>;
 
 export const modeOf = (r: Row): GroupMode => r.mode ?? 'parallel';
 export const waitForOf = (r: Row): WaitFor => r.waitFor ?? 'all_succeed';
@@ -62,8 +77,17 @@ export interface Flow {
 	rows: Row[];
 }
 
-/** Where a dragged step lands: beside a step (joining its group), or as a row of its own before a row (null: at the end). */
-export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null };
+/**
+ * Where a dragged step lands: beside a step (joining its group or for-each), as a row of its own before a row (null:
+ * at the end), or into an empty for-each.
+ */
+export type DropTarget =
+	| { kind: 'beside'; stepId: string; side: 'before' | 'after' }
+	| { kind: 'row'; before: string | null }
+	| { kind: 'into'; rowId: string };
+
+/** Rows left with no steps go, except a for-each, which keeps its place as something to drop into. */
+const prune = (rows: Row[]) => rows.filter((r) => r.steps.length > 0 || r.forEach);
 
 /** A step's title when it has none. */
 export const UNTITLED = 'Untitled step';
@@ -96,7 +120,7 @@ export function updateRow(flow: Flow, id: string, change: RowChange): Flow {
 
 /** The flow without one step; a row left empty goes too. */
 export function deleteStep(flow: Flow, id: string): Flow {
-	return { rows: flow.rows.map((r) => ({ ...r, steps: r.steps.filter((s) => s.id !== id) })).filter((r) => r.steps.length > 0) };
+	return { rows: prune(flow.rows.map((r) => ({ ...r, steps: r.steps.filter((s) => s.id !== id) }))) };
 }
 
 /** The flow with a new placeholder step as its last row. */
@@ -115,7 +139,8 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 	if (from < 0) return flow;
 	if (target.kind === 'beside' && target.stepId === id) return flow;
 	const step = flow.rows[from].steps.find((s) => s.id === id)!;
-	const emptied = flow.rows[from].steps.length === 1;
+	// A row the step leaves empty goes (a for-each stays).
+	const emptied = flow.rows[from].steps.length === 1 && !flow.rows[from].forEach;
 	const rows = flow.rows.map((r, i) => (i === from ? { ...r, steps: r.steps.filter((s) => s.id !== id) } : r));
 
 	if (target.kind === 'beside') {
@@ -124,13 +149,20 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 		const row = rows[at];
 		const i = row.steps.findIndex((s) => s.id === target.stepId) + (target.side === 'after' ? 1 : 0);
 		rows[at] = { ...row, steps: [...row.steps.slice(0, i), step, ...row.steps.slice(i)] };
-		return { rows: rows.filter((r) => r.steps.length > 0) };
+		return { rows: prune(rows) };
+	}
+
+	if (target.kind === 'into') {
+		const at = rows.findIndex((r) => r.id === target.rowId);
+		if (at < 0 || !rows[at].forEach) return flow;
+		rows[at] = { ...rows[at], steps: [...rows[at].steps, step] };
+		return { rows: prune(rows) };
 	}
 
 	// Its own row: keep the old row's id when the step leaves it empty, so the move reads as the same row moving.
 	let at = target.before === null ? rows.length : rows.findIndex((r) => r.id === target.before);
 	if (at < 0) return flow;
-	const kept = rows.filter((_, i) => !(i === from && emptied));
+	const kept = rows.filter((r, i) => !(i === from && emptied) && (r.steps.length > 0 || r.forEach));
 	if (emptied && from < at) at -= 1;
 	const id2 = emptied ? flow.rows[from].id : nextId(flow, 'row');
 	kept.splice(at, 0, { id: id2, steps: [step] });
@@ -141,4 +173,29 @@ let fieldSeq = 0;
 /** A new output node: no name yet, text. */
 export function newField(): OutputFieldDraft {
 	return { id: `field-${++fieldSeq}`, label: '', type: 'text' };
+}
+
+/** The step and output a for-each fans out over, or null when either is gone or the output is no longer a list. */
+export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: OutputFieldDraft } | null {
+	if (!row.forEach) return null;
+	const step = steps(flow).find((s) => s.id === row.forEach!.stepId);
+	const field = step?.output?.find((f) => f.id === row.forEach!.fieldId);
+	return step && field && field.type === 'list' ? { step, field } : null;
+}
+
+/**
+ * The flow with a for-each over a step's list output, as an empty container
+ * right after the step's row. One per output: asking again changes nothing.
+ */
+export function addForEach(flow: Flow, stepId: string, fieldId: string): Flow {
+	if (flow.rows.some((r) => r.forEach?.stepId === stepId && r.forEach.fieldId === fieldId)) return flow;
+	const at = flow.rows.findIndex((r) => r.steps.some((s) => s.id === stepId));
+	if (at < 0) return flow;
+	const row: Row = { id: nextId(flow, 'row'), steps: [], forEach: { stepId, fieldId, concurrency: 1 } };
+	return { rows: [...flow.rows.slice(0, at + 1), row, ...flow.rows.slice(at + 1)] };
+}
+
+/** The flow without a for-each: its steps stay where it was, in order (a sequential group when several, as they ran in the body). */
+export function removeForEach(flow: Flow, rowId: string): Flow {
+	return { rows: prune(flow.rows.map((r) => (r.id === rowId ? { id: r.id, steps: r.steps, mode: 'sequential' as const } : r))) };
 }

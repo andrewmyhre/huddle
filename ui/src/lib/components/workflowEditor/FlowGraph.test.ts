@@ -8,7 +8,7 @@ const flow = (mode?: 'parallel' | 'sequential'): Flow => ({ rows: [{ id: 'row-1'
 
 function setup(f: Flow) {
 	const onrowchange = vi.fn();
-	render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange });
+	render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach: vi.fn() });
 	return { onrowchange };
 }
 
@@ -40,5 +40,41 @@ describe('group controls (IMM-3184)', () => {
 	it('gives a single step no group controls', () => {
 		setup({ rows: [{ id: 'row-1', steps: [step('a')] }] });
 		expect(screen.queryByRole('group', { name: 'How this group runs' })).toBeNull();
+	});
+});
+
+describe('for-each containers (IMM-3184)', () => {
+	afterEach(cleanup);
+	const src = { id: 'q', title: 'Find issues', prompt: '', output: [{ id: 'issues', label: 'Issues', type: 'list' as const }] };
+
+	function setupFE(body: ReturnType<typeof step>[]) {
+		const onrowchange = vi.fn();
+		const onremoveforeach = vi.fn();
+		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: body, forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1 } }] };
+		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach });
+		return { onrowchange, onremoveforeach };
+	}
+
+	it('names the list, sets how many run at once and the fan-in, and can be removed', async () => {
+		const { onrowchange, onremoveforeach } = setupFE([step('b')]);
+		const fe = screen.getByRole('listitem', { name: 'For each item of Issues' });
+		expect(fe.textContent).toContain('For each');
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Items at a time' }), { target: { value: '3' } });
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { stepId: 'q', fieldId: 'issues', concurrency: 3 } });
+		const rule = screen.getByRole('combobox', { name: /Continue when/ }) as HTMLSelectElement;
+		expect([...rule.options].map((o) => o.value)).toEqual(['all_succeed', 'all_finish']);
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove for each over Issues' }));
+		expect(onremoveforeach).toHaveBeenCalledWith('row-2');
+	});
+
+	it('shows an empty body as a place to drop steps', () => {
+		setupFE([]);
+		const fe = screen.getByRole('listitem', { name: 'For each item of Issues' });
+		expect(fe.querySelector('[data-into="row-2"]')?.textContent).toContain('Drag steps here');
+	});
+
+	it('runs several steps in its body in sequence', () => {
+		setupFE([step('b'), step('c')]);
+		expect(screen.getByRole('listitem', { name: 'For each item of Issues' }).classList.contains('sequential')).toBe(true);
 	});
 });
