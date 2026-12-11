@@ -22,11 +22,39 @@ describe('group controls (IMM-3184)', () => {
 		expect(group.querySelectorAll('.fork')).toHaveLength(2);
 		expect(group.querySelectorAll('.join')).toHaveLength(2);
 		expect(screen.getByRole('button', { name: 'Parallel' }).getAttribute('aria-pressed')).toBe('true');
-		// Decision 2A (IMM-3190): only All succeed, as plain text, until IMM-3193.
-		expect(screen.queryByRole('combobox', { name: /Continue when/ })).toBeNull();
-		expect(group.textContent).toContain('Continue when all succeed');
+		// IMM-3193: the fan-in rule is a picker, All succeed by default.
+		expect(within(group).getByRole('combobox', { name: 'Continue when' })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Sequential' }));
-		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { mode: 'sequential' });
+		// A sequential group has no fan-in, so the rule goes with the switch.
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { mode: 'sequential', waitFor: undefined });
+	});
+
+	it('offers All succeed, All finish and First to finish, each with what it does, and picks one (IMM-3193)', async () => {
+		const { onrowchange } = setup(flow());
+		const group = screen.getByRole('listitem', { name: 'Parallel group of 2 steps' });
+		expect(group.textContent).toContain('Continue when:');
+		const picker = within(group).getByRole('combobox', { name: 'Continue when' }) as HTMLSelectElement;
+		expect(picker.value).toBe('all_succeed');
+		const options = within(picker).getAllByRole('option') as HTMLOptionElement[];
+		expect(options.map((o) => [o.value, o.textContent, o.title])).toEqual([
+			['all_succeed', 'All succeed', 'Wait for every step; fail if any step failed'],
+			['all_finish', 'All finish', 'Wait for every step; carry on even if some failed (fails only if every step failed)'],
+			['first', 'First to finish', 'Carry on with the first step to finish; cancel the rest']
+		]);
+		// The picker's own tooltip says what the picked rule does.
+		expect(picker.title).toBe('Wait for every step; fail if any step failed');
+		await fireEvent.change(picker, { target: { value: 'first' } });
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { waitFor: 'first' });
+	});
+
+	it('shows a group’s picked rule, and only reads it when read-only (IMM-3193)', () => {
+		const f = flow();
+		f.rows[1].waitFor = 'all_finish';
+		render(FlowGraph, { flow: f, readonly: true, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn() });
+		const picker = screen.getByRole('combobox', { name: 'Continue when' }) as HTMLSelectElement;
+		expect(picker.value).toBe('all_finish');
+		expect(picker.title).toBe('Wait for every step; carry on even if some failed (fails only if every step failed)');
+		expect(picker.disabled).toBe(true);
 	});
 
 	it('shows a sequential group without fork, join or a fan-in rule', () => {

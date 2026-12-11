@@ -3,7 +3,7 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addForEach, addOutcome, addRepeat, addStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addRepeat, addStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { applyPlan, chainOf, forgetGone, fromServer, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
@@ -1368,6 +1368,23 @@ describe('groups as splits and joins (IMM-3190)', () => {
 			await status(server.groups.remove(g.id), 404);
 		});
 
+		it('holds a join rule to the server’s rules (IMM-3193)', async () => {
+			const server = workflowStepsServer(abcd(), []);
+			const status = (p: Promise<unknown>, code: number) => expect(p).rejects.toMatchObject({ status: code });
+			const bad = (v: unknown) => v as WorkflowStep['join_rule'];
+			const join = await server.steps.create({ name: 'J', kind: 'join', join_rule: 'first' });
+			expect(join.join_rule).toBe('first');
+			expect((await server.steps.create({ name: 'K', kind: 'join' })).join_rule).toBe('all_succeed');
+			await status(server.steps.create({ name: 'L', kind: 'join', join_rule: bad('any') }), 422);
+			await status(server.steps.patch(join.id, { join_rule: bad('sometimes') }), 422);
+			await status(server.steps.patch(join.id, { join_rule: bad(null) }), 422);
+			expect((await server.steps.patch(join.id, { join_rule: 'all_finish' })).join_rule).toBe('all_finish');
+			// A step of another kind takes only all_succeed.
+			await status(server.steps.patch('a', { join_rule: 'first' }), 422);
+			await status(server.steps.create({ name: 'P', join_rule: 'all_finish' }), 422);
+			expect((await server.steps.patch('a', { join_rule: 'all_succeed' })).join_rule).toBe('all_succeed');
+		});
+
 		it('warns of a join with no split upstream, except a start split, as the server does', async () => {
 			const J = step('j', 0, { kind: 'join', name: 'Start', prompt: '' });
 			const one = workflowStepsServer([J, step('a', 1), step('b', 2)], [link('l1', 'j', 'a'), link('l2', 'a', 'b')]);
@@ -1387,6 +1404,70 @@ describe('groups as splits and joins (IMM-3190)', () => {
 			expect(await warned(loop([link('l1', 'a', 'b')]))).toEqual([]);
 			// A step nothing links to is unreachable.
 			expect(await warned(workflowStepsServer([step('a', 0), step('b', 1)], []))).toEqual(['unreachable/B']);
+		});
+	});
+
+	describe('the fan-in rule on the join (IMM-3193)', () => {
+		/** Each step's join rule as the server holds it, by name, for the steps that are joins. */
+		const rules = (server: Server) => Object.fromEntries(server.state().steps.filter((s) => s.kind === 'join').map((s) => [s.name, s.join_rule]));
+
+		it('saves a parallel group’s rule on its join only, and loads each rule back', async () => {
+			for (const rule of ['all_succeed', 'all_finish', 'first'] as const) {
+				const { server, flow, ids, saved } = grouped();
+				const ops = await save(updateRow(flow, 'row-2', { waitFor: rule }), saved, ids, server);
+				const create = ops.find((o) => o.op === 'create' && o.stepId === joinKey('row-2'));
+				// The default is not sent.
+				expect(create).toMatchObject({ body: rule === 'all_succeed' ? { name: 'Join: Group 1', kind: 'join' } : { name: 'Join: Group 1', kind: 'join', join_rule: rule } });
+				expect(rules(server)).toEqual({ 'Join: Group 1': rule });
+				const back = reload(server);
+				expect(back.editable).toBe(true);
+				expect(waitForOf(back.flow.rows[1])).toBe(rule);
+				expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+			}
+		});
+
+		it('never puts the rule on a first group’s hidden start', async () => {
+			const server = workflowStepsServer(abcd(), plain());
+			const { flow, ids, saved } = reload(server);
+			const next = updateRow(moveStep(flow, 'b', { kind: 'beside', stepId: 'a', side: 'after' }), 'row-1', { waitFor: 'first' });
+			forgetGone(next, ids);
+			await save(next, saved, ids, server);
+			expect(rules(server)).toEqual({ 'Start: Group 1': 'all_succeed', 'Join: Group 1': 'first' });
+			const back = reload(server);
+			expect(waitForOf(back.flow.rows[0])).toBe('first');
+			expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+		});
+
+		it('patches only the join when the rule changes', async () => {
+			const { server, flow, ids, saved } = grouped();
+			await save(flow, saved, ids, server);
+			const back = reload(server);
+			const ops = await save(updateRow(back.flow, 'row-2', { waitFor: 'all_finish' }), back.saved, back.ids, server);
+			expect(ops).toEqual([{ op: 'patch', stepId: joinKey('row-2'), body: { join_rule: 'all_finish' }, fieldNames: [] }]);
+			expect(rules(server)).toEqual({ 'Join: Group 1': 'all_finish' });
+			const again = await save(updateRow(back.flow, 'row-2', { waitFor: 'all_succeed' }), back.saved, back.ids, server);
+			expect(again).toEqual([{ op: 'patch', stepId: joinKey('row-2'), body: { join_rule: 'all_succeed' }, fieldNames: [] }]);
+		});
+
+		it('drops the rule with the join when the group turns sequential', async () => {
+			const { server, flow, ids, saved } = grouped();
+			await save(updateRow(flow, 'row-2', { waitFor: 'first' }), saved, ids, server);
+			const back = reload(server);
+			await save(updateRow(back.flow, 'row-2', { mode: 'sequential', waitFor: undefined }), back.saved, back.ids, server);
+			expect(rules(server)).toEqual({});
+			const seq = reload(server);
+			expect(rows(seq.flow)).toEqual(['A', { sequential: ['B', 'C'] }, 'D']);
+			expect(seq.flow.rows[1].waitFor).toBeUndefined();
+		});
+
+		it('loads a start with a rule other than all succeed read-only: the editor never makes one', () => {
+			const S = step('s', 0, { kind: 'join', name: 'Start: Group 1', prompt: '', join_rule: 'first' });
+			const J = step('j', 3, { kind: 'join', name: 'Join: Group 1', prompt: '' });
+			const inG = (x: WorkflowStep) => ({ ...x, group_id: G });
+			const steps = [S, inG(step('a', 1)), inG(step('b', 2)), J];
+			const links = [link('l1', 's', 'a'), link('l2', 's', 'b'), link('l3', 'a', 'j'), link('l4', 'b', 'j')];
+			expect(fromServer(steps, links).editable).toBe(false);
+			expect(fromServer([{ ...S, join_rule: 'all_succeed' }, ...steps.slice(1)], links).editable).toBe(true);
 		});
 	});
 });

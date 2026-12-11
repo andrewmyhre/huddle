@@ -17,21 +17,25 @@
 		unrepeat,
 		untilChoices,
 		untilOf,
+		WAIT_FOR,
+		waitForOf,
 		type DropTarget,
 		type Flow,
 		type Row,
 		type RowChange,
 		type StepChange,
-		type StepNode
+		type StepNode,
+		type WaitFor
 	} from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
 	 * rows in a centred column joined by connectors; a row of several steps is
 	 * a group, side by side inside a container. A group runs in parallel (fork
-	 * lines from its top edge, join lines to its bottom edge, and a rule on the
-	 * bottom edge for when the flow carries on) or in sequence (arrows from step
-	 * to step); its top label switches between the two.
+	 * lines from its top edge, join lines to its bottom edge, and a picker on the
+	 * bottom edge for when the flow carries on: all succeed, all finish or first
+	 * to finish, IMM-3193) or in sequence (arrows from step to step); its top
+	 * label switches between the two.
 	 *
 	 * Grouping is a drag. Dragging a step level with the middle of another
 	 * previews it beside that step (the others shift to make room); anywhere
@@ -93,6 +97,13 @@
 	const shown = $derived(drag?.target ? moveStep(flow, drag.id, drag.target) : flow);
 
 	const DRAG_AFTER = 4;
+
+	/** What each fan-in rule does (IMM-3193), shown as its tooltip. */
+	const WAIT_FOR_HINT: Record<WaitFor, string> = {
+		all_succeed: 'Wait for every step; fail if any step failed',
+		all_finish: 'Wait for every step; carry on even if some failed (fails only if every step failed)',
+		first: 'Carry on with the first step to finish; cancel the rest'
+	};
 
 	/** Where everything is now, relative to the graph, for the drag about to start. */
 	function snapshot(id: string): Snapshot {
@@ -267,11 +278,18 @@
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
-					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential' })}>→</button>
+					<!-- IMM-3193: a sequential group has no fan-in, so it drops the rule. -->
+					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined })}>→</button>
 				</div>
 				{#if mode === 'parallel'}
-					<!-- Decision 2A (IMM-3190): the join waits for every step and fails if one failed, so no picker until IMM-3193. -->
-					<p class="join-label">Continue when all succeed</p>
+					{@const rule = waitForOf(row)}
+					<!-- IMM-3193: the fan-in rule, saved as the group's hidden join's join_rule. -->
+					<label class="join-label wait-for">
+						<span>Continue when:</span>
+						<select aria-label="Continue when" value={rule} disabled={readonly} title={WAIT_FOR_HINT[rule]} onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as WaitFor })}>
+							{#each WAIT_FOR as w (w.value)}<option value={w.value} title={WAIT_FOR_HINT[w.value]}>{w.label}</option>{/each}
+						</select>
+					</label>
 				{/if}
 			{/if}
 			{#each row.steps as step (step.id)}
@@ -465,6 +483,17 @@
 	}
 
 	.foreach-label select {
+		padding: 0.05rem 0.25rem;
+		border: 0;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
+	/* IMM-3193: the fan-in picker inside the bottom-edge pill. */
+	.wait-for select {
 		padding: 0.05rem 0.25rem;
 		border: 0;
 		border-radius: 999px;

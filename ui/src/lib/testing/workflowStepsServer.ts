@@ -33,7 +33,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * input-name keys, well-formed templates of at most 2000 characters); only for_each has `list_path` (a bare
  * steps.<slug>.<path>, at most 500 characters, empty a draft) and `concurrency` other than 1 (1 to 4). A patch may not
  * send null for input_map or concurrency; null call_workflow_id or list_path clears it. Step names are unique ignoring
- * case (409).
+ * case (409). A join's `join_rule` (IMM-3193) is all_succeed, all_finish or first, empty the default; null, another
+ * value, or a rule other than all_succeed on another kind is a 422.
  *
  * Loops (IMM-3194): a link may go back to an earlier step or to its own step, as on the server; an answer link is that
  * answer's own output, End included, and removing the answer removes its links.
@@ -127,6 +128,13 @@ export function workflowStepsServer(
 			if (body.concurrency === null || body.concurrency < 1 || body.concurrency > 4) throw refuse('concurrency must be from 1 to 4');
 			next.concurrency = body.concurrency;
 		}
+		// IMM-3193: a join's fan-in rule, as cleanJoinRule: not null, one of the three, empty the default.
+		if (body.join_rule !== undefined) {
+			const rule: unknown = body.join_rule;
+			if (rule === null) throw refuse('join_rule may be left out but not null');
+			if (rule !== '' && !JOIN_RULES.includes(rule as string)) throw refuse('join_rule must be one of all_succeed, all_finish, first');
+			next.join_rule = (rule || 'all_succeed') as WorkflowStep['join_rule'];
+		}
 		checkKindFields(next, refuse);
 		return next;
 	}
@@ -152,7 +160,8 @@ export function workflowStepsServer(
 				call_workflow_id: null,
 				input_map: {},
 				list_path: '',
-				concurrency: 1
+				concurrency: 1,
+				join_rule: 'all_succeed'
 			} as unknown as WorkflowStep;
 			const step = settle(blank, body);
 			steps.set(step.id, step);
@@ -404,7 +413,12 @@ function checkKindFields(s: WorkflowStep, refuse: (d: string) => ApiError): void
 		if (s.list_path) throw bad('list_path');
 		if ((s.concurrency ?? 1) > 1) throw bad('concurrency');
 	}
+	// IMM-3193: only a join has a rule other than all_succeed.
+	if (kind !== 'join' && (s.join_rule ?? 'all_succeed') !== 'all_succeed') throw bad('join_rule');
 }
+
+/** A join's fan-in rules (IMM-3193, server joinRules). */
+const JOIN_RULES = ['all_succeed', 'all_finish', 'first'];
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
