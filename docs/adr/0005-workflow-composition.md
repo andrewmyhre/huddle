@@ -94,7 +94,7 @@ A join belongs to **the innermost split that the arriving branch came from**. It
 1. A branch whose next step is a join stops there and waits.
 2. When every branch of its split has settled and at least one waits at the join, the join executes once, in the **parent** branch (the branch that split), and that branch carries on from the join's Any link.
 3. If waiting branches of one split sit at **two different joins**, the run fails ("branches of one split meet at different joins"). Validation warns about this shape in advance where it can.
-4. A branch that is not inside any split (the run's root branch) passes through a join at once.
+4. A branch that is not inside any split (the run's root branch) passes through a join at once. A join at position 0 whose Any links to two or more steps is a **start split** (IMM-3190: the new editor's start of a parallel group in the first row): the root passes through it and splits, so validation raises no `join_without_split` for it.
 5. Failure is D3 (section 7).
 
 Options considered: a static rule ("wait for every incoming link") deadlocks whenever a branch takes a conditional path that skips the join, which is the review loop's normal shape. The split-scoped rule needs no extra column on the join.
@@ -300,7 +300,7 @@ Advice computed on read by `validateGraph`, as today. It must accept several tar
 | `missing_workflow` | yes | a sub-workflow or for-each step has no callee (never set, or deleted) |
 | `no_list_path` | yes | a for-each step has no list path |
 | `join_single_branch` | no | a split upstream of the join has only one branch that can reach it, so it waits for nothing |
-| `join_without_split` | no | no split is upstream of the join; it passes through |
+| `join_without_split` | no | no split is upstream of the join; it passes through (not raised for a start split, 4.3 rule 4) |
 | `joins_disagree` | no | branches of one split can reach two different joins (fails at run if they do) |
 | `unknown_step_ref` | no | an `input_map` template or `list_path` names a step slug that is not in the workflow |
 | `ambiguous_step_ref` | no | two steps share the slug a template uses |

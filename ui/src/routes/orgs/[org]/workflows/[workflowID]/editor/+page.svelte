@@ -30,7 +30,7 @@
 		| { kind: 'loading' }
 		| { kind: 'error'; message: string }
 		| { kind: 'missing' }
-		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean };
+		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean };
 
 	type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'paused'; message: string } | { kind: 'error'; message: string };
 
@@ -62,19 +62,26 @@
 			const stepsApi = workflowStepsRegistry(org.id, workflowID);
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
 			const groupsApi = workflowGroupsRegistry(org.id, workflowID);
-			const [workflow, steps, graph, groups] = await Promise.all([workflowsRegistry(org.id).get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list()]);
+			// IMM-3190: a failed groups read loads read-only, not an error: without the groups a save cannot tell them apart.
+			const [workflow, steps, graph, groups] = await Promise.all([
+				workflowsRegistry(org.id).get(workflowID),
+				stepsApi.list(),
+				linksApi.list(),
+				groupsApi.list().catch(() => null)
+			]);
 			const journal = storedJournal(workflowID);
 			const loaded = fromServer(steps, graph.links, journal.read());
 			// IMM-3197: only entries for steps loaded half way stay; their second write is still to do.
 			journal.keep(loaded.resumed);
-			saved = { steps, links: graph.links, groups };
+			const editable = loaded.editable && groups !== null;
+			saved = { steps, links: graph.links, groups: groups ?? [] };
 			ids = loaded.ids;
 			// No steps yet: the placeholder first step, saved once it is edited.
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
 			dirty = false;
 			status = { kind: 'idle' };
-			if (loaded.editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal };
-			view = { kind: 'ready', workflow, orgRef, editable: loaded.editable };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal };
+			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
 			if (api && loaded.resumed.length > 0) {
 				dirty = true;
 				timer = setTimeout(save, SAVE_AFTER_MS);
@@ -180,7 +187,9 @@
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
 		<p class="notice" role="note">
-			This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>
+			{#if view.groupsFailed}The workflow's step groups couldn't be read, so it's shown read-only: without them a save can't tell its groups apart. Reload to try again, or
+				<a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">open it in the classic editor.</a>
+			{:else}This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
 		</p>
 	{/if}
 	<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">

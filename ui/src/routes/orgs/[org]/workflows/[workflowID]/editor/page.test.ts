@@ -236,6 +236,21 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.patch).toHaveBeenCalledTimes(2);
 	});
 
+	it('loads read-only with the reason when the step groups cannot be read (IMM-3190)', async () => {
+		registry(vi.fn().mockResolvedValue(flow));
+		const api = graph([step('a', 'Plan', 0), step('b', 'Build', 1)], [link('l1', 'a', 'b')]);
+		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowGroupsRegistry);
+		render(Page);
+		const note = await screen.findByRole('note');
+		expect(note.textContent).toContain("The workflow's step groups couldn't be read, so it's shown read-only");
+		expect(within(note).getByRole('link', { name: 'open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		expect(stepTitles()).toHaveLength(2);
+		expect(screen.queryByRole('textbox')).toBeNull();
+		await fireEvent.blur(window);
+		expect(screen.queryByTestId('save-status')).toBeNull();
+		expect(api.steps.patch).not.toHaveBeenCalled();
+	});
+
 	it('shows a graph it cannot draw read-only, pointing to the classic editor, with nothing to edit', async () => {
 		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
 		const api = graph([step('a', 'Plan', 0, { output_fields: fields }), step('b', 'Build', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);

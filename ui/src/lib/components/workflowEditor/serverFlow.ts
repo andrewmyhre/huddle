@@ -349,9 +349,20 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
  */
 export function forgetGone(flow: Flow, ids: Ids): void {
 	const present = new Set(flowSteps(flow).map((s) => s.id));
-	// A hidden join is kept (IMM-3190): it has nothing of its own, so a row that reuses its key may reuse it too.
-	for (const k of [...ids.steps.keys()]) if (!present.has(k) && !isHiddenKey(k)) ids.steps.delete(k);
+	const rows = new Set(flow.rows.map((r) => r.id));
+	// A hidden join is kept while its row is (IMM-3190); a row that is gone takes its joins with it, so a new row
+	// reusing its id is not given them (the next save removes them).
+	for (const k of [...ids.steps.keys()]) if (isHiddenKey(k) ? !rows.has(k.slice(k.indexOf(':') + 1)) : !present.has(k)) ids.steps.delete(k);
+	// IMM-3190: likewise a gone row's server group, parked under a key no row has, so the next save still removes it.
+	for (const [k, g] of [...ids.groups]) {
+		if (rows.has(k) || k.startsWith(GONE)) continue;
+		ids.groups.delete(k);
+		ids.groups.set(GONE + g, g);
+	}
 }
+
+/** The prefix of a server group in `Ids.groups` whose row is gone (IMM-3190): no row id starts with it. */
+const GONE = 'gone:';
 
 type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers'>>;
 
@@ -399,6 +410,11 @@ export const GROUPS_NOT_SAVED = "For-each isn't saved yet";
 
 /** The server's cap on one output's links (IMM-3190), so on a parallel group's steps. */
 const MAX_BRANCHES = 10;
+/**
+ * The engine's cap on a run's branches (IMM-3190, maxRunBranches in server/workflow_branches.go): the root and every
+ * branch a split opens, closed ones included. A split past it fails its branch.
+ */
+const MAX_RUN_BRANCHES = 100;
 
 const MAX_ANSWER = 50;
 /** The server's cap on a step's answers (IMM-3197), so on its named outcomes. */
@@ -525,6 +541,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	}
 	// IMM-3190: the row before a parallel group links to every one of its steps, and an output holds at most 10 links.
 	if (flow.rows.some((r) => isParallel(r) && r.steps.length > MAX_BRANCHES)) return { problem: `A parallel group runs at most ${MAX_BRANCHES} steps. Move one out to save.` };
+	// IMM-3190: one pass opens a branch per step of each parallel group (the first row's from its start split) besides
+	// the run's root, and a run holds at most 100.
+	const branches = flow.rows.filter(isParallel).reduce((n, r) => n + r.steps.length, 0);
+	if (1 + branches > MAX_RUN_BRANCHES)
+		return { problem: `A run has room for at most ${MAX_RUN_BRANCHES - 1} parallel steps in all, and these groups have ${branches}. Move some out of a parallel group to save.` };
 
 	const byServerId = new Map(saved.steps.map((s) => [s.id, s]));
 
@@ -582,9 +603,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	for (const h of hidden) {
 		if (names.has(h.id)) continue;
 		const prefix = h.kind === 'join' ? 'Join: ' : 'Start: ';
-		const base = prefix + cut(labelOf.get(h.row.id) ?? 'Group', MAX_STEP_NAME - runes(prefix) - 4);
-		let name = base;
-		for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+		const label = labelOf.get(h.row.id) ?? 'Group';
+		let name = hiddenName(prefix, label, 1);
+		for (let n = 2; taken.has(name.toLowerCase()); n++) name = hiddenName(prefix, label, n);
 		names.set(h.id, name);
 		taken.add(name.toLowerCase());
 	}
@@ -730,6 +751,15 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 
 const MAX_STEP_NAME = 100;
 const runes = (s: string) => Array.from(s).length;
+
+/**
+ * A hidden step's name (IMM-3190): the prefix, the group label and, from the second, ` <n>`, the label cut so the
+ * whole fits the server's 100 characters whatever the number's length.
+ */
+export function hiddenName(prefix: string, label: string, n: number): string {
+	const suffix = n === 1 ? '' : ` ${n}`;
+	return prefix + cut(label, MAX_STEP_NAME - runes(prefix) - runes(suffix)) + suffix;
+}
 
 /**
  * The patches in an order the server takes (IMM-3189). Step names are unique

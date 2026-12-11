@@ -219,7 +219,19 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 	}
 	warnings = append(warnings, kindWarnings(steps)...)
 	warnings = append(warnings, gateWarnings(steps)...)
-	warnings = append(warnings, joinWarnings(steps, edges, splits)...)
+	// IMM-3190: a join at position 0 whose Any links to two or more steps is a
+	// start split: the run's root passes through it and splits there.
+	startSplit := false
+	if steps[0].Kind == kindJoin {
+		n := 0
+		for _, to := range linked[key{steps[0].ID, ""}] {
+			if _, ok := index[to]; ok {
+				n++
+			}
+		}
+		startSplit = n >= 2
+	}
+	warnings = append(warnings, joinWarnings(steps, edges, splits, startSplit)...)
 	return warnings
 }
 
@@ -301,8 +313,10 @@ func kindWarnings(steps []graphStep) []GraphWarning {
 
 // joinWarnings are the advice on joins and the splits above them. A split is
 // an output that starts two or more branches (splits[i] lists the targets of
-// each such output of step i).
-func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int) []GraphWarning {
+// each such output of step i). startSplit is true when the first step is a
+// join whose Any links to two or more steps: a start split, which raises no
+// join_without_split (IMM-3190).
+func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int, startSplit bool) []GraphWarning {
 	joins := map[int]bool{}
 	for i, s := range steps {
 		if s.Kind == kindJoin {
@@ -360,6 +374,9 @@ func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int) []GraphWar
 			}
 		}
 		if len(ups) == 0 {
+			if j == 0 && startSplit {
+				continue
+			}
 			out = append(out, GraphWarning{Kind: warnJoinWithoutSplit, StepID: steps[j].ID,
 				Message: "join " + quote(steps[j].Name) + " has no split upstream of it, so it waits for nothing and passes through"})
 			continue

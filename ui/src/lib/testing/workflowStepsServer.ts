@@ -20,7 +20,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * fields (422); a position in 0 to n-1; a link's ends of this workflow and its answer of the from step (422); `add`
  * adds a target (409 if linked already, 422 past 10 links or for End beside step links), otherwise the link replaces
  * the output's; a group label of 1 to 100 characters trimmed with no NUL, at most 50 groups; `group_id` a group of
- * this workflow (422) or null; deleting a group keeps its steps, in no group.
+ * this workflow (422) or null; deleting a group keeps its steps, in no group. The links list carries the server's
+ * `join_without_split` warning (server/workflow_graph.go), and only that one: a join with no split upstream, except a
+ * start split (the join at position 0 with two or more step links from its Any).
  */
 export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: WorkflowStepLink[] = [], initialGroups: WorkflowGroup[] = []) {
 	const steps = new Map<string, WorkflowStep>(initial.map((s) => [s.id, clone(s)]));
@@ -143,9 +145,38 @@ export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: 
 		}
 	};
 
+	/** As validateGraph: a split is an output (Any or an answer) that reaches two or more steps; an answer with no link follows Any. */
+	function joinWithoutSplit() {
+		const targets = (from: string, answer: string | null) =>
+			links.filter((l) => l.from_step_id === from && l.answer_id === answer && l.to_step_id !== null && steps.has(l.to_step_id)).map((l) => l.to_step_id!);
+		const outputs = (s: WorkflowStep) => {
+			const any = targets(s.id, null);
+			const own = (s.answers ?? []).map((a) => (links.some((l) => l.from_step_id === s.id && l.answer_id === a.id) ? targets(s.id, a.id) : any));
+			return [any, ...own];
+		};
+		const reach = (from: string) => {
+			const seen = new Set([from]);
+			for (const stack = [from]; stack.length > 0; )
+				for (const t of outputs(steps.get(stack.pop()!)!).flat())
+					if (!seen.has(t)) {
+						seen.add(t);
+						stack.push(t);
+					}
+			return seen;
+		};
+		const splits = ordered().flatMap((s) => outputs(s).filter((o) => o.length >= 2));
+		const first = ordered()[0];
+		return ordered()
+			.filter((j) => j.kind === 'join')
+			.filter((j) => !(j === first && targets(j.id, null).length >= 2))
+			.filter((j) => !splits.some((group) => group.some((t) => reach(t).has(j.id))))
+			.map((j) => ({ kind: 'join_without_split', step_id: j.id, message: `join "${j.name}" has no split upstream of it, so it waits for nothing and passes through` }));
+	}
+
 	const linksApi = {
 		async list() {
-			return { links: clone(links), validation: { ok: true, warnings: [] } };
+			const warnings = joinWithoutSplit();
+			return { links: clone(links), validation: { ok: warnings.length === 0, warnings } };
 		},
 		async set(from: string, answer: string | null, to: string | null, add = false) {
 			write(add ? ['link', from, answer, to, true] : ['link', from, answer, to]);

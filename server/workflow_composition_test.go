@@ -233,6 +233,13 @@ func TestValidateGraphParallelAndJoins(t *testing.T) {
 			[]graphLink{{"a", "", "b"}, {"a", "", "c"}, {"b", "", "d"}, {"b", "", "e"}, {"d", "", "j1"}, {"e", "", "j1"}, {"j1", "", "j2"}, {"c", "", "j2"}}, ""},
 		{"answers of one step are not a split", []graphStep{step("a", "A", "x", "y"), step("b", "B"), step("c", "C"), join("j")},
 			[]graphLink{{"a", "a:x", "b"}, {"a", "a:y", "c"}, {"b", "", "j"}, {"c", "", "j"}}, "join_without_split/j"},
+		// IMM-3190: a join at position 0 whose Any splits is the new editor's start of a first-row parallel group.
+		{"a start join splitting to a parallel group", []graphStep{join("s"), step("b", "B"), step("c", "C"), join("j"), step("z", "Z")},
+			[]graphLink{{"s", "", "b"}, {"s", "", "c"}, {"b", "", "j"}, {"c", "", "j"}, {"j", "", "z"}}, ""},
+		{"a start join with one target still warns", []graphStep{join("s"), step("b", "B")}, []graphLink{{"s", "", "b"}}, "join_without_split/s"},
+		{"a start join splitting to one step and End still warns", []graphStep{join("s"), step("b", "B")}, []graphLink{{"s", "", "b"}, {"s", "", ""}}, "join_without_split/s"},
+		{"a splitting join that is not first still warns", []graphStep{step("a", "A"), join("s"), step("b", "B"), step("c", "C")},
+			[]graphLink{{"a", "", "s"}, {"s", "", "b"}, {"s", "", "c"}}, "join_without_split/s"},
 		{"an answer with no link of its own follows all of Any's", []graphStep{step("a", "A", "x"), step("b", "B"), step("c", "C"), join("j")},
 			[]graphLink{{"a", "", "b"}, {"a", "", "c"}, {"b", "", "j"}, {"c", "", "j"}}, ""},
 	} {
