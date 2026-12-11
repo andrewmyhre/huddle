@@ -320,6 +320,10 @@ func celDriverFor(t *testing.T, e deployEnv) *kube.Driver {
 		Providers:        append(providers, kube.Endpoint{CIDR: "2607:6bc0::/48", Port: 443}),
 		PrivateProviders: private,
 		EgressFloorCIDRs: splitFloorList(env["HUDDLE_RUNTIME_KUBERNETES_EGRESS_FLOOR_CIDRS"]),
+		// The deploy's own placement and request (IMM-3205), so the pod
+		// carries the preferred affinity admission must admit.
+		MemoryRequest:  env["HUDDLE_RUNTIME_KUBERNETES_MEMORY_REQUEST"],
+		PreferredNodes: env["HUDDLE_RUNTIME_KUBERNETES_PREFERRED_NODES"],
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -426,6 +430,9 @@ func TestAgentsPolicyAdmitsTheDriversObjects(t *testing.T) {
 	pods := ps["huddle-go-api-harness-pods"]
 	mustAllow(t, "driver pod", pods.eval(t, "CREATE", celAPIUser, celPod(t), nil))
 	mustAllow(t, "driver pod, server-defaulted", pods.eval(t, "CREATE", celAPIUser, defaulted(celPod(t)), nil))
+	if a := celPod(t).Spec.Affinity; a == nil || a.NodeAffinity == nil || len(a.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) == 0 {
+		t.Errorf("the dev deploy's driver pod has no preferred node affinity: %+v (IMM-3205)", a)
+	}
 	scratch := celSpec()
 	scratch.Scratch = true
 	scratchPod := celDriver(t).Pod(celLaunch, scratch, runtime.DialInfo{Addr: "hub:8080", Token: "t"})
@@ -558,9 +565,13 @@ func TestAgentsPolicyRefusesPodMutants(t *testing.T) {
 		"priority class":           func(p *corev1.Pod) { p.Spec.PriorityClassName = "huddle-critical" },
 		"node name":                func(p *corev1.Pod) { p.Spec.NodeName = "node-a" },
 		"node selector":            func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": "x"} },
-		"affinity":                 func(p *corev1.Pod) { p.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{}} },
-		"runtime class":            func(p *corev1.Pod) { rc := "kata"; p.Spec.RuntimeClassName = &rc },
-		"scheduler":                func(p *corev1.Pod) { p.Spec.SchedulerName = "my-scheduler" },
+		"required node affinity": func(p *corev1.Pod) {
+			p.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{}}}
+		},
+		"pod affinity":      func(p *corev1.Pod) { p.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{}} },
+		"pod anti-affinity": func(p *corev1.Pod) { p.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{}} },
+		"runtime class":     func(p *corev1.Pod) { rc := "kata"; p.Spec.RuntimeClassName = &rc },
+		"scheduler":         func(p *corev1.Pod) { p.Spec.SchedulerName = "my-scheduler" },
 		"toleration custom taint": func(p *corev1.Pod) {
 			p.Spec.Tolerations = append(p.Spec.Tolerations, corev1.Toleration{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule})
 		},
@@ -990,6 +1001,10 @@ func TestAgentsQuotaCapsStorage(t *testing.T) {
 // is counted on top of it.
 const quotaHarnessPods = 20
 
+// quotaPodMemoryRequest is the per-pod memory request the quota is sized for:
+// api.agentMemoryRequest in values-dev.yaml and values-prod.yaml (IMM-3205).
+const quotaPodMemoryRequest = "3Gi"
+
 // TestAgentsQuotaFitsTheDriver pins both agents-namespace.yaml manifests to
 // the driver's per-pod sizes (IMM-2651). The quota holds quotaHarnessPods
 // harness pods plus the files broker, its requests are exactly those pods'
@@ -1066,8 +1081,10 @@ func agentsQuotaFitsTheDriver(t *testing.T, dir string) {
 		per   string
 		extra resource.Quantity
 	}{
-		"requests.cpu":    {kube.DefaultCPURequest, *broker.Requests.Cpu()},
-		"requests.memory": {kube.DefaultMemoryRequest, *broker.Requests.Memory()},
+		"requests.cpu": {kube.DefaultCPURequest, *broker.Requests.Cpu()},
+		// 3Gi is what dev and prod configure (api.agentMemoryRequest, IMM-3205),
+		// not the driver's 512Mi default: the quota must hold 20 such pods.
+		"requests.memory": {quotaPodMemoryRequest, *broker.Requests.Memory()},
 	} {
 		got, want := resource.MustParse(hard[key]), times(c.per, c.extra)
 		if got.Cmp(want) != 0 {

@@ -222,6 +222,18 @@ type Options struct {
 	// Resources are the container's requests and limits; a zero value
 	// takes the Default* sizes.
 	Resources corev1.ResourceRequirements
+	// MemoryRequest, when set (IMM-3205), is the memory request of every
+	// harness container: the default, and a floor under an image's own
+	// request (an image that asks for less gets this; one that asks for more
+	// keeps it). Capped at each container's memory limit, so a pod on the
+	// 2Gi default limit asks for 2Gi. A quantity;
+	// empty leaves Resources and the images as they are.
+	MemoryRequest string
+	// PreferredNodes are preferred (never required) node affinity terms for
+	// harness and login pods (IMM-3205), in the form ParsePreferredNodes
+	// reads, for example "node.example/class NotIn laptop". Empty sets no
+	// affinity.
+	PreferredNodes string
 	// PollInterval is how often a handle reads its pod's phase.
 	PollInterval time.Duration
 	// StartDeadline is how long a pod may stay short of Running before it
@@ -253,10 +265,14 @@ type Driver struct {
 	floor     egress.CIDRFloor
 	env       string
 	resources corev1.ResourceRequirements
-	poll      time.Duration
-	deadline  time.Duration
-	timeout   time.Duration
-	log       *zap.Logger
+	// memFloor is Options.MemoryRequest, zero when unset.
+	memFloor resource.Quantity
+	// affinity is Options.PreferredNodes, nil when unset.
+	affinity *corev1.Affinity
+	poll     time.Duration
+	deadline time.Duration
+	timeout  time.Duration
+	log      *zap.Logger
 	// policyUpdates is set by CheckPolicyAccess when the API may get and
 	// update NetworkPolicies here (IMM-2771); false until then.
 	policyUpdates atomic.Bool
@@ -344,7 +360,19 @@ func New(opts Options) (*Driver, error) {
 	if log == nil {
 		log = zap.NewNop()
 	}
+	var memFloor resource.Quantity
+	if q := strings.TrimSpace(opts.MemoryRequest); q != "" {
+		memFloor, err = resource.ParseQuantity(q)
+		if err != nil || memFloor.Sign() <= 0 {
+			return nil, fmt.Errorf("kube: memory request %q is not a positive quantity", q)
+		}
+	}
+	affinity, err := ParsePreferredNodes(opts.PreferredNodes)
+	if err != nil {
+		return nil, fmt.Errorf("kube: %w", err)
+	}
 	return &Driver{
+		memFloor: memFloor, affinity: affinity,
 		client: opts.Client, ns: opts.Namespace, repo: repo, prefix: prefix, vols: opts.Volumes,
 		hub: opts.Hub, providers: opts.Providers, priv: opts.PrivateProviders, apiserver: opts.APIServer, floor: floor, env: env, resources: res, poll: poll,
 		deadline: deadline, timeout: timeout, log: log,
@@ -356,6 +384,13 @@ func New(opts Options) (*Driver, error) {
 // empty. A memory limit set below the default request lowers the request to
 // match, so the pod is never asked for more than it may use.
 func (d *Driver) resourcesFor(r runtime.Resources) corev1.ResourceRequirements {
+	return d.resourcesWith(r, true)
+}
+
+// resourcesWith is resourcesFor with the configured memory request (IMM-3205)
+// applied or not: a login pod is a short sign-in and keeps the driver's own
+// request.
+func (d *Driver) resourcesWith(r runtime.Resources, floor bool) corev1.ResourceRequirements {
 	out := corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
 	for k, v := range d.resources.Requests {
 		out.Requests[k] = v.DeepCopy()
@@ -372,6 +407,20 @@ func (d *Driver) resourcesFor(r runtime.Resources) corev1.ResourceRequirements {
 	}
 	if r.MemoryRequest != "" {
 		out.Requests[corev1.ResourceMemory] = resource.MustParse(strings.TrimSpace(r.MemoryRequest))
+	}
+	// The configured request is the default and a floor under an image's own
+	// (IMM-3205), but never lifts a request above the limit: a pod on the
+	// driver's 2Gi default limit asks for 2Gi, one whose image raises the limit
+	// asks for the full floor.
+	if floor && !d.memFloor.IsZero() {
+		req, lim := out.Requests[corev1.ResourceMemory], out.Limits[corev1.ResourceMemory]
+		if req.Cmp(d.memFloor) < 0 {
+			req = d.memFloor.DeepCopy()
+			if !lim.IsZero() && req.Cmp(lim) > 0 {
+				req = lim.DeepCopy()
+			}
+			out.Requests[corev1.ResourceMemory] = req
+		}
 	}
 	if r.CPULimit != "" {
 		lim := resource.MustParse(strings.TrimSpace(r.CPULimit))
@@ -1054,6 +1103,7 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 	pod := &corev1.Pod{
 		ObjectMeta: meta,
 		Spec: corev1.PodSpec{
+			Affinity:                      d.affinity.DeepCopy(),
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			AutomountServiceAccountToken:  ptr(false),
 			EnableServiceLinks:            ptr(false),

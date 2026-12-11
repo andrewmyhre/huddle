@@ -148,18 +148,18 @@ func TestBumpProdPinsWritesExactPins(t *testing.T) {
 	reg := fakePinRegistry(t,
 		map[string][]string{
 			"huddle":          {"0.1.9", "0.1.119", "0.1.125", "0.2.999"},
-			"huddle-platform": {"0.2.1", "0.3.9", "0.3.125", "0.4.999"},
+			"huddle-platform": {"0.3.1", "0.4.9", "0.4.125", "0.5.999"},
 		},
 		map[string]string{
 			"huddle:0.1.9": "", "huddle:0.1.119": "", "huddle:0.1.125": sha, "huddle:0.2.999": "other",
-			"huddle-platform:0.2.1": "", "huddle-platform:0.3.9": "", "huddle-platform:0.3.125": sha, "huddle-platform:0.4.999": "other",
+			"huddle-platform:0.3.1": "", "huddle-platform:0.4.9": "", "huddle-platform:0.4.125": sha, "huddle-platform:0.5.999": "other",
 		})
 
 	o, out, err := runBumpPins(t, reg, "CI_COMMIT_SHA="+sha)
 	if err != nil {
 		t.Fatalf("bump-prod-pins failed: %v\n%s", err, o)
 	}
-	want := map[string][2]string{"huddle": {"huddle", "0.1.125"}, "huddle-platform": {"huddle-platform", "0.3.125"}}
+	want := map[string][2]string{"huddle": {"huddle", "0.1.125"}, "huddle-platform": {"huddle-platform", "0.4.125"}}
 	for dir, w := range want {
 		base := filepath.Join(out, "deploy/argocd/prod", dir)
 		var c pinChart
@@ -200,7 +200,7 @@ func TestBumpProdPinsWritesExactPins(t *testing.T) {
 	}
 
 	// A rollback names exact versions; they only need to exist.
-	o, out3, err := runBumpPins(t, reg, "PIN_HUDDLE_VERSION=0.1.119", "PIN_PLATFORM_VERSION=0.3.9")
+	o, out3, err := runBumpPins(t, reg, "PIN_HUDDLE_VERSION=0.1.119", "PIN_PLATFORM_VERSION=0.4.9")
 	if err != nil {
 		t.Fatalf("explicit versions failed: %v\n%s", err, o)
 	}
@@ -212,8 +212,8 @@ func TestBumpProdPinsWritesExactPins(t *testing.T) {
 func TestBumpProdPinsFailsClearly(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	reg := fakePinRegistry(t,
-		map[string][]string{"huddle": {"0.1.125"}, "huddle-platform": {"0.3.125"}},
-		map[string]string{"huddle:0.1.125": sha, "huddle-platform:0.3.125": "feedface"})
+		map[string][]string{"huddle": {"0.1.125"}, "huddle-platform": {"0.4.125"}},
+		map[string]string{"huddle:0.1.125": sha, "huddle-platform:0.4.125": "feedface"})
 
 	cases := []struct {
 		name string
@@ -221,8 +221,8 @@ func TestBumpProdPinsFailsClearly(t *testing.T) {
 		want string
 	}{
 		{"newest platform built from another commit", []string{"CI_COMMIT_SHA=" + sha}, "was built from commit 'feedface'"},
-		{"explicit version not published", []string{"PIN_HUDDLE_VERSION=0.1.7", "PIN_PLATFORM_VERSION=0.3.125"}, "huddle 0.1.7 is not published"},
-		{"a range is not a pin", []string{"PIN_HUDDLE_VERSION=0.*", "PIN_PLATFORM_VERSION=0.3.125"}, "not an exact x.y.z version"},
+		{"explicit version not published", []string{"PIN_HUDDLE_VERSION=0.1.7", "PIN_PLATFORM_VERSION=0.4.125"}, "huddle 0.1.7 is not published"},
+		{"a range is not a pin", []string{"PIN_HUDDLE_VERSION=0.*", "PIN_PLATFORM_VERSION=0.4.125"}, "not an exact x.y.z version"},
 		{"no commit and no versions", nil, "CI_COMMIT_SHA is not set"},
 	}
 	for _, c := range cases {

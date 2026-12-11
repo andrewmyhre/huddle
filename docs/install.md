@@ -192,10 +192,10 @@ default.
 ### Upgrade order and the version gate
 
 Always upgrade the platform chart first, then the app chart. The platform chart
-(0.3.0) stamps its version on every object it installs (the label
+(0.4.0) stamps its version on every object it installs (the label
 `huddle-go/platform-version`) and records it in ConfigMap `huddle-go-platform`,
 key `version`, in the app namespace. The app chart's `platform.minVersion`
-(default `0.2.0`) names the oldest platform it accepts. Versions are plain
+(default `0.4.0`) names the oldest platform it accepts. Versions are plain
 `MAJOR.MINOR.PATCH`: no `v` prefix, pre-release or build metadata.
 
 The gate works in two places:
@@ -444,7 +444,7 @@ The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`
 | `adminSub` | empty | The first Admin's Google account ID. Required. |
 | `attachmentOrigins` | `[]` | Origins of the attachment store. Required, non-empty. |
 | `host` | empty | The public hostname. Required. |
-| `platform.minVersion` | `0.2.0` | Oldest `huddle-platform` chart version this app accepts, plain `MAJOR.MINOR.PATCH`. Passed to the api as `HUDDLE_PLATFORM_MIN_VERSION` and checked by a Helm `lookup`. |
+| `platform.minVersion` | `0.4.0` | Oldest `huddle-platform` chart version this app accepts, plain `MAJOR.MINOR.PATCH`. Passed to the api as `HUDDLE_PLATFORM_MIN_VERSION` and checked by a Helm `lookup`. |
 | `agentsNamespace` | `huddle-go-agents` | Namespace of harness pods and the files broker. Must equal the platform chart's. |
 | `environment` | empty | Names the install (`dev`, `prod`): becomes the `huddle-go/env` label on every agent pod, next to the always-set `huddle-go/type=agent`. A label value; empty leaves `huddle-go/env` off. |
 | `api.image.repository` | `huddle-go-api` | Image path under `registry`. |
@@ -474,6 +474,8 @@ The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`
 | `api.imageRegistryScheme` | `http` | `http` or `https`, how the api talks to the registry to resolve digests. |
 | `api.providerEgress` | `160.79.104.0/23:443` | The external provider egress a harness pod may have, `cidr:port`. |
 | `api.privateProviderPort` | `9100` | Port of the private provider at `providerIP`. |
+| `api.agentMemoryRequest` | empty | Memory request of every agent container, a quantity such as `3Gi`; also a floor under an image's own request (never above its limit). Empty keeps the driver default (`512Mi`). Env `HUDDLE_RUNTIME_KUBERNETES_MEMORY_REQUEST` (IMM-3205). |
+| `api.agentPreferredNodes` | empty | Preferred (never required) node affinity for agent and login pods: `key Operator v1,v2` terms separated by `;` (operators `In`, `NotIn`, `Exists`, `DoesNotExist`), for example `node.immutablesoftware.dev/class NotIn laptop`. A bad term refuses API startup. Empty sets no affinity. Env `HUDDLE_RUNTIME_KUBERNETES_PREFERRED_NODES` (IMM-3205). |
 | `api.egressDiscovery` | `"true"` | Whether the api lists namespaces and Services for per-project egress rules. |
 | `api.egressFloorCIDRs` | `10.0.0.0/8,10.96.0.0/12,172.16.0.0/12` | The base of the egress floor; `nodeCIDRs` are appended. |
 | `api.attachmentPrivateCIDRs` | `10.96.0.0/12` | Private ranges attachment URLs may resolve to. |

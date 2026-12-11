@@ -279,6 +279,7 @@ func (d *Driver) loginPod(launchID string, spec runtime.Spec, dial runtime.DialI
 	return &corev1.Pod{
 		ObjectMeta: meta,
 		Spec: corev1.PodSpec{
+			Affinity:                      d.affinity.DeepCopy(),
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			AutomountServiceAccountToken:  ptr(false),
 			EnableServiceLinks:            ptr(false),
@@ -308,7 +309,7 @@ func (d *Driver) loginPod(launchID string, spec runtime.Spec, dial runtime.DialI
 					{Name: "CLAUDE_SECURESTORAGE_CONFIG_DIR", Value: runtime.AuthMountPath},
 					{Name: "BROWSER", Value: "/bin/false"},
 				},
-				Resources: d.resourcesFor(runtime.Resources{}),
+				Resources: d.resourcesWith(runtime.Resources{}, false), // not the agent memory floor (IMM-3205)
 				SecurityContext: &corev1.SecurityContext{
 					RunAsNonRoot:             ptr(true),
 					RunAsUser:                ptr(UID),
