@@ -3,7 +3,7 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addForEach, addOutcome, addStep, deleteStep, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addRepeat, addStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { applyPlan, chainOf, forgetGone, fromServer, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
@@ -1705,5 +1705,172 @@ describe('groups and for-each together (IMM-3190, IMM-3191)', () => {
 		expect(back.editable).toBe(true);
 		expect(shape(back.flow, back.ids)).toEqual(shape(next, ids));
 		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+	});
+});
+
+describe('Repeat containers (IMM-3194)', () => {
+	type Server = ReturnType<typeof workflowStepsServer>;
+	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	/** Steps a, b, c, ... (the first with a list field) in a chain. */
+	const serverN = (n: number) => {
+		const ids = 'abcdefgh'.slice(0, n).split('');
+		return workflowStepsServer(
+			ids.map((id, i) => step(id, i, i === 0 ? { output_fields: [items] } : {})),
+			ids.slice(1).map((id, i) => link(`l${i}`, ids[i], id))
+		);
+	};
+
+	function reload(server: Server) {
+		const saved = server.state() as Saved;
+		return { ...fromServer(saved.steps, saved.links), saved };
+	}
+
+	async function save(flow: Flow, saved: Saved, ids: Ids, server: Server) {
+		forgetGone(flow, ids);
+		await applyPlan(opsOf(flow, saved, ids), saved, ids, server.steps, server.links, undefined, server.groups);
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+	}
+
+	/** Links as the server holds them: `from > to`, or `from [answer] > to` for an answer's own link. */
+	function held(server: Server) {
+		const { steps, links } = server.state();
+		const name = (id: string | null) => (id === null ? 'End' : steps.find((s) => s.id === id)!.name);
+		const answer = (from: string, id: string | null) => (id === null ? '' : ` [${steps.find((s) => s.id === from)!.answers!.find((a) => a.id === id)!.label}]`);
+		return {
+			steps: steps.map((s) => s.name),
+			links: links.map((l) => `${name(l.from_step_id)}${answer(l.from_step_id, l.answer_id)} > ${name(l.to_step_id)}`).sort()
+		};
+	}
+
+	/** The flow as a person sees it: a step title, a group its mode and titles, a repeat its titles and until. */
+	function shape(flow: Flow) {
+		return flow.rows.map((r) => {
+			if (r.forEach) return { forEach: r.forEach.name };
+			if (r.repeat) return { repeat: r.steps.map((s) => s.title), until: untilOf(r)?.label ?? null };
+			return r.steps.length > 1 ? { [modeOf(r)]: r.steps.map((s) => s.title) } : r.steps[0].title;
+		});
+	}
+
+	async function roundTrip(next: Flow, saved: Saved, ids: Ids, server: Server) {
+		await save(next, saved, ids, server);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(shape(back.flow)).toEqual(shape(next));
+		expect(opsOf(back.flow, back.saved, back.ids)).toEqual([]);
+		return back;
+	}
+
+	it('pauses a new Repeat until its last step has outcomes, then saves one step looping on itself until Done', async () => {
+		const server = serverN(3);
+		const { flow, ids, saved } = reload(server);
+		const wrapped = addRepeat(flow, 'b');
+		expect(planSave(wrapped, saved, ids)).toEqual({ problem: 'Give “B” outcomes, so its Repeat knows when to stop, to save.' });
+		const next = giveRepeatOutcomes(wrapped, 'row-2');
+		await roundTrip(next, saved, ids, server);
+		expect(held(server)).toEqual({ steps: ['A', 'B', 'C'], links: ['A > B', 'B > B', 'B [Done] > C'] });
+		expect(server.state().steps[1].answers!.map((a) => a.label)).toEqual(['Done', 'Try again']);
+	});
+
+	it('saves several steps in sequence, the last looping back to the first, and loads them back', async () => {
+		const server = serverN(4);
+		const { flow, ids, saved } = reload(server);
+		let next = moveStep(addRepeat(flow, 'b'), 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		next = giveRepeatOutcomes(next, 'row-2');
+		expect(shape(next)).toEqual(['A', { repeat: ['B', 'C'], until: 'Done' }, 'D']);
+		await roundTrip(next, saved, ids, server);
+		expect(held(server)).toEqual({ steps: ['A', 'B', 'C', 'D'], links: ['A > B', 'B > C', 'C > B', 'C [Done] > D'] });
+	});
+
+	it('ends the run by an explicit End link from the until of a Repeat that is the last row, and starts one as the first row', async () => {
+		const server = serverN(2);
+		const { flow, ids, saved } = reload(server);
+		let next = giveRepeatOutcomes(addRepeat(flow, 'a'), 'row-1');
+		next = giveRepeatOutcomes(addRepeat(next, 'b'), 'row-2');
+		await roundTrip(next, saved, ids, server);
+		// Unlinked, B's Done would follow Any round the loop: only an End link of its own leaves it.
+		expect(held(server).links).toEqual(['A > A', 'A [Done] > B', 'B > B', 'B [Done] > End']);
+	});
+
+	it('saves a Repeat after a for-each and before a parallel group, and one after that group', async () => {
+		const server = serverN(5);
+		const { flow, ids, saved } = reload(server);
+		let next = addForEach(flow, 'a', 'saved-a-items');
+		const fe = next.rows[1];
+		next = updateRow(next, fe.id, { forEach: pickWorkflow(fe.forEach!, { id: W, inputs: [{ name: 'issue' }] }) });
+		next = moveStep(next, 'd', { kind: 'beside', stepId: 'c', side: 'after' });
+		next = giveRepeatOutcomes(addRepeat(next, 'b'), next.rows[2].id);
+		next = giveRepeatOutcomes(addRepeat(next, 'e'), next.rows[4].id);
+		expect(shape(next)).toEqual(['A', { forEach: 'For each Items' }, { repeat: ['B'], until: 'Done' }, { parallel: ['C', 'D'] }, { repeat: ['E'], until: 'Done' }]);
+		await roundTrip(next, saved, ids, server);
+		expect(held(server)).toEqual({
+			steps: ['A', 'For each Items', 'B', 'C', 'D', 'Join: Group 1', 'E'],
+			links: ['A > For each Items', 'B > B', 'B [Done] > C', 'B [Done] > D', 'C > Join: Group 1', 'D > Join: Group 1', 'E > E', 'E [Done] > End', 'For each Items > B', 'Join: Group 1 > E']
+		});
+	});
+
+	it('moves the until link when another outcome is picked, and keeps loops round the rest', async () => {
+		const server = serverN(3);
+		const first = reload(server);
+		await save(giveRepeatOutcomes(addRepeat(first.flow, 'b'), 'row-2'), first.saved, first.ids, server);
+		const back = reload(server);
+		const again = back.flow.rows[1].steps[0].outcomes.find((o) => o.label === 'Try again')!;
+		const next = updateRow(back.flow, 'row-2', { repeat: { untilOutcomeId: again.id } });
+		await roundTrip(next, back.saved, back.ids, server);
+		expect(held(server).links).toEqual(['A > B', 'B > B', 'B [Try again] > C']);
+	});
+
+	it('saves a step dragged out of a Repeat as a plain row, its until link gone and its answers kept', async () => {
+		const server = serverN(3);
+		const first = reload(server);
+		await save(giveRepeatOutcomes(addRepeat(first.flow, 'b'), 'row-2'), first.saved, first.ids, server);
+		const back = reload(server);
+		const next = moveStep(back.flow, 'b', { kind: 'row', before: 'row-3' });
+		expect(next.rows[1].repeat).toBeUndefined();
+		await roundTrip(next, back.saved, back.ids, server);
+		expect(held(server).links).toEqual(['A > B', 'B > C']);
+		expect(server.state().steps[1].answers!.map((a) => a.label)).toEqual(['Done', 'Try again']);
+	});
+
+	it('pauses while no outcome is picked, or the picked one is not the last step’s', () => {
+		const { flow, ids, saved } = loaded();
+		const two = moveStep(giveRepeatOutcomes(addRepeat(flow, 'b'), 'row-2'), 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		// B's Done is no longer the last step's, and C has none.
+		expect(untilOf(two.rows[1])).toBeNull();
+		expect(planSave(two, saved, ids)).toEqual({ problem: 'Give “C” outcomes, so its Repeat knows when to stop, to save.' });
+		const picked = updateStep(two, 'c', { outcomes: [{ ...newOutcome('Ok'), fields: [] }] });
+		expect(planSave(picked, saved, ids)).toEqual({ problem: 'Pick the outcome of “C” its Repeat stops on to save.' });
+	});
+
+	it('loads any other backward link, or an answer link outside a Repeat, read-only', () => {
+		const done = (id: string) => ({ answers: [{ id, label: 'Done', condition: '' }, { id: `${id}x`, label: 'Again', condition: '' }] });
+		const a = step('a', 0);
+		const b = step('b', 1, done('ab'));
+		const c = step('c', 2);
+		// A loop with no until answer.
+		expect(fromServer([a, step('b', 1), c], [link('l1', 'a', 'b'), link('l2', 'b', 'a'), link('l3', 'b', 'c')]).editable).toBe(false);
+		expect(fromServer([a, step('b', 1)], [link('l1', 'a', 'b'), link('l2', 'b', 'a')]).editable).toBe(false);
+		// A loop through an answer, with Any going on.
+		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'b', 'a', 'ab')]).editable).toBe(false);
+		// B's Any back to A with B's Done onward is a Repeat of A and B.
+		expect(shape(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'a'), link('l3', 'b', 'c', 'ab')]).flow)).toEqual([{ repeat: ['A', 'B'], until: 'Done' }, 'C']);
+		// Two answers with links of their own.
+		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'c', 'ab'), link('l4', 'b', null, 'abx')]).editable).toBe(false);
+		// An until link back into the loop.
+		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'b', 'ab')]).editable).toBe(false);
+		// An answer link with no loop.
+		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'b', 'c', 'ab')]).editable).toBe(false);
+		// The shape it builds loads as a Repeat.
+		const ok = fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'c', 'ab')]);
+		expect(ok.editable).toBe(true);
+		expect(shape(ok.flow)).toEqual(['A', { repeat: ['B'], until: 'Done' }, 'C']);
+	});
+
+	it('names a hidden join so it never reads as a visible step in a path, for-each or not', () => {
+		// IMM-3194 (review of IMM-3190): "Join: Group 1" reads as join_group_1, as a step called "Join Group 1" does.
+		const { flow, ids, saved } = loaded([step('a', 0, { name: 'Join Group 1' }), step('b', 1), step('c', 2)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+		const next = updateRow(moveStep(flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' }), 'row-2', { mode: 'parallel' });
+		const creates = opsOf(next, saved, ids).filter((o) => o.op === 'create');
+		expect(creates.map((o) => (o as Extract<Op, { op: 'create' }>).body.name)).toEqual(['Join: Group 1 2']);
 	});
 });
