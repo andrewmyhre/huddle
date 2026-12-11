@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType } from './flow';
+	import type { Unnamed } from './history';
 
 	/**
 	 * A step's outputs as outcomes (IMM-3196): one section joined to the step card's bottom edge, as wide as the card,
@@ -23,7 +24,8 @@
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
-		onchange: (outcomes: Outcome[]) => void;
+		/** IMM-3201: `unnamed` marks an add not yet named, or its undoing, so the page keeps the add and its name as one undo entry. */
+		onchange: (outcomes: Outcome[], unnamed?: Unnamed) => void;
 		/** Fan out over a list field: a for-each after the step (IMM-3184). */
 		onforeach?: (fieldId: string) => void;
 		/** For reading only (IMM-3189): names as text, no toolbars, no ghosts. */
@@ -65,11 +67,13 @@
 	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
 
 	/** Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196), unless it is a saved answer (IMM-3197). */
-	const change = (next: Outcome[]) => onchange(tidyOutcomes(next));
+	const change = (next: Outcome[], unnamed?: Unnamed) => (unnamed ? onchange(tidyOutcomes(next), unnamed) : onchange(tidyOutcomes(next)));
 	const mapFields = (fn: (fields: OutputFieldDraft[]) => OutputFieldDraft[]) => outcomes.map((o) => ({ ...o, fields: fn(o.fields) }));
 	const withoutField = (id: string) => mapFields((fs) => fs.filter((f) => f.id !== id));
 	const withoutOutcome = (id: string) => outcomes.filter((o) => o.id !== id);
 	const findField = (id: string) => outcomes.flatMap((o) => o.fields).find((f) => f.id === id);
+	/** IMM-3201: a field or outcome added and not yet named: changes to it are part of its add. */
+	const blank = (id: string) => findField(id)?.label === '' || outcomes.find((o) => o.id === id)?.label === '';
 
 	async function edit(kind: Editing['kind'], id: string, label: string) {
 		if (readonly) return;
@@ -83,16 +87,19 @@
 
 	/** Add a field to an outcome (null: the last) and start naming it. */
 	export async function addField(outcomeId: string | null = null) {
+		// IMM-3201: a name being edited is committed first, so it is its own undo entry, not part of this add.
+		commit(true);
 		const f = newField();
-		change(withField(outcomes, outcomeId, f));
+		change(withField(outcomes, outcomeId, f), 'add');
 		await tick();
 		await edit('field', f.id, '');
 	}
 
 	/** Add an outcome (the implicit one becomes Done) and start naming it. */
 	export async function addOutcome() {
+		commit(true);
 		const o = newOutcome();
-		change(withOutcome(outcomes, o));
+		change(withOutcome(outcomes, o), 'add');
 		await tick();
 		await edit('outcome', o.id, '');
 	}
@@ -125,7 +132,7 @@
 			if (!f) return;
 			// A field that never got a name is dropped; a named one keeps its name when emptied.
 			if (label === '') {
-				if (f.label === '') change(withoutField(id));
+				if (f.label === '') change(withoutField(id), 'drop');
 				return;
 			}
 			if (label !== f.label) change(mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, label } : x))));
@@ -134,7 +141,7 @@
 		const o = outcomes.find((x) => x.id === id);
 		if (!o) return;
 		if (label === '') {
-			if (o.label === '') change(withoutOutcome(id));
+			if (o.label === '') change(withoutOutcome(id), 'drop');
 			return;
 		}
 		if (label !== o.label) change(outcomes.map((x) => (x.id === id ? { ...x, label } : x)));
@@ -145,8 +152,8 @@
 		const { kind, id } = editing;
 		editing = null;
 		clash = '';
-		if (kind === 'field' && findField(id)?.label === '') change(withoutField(id));
-		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') change(withoutOutcome(id));
+		if (kind === 'field' && findField(id)?.label === '') change(withoutField(id), 'drop');
+		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') change(withoutOutcome(id), 'drop');
 	}
 
 	function key(e: KeyboardEvent) {
@@ -168,7 +175,10 @@
 	});
 
 	function retype(id: string, type: OutputType) {
-		change(mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f))));
+		change(
+			mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f))),
+			blank(id) ? 'add' : undefined
+		);
 	}
 </script>
 
@@ -191,7 +201,7 @@
 					{/if}
 					{#if !readonly}
 						<span class="head-tools">
-							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove outcome {outcomeName(o)}" onclick={() => change(withoutOutcome(o.id))}>
+							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove outcome {outcomeName(o)}" onclick={() => change(withoutOutcome(o.id), blank(o.id) ? 'drop' : undefined)}>
 								<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 							</button>
 						</span>
@@ -221,7 +231,7 @@
 									{#if f.type === 'list' && o.label === null && onforeach}
 										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
 									{/if}
-									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => change(withoutField(f.id))}>
+									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => change(withoutField(f.id), blank(f.id) ? 'drop' : undefined)}>
 										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 									</button>
 								</div>

@@ -1530,4 +1530,113 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		await waitFor(() => expect(status.textContent).toContain('Rename one to save.'));
 		expect(status.textContent).not.toContain('renamed input waits');
 	});
+
+	describe('an item added and then named is one undo entry (IMM-3201 review)', () => {
+		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
+		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
+		const answers = (server: ReturnType<typeof setup>) => (server.state().steps[0].answers ?? []).map((a) => a.label);
+		const fieldLabels = (server: ReturnType<typeof setup>) => (server.state().steps[0].output_fields ?? []).map((f) => f.label);
+		const inputNames = (server: ReturnType<typeof setup>) => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+
+		it('an outcome: one undo takes the add and its name away whole; cancelled, it leaves no entry', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Plan' }));
+			await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Outcome name' }), { key: 'Escape' });
+			await saved();
+			expect(button('Undo').disabled).toBe(true);
+			expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+			await fireEvent.input(name, { target: { value: 'Approved' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(answers(server)).toContain('Approved'));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(answers(server)).toEqual([]));
+			await saved();
+			expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+			expect(screen.getByRole('button', { name: 'Edit field: Summary, Text' })).toBeTruthy();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('a field: one undo takes the add and its name away whole; cancelled, it leaves no entry', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
+			await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Field name' }), { key: 'Escape' });
+			expect(button('Undo').disabled).toBe(true);
+			expect(server.calls).toEqual([]);
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add a field to Plan' }));
+			const name = await screen.findByRole('textbox', { name: 'Field name' });
+			await fireEvent.input(name, { target: { value: 'Risk' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary', 'Risk']));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
+			await saved();
+			expect(screen.queryByRole('button', { name: /^Edit field: (Unnamed field|Risk)/ })).toBeNull();
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('an input: one undo takes the add and its name away whole; cancelled, it leaves no entry', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			const side = screen.getByRole('complementary', { name: 'Inputs' });
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			await fireEvent.keyDown(within(side).getByRole('textbox', { name: 'Input name' }), { key: 'Escape' });
+			expect(button('Undo').disabled).toBe(true);
+
+			await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+			const name = within(side).getByRole('textbox', { name: 'Input name' });
+			await fireEvent.input(name, { target: { value: 'customer' } });
+			await fireEvent.keyDown(name, { key: 'Enter' });
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue', 'customer']));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(inputNames(server)).toEqual(['issue']));
+			await saved();
+			expect(within(side).getAllByTestId('input-row')).toHaveLength(1);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('Undo pressed while a new outcome is named takes the add back and nothing else, leaving no blank', async () => {
+			const server = withOutputs();
+			render(Page);
+			await toolbar();
+			await retitle('Plan', 'Plan it');
+			await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+			await saved();
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan it' }));
+			const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+			await fireEvent.input(name, { target: { value: 'Appr' } });
+			expect(button('Redo').disabled).toBe(true);
+			// The press keeps focus in the name, so it is neither committed nor cancelled before the undo.
+			expect(await fireEvent.pointerDown(button('Undo'))).toBe(false);
+			await fireEvent.click(button('Undo'));
+			await saved();
+			expect(screen.queryByRole('textbox', { name: 'Outcome name' })).toBeNull();
+			expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+			expect(answers(server)).toEqual([]);
+			// The retitle is still there, and still the one change to undo.
+			expect(server.state().steps[0].name).toBe('Plan it');
+			expect(button('Undo').disabled).toBe(false);
+			expect(button('Redo').disabled).toBe(true);
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps[0].name).toBe('Plan'));
+			expect(button('Undo').disabled).toBe(true);
+			// Outside naming, a press on Undo moves focus as any button does.
+			expect(await fireEvent.pointerDown(button('Redo'))).toBe(true);
+		});
+	});
 });

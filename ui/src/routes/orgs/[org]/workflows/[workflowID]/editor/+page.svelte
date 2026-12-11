@@ -13,7 +13,7 @@
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import EditorToolbar, { type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
-	import { emptyHistory, historyKey, pushHistory, redoHistory, undoHistory, type History } from '$lib/components/workflowEditor/history';
+	import { emptyHistory, historyKey, pushHistory, redoHistory, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
@@ -74,6 +74,8 @@
 	/** IMM-3201: the states before each change, and those undo left; the present one's kept records and rename. */
 	let undoStack = $state.raw<History<Entry>>(emptyHistory());
 	let current: Pick<Entry, 'kept' | 'rename'> = { kept: new Map() };
+	/** IMM-3201: the state before an outcome, field or input added and not yet named: its add and its name are one entry. */
+	let unnamed = $state.raw<Entry | null>(null);
 	/** IMM-3201: deleted steps undo brought back, by editor id, with their server records: planSave re-creates them from these. */
 	let restore = new Map<string, WorkflowStep>();
 	let inputsButton: HTMLButtonElement | undefined = $state();
@@ -128,6 +130,7 @@
 		renameHint = '';
 		undoStack = emptyHistory();
 		current = { kept: new Map() };
+		unnamed = null;
 		restore = new Map();
 		workflowList = null;
 		leaveError = '';
@@ -210,10 +213,25 @@
 		untrack(() => void load(org, id, parentID));
 	});
 
-	/** A committed change: kept for undo (IMM-3201), shown at once and saved at once. A read-only flow takes none. */
-	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename) {
+	/**
+	 * A committed change: kept for undo (IMM-3201), shown at once and saved at once. A read-only flow takes none.
+	 * IMM-3201: an add not yet named (`unnamed` add) is shown and saved (paused while unnamed) but not kept; the change
+	 * that names it is kept as one entry from the state before the add, and dropping it again (`unnamed` drop) keeps nothing.
+	 */
+	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed) {
 		if (!api) return;
-		const before: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
+		if (draft === 'drop' && unnamed) {
+			unnamed = null;
+			show(next, nextInputs);
+			return;
+		}
+		const before: Entry = unnamed ?? { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
+		if (draft === 'add') {
+			unnamed = before;
+			show(next, nextInputs);
+			return;
+		}
+		unnamed = null;
 		for (const [k, r] of goneRecords(next, saved, ids)) before.kept.set(k, r);
 		undoStack = pushHistory(undoStack, before);
 		current = { kept: new Map(), ...(rename ? { rename } : {}) };
@@ -221,11 +239,11 @@
 	}
 
 	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
-	function stepEdit(id: string, change: StepChange) {
+	function stepEdit(id: string, change: StepChange, draft?: Unnamed) {
 		// A read-only view takes no edit, whether or not the graph shows its controls.
 		if (!api || view.kind !== 'ready' || !view.editable) return;
 		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
-		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt) : inputs);
+		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt) : inputs, undefined, draft);
 	}
 
 	setContext<PromptHelp>(PROMPT_HELP, {
@@ -234,10 +252,10 @@
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
-	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
+	function editInputs(next: InputDraft[], rename?: { from: string; to: string }, draft?: Unnamed) {
 		if (!api) return;
 		if (rename) journalRename(rename);
-		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow, next, rename);
+		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow, next, rename, draft);
 	}
 
 	/** IMM-3199: a rename whose prompt rewrite is still to reach the server. */
@@ -266,6 +284,14 @@
 	/** IMM-3201: undo or redo one change; the state comes back and saves like any change. Read-only takes none. */
 	function travel(way: 'undo' | 'redo') {
 		if (!api) return;
+		// IMM-3201: while an added item is named, undo takes the add back (it is not in the history yet) and redo waits.
+		if (unnamed) {
+			if (way === 'redo') return;
+			const to = unnamed;
+			unnamed = null;
+			show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs));
+			return;
+		}
 		const now: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
 		const moved = way === 'undo' ? undoHistory(undoStack, now) : redoHistory(undoStack, now);
 		if (!moved) return;
@@ -555,7 +581,11 @@
 
 <!-- IMM-3201: Undo, Redo and the save status. -->
 {#snippet toolbar()}
-	<EditorToolbar canUndo={undoStack.past.length > 0} canRedo={undoStack.future.length > 0} {status} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
+	<EditorToolbar
+		canUndo={undoStack.past.length > 0 || unnamed !== null}
+		canRedo={undoStack.future.length > 0 && unnamed === null}
+		keepFocus={unnamed !== null}
+		{status} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
 {/snippet}
 
 <div class="editor" data-testid="workflow-editor-page">

@@ -18,6 +18,7 @@
 		onundo,
 		onredo,
 		onretry,
+		keepFocus = false,
 		mac = isMacPlatform()
 	}: {
 		canUndo: boolean;
@@ -26,13 +27,20 @@
 		onundo: () => void;
 		onredo: () => void;
 		onretry: () => void;
+		/**
+		 * IMM-3201: pressing Undo or Redo keeps focus where it is: set while an added item is named, so the press does not
+		 * commit or cancel the name first and Undo takes the add back whole.
+		 */
+		keepFocus?: boolean;
 		mac?: boolean;
 	} = $props();
+
+	const hold = (e: PointerEvent) => keepFocus && e.preventDefault();
 </script>
 
 <div class="toolbar" role="toolbar" aria-label="Editor" data-testid="editor-toolbar">
-	<button type="button" class="tool" aria-label="Undo" title={shortcutTitle('undo', mac)} disabled={!canUndo} onclick={onundo}><span aria-hidden="true">↶</span></button>
-	<button type="button" class="tool" aria-label="Redo" title={shortcutTitle('redo', mac)} disabled={!canRedo} onclick={onredo}><span aria-hidden="true">↷</span></button>
+	<button type="button" class="tool" aria-label="Undo" title={shortcutTitle('undo', mac)} disabled={!canUndo} onpointerdown={hold} onclick={onundo}><span aria-hidden="true">↶</span></button>
+	<button type="button" class="tool" aria-label="Redo" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}><span aria-hidden="true">↷</span></button>
 	<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
 		{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
 		{#if status.kind === 'error'}<button type="button" class="retry" onclick={onretry}>Retry</button>{/if}

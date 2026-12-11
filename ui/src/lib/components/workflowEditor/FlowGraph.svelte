@@ -3,6 +3,7 @@
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
+	import type { Unnamed } from './history';
 	import {
 		canRepeat,
 		forEachSource,
@@ -71,7 +72,8 @@
 		readonly = false
 	}: {
 		flow: Flow;
-		onchange: (id: string, change: StepChange) => void;
+		/** IMM-3201: `unnamed` as StepCard's. */
+		onchange: (id: string, change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: (id: string) => void;
 		onmove: (id: string, target: DropTarget) => void;
 		onadd: () => void;
@@ -303,7 +305,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
+							<StepCard {step} {readonly} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}

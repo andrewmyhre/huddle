@@ -32,6 +32,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { autosize } from './autosize';
+	import type { Unnamed } from './history';
 	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUT_LABEL, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
 
 	/**
@@ -61,8 +62,11 @@
 		placeholders?: Set<string>;
 		/** IMM-3199: a short hint shown under the inputs, such as a parent's for-each to update after a rename. */
 		note?: string;
-		/** The whole new list; `rename` when a named input took a new name, so the page rewrites the prompts. */
-		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }) => void;
+		/**
+		 * The whole new list; `rename` when a named input took a new name, so the page rewrites the prompts. IMM-3201:
+		 * `unnamed` marks an input added and not yet named, or its undoing, so the add and its name are one undo entry.
+		 */
+		onchange: (inputs: InputDraft[], rename?: { from: string; to: string }, unnamed?: Unnamed) => void;
 		readonly?: boolean;
 		collapsible?: boolean;
 	} = $props();
@@ -112,14 +116,20 @@
 	export async function addInput() {
 		if (readonly || full) return;
 		collapsed = false;
+		// IMM-3201: a name being edited is committed first, so it is its own undo entry, not part of this add.
+		commit(true);
 		const i = newInput();
-		onchange([...inputs, i]);
+		send([...inputs, i], 'add');
 		await tick();
 		await edit('name', i);
 	}
 
 	const without = (id: string) => inputs.filter((i) => i.id !== id);
 	const update = (id: string, change: Partial<InputDraft>) => inputs.map((i) => (i.id === id ? { ...i, ...change } : i));
+	/** IMM-3201: an input added and not yet named: changes to it are part of its add. */
+	const blank = (id: string) => inputs.find((i) => i.id === id)?.name === '';
+	/** IMM-3201: a change, marked as part of an unnamed input's add when it is. */
+	const send = (next: InputDraft[], unnamed?: Unnamed) => (unnamed ? onchange(next, undefined, unnamed) : onchange(next));
 
 	function commit(leaving = false) {
 		if (editing === null) return;
@@ -139,7 +149,7 @@
 			editing = null;
 			// One that never got a name is dropped; a named one keeps its name when emptied.
 			if (name === '') {
-				if (cur.name === '') onchange(without(id));
+				if (cur.name === '') send(without(id), 'drop');
 				return;
 			}
 			if (name === cur.name) return;
@@ -164,7 +174,7 @@
 		const { part, id } = editing;
 		editing = null;
 		clash = '';
-		if (part === 'name' && inputs.find((i) => i.id === id)?.name === '') onchange(without(id));
+		if (part === 'name' && inputs.find((i) => i.id === id)?.name === '') send(without(id), 'drop');
 	}
 
 	function key(e: KeyboardEvent) {
@@ -243,9 +253,9 @@
 						{#if !readonly}
 							<div class="tools" role="toolbar" aria-label="Input {nameOf(i)}">
 								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit label of {nameOf(i)}" onclick={() => edit('label', i)}>Label</button>
-								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required: {nameOf(i)}" onclick={() => onchange(update(i.id, { required: !i.required }))}>Required</button>
+								<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={i.required} aria-label="Required: {nameOf(i)}" onclick={() => send(update(i.id, { required: !i.required }), blank(i.id) ? 'add' : undefined)}>Required</button>
 								<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Edit description of {nameOf(i)}" onclick={() => edit('description', i)}>Description</button>
-								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => onchange(without(i.id))}>
+								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove input {nameOf(i)}" onclick={() => send(without(i.id), blank(i.id) ? 'drop' : undefined)}>
 									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 								</button>
 							</div>

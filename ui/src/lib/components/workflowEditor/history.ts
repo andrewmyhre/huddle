@@ -16,6 +16,13 @@ export interface History<T> {
 
 export const emptyHistory = <T>(): History<T> => ({ past: [], future: [] });
 
+/**
+ * IMM-3201: an edit while an added item is not yet named (an outcome, a field or an input). `add` is the blank add, or a
+ * change to the blank item while it is named: held out of the history, so the add and the name that commits it are
+ * one entry. `drop` takes the blank item away again (cancelled, or left unnamed): no entry at all.
+ */
+export type Unnamed = 'add' | 'drop';
+
 /** A committed change: `before` is the state it changed, kept for undo (the oldest goes past the limit); redo is cleared. */
 export function pushHistory<T>(h: History<T>, before: T): History<T> {
 	const past = [...h.past, before];
