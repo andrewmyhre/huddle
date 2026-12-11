@@ -8198,6 +8198,11 @@ export interface components {
             token: components["schemas"]["OrganizationToken"];
         };
         OutputField: {
+            /**
+             * Format: uuid
+             * @description Prompt steps only: the id of one of the step's answers. The field is then part of that answer's outcome: asked for and required only when the agent picks that answer, absent otherwise. Omit for a field every outcome has. 422 for an id that is not one of the step's answers; a step that is created has no answer ids yet, so set it with a patch. Removing an answer removes its fields.
+             */
+            answer_id?: string;
             /** @description Tells the agent what to put in the field: at most 500 characters. Empty when there is none. */
             description?: string;
             /** @description object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list. */

@@ -55,6 +55,10 @@ type OutputField struct {
 	Type        string           `json:"type" enum:"text,number,yes_no,text_list,object_list" doc:"text (a string), number, yes_no (true or false), text_list (a list of strings) or object_list (a list of objects with the fields below). Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value."`
 	Description string           `json:"description" required:"false" doc:"Tells the agent what to put in the field: at most 500 characters. Empty when there is none."`
 	Fields      []OutputSubField `json:"fields,omitempty" required:"false" doc:"object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list."`
+	// AnswerID ties the field to one outcome (IMM-3195): the field is asked for
+	// and required only when the agent picks that answer. Empty applies to every
+	// outcome.
+	AnswerID string `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"Prompt steps only: the id of one of the step's answers. The field is then part of that answer's outcome: asked for and required only when the agent picks that answer, absent otherwise. Omit for a field every outcome has. 422 for an id that is not one of the step's answers; a step that is created has no answer ids yet, so set it with a patch. Removing an answer removes its fields."`
 }
 
 func validFieldType(t string, nested bool) bool {
@@ -109,6 +113,13 @@ func cleanOutputFields(in []OutputField) ([]OutputField, error) {
 			return nil, huma.Error422UnprocessableEntity(where + ": type must be one of text, number, yes_no, text_list, object_list")
 		}
 		c := OutputField{Name: name, Label: label, Type: f.Type, Description: desc}
+		if a := strings.TrimSpace(f.AnswerID); a != "" {
+			id, err := parseUUID(a)
+			if err != nil || !id.Valid {
+				return nil, huma.Error422UnprocessableEntity(where + ": answer_id is not a uuid")
+			}
+			c.AnswerID = uuidString(id)
+		}
 		if f.Type != fieldObjectList {
 			if len(f.Fields) > 0 {
 				return nil, huma.Error422UnprocessableEntity(where + ": only an object_list field has fields")
@@ -204,6 +215,101 @@ func fieldHint(label, desc string) string {
 		return desc
 	}
 	return label
+}
+
+// hasAnswerFields reports whether any field belongs to one answer (IMM-3195).
+func hasAnswerFields(fields []OutputField) bool {
+	for _, f := range fields {
+		if f.AnswerID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// outcomeFields are the fields of the outcome whose answer id is answerID
+// (IMM-3195): the shared fields and that answer's own, in declaration order.
+// "" (Any, or an answer with no id) is the shared fields only.
+func outcomeFields(fields []OutputField, answerID string) []OutputField {
+	out := make([]OutputField, 0, len(fields))
+	for _, f := range fields {
+		if f.AnswerID == "" || (answerID != "" && f.AnswerID == answerID) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// checkFieldAnswers refuses a field whose answer_id is not one of answerIDs,
+// the step's answers (IMM-3195). gate is true for an approval step, whose
+// fields a person fills in and cannot belong to an answer.
+func checkFieldAnswers(fields []OutputField, answerIDs []string, gate bool) error {
+	have := make(map[string]bool, len(answerIDs))
+	for _, id := range answerIDs {
+		have[id] = true
+	}
+	for _, f := range fields {
+		switch {
+		case f.AnswerID == "":
+		case gate:
+			return huma.Error422UnprocessableEntity("output field " + quote(f.Name) + ": only a prompt step's fields may belong to an answer")
+		case !have[f.AnswerID]:
+			return huma.Error422UnprocessableEntity("output field " + quote(f.Name) + ": answer_id is not one of the step's answers")
+		}
+	}
+	return nil
+}
+
+// pruneFieldAnswers drops the fields of answers that are not in answerIDs: a
+// removed answer takes its fields with it (IMM-3195).
+func pruneFieldAnswers(fields []OutputField, answerIDs []string) []OutputField {
+	have := make(map[string]bool, len(answerIDs))
+	for _, id := range answerIDs {
+		have[id] = true
+	}
+	out := make([]OutputField, 0, len(fields))
+	for _, f := range fields {
+		if f.AnswerID == "" || have[f.AnswerID] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// outcomesOutputSchema is the JSON Schema of the output of a step whose fields
+// belong to answers (IMM-3195). The harness hands the reply schema to the API as
+// a tool's input schema, whose root may not be a oneOf, anyOf or allOf, and
+// oneOf is rewritten for a schema with patterns, so the choice is made under
+// output instead: an anyOf of one object per outcome, each with exactly its
+// fields (the shared ones and the answer's own) and described by the answers
+// it is for. The schema cannot tie the variant to the answer; validateOutcome
+// does, in Go. Answers with no fields of their own share the variant of Any.
+func outcomesOutputSchema(fields []OutputField, answers []StepAnswer) map[string]any {
+	shared := []string{quote(anyAnswer)}
+	var variants []any
+	for _, a := range answers {
+		own := false
+		for _, f := range fields {
+			if f.AnswerID != "" && f.AnswerID == a.ID {
+				own = true
+				break
+			}
+		}
+		if !own {
+			shared = append(shared, quote(a.Label))
+			continue
+		}
+		v := declaredOutputSchema(outcomeFields(fields, a.ID))
+		v["description"] = "The output when the answer is " + quote(a.Label) + ": exactly these fields."
+		variants = append(variants, v)
+	}
+	v := declaredOutputSchema(outcomeFields(fields, ""))
+	v["description"] = "The output when the answer is " + strings.Join(shared, " or ") + ": exactly these fields."
+	variants = append(variants, v)
+	return map[string]any{
+		"anyOf":       variants,
+		"description": "The values the next steps need: the fields of the outcome the answer names.",
+	}
 }
 
 // declaredOutputSchema is the JSON Schema of the output object a step with declared
@@ -309,6 +415,23 @@ func validateOutput(fields []OutputField, reply json.RawMessage) (json.RawMessag
 	if len(fields) == 0 {
 		return reply, nil
 	}
+	return validateFields(fields, reply)
+}
+
+// validateOutcome checks the reply of a step that declares fields against the
+// outcome of the answer it chose, answerID ("" for Any) (IMM-3195): the shared
+// fields and that answer's own must be there, another answer's are not asked
+// for and, like anything undeclared, are dropped.
+func validateOutcome(fields []OutputField, answerID string, reply json.RawMessage) (json.RawMessage, error) {
+	if len(fields) == 0 {
+		return reply, nil
+	}
+	return validateFields(outcomeFields(fields, answerID), reply)
+}
+
+// validateFields is validateOutput for a non-empty declaration, or for the
+// outcome of an answer, which may have no fields (the output is then {}).
+func validateFields(fields []OutputField, reply json.RawMessage) (json.RawMessage, error) {
 	top := map[string]json.RawMessage{}
 	if len(bytes.TrimSpace(reply)) > 0 {
 		if err := json.Unmarshal(reply, &top); err != nil || top == nil {

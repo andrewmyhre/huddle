@@ -1101,6 +1101,11 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err := checkKindFields(kind, prompt, skill, profile, res, kf, len(answers)); err != nil {
 		return nil, err
 	}
+	// A new step's answers get their ids when it is stored, so no field can
+	// name one yet (IMM-3195).
+	if err := checkFieldAnswers(kf.OutputFields, nil, kind == kindApproval); err != nil {
+		return nil, err
+	}
 	if kf.CallWorkflow.Valid {
 		if err := a.checkCallee(ctx, org, kf.CallWorkflow); err != nil {
 			return nil, err
@@ -1252,6 +1257,29 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	}
 	if err := checkKindFields(cur.Kind, c.Prompt, c.Skill, c.Profile, c.Resources, c.stepKindFields, answerCount); err != nil {
 		return nil, err
+	}
+	// Fields that belong to an answer (IMM-3195) name one the step keeps: a
+	// new declaration is checked against the answers as patched, and a patch
+	// of the answers alone removes the fields of the answers it removes. A new
+	// answer has no id yet, so no field can name it in the same patch.
+	answerIDs := make([]string, 0, answerCount)
+	if c.SetAnswers {
+		for _, a := range c.Answers {
+			if a.ID.Valid {
+				answerIDs = append(answerIDs, uuidString(a.ID))
+			}
+		}
+	} else {
+		for _, a := range cur.Answers {
+			answerIDs = append(answerIDs, uuidString(a.ID))
+		}
+	}
+	if in.Body.OutputFields.Sent {
+		if err := checkFieldAnswers(c.OutputFields, answerIDs, cur.Kind == kindApproval); err != nil {
+			return nil, err
+		}
+	} else {
+		c.OutputFields = pruneFieldAnswers(c.OutputFields, answerIDs)
 	}
 	if in.Body.GroupID.Sent {
 		c.SetGroup = true

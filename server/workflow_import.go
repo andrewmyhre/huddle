@@ -344,6 +344,13 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 			answerIDs[a.Key] = id
 		}
 		st.In.Answers = in.Answers
+		// A field names its answer by label; the answer's id is the one just
+		// minted for it (IMM-3195).
+		byLabel := make(map[string]string, len(in.Answers))
+		for _, a := range in.Answers {
+			byLabel[strings.ToLower(a.Label)] = uuidString(a.ID)
+		}
+		st.In.OutputFields = answerFieldIDs(st.In.OutputFields, s.OutputFields, byLabel)
 		if s.Canvas != nil && s.Canvas.X != nil && s.Canvas.Y != nil {
 			st.Canvas = &[2]float64{*s.Canvas.X, *s.Canvas.Y}
 		}

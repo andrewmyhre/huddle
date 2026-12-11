@@ -592,6 +592,60 @@ func TestWorkflowEngineFailedSession(t *testing.T) {
 	eq(t, f.trail(id), []string{"A:failed:"})
 }
 
+// Fields that belong to an answer (IMM-3195): the agent is asked for one
+// outcome, the reply is checked against the outcome of the answer it named, and
+// another outcome's fields are neither required nor kept.
+func TestWorkflowEngineAnswerOutputs(t *testing.T) {
+	t.Parallel()
+	declare := func(snap WorkflowRunSnapshot) WorkflowRunSnapshot {
+		a := snap.Steps[0].Answers
+		snap.Steps[0].OutputFields = []OutputField{
+			{Name: "summary", Label: "Summary", Type: fieldText},
+			{Name: "issue_ids", Label: "Issue ids", Type: fieldTextList, AnswerID: a[0].ID},
+			{Name: "why", Label: "Why", Type: fieldText, AnswerID: a[1].ID},
+		}
+		return snap
+	}
+	spec := flowSpec{names: []string{"Split", "Build"}, answers: map[string][]string{"Split": {"Split", "Ready"}}, links: []string{"Split:Split>Build"}}
+	squash := strings.NewReplacer(" ", "", "\n", "")
+
+	f := newEngineFix(t, func(l StepLaunch) StepResult {
+		if strings.HasSuffix(l.Title, "Split") {
+			return StepResult{Succeeded: true, Output: []byte(`{"answer":"Ready","output":{"summary":"s","why":"small","issue_ids":["stray"]}}`)}
+		}
+		return answerWith("Done")
+	})
+	id := f.insertRun(declare(f.snapshot(spec)), nil, RunPending)
+	f.run(id)
+	okRun(t, f.get(id), RunFinished)
+	eq(t, f.trail(id), []string{"Split:finished:Ready"})
+	rows, err := f.q.ListWorkflowRunStepsForEngine(f.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := squash.Replace(string(rows[0].Output)); strings.Contains(got, "stray") || !strings.Contains(got, `"why":"small"`) {
+		t.Errorf("stored output = %s", got)
+	}
+	if l := f.fake.launches[0]; !strings.Contains(string(l.Schema), `"anyOf"`) || !strings.Contains(l.Prompt, `(only when the answer is "Ready")`) {
+		t.Errorf("not asked for outcomes:\nschema %s\nprompt %s", l.Schema, l.Prompt)
+	}
+
+	// The chosen outcome's own field is required; Any needs only the shared ones.
+	for name, c := range map[string]struct{ reply, status, field string }{
+		"missing own": {`{"answer":"Split","output":{"summary":"s","why":"w"}}`, RunFailed, "issue_ids"},
+		"any":         {`{"answer":"Any","output":{"summary":"s"}}`, RunFinished, ""},
+	} {
+		f = newEngineFix(t, func(StepLaunch) StepResult { return StepResult{Succeeded: true, Output: []byte(c.reply)} })
+		id = f.insertRun(declare(f.snapshot(spec)), nil, RunPending)
+		f.run(id)
+		r := f.get(id)
+		okRun(t, r, c.status)
+		if c.field != "" && !strings.Contains(r.Error, c.field) {
+			t.Errorf("%s: error %q does not name the field", name, r.Error)
+		}
+	}
+}
+
 func TestWorkflowEngineStepSchemaCompiles(t *testing.T) {
 	t.Parallel()
 	raw, err := stepSchema(&RunSnapshotStep{Answers: []StepAnswer{{Label: "Yes"}, {Label: "No, \"quoted\""}}})

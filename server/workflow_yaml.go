@@ -137,6 +137,9 @@ type DocOutputField struct {
 	Type        string         `yaml:"type"`
 	Description string         `yaml:"description,omitempty"`
 	Fields      []DocOutputSub `yaml:"fields,omitempty"`
+	// Answer is the label of the step's answer the field belongs to, absent
+	// for a field every outcome has (IMM-3195).
+	Answer string `yaml:"answer,omitempty"`
 }
 
 // DocOutputSub is a field of the objects of an object_list field.
@@ -148,7 +151,10 @@ type DocOutputSub struct {
 }
 
 // outputFieldsOfDoc and docOutputFields convert between the file's form and
-// the API's, which cleanOutputFields checks.
+// the API's, which cleanOutputFields checks. The file names a field's answer by
+// label and the API by id: outputFieldsOfDoc leaves AnswerID empty (the import
+// sets it once the answers have ids, answerFieldIDs), and docOutputFields
+// takes the step's answer labels by id.
 func outputFieldsOfDoc(in []DocOutputField) []OutputField {
 	out := make([]OutputField, 0, len(in))
 	for _, f := range in {
@@ -161,10 +167,10 @@ func outputFieldsOfDoc(in []DocOutputField) []OutputField {
 	return out
 }
 
-func docOutputFields(in []OutputField) []DocOutputField {
+func docOutputFields(in []OutputField, answerLabels map[string]string) []DocOutputField {
 	var out []DocOutputField
 	for _, f := range in {
-		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description}
+		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description, Answer: answerLabels[f.AnswerID]}
 		for _, s := range f.Fields {
 			o.Fields = append(o.Fields, DocOutputSub{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
 		}
@@ -340,7 +346,11 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 				d.Inputs = nil
 			}
 		}
-		d.OutputFields = docOutputFields(outputFieldsOf(s.OutputFields))
+		answerLabels := make(map[string]string, len(s.Answers))
+		for _, a := range s.Answers {
+			answerLabels[uuidString(a.ID)] = a.Label
+		}
+		d.OutputFields = docOutputFields(outputFieldsOf(s.OutputFields), answerLabels)
 		if sh := showOutputsOf(s.ShowOutputs); len(sh) > 0 {
 			d.Show = sh
 		}
@@ -725,8 +735,15 @@ func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *prob
 			p.addErr(at+".output_fields", err)
 			kf.OutputFields = outputFieldsOfDoc(s.OutputFields)
 		} else {
-			s.OutputFields, kf.OutputFields = docOutputFields(of), of
+			// cleanOutputFields keeps the order, so each field's answer label
+			// carries over by index (IMM-3195).
+			cleaned := docOutputFields(of, nil)
+			for j := range cleaned {
+				cleaned[j].Answer = strings.TrimSpace(s.OutputFields[j].Answer)
+			}
+			s.OutputFields, kf.OutputFields = cleaned, of
 		}
+		checkDocFieldAnswers(s, kind, at, p)
 	}
 	if err := checkKindFields(kind, s.Prompt, s.Skill, s.Profile, runtime.Resources{}, kf, len(s.Answers)); err != nil {
 		msg, path := err.Error(), at
@@ -776,6 +793,48 @@ func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *prob
 		checkTargets(a.Next, aat+".next", keys, p)
 	}
 	checkTargets(s.Next, at+".next", keys, p)
+}
+
+// checkDocFieldAnswers checks the answer each output field names, by label
+// (IMM-3195): one of the step's own answers, compared ignoring case as labels
+// are, and written back as the answer spells it. Only a prompt step's fields
+// may belong to an answer.
+func checkDocFieldAnswers(s *DocStep, kind, at string, p *problems) {
+	for j := range s.OutputFields {
+		f := &s.OutputFields[j]
+		want := strings.TrimSpace(f.Answer)
+		if want == "" {
+			f.Answer = ""
+			continue
+		}
+		fat := fmt.Sprintf("%s.output_fields[%d].answer", at, j)
+		if kind != kindPrompt {
+			p.add(fat, "only a prompt step's output fields may belong to an answer")
+			continue
+		}
+		found := false
+		for _, a := range s.Answers {
+			if strings.EqualFold(strings.TrimSpace(a.Label), want) {
+				f.Answer, found = strings.TrimSpace(a.Label), true
+				break
+			}
+		}
+		if !found {
+			p.add(fat, "answer "+quote(want)+" is not one of this step's answers")
+		}
+	}
+}
+
+// answerFieldIDs sets each field's AnswerID from the answer label the file
+// gives it, ids holding the step's new answer ids by label in lower case
+// (IMM-3195). The file was checked, so every label is found.
+func answerFieldIDs(fields []OutputField, doc []DocOutputField, ids map[string]string) []OutputField {
+	for j := range fields {
+		if j < len(doc) && doc[j].Answer != "" {
+			fields[j].AnswerID = ids[strings.ToLower(doc[j].Answer)]
+		}
+	}
+	return fields
 }
 
 // sentCondition is a condition as cleanStepAnswers takes it: always sent.

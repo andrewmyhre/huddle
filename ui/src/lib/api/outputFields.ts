@@ -31,6 +31,8 @@ export interface SubRow {
 }
 export interface FieldRow extends SubRow {
 	fields: SubRow[];
+	/** The answer the field belongs to (IMM-3195), kept as stored: the editor does not show it yet, but must not drop it on save. */
+	answer_id?: string;
 }
 
 let seq = 0;
@@ -52,7 +54,8 @@ export function toRows(fields: OutputField[] | undefined | null): FieldRow[] {
 		label: f.label,
 		type: f.type,
 		description: f.description ?? '',
-		fields: (f.fields ?? []).map((s) => ({ key: nextKey(), name: s.name, saved: true, label: s.label, type: s.type, description: s.description ?? '' }))
+		fields: (f.fields ?? []).map((s) => ({ key: nextKey(), name: s.name, saved: true, label: s.label, type: s.type, description: s.description ?? '' })),
+		...(f.answer_id ? { answer_id: f.answer_id } : {})
 	}));
 }
 
@@ -103,6 +106,7 @@ export function toFields(rows: FieldRow[]): OutputField[] {
 	rows.forEach((r, i) => {
 		if (!kept(r)) return;
 		const f: OutputField = { name: names[i], label: r.label.trim(), type: r.type as OutputField['type'], description: r.description.trim() };
+		if (r.answer_id) f.answer_id = r.answer_id;
 		if (r.type === 'object_list') {
 			const subNames = namesOf(r.fields);
 			f.fields = [];
