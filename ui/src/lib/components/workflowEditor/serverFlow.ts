@@ -2,7 +2,7 @@ import { ApiError } from '$lib/api';
 import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField } from '$lib/api/outputFields';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { workflowStepErrorText, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { steps as flowSteps, type Flow, type OutputType, type StepNode } from './flow';
+import { hasNamedOutcome, steps as flowSteps, type Flow, type OutputType, type StepNode } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -94,7 +94,8 @@ export function fromServer(steps: WorkflowStep[], links: WorkflowStepLink[]): { 
 			id: s.id,
 			title: s.name,
 			prompt: s.prompt ?? '',
-			output: output.length > 0 ? output : null
+			// Its fields as the implicit outcome (IMM-3196); a step with answers is read-only and shows none of them.
+			outcomes: output.length > 0 ? [{ id: `saved-${s.id}-outcome`, label: null, fields: output }] : []
 		};
 		return { id: `row-${i + 1}`, steps: [step] };
 	});
@@ -131,10 +132,13 @@ export type Op =
 export type Plan = { ops: Op[] } | { problem: string };
 
 export const GROUPS_NOT_SAVED = "Groups and for-each aren't saved yet";
+/** Named outcomes wait for the server's answers with fields (IMM-3195, IMM-3197); only the implicit one saves (IMM-3196). */
+export const OUTCOMES_NOT_SAVED = "Outcomes aren't saved yet";
 
 /** The output declaration of a step, and each tab's field name, or a problem in the person's words. */
 function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { fields: OutputField[]; names: [string, string][] } | { problem: string } {
-	const drafts = step.output ?? [];
+	// The implicit outcome's fields (IMM-3196): planSave pauses before here while a step has named outcomes.
+	const drafts = step.outcomes.length === 1 && step.outcomes[0].label === null ? step.outcomes[0].fields : [];
 	const savedFields = fieldsOf(saved);
 	const rows: FieldRow[] = drafts.map((d, key) => {
 		const name = ids.fields.get(d.id);
@@ -172,6 +176,7 @@ const sameFields = (a: OutputField[], b: OutputField[]) => {
 export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	if (flow.rows.some((r) => r.forEach || r.steps.length > 1)) return { problem: GROUPS_NOT_SAVED };
 	const order = flowSteps(flow);
+	if (order.some(hasNamedOutcome)) return { problem: OUTCOMES_NOT_SAVED };
 	const seen = new Map<string, string>();
 	for (const s of order) {
 		const name = s.title.trim();

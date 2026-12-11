@@ -3,8 +3,8 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addStep, deleteStep, moveStep, newField, updateStep, type Flow } from './flow';
-import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, planSave, SaveFailed, type Ids, type Op, type Saved } from './serverFlow';
+import { addOutcome, addStep, deleteStep, moveStep, newField, tidyOutcomes, updateStep, type Flow } from './flow';
+import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, OUTCOMES_NOT_SAVED, planSave, SaveFailed, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -57,13 +57,15 @@ describe('fromServer (IMM-3189)', () => {
 		expect(flow.rows.map((r) => r.steps.map((s) => s.id))).toEqual([['b'], ['a']]);
 		const a = flow.rows[1].steps[0];
 		expect(a).toMatchObject({ title: 'A', prompt: 'do a' });
-		expect(a.output!.map((f) => [f.label, f.type])).toEqual([
+		// Saved fields load as the implicit outcome (IMM-3196).
+		expect(a.outcomes.map((o) => o.label)).toEqual([null]);
+		expect(a.outcomes[0].fields.map((f) => [f.label, f.type])).toEqual([
 			['Summary', 'text'],
 			['Count', 'number'],
 			['Items', 'list']
 		]);
-		expect(a.output!.map((f) => ids.fields.get(f.id))).toEqual(['summary', 'count', 'items']);
-		expect(flow.rows[0].steps[0].output).toBeNull();
+		expect(a.outcomes[0].fields.map((f) => ids.fields.get(f.id))).toEqual(['summary', 'count', 'items']);
+		expect(flow.rows[0].steps[0].outcomes).toEqual([]);
 	});
 
 	it('takes an unlinked last step, or one linked to End, as the end', () => {
@@ -101,7 +103,7 @@ describe('fromServer (IMM-3189)', () => {
 			output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no', description: '' }]
 		});
 		expect(chainOf([yesNo], [])).toBeNull();
-		expect(fromServer([yesNo], []).flow.rows[0].steps[0].output).toBeNull();
+		expect(fromServer([yesNo], []).flow.rows[0].steps[0].outcomes).toEqual([]);
 	});
 
 	it('shows a workflow with a step in a visual group read-only', () => {
@@ -152,11 +154,12 @@ describe('planSave (IMM-3189)', () => {
 	it('names output fields from their tab names, keeps saved names, and leaves an unnamed tab out', () => {
 		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: 'kept' }];
 		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
-		const tabs = flow.rows[0].steps[0].output!;
+		const implicit = flow.rows[0].steps[0].outcomes[0];
+		const tabs = implicit.fields;
 		const fresh = { ...newField(), label: 'Summary', type: 'list' as const };
 		const unnamed = newField();
 		const next = updateStep(flow, 'a', {
-			output: [{ ...tabs[0], label: 'Short summary' }, fresh, unnamed]
+			outcomes: [{ ...implicit, fields: [{ ...tabs[0], label: 'Short summary' }, fresh, unnamed] }]
 		});
 		expect(opsOf(next, saved, ids)).toEqual([
 			{
@@ -185,13 +188,25 @@ describe('planSave (IMM-3189)', () => {
 			}
 		]);
 		// An unnamed tab alone changes nothing yet.
-		expect(opsOf(updateStep(flow, 'a', { output: [...tabs, unnamed] }), saved, ids)).toEqual([]);
+		expect(opsOf(updateStep(flow, 'a', { outcomes: [{ ...implicit, fields: [...tabs, unnamed] }] }), saved, ids)).toEqual([]);
 	});
 
 	it('sends an empty list when every output goes', () => {
 		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: '' }];
 		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
-		expect(opsOf(updateStep(flow, 'a', { output: null }), saved, ids)).toEqual([{ op: 'patch', stepId: 'a', body: { output_fields: [] }, fieldNames: [] }]);
+		expect(opsOf(updateStep(flow, 'a', { outcomes: [] }), saved, ids)).toEqual([{ op: 'patch', stepId: 'a', body: { output_fields: [] }, fieldNames: [] }]);
+	});
+
+	it('pauses while a step has a named outcome, and saves the implicit one as before (IMM-3196)', () => {
+		const fields: OutputField[] = [{ name: 'summary', label: 'Summary', type: 'text', description: '' }];
+		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
+		const implicit = flow.rows[0].steps[0].outcomes[0];
+		const named = updateStep(flow, 'a', { outcomes: addOutcome([implicit], { id: 'o2', label: 'Rejected', fields: [] }) });
+		expect(planSave(named, saved, ids)).toEqual({ problem: OUTCOMES_NOT_SAVED });
+		expect(OUTCOMES_NOT_SAVED).toBe("Outcomes aren't saved yet");
+		// A lone named outcome pauses too; back to implicit, nothing has changed.
+		expect(planSave(updateStep(flow, 'a', { outcomes: [{ ...implicit, label: 'Approved' }] }), saved, ids)).toEqual({ problem: OUTCOMES_NOT_SAVED });
+		expect(opsOf(updateStep(named, 'a', { outcomes: tidyOutcomes([{ ...implicit, label: 'Done' }]) }), saved, ids)).toEqual([]);
 	});
 
 	it('moves a reordered step and relinks the chain', () => {
@@ -235,7 +250,7 @@ describe('planSave (IMM-3189)', () => {
 		// Saved: a, then step-1 (a new step, saved as s1). Delete step-1 and add a step: it is step-1 again.
 		const ids: Ids = { steps: new Map([['a', 'a'], ['step-1', 's1']]), fields: new Map() };
 		const saved: Saved = { steps: [step('a', 0), step('s1', 1, { name: 'New step', prompt: '' })], links: [link('l1', 'a', 's1')] };
-		const flow: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'a', title: 'A', prompt: 'do a', output: null }] }, { id: 'row-2', steps: [{ id: 'step-1', title: 'New step', prompt: '', output: null }] }] };
+		const flow: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'a', title: 'A', prompt: 'do a', outcomes: [] }] }, { id: 'row-2', steps: [{ id: 'step-1', title: 'New step', prompt: '', outcomes: [] }] }] };
 		const gone = deleteStep(flow, 'step-1');
 		forgetGone(gone, ids);
 		const next = addStep(gone);
@@ -306,11 +321,11 @@ describe('applyPlan (IMM-3189)', () => {
 		const { flow, ids, saved } = loaded([step('a', 0)], []);
 		const tab = { ...newField(), label: 'Summary' };
 		const api = apis();
-		const next = updateStep(flow, 'a', { output: [tab] });
+		const next = updateStep(flow, 'a', { outcomes: [{ id: 'o1', label: null, fields: [tab] }] });
 		await applyPlan(opsOf(next, saved, ids), saved, ids, api.steps, api.links);
 		expect(ids.fields.get(tab.id)).toBe('summary');
 		const renamed = updateStep(next, 'a', {
-			output: [{ ...tab, label: 'Abstract' }]
+			outcomes: [{ id: 'o1', label: null, fields: [{ ...tab, label: 'Abstract' }] }]
 		});
 		expect(opsOf(renamed, saved, ids)).toEqual([
 			{

@@ -19,7 +19,8 @@
 	 * happen (600ms after the last one, or at once when the window loses focus
 	 * or the page is left), with what is happening in the title bar. A workflow
 	 * that is not a plain sequence of steps is shown read-only, pointing to the
-	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191).
+	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191),
+	 * nor named outcomes (IMM-3196).
 	 */
 	type View =
 		| { kind: 'loading' }

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { autosize } from './autosize';
-	import OutputNodes from './OutputNodes.svelte';
-	import { newField, UNTITLED, type StepChange, type StepNode } from './flow';
+	import Outcomes from './Outcomes.svelte';
+	import { addField as withField, addOutcome as withOutcome, UNTITLED, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * One step in the new editor (IMM-3184). Everything is edited in place:
@@ -13,10 +13,11 @@
 	 * screen has no hover, so tapping the card selects it and shows the actions
 	 * until something outside it is tapped.
 	 *
-	 * By default a step just does its task and succeeds or fails. A ghost output
-	 * node under it (on hover or tap, or Add an output in its menu) adds an
-	 * output node; its output nodes then sit in a row under the card, each a
-	 * named value with a type, and together they are its structured output.
+	 * By default a step just does its task and succeeds or fails. A ghost + Field
+	 * under it (on hover or tap, or Add a field in its menu) adds a field; its
+	 * outputs then sit in a section joined to the card's bottom edge: its
+	 * fields, or its outcomes (Add an outcome), each with fields of its own
+	 * (IMM-3196).
 	 */
 	let {
 		step,
@@ -105,26 +106,35 @@
 
 	const empty = $derived(step.prompt.trim() === '');
 
-	let outputs: OutputNodes | undefined = $state();
+	let outputs: Outcomes | undefined = $state();
+	const hasOutputs = $derived(step.outcomes.length > 0);
 
-	/** Add an output node and start naming it. */
-	function addOutput() {
+	/** Add a field (to the last outcome, or the implicit one) and start naming it. */
+	function addField() {
 		menuOpen = false;
-		if (outputs) outputs.add();
-		else onchange({ output: [newField()] });
+		if (outputs) outputs.addField();
+		else onchange({ outcomes: withField([], null) });
+	}
+
+	/** Add an outcome and start naming it (IMM-3196). */
+	function addOutcome() {
+		menuOpen = false;
+		if (outputs) outputs.addOutcome();
+		else onchange({ outcomes: withOutcome([]) });
 	}
 
 	function removeOutputs() {
 		menuOpen = false;
-		onchange({ output: null });
+		onchange({ outcomes: [] });
 	}
 </script>
 
 <svelte:window onpointerdown={outside} />
 
-<div class="step" class:active={selected || editing !== null || menuOpen} bind:this={root}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
+<div class="step" class:active={selected || editing !== null || menuOpen} bind:this={root} onpointerdown={() => (selected = true)}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
 	{#if !readonly}
 	<div class="actions" data-testid="step-actions">
 		{#if ondragstart}
@@ -138,8 +148,9 @@
 			</button>
 			{#if menuOpen}
 				<div class="menu" role="menu" aria-label="More actions">
-					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutput}>Add an output</button>
-					{#if step.output}
+					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
+					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+					{#if hasOutputs}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={removeOutputs}>Remove all outputs</button>
 					{/if}
 				</div>
@@ -168,21 +179,21 @@
 	{/if}
 	{/if}
 
-	{#if !step.output && !readonly}
+	{#if !hasOutputs && !readonly}
 		<!-- The ghost output node: shown with the actions, it turns the step into a structured output step. -->
 		<div class="ghost-wrap">
-			<button type="button" class="ghost-output" onpointerdown={keepFocus} aria-label="Add an output to {step.title}" onclick={addOutput}>+ Output</button>
+			<button type="button" class="ghost-output" onpointerdown={keepFocus} aria-label="Add a field to {step.title}" onclick={addField}>+ Field</button>
 		</div>
 	{/if}
 </div>
 
-{#if step.output}
-	<OutputNodes bind:this={outputs} {readonly} stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} {onforeach} />
+{#if hasOutputs}
+	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes) => onchange({ outcomes })} {onforeach} />
 {/if}
 </div>
 
 <style>
-	/* A step is as wide as its title and its output tabs need, within a minimum and a maximum (set by the graph). */
+	/* A step is as wide as its title and its outputs need, within a minimum and a maximum (set by the graph). */
 	.step {
 		box-sizing: border-box;
 		width: max-content;
@@ -204,6 +215,12 @@
 		background: var(--surface-raised);
 		color: var(--ink);
 		box-shadow: 0 1px 2px var(--shadow);
+	}
+
+	/* Joined to its outputs below (IMM-3196): square bottom corners, so the two read as one. */
+	.card.joined {
+		border-bottom-left-radius: 0;
+		border-bottom-right-radius: 0;
 	}
 
 	/* Not set up yet: dashed, and the colour muted until it has a prompt. */

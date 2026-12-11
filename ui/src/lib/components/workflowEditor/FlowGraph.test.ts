@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import FlowGraph from './FlowGraph.svelte';
 import type { Flow } from './flow';
 
-const step = (id: string) => ({ id, title: id, prompt: '', output: null });
+const step = (id: string) => ({ id, title: id, prompt: '', outcomes: [] });
 const flow = (mode?: 'parallel' | 'sequential'): Flow => ({ rows: [{ id: 'row-1', steps: [step('a')] }, { id: 'row-2', steps: [step('b'), step('c')], mode }] });
 
 function setup(f: Flow) {
@@ -45,7 +45,7 @@ describe('group controls (IMM-3184)', () => {
 
 describe('for-each containers (IMM-3184)', () => {
 	afterEach(cleanup);
-	const src = { id: 'q', title: 'Find issues', prompt: '', output: [{ id: 'issues', label: 'Issues', type: 'list' as const }] };
+	const src = { id: 'q', title: 'Find issues', prompt: '', outcomes: [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'list' as const }] }] };
 
 	function setupFE(body: ReturnType<typeof step>[]) {
 		const onrowchange = vi.fn();
@@ -76,5 +76,27 @@ describe('for-each containers (IMM-3184)', () => {
 	it('runs several steps in its body in sequence', () => {
 		setupFE([step('b'), step('c')]);
 		expect(screen.getByRole('listitem', { name: 'For each item of Issues' }).classList.contains('sequential')).toBe(true);
+	});
+});
+
+describe('outcomes in the graph (IMM-3196)', () => {
+	afterEach(cleanup);
+
+	it('fans out over a list field of a named outcome, and names that list on the for-each', async () => {
+		const onforeach = vi.fn();
+		const src = {
+			id: 'q',
+			title: 'Find issues',
+			prompt: '',
+			outcomes: [
+				{ id: 'o1', label: 'Found', fields: [{ id: 'issues', label: 'Issues', type: 'list' as const }] },
+				{ id: 'o2', label: 'None', fields: [] }
+			]
+		};
+		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1 } }] };
+		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach, onremoveforeach: vi.fn() });
+		expect(screen.getByRole('listitem', { name: 'For each item of Issues' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));
+		expect(onforeach).toHaveBeenCalledWith('q', 'issues');
 	});
 });

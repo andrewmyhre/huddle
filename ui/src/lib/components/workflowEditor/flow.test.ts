@@ -3,7 +3,7 @@ import { addStep, deleteStep, emptyFlow, moveStep, steps, updateStep, type Flow 
 
 /** A flow from rows of step ids: [['a'], ['b', 'c']] is a, then b and c grouped. */
 function flowOf(rows: string[][]): Flow {
-	return { rows: rows.map((ids, i) => ({ id: `row-${i + 1}`, steps: ids.map((id) => ({ id, title: id, prompt: '', output: null })) })) };
+	return { rows: rows.map((ids, i) => ({ id: `row-${i + 1}`, steps: ids.map((id) => ({ id, title: id, prompt: '', outcomes: [] })) })) };
 }
 const shape = (f: Flow) => f.rows.map((r) => r.steps.map((s) => s.id));
 
@@ -87,7 +87,7 @@ describe('group settings (IMM-3184)', () => {
 describe('for-each (IMM-3184)', () => {
 	const withList = (): Flow => {
 		const f = flowOf([['q'], ['b'], ['c']]);
-		f.rows[0].steps[0].output = [{ id: 'issues', label: 'Issues', type: 'list' }];
+		f.rows[0].steps[0].outcomes = [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'list' }] }];
 		return f;
 	};
 
@@ -136,7 +136,63 @@ describe('for-each (IMM-3184)', () => {
 	it('loses its source when the output stops being a list or goes', async () => {
 		const { addForEach, forEachSource, updateStep } = await import('./flow');
 		const f = addForEach(withList(), 'q', 'issues');
-		expect(forEachSource(updateStep(f, 'q', { output: [{ id: 'issues', label: 'Issues', type: 'text' }] }), f.rows[1])).toBeNull();
-		expect(forEachSource(updateStep(f, 'q', { output: null }), f.rows[1])).toBeNull();
+		expect(forEachSource(updateStep(f, 'q', { outcomes: [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'text' }] }] }), f.rows[1])).toBeNull();
+		expect(forEachSource(updateStep(f, 'q', { outcomes: [] }), f.rows[1])).toBeNull();
+	});
+});
+
+describe('outcomes (IMM-3196)', () => {
+	const field = (id: string, label = '', type: 'text' | 'number' | 'list' = 'text') => ({ id, label, type });
+
+	it('adds a field to a step with none as its implicit outcome, and to the outcome asked (else the last)', async () => {
+		const { addField } = await import('./flow');
+		const one = addField([], null, field('a'));
+		expect(one).toEqual([{ id: expect.any(String), label: null, fields: [field('a')] }]);
+		const two = [
+			{ id: 'o1', label: 'Approved', fields: [] },
+			{ id: 'o2', label: 'Rejected', fields: [] }
+		];
+		expect(addField(two, 'o1', field('b')).map((o) => o.fields.length)).toEqual([1, 0]);
+		expect(addField(two, null, field('b')).map((o) => o.fields.length)).toEqual([0, 1]);
+	});
+
+	it('adding an outcome names the implicit one Done (same id and fields), or adds just the new one to a step with none (IMM-3196)', async () => {
+		const { addOutcome, newOutcome } = await import('./flow');
+		const added = newOutcome();
+		expect(addOutcome([{ id: 'o1', label: null, fields: [field('a', 'Summary')] }], added)).toEqual([{ id: 'o1', label: 'Done', fields: [field('a', 'Summary')] }, added]);
+		expect(addOutcome([], added)).toEqual([added]);
+		const named = [{ id: 'o1', label: 'Approved', fields: [] }];
+		expect(addOutcome(named, added)).toEqual([...named, added]);
+	});
+
+	it('settles a lone Done with fields back to implicit, and an implicit outcome with no fields to none', async () => {
+		const { tidyOutcomes } = await import('./flow');
+		expect(tidyOutcomes([{ id: 'o1', label: 'done', fields: [field('a', 'Summary')] }])).toEqual([{ id: 'o1', label: null, fields: [field('a', 'Summary')] }]);
+		// A lone Done with no fields stays named (IMM-3196): the first outcome of a step, just named Done, does not vanish.
+		const doneOnly = [{ id: 'o1', label: 'Done', fields: [] }];
+		expect(tidyOutcomes(doneOnly)).toBe(doneOnly);
+		expect(tidyOutcomes([{ id: 'o1', label: null, fields: [] }])).toEqual([]);
+		const lone = [{ id: 'o1', label: 'Approved', fields: [] }];
+		expect(tidyOutcomes(lone)).toBe(lone);
+		const two = [
+			{ id: 'o1', label: 'Done', fields: [] },
+			{ id: 'o2', label: 'Rejected', fields: [] }
+		];
+		expect(tidyOutcomes(two)).toBe(two);
+	});
+
+	it('fans out over a list field in a named outcome, and lists every field of a step', async () => {
+		const { addForEach, fieldsOf, forEachSource, hasNamedOutcome } = await import('./flow');
+		const f = flowOf([['q'], ['b']]);
+		f.rows[0].steps[0].outcomes = [
+			{ id: 'o1', label: 'Found', fields: [field('s', 'Summary')] },
+			{ id: 'o2', label: 'More', fields: [field('issues', 'Issues', 'list')] }
+		];
+		expect(fieldsOf(f.rows[0].steps[0]).map((x) => x.id)).toEqual(['s', 'issues']);
+		expect(hasNamedOutcome(f.rows[0].steps[0])).toBe(true);
+		expect(hasNamedOutcome(f.rows[1].steps[0])).toBe(false);
+		const fe = addForEach(f, 'q', 'issues');
+		expect(forEachSource(fe, fe.rows[1])?.field.label).toBe('Issues');
+		expect(forEachSource(updateStep(fe, 'q', { outcomes: [{ id: 'o1', label: 'Found', fields: [] }] }), fe.rows[1])).toBeNull();
 	});
 });

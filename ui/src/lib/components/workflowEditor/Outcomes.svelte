@@ -1,0 +1,513 @@
+<script lang="ts">
+	import { onMount, tick } from 'svelte';
+	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType } from './flow';
+
+	/**
+	 * A step's outputs as outcomes (IMM-3196): one section joined to the step card's bottom edge, as wide as the card,
+	 * so it reads as part of the step. The agent picks exactly one outcome per run, so each named outcome is a row that
+	 * reads as an exit ("→ Approved"), with its own fields beneath it. A step with no named outcome has one implicit
+	 * outcome, drawn as just its fields with no header.
+	 *
+	 * Outcome and field names are edited in place like the step's title: click or tap to edit, Enter or leaving the
+	 * field saves, Escape cancels, and a new one left unnamed is dropped. Hovering, focusing or tapping a field shows
+	 * its toolbar (Text, Number, List, For each on a list, remove). Ghosts, shown with the step's other hover
+	 * controls, add a field under an outcome's fields (+ field) and an outcome at the bottom (+ Outcome). Adding a
+	 * second outcome names the implicit one Done; removing back to a lone Done makes it implicit again.
+	 */
+	let {
+		stepTitle,
+		outcomes,
+		onchange,
+		onforeach,
+		readonly = false
+	}: {
+		stepTitle: string;
+		outcomes: Outcome[];
+		onchange: (outcomes: Outcome[]) => void;
+		/** Fan out over a list field: a for-each after the step (IMM-3184). */
+		onforeach?: (fieldId: string) => void;
+		/** For reading only (IMM-3189): names as text, no toolbars, no ghosts. */
+		readonly?: boolean;
+	} = $props();
+
+	type Editing = { kind: 'field' | 'outcome'; id: string };
+	let editing: Editing | null = $state(null);
+	/**
+	 * The field or outcome last pressed: its toolbar stays open until a press lands outside the outputs (IMM-3187). A
+	 * touch screen has no hover, and a tapped button may not take focus (iOS), so hover and focus alone would hide the
+	 * toolbar mid-tap.
+	 */
+	let selected: string | null = $state(null);
+	let root: HTMLElement | undefined = $state();
+	let draft = $state('');
+	/**
+	 * Why the name being edited was refused (IMM-3196): another field or outcome of the step already has it. Not shown:
+	 * the input turns red, and this is its accessible description, announced politely.
+	 */
+	let clash = $state('');
+	const uid = $props.id();
+	let input: HTMLInputElement | undefined = $state();
+
+	/**
+	 * Pressing a toolbar button or a ghost keeps focus where it is (IMM-3187). Otherwise the press blurs the name being
+	 * edited, which saves it and re-renders, the layout shifts, and the click lands beside the button it was meant for.
+	 */
+	const keepFocus = (e: PointerEvent) => e.preventDefault();
+
+	function outside(e: PointerEvent) {
+		if (root && e.target instanceof Node && !root.contains(e.target)) selected = null;
+	}
+
+	const nameOf = (f: OutputFieldDraft) => f.label || 'Unnamed field';
+	const outcomeName = (o: Outcome) => o.label || 'Unnamed outcome';
+	const markOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.mark ?? '';
+	const labelOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
+	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
+
+	/** Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196). */
+	const change = (next: Outcome[]) => onchange(tidyOutcomes(next));
+	const mapFields = (fn: (fields: OutputFieldDraft[]) => OutputFieldDraft[]) => outcomes.map((o) => ({ ...o, fields: fn(o.fields) }));
+	const withoutField = (id: string) => mapFields((fs) => fs.filter((f) => f.id !== id));
+	const withoutOutcome = (id: string) => outcomes.filter((o) => o.id !== id);
+	const findField = (id: string) => outcomes.flatMap((o) => o.fields).find((f) => f.id === id);
+
+	async function edit(kind: Editing['kind'], id: string, label: string) {
+		if (readonly) return;
+		draft = label;
+		clash = '';
+		editing = { kind, id };
+		await tick();
+		input?.focus();
+		input?.select();
+	}
+
+	/** Add a field to an outcome (null: the last) and start naming it. */
+	export async function addField(outcomeId: string | null = null) {
+		const f = newField();
+		change(withField(outcomes, outcomeId, f));
+		await tick();
+		await edit('field', f.id, '');
+	}
+
+	/** Add an outcome (the implicit one becomes Done) and start naming it. */
+	export async function addOutcome() {
+		const o = newOutcome();
+		change(withOutcome(outcomes, o));
+		await tick();
+		await edit('outcome', o.id, '');
+	}
+
+	const same = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.toLowerCase();
+
+	/**
+	 * Names are unique within a step, case-insensitively (IMM-3196, as the server requires, IMM-3195): a field's among
+	 * all its fields across outcomes, an outcome's among its outcomes. A clash is refused in place: the input turns red
+	 * and Enter keeps editing; leaving the input cancels, as Escape does, so nothing is left half-edited.
+	 */
+	function taken(kind: Editing['kind'], id: string, label: string): string {
+		if (label === '') return '';
+		if (kind === 'field') return outcomes.some((o) => o.fields.some((f) => f.id !== id && same(f.label, label))) ? 'Another field of this step is called that' : '';
+		return outcomes.some((o) => o.id !== id && same(o.label, label)) ? 'Another outcome of this step is called that' : '';
+	}
+
+	function commit(leaving = false) {
+		if (editing === null) return;
+		const { kind, id } = editing;
+		const label = draft.trim();
+		clash = taken(kind, id, label);
+		if (clash) {
+			if (leaving) cancel();
+			return;
+		}
+		editing = null;
+		if (kind === 'field') {
+			const f = findField(id);
+			if (!f) return;
+			// A field that never got a name is dropped; a named one keeps its name when emptied.
+			if (label === '') {
+				if (f.label === '') change(withoutField(id));
+				return;
+			}
+			if (label !== f.label) change(mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, label } : x))));
+			return;
+		}
+		const o = outcomes.find((x) => x.id === id);
+		if (!o) return;
+		if (label === '') {
+			if (o.label === '') change(withoutOutcome(id));
+			return;
+		}
+		if (label !== o.label) change(outcomes.map((x) => (x.id === id ? { ...x, label } : x)));
+	}
+
+	function cancel() {
+		if (editing === null) return;
+		const { kind, id } = editing;
+		editing = null;
+		clash = '';
+		if (kind === 'field' && findField(id)?.label === '') change(withoutField(id));
+		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') change(withoutOutcome(id));
+	}
+
+	function key(e: KeyboardEvent) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			commit();
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			cancel();
+		}
+	}
+
+	// A step that just got its first output (a field, or a new outcome, IMM-3196): start naming it.
+	onMount(() => {
+		const unnamed = outcomes.find((o) => o.label === '');
+		const fields = outcomes.flatMap((o) => o.fields);
+		if (unnamed) edit('outcome', unnamed.id, '');
+		else if (fields.length === 1 && fields[0].label === '') edit('field', fields[0].id, '');
+	});
+
+	function retype(id: string, type: OutputType) {
+		change(mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f))));
+	}
+</script>
+
+<svelte:window onpointerdown={outside} />
+
+<section class="outcomes" aria-label="Outputs of {stepTitle}" data-testid="outcomes" bind:this={root}>
+	{#each outcomes as o (o.id)}
+		<div class="outcome" class:named={o.label !== null} role="group" aria-label={o.label === null ? `Fields of ${stepTitle}` : `Outcome ${outcomeName(o)}`} data-testid="outcome">
+			{#if o.label !== null}
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div class="head" class:selected={selected === o.id} onpointerdown={() => (selected = o.id)}>
+					<span class="exit" aria-hidden="true">→</span>
+					{#if readonly}
+						<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
+					{:else if isEditing('outcome', o.id)}
+						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="Outcome name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Outcome" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+						<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
+					{:else}
+						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit outcome: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
+					{/if}
+					{#if !readonly}
+						<span class="head-tools">
+							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove outcome {outcomeName(o)}" onclick={() => change(withoutOutcome(o.id))}>
+								<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+							</button>
+						</span>
+					{/if}
+				</div>
+			{/if}
+			{#if o.fields.length > 0}
+				<ul class="fields" aria-label="Fields">
+					{#each o.fields as f (f.id)}
+						<li class="field" class:selected={selected === f.id} data-testid="output-field" data-type={f.type} onpointerdown={() => (selected = f.id)}>
+							{#if readonly}
+								<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
+							{:else if isEditing('field', f.id)}
+								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+								<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
+							{:else}
+								<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
+							{/if}
+							<span class="sep" aria-hidden="true">·</span>
+							<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
+							{#if !readonly}
+								<div class="tools" role="toolbar" aria-label="Field {nameOf(f)}">
+									{#each OUTPUT_TYPES as t (t.value)}
+										<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" onclick={() => retype(f.id, t.value)}>{t.label}</button>
+									{/each}
+									{#if f.type === 'list' && onforeach}
+										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run steps once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
+									{/if}
+									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => change(withoutField(f.id))}>
+										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+									</button>
+								</div>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if !readonly}
+				<button type="button" class="ghost ghost-field" onpointerdown={keepFocus} aria-label={o.label === null ? `Add a field to ${stepTitle}` : `Add a field to outcome ${outcomeName(o)}`} onclick={() => addField(o.id)}>+ field</button>
+			{/if}
+		</div>
+	{/each}
+	{#if !readonly}
+		<div class="ghost-outcome-wrap">
+			<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Add an outcome to {stepTitle}" onclick={addOutcome}>+ Outcome</button>
+		</div>
+	{/if}
+</section>
+
+<style>
+	/* The output colour (--wf-output) is set by the graph; amber by default. The section is joined to the card's bottom
+	   edge (the card's bottom border is its top), with the output colour down its left edge as the card has the step's. */
+	.outcomes {
+		position: relative;
+		box-sizing: border-box;
+		margin-top: -1px;
+		border: 1px solid var(--divider);
+		border-left: 4px solid var(--wf-output, var(--tone-amber));
+		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+		background: var(--surface-raised);
+		color: var(--ink);
+		font-size: var(--text-s);
+		box-shadow: 0 1px 2px var(--shadow);
+	}
+
+	.outcome {
+		padding: 0.25rem 0.5rem 0;
+	}
+
+	.outcome + .outcome {
+		border-top: 1px solid var(--divider);
+	}
+
+	/* A named outcome reads as an exit: an arrow and its name, in the output colour. */
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		color: var(--wf-output, var(--tone-amber));
+		font-weight: var(--font-semibold);
+	}
+
+	.exit {
+		font-weight: var(--font-semibold);
+	}
+
+	.head-tools {
+		margin-left: auto;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 120ms ease;
+	}
+
+	.head.selected .head-tools,
+	.head:hover .head-tools,
+	.head:focus-within .head-tools {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.fields {
+		display: grid;
+		gap: 0.125rem;
+		margin: 0;
+		padding: 0 0 0 0.25rem;
+		list-style: none;
+	}
+
+	/* A named outcome's fields sit under its name, past the arrow. */
+	.named .fields {
+		padding-left: 1.25rem;
+	}
+
+	.field {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+
+	.sep {
+		color: var(--ink-dim);
+	}
+
+	.mark {
+		color: var(--wf-output, var(--tone-amber));
+		font-family: var(--font-mono);
+		font-size: 0.85em;
+		font-weight: var(--font-semibold);
+		white-space: nowrap;
+	}
+
+	.editable,
+	.input {
+		box-sizing: border-box;
+		min-width: 0;
+		margin: 0;
+		padding: 0.1rem 0.25rem;
+		border: 1px solid transparent;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		overflow-wrap: anywhere;
+	}
+
+	.editable {
+		cursor: text;
+		text-align: left;
+	}
+
+	/* A read-only name (IMM-3189). */
+	.text {
+		padding: 0.1rem 0.25rem;
+		overflow-wrap: anywhere;
+	}
+
+	.editable.unset,
+	.text.unset {
+		color: var(--ink-dim);
+	}
+
+	.editable:hover,
+	.editable:focus-visible {
+		border-color: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		outline: none;
+	}
+
+	.input {
+		field-sizing: content;
+		min-width: 4rem;
+		border-color: var(--wf-output, var(--tone-amber));
+		background: var(--page);
+		color: var(--ink);
+	}
+
+	/* A name refused as taken (IMM-3196): red, with the reason only for a screen reader. */
+	.input[aria-invalid='true'] {
+		border-color: var(--red);
+		color: var(--red);
+	}
+
+	/* A field's toolbar floats below it, shown on hover, focus or a tap. */
+	.tools {
+		position: absolute;
+		top: calc(100% + 0.125rem);
+		left: 0;
+		z-index: 3;
+		display: flex;
+		gap: 0.125rem;
+		padding: 0.125rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		box-shadow: 0 2px 8px var(--shadow);
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 120ms ease;
+		white-space: nowrap;
+	}
+
+	/* A bridge over the gap between the field and its toolbar, so moving down to it keeps the field hovered. */
+	.tools::after {
+		content: '';
+		position: absolute;
+		bottom: 100%;
+		left: 0;
+		right: 0;
+		height: 0.25rem;
+	}
+
+	.field.selected .tools,
+	.field:hover .tools,
+	.field:focus-within .tools {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.tool {
+		display: grid;
+		place-items: center;
+		min-width: 1.5rem;
+		height: 1.5rem;
+		padding: 0 0.375rem;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		font-size: 0.85em;
+		font-weight: normal;
+		cursor: pointer;
+	}
+
+	.tool:hover,
+	.tool:focus-visible {
+		background: var(--hover);
+	}
+
+	.tool[aria-pressed='true'] {
+		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 18%, transparent);
+		color: var(--wf-output, var(--tone-amber));
+		font-weight: var(--font-semibold);
+	}
+
+	.tool.foreach {
+		color: var(--wf-foreach, var(--tone-teal));
+		font-weight: var(--font-semibold);
+	}
+
+	.tool.remove:hover,
+	.tool.remove:focus-visible {
+		color: var(--red);
+	}
+
+	/* The ghosts show with the step's other hover controls (or once it is tapped). + field keeps its line under the
+	   fields while hidden, so showing it never shifts the layout; + Outcome hangs from the section's bottom edge. */
+	.ghost {
+		color: var(--wf-output, var(--tone-amber));
+		font: inherit;
+		font-size: 0.85em;
+		font-weight: var(--font-semibold);
+		white-space: nowrap;
+		cursor: pointer;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 120ms ease;
+	}
+
+	.ghost-field {
+		display: block;
+		margin: 0 0 0.125rem 0.25rem;
+		padding: 0.05rem 0.25rem;
+		border: 1px dashed transparent;
+		border-radius: var(--radius-xs);
+		background: transparent;
+	}
+
+	.named .ghost-field {
+		margin-left: 1.25rem;
+	}
+
+	.ghost-outcome-wrap {
+		position: absolute;
+		top: 100%;
+		left: 50%;
+		z-index: 1;
+		transform: translateX(-50%);
+	}
+
+	/* Like a tab hanging from the section's bottom edge. */
+	.ghost-outcome {
+		padding: 0.125rem 0.625rem 0.2rem;
+		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		border-top: 0;
+		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+		background: var(--page);
+	}
+
+	:global(.step:hover) .ghost,
+	:global(.step:focus-within) .ghost,
+	:global(.step.active) .ghost {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.ghost-field:hover,
+	.ghost-field:focus-visible {
+		border-color: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		outline: none;
+	}
+
+	.ghost-outcome:hover,
+	.ghost-outcome:focus-visible {
+		border-style: solid;
+		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 10%, var(--page));
+	}
+</style>
