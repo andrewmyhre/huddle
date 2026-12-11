@@ -120,6 +120,11 @@ const (
 	// errors say so in words, and the session ends failed unless it was
 	// between turns, as for any other exit.
 	SessionEndOutOfMemory = "out_of_memory"
+	// SessionEndInfraKilled: the cluster stopped the harness (the pod was
+	// evicted, OOM-killed, SIGKILLed or lost with its node) after it said
+	// Hello, and nothing of the agent's own made it fail (IMM-3202). The
+	// session ends interrupted, resumable by the next message.
+	SessionEndInfraKilled = "infra_killed"
 	// SessionEndNoHello: a first launch's harness did not say Hello
 	// within the Hello wait and was stopped; the session failed.
 	SessionEndNoHello = "no_hello"
@@ -2338,6 +2343,13 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 		return SessionInterrupted
 	case r.userStopped:
 		return SessionStopped
+	case helloed && !r.fatal && runtime.IsInfraKilled(exitErrOf(sess)):
+		// The cluster killed the harness (IMM-3202), mid-turn or between
+		// turns: the transcript is intact, so it is resumable like a
+		// server restart. The message that was open stays unanswered.
+		r.endedLocked(SessionEndInfraKilled)
+		r.noticeLocked(SessionNotice{Code: NoticeInfraKilled, Text: infraKilledText})
+		return SessionInterrupted
 	case !helloed && !interrupted && !r.fatal && r.resumedFrom != "":
 		// A resume whose harness never said Hello: the agent saw nothing.
 		return r.resumedFrom
@@ -2957,17 +2969,28 @@ func (r *sessionRun) sendTaken(ctx context.Context, req labPromptReq) (labPrompt
 	}
 }
 
+// NoticeInfraKilled is the notice of a session whose harness the cluster
+// stopped (IMM-3202).
+const NoticeInfraKilled = "infra_killed"
+
+const infraKilledText = "The agent was stopped by the cluster (it ran out of memory or its node evicted it). Nothing was lost: send a message to resume it."
+
 // notice queues a server notice for storage as the session's next
 // event (kind "notice", SessionNotice), and logs it.
 func (r *sessionRun) notice(n SessionNotice) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.noticeLocked(n)
+}
+
+// noticeLocked is notice with r.mu held.
+func (r *sessionRun) noticeLocked(n SessionNotice) {
 	body, err := json.Marshal(map[string]SessionNotice{"notice": n})
 	if err != nil {
 		return
 	}
 	r.log.Warn("session: "+n.Text, zap.String("notice", n.Code))
 	now := r.c.now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.seq++
 	r.pending = append(r.pending, sessionEvent{seq: r.seq, receivedAt: now, kind: noticeEventKind, event: body})
 }

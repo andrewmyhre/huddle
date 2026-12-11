@@ -1582,3 +1582,42 @@ func TestStatusOfFailedInitContainer(t *testing.T) {
 		t.Errorf("reason = %q, want %q", got, want)
 	}
 }
+
+// IMM-3202: a pod the cluster ended (evicted, OOMKilled, SIGKILLed, deleted
+// under the harness) exits with runtime.ErrInfraKilled; a harness that
+// crashed on its own, or an init container that died, does not.
+func TestExitOfInfraKill(t *testing.T) {
+	t.Parallel()
+	agent := func(reason string, code int32) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: "harness", State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: reason, ExitCode: code}}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		pod   *corev1.Pod
+		infra bool
+	}{
+		{"evicted", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", ContainerStatuses: agent("Error", 137)}}, true},
+		{"evicted, containers not terminated", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted"}}, true},
+		{"OOMKilled", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: agent("OOMKilled", 137)}}, true},
+		{"exit 137", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: agent("Error", 137)}}, true},
+		{"node lost", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "NodeLost"}}, true},
+		{"crash exit 1", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: agent("Error", 1)}}, false},
+		{"init container OOMKilled", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed,
+			InitContainerStatuses: []corev1.ContainerStatus{{Name: HarnessCLIContainerName, State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "harness", State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}}}, false},
+	} {
+		exit, terminal := exitOf(statusOf(tc.pod))
+		if !terminal || runtime.IsInfraKilled(exit) != tc.infra {
+			t.Errorf("%s: exit %v terminal %v, want infra kill %v", tc.name, exit, terminal, tc.infra)
+		}
+	}
+	if exit, _ := exitOf(statusOf(nil)); !runtime.IsInfraKilled(exit) {
+		t.Errorf("pod deleted: exit %v, want an infra kill", exit)
+	}
+	if exit, _ := exitOf(statusOf(&corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded}})); exit != nil {
+		t.Errorf("clean exit = %v", exit)
+	}
+}
