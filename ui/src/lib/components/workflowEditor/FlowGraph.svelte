@@ -5,9 +5,10 @@
 
 	/**
 	 * IMM-3213: a run shown on the graph: each card's and container's state, the time now, a step's hover menu, and the
-	 * link to a run (a for-each item's child run that needs an answer).
+	 * link to a run (a for-each item's child run that needs an answer). IMM-3214: `streaming`, the step whose agent stream
+	 * is open in the popout, whose card is highlighted. `menu` gets a `close` that closes the card's menu.
 	 */
-	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun]>; runHref?: (runID: string) => string };
+	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun, () => void]>; runHref?: (runID: string) => string; streaming?: string };
 </script>
 
 <script lang="ts">
@@ -353,7 +354,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}

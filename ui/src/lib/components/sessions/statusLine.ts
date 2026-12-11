@@ -150,8 +150,9 @@ function compacting(s: Conv, agentID: string | null): boolean {
  * yet): Not responding for a lost view, else the activity label. With none running: Waiting on N background tasks (IMM-2926)
  * while the root agent has some live, else Turn failed, its time and reason when
  * the latest turn failed, else null (Done and Stopped are not shown; the stream's turn rows say how it ended).
+ * `readonly` (IMM-3214: a stream that cannot send, the workflow editor's agent stream) leaves out "Send a message to resume.".
  */
-export function streamStatus(s: Conv | null, agentID: string | null = null): StreamStatus | null {
+export function streamStatus(s: Conv | null, agentID: string | null = null, readonly = false): StreamStatus | null {
 	if (!s || s.gone) return null;
 	if (waitingFor(s.view).total > 0) return null;
 	const pickedUp = live(s) && s.messages.some((m) => !m.queued && m.completed_at === null);
@@ -169,7 +170,7 @@ export function streamStatus(s: Conv | null, agentID: string | null = null): Str
 	if (tasks.length > 0) return { kind: 'background', label: capitalize(backgroundWaitText(tasks)) + '...' };
 	const last = latestEndedTurn(s);
 	if (!last || turnOutcome(last) !== 'failed') return null;
-	return { kind: 'failed', label: failedTurnLabel(s, last) };
+	return { kind: 'failed', label: failedTurnLabel(s, last, readonly) };
 }
 
 /** The root agents' live background tasks (IMM-2926); none without a live view (the harness is not up) or when it is lost. */
@@ -189,7 +190,7 @@ const MAX_REASON = 200;
  * says so ("Send a message to resume."); a session that itself failed (status failed) cannot take one, so it does not.
  * The reason is the turn's error, else the session read's last_turn_error.
  */
-function failedTurnLabel(s: Conv, last: SessionMessage): string {
+function failedTurnLabel(s: Conv, last: SessionMessage, readonly: boolean): string {
 	const when = clockText(Date.parse(last.completed_at ?? ''));
 	let reason = (last.error || s.session.last_turn_error || '').trim().replace(/[.!?]+$/, '');
 	// A clipped reason ends in its ellipsis, which is its own full stop.
@@ -197,5 +198,5 @@ function failedTurnLabel(s: Conv, last: SessionMessage): string {
 	if (clipped) reason = reason.slice(0, MAX_REASON - 3) + '...';
 	const head = `Turn failed${when ? ` ${when}` : ''}`;
 	const why = reason ? `${head}: ${reason}${clipped ? '' : '.'}` : `${head}.`;
-	return s.session.status === 'idle' ? `${why} Send a message to resume.` : why;
+	return s.session.status === 'idle' && !readonly ? `${why} Send a message to resume.` : why;
 }

@@ -48,7 +48,8 @@
 		readonly = false,
 		run,
 		now = 0,
-		runMenu
+		runMenu,
+		streaming = false
 	}: {
 		step: StepNode;
 		/** IMM-3201: `unnamed` marks an output added and not yet named, or its undoing (one undo entry with its name). */
@@ -66,8 +67,10 @@
 		run?: CardRun;
 		/** IMM-3213: the time now, ticking while the run is live, for a running step's time so far. */
 		now?: number;
-		/** IMM-3213: the hover menu's content in run mode, for this step and its state. */
-		runMenu?: Snippet<[StepNode, CardRun]>;
+		/** IMM-3213: the hover menu's content in run mode, for this step and its state. IMM-3214: and `close`, which closes the menu (or the phone sheet). */
+		runMenu?: Snippet<[StepNode, CardRun, () => void]>;
+		/** IMM-3214: this step's agent stream is open in the popout: the card is highlighted. */
+		streaming?: boolean;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -182,6 +185,13 @@
 		}
 	}
 	$effect(() => () => clearTimeout(leaveTimer));
+	/** IMM-3214: closes the run menu, pinned or not, and the phone sheet: an action in it opened something else (the agent stream). */
+	function closeRun() {
+		clearTimeout(leaveTimer);
+		selected = false;
+		hovered = false;
+		focused = false;
+	}
 
 	/**
 	 * A press selects the card, except on the run badge (IMM-3213): its click toggles the menu, so a press that selected
@@ -355,7 +365,7 @@
 	onfocusout={runMenu ? focusOut : undefined}
 	onkeydown={runMenu ? runKey : undefined}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
+<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} class:streaming={streaming && run !== undefined} data-streaming={streaming && run !== undefined ? '' : undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
 	{#if run}
 		<!-- IMM-3213: the step's state in the run; a button, so a keyboard reaches the run menu too. -->
 		<button
@@ -489,7 +499,7 @@
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
 	<div bind:this={menuEl} class="run-menu" class:left={menuLeft} role="region" aria-label="Run details for {step.title || UNTITLED}">
-		<div class="run-menu-panel">{@render runMenu(step, run)}</div>
+		<div class="run-menu-panel">{@render runMenu(step, run, closeRun)}</div>
 	</div>
 {/if}
 {#if sheet && runMenu && run}
@@ -501,7 +511,7 @@
 				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 			</button>
 		</div>
-		{@render runMenu(step, run)}
+		{@render runMenu(step, run, closeRun)}
 	</div>
 {/if}
 </div>
@@ -865,6 +875,12 @@
 
 	.suggestions code {
 		color: var(--ink-dim);
+	}
+
+	/* IMM-3214: the card whose agent stream is open in the popout: a subtle ring outside its own border. */
+	.card.streaming {
+		outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+		outline-offset: 3px;
 	}
 
 	/* IMM-3213: run mode. The card takes its state's tone down its left edge; the badge sits in its top-right corner. */

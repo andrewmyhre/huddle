@@ -179,6 +179,12 @@ describe('streamStatus (IMM-2854)', () => {
 		}
 	});
 
+	it('read-only (IMM-3214: the workflow editor\'s agent stream) never says to send a message', () => {
+		const at = clock('2026-01-01T00:00:20Z');
+		expect(streamStatus(ended({ success: false, failure: 'unattended_tool', error: '' }), null, true)).toEqual({ kind: 'failed', label: `Turn failed ${at}.` });
+		expect(streamStatus(ended({ success: false, failure: '', error: 'boom' }), null, true)?.label).toBe(`Turn failed ${at}: boom.`);
+	});
+
 	it('falls back to the session read\'s last_turn_error when the turn has none, and clips a long reason (IMM-2867)', () => {
 		const s = ended({ success: false, failure: '', error: '' });
 		s.session = { ...s.session, last_turn_error: 'from the read' } as Session;
