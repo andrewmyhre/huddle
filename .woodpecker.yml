@@ -686,6 +686,40 @@ steps:
         printf '%s\n' "$${DIGEST}" > .files-image-digest
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-files@$${DIGEST}"
 
+  # IMM-3210: copy the Woodpecker lines of ci/mirror-images.txt from Docker
+  # Hub into the cluster registry (plain HTTP, no credential), so the step
+  # images above need not reach Docker Hub. Main push only, and only when the
+  # list changes: the mirrors are pinned by digest, so nothing else changes
+  # them. It never waits for or feeds another step, so it changes nothing about
+  # what publish-charts publishes. Its own image comes straight from Docker Hub
+  # by digest, never from the mirror, so a first run on an empty registry
+  # works (docs/ci-fork-prs.md, "CI images and their mirrors").
+  - name: mirror-ci-images
+    image: docker.io/library/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
+    depends_on: []
+    when:
+      - event: push
+        branch: main
+        path: ci/mirror-images.txt
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            cpu: "100m"
+            memory: 128Mi
+          limits:
+            cpu: "500m"
+            memory: 512Mi
+    environment:
+      GOCACHE: /ci-cache/go-build
+      GOMODCACHE: /ci-cache/go-mod
+    volumes:
+      - ci-cache:/ci-cache
+    commands:
+      - sh scripts/ci-cache-guard.sh
+      - export GOBIN=/ci-cache/tools/crane-v0.22.1 && export PATH="$GOBIN:$PATH" && { [ -x "$GOBIN/crane" ] || go install github.com/google/go-containerregistry/cmd/crane@v0.22.1; } && crane version
+      - export PATH="/ci-cache/tools/crane-v0.22.1:$PATH" && sh scripts/ci-mirror-images.sh registry.registry.svc.cluster.local:5000/ci-mirror/ --insecure
+
   # IMM-3121: publish both charts to the in-cluster OCI registry
   # (docs/deploy-config.md, "Chart publishing"). Main push only: prod moves by
   # bumping the pinned chart version in the homelab repo, never by publishing.

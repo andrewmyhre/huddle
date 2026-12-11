@@ -1,0 +1,35 @@
+# IMM-3210: the Docker Hub images CI pulls, and where each is mirrored.
+# Docker Hub outages failed the PR checks, so the PR workflow pulls these from
+# GHCR and Woodpecker from the cluster registry (docs/ci-fork-prs.md, "CI
+# images and their mirrors").
+#
+# One image per line, three fields separated by spaces:
+#
+#   <Docker Hub source>:<tag>  <source digest>  <mirror repository>
+#
+# The mirror is <mirror repository>:<tag>, copied from <source>@<digest>, so
+# its digest is the source digest. CI references it as
+# <mirror repository>:<tag>@<digest>. Mirror repositories start with one of:
+#
+#   ghcr.io/andrewmyhre/ci-mirror/                    PR checks (GitHub Actions)
+#   registry.registry.svc.cluster.local:5000/ci-mirror/  Woodpecker (plain HTTP)
+#
+# .github/workflows/ci-mirror.yml copies the ghcr.io lines; the Woodpecker step
+# mirror-ci-images copies the cluster lines. Both run scripts/ci-mirror-images.sh.
+# ci_mirror_test.go checks this file and that no CI file pulls a Docker Hub
+# image that is not listed here.
+#
+# To add or bump an image: add a line (keep the old one while anything still
+# references it), merge, let the mirror run, then switch the reference and
+# drop the old line.
+
+# PR checks: scripts/ci-actions-services.sh and the chart-install kind cluster.
+docker.io/library/postgres:18.6-alpine sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b ghcr.io/andrewmyhre/ci-mirror/postgres
+docker.io/library/redis:8.10-alpine sha256:2a58d42216369bf49c5054fd0c6dd01586c1805f84af3ec93a3bcb88f8d119cd ghcr.io/andrewmyhre/ci-mirror/redis
+docker.io/kindest/node:v1.33.1 sha256:050072256b9a903bd914c0b2866828150cb229cea0efe5892e2b644d5dd3b34f ghcr.io/andrewmyhre/ci-mirror/kindest-node
+
+# Woodpecker step images (.woodpecker.yml).
+docker.io/library/golang:1.26 sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f registry.registry.svc.cluster.local:5000/ci-mirror/golang
+docker.io/library/node:22.23.4-bookworm sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f registry.registry.svc.cluster.local:5000/ci-mirror/node
+docker.io/moby/buildkit:v0.28.1 sha256:a82d1ab899cda51aade6fe818d71e4b58c4079e047a0cf29dbb93b2b0465ea69 registry.registry.svc.cluster.local:5000/ci-mirror/buildkit
+docker.io/woodpeckerci/plugin-git:2.12.1 sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205 registry.registry.svc.cluster.local:5000/ci-mirror/plugin-git
