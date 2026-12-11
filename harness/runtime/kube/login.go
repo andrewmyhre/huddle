@@ -250,7 +250,7 @@ func (d *Driver) reclaimLogin(ctx context.Context, name string) bool {
 func (d *Driver) loginMeta(launchID string, spec runtime.Spec) metav1.ObjectMeta {
 	sub := spec.Login.SubscriptionID
 	name := LoginObjectName(sub)
-	return metav1.ObjectMeta{
+	m := metav1.ObjectMeta{
 		Name:      name,
 		Namespace: d.ns,
 		Labels: map[string]string{
@@ -262,6 +262,8 @@ func (d *Driver) loginMeta(launchID string, spec runtime.Spec) metav1.ObjectMeta
 		},
 		Annotations: map[string]string{LaunchIDAnnotation: launchID},
 	}
+	d.markAgent(m.Labels)
+	return m
 }
 
 // loginPod builds a claude-login launch's pod.

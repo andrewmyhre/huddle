@@ -38,6 +38,9 @@ platform:
 # ---- environment ----
 host: ""                # the public hostname, for example huddle.example.com
 agentsNamespace: huddle-go-agents
+# environment names this install (dev, prod) and becomes the huddle-go/env
+# label on every agent pod (IMM-3203). A label value; empty leaves it off.
+environment: ""
 
 # ---- images ----
 # repository is the path under `registry`; digest is the sha256 the build

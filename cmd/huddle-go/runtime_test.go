@@ -117,6 +117,7 @@ func TestKubeDriverRefusesIncompleteSettings(t *testing.T) {
 	}{
 		"image repo":   {"HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO", func(c *settings.Config) { c.KubeImageRepo = "" }},
 		"pod labels":   {"HUDDLE_RUNTIME_KUBERNETES_HUB_POD_LABELS", func(c *settings.Config) { c.KubeHubPodLabels = "" }},
+		"env label":    {"HUDDLE_RUNTIME_KUBERNETES_ENV", func(c *settings.Config) { c.KubeEnv = "not a label" }},
 		"hub port":     {"HUDDLE_RUNTIME_KUBERNETES_HUB_PORT", func(c *settings.Config) { c.KubeHubPort = 0 }},
 		"provider":     {"HUDDLE_RUNTIME_KUBERNETES_PROVIDER_EGRESS", func(c *settings.Config) { c.KubeProviderEgress = "api.anthropic.com:443" }},
 		"private host": {priv, func(c *settings.Config) { c.KubePrivateProviderEgress = "llama-swap:9100" }},

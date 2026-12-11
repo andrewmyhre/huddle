@@ -1621,3 +1621,27 @@ func TestExitOfInfraKill(t *testing.T) {
 		t.Errorf("clean exit = %v", exit)
 	}
 }
+
+// TestPodTypeAndEnvLabels pins IMM-3203: every pod is huddle-go/type=agent,
+// and huddle-go/env is there only when the driver was given one.
+func TestPodTypeAndEnvLabels(t *testing.T) {
+	d, _, _ := newDriver(t)
+	l := d.Pod(launch, spec(), dial()).Labels
+	if l[TypeLabel] != "agent" {
+		t.Errorf("type label = %q, want agent", l[TypeLabel])
+	}
+	if v, ok := l[EnvLabel]; ok {
+		t.Errorf("env label %q set with no env configured", v)
+	}
+	d2, err := New(Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, Hub: hub(), Env: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l = d2.Pod(launch, spec(), dial()).Labels
+	if l[TypeLabel] != "agent" || l[EnvLabel] != "prod" {
+		t.Errorf("labels = %v, want type=agent env=prod", l)
+	}
+	if _, err := New(Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, Hub: hub(), Env: "not a label"}); err == nil {
+		t.Error("an env that is not a label value was accepted")
+	}
+}
