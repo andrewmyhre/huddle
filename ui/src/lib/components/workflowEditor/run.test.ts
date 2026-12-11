@@ -8,7 +8,7 @@ const detail = (status: WorkflowRunDetail['status'], id = 'r-1') => ({ id, statu
 const project = { id: research.id, name: 'Research', slug: 'research', organization_slug: 'acme' };
 
 function fakeRuns() {
-	const api = { get: vi.fn(), cancel: vi.fn() };
+	const api = { get: vi.fn(), cancel: vi.fn(), answerGate: vi.fn() };
 	return { api, registry: vi.fn(() => api as unknown as WorkflowRunsRegistry) };
 }
 
@@ -121,5 +121,30 @@ describe('EditorRunState (IMM-3212)', () => {
 		run.dispose();
 		await vi.advanceTimersByTimeAsync(9000);
 		expect(api.get).toHaveBeenCalledTimes(1);
+	});
+
+	it('answers a waiting gate and reads the run again (IMM-3213)', async () => {
+		const { api, registry } = fakeRuns();
+		api.get.mockResolvedValueOnce(detail('waiting')).mockResolvedValue(detail('running'));
+		api.answerGate.mockResolvedValue(detail('running'));
+		const run = new EditorRunState({ registry });
+		run.started(project, detail('waiting'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await run.answer('x-1', { answer_id: 'ok', comment: 'fine' })).toBeNull();
+		expect(api.answerGate).toHaveBeenCalledWith('r-1', 'x-1', { answer_id: 'ok', comment: 'fine' });
+		expect(api.get).toHaveBeenCalledTimes(2);
+		expect(run.current?.status).toBe('running');
+	});
+
+	it('a gate answered already (409) says so and reads the run again; another failure says why (IMM-3213)', async () => {
+		const { api, registry } = fakeRuns();
+		api.get.mockResolvedValueOnce(detail('waiting')).mockResolvedValue(detail('finished'));
+		api.answerGate.mockRejectedValueOnce(new ApiError(409, 'POST x')).mockRejectedValueOnce(new ApiError(403, 'POST x'));
+		const run = new EditorRunState({ registry });
+		run.started(project, detail('waiting'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await run.answer('x-1', { answer_id: 'ok' })).toBe('Already answered.');
+		expect(run.current?.status).toBe('finished');
+		expect(await run.answer('x-1', { answer_id: 'ok' })).toBe('You do not have permission to answer workflow runs in this project.');
 	});
 });

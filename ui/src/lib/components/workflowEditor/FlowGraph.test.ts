@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import FlowGraph from './FlowGraph.svelte';
+import { createRawSnippet } from 'svelte';
+import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
+import FlowGraph, { type GraphRun } from './FlowGraph.svelte';
+import { runGraph } from './runGraph';
+import { joinKey } from './serverFlow';
 import type { Flow } from './flow';
 import type { ForEachCalls } from './ForEachBody.svelte';
 
@@ -241,5 +245,76 @@ describe('Repeat containers (IMM-3194)', () => {
 		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until Done, then back to a' });
 		expect((within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement).disabled).toBe(true);
 		expect(within(box).queryByRole('button', { name: /Stop repeating|Give/ })).toBeNull();
+	});
+});
+
+describe('container pills in run mode (IMM-3213)', () => {
+	afterEach(cleanup);
+
+	const node = (id: string) => ({ id, title: id.toUpperCase(), prompt: `do ${id}`, outcomes: [] });
+	/** Plan; a parallel group of Left and Right; a Repeat of Draft and Review; a for-each. */
+	const runFlow: Flow = {
+		rows: [
+			{ id: 'row-1', steps: [node('a')] },
+			{ id: 'row-2', steps: [node('d'), node('e')], mode: 'parallel' },
+			{ id: 'row-3', steps: [node('b'), node('c')], repeat: { untilOutcomeId: 'saved-answer-ok' } },
+			{ id: 'row-4', steps: [], forEach: { stepId: 'a', fieldId: 'saved-a-items', concurrency: 2, workflowId: 'w-2', inputMap: {}, name: 'Each item' } }
+		]
+	};
+	const server = new Map<string, string>([['a', 'a'], ['b', 'b'], ['c', 'c'], ['d', 'd'], ['e', 'e'], [joinKey('row-2'), 'j'], ['row-4', 'fe']]);
+	const snapshot = { steps: ['a', 'd', 'e', 'j', 'b', 'c', 'fe'].map((id, i) => ({ id, name: id, position: i, kind: id === 'j' ? 'join' : id === 'fe' ? 'for_each' : 'prompt' })), links: [] } as unknown as WorkflowRunDetail['snapshot'];
+	let seq = 0;
+	const exec = (step: string, status: WorkflowRunStep['status']) =>
+		({ id: `x-${seq}`, seq: seq++, step_id: step, step_name: step, step_kind: step === 'j' ? 'join' : step === 'fe' ? 'for_each' : 'prompt', status, answer: '', error: '', branch: '', created_at: '' }) as WorkflowRunStep;
+	const menu = createRawSnippet(() => ({ render: () => '<p>menu</p>' }));
+
+	function show(status: WorkflowRunDetail['status'], steps: WorkflowRunStep[], children: unknown[] = []) {
+		const graph = runGraph(runFlow, (id) => server.get(id), { status, snapshot, steps, children } as unknown as WorkflowRunDetail);
+		const run: GraphRun = { graph, now: 0, menu, runHref: (id) => `/runs/${id}` };
+		render(FlowGraph, { flow: runFlow, readonly: true, run, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn() });
+		return { pills: screen.getAllByTestId('frame-run') };
+	}
+
+	it("shows a parallel group's branches done of all with its join's state", () => {
+		const running = show('running', [exec('a', 'finished'), exec('d', 'finished'), exec('e', 'running')]);
+		const group = running.pills.find((p) => p.textContent?.includes('of 2 done'))!;
+		expect(group.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 of 2 done·join not started');
+		expect(group.dataset.runState).toBe('pending');
+		cleanup();
+
+		const done = show('running', [exec('a', 'finished'), exec('d', 'finished'), exec('e', 'finished'), exec('j', 'finished')]);
+		const joined = done.pills.find((p) => p.textContent?.includes('of 2 done'))!;
+		expect(joined.textContent?.replace(/\s+/g, ' ').trim()).toBe('2 of 2 done·join done');
+		expect(joined.dataset.runState).toBe('finished');
+	});
+
+	it("shows a for-each's items done, and links an item that needs an answer to its child run", () => {
+		const fe = exec('fe', 'running');
+		const children = [0, 1, 2].map((i) => ({ id: `child-${i}`, parent_step_execution_id: fe.id, item_index: i, status: ['finished', 'failed', 'running'][i], workflow_name: 'Each', error: '' }));
+		const { pills } = show('running', [exec('a', 'finished'), fe], children);
+		const items = pills.find((p) => p.textContent?.includes('items done'))!;
+		expect(items.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 of 3 items done·1 failed');
+		expect(items.dataset.runState).toBe('running');
+		expect(screen.queryByTestId('frame-run-waiting')).toBeNull();
+		cleanup();
+
+		const fe2 = exec('fe', 'running');
+		const waiting = [0, 1].map((i) => ({ id: `child-${i}`, parent_step_execution_id: fe2.id, item_index: i, status: i === 0 ? 'finished' : 'waiting', workflow_name: 'Each', error: '' }));
+		show('waiting', [exec('a', 'finished'), fe2], waiting);
+		const link = screen.getByRole('link', { name: 'Item 2 needs an answer' });
+		expect(link.getAttribute('href')).toBe('/runs/child-1');
+	});
+
+	it("shows a Repeat's round in the state of the step that ran last", () => {
+		const live = show('running', [exec('a', 'finished'), exec('d', 'finished'), exec('e', 'finished'), exec('j', 'finished'), exec('b', 'finished'), exec('c', 'finished'), exec('b', 'running')]);
+		const round = live.pills.find((p) => p.textContent?.includes('Round'))!;
+		expect(round.textContent?.trim()).toBe('Round 2 of at most 3');
+		expect(round.dataset.runState).toBe('running');
+		cleanup();
+
+		const failed = show('failed', [exec('a', 'finished'), exec('d', 'finished'), exec('e', 'finished'), exec('j', 'finished'), exec('b', 'finished'), exec('c', 'failed')]);
+		const lost = failed.pills.find((p) => p.textContent?.includes('Round'))!;
+		expect(lost.textContent?.trim()).toBe('Round 1 of at most 3');
+		expect(lost.dataset.runState).toBe('failed');
 	});
 });

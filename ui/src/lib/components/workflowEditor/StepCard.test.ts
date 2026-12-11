@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { createRawSnippet } from 'svelte';
+import type { WorkflowRunStep } from '$lib/api/workflowRuns';
+import { stateLabel } from '$lib/workflowRunState';
+import { narrow } from '$lib/narrow.svelte';
+import type { CardRun } from './runGraph';
 import source from './StepCard.svelte?raw';
 import StepCard from './StepCard.svelte';
 import type { StepNode } from './flow';
@@ -295,5 +300,149 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 		expect(box.getAttribute('aria-expanded')).toBe('true');
 		await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
 		expect(onchange).toHaveBeenCalledWith({ prompt: 'Ask {{is' });
+	});
+});
+
+describe('StepCard in run mode (IMM-3213)', () => {
+	afterEach(cleanup);
+
+	const runOf = (state: CardRun['state'], rounds = 1, extra: Partial<WorkflowRunStep> = {}): CardRun => {
+		const last = { id: 'x-1', seq: 0, step_id: 's1', status: 'running', started_at: '2026-12-11T10:00:00Z', ...extra } as WorkflowRunStep;
+		return { serverId: 's1', state, label: stateLabel[state], rounds, executions: [last], last, view: { state, count: rounds, answer: '', error: '', chosen: [] } };
+	};
+	const menu = createRawSnippet((s: () => StepNode, c: () => CardRun) => ({ render: () => `<p data-testid="menu-body">${s().title}: ${c().label}</p>` }));
+
+	it('is read-only and shows its state, the time so far while running, and the round', () => {
+		render(StepCard, { step: { ...step, prompt: 'Do it' }, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('running', 2), now: Date.parse('2026-12-11T10:00:09Z'), runMenu: menu });
+		const card = screen.getByTestId('step-card');
+		expect(card.dataset.runState).toBe('running');
+		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
+		expect(screen.queryByTestId('step-actions')).toBeNull();
+		const badge = screen.getByTestId('run-badge');
+		expect(badge.getAttribute('aria-label')).toBe('Plan: Running, round 2. Show run details');
+		expect(badge.textContent).toContain('9s');
+		expect(screen.getByTestId('run-rounds').textContent).toBe('×2');
+	});
+
+	it.each([
+		['finished', 'Done'],
+		['failed', 'Failed'],
+		['cancelled', 'Cancelled'],
+		['waiting', 'Waiting for approval'],
+		['skipped', 'Not reached'],
+		['pending', 'Not started']
+	] as const)('marks a %s step', (state, label) => {
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf(state), runMenu: menu });
+		expect(screen.getByTestId('step-card').dataset.runState).toBe(state);
+		expect(screen.getByTestId('run-badge').getAttribute('aria-label')).toBe(`Plan: ${label}. Show run details`);
+		if (state === 'waiting') expect(screen.getByTestId('run-badge').textContent).toContain('Needs answer');
+		expect(screen.queryByTestId('run-rounds')).toBeNull();
+	});
+
+	it('shows the run menu on hover, on focus, and pinned by a click; Escape closes it', async () => {
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+		expect(screen.queryByTestId('menu-body')).toBeNull();
+		const root = screen.getByTestId('step-card').parentElement!;
+		await fireEvent.pointerEnter(root, { pointerType: 'mouse' });
+		expect(screen.getByRole('region', { name: 'Run details for Plan' }).textContent).toBe('Plan: Done');
+		vi.useFakeTimers();
+		try {
+			await fireEvent.pointerLeave(root, { pointerType: 'mouse' });
+			await vi.advanceTimersByTimeAsync(200);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(screen.queryByTestId('menu-body')).toBeNull();
+		const badge = screen.getByTestId('run-badge');
+		await fireEvent.click(badge);
+		expect(screen.getByTestId('menu-body')).toBeTruthy();
+		expect(badge.getAttribute('aria-expanded')).toBe('true');
+		await fireEvent.keyDown(badge, { key: 'Escape' });
+		expect(screen.queryByTestId('menu-body')).toBeNull();
+	});
+
+	it('opens the run menu as a sheet on a phone tap', async () => {
+		narrow.current = true;
+		try {
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			await fireEvent.pointerDown(screen.getByTestId('step-card'));
+			const sheet = screen.getByRole('dialog', { name: 'Run details for Plan' });
+			expect(within(sheet).getByTestId('menu-body').textContent).toBe('Plan: Done');
+			// A tap inside the sheet keeps it.
+			await fireEvent.pointerDown(within(sheet).getByTestId('menu-body'));
+			expect(screen.getByRole('dialog')).toBeTruthy();
+			await fireEvent.click(within(sheet).getByRole('button', { name: 'Close run details' }));
+			expect(screen.queryByRole('dialog')).toBeNull();
+		} finally {
+			narrow.current = false;
+		}
+	});
+
+	it('keeps the menu open when the badge is pressed and clicked (pointerdown, then click)', async () => {
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+		const badge = screen.getByTestId('run-badge');
+		await fireEvent.pointerDown(badge);
+		await fireEvent.click(badge);
+		expect(screen.getByRole('region', { name: 'Run details for Plan' })).toBeTruthy();
+		expect(badge.getAttribute('aria-expanded')).toBe('true');
+		// A second press and click closes it.
+		await fireEvent.pointerDown(badge);
+		await fireEvent.click(badge);
+		expect(screen.queryByTestId('menu-body')).toBeNull();
+	});
+
+	it('on a phone, the badge opens the sheet and it stays open; focus goes to Close, and back to the badge on close', async () => {
+		narrow.current = true;
+		try {
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			const badge = screen.getByTestId('run-badge');
+			badge.focus();
+			await fireEvent.pointerDown(badge);
+			await fireEvent.click(badge);
+			const sheet = screen.getByRole('dialog', { name: 'Run details for Plan' });
+			const close = within(sheet).getByRole('button', { name: 'Close run details' });
+			await vi.waitFor(() => expect(document.activeElement).toBe(close));
+			await fireEvent.click(close);
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(document.activeElement).toBe(badge);
+		} finally {
+			narrow.current = false;
+		}
+	});
+
+	it('sets not reached apart from not started: its own glyph and a dashed outline', () => {
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('skipped'), runMenu: menu });
+		expect(screen.getByTestId('run-glyph-skipped')).toBeTruthy();
+		cleanup();
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('pending'), runMenu: menu });
+		expect(screen.queryByTestId('run-glyph-skipped')).toBeNull();
+		expect(source).toMatch(/\.card\[data-run-state='skipped'\] \{\s*border-style: dashed;/);
+	});
+
+	it('hangs the run menu to the left of a card near the right edge, and to the right otherwise', async () => {
+		const width = window.innerWidth;
+		const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+		const offset = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320);
+		try {
+			window.innerWidth = 1000;
+			rect.mockReturnValue({ left: 700, right: 900, top: 0, bottom: 80, width: 200, height: 80, x: 700, y: 0, toJSON: () => ({}) });
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			const badge = screen.getByTestId('run-badge');
+			await fireEvent.click(badge);
+			await vi.waitFor(() => expect(screen.getByRole('region', { name: 'Run details for Plan' }).classList.contains('left')).toBe(true));
+			cleanup();
+			rect.mockReturnValue({ left: 100, right: 300, top: 0, bottom: 80, width: 200, height: 80, x: 100, y: 0, toJSON: () => ({}) });
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			await fireEvent.click(screen.getByTestId('run-badge'));
+			expect(screen.getByRole('region', { name: 'Run details for Plan' }).classList.contains('left')).toBe(false);
+		} finally {
+			rect.mockRestore();
+			offset.mockRestore();
+			window.innerWidth = width;
+		}
+	});
+
+	it('spins its progress ring and pulses a waiting gate only without reduced motion', () => {
+		expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.run-badge \.ring,\s*\.card\[data-run-state='waiting'\] \{\s*animation: none;/);
 	});
 });

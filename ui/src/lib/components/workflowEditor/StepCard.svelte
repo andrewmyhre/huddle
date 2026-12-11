@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { getContext, tick } from 'svelte';
+	import { getContext, tick, type Snippet } from 'svelte';
+	import { narrow } from '$lib/narrow.svelte';
+	import { elapsed, type CardRun } from './runGraph';
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
 	import type { Unnamed } from './history';
@@ -28,6 +30,13 @@
 	 * when it is not one (with a one-tap fix to a valid input name). Typing `{{` while editing opens a list of what
 	 * the prompt may use, as the classic PromptField does. The page supplies what the step can see through the
 	 * PROMPT_HELP context, so the graph between them does not carry it.
+	 *
+	 * IMM-3213: in run mode (`run` set, the card read-only) the card shows its step's state in the run: a progress ring
+	 * and the time so far while running, a tick when finished, red with an error mark when failed, muted when
+	 * cancelled, a pulse and "Needs answer" while a gate waits, dimmed when not reached; `×n` for a step that ran more
+	 * than once. Hovering or focusing it shows `runMenu` beside it (to its left when the right has no room); tapping
+	 * pins it, and on a phone opens it as a sheet, which takes focus while open. Not reached has a dashed outline and its
+	 * own glyph, so it differs from not started.
 	 */
 	let {
 		step,
@@ -36,7 +45,10 @@
 		ondragstart,
 		onforeach,
 		onrepeat,
-		readonly = false
+		readonly = false,
+		run,
+		now = 0,
+		runMenu
 	}: {
 		step: StepNode;
 		/** IMM-3201: `unnamed` marks an output added and not yet named, or its undoing (one undo entry with its name). */
@@ -50,6 +62,12 @@
 		onrepeat?: () => void;
 		/** For reading only (IMM-3189): plain text, no actions, no ghost output. */
 		readonly?: boolean;
+		/** IMM-3213: the step's state in the run shown (run mode); absent outside run mode or for a step the run does not know. */
+		run?: CardRun;
+		/** IMM-3213: the time now, ticking while the run is live, for a running step's time so far. */
+		now?: number;
+		/** IMM-3213: the hover menu's content in run mode, for this step and its state. */
+		runMenu?: Snippet<[StepNode, CardRun]>;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -129,10 +147,91 @@
 	/** A press outside the card deselects it and closes its menu. */
 	function outside(e: PointerEvent) {
 		if (root && e.target instanceof Node && !root.contains(e.target)) {
+			// IMM-3213: a press in the phone sheet is the card's own.
+			if (sheet && e.target instanceof Element && e.target.closest('.run-sheet')) return;
 			selected = false;
 			menuOpen = false;
 		}
 	}
+
+	// IMM-3213: the run menu, shown while the pointer is over the card or focus is in it, or pinned by a tap.
+	let hovered = $state(false);
+	let focused = $state(false);
+	let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+	const sheet = $derived(runMenu !== undefined && run !== undefined && narrow.current && selected);
+	const showMenu = $derived(runMenu !== undefined && run !== undefined && !narrow.current && (hovered || focused || selected));
+	function enter(e: PointerEvent) {
+		if (e.pointerType !== 'mouse') return;
+		clearTimeout(leaveTimer);
+		hovered = true;
+	}
+	function leave(e: PointerEvent) {
+		if (e.pointerType !== 'mouse') return;
+		clearTimeout(leaveTimer);
+		// A short grace, so the pointer can cross onto the menu.
+		leaveTimer = setTimeout(() => (hovered = false), 150);
+	}
+	function focusOut(e: FocusEvent) {
+		if (!(e.relatedTarget instanceof Node && root?.contains(e.relatedTarget))) focused = false;
+	}
+	function runKey(e: KeyboardEvent) {
+		if (e.key === 'Escape' && (showMenu || sheet)) {
+			selected = false;
+			hovered = false;
+			focused = false;
+		}
+	}
+	$effect(() => () => clearTimeout(leaveTimer));
+
+	/**
+	 * A press selects the card, except on the run badge (IMM-3213): its click toggles the menu, so a press that selected
+	 * first would have the click close what it just opened. The press still reaches the window, closing other cards.
+	 */
+	function press(e: PointerEvent) {
+		if (e.target instanceof Element && e.target.closest('.run-badge')) return;
+		selected = true;
+	}
+
+	// IMM-3213: the phone sheet takes focus on its Close button when it opens, and gives it back to the badge when it
+	// closes (unless focus has since moved somewhere else on purpose).
+	let badge: HTMLButtonElement | undefined = $state();
+	let sheetEl: HTMLDivElement | undefined = $state();
+	let closeButton: HTMLButtonElement | undefined = $state();
+	$effect(() => {
+		if (!sheet) return;
+		void tick().then(() => closeButton?.focus());
+		return () => {
+			const at = document.activeElement;
+			if (!at || at === document.body || sheetEl?.contains(at)) badge?.focus();
+		};
+	});
+
+	// IMM-3213: the run menu hangs to the right of the card, or to its left when the right has no room for it (the
+	// graph's scroll area, or the window, would clip it).
+	let menuEl: HTMLDivElement | undefined = $state();
+	let menuLeft = $state(false);
+	function clipBounds(el: HTMLElement): { left: number; right: number } {
+		let left = 0;
+		let right = window.innerWidth;
+		for (let p = el.parentElement; p; p = p.parentElement) {
+			if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(p).overflowX)) {
+				const b = p.getBoundingClientRect();
+				left = Math.max(left, b.left);
+				right = Math.min(right, b.right);
+				break;
+			}
+		}
+		return { left, right };
+	}
+	$effect(() => {
+		if (!showMenu || !menuEl || !root) return;
+		const card = root.getBoundingClientRect();
+		const width = menuEl.offsetWidth;
+		const bounds = clipBounds(root);
+		const roomRight = bounds.right - card.right;
+		const roomLeft = card.left - bounds.left;
+		menuLeft = roomRight < width && roomLeft > roomRight;
+	});
 
 	const empty = $derived(step.prompt.trim() === '');
 
@@ -245,9 +344,48 @@
 <svelte:window onpointerdown={outside} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="step" class:active={selected || editing !== null || menuOpen} bind:this={root} onpointerdown={() => (selected = true)}>
+<div
+	class="step"
+	class:active={selected || editing !== null || menuOpen}
+	bind:this={root}
+	onpointerdown={press}
+	onpointerenter={runMenu ? enter : undefined}
+	onpointerleave={runMenu ? leave : undefined}
+	onfocusin={runMenu ? () => (focused = true) : undefined}
+	onfocusout={runMenu ? focusOut : undefined}
+	onkeydown={runMenu ? runKey : undefined}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
+<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
+	{#if run}
+		<!-- IMM-3213: the step's state in the run; a button, so a keyboard reaches the run menu too. -->
+		<button
+			bind:this={badge}
+			type="button"
+			class="run-badge {run.state}"
+			data-testid="run-badge"
+			aria-label="{step.title || UNTITLED}: {run.label}{run.rounds > 1 ? `, round ${run.rounds}` : ''}. Show run details"
+			aria-expanded={runMenu ? showMenu || sheet : undefined}
+			onclick={() => (selected = !selected)}>
+			{#if run.state === 'running'}
+				<svg class="ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" /><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
+				<span class="run-time">{elapsed(run.last?.started_at, undefined, now)}</span>
+			{:else if run.state === 'finished'}
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+			{:else if run.state === 'failed'}
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor" /><path class="mark" d="M8 4.5v4.25M8 11v.25" stroke-width="1.8" stroke-linecap="round" /></svg>
+			{:else if run.state === 'cancelled'}
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M4 12l8-8" stroke="currentColor" stroke-width="1.6" /></svg>
+			{:else if run.state === 'waiting'}
+				<span class="needs">Needs answer</span>
+			{:else if run.state === 'skipped'}
+				<!-- Not reached: an arrow passing over, unlike not started's dotted ring. -->
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" data-testid="run-glyph-skipped"><path d="M2.5 11a5.5 5.5 0 0 1 10-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M13 4.5V8.5H9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /><path d="M2.5 13.5h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="1.5 2" /></svg>
+			{:else}
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2.5" /></svg>
+			{/if}
+			{#if run.rounds > 1}<span class="rounds" data-testid="run-rounds">×{run.rounds}</span>{/if}
+		</button>
+	{/if}
 	{#if !readonly}
 	<div class="actions" data-testid="step-actions">
 		{#if ondragstart}
@@ -348,6 +486,24 @@
 {#if hasOutputs}
 	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} />
 {/if}
+{#if showMenu && runMenu && run}
+	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
+	<div bind:this={menuEl} class="run-menu" class:left={menuLeft} role="region" aria-label="Run details for {step.title || UNTITLED}">
+		<div class="run-menu-panel">{@render runMenu(step, run)}</div>
+	</div>
+{/if}
+{#if sheet && runMenu && run}
+	<!-- IMM-3213: on a phone a tap opens the same content as a sheet from the bottom. -->
+	<div bind:this={sheetEl} class="run-sheet" role="dialog" aria-modal="false" aria-label="Run details for {step.title || UNTITLED}">
+		<div class="sheet-bar">
+			<span class="sheet-grip" aria-hidden="true"></span>
+			<button bind:this={closeButton} type="button" class="icon" aria-label="Close run details" onclick={() => (selected = false)}>
+				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+			</button>
+		</div>
+		{@render runMenu(step, run)}
+	</div>
+{/if}
 </div>
 
 <style>
@@ -357,6 +513,11 @@
 		width: max-content;
 		min-width: var(--node-min, 11rem);
 		max-width: var(--node-max, 24rem);
+	}
+
+	/* IMM-3213: the run menu sits over what is below, beside the card. */
+	.step {
+		position: relative;
 	}
 
 	/* A step: a raised card with the step colour down its left edge (--wf-step, set by the graph). */
@@ -704,6 +865,189 @@
 
 	.suggestions code {
 		color: var(--ink-dim);
+	}
+
+	/* IMM-3213: run mode. The card takes its state's tone down its left edge; the badge sits in its top-right corner. */
+	.card.in-run {
+		--run-tone: var(--ink-dim);
+		transition: opacity 160ms ease, border-color 160ms ease;
+	}
+
+	.card[data-run-state='running'] {
+		--run-tone: var(--tone-blue);
+		border-left-color: var(--run-tone);
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--run-tone) 35%, transparent), 0 1px 2px var(--shadow);
+	}
+
+	.card[data-run-state='finished'] {
+		--run-tone: var(--tone-green);
+		border-left-color: var(--run-tone);
+	}
+
+	.card[data-run-state='failed'] {
+		--run-tone: var(--red);
+		border-color: color-mix(in srgb, var(--run-tone) 55%, transparent);
+		border-left-color: var(--run-tone);
+		background: color-mix(in srgb, var(--run-tone) 6%, var(--surface-raised));
+	}
+
+	.card[data-run-state='cancelled'] {
+		border-left-color: var(--ink-dim);
+		color: var(--ink-dim);
+		opacity: 0.75;
+	}
+
+	.card[data-run-state='waiting'] {
+		--run-tone: var(--tone-amber);
+		border-color: color-mix(in srgb, var(--run-tone) 55%, transparent);
+		border-left-color: var(--run-tone);
+		animation: run-pulse 1.6s ease-in-out infinite;
+	}
+
+	.card[data-run-state='pending'],
+	.card[data-run-state='skipped'] {
+		border-left-color: var(--divider);
+		box-shadow: none;
+		opacity: 0.55;
+	}
+
+	/* Not reached (the flow went another way), set apart from not started: a dashed outline, fainter still. */
+	.card[data-run-state='skipped'] {
+		border-style: dashed;
+		opacity: 0.45;
+	}
+
+	/* On the card's top edge, as the actions are while editing, so it never covers the title. */
+	.run-badge {
+		position: absolute;
+		top: 0;
+		right: 0.5rem;
+		z-index: 1;
+		transform: translateY(-50%);
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-height: 1.5rem;
+		padding: 0.125rem 0.5rem;
+		border: 1px solid color-mix(in srgb, var(--run-tone) 40%, transparent);
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--run-tone) 12%, var(--surface-raised));
+		color: var(--run-tone);
+		font: inherit;
+		font-size: var(--text-s);
+		font-weight: var(--font-semibold);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.run-badge:hover,
+	.run-badge:focus-visible {
+		background: color-mix(in srgb, var(--run-tone) 22%, var(--surface-raised));
+	}
+
+	.run-badge .mark {
+		stroke: var(--surface-raised);
+	}
+
+	.run-badge .ring {
+		animation: run-spin 900ms linear infinite;
+	}
+
+	.run-time {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rounds {
+		padding-left: 0.25rem;
+		border-left: 1px solid color-mix(in srgb, var(--run-tone) 35%, transparent);
+	}
+
+	@keyframes run-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	@keyframes run-pulse {
+		0%,
+		100% {
+			box-shadow: 0 0 0 0 color-mix(in srgb, var(--run-tone) 40%, transparent);
+		}
+		50% {
+			box-shadow: 0 0 0 6px color-mix(in srgb, var(--run-tone) 0%, transparent);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.run-badge .ring,
+		.card[data-run-state='waiting'] {
+			animation: none;
+		}
+	}
+
+	.run-menu {
+		position: absolute;
+		top: 0;
+		left: 100%;
+		z-index: 20;
+		padding-left: 0.5rem;
+	}
+
+	/* No room on the right: it hangs to the card's left instead. */
+	.run-menu.left {
+		right: 100%;
+		left: auto;
+		padding-right: 0.5rem;
+		padding-left: 0;
+	}
+
+	.run-menu-panel {
+		box-sizing: border-box;
+		width: 20rem;
+		max-width: 80vw;
+		max-height: 28rem;
+		overflow: auto;
+		padding: 0.75rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		color: var(--ink);
+		box-shadow: 0 6px 20px var(--shadow);
+	}
+
+	.run-sheet {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 60;
+		box-sizing: border-box;
+		max-height: 75dvh;
+		overflow: auto;
+		padding: 0.5rem 1rem 1rem;
+		border-top: 1px solid var(--divider);
+		border-radius: var(--radius-m) var(--radius-m) 0 0;
+		background: var(--page);
+		color: var(--ink);
+		box-shadow: 0 -6px 24px var(--shadow);
+	}
+
+	.sheet-bar {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		position: relative;
+		min-height: 2rem;
+	}
+
+	.sheet-grip {
+		position: absolute;
+		left: 50%;
+		width: 2.5rem;
+		height: 4px;
+		transform: translateX(-50%);
+		border-radius: 999px;
+		background: var(--divider);
 	}
 
 	.sr-only {
