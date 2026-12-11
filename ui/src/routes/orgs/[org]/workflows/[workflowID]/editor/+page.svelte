@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
@@ -7,15 +7,17 @@
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
 	import { inertOutside } from '$lib/inertOutside';
-	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
+	import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
+	import EditorToolbar, { type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
+	import { emptyHistory, historyKey, pushHistory, redoHistory, undoHistory, type History } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
-	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -38,6 +40,8 @@
 	 * save journal when the page is reloaded.
 	 * IMM-3199: the workflow's inputs are listed in a panel beside the graph (a sheet on a phone) and saved with the
 	 * same queue as the steps, through the workflow PATCH; renaming one rewrites {{old}} in the step prompts too.
+	 * IMM-3201: every committed change saves at once (no wait), and undo and redo step through them, from a toolbar above
+	 * the inputs (in the title bar on a phone) or Ctrl or Cmd+Z, Ctrl or Cmd+Shift+Z and Ctrl+Y outside a text field.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -45,9 +49,12 @@
 		| { kind: 'missing' }
 		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean };
 
-	type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'paused'; message: string } | { kind: 'error'; message: string };
-
-	const SAVE_AFTER_MS = 600;
+	/**
+	 * IMM-3201: an editor state undo and redo go back and forth between: the flow and the inputs, the server records of
+	 * the steps a change from it deleted (by editor id, so undo re-creates them with the settings the editor does not
+	 * show), and the input rename that made it, if one did (undo journals the reverse rename).
+	 */
+	type Entry = { flow: Flow; inputs: InputDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename };
 
 	let view = $state<View>({ kind: 'loading' });
 	/** The graph being edited. */
@@ -62,6 +69,11 @@
 	let inputsSheet = $state(false);
 	/** IMM-3199: opened from a parent, a rename may break the parent's for-each map: said under the inputs. */
 	let renameHint = $state('');
+	/** IMM-3201: the states before each change, and those undo left; the present one's kept records and rename. */
+	let undoStack = $state.raw<History<Entry>>(emptyHistory());
+	let current: Pick<Entry, 'kept' | 'rename'> = { kept: new Map() };
+	/** IMM-3201: deleted steps undo brought back, by editor id, with their server records: planSave re-creates them from these. */
+	let restore = new Map<string, WorkflowStep>();
 	let inputsButton: HTMLButtonElement | undefined = $state();
 	let sheet: HTMLElement | undefined = $state();
 
@@ -77,7 +89,6 @@
 		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
 		renames: RenameJournal;
 	} | null = null;
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
 	let running = false;
 	let again = false;
@@ -100,8 +111,6 @@
 		const mine = ++loads;
 		// IMM-3191: the route is reused between workflows, so the page is not left: the edits to the workflow shown
 		// reach the server before another takes its place, or it stays with the reason.
-		clearTimeout(timer);
-		timer = undefined;
 		if (api && (dirty || running)) {
 			const why = await saveFirst();
 			if (mine !== loads) return;
@@ -115,6 +124,9 @@
 		dirty = false;
 		renames = [];
 		renameHint = '';
+		undoStack = emptyHistory();
+		current = { kept: new Map() };
+		restore = new Map();
 		workflowList = null;
 		leaveError = '';
 		// IMM-3191: only a workflow id; anything else gets no link back.
@@ -172,11 +184,16 @@
 			const workflows = workflowsApi;
 			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
 			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
-			// IMM-3199: a reload closed the sheet: focus goes back to the Inputs button, as closing it does.
-			if (sheetWasOpen) void tick().then(() => inputsButton?.focus());
+			// IMM-3199: a reload closed the sheet: focus goes back to the Inputs button, as closing it does, unless the
+			// person has put it somewhere since.
+			if (sheetWasOpen)
+				void tick().then(() => {
+					const at = document.activeElement;
+					if (at === null || at === document.body) inputsButton?.focus();
+				});
 			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
 				dirty = true;
-				timer = setTimeout(save, SAVE_AFTER_MS);
+				void save();
 			}
 		} catch (e) {
 			if (mine === loads) view = { kind: 'error', message: workflowErrorText(e, 'read') };
@@ -191,36 +208,85 @@
 		untrack(() => void load(org, id, parentID));
 	});
 
-	/** An edit: shown at once, saved a moment later. A read-only flow takes none. */
-	function edit(next: Flow) {
+	/** A committed change: kept for undo (IMM-3201), shown at once and saved at once. A read-only flow takes none. */
+	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename) {
 		if (!api) return;
-		leaveError = '';
-		flow = next;
-		forgetGone(next, ids);
-		dirty = true;
-		clearTimeout(timer);
-		timer = setTimeout(save, SAVE_AFTER_MS);
+		const before: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
+		for (const [k, r] of goneRecords(next, saved, ids)) before.kept.set(k, r);
+		undoStack = pushHistory(undoStack, before);
+		current = { kept: new Map(), ...(rename ? { rename } : {}) };
+		show(next, nextInputs);
 	}
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
 	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
 		if (!api) return;
-		inputs = next;
-		if (rename) renames = addRename(renames, rename);
-		if (rename && parent) renameHint = `The parent's for-each maps ${rename.from}; update it there.`;
-		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow);
+		if (rename) journalRename(rename);
+		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow, next, rename);
+	}
+
+	/** IMM-3199: a rename whose prompt rewrite is still to reach the server. */
+	function journalRename(rename: Rename) {
+		renames = addRename(renames, rename);
+		if (parent) renameHint = `The parent's for-each maps ${rename.from}; update it there.`;
+	}
+
+	/**
+	 * IMM-3201: shows a state and saves it at once (the queue runs one save at a time). `revive` are server records of
+	 * deleted steps undo or redo brings back; a step the flow does not have loses its record, so a new step that
+	 * reuses its editor id is created afresh.
+	 */
+	function show(next: Flow, nextInputs: InputDraft[], revive?: Map<string, WorkflowStep>) {
+		leaveError = '';
+		flow = next;
+		inputs = nextInputs;
+		forgetGone(next, ids);
+		const present = new Set(next.rows.flatMap((r) => [...r.steps.map((s) => s.id), ...(r.forEach ? [r.id] : [])]));
+		for (const [k, r] of revive ?? []) if (!ids.steps.has(k)) restore.set(k, r);
+		for (const k of [...restore.keys()]) if (!present.has(k)) restore.delete(k);
+		dirty = true;
+		void save();
+	}
+
+	/** IMM-3201: undo or redo one change; the state comes back and saves like any change. Read-only takes none. */
+	function travel(way: 'undo' | 'redo') {
+		if (!api) return;
+		const now: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
+		const moved = way === 'undo' ? undoHistory(undoStack, now) : redoHistory(undoStack, now);
+		if (!moved) return;
+		const to = moved.state;
+		// The steps this move deletes, kept with the state that has them, so the opposite move brings them back.
+		for (const [k, r] of goneRecords(to.flow, saved, ids)) now.kept.set(k, r);
+		undoStack = moved.history;
+		current = { kept: to.kept, ...(to.rename ? { rename: to.rename } : {}) };
+		// IMM-3201: an undone rename is the reverse rename; a redone one the rename again. Both journal as a rename does.
+		const rename = way === 'undo' ? (now.rename ? { from: now.rename.to, to: now.rename.from } : undefined) : to.rename;
+		if (rename) journalRename(rename);
+		show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), to.kept);
+	}
+
+	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs). */
+	function historyKeys(e: KeyboardEvent) {
+		if (!api || e.defaultPrevented) return;
+		const way = historyKey(e);
+		if (!way) return;
+		e.preventDefault();
+		travel(way);
+	}
+
+	function keydown(e: KeyboardEvent) {
+		sheetEscape(e);
+		historyKeys(e);
 	}
 
 	/** Writes what changed since the last save. One save at a time: an edit during it saves again after. */
 	async function save() {
-		clearTimeout(timer);
-		timer = undefined;
 		if (!api || !dirty) return;
 		if (running) {
 			again = true;
 			return;
 		}
-		const plan = planSave($state.snapshot(flow), saved, ids);
+		const plan = planSave($state.snapshot(flow), saved, ids, restore);
 		// IMM-3199: the inputs as the server would take them; sent whole when they differ from what it holds.
 		const list = toServerInputs($state.snapshot(inputs));
 		const inputsChanged = JSON.stringify(list) !== JSON.stringify(savedInputs);
@@ -229,7 +295,9 @@
 		const ops = 'problem' in plan ? [] : plan.ops;
 		// A rename waits with them: the server would declare the new name while the prompts still say {{old}} (IMM-3199).
 		if (paused !== null && (!inputsChanged || renames.length > 0)) {
-			status = { kind: 'paused', message: inputsChanged ? `${paused} The renamed input waits with it.` : paused };
+			// IMM-3201: said only when the inputs held back declare a renamed input's new name, not for any other edit.
+			const renaming = inputsChanged && renames.some((r) => list.some((i) => i.name === r.to) && !savedInputs.some((i) => i.name === r.to));
+			status = { kind: 'paused', message: renaming ? `${paused} The renamed input waits with it.` : paused };
 			return;
 		}
 		const sent = renames;
@@ -365,17 +433,6 @@
 		};
 	});
 
-	/** Leaving the window or the page saves what is waiting at once. */
-	function flush() {
-		if (timer !== undefined) save();
-	}
-
-	function hidden() {
-		if (document.visibilityState === 'hidden') flush();
-	}
-
-	onDestroy(flush);
-
 	// IMM-3199: the inputs panel sits beside the graph, or opens as a sheet on a phone.
 	onMount(() => narrow.watch());
 	const used = $derived(usedInputs(flow, inputs));
@@ -449,8 +506,6 @@
 						return;
 					}
 					// Nothing unsaved for this workflow now, so neither this guard nor beforeunload fires again.
-					clearTimeout(timer);
-					timer = undefined;
 					dirty = false;
 					again = false;
 				}
@@ -466,13 +521,12 @@
 
 	/** Edits not yet on the server: waiting, paused, failed or being written (IMM-3189). */
 	function unsaved(): boolean {
-		return api !== null && (dirty || running || timer !== undefined);
+		return api !== null && (dirty || running);
 	}
 
 	/** Leaving with unsaved edits asks first (IMM-3189). */
 	function beforeunload(e: BeforeUnloadEvent) {
 		if (!unsaved()) return;
-		flush();
 		e.preventDefault();
 		e.returnValue = '';
 	}
@@ -480,10 +534,14 @@
 	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
 </script>
 
-<svelte:window onblur={flush} onpagehide={flush} onbeforeunload={beforeunload} onkeydown={sheetEscape} />
-<svelte:document onvisibilitychange={hidden} />
+<svelte:window onbeforeunload={beforeunload} onkeydown={keydown} />
 
 <svelte:head><title>{title} - Workflow editor</title></svelte:head>
+
+<!-- IMM-3201: Undo, Redo and the save status. -->
+{#snippet toolbar()}
+	<EditorToolbar canUndo={undoStack.past.length > 0} canRedo={undoStack.future.length > 0} {status} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
+{/snippet}
 
 <div class="editor" data-testid="workflow-editor-page">
 	<header class="title-bar">
@@ -493,11 +551,9 @@
 		{/if}
 		<h1>{title}</h1>
 		{#if leaveError}<p class="leave-error" role="alert">{leaveError}</p>{/if}
-		{#if view.kind === 'ready' && view.editable}
-			<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
-				{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
-				{#if status.kind === 'error'}<button type="button" class="retry" onclick={() => save()}>Retry</button>{/if}
-			</p>
+		{#if view.kind === 'ready' && view.editable && narrow.current}
+			<!-- IMM-3201: on a phone the toolbar sits in the title bar, beside the Inputs button. -->
+			<div class="bar-tools">{@render toolbar()}</div>
 		{/if}
 		{#if view.kind === 'ready' && narrow.current}
 			<button type="button" class="inputs-button" aria-expanded={inputsSheet} aria-controls="workflow-inputs-sheet" bind:this={inputsButton} onclick={() => (inputsSheet ? closeSheet() : openSheet())}>Inputs ({inputs.length})</button>
@@ -536,7 +592,10 @@
 			{/if}
 		</div>
 		{#if view.kind === 'ready' && !narrow.current}
-			<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} onchange={editInputs} />
+			<div class="side">
+				{#if view.editable}<div class="side-tools">{@render toolbar()}</div>{/if}
+				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} onchange={editInputs} />
+			</div>
 		{/if}
 	</div>
 	{#if view.kind === 'ready' && narrow.current && inputsSheet}
@@ -585,21 +644,10 @@
 		overflow-wrap: anywhere;
 	}
 
-	.save-status {
-		margin: 0 0 0 auto;
-		font-size: 0.875rem;
-		color: var(--ink-dim);
-		white-space: nowrap;
-	}
-
 	.leave-error {
 		margin: 0;
 		font-size: 0.875rem;
 		color: var(--tone-red);
-	}
-
-	.retry {
-		margin-left: 0.5rem;
 	}
 
 	.notice {
@@ -622,8 +670,36 @@
 		white-space: nowrap;
 	}
 
-	.save-status + .inputs-button {
+	/* IMM-3201: the toolbar in the phone's title bar, before the Inputs button. */
+	.bar-tools {
+		margin-left: auto;
+		min-width: 0;
+	}
+
+	.bar-tools + .inputs-button {
 		margin-left: 0;
+	}
+
+	/* IMM-3201: the toolbar above the inputs panel. */
+	.side {
+		display: flex;
+		flex-direction: column;
+		flex: none;
+		max-width: 15rem;
+		min-height: 0;
+	}
+
+	.side-tools {
+		flex: none;
+		padding: 0.25rem 0.5rem;
+		border-left: 1px solid var(--divider);
+		border-bottom: 1px solid var(--divider);
+		background: var(--surface-raised);
+	}
+
+	.side :global(.inputs-panel) {
+		flex: 1 1 auto;
+		min-height: 0;
 	}
 
 	/* IMM-3199: the phone's inputs sheet, over the lower part of the page. */

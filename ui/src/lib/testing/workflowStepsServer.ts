@@ -121,6 +121,13 @@ export function workflowStepsServer(
 			next.name = name;
 		}
 		if (body.prompt !== undefined) next.prompt = body.prompt ?? '';
+		// IMM-3201: settings the new editor does not show, kept as sent, so a re-created step can be checked for them.
+		if (body.skill !== undefined) next.skill = body.skill ?? '';
+		if (body.profile !== undefined) next.profile = body.profile ?? '';
+		if (body.memory_limit !== undefined) next.memory_limit = body.memory_limit ?? '';
+		if (body.memory_request !== undefined) next.memory_request = body.memory_request ?? '';
+		if (body.cpu_limit !== undefined) next.cpu_limit = body.cpu_limit ?? '';
+		if (body.show_outputs !== undefined) next.show_outputs = body.show_outputs;
 		// IMM-3191: the fields of sub_workflow and for_each steps.
 		if (body.call_workflow_id !== undefined) {
 			const id = body.call_workflow_id;

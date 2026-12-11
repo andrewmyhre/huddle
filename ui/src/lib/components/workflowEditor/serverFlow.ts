@@ -540,10 +540,67 @@ export function forgetGone(flow: Flow, ids: Ids): void {
 	}
 }
 
+/**
+ * IMM-3201: the server records of the steps (and for-each rows) `flow` no longer has, by editor id, as `saved` holds
+ * them. Call it before forgetGone: undo of a delete gives them to planSave, which re-creates the step with the
+ * settings the editor does not show.
+ */
+export function goneRecords(flow: Flow, saved: Saved, ids: Ids): Map<string, WorkflowStep> {
+	const present = new Set([...flowSteps(flow).map((s) => s.id), ...flow.rows.flatMap((r) => (r.forEach ? [r.id] : []))]);
+	const out = new Map<string, WorkflowStep>();
+	for (const [k, sid] of ids.steps) {
+		if (isHiddenKey(k) || present.has(k)) continue;
+		const record = saved.steps.find((s) => s.id === sid);
+		if (record) out.set(k, record);
+	}
+	return out;
+}
+
+/** IMM-3201: what a re-created step takes back from its deleted record: the settings the editor does not show. */
+function hiddenOf(record: WorkflowStep): Body {
+	const body: Body = {};
+	if (record.skill) body.skill = record.skill;
+	if (record.profile) body.profile = record.profile;
+	if (record.memory_limit) body.memory_limit = record.memory_limit;
+	if (record.memory_request) body.memory_request = record.memory_request;
+	if (record.cpu_limit) body.cpu_limit = record.cpu_limit;
+	if ((record.show_outputs ?? []).length > 0) body.show_outputs = record.show_outputs!;
+	return body;
+}
+
+/** IMM-3201: the answers of a re-created step with the conditions its deleted record had, by old answer id or label. */
+function withConditions(answers: AnswerInput[], keys: string[], record: WorkflowStep, ids: Ids): AnswerInput[] {
+	const had = answersOf(record);
+	return answers.map((a, i) => {
+		const old = had.find((x) => x.id === ids.answers.get(keys[i])) ?? had.find((x) => x.label.toLowerCase() === a.label.toLowerCase());
+		return old?.condition ? { ...a, condition: old.condition } : a;
+	});
+}
+
 /** The prefix of a server group in `Ids.groups` whose row is gone (IMM-3190): no row id starts with it. */
 const GONE = 'gone:';
 
-type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers' | 'call_workflow_id' | 'input_map' | 'list_path' | 'concurrency' | 'join_rule'>>;
+type Body = Partial<
+	Pick<
+		StepFields,
+		| 'name'
+		| 'kind'
+		| 'prompt'
+		| 'output_fields'
+		| 'answers'
+		| 'call_workflow_id'
+		| 'input_map'
+		| 'list_path'
+		| 'concurrency'
+		| 'join_rule'
+		| 'skill'
+		| 'profile'
+		| 'memory_limit'
+		| 'memory_request'
+		| 'cpu_limit'
+		| 'show_outputs'
+	>
+>;
 
 /**
  * A step's patch. With `answers` in the body, `answerKeys` names the outcome each answer is, in order, so its id is
@@ -740,8 +797,10 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
  * creates, groups, moves, then links, in that order (a removed step frees its
  * name before another takes it, and a create appends, so moves come after). Or
  * a problem to show instead, when the flow cannot be saved as it is.
+ * IMM-3201: `restore` holds, by editor id, the server records of deleted steps brought back by undo: a step created
+ * with one takes back its hidden settings (skill, profile, limits, answer conditions).
  */
-export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
+export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<string, WorkflowStep>): Plan {
 	const order: Unit[] = flow.rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
 	const seen = new Map<string, string>();
 	for (const s of order) {
@@ -858,7 +917,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 			if ('problem' in want) return want;
 			const name = fe.name.trim();
 			if (!before) {
-				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency };
+				const record = restore?.get(it.id);
+				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency, ...(record?.kind === 'for_each' ? hiddenOf(record) : {}) };
 				if (fe.workflowId) body.call_workflow_id = fe.workflowId;
 				if (Object.keys(fe.inputMap).length > 0) body.input_map = fe.inputMap;
 				creates.push({ op: 'create', stepId: it.id, body, fieldNames: [] });
@@ -894,10 +954,14 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		for (const [k, v] of out.names) fieldNames.set(k, v);
 		const name = s.title.trim();
 		if (!before) {
+			// IMM-3201: a deleted step brought back by undo takes back its hidden settings and its answers' conditions.
+			const record = restore?.get(s.id);
+			const back = record && kindOf(record) === 'prompt' ? record : undefined;
 			const body: Body & { name: string } = {
 				name,
 				kind: 'prompt',
-				prompt: s.prompt
+				prompt: s.prompt,
+				...(back ? hiddenOf(back) : {})
 			};
 			// A step is created with no answer ids (IMM-3195): with named outcomes, its answers and then its fields follow.
 			if (out.answers.length === 0) {
@@ -906,7 +970,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 				continue;
 			}
 			creates.push({ op: 'create', stepId: s.id, body, fieldNames: [] });
-			after.push({ op: 'patch', stepId: s.id, body: { answers: out.answers }, fieldNames: [], answerKeys: out.answerKeys });
+			const answers = back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers;
+			after.push({ op: 'patch', stepId: s.id, body: { answers }, fieldNames: [], answerKeys: out.answerKeys });
 			if (out.fields.length > 0) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
 			continue;
 		}
