@@ -45,6 +45,14 @@ describe('output nodes (IMM-3184)', () => {
 		expect(onchange).toHaveBeenLastCalledWith([node('a', 'Blue')]);
 	});
 
+	it('offers For each on a list output only', async () => {
+		const onforeach = vi.fn();
+		render(OutputNodes, { stepTitle: 'Find', fields: [node('a', 'Issues', 'list'), node('b', 'Count', 'number')], onchange: vi.fn(), onforeach });
+		expect(screen.queryByRole('button', { name: 'For each item of Count' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));
+		expect(onforeach).toHaveBeenCalledWith('a');
+	});
+
 	it('keeps a named node when its name is emptied', async () => {
 		const onchange = vi.fn();
 		render(OutputNodes, { stepTitle: 'Triage', fields: [node('a', 'Blue')], onchange });

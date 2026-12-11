@@ -3,7 +3,7 @@
 	import { listOrganizations } from '$lib/api';
 	import { workflowErrorText, workflowsRegistry, type Workflow } from '$lib/api/workflows';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
-	import { addStep, deleteStep, emptyFlow, moveStep, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addStep, deleteStep, emptyFlow, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time.
@@ -65,6 +65,8 @@
 				onmove={(id, target) => (flow = moveStep(flow, id, target))}
 				onadd={() => (flow = addStep(flow))}
 				onrowchange={(id, change) => (flow = updateRow(flow, id, change))}
+				onforeach={(stepId, fieldId) => (flow = addForEach(flow, stepId, fieldId))}
+				onremoveforeach={(id) => (flow = removeForEach(flow, id))}
 			/>
 		{/if}
 	</div>

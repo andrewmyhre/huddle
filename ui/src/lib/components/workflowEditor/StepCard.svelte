@@ -22,13 +22,16 @@
 		step,
 		onchange,
 		ondelete,
-		ondragstart
+		ondragstart,
+		onforeach
 	}: {
 		step: StepNode;
 		onchange: (change: StepChange) => void;
 		ondelete: () => void;
 		/** A press on the grip: starts a drag at once (a touch screen drags from here, IMM-3184). */
 		ondragstart?: (e: PointerEvent) => void;
+		/** Fan out over one of its list outputs. */
+		onforeach?: (fieldId: string) => void;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -160,7 +163,7 @@
 </div>
 
 {#if step.output}
-	<OutputNodes bind:this={outputs} stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} />
+	<OutputNodes bind:this={outputs} stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} {onforeach} />
 {/if}
 </div>
 

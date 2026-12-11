@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
-	import { modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
+	import { targetAt, type Box, type Snapshot } from './dropZones';
+	import { forEachSource, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
@@ -11,9 +12,16 @@
 	 * bottom edge for when the flow carries on) or in sequence (arrows from step
 	 * to step); its top label switches between the two.
 	 *
-	 * Grouping is a drag. Dragging a step near another previews it beside that
-	 * step (the others shift to make room); dragging it into the gap between
-	 * rows previews it as a row of its own, which also ungroups or reorders.
+	 * Grouping is a drag. Dragging a step level with the middle of another
+	 * previews it beside that step (the others shift to make room); anywhere
+	 * else previews it as a row of its own at the nearest place, which also
+	 * ungroups or reorders. The zones come from a snapshot taken when the drag
+	 * starts (dropZones.ts), so the preview moving things does not move them.
+	 *
+	 * A for-each container runs its steps once per item of a step's list output
+	 * (made from that output's toolbar): its top label names the list and how
+	 * many items run at once, its bottom edge when the flow carries on, and its
+	 * body takes steps dragged in (they run in sequence, left to right).
 	 * Releasing commits, Escape or releasing anywhere else puts it back. A mouse
 	 * drags the card itself; a touch screen drags from the grip in the card's
 	 * actions, so a swipe over a card still scrolls.
@@ -24,7 +32,9 @@
 		ondelete,
 		onmove,
 		onadd,
-		onrowchange
+		onrowchange,
+		onforeach,
+		onremoveforeach
 	}: {
 		flow: Flow;
 		onchange: (id: string, change: StepChange) => void;
@@ -32,51 +42,36 @@
 		onmove: (id: string, target: DropTarget) => void;
 		onadd: () => void;
 		onrowchange: (rowId: string, change: RowChange) => void;
+		/** Fan out over a step's list output. */
+		onforeach: (stepId: string, fieldId: string) => void;
+		onremoveforeach: (rowId: string) => void;
 	} = $props();
 
-	type Drag = { id: string; step: StepNode; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null };
+	type Drag = { id: string; step: StepNode; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null; zones: Snapshot };
 	let drag = $state<Drag | null>(null);
 	let list: HTMLOListElement | undefined = $state();
 
 	/** What is drawn: the flow, or during a drag with a target, the flow as it would be after the drop. */
 	const shown = $derived(drag?.target ? moveStep(flow, drag.id, drag.target) : flow);
 
-	// Near a step means level with it and within this much of its sides; the gaps between rows belong to "own row".
-	const NEAR_X = 56;
-	// Over the slot (and this much either side of it) the target that made it holds, so the preview does not flicker.
-	const SLOT_KEEP = 24;
 	const DRAG_AFTER = 4;
 
-	function inside(r: DOMRect, x: number, y: number, mx = 0, my = 0) {
-		return x >= r.left - mx && x <= r.right + mx && y >= r.top - my && y <= r.bottom + my;
-	}
-
-	/** The drop target under the pointer, read from what is on screen now. */
-	function targetAt(x: number, y: number, d: Drag): DropTarget | null {
-		if (!list) return null;
-		// Over the preview's slot: keep the target that made it, so the layout does not flicker.
-		const slot = list.querySelector('[data-slot]');
-		if (slot && d.target && inside(slot.getBoundingClientRect(), x, y, SLOT_KEEP, 0)) return d.target;
-		for (const cell of list.querySelectorAll<HTMLElement>('[data-step-id]')) {
-			if (cell.dataset.stepId === d.id) continue;
-			const r = cell.getBoundingClientRect();
-			if (inside(r, x, y, NEAR_X, 0)) return { kind: 'beside', stepId: cell.dataset.stepId!, side: x < r.left + r.width / 2 ? 'before' : 'after' };
-		}
-		// The gaps between rows (Start counts as the top edge). A row holding only the dragged step is not a boundary.
-		const start = list.querySelector('[data-start]')!.getBoundingClientRect();
-		const rows = [...list.querySelectorAll<HTMLElement>('[data-row-id]')].filter((r) => !r.querySelectorAll('[data-step-id]').length || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== d.id));
-		const flowBox = list.getBoundingClientRect();
-		const mid = flowBox.left + flowBox.width / 2;
-		const reach = Math.max(d.w, 320);
-		if (Math.abs(x - mid) > reach) return null;
-		let top = start.bottom;
-		for (let i = 0; i <= rows.length; i++) {
-			const r = rows[i]?.getBoundingClientRect();
-			const bottom = r ? r.top : top + 96;
-			if (y >= top && y <= bottom) return { kind: 'row', before: rows[i]?.dataset.rowId ?? null };
-			if (r) top = r.bottom;
-		}
-		return null;
+	/** Where everything is now, relative to the graph, for the drag about to start. */
+	function snapshot(id: string): Snapshot {
+		const base = list!.getBoundingClientRect();
+		const box = (el: Element): Box => {
+			const r = el.getBoundingClientRect();
+			return { left: r.left - base.left, right: r.right - base.left, top: r.top - base.top, bottom: r.bottom - base.top };
+		};
+		const cards = [...list!.querySelectorAll<HTMLElement>('[data-step-id]')].filter((c) => c.dataset.stepId !== id).map((c) => ({ stepId: c.dataset.stepId!, box: box(c) }));
+		const into = [...list!.querySelectorAll<HTMLElement>('[data-into]')].map((z) => ({ rowId: z.dataset.into!, box: box(z) }));
+		const rows = [...list!.querySelectorAll<HTMLElement>('[data-row-id]')]
+			.filter((r) => r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id))
+			.map((r) => {
+				const b = box(r);
+				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2 };
+			});
+		return { cards, into, rows, width: base.width };
 	}
 
 	// A press, before it becomes a drag (a mouse must move a few pixels first, so a click still edits).
@@ -87,7 +82,7 @@
 		const step = flow.rows.flatMap((r) => r.steps).find((s) => s.id === id);
 		if (!step) return;
 		const r = el.getBoundingClientRect();
-		drag = { id, step, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, target: null };
+		drag = { id, step, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, target: null, zones: snapshot(id) };
 		press = null;
 	}
 
@@ -114,7 +109,9 @@
 		e.preventDefault();
 		drag.x = e.clientX;
 		drag.y = e.clientY;
-		drag.target = targetAt(e.clientX, e.clientY, drag);
+		const base = list!.getBoundingClientRect();
+		const next = targetAt(drag.zones, e.clientX - base.left, e.clientY - base.top);
+		if (JSON.stringify(next) !== JSON.stringify(drag.target)) drag.target = next;
 	}
 
 	function end(commit: boolean) {
@@ -151,18 +148,45 @@
 		<div class="start">Start</div>
 	</li>
 	{#each shown.rows as row (row.id)}
-		{@const group = row.steps.length > 1}
+		{@const fe = row.forEach}
+		{@const group = !fe && row.steps.length > 1}
 		{@const mode = modeOf(row)}
+		{@const source = fe ? forEachSource(shown, row) : null}
+		{@const listName = source?.field.label || 'a missing list'}
 		<li
 			class="row"
-			class:group
+			class:group={group || !!fe}
+			class:foreach={!!fe}
 			class:parallel={group && mode === 'parallel'}
-			class:sequential={group && mode === 'sequential'}
+			class:sequential={(group && mode === 'sequential') || (!!fe && row.steps.length > 1)}
 			data-row-id={row.id}
+			data-foreach={fe ? '' : undefined}
 			data-mode={group ? mode : undefined}
-			aria-label={group ? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps` : undefined}
+			aria-label={fe ? `For each item of ${listName}` : group ? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps` : undefined}
 			animate:flip={{ duration: 160 }}
 		>
+			{#if fe}
+				<div class="group-label foreach-label" class:missing={!source} role="group" aria-label="For each settings">
+					<span class="fe-glyph" aria-hidden="true">⟳</span>
+					<span>For each</span>
+					<span class="fe-list" title={source ? `${source.field.label}, from ${source.step.title || UNTITLED}` : 'The list this ran over is gone, or is no longer a list'}>{source?.field.label || 'missing list'}</span>
+					<select aria-label="Items at a time" value={fe.concurrency} onchange={(e) => onrowchange(row.id, { forEach: { ...fe, concurrency: Number(e.currentTarget.value) } })}>
+						{#each Array.from({ length: MAX_CONCURRENCY }, (_, i) => i + 1) as n (n)}<option value={n}>{n} at a time</option>{/each}
+					</select>
+					<button type="button" class="fe-remove" aria-label="Remove for each over {listName}" onclick={() => onremoveforeach(row.id)}>
+						<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+					</button>
+				</div>
+				<label class="join-label">
+					<span>Continue when</span>
+					<select value={waitForOf(row)} onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as RowChange['waitFor'] })}>
+						{#each WAIT_FOR.filter((w) => w.value !== 'first') as w (w.value)}<option value={w.value}>{w.label}</option>{/each}
+					</select>
+				</label>
+				{#if row.steps.length === 0}
+					<div class="drop-here" data-into={row.id}>Drag steps here to run them for each item</div>
+				{/if}
+			{/if}
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
@@ -186,7 +210,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
+							<StepCard {step} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
@@ -214,6 +238,7 @@
 		--wf-step: var(--tone-blue);
 		--wf-group: var(--tone-purple);
 		--wf-output: var(--tone-amber);
+		--wf-foreach: var(--tone-teal);
 		--line: var(--border);
 		--node-min: 11rem;
 		--node-max: 24rem;
@@ -253,6 +278,79 @@
 		border: 1.5px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
 		border-radius: var(--radius-m);
 		background: color-mix(in srgb, var(--wf-group) 7%, var(--page));
+	}
+
+	/* A for-each: a group-like container in the for-each colour, dashed, whose labels are its own. */
+	.row.foreach {
+		--wf-group: var(--wf-foreach);
+		min-width: 14rem;
+		padding-bottom: calc(var(--group-pad) + 0.75rem);
+		border-style: dashed;
+	}
+
+	.foreach-label {
+		gap: 0.25rem;
+		padding: 0.125rem 0.125rem 0.125rem 0.5rem;
+	}
+
+	.foreach-label.missing .fe-list {
+		color: var(--red);
+	}
+
+	.fe-glyph {
+		font-size: 1.05em;
+	}
+
+	.fe-list {
+		padding: 0 0.375rem;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--wf-output) 14%, transparent);
+		color: var(--wf-output);
+		font-weight: var(--font-semibold);
+	}
+
+	.foreach-label select {
+		padding: 0.05rem 0.25rem;
+		border: 0;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.fe-remove {
+		display: grid;
+		place-items: center;
+		width: 1.4rem;
+		height: 1.4rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: transparent;
+		color: var(--ink-dim);
+		cursor: pointer;
+	}
+
+	.fe-remove:hover,
+	.fe-remove:focus-visible {
+		background: var(--hover);
+		color: var(--red);
+	}
+
+	/* An empty for-each body: somewhere obvious to drop steps. */
+	.drop-here {
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		min-width: 12rem;
+		min-height: 4rem;
+		padding: 0.5rem 1rem;
+		border: 1.5px dashed color-mix(in srgb, var(--wf-foreach) 55%, transparent);
+		border-radius: var(--radius-xs);
+		color: var(--ink-dim);
+		font-size: var(--text-s);
+		text-align: center;
 	}
 
 	/* The top label: the group's mode, as a two-way switch. */

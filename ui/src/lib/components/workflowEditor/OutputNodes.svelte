@@ -6,18 +6,21 @@
 	 * A step's output nodes (IMM-3184): tabs on the step card's bottom edge, one
 	 * per value the step hands on, so they read as the step's own exits. A node's name is edited in place like the
 	 * step's title; hovering (or focusing) a node shows a little toolbar under it
-	 * to set its type (text, number, list) or remove it. A ghost tab at the end adds
+	 * to set its type (text, number, list), fan out over a list (For each), or remove it. A ghost tab at the end adds
 	 * one, shown with the step's other hover controls. Together the nodes are
 	 * the structured output handed to the step's agent.
 	 */
 	let {
 		stepTitle,
 		fields,
-		onchange
+		onchange,
+		onforeach
 	}: {
 		stepTitle: string;
 		fields: OutputFieldDraft[];
 		onchange: (fields: OutputFieldDraft[] | null) => void;
+		/** Fan out over a list output: a for-each after the step (IMM-3184). */
+		onforeach?: (fieldId: string) => void;
 	} = $props();
 
 	let editing: string | null = $state(null);
@@ -104,6 +107,9 @@
 				{#each OUTPUT_TYPES as t (t.value)}
 					<button type="button" class="tool" aria-pressed={f.type === t.value} aria-label="{t.label} output" onclick={() => retype(f.id, t.value)}>{t.label}</button>
 				{/each}
+				{#if f.type === 'list' && onforeach}
+					<button type="button" class="tool foreach" aria-label="For each item of {nameOf(f)}" title="Run steps once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
+				{/if}
 				<button type="button" class="tool remove" aria-label="Remove output {nameOf(f)}" onclick={() => onchange(without(f.id))}>
 					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 				</button>
@@ -248,6 +254,11 @@
 	.tool[aria-pressed='true'] {
 		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 18%, transparent);
 		color: var(--wf-output, var(--tone-amber));
+		font-weight: var(--font-semibold);
+	}
+
+	.tool.foreach {
+		color: var(--wf-foreach, var(--tone-teal));
 		font-weight: var(--font-semibold);
 	}
 
