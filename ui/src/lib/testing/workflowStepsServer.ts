@@ -17,7 +17,7 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * its fields); a sent field naming an id that was never one of the step's answers is a 422; field names are unique in
  * the list as sent and answer labels unique ignoring case. As strict as the server on the rest too: at most 20 answers
  * and 20 fields, a label of 1 to 50 characters with no NUL, answer ids that are uuids and not listed twice; answer ids
- * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail.
+ * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail (IMM-3199: or the next of one kind, such as `patch`).
  *
  * IMM-3190: links, join steps and groups as the server holds them (server/workflow_links.go, workflow_groups.go,
  * workflow_steps.go): step names unique ignoring case (409); a kind fixed at create, a join with no prompt, answers or
@@ -54,14 +54,17 @@ export function workflowStepsServer(
 	let n = 0;
 	const calls: [string, ...unknown[]][] = [];
 	let failing: ApiError | null = null;
+	/** IMM-3199: when set, only the next write of this kind (`calls`' first item) fails. */
+	let failingKind: string | null = null;
 	const refuse = (detail: string) => new ApiError(422, 'PATCH', { detail } as ConstructorParameters<typeof ApiError>[2]);
 	const conflict = (detail: string) => new ApiError(409, 'POST', { detail } as ConstructorParameters<typeof ApiError>[2]);
 	const clash = (detail: string) => new ApiError(409, 'PATCH', { detail } as ConstructorParameters<typeof ApiError>[2]);
 	const write = (call: [string, ...unknown[]]) => {
 		calls.push(clone(call));
-		if (failing) {
+		if (failing && (failingKind === null || failingKind === call[0])) {
 			const e = failing;
 			failing = null;
+			failingKind = null;
 			throw e;
 		}
 	};
@@ -318,8 +321,9 @@ export function workflowStepsServer(
 		calls,
 		/** The graph as the server holds it now. */
 		state: () => ({ steps: clone(ordered()), links: clone(links), groups: clone(groups), workflow: clone(workflow) }),
-		failNext(e: ApiError = new ApiError(500, 'PATCH')) {
+		failNext(e: ApiError = new ApiError(500, 'PATCH'), kind?: string) {
 			failing = e;
+			failingKind = kind ?? null;
 		}
 	};
 }

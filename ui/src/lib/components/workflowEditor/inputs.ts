@@ -103,6 +103,22 @@ export function renameInFlow(flow: Flow, from: string, to: string): Flow {
 	return changed ? { ...flow, rows } : flow;
 }
 
+/**
+ * IMM-3199: the renames waiting to reach the server with one more: an earlier one onto `r.from` now goes on to `r.to`
+ * (one that comes back to its own name is dropped), and `r` is added last, in order.
+ */
+export function addRename(list: { from: string; to: string }[], r: { from: string; to: string }): { from: string; to: string }[] {
+	const on = list.map((x) => (x.to === r.from ? { from: x.from, to: r.to } : x)).filter((x) => x.from !== x.to);
+	return [...on, r];
+}
+
+/**
+ * IMM-3199: the renames from the journal still to finish against the inputs the server declares, in order: `from` no
+ * longer declared and `to` declared. Others are stale.
+ */
+export const pendingRenames = (list: { from: string; to: string }[], declared: string[]) =>
+	list.filter((r) => r.from !== r.to && NAME.test(r.from) && NAME.test(r.to) && !declared.includes(r.from) && declared.includes(r.to));
+
 /** The names some step's prompt mentions: an input not among them is shown as unused. */
 export function usedInputs(flow: Flow, inputs: InputDraft[]): Set<string> {
 	const prompts = flow.rows.flatMap((r) => r.steps.map((s) => s.prompt));

@@ -810,9 +810,13 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 describe('workflow editor page: inputs (IMM-3199)', () => {
 	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
 
+	const renameKey = `huddle.workflowEditor.renameJournal.${flow.id}`;
+	const rewritten = 'Fix {{ticket}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ ticket }}';
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
 	});
 
 	afterEach(() => {
@@ -866,6 +870,56 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(rows.map((r) => r.querySelector('.name')?.textContent)).toEqual(['ticket', 'customer_name']);
 		// No prompt mentions customer_name yet.
 		expect(rows.map((r) => r.classList.contains('unused'))).toEqual([false, true]);
+	});
+
+	/** Renames issue to ticket; the inputs save, the prompt write fails (IMM-3199). */
+	async function renameWithPromptFailing(server: ReturnType<typeof setup>) {
+		const side = await panel();
+		server.failNext(new ApiError(500, 'PATCH'), 'patch');
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+		await fireEvent.blur(window);
+		const status = await screen.findByTestId('save-status');
+		await waitFor(() => expect(within(status).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
+		expect(server.state().steps[0].prompt).toContain('{{issue}}');
+		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'issue', to: 'ticket' }]);
+		return status;
+	}
+
+	it('a rename whose prompt write fails converges on Retry, then clears its journal (IMM-3199)', async () => {
+		const server = setup();
+		render(Page);
+		const status = await renameWithPromptFailing(server);
+		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(status.textContent).toContain('Saved'));
+		expect(server.state().steps[0].prompt).toBe(rewritten);
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
+	it('a reload after a rename whose prompt write failed finishes the rewrite and saves it (IMM-3199)', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await renameWithPromptFailing(server);
+		unmount();
+		server.calls.length = 0;
+		render(Page);
+		await panel();
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe(rewritten), { timeout: 2000 });
+		expect(server.calls.map((c) => c[0])).toEqual(['patch']);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
+	it('drops a stale rename journal on load and writes nothing (IMM-3199)', async () => {
+		const server = setup();
+		// issue is still declared: the inputs never changed, so the prompts are right as they are.
+		localStorage.setItem(renameKey, JSON.stringify([{ from: 'issue', to: 'ticket' }]));
+		render(Page);
+		await panel();
+		await waitFor(() => expect(localStorage.getItem(renameKey)).toBeNull());
+		await fireEvent.blur(window);
+		expect(server.calls).toEqual([]);
 	});
 
 	it('shows a refused inputs save with Retry', async () => {

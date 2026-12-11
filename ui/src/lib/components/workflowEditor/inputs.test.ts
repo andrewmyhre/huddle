@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Flow } from './flow';
-import { fromServerInputs, labelFromName, mentions, nameProblem, newInput, renameInFlow, renameInText, toServerInputs, usedInputs, type InputDraft } from './inputs';
+import { addRename, fromServerInputs, labelFromName, mentions, nameProblem, newInput, pendingRenames, renameInFlow, renameInText, toServerInputs, usedInputs, type InputDraft } from './inputs';
+import { storedRenames } from './serverFlow';
 
 const input = (name: string, extra: Partial<InputDraft> = {}): InputDraft => ({ ...newInput(), name, label: labelFromName(name), ...extra });
 
@@ -60,5 +61,41 @@ describe('workflow inputs in the new editor (IMM-3199)', () => {
 
 	it('makes new inputs required', () => {
 		expect(newInput().required).toBe(true);
+	});
+
+	it('chains renames waiting to save, in order', () => {
+		expect(addRename([], { from: 'a', to: 'b' })).toEqual([{ from: 'a', to: 'b' }]);
+		expect(addRename([{ from: 'a', to: 'b' }], { from: 'b', to: 'c' })).toEqual([
+			{ from: 'a', to: 'c' },
+			{ from: 'b', to: 'c' }
+		]);
+		expect(addRename([{ from: 'a', to: 'b' }], { from: 'b', to: 'a' })).toEqual([{ from: 'b', to: 'a' }]);
+	});
+
+	it('keeps only journalled renames still to finish against the declared inputs', () => {
+		const list = [
+			{ from: 'issue', to: 'ticket' },
+			{ from: 'repo', to: 'project' },
+			{ from: 'old', to: 'gone' }
+		];
+		expect(pendingRenames(list, ['ticket', 'repo'])).toEqual([{ from: 'issue', to: 'ticket' }]);
+	});
+
+	it('journals renames in storage, and none when storage is blocked', () => {
+		const held = new Map<string, string>();
+		const storage = { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) };
+		const journal = storedRenames('wf', storage);
+		journal.write([{ from: 'a', to: 'b' }]);
+		expect(storedRenames('wf', storage).read()).toEqual([{ from: 'a', to: 'b' }]);
+		journal.write([]);
+		expect(held.size).toBe(0);
+		held.set('huddle.workflowEditor.renameJournal.wf', '{"not":"a list"}');
+		expect(journal.read()).toEqual([]);
+		const blocked = () => {
+			throw new DOMException('blocked', 'SecurityError');
+		};
+		const off = { getItem: blocked, setItem: blocked, removeItem: blocked };
+		expect(storedRenames('wf', off).read()).toEqual([]);
+		expect(() => storedRenames('wf', off).write([{ from: 'a', to: 'b' }])).not.toThrow();
 	});
 });

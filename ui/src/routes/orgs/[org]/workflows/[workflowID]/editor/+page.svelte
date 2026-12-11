@@ -11,10 +11,10 @@
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
-	import { fromServerInputs, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
+	import { addRename, fromServerInputs, pendingRenames, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, forEachSource, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
-	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -55,6 +55,8 @@
 	/** IMM-3199: the workflow's inputs being edited, and the list the server holds (as a PATCH would send it). */
 	let inputs = $state<InputDraft[]>([]);
 	let savedInputs: WorkflowDeclaredInputIn[] = [];
+	/** IMM-3199: input renames whose prompt rewrite is not yet on the server, in order (journalled while it is not). */
+	let renames: Rename[] = [];
 	/** IMM-3199: on a phone the inputs open as a sheet from the title bar. */
 	let inputsSheet = $state(false);
 
@@ -68,6 +70,7 @@
 		journal: SaveJournal;
 		/** IMM-3199: the whole inputs list, saved with the workflow PATCH. */
 		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
+		renames: RenameJournal;
 	} | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
@@ -105,6 +108,7 @@
 		view = { kind: 'loading' };
 		api = null;
 		dirty = false;
+		renames = [];
 		workflowList = null;
 		leaveError = '';
 		// IMM-3191: only a workflow id; anything else gets no link back.
@@ -143,13 +147,25 @@
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
 			inputs = fromServerInputs(workflow.inputs);
 			savedInputs = toServerInputs(inputs);
+			// IMM-3199: renames whose inputs reached the server but whose prompts did not: rewrite what still says {{from}}
+			// and save it; the entries stay until that save lands. Stale ones are dropped.
+			const renameJournal = storedRenames(workflowID);
+			const resumable = pendingRenames(renameJournal.read(), savedInputs.map((i) => i.name));
+			if (editable && resumable.length > 0) {
+				const next = resumable.reduce((f, r) => renameInFlow(f, r.from, r.to), flow);
+				if (next !== flow) {
+					flow = next;
+					renames = resumable;
+				}
+			}
+			renameJournal.write(editable ? renames : resumable);
 			inputsSheet = false;
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }) };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
 			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
-			if (api && loaded.resumed.length > 0) {
+			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
 				dirty = true;
 				timer = setTimeout(save, SAVE_AFTER_MS);
 			}
@@ -181,6 +197,7 @@
 	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
 		if (!api) return;
 		inputs = next;
+		if (rename) renames = addRename(renames, rename);
 		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow);
 	}
 
@@ -194,15 +211,20 @@
 			return;
 		}
 		const plan = planSave($state.snapshot(flow), saved, ids);
-		if ('problem' in plan) {
-			status = { kind: 'paused', message: plan.problem };
-			return;
-		}
 		// IMM-3199: the inputs as the server would take them; sent whole when they differ from what it holds.
 		const list = toServerInputs($state.snapshot(inputs));
 		const inputsChanged = JSON.stringify(list) !== JSON.stringify(savedInputs);
+		// IMM-3199: steps paused on a problem still let the inputs save; the steps wait.
+		const paused = 'problem' in plan ? plan.problem : null;
+		const ops = 'problem' in plan ? [] : plan.ops;
+		if (paused !== null && !inputsChanged) {
+			status = { kind: 'paused', message: paused };
+			return;
+		}
+		const sent = renames;
 		dirty = false;
-		if (plan.ops.length === 0 && !inputsChanged) {
+		if (ops.length === 0 && !inputsChanged) {
+			finished(sent);
 			if (status.kind !== 'idle') status = { kind: 'saved' };
 			return;
 		}
@@ -212,6 +234,8 @@
 		inflight = new Promise((r) => (done = r));
 		try {
 			if (inputsChanged) {
+				// IMM-3199: journalled first, so a page that dies between the two writes finishes the prompts on reload.
+				if (sent.length > 0) api.renames.write(sent);
 				try {
 					await api.inputs(list);
 				} catch (e) {
@@ -219,8 +243,14 @@
 				}
 				savedInputs = list;
 			}
-			if (plan.ops.length > 0) await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal, api.groups);
-			status = { kind: 'saved' };
+			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (paused !== null) {
+				dirty = true;
+				status = { kind: 'paused', message: paused };
+			} else {
+				finished(sent);
+				status = { kind: 'saved' };
+			}
 		} catch (e) {
 			dirty = true;
 			status = { kind: 'error', message: e instanceof SaveFailed ? e.message : 'Something went wrong. Please try again.' };
@@ -234,6 +264,13 @@
 			again = false;
 			save();
 		}
+	}
+
+	/** IMM-3199: these renames' prompts are on the server: out of the list and the journal. */
+	function finished(sent: Rename[]) {
+		if (sent.length === 0) return;
+		renames = renames.filter((r) => !sent.includes(r));
+		api?.renames.write(renames);
 	}
 
 	/**
