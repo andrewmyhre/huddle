@@ -125,8 +125,15 @@ export interface Flow {
 /** Where a dragged step lands: beside a step (joining its group), or as a row of its own before a row (null: at the end). */
 export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null };
 
-/** Rows left with no steps go, except a for-each, which never has steps (IMM-3191). */
-const prune = (rows: Row[]) => rows.filter((r) => r.steps.length > 0 || r.forEach);
+/** IMM-3193: a row with under 2 steps is no group, so it carries no mode or rule, as a reload would build it. */
+function ungroup(r: Row): Row {
+	if (r.steps.length >= 2 || (r.mode === undefined && r.waitFor === undefined)) return r;
+	const { mode: _mode, waitFor: _waitFor, ...rest } = r;
+	return rest;
+}
+
+/** Rows left with no steps go, except a for-each, which never has steps (IMM-3191); rows left under 2 steps lose their group settings (IMM-3193). */
+const prune = (rows: Row[]) => rows.filter((r) => r.steps.length > 0 || r.forEach).map(ungroup);
 
 /** A step's title when it has none. */
 export const UNTITLED = 'Untitled step';
@@ -187,6 +194,7 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 	const step = flow.rows[from].steps.find((s) => s.id === id)!;
 	// A row the step leaves empty goes.
 	const emptied = flow.rows[from].steps.length === 1;
+	// IMM-3193: group settings are settled once the final rows are built (prune, ungroup), so a step put back beside its sibling keeps them.
 	const rows = flow.rows.map((r, i) => (i === from ? { ...r, steps: r.steps.filter((s) => s.id !== id) } : r));
 
 	if (target.kind === 'beside') {
@@ -205,7 +213,7 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 	// Its own row: keep the old row's id when the step leaves it empty, so the move reads as the same row moving.
 	let at = target.before === null ? rows.length : rows.findIndex((r) => r.id === target.before);
 	if (at < 0) return flow;
-	const kept = rows.filter((r, i) => !(i === from && emptied) && (r.steps.length > 0 || r.forEach));
+	const kept = rows.filter((r, i) => !(i === from && emptied) && (r.steps.length > 0 || r.forEach)).map(ungroup);
 	if (emptied && from < at) at -= 1;
 	const id2 = emptied ? flow.rows[from].id : nextId(flow, 'row');
 	kept.splice(at, 0, { id: id2, steps: [step] });

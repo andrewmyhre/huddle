@@ -105,7 +105,7 @@ func TestListChildWorkflowRunsOfStepOverPostgres(t *testing.T) {
 		t.Fatalf("children of an execution with none = %v (%v)", got, err)
 	}
 	// SetWorkflowJoinOutput rewrites a join's output only.
-	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: a, Output: []byte(`{}`)}); err != nil || n != 0 {
+	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: a, RunID: id, Output: []byte(`{}`)}); err != nil || n != 0 {
 		t.Fatalf("set the output of a for_each row: %d rows (%v)", n, err)
 	}
 	joinID, _ := newUUID()
@@ -113,7 +113,12 @@ func TestListChildWorkflowRunsOfStepOverPostgres(t *testing.T) {
 		Status: RunFinished, Answer: anyAnswer, Output: []byte(`{"answer":"Any","output":{"branches":[]}}`), StepKind: kindJoin}); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: joinID, Output: []byte(`{"answer":"Any","output":{"winner":"0.0"}}`)}); err != nil || n != 1 {
+	// Nor another run's row (IMM-3193): the run id is part of the match.
+	other, _ := newUUID()
+	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: joinID, RunID: other, Output: []byte(`{}`)}); err != nil || n != 0 {
+		t.Fatalf("set a join's output under another run: %d rows (%v)", n, err)
+	}
+	if n, err := f.q.SetWorkflowJoinOutput(f.ctx, sqlc.SetWorkflowJoinOutputParams{ID: joinID, RunID: id, Output: []byte(`{"answer":"Any","output":{"winner":"0.0"}}`)}); err != nil || n != 1 {
 		t.Fatalf("set a join's output: %d rows (%v)", n, err)
 	}
 	rows, err := f.q.ListWorkflowRunStepsForEngine(f.ctx, id)

@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { forEachSource, forEachWarning, modeOf, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode } from './flow';
+import { forEachSource, forEachWarning, modeOf, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -27,7 +27,12 @@ import { forEachSource, forEachWarning, modeOf, repeatLast, steps as flowSteps, 
  *   once (ADR 0005 4.3 rule 4) and its Any splits to the members.
  * Hidden steps are keyed in `Ids.steps` as `join:<row id>` and `start:<row id>`
  * and named `Join: <group label>` and `Start: <group label>` (with a number when
- * a step already has that name).
+ * a step already has that name). A parallel group's "Continue when" rule
+ * (IMM-3193: all succeed, all finish or first to finish) is the `join_rule` of
+ * its join, never of its start: a start splits outside any split, so it passes
+ * through and a rule there means nothing. A start with a rule other than
+ * all_succeed is not one the editor builds, so it loads read-only rather than
+ * hide a rule a save would leave behind.
  *
  * A for-each container is a `for_each` step in the row order (IMM-3191), with the Any links of any row. It calls a
  * workflow (`call_workflow_id`, `input_map`) over `list_path`, `steps.<source step name as a slug>.output.<field>`,
@@ -354,6 +359,8 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 	let start: WorkflowStep | undefined;
 	let entries = [first];
 	if (kindOf(first) === 'join') {
+		// IMM-3193: the editor never gives a start a rule (see the top of this file).
+		if ((first.join_rule ?? 'all_succeed') !== 'all_succeed') return null;
 		start = first;
 		visit(first);
 		entries = targets(first);
@@ -492,7 +499,10 @@ export function fromServer(
 		if (r.start) ids.steps.set(startKey(id), r.start.id);
 		// IMM-3194: a Repeat's until is its last step's answer, as the named outcome node() makes of it.
 		if (r.until) return { id, steps: r.steps.map(node), repeat: { untilOutcomeId: `saved-answer-${r.until}` } };
-		return { id, steps: r.steps.map(node), ...(r.mode ? { mode: r.mode } : {}) };
+		// IMM-3193: a parallel group's rule is its join's; all_succeed (or none, as stored before rules) is the default.
+		const rule = r.join?.join_rule;
+		const waitFor: { waitFor?: WaitFor } = rule && rule !== 'all_succeed' ? { waitFor: rule } : {};
+		return { id, steps: r.steps.map(node), ...(r.mode ? { mode: r.mode } : {}), ...waitFor };
 	});
 	return { flow: { rows }, ids, editable, resumed };
 }
@@ -533,7 +543,7 @@ export function forgetGone(flow: Flow, ids: Ids): void {
 /** The prefix of a server group in `Ids.groups` whose row is gone (IMM-3190): no row id starts with it. */
 const GONE = 'gone:';
 
-type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers' | 'call_workflow_id' | 'input_map' | 'list_path' | 'concurrency'>>;
+type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers' | 'call_workflow_id' | 'input_map' | 'list_path' | 'concurrency' | 'join_rule'>>;
 
 /**
  * A step's patch. With `answers` in the body, `answerKeys` names the outcome each answer is, in order, so its id is
@@ -864,10 +874,18 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 			continue;
 		}
 		if (!it.node) {
-			// A hidden join (IMM-3190): only a name, and the kind on create.
+			// A hidden join (IMM-3190): a name, the kind on create, and on a join (not a start) the group's rule (IMM-3193),
+			// sent on create only when it is not the default.
 			const name = names.get(it.id)!;
-			if (!before) creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join' }, fieldNames: [] });
-			else if (name !== before.name) patches.push({ op: 'patch', stepId: it.id, body: { name }, fieldNames: [] });
+			const rule = it.kind === 'join' ? waitForOf(it.row) : 'all_succeed';
+			if (!before) {
+				creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join', ...(rule !== 'all_succeed' ? { join_rule: rule } : {}) }, fieldNames: [] });
+				continue;
+			}
+			const body: Body = {};
+			if (name !== before.name) body.name = name;
+			if (rule !== (before.join_rule ?? 'all_succeed')) body.join_rule = rule;
+			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: it.id, body, fieldNames: [] });
 			continue;
 		}
 		const s = it.node;
