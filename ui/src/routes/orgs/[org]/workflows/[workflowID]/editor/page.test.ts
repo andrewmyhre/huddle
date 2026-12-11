@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import pageSource from './+page.svelte?raw';
+import graphSource from '$lib/components/workflowEditor/FlowGraph.svelte?raw';
 import { beforeNavigate, goto } from '$app/navigation';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
@@ -1202,14 +1203,20 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
-	it('on a phone the panel starts collapsed to the input names; expanded, inputs are added there, with no sheet (IMM-3209)', async () => {
+	it('on a phone the panel starts as a pill with no names; expanded, inputs are added there, with no sheet (IMM-3209)', async () => {
 		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
 		const server = setup();
 		render(Page);
 		const side = await panel();
 		expect(screen.queryByRole('button', { name: /^Inputs \(/ })).toBeNull();
 		expect(screen.queryByRole('dialog')).toBeNull();
-		expect(within(side).getAllByTestId('input-row').map((r) => r.textContent)).toEqual(['issue']);
+		// IMM-3209 (owner 2026-12-11): collapsed on a phone is a pill, Undo, Redo and "Inputs N" in a row, no names.
+		expect(side.classList.contains('pill')).toBe(true);
+		expect(within(side).queryAllByTestId('input-row')).toHaveLength(0);
+		expect(pageSource).toMatch(/\.float:has\(:global\(\.inputs-panel\.pill\)\) \{[^}]*flex-direction: row;/);
+		// The graph's first row starts below the pill.
+		expect(pageSource).toMatch(/@media \(max-width: 760px\) \{\s*\.graph-area \{\s*--flow-pad-top: [^;]+;/);
+		expect(graphSource).toMatch(/padding: var\(--flow-pad-top, 2\.5rem\) /);
 		expect(within(side).queryByRole('button', { name: 'Add an input' })).toBeNull();
 		// The toolbar is in the panel, above the inputs, collapsed or not.
 		const bar = screen.getByRole('group', { name: 'Editor' });

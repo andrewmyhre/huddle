@@ -40,7 +40,8 @@
 	 * save journal when the page is reloaded.
 	 * IMM-3199: the workflow's inputs are listed in a panel and saved with the same queue as the steps, through the
 	 * workflow PATCH; renaming one rewrites {{old}} in the step prompts too. IMM-3209: the panel floats over the graph's
-	 * top-right corner, with the toolbar at its top, and collapses to the inputs' names (a phone starts collapsed).
+	 * top-right corner, with the toolbar at its top, and collapses to the inputs' names (a phone starts collapsed to a
+	 * pill of Undo, Redo and "Inputs N", with the graph's first row below it).
 	 * IMM-3200: a committed prompt that writes {{name}} for a new valid name creates that input, saved the same way.
 	 * IMM-3201: every committed change saves at once (no wait), and undo and redo step through them, from the toolbar
 	 * or Ctrl or Cmd+Z, Ctrl or Cmd+Shift+Z and Ctrl+Y outside a text field.
@@ -604,7 +605,7 @@
 			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
 			<div class="float" data-testid="editor-panel">
 				{#if view.editable}<div class="float-tools">{@render toolbar()}</div>{/if}
-				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} startCollapsed={narrow.current} onchange={editInputs} />
+				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} phone={narrow.current} onchange={editInputs} />
 			</div>
 		{/if}
 	</div>
@@ -698,6 +699,28 @@
 		flex: 1 1 auto;
 	}
 
+	/* IMM-3209 (owner 2026-12-11): on a phone, collapsed is one small pill: Undo, Redo and "Inputs N", side by side. A
+	   save message stays, but "Saving" and "Saved" are only read out. */
+	.float:has(:global(.inputs-panel.pill)) {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.float:has(:global(.inputs-panel.pill)) .float-tools {
+		border-right: 1px solid var(--divider);
+		border-bottom: 0;
+	}
+
+	.float:has(:global(.inputs-panel.pill)) .float-tools :global(.save-status:not(.error):not(.paused)) {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
 	.graph-area {
 		position: relative;
 		flex: 1 1 auto;
@@ -705,6 +728,13 @@
 		min-height: 0;
 		overflow: auto;
 		background: var(--page);
+	}
+
+	/* IMM-3209: on a phone the graph's first row starts below the collapsed pill (top 0.5rem, about 2.25rem tall). */
+	@media (max-width: 760px) {
+		.graph-area {
+			--flow-pad-top: 3.5rem;
+		}
 	}
 
 	.status {

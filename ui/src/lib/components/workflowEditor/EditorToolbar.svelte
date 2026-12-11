@@ -48,7 +48,7 @@
 	<button type="button" class="tool" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}>
 		<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 3.5l3 3-3 3M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>
 	</button>
-	<p class="save-status" class:error={status.kind === 'error'} role="status" data-testid="save-status">
+	<p class="save-status" class:error={status.kind === 'error'} class:paused={status.kind === 'paused'} role="status" data-testid="save-status">
 		{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
 	</p>
 	{#if status.kind === 'error'}<button type="button" class="retry" onclick={onretry}>Retry</button>{/if}

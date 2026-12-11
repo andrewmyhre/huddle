@@ -7,9 +7,9 @@ import { MAX_INPUTS, type InputDraft } from './inputs';
 const input = (id: string, name: string, extra: Partial<InputDraft> = {}): InputDraft => ({ id, name, label: name ? name[0].toUpperCase() + name.slice(1).replace(/_/g, ' ') : '', required: true, description: '', ...extra });
 
 /** Renders the panel with a parent that keeps what it changes, as the editor page does. */
-function live(inputs: InputDraft[], extra: { used?: Set<string>; readonly?: boolean; startCollapsed?: boolean; placeholders?: Set<string> } = {}) {
+function live(inputs: InputDraft[], extra: { used?: Set<string>; readonly?: boolean; startCollapsed?: boolean; phone?: boolean; placeholders?: Set<string> } = {}) {
 	const onchange = vi.fn();
-	const props = () => ({ inputs, used: extra.used ?? new Set(inputs.map((i) => i.name)), onchange, readonly: extra.readonly, startCollapsed: extra.startCollapsed, placeholders: extra.placeholders });
+	const props = () => ({ inputs, used: extra.used ?? new Set(inputs.map((i) => i.name)), onchange, readonly: extra.readonly, startCollapsed: extra.startCollapsed, phone: extra.phone, placeholders: extra.placeholders });
 	const view = render(InputsPanel, props());
 	onchange.mockImplementation((next: InputDraft[]) => {
 		inputs = next;
@@ -327,6 +327,37 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		live([input('a', 'issue')], { startCollapsed: true });
 		expect(rows().map((r) => r.textContent)).toEqual(['issue']);
 		expect(screen.getByRole('button', { name: 'Expand inputs (1)' })).toBeTruthy();
+	});
+
+	it('on a phone starts as a pill with no names; the toggle controls the list; the choice is not stored (IMM-3209)', async () => {
+		localStorage.setItem('other', 'x');
+		live([input('a', 'issue'), input('b', 'repo')], { phone: true });
+		const panel = screen.getByRole('complementary', { name: 'Inputs' });
+		expect(panel.classList.contains('pill')).toBe(true);
+		expect(rows()).toHaveLength(0);
+		expect(panel.textContent).not.toContain('issue');
+		const expand = screen.getByRole('button', { name: 'Expand inputs (2)' });
+		expect(source).toMatch(/\.pill \.collapse::after \{[^}]*inset: 0;/);
+		await fireEvent.click(expand);
+		expect(panel.classList.contains('pill')).toBe(false);
+		const toggle = screen.getByRole('button', { name: 'Collapse inputs' });
+		const list = screen.getByRole('list', { name: 'Workflow inputs' });
+		expect(toggle.getAttribute('aria-controls')).toBe(list.id);
+		expect(list.id).not.toBe('');
+		await fireEvent.click(toggle);
+		expect(panel.classList.contains('pill')).toBe(true);
+		// A phone's collapse does not make the desktop start collapsed.
+		expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull();
+		cleanup();
+		live([input('a', 'issue')]);
+		expect(screen.getByRole('button', { name: 'Collapse inputs' })).toBeTruthy();
+	});
+
+	it('collapsed on a desktop still lists the names, the toggle controlling that list (IMM-3209)', () => {
+		live([input('a', 'issue')], { startCollapsed: true });
+		const panel = screen.getByRole('complementary', { name: 'Inputs' });
+		expect(panel.classList.contains('pill')).toBe(false);
+		expect(screen.getByRole('button', { name: 'Expand inputs (1)' }).getAttribute('aria-controls')).toBe(screen.getByRole('list', { name: 'Workflow inputs' }).id);
 	});
 
 	it('read-only shows the inputs with nothing to edit', async () => {

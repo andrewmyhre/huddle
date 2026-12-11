@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	/** Where the panel's collapsed state is kept, per browser (IMM-3199). */
+	/** Where the panel's collapsed state is kept, per browser (IMM-3199). IMM-3209: a phone's is not kept, so it never sets the desktop's. */
 	export const COLLAPSED_KEY = 'huddle.workflowEditor.inputsCollapsed';
 
 	/** Best effort, as the save journal: a browser that blocks site storage just starts expanded. */
@@ -46,8 +46,10 @@
 	 * input no step's prompt mentions is dimmed as unused; it is never removed for that, as a calling workflow's for-each
 	 * may pass it.
 	 *
-	 * Collapsed (IMM-3209), it lists each input's name on one compact line; the state is remembered per browser, and a
-	 * phone starts collapsed (`startCollapsed`). Read-only shows the inputs with nothing to edit.
+	 * Collapsed (IMM-3209), it lists each input's name on one compact line; the state is remembered per browser. On a
+	 * phone (`phone`, IMM-3209, owner 2026-12-11) it starts collapsed to a small pill, "Inputs N" and the toggle with no
+	 * names, so it does not cover the graph; the whole pill expands it, and a phone's choice is not remembered. Read-only
+	 * shows the inputs with nothing to edit.
 	 */
 	let {
 		inputs,
@@ -55,6 +57,7 @@
 		onchange,
 		readonly = false,
 		startCollapsed = false,
+		phone = false,
 		placeholders = new Set(),
 		note = ''
 	}: {
@@ -73,13 +76,17 @@
 		readonly?: boolean;
 		/** IMM-3209: start collapsed whatever this browser remembers (a phone). */
 		startCollapsed?: boolean;
+		/** IMM-3209: a phone: starts collapsed to a pill with no names, and the collapsed state is not stored. */
+		phone?: boolean;
 	} = $props();
 
 	type Part = 'name' | 'description';
 	let editing: { part: Part; id: string } | null = $state(null);
 	/** The input last pressed: its remove stays shown until a press lands outside the panel (as Outcomes, IMM-3187). */
 	let selected: string | null = $state(null);
-	let collapsed = $state(untrack(() => startCollapsed) || readCollapsed());
+	let collapsed = $state(untrack(() => startCollapsed || phone) || readCollapsed());
+	/** IMM-3209: collapsed on a phone: the pill, with no list of names. */
+	const pill = $derived(phone && collapsed);
 	let root: HTMLElement | undefined = $state();
 	let draft = $state('');
 	/** Why the name being edited was refused: the field turns red and this is its accessible description. */
@@ -100,7 +107,8 @@
 
 	function toggle() {
 		collapsed = !collapsed;
-		storeCollapsed(collapsed);
+		// IMM-3209: a phone always starts collapsed, so collapsing there must not make the desktop start collapsed.
+		if (!phone) storeCollapsed(collapsed);
 	}
 
 	async function edit(part: Part, i: InputDraft) {
@@ -253,21 +261,21 @@
 
 <svelte:window onpointerdown={outside} />
 
-<aside class="inputs-panel" class:collapsed aria-label="Inputs" data-testid="inputs-panel" bind:this={root}>
+<aside class="inputs-panel" class:collapsed class:pill aria-label="Inputs" data-testid="inputs-panel" bind:this={root}>
 	<header class="panel-head">
 		<h2>Inputs</h2>
 		<span class="count" aria-hidden="true">{inputs.length}</span>
-		<button type="button" class="collapse" aria-expanded={!collapsed} aria-label={collapsed ? `Expand inputs (${inputs.length})` : 'Collapse inputs'} onclick={toggle}>
+		<button type="button" class="collapse" aria-expanded={!collapsed} aria-controls="{uid}-list" aria-label={collapsed ? `Expand inputs (${inputs.length})` : 'Collapse inputs'} onclick={toggle}>
 			<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d={collapsed ? 'M4 6l4 4 4-4' : 'M4 10l4-4 4 4'} stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 		</button>
 	</header>
-	{#if inputs.length === 0 && (readonly || collapsed)}
+	{#if inputs.length === 0 && (readonly || collapsed) && !pill}
 		<p class="empty">No inputs.</p>
 	{/if}
 	{#if collapsed}
-		<!-- IMM-3209: collapsed, one compact line per input: its name. -->
-		{#if inputs.length > 0}
-			<ul class="list compact" aria-label="Workflow inputs">
+		<!-- IMM-3209: collapsed, one compact line per input: its name; none in a phone's pill. -->
+		{#if inputs.length > 0 && !pill}
+			<ul id="{uid}-list" class="list compact" aria-label="Workflow inputs">
 				{#each inputs as i (i.id)}
 					<li class="input" class:unused={i.name !== '' && !used.has(i.name)} data-testid="input-row"><span class="name text">{nameOf(i)}</span></li>
 				{/each}
@@ -275,7 +283,7 @@
 		{/if}
 	{:else}
 		{#if inputs.length > 0}
-			<ul class="list" aria-label="Workflow inputs">
+			<ul id="{uid}-list" class="list" aria-label="Workflow inputs">
 				{#each inputs as i (i.id)}
 					{@const unused = i.name !== '' && !used.has(i.name)}
 					<li class="input" class:selected={selected === i.id} class:unused data-testid="input-row" onpointerdown={() => (selected = i.id)}>
@@ -351,6 +359,22 @@
 		display: flex;
 		align-items: center;
 		gap: 0.375rem;
+	}
+
+	/* IMM-3209: a phone's pill: one short line, and a tap anywhere on it expands it. */
+	.inputs-panel.pill {
+		min-width: 0;
+		padding: 0.25rem 0.5rem;
+	}
+
+	.pill .panel-head {
+		position: relative;
+	}
+
+	.pill .collapse::after {
+		content: '';
+		position: absolute;
+		inset: 0;
 	}
 
 	h2 {
