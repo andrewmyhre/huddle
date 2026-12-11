@@ -92,6 +92,29 @@ export class EditorRunState {
 		}
 	}
 
+	/**
+	 * IMM-3213: answers a waiting gate of the run (the gate answer route). Null once answered (the run read again), else
+	 * why not. A 409 means someone answered it first, or the run ended: "Already answered.", and the run is read again.
+	 */
+	async answer(executionID: string, body: { answer_id: string; comment?: string; output?: Record<string, unknown> }): Promise<string | null> {
+		const run = this.current;
+		if (!run || this.#disposed) return null;
+		// A poll answer from before the gate's answer must not show it waiting again.
+		this.#poller?.supersede();
+		try {
+			const d = await this.#registry(run.project.id).answerGate(run.id, executionID, body);
+			if (this.#current(run.id)) this.#set(run.project, d);
+			await this.refresh();
+			return null;
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 409) {
+				await this.refresh();
+				return 'Already answered.';
+			}
+			return workflowRunErrorText(e, 'answer');
+		}
+	}
+
 	/** Forgets the run and stops reading it (another workflow loaded, or the page left). */
 	reset() {
 		this.#poller?.stop();

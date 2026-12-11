@@ -1,5 +1,15 @@
+<script lang="ts" module>
+	import type { Snippet } from 'svelte';
+	import type { CardRun, RunGraph } from './runGraph';
+	import type { StepNode as Step } from './flow';
+
+	/** IMM-3213: a run shown on the graph: each card's and container's state, the time now, and a step's hover menu. */
+	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun]> };
+</script>
+
 <script lang="ts">
 	import { flushSync, getContext } from 'svelte';
+	import { itemsProgress } from '$lib/workflowRunState';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
@@ -57,6 +67,10 @@
 	 * Releasing commits, Escape or releasing anywhere else puts it back. A mouse
 	 * drags the card itself; a touch screen drags from the grip in the card's
 	 * actions, so a swipe over a card still scrolls.
+	 *
+	 * IMM-3213: with `run` (run mode, read-only) each card shows its step's state in the run and a hover menu, and a
+	 * container a pill on its top-right edge: a parallel group's branches done with its join's state, a for-each's
+	 * items done, a Repeat's round.
 	 */
 	let {
 		flow,
@@ -70,7 +84,8 @@
 		onrepeat,
 		ongiveoutcomes,
 		calls,
-		readonly = false
+		readonly = false,
+		run
 	}: {
 		flow: Flow;
 		/** IMM-3201: `unnamed` as StepCard's. */
@@ -90,6 +105,8 @@
 		calls?: ForEachCalls;
 		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
 		readonly?: boolean;
+		/** IMM-3213: the run shown on the graph (run mode); the page sets `readonly` with it. */
+		run?: GraphRun;
 	} = $props();
 
 	type Drag = { id: string; step: StepNode; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null; zones: Snapshot };
@@ -224,6 +241,7 @@
 		{@const source = fe ? forEachSource(shown, row) : null}
 		{@const listName = source?.field.label || 'a missing list'}
 		{@const warning = fe ? forEachWarning(shown, row) : null}
+		{@const rowRun = run?.graph.rows[row.id]}
 		<li
 			class="row"
 			class:group={group || !!fe || !!rp}
@@ -244,17 +262,34 @@
 						: undefined}
 			animate:flip={{ duration: 160 }}
 		>
+			{#if rowRun}
+				<!-- IMM-3213: the container's progress in the run. -->
+				{#if rowRun.kind === 'parallel'}
+					<span class="frame-run" data-run-state={rowRun.join?.state ?? (rowRun.done === rowRun.total ? 'finished' : 'running')} data-testid="frame-run">
+						{rowRun.done} of {rowRun.total} done{#if rowRun.join}<span class="frame-sep" aria-hidden="true">·</span>join {rowRun.join.label.toLowerCase()}{/if}
+					</span>
+				{:else if rowRun.kind === 'foreach' && rowRun.card}
+					<span class="frame-run" data-run-state={rowRun.card.state} data-testid="frame-run" title={rowRun.items ? itemsProgress(rowRun.items) : undefined}>
+						{#if rowRun.items && rowRun.items.total > 0}{rowRun.items.finished} of {rowRun.items.total} items done{#if rowRun.items.failed > 0}<span class="frame-sep" aria-hidden="true">·</span>{rowRun.items.failed} failed{/if}{:else}{rowRun.card.label}{/if}
+					</span>
+				{:else if rowRun.kind === 'repeat' && rowRun.rounds > 0}
+					<span class="frame-run" data-run-state="running" data-testid="frame-run">Round {rowRun.rounds} of at most {MAX_REPEATS}</span>
+				{/if}
+			{/if}
 			{#if fe}
 				<div class="group-label foreach-label" class:missing={!source} role="group" aria-label="For each settings">
 					<span class="fe-glyph" aria-hidden="true">⟳</span>
 					<span>For each</span>
 					<span class="fe-list" title={source ? `${source.field.label}, from ${source.step.title || UNTITLED}` : 'The list this ran over is gone, or is no longer a list'}>{source?.field.label || 'missing list'}</span>
-					<select aria-label="Items at a time" value={fe.concurrency} onchange={(e) => onrowchange(row.id, { forEach: { ...fe, concurrency: Number(e.currentTarget.value) } })}>
+					<select aria-label="Items at a time" value={fe.concurrency} disabled={readonly} onchange={(e) => onrowchange(row.id, { forEach: { ...fe, concurrency: Number(e.currentTarget.value) } })}>
 						{#each Array.from({ length: MAX_CONCURRENCY }, (_, i) => i + 1) as n (n)}<option value={n}>{n} at a time</option>{/each}
 					</select>
-					<button type="button" class="fe-remove" aria-label="Remove for each over {listName}" onclick={() => onremoveforeach(row.id)}>
-						<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
-					</button>
+					<!-- IMM-3213: no removing while read-only (run mode locks the graph). -->
+					{#if !readonly}
+						<button type="button" class="fe-remove" aria-label="Remove for each over {listName}" onclick={() => onremoveforeach(row.id)}>
+							<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+						</button>
+					{/if}
 				</div>
 				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
 				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
@@ -315,7 +350,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
@@ -582,6 +617,50 @@
 		opacity: 1;
 	}
 
+
+	/* IMM-3213: a container's progress in the run, a pill on its top-right edge in the state's tone. */
+	.frame-run {
+		--run-tone: var(--wf-group);
+		position: absolute;
+		top: 0;
+		right: var(--group-pad);
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		transform: translateY(-50%);
+		padding: 0.125rem 0.625rem;
+		border: 1px solid color-mix(in srgb, var(--run-tone) 45%, transparent);
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--run-tone) 10%, var(--page));
+		color: var(--run-tone);
+		font-size: var(--text-s);
+		font-weight: var(--font-semibold);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	.frame-run[data-run-state='finished'] {
+		--run-tone: var(--tone-green);
+	}
+
+	.frame-run[data-run-state='failed'] {
+		--run-tone: var(--red);
+	}
+
+	.frame-run[data-run-state='waiting'] {
+		--run-tone: var(--tone-amber);
+	}
+
+	.frame-run[data-run-state='cancelled'],
+	.frame-run[data-run-state='pending'],
+	.frame-run[data-run-state='skipped'] {
+		--run-tone: var(--ink-dim);
+	}
+
+	.frame-sep {
+		opacity: 0.6;
+	}
 
 	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */
 	.join-label {

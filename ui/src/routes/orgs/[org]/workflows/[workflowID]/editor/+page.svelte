@@ -13,16 +13,20 @@
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
 	import RunDialog from '$lib/components/workflowEditor/RunDialog.svelte';
+	import RunBar from '$lib/components/workflowEditor/RunBar.svelte';
+	import RunStepMenu, { type GateAnswer } from '$lib/components/workflowEditor/RunStepMenu.svelte';
+	import type { GraphRun } from '$lib/components/workflowEditor/FlowGraph.svelte';
+	import { runGraph, type CardRun } from '$lib/components/workflowEditor/runGraph';
+	import { sessionHref } from '$lib/sessions';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
-	import type { ProjectWorkflow, WorkflowRunDetail } from '$lib/api/workflowRuns';
-	import { projectWorkflowsHref } from '$lib/routing';
+	import type { ProjectWorkflow, WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 	import { EditorRunState, runnableProjects } from '$lib/components/workflowEditor/run.svelte';
 	import { emptyHistory, historyKey, NAMING, namingRegistry, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow, type StepChange } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -54,6 +58,9 @@
 	 * IMM-3212: Run in the toolbar starts the workflow in a project of its organization where the person may run
 	 * workflows and read runs, the save queue flushed first; while the run is live it is Stop (confirmed), and a line
 	 * under the toolbar gives the run's status and links to its page. The run is in `run` (EditorRunState).
+	 * IMM-3213: a started run is shown on the graph (run mode): the graph and the inputs are locked (no edits, no undo or
+	 * redo), the run bar replaces that line, each card shows its step's state with a hover menu (a waiting gate is
+	 * answered there), and Back to editing leaves run mode while a live run carries on (Stop still stops it).
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -138,6 +145,15 @@
 	let runLoad = 0;
 	let askStop = $state(false);
 	let stopError = $state('');
+	/** IMM-3213: the run is shown on the graph (run mode) until Back to editing. */
+	let showRun = $state(false);
+	/** IMM-3213: run mode: a run is shown, and every edit is off. */
+	const runMode = $derived(showRun && run.current !== null);
+	/** IMM-3213: the time now, ticking each second while the run is live, for the times so far. */
+	let now = $state(Date.now());
+	/** IMM-3213: the gate whose answer is being sent, by execution id, and each gate's last failure. */
+	let gateBusy = $state<string | null>(null);
+	let gateErrors = $state<Record<string, string>>({});
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
 		const mine = ++loads;
@@ -163,6 +179,9 @@
 		workflowList = null;
 		leaveError = '';
 		run.reset();
+		showRun = false;
+		gateBusy = null;
+		gateErrors = {};
 		runProjects = null;
 		runTarget = null;
 		askStop = false;
@@ -258,7 +277,8 @@
 	 * IMM-3201: a caller other than the naming itself calls finishNaming() before computing `next` from the flow.
 	 */
 	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed) {
-		if (!api) return;
+		// IMM-3213: run mode takes no edit.
+		if (!api || runMode) return;
 		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs)) return;
 		if (draft === 'drop' && unnamed) {
 			unnamed = null;
@@ -295,8 +315,8 @@
 
 	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
 	function stepEdit(id: string, change: StepChange, draft?: Unnamed) {
-		// A read-only view takes no edit, whether or not the graph shows its controls.
-		if (!api || view.kind !== 'ready' || !view.editable) return;
+		// A read-only view takes no edit, whether or not the graph shows its controls (IMM-3213: nor does run mode).
+		if (!api || view.kind !== 'ready' || !view.editable || runMode) return;
 		finishNaming();
 		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
 		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt) : inputs, undefined, draft);
@@ -309,7 +329,7 @@
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
 	function editInputs(next: InputDraft[], rename?: { from: string; to: string }, draft?: Unnamed) {
-		if (!api) return;
+		if (!api || runMode) return;
 		finishNaming();
 		if (rename) journalRename(rename);
 		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow, next, rename, draft);
@@ -340,7 +360,7 @@
 
 	/** IMM-3201: undo or redo one change; the state comes back and saves like any change. Read-only takes none. */
 	function travel(way: 'undo' | 'redo') {
-		if (!api) return;
+		if (!api || runMode) return;
 		// IMM-3201: while an added item is named, undo takes the add back (it is not in the history yet) and redo waits.
 		if (unnamed) {
 			if (way === 'redo') return;
@@ -366,7 +386,8 @@
 	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs) or a select. */
 	function historyKeys(e: KeyboardEvent) {
 		// IMM-3212: not while the Run dialog or the Stop confirm is open.
-		if (!api || e.defaultPrevented || runTarget || askStop) return;
+		// IMM-3213: nor in run mode.
+		if (!api || e.defaultPrevented || runTarget || askStop || runMode) return;
 		const way = historyKey(e);
 		if (!way) return;
 		e.preventDefault();
@@ -555,6 +576,60 @@
 		if (runLoad !== loads) return;
 		runTarget = null;
 		run.started(project, detail);
+		// IMM-3213: the new run is shown on the graph.
+		gateErrors = {};
+		showRun = true;
+	}
+
+	/** IMM-3213: leaves run mode; a live run carries on, read in the background so Stop stays right. */
+	function backToEditing() {
+		showRun = false;
+		gateErrors = {};
+	}
+
+	// IMM-3213: the clock for the times so far, only while the run is live; stopped with the page.
+	$effect(() => {
+		if (!run.live) return;
+		now = Date.now();
+		const t = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(t);
+	});
+
+	/** IMM-3213: the run's state on the graph: each card's and container's, mapped through the editor's server ids. */
+	const shownRun = $derived(runMode && run.current ? runGraph(flow, (id) => ids.steps.get(id), run.current.detail) : null);
+	const graphRun = $derived<GraphRun | undefined>(shownRun ? { graph: shownRun, now, menu: stepMenu } : undefined);
+
+	/** IMM-3213: a step's gate, waiting or just answered (a failure stays shown). */
+	function gateOf(card: CardRun): GateAnswer | undefined {
+		const last = card.last;
+		if (!last || !run.current || (last.status !== 'waiting' && !gateErrors[last.id])) return undefined;
+		const id = last.id;
+		return {
+			step: (run.current.detail.snapshot?.steps ?? []).find((s) => s.id === card.serverId),
+			busy: gateBusy === id,
+			error: gateErrors[id] || null,
+			onanswer: (answerID, comment, output) => void answerGate(id, answerID, comment, output)
+		};
+	}
+
+	/** IMM-3213: sends a gate's answer; a 409 says "Already answered." and the run is read again (EditorRunState.answer). */
+	async function answerGate(executionID: string, answerID: string, comment: string, output: Record<string, unknown>) {
+		if (gateBusy) return;
+		gateBusy = executionID;
+		gateErrors = { ...gateErrors, [executionID]: '' };
+		const why = await run.answer(executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
+		gateBusy = null;
+		gateErrors = { ...gateErrors, [executionID]: why ?? '' };
+	}
+
+	/**
+	 * IMM-3213: "Open agent stream" in a step's hover menu: the execution, its session and the run's project. IMM-3214
+	 * replaces this with the agent-stream popout; for now it opens the session's page in a new tab.
+	 */
+	function openStream(execution: WorkflowRunStep, sessionID: string, project: RunnableProject) {
+		void execution;
+		void project;
+		window.open(sessionHref(sessionID), '_blank', 'noopener');
 	}
 
 	/** IMM-3212: the edits reach the server before the run starts; null once they have, else why not. */
@@ -639,21 +714,16 @@
 <!-- IMM-3201: Undo, Redo and the save status. -->
 {#snippet toolbar()}
 	<EditorToolbar
-		canUndo={undoStack.past.length > 0 || unnamed !== null}
-		canRedo={undoStack.future.length > 0 && unnamed === null}
+		canUndo={!runMode && (undoStack.past.length > 0 || unnamed !== null)}
+		canRedo={!runMode && undoStack.future.length > 0 && unnamed === null}
 		keepFocus={unnamed !== null}
 		{status} run={runButton} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
 {/snippet}
 
-<!-- IMM-3212: the run's status and a link to its page; IMM-3213 replaces it with the run bar. -->
-{#snippet runLine()}
-	{@const r = run.current}
-	<!-- The live region stays mounted (empty with no run), so a change of its text is announced. -->
-	<p class="run-line" class:idle={!r} data-testid="editor-run-line">
-		<span role="status">{r ? `Run ${r.status === 'waiting' ? 'waiting for approval' : r.status}` : ''}</span>
-		{#if r}<a href={projectWorkflowsHref(r.project, { run: r.id })}>Open run</a>{/if}
-		{#if r && run.error}<span class="error" role="alert">{run.error}</span>{/if}
-	</p>
+<!-- IMM-3213: a step's hover menu in run mode. -->
+{#snippet stepMenu(step: StepNode, card: CardRun)}
+	{@const project = run.current?.project}
+	<RunStepMenu title={step.title || UNTITLED} {card} {now} gate={gateOf(card)} onstream={project ? (e, sid) => openStream(e, sid, project) : undefined} />
 {/snippet}
 
 <div class="editor" data-testid="workflow-editor-page">
@@ -672,6 +742,10 @@
 			{:else}This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
 		</p>
 	{/if}
+	{#if view.kind === 'ready' && view.editable}
+		<!-- IMM-3213: the run bar in run mode; mounted and empty otherwise, so its status is announced. -->
+		<RunBar run={runMode ? run.current : null} live={run.live} {now} error={run.error} changed={shownRun?.changed ?? false} onback={backToEditing} />
+	{/if}
 	<div class="body">
 		<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
 			{#if view.kind === 'loading'}
@@ -683,7 +757,8 @@
 			{:else}
 				<FlowGraph
 					{flow}
-					readonly={!view.editable}
+					readonly={!view.editable || runMode}
+					run={graphRun}
 					onchange={stepEdit}
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
@@ -700,8 +775,8 @@
 		{#if view.kind === 'ready'}
 			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
 			<div class="float" data-testid="editor-panel">
-				{#if view.editable}<div class="float-tools">{@render toolbar()}{@render runLine()}</div>{/if}
-				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} phone={narrow.current} onchange={editInputs} />
+				{#if view.editable}<div class="float-tools">{@render toolbar()}</div>{/if}
+				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} />
 			</div>
 		{/if}
 	</div>
@@ -798,32 +873,6 @@
 		background: var(--surface-raised);
 		box-shadow: 0 2px 12px var(--shadow);
 		overflow: hidden;
-	}
-
-	/* IMM-3212: the run's status under the toolbar. */
-	.run-line {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.5rem;
-		margin: 0;
-		padding: 0.125rem 0.25rem 0.25rem;
-		font-size: var(--text-s);
-		overflow-wrap: anywhere;
-	}
-
-	.run-line.idle {
-		padding: 0;
-	}
-
-	/* IMM-3212: a link in the theme's accent, as the app's other text links. */
-	.run-line a {
-		color: var(--accent-text);
-		text-decoration: underline;
-	}
-
-	.run-line a:hover {
-		text-decoration-thickness: 2px;
 	}
 
 	.float-tools {
