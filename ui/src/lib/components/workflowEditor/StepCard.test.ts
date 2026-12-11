@@ -60,7 +60,7 @@ describe('StepCard (IMM-3184)', () => {
 	it('edits the prompt in a multi-line field that sizes itself; leaving it saves', async () => {
 		const { onchange } = setup();
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a prompt' }));
-		const area = screen.getByRole('textbox', { name: 'Step prompt' }) as HTMLTextAreaElement;
+		const area = screen.getByRole('combobox', { name: 'Step prompt' }) as HTMLTextAreaElement;
 		expect(area.tagName).toBe('TEXTAREA');
 		expect(area.getAttribute('rows')).toBe('1');
 		await fireEvent.input(area, { target: { value: 'Read the issue\nthen plan\n' } });
@@ -108,7 +108,7 @@ describe('StepCard (IMM-3184)', () => {
 		expect(screen.getByTestId('prompt-text').classList.contains('clamp')).toBe(true);
 		expect(source).toMatch(/\.clamp \{[^}]*-webkit-line-clamp: 3;[^}]*overflow: hidden;/);
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit prompt' }));
-		expect((screen.getByRole('textbox', { name: 'Step prompt' }) as HTMLTextAreaElement).value).toBe(long);
+		expect((screen.getByRole('combobox', { name: 'Step prompt' }) as HTMLTextAreaElement).value).toBe(long);
 	});
 
 	it('shows a dashed placeholder card until the step has a prompt', () => {

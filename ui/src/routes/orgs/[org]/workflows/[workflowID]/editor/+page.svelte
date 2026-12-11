@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, setContext, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
@@ -13,8 +13,9 @@
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
+	import { FOR_EACH_RESERVED, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow, type StepChange } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -38,6 +39,7 @@
 	 * save journal when the page is reloaded.
 	 * IMM-3199: the workflow's inputs are listed in a panel beside the graph (a sheet on a phone) and saved with the
 	 * same queue as the steps, through the workflow PATCH; renaming one rewrites {{old}} in the step prompts too.
+	 * IMM-3200: a committed prompt that writes {{name}} for a new valid name creates that input, saved the same way.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -201,6 +203,24 @@
 		clearTimeout(timer);
 		timer = setTimeout(save, SAVE_AFTER_MS);
 	}
+
+	/**
+	 * IMM-3200: what a for-each's workflow is given that is not an input. Known here only from how it was opened
+	 * (?parent=): the parent's map is not read.
+	 */
+	const reserved = $derived(parent ? FOR_EACH_RESERVED : []);
+
+	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
+	function stepEdit(id: string, change: StepChange) {
+		if (!api) return;
+		if (change.prompt !== undefined) inputs = withPromptInputs(inputs, change.prompt, reserved);
+		edit(updateStep(flow, id, change));
+	}
+
+	setContext<PromptHelp>(PROMPT_HELP, {
+		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
+		reserved: () => reserved
+	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
 	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
@@ -522,7 +542,7 @@
 				<FlowGraph
 					{flow}
 					readonly={!view.editable}
-					onchange={(id, change) => edit(updateStep(flow, id, change))}
+					onchange={stepEdit}
 					ondelete={(id) => edit(deleteStep(flow, id))}
 					onmove={(id, target) => edit(moveStep(flow, id, target))}
 					onadd={() => edit(addStep(flow))}
