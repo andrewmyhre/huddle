@@ -72,9 +72,13 @@ const (
 	// has one (IMM-2129), so LiveHarnesses can list a session's pods.
 	SessionLabel = "huddle-go/session"
 	// TypeLabel and TypeAgent mark every harness pod as an agent (IMM-3203),
-	// for cluster-wide filtering. Pods only; no selector uses them.
+	// for cluster-wide filtering. Only pods carry them (the login pod is
+	// TypeLogin); no selector in the driver uses them.
 	TypeLabel = "huddle-go/type"
 	TypeAgent = "agent"
+	// TypeLogin marks the pod of a claude-login launch instead (never
+	// TypeAgent, so deleting agents by label spares a sign-in).
+	TypeLogin = "login"
 	// EnvLabel is the install (dev, prod) that launched the pod, from
 	// Options.Env; absent when that is empty.
 	EnvLabel = "huddle-go/env"
@@ -999,9 +1003,14 @@ func (d *Driver) podMeta(launchID, projectID string) metav1.ObjectMeta {
 	return m
 }
 
-// markAgent adds huddle-go/type, and huddle-go/env when configured.
+// markAgent adds huddle-go/type=agent, and huddle-go/env when configured.
 func (d *Driver) markAgent(l map[string]string) {
 	l[TypeLabel] = TypeAgent
+	d.markEnv(l)
+}
+
+// markEnv adds huddle-go/env when configured.
+func (d *Driver) markEnv(l map[string]string) {
 	if d.env != "" {
 		l[EnvLabel] = d.env
 	}

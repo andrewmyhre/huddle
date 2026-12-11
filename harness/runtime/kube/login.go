@@ -262,13 +262,17 @@ func (d *Driver) loginMeta(launchID string, spec runtime.Spec) metav1.ObjectMeta
 		},
 		Annotations: map[string]string{LaunchIDAnnotation: launchID},
 	}
-	d.markAgent(m.Labels)
 	return m
 }
 
 // loginPod builds a claude-login launch's pod.
 func (d *Driver) loginPod(launchID string, spec runtime.Spec, dial runtime.DialInfo) *corev1.Pod {
 	meta := d.loginMeta(launchID, spec)
+	// The pod alone is typed (IMM-3203): a login is not an agent, so a
+	// type=agent selector never reaches an in-flight sign-in, nor the
+	// login's Secret or NetworkPolicy.
+	meta.Labels[TypeLabel] = TypeLogin
+	d.markEnv(meta.Labels)
 	tmp := resource.MustParse(TmpSize)
 	scratch := resource.MustParse(LoginScratchSize)
 	deadline := int64(runtime.LoginTimeout.Seconds())
