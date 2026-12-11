@@ -4,18 +4,30 @@
  * group whose steps sit side by side. Where a step sits in that structure
  * decides where it is drawn, so the graph lays itself out.
  */
-/** A field of a step's structured output: a label to read and a type (the server's OutputField types, IMM-3176). */
+/**
+ * One output node of a step: a name and a type. A step's output nodes together
+ * are the structured output handed to its agent (the server's OutputField,
+ * IMM-3176: text, number, and list as a list of text).
+ */
+export type OutputType = 'text' | 'number' | 'list';
+
 export interface OutputFieldDraft {
 	id: string;
 	label: string;
-	type: 'text' | 'number' | 'yes_no' | 'text_list' | 'object_list';
+	type: OutputType;
 }
+
+export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string }[] = [
+	{ value: 'text', label: 'Text', mark: 'Aa' },
+	{ value: 'number', label: 'Number', mark: '#' },
+	{ value: 'list', label: 'List', mark: '[ ]' }
+];
 
 export interface StepNode {
 	id: string;
 	title: string;
 	prompt: string;
-	/** Structured output, or null: by default a step just does its task and succeeds or fails. */
+	/** Its output nodes, or null: by default a step just does its task and succeeds or fails. */
 	output: OutputFieldDraft[] | null;
 }
 
@@ -101,7 +113,7 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 }
 
 let fieldSeq = 0;
-/** A new output field: no label yet, text. */
+/** A new output node: no name yet, text. */
 export function newField(): OutputFieldDraft {
 	return { id: `field-${++fieldSeq}`, label: '', type: 'text' };
 }
