@@ -39,6 +39,8 @@ export class EditorRunState {
 	#registry: (projectID: string) => WorkflowRunsRegistry;
 	#pollMs: number;
 	#poller: Poller | null = null;
+	/** Set by `dispose`: the page is gone, so nothing starts reading again. */
+	#disposed = false;
 
 	constructor(opts: { registry?: (projectID: string) => WorkflowRunsRegistry; pollMs?: number } = {}) {
 		this.#registry = opts.registry ?? ((id) => workflowRunsRegistry(id));
@@ -47,6 +49,8 @@ export class EditorRunState {
 
 	/** A run the dialog started: stored, read again at once, and polled while live. */
 	started(project: RunnableProject, detail: WorkflowRunDetail) {
+		// A start that answers after the page left polls nothing.
+		if (this.#disposed) return;
 		this.reset();
 		this.#set(project, detail);
 		const api = this.#registry(project.id);
@@ -61,6 +65,7 @@ export class EditorRunState {
 
 	/** Reads the run now (after start and after stop). */
 	async refresh() {
+		if (this.#disposed) return;
 		await this.#poller?.refresh();
 		this.#follow();
 	}
@@ -93,6 +98,12 @@ export class EditorRunState {
 		this.#poller = null;
 		this.current = null;
 		this.error = '';
+	}
+
+	/** The page is gone: forgets the run, and a later `started` or `refresh` does nothing. */
+	dispose() {
+		this.#disposed = true;
+		this.reset();
 	}
 
 	#current(id: string) {

@@ -15,7 +15,7 @@
 	import RunDialog from '$lib/components/workflowEditor/RunDialog.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
-	import type { ProjectWorkflow } from '$lib/api/workflowRuns';
+	import type { ProjectWorkflow, WorkflowRunDetail } from '$lib/api/workflowRuns';
 	import { projectWorkflowsHref } from '$lib/routing';
 	import { EditorRunState, runnableProjects } from '$lib/components/workflowEditor/run.svelte';
 	import { emptyHistory, historyKey, NAMING, namingRegistry, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
@@ -134,6 +134,8 @@
 	let runProjects = $state<RunnableProject[] | null | 'failed'>(null);
 	/** IMM-3212: the Run dialog open, with the workflow as it will run. */
 	let runTarget = $state<ProjectWorkflow | null>(null);
+	/** IMM-3212: the load the Run dialog was opened in: a start that answers after another load is dropped. */
+	let runLoad = 0;
 	let askStop = $state(false);
 	let stopError = $state('');
 
@@ -363,7 +365,8 @@
 
 	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs) or a select. */
 	function historyKeys(e: KeyboardEvent) {
-		if (!api || e.defaultPrevented) return;
+		// IMM-3212: not while the Run dialog or the Stop confirm is open.
+		if (!api || e.defaultPrevented || runTarget || askStop) return;
 		const way = historyKey(e);
 		if (!way) return;
 		e.preventDefault();
@@ -530,8 +533,12 @@
 
 	// IMM-3209: a phone starts the floating panel collapsed.
 	onMount(() => narrow.watch());
-	// IMM-3212: no reads of the run once the page is gone.
-	onMount(() => () => run.reset());
+	// IMM-3212: no reads of the run once the page is gone, even for a start that answers later.
+	onMount(() => () => run.dispose());
+	// IMM-3212: the Stop confirm is only for a live run; it closes when the run ends.
+	$effect(() => {
+		if (!run.live) untrack(() => (askStop = false));
+	});
 
 	/** IMM-3212: opens the Run dialog with the workflow's inputs as the flush will save them. */
 	function openRun() {
@@ -540,6 +547,14 @@
 		const w = view.workflow;
 		const declared = toServerInputs($state.snapshot(inputs)).map((i) => ({ name: i.name, label: i.label, required: i.required ?? false, description: i.description ?? '' }));
 		runTarget = { id: w.id, name: w.name, description: w.description ?? '', inputs: declared };
+		runLoad = loads;
+	}
+
+	/** IMM-3212: a run the dialog started, unless another workflow loaded meanwhile (the page gone: run.dispose). */
+	function runStarted(project: RunnableProject, detail: WorkflowRunDetail) {
+		if (runLoad !== loads) return;
+		runTarget = null;
+		run.started(project, detail);
 	}
 
 	/** IMM-3212: the edits reach the server before the run starts; null once they have, else why not. */
@@ -632,14 +647,13 @@
 
 <!-- IMM-3212: the run's status and a link to its page; IMM-3213 replaces it with the run bar. -->
 {#snippet runLine()}
-	{#if run.current}
-		{@const r = run.current}
-		<p class="run-line" data-testid="editor-run-line">
-			<span role="status">Run {r.status === 'waiting' ? 'waiting for approval' : r.status}</span>
-			<a href={projectWorkflowsHref(r.project, { run: r.id })}>Open run</a>
-			{#if run.error}<span class="error" role="alert">{run.error}</span>{/if}
-		</p>
-	{/if}
+	{@const r = run.current}
+	<!-- The live region stays mounted (empty with no run), so a change of its text is announced. -->
+	<p class="run-line" class:idle={!r} data-testid="editor-run-line">
+		<span role="status">{r ? `Run ${r.status === 'waiting' ? 'waiting for approval' : r.status}` : ''}</span>
+		{#if r}<a href={projectWorkflowsHref(r.project, { run: r.id })}>Open run</a>{/if}
+		{#if r && run.error}<span class="error" role="alert">{run.error}</span>{/if}
+	</p>
 {/snippet}
 
 <div class="editor" data-testid="workflow-editor-page">
@@ -699,13 +713,10 @@
 		workflow={runTarget}
 		flush={flushForRun}
 		oncancel={() => (runTarget = null)}
-		onstarted={(project, detail) => {
-			runTarget = null;
-			run.started(project, detail);
-		}} />
+		onstarted={runStarted} />
 {/if}
 
-{#if askStop && run.current}
+{#if askStop && run.live}
 	<ConfirmDialog title="Stop this run?" confirmLabel="Stop run" busyLabel="Stopping…" busy={run.stopping} oncancel={() => (askStop = false)} onconfirm={stopRun}>
 		<p>Steps that have not finished are cancelled. The run can't be resumed.</p>
 		{#if stopError}<p class="error" role="alert">{stopError}</p>{/if}
@@ -799,6 +810,20 @@
 		padding: 0.125rem 0.25rem 0.25rem;
 		font-size: var(--text-s);
 		overflow-wrap: anywhere;
+	}
+
+	.run-line.idle {
+		padding: 0;
+	}
+
+	/* IMM-3212: a link in the theme's accent, as the app's other text links. */
+	.run-line a {
+		color: var(--accent-text);
+		text-decoration: underline;
+	}
+
+	.run-line a:hover {
+		text-decoration-thickness: 2px;
 	}
 
 	.float-tools {

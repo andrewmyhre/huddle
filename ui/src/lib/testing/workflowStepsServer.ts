@@ -45,8 +45,10 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * Loops (IMM-3194): a link may go back to an earlier step or to its own step, as on the server; an answer link is that
  * answer's own output, End included, and removing the answer removes its links.
  *
- * IMM-3212: `runs`, a project's runs of this workflow (server/workflow_runs.go): `start` is a 422 for an input the
- * workflow does not declare and for a required one missing or blank, else a pending run; `cancel` of a live run
+ * IMM-3212: `runs`, a project's runs of this workflow (server/workflow_runs.go): `start` is a 422, in the server's
+ * order and words, for no steps or a no_exit loop, then for each given key in sorted order a NUL, an input the
+ * workflow does not declare or a value over 10000 characters, then every required input missing or blank in one
+ * message; else a pending run; `cancel` of a live run
  * (pending, running, waiting) cancels it, of an ended one is a 409. Starts and cancels are in `calls` as
  * ['run-start', workflowID, inputs] and ['run-cancel', runID]; `setRunStatus` moves a run as the engine would.
  */
@@ -388,9 +390,18 @@ export function workflowStepsServer(
 	const runsApi = {
 		async start(workflowID: string, given: Record<string, string> = {}) {
 			write(['run-start', workflowID, given]);
+			// As server/workflow_runs.go Start: the blocking warnings first (no_steps, no_exit), then cleanRunInputs.
+			const blocking = new Set([...(steps.size === 0 ? ['no_steps'] : []), ...reachWarnings().filter((w) => w.kind === 'no_exit').map((w) => w.kind)]);
+			if (blocking.size > 0) throw refuse(`the workflow cannot run: ${[...blocking].sort().join(', ')} (fix the workflow, see its links' validation)`);
 			const declared = workflow?.inputs ?? [];
-			for (const k of Object.keys(given)) if (!declared.some((i) => i.name === k)) throw refuse(`the workflow declares no input ${k}`);
-			for (const i of declared) if (i.required && (given[i.name] ?? '').trim() === '') throw refuse(`the required input ${i.name} is missing`);
+			for (const k of Object.keys(given).sort()) {
+				const v = given[k];
+				if (k.includes('\u0000') || v.includes('\u0000')) throw refuse('inputs must not contain a NUL character');
+				if (!declared.some((i) => i.name === k)) throw refuse(`this workflow declares no input "${k}"`);
+				if ([...v].length > 10000) throw refuse(`input "${k}" must be at most 10000 characters`);
+			}
+			const missing = declared.filter((i) => i.required && (given[i.name] ?? '').trim() === '').map((i) => i.name);
+			if (missing.length > 0) throw refuse(`required inputs are missing: ${missing.join(', ')}`);
 			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [] } as unknown as WorkflowRunDetail;
 			runs.set(run.id, run);
 			return clone(run);

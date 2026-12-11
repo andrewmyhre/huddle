@@ -5,7 +5,7 @@ import pageSource from './+page.svelte?raw';
 import graphSource from '$lib/components/workflowEditor/FlowGraph.svelte?raw';
 import { beforeNavigate, goto } from '$app/navigation';
 import { ApiError, getMe, listOrganizations, listProjects, type Me, type Project } from '$lib/api';
-import { workflowRunsRegistry } from '$lib/api/workflowRuns';
+import { workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
@@ -2192,8 +2192,100 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		vi.mocked(listProjects).mockResolvedValue([ops, elsewhere]);
 		render(Page);
 		const run = await runButton();
-		expect(run.disabled).toBe(true);
+		// Held, not disabled: it takes focus and its reason is its description; a click opens nothing.
+		expect(run.disabled).toBe(false);
+		expect(run.getAttribute('aria-disabled')).toBe('true');
 		expect(run.title).toContain('None of your projects in this organization');
+		expect(document.getElementById(run.getAttribute('aria-describedby') ?? '')?.textContent).toContain('None of your projects in this organization');
+		run.focus();
+		expect(document.activeElement).toBe(run);
+		await fireEvent.click(run);
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('gives focus back to the one Run and Stop button after starting and after stopping', async () => {
+		setup();
+		render(Page);
+		const button = await runButton();
+		button.focus();
+		await startRun();
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBe(button));
+		await waitFor(() => expect(document.activeElement).toBe(button));
+		expect(button.dataset.testid).toBe('editor-stop');
+		await fireEvent.click(button);
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Stop run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Run workflow' })).toBe(button));
+		await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+		expect(document.activeElement).toBe(button);
+		expect(button.dataset.testid).toBe('editor-run');
+	});
+
+	it('a double click on Start starts one run', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await runButton());
+		await fireEvent.input(within(await screen.findByRole('alertdialog')).getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		const start = screen.getByRole('button', { name: 'Start run' });
+		void fireEvent.click(start);
+		void fireEvent.click(start);
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toHaveLength(1);
+	});
+
+	it('reads nothing once the page is gone, even for a start that answers after', async () => {
+		const server = setup();
+		let answer: (d: WorkflowRunDetail) => void = () => {};
+		const start = vi.fn(() => new Promise<WorkflowRunDetail>((r) => (answer = r)));
+		const get = vi.fn(server.runs.get);
+		vi.mocked(workflowRunsRegistry).mockReturnValue({ ...server.runs, start, get });
+		const { unmount } = render(Page);
+		await startRun();
+		await waitFor(() => expect(start).toHaveBeenCalled());
+		unmount();
+		vi.useFakeTimers();
+		try {
+			answer({ id: 'r-late', workflow_id: flow.id, status: 'pending', steps: [] } as unknown as WorkflowRunDetail);
+			await vi.advanceTimersByTimeAsync(10000);
+			expect(get).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('keyboard undo and redo do nothing while the Run dialog or the Stop confirm is open', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findByRole('group', { name: 'Editor' });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit title: Plan' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'Plan it' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+
+		await fireEvent.click(await runButton());
+		await screen.findByRole('alertdialog');
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
+		await fireEvent.input(within(screen.getByRole('alertdialog')).getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(server.state().steps[0].name).toBe('Plan it');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Stop run' }));
+		await screen.findByRole('alertdialog', { name: 'Stop this run?' });
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.state().steps[0].name).toBe('Plan it');
+	});
+
+	it('keeps the run status live region mounted before any run', async () => {
+		setup();
+		render(Page);
+		await runButton();
+		const status = within(screen.getByTestId('editor-run-line')).getByRole('status');
+		expect(status.textContent).toBe('');
+		await startRun();
+		await waitFor(() => expect(status.textContent).toBe('Run pending'));
+		expect(status.isConnected).toBe(true);
 	});
 
 	it('saves pending edits before starting: a failed save starts nothing and says why', async () => {
@@ -2258,9 +2350,14 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		await startRun();
 		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
 		const href = within(screen.getByTestId('editor-run-line')).getByRole('link', { name: 'Open run' }).getAttribute('href') ?? '';
+		// The Stop confirm is open when the run ends: it closes.
+		await fireEvent.click(tools().getByRole('button', { name: 'Stop run' }));
+		await screen.findByRole('alertdialog', { name: 'Stop this run?' });
 		server.setRunStatus(new URLSearchParams(href.split('?')[1]).get('run') ?? '', 'finished');
 		// The next 3s poll reads it.
 		await waitFor(() => expect(tools().getByRole('button', { name: 'Run workflow' })).toBeTruthy(), { timeout: 5000 });
 		expect(screen.getByTestId('editor-run-line').textContent).toContain('Run finished');
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+		expect(server.calls.some((c) => c[0] === 'run-cancel')).toBe(false);
 	}, 10000);
 });

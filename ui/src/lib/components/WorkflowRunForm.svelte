@@ -33,6 +33,8 @@
 	const missing = $derived(requireInputs && declared.some((i) => i.required && (values[i.name] ?? '').trim() === ''));
 
 	async function start() {
+		// IMM-3212: a second click before the button shows busy starts nothing more.
+		if (busy) return;
 		busy = true;
 		error = null;
 		try {

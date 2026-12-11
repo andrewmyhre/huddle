@@ -57,15 +57,19 @@ describe('EditorRunState (IMM-3212)', () => {
 	it('stop cancels the run, keeping the cancel’s answer over a poll that was in flight', async () => {
 		const { api, registry } = fakeRuns();
 		let late: (d: WorkflowRunDetail) => void = () => {};
+		let cancelled: (d: WorkflowRunDetail) => void = () => {};
 		api.get.mockImplementationOnce(() => new Promise((r) => (late = r))).mockResolvedValue(detail('cancelled'));
-		api.cancel.mockResolvedValue(detail('cancelled'));
+		api.cancel.mockImplementation(() => new Promise((r) => (cancelled = r)));
 		const run = new EditorRunState({ registry });
 		run.started(project, detail('running'));
-		const why = await run.stop();
-		expect(why).toBeNull();
-		expect(api.cancel).toHaveBeenCalledWith('r-1');
-		late(detail('running'));
+		const stopping = run.stop();
+		// The read from before the cancel answers while the cancel is pending: superseded, it is not applied.
+		late(detail('waiting'));
 		await vi.advanceTimersByTimeAsync(0);
+		expect(run.current?.status).toBe('running');
+		cancelled(detail('cancelled'));
+		expect(await stopping).toBeNull();
+		expect(api.cancel).toHaveBeenCalledWith('r-1');
 		expect(run.current?.status).toBe('cancelled');
 		expect(run.live).toBe(false);
 	});
@@ -92,6 +96,29 @@ describe('EditorRunState (IMM-3212)', () => {
 		expect(run.current?.status).toBe('running');
 		run.reset();
 		expect(run.current).toBeNull();
+		await vi.advanceTimersByTimeAsync(9000);
+		expect(api.get).toHaveBeenCalledTimes(1);
+	});
+
+	it('after dispose, a start that answers late polls nothing', async () => {
+		const { api, registry } = fakeRuns();
+		api.get.mockResolvedValue(detail('running'));
+		const run = new EditorRunState({ registry });
+		run.dispose();
+		run.started(project, detail('pending'));
+		await run.refresh();
+		await vi.advanceTimersByTimeAsync(9000);
+		expect(api.get).not.toHaveBeenCalled();
+		expect(run.current).toBeNull();
+	});
+
+	it('dispose stops a run being polled', async () => {
+		const { api, registry } = fakeRuns();
+		api.get.mockResolvedValue(detail('running'));
+		const run = new EditorRunState({ registry });
+		run.started(project, detail('running'));
+		await vi.advanceTimersByTimeAsync(0);
+		run.dispose();
 		await vi.advanceTimersByTimeAsync(9000);
 		expect(api.get).toHaveBeenCalledTimes(1);
 	});
