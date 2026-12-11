@@ -190,10 +190,11 @@ func TestPublishChartsDryRun(t *testing.T) {
 
 // TestChartInstallJob pins the kind install check in pr.yml: it installs the
 // platform chart before the app chart on a pinned kind action and a
-// Kubernetes version where ValidatingAdmissionPolicy is GA.
+// Kubernetes version where ValidatingAdmissionPolicy is GA, from the GHCR
+// mirror of kindest/node (IMM-3210).
 func TestChartInstallJob(t *testing.T) {
 	_, raw := loadPRWorkflow(t)
-	for _, want := range []string{"chart-install:", "helm/kind-action@", "node_image: kindest/node:v1.33", "sh scripts/ci-kind-install.sh"} {
+	for _, want := range []string{"chart-install:", "helm/kind-action@", "node_image: ghcr.io/andrewmyhre/ci-mirror/kindest-node:v1.33", "sh scripts/ci-kind-install.sh"} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("pr.yml is missing %q", want)
 		}

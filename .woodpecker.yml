@@ -53,6 +53,12 @@
 # aside (safe beside other pipelines; see the script) and only reports the pnpm
 # store. It never fails a step. pipeline_test.go pins the first command.
 #
+# IMM-3210: step images come from the cluster registry mirror
+# (registry.registry.svc.cluster.local:5000/ci-mirror/, ci/mirror-images.txt),
+# pinned by digest, so a Docker Hub outage cannot stop the pipeline. Two
+# exceptions pull from Docker Hub: the clone, which must stay a trusted clone
+# plugin, and mirror-ci-images, which fills the mirror (docs/ci-fork-prs.md).
+#
 # Woodpecker substitutes dollar references in this file at load time, before
 # any shell sees them, so shell variables below are written with a doubled
 # dollar sign to reach the shell intact.
@@ -84,7 +90,7 @@ steps:
   # up to the 1000m the single step asked for, so the 2500m budget for the
   # check steps (IMM-2162) is unchanged; the limits are what grew.
   - name: test-db-1
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -123,7 +129,7 @@ steps:
       - sh scripts/ci-go-shard.sh ./db 1 2 -timeout 20m -parallel 8
 
   - name: test-db-2
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -147,7 +153,7 @@ steps:
       - sh scripts/ci-go-shard.sh ./db 2 2 -timeout 20m -parallel 8
 
   - name: test-server-1
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -168,7 +174,7 @@ steps:
       - sh scripts/ci-go-shard.sh ./server 1 2 -timeout 20m -parallel 8
 
   - name: test-server-2
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -192,7 +198,7 @@ steps:
   # a change to this file; pipeline_test.go pins that the three steps
   # between them name every package once.
   - name: test
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -219,7 +225,7 @@ steps:
   # when the cache has none, which took longer than the tests of every other
   # package together, so it runs as a step of its own beside them.
   - name: test-race
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -246,7 +252,7 @@ steps:
       - go test -race -count=1 -timeout 300s -run 'TestEnforcerConcurrentUse|TestUnbindPeersAtOnce' ./db
 
   - name: lint
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -286,7 +292,7 @@ steps:
   # does an untracked one (a new query file that was never committed): diff -r
   # reports both, and a file only in db/sqlc as well.
   - name: sqlc-drift
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: push
@@ -333,7 +339,7 @@ steps:
   # TestEveryStepSetsResources); every step keeps the 2 CPU limit.
   # pipeline_test.go pins it.
   - name: ui-test-1
-    image: node:22.23.4-bookworm
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
     depends_on: []
     when:
       - event: push
@@ -361,7 +367,7 @@ steps:
       - pnpm run test --shard=1/2 --maxWorkers=2
 
   - name: ui-test-2
-    image: node:22.23.4-bookworm
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
     depends_on: []
     when:
       - event: push
@@ -384,7 +390,7 @@ steps:
       - pnpm run test --shard=2/2 --maxWorkers=2
 
   - name: ui-check
-    image: node:22.23.4-bookworm
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
     depends_on: []
     when:
       - event: push
@@ -411,7 +417,7 @@ steps:
   # The Claude harness (harnesses/claude/): install from the lockfile,
   # then type check, test and build dist/main.js. pipeline_test.go pins it.
   - name: harness-claude
-    image: node:22.23.4-bookworm
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
     depends_on: []
     when:
       - event: push
@@ -443,7 +449,7 @@ steps:
       - pnpm build
 
   - name: build-api
-    image: moby/buildkit:v0.28.1
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/buildkit:v0.28.1@sha256:a82d1ab899cda51aade6fe818d71e4b58c4079e047a0cf29dbb93b2b0465ea69
     backend_options:
       kubernetes:
         resources:
@@ -491,7 +497,7 @@ steps:
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-api@$${DIGEST}"
 
   - name: build-ui
-    image: moby/buildkit:v0.28.1
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/buildkit:v0.28.1@sha256:a82d1ab899cda51aade6fe818d71e4b58c4079e047a0cf29dbb93b2b0465ea69
     backend_options:
       kubernetes:
         resources:
@@ -538,7 +544,7 @@ steps:
         echo "Pushed $${IMAGE} as $${REGISTRY}/huddle-go-ui@$${DIGEST}"
 
   - name: build-harness-claude
-    image: moby/buildkit:v0.28.1
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/buildkit:v0.28.1@sha256:a82d1ab899cda51aade6fe818d71e4b58c4079e047a0cf29dbb93b2b0465ea69
     backend_options:
       kubernetes:
         resources:
@@ -592,7 +598,7 @@ steps:
   # default (which sets HUDDLE_RUNTIME_KUBERNETES_HARNESS_CLI_IMAGE). It runs after build-harness-claude so the two
   # builds do not share the buildkit daemon's memory.
   - name: build-harness-cli
-    image: moby/buildkit:v0.28.1
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/buildkit:v0.28.1@sha256:a82d1ab899cda51aade6fe818d71e4b58c4079e047a0cf29dbb93b2b0465ea69
     backend_options:
       kubernetes:
         resources:
@@ -642,7 +648,7 @@ steps:
   # the checks; publish-charts waits for it. Main only; pipeline_test.go pins the
   # filter, the depends_on and the Dockerfile.
   - name: build-files
-    image: moby/buildkit:v0.28.1
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/buildkit:v0.28.1@sha256:a82d1ab899cda51aade6fe818d71e4b58c4079e047a0cf29dbb93b2b0465ea69
     backend_options:
       kubernetes:
         resources:
@@ -731,7 +737,7 @@ steps:
   # charts (IMM-3126 removed the kubectl deploy steps). scripts/publish-charts.sh holds the logic and
   # pipeline_test.go pins this step.
   - name: publish-charts
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: [test, test-db-1, test-db-2, test-server-1, test-server-2, test-race, lint, sqlc-drift, ui-test-1, ui-test-2, ui-check, harness-claude, build-api, build-ui, build-harness-claude, build-harness-cli, build-files]
     when:
       - event: push
@@ -774,7 +780,7 @@ steps:
   # push is to `deploy`, never main, and the workflow runs on main only, so
   # the bump triggers no pipeline.
   - name: bump-prod-pins
-    image: golang:1.26
+    image: registry.registry.svc.cluster.local:5000/ci-mirror/golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f
     depends_on: []
     when:
       - event: manual

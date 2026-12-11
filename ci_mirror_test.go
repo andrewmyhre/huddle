@@ -456,3 +456,48 @@ func TestCIWorkflowSet(t *testing.T) {
 		}
 	}
 }
+
+// TestPRChecksPullOnlyGHCRMirrors pins that the PR checks (pr.yml and
+// scripts/ci-actions-services.sh) pull only the GHCR mirrors, each by its
+// listed tag and digest, so a Docker Hub outage cannot fail them.
+func TestPRChecksPullOnlyGHCRMirrors(t *testing.T) {
+	list := loadMirrorList(t)
+	n := 0
+	for _, u := range ciImageUses(t) {
+		if u.File != prWorkflowPath && u.File != "scripts/ci-actions-services.sh" {
+			continue
+		}
+		n++
+		if !strings.HasPrefix(u.Ref, ghcrMirrorPrefix) || !slices.ContainsFunc(list, func(e mirrorEntry) bool { return e.Ref() == u.Ref }) {
+			t.Errorf("%s pulls %s; want a %s<name>:<tag>@<digest> line of %s", u.File, u.Ref, ghcrMirrorPrefix, mirrorListPath)
+		}
+	}
+	if n < 3 {
+		t.Errorf("found %d images in the PR checks, want at least postgres, redis and the kind node", n)
+	}
+}
+
+// TestWoodpeckerPullsTheClusterMirrors pins that every Woodpecker step image
+// is a cluster registry mirror pinned by digest, except the two that must
+// come from Docker Hub: the clone (a trusted clone plugin, see
+// TestCloneKeepsHistoryForManual) and mirror-ci-images (it fills the mirror).
+func TestWoodpeckerPullsTheClusterMirrors(t *testing.T) {
+	list := loadMirrorList(t)
+	allowed := map[string]bool{
+		"docker.io/woodpeckerci/plugin-git:2.12.1": true,
+		mirrorStepImage(t):                         true,
+	}
+	n := 0
+	for _, u := range ciImageUses(t) {
+		if u.File != ".woodpecker.yml" || allowed[u.Ref] {
+			continue
+		}
+		n++
+		if !strings.HasPrefix(u.Ref, clusterMirrorPrefix) || !slices.ContainsFunc(list, func(e mirrorEntry) bool { return e.Ref() == u.Ref }) {
+			t.Errorf(".woodpecker.yml pulls %s; want a %s<name>:<tag>@<digest> line of %s", u.Ref, clusterMirrorPrefix, mirrorListPath)
+		}
+	}
+	if n == 0 {
+		t.Error("found no mirrored step image in .woodpecker.yml")
+	}
+}

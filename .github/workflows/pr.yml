@@ -286,6 +286,8 @@ jobs:
   # empty kind cluster (Kubernetes 1.33, where ValidatingAdmissionPolicy is
   # GA) and the job fails unless the API server admits every object. Pods are
   # not required to run (scripts/ci-kind-install.sh says why).
+  # IMM-3210: the node image is the GHCR mirror of kindest/node
+  # (ci/mirror-images.txt), so the job does not pull from Docker Hub.
   chart-install:
     name: chart-install
     if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
@@ -300,7 +302,7 @@ jobs:
           version: v3.20.0
       - uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
         with:
-          node_image: kindest/node:v1.33.1
+          node_image: ghcr.io/andrewmyhre/ci-mirror/kindest-node:v1.33.1@sha256:050072256b9a903bd914c0b2866828150cb229cea0efe5892e2b644d5dd3b34f
           cluster_name: chart-install
       - name: Install both charts
         run: sh scripts/ci-kind-install.sh
