@@ -63,17 +63,87 @@ function outcomesFit(s: WorkflowStep): boolean {
 }
 
 /**
+ * The save journal (IMM-3197). Going from the implicit outcome to named ones takes two writes: the answers, then the
+ * fields naming the new answers' ids. Between them the server holds answers and shared fields, which loads read-only.
+ * So before the first write the editor records, by server step id, the answer label each stored field will belong to,
+ * and drops the entry once a write of that step's fields lands. A load that finds a step half way, with an entry that
+ * matches it, takes the recorded assignment and saves it.
+ */
+export type Journal = Record<string, Record<string, string>>;
+
+export interface SaveJournal {
+	read(): Journal;
+	write(stepId: string, fields: Record<string, string>): void;
+	clear(stepId: string): void;
+	/** Drops every entry but these steps' (stale or unmatched ones). */
+	keep(stepIds: string[]): void;
+}
+
+const isJournal = (v: unknown): v is Journal =>
+	typeof v === 'object' &&
+	v !== null &&
+	!Array.isArray(v) &&
+	Object.values(v).every((e) => typeof e === 'object' && e !== null && !Array.isArray(e) && Object.values(e).every((l) => typeof l === 'string'));
+
+/** The save journal of one workflow in this browser's storage (IMM-3197). A best effort: storage that fails is no journal. */
+export function storedJournal(workflowId: string, storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined = globalThis.localStorage): SaveJournal {
+	const key = `huddle.workflowEditor.saveJournal.${workflowId}`;
+	const read = (): Journal => {
+		try {
+			const v: unknown = JSON.parse(storage?.getItem(key) ?? '{}');
+			return isJournal(v) ? v : {};
+		} catch {
+			return {};
+		}
+	};
+	const store = (j: Journal) => {
+		try {
+			if (Object.keys(j).length === 0) storage?.removeItem(key);
+			else storage?.setItem(key, JSON.stringify(j));
+		} catch {
+			// Full or blocked: a reload part way then loads read-only, as with no journal.
+		}
+	};
+	return {
+		read,
+		write: (stepId, fields) => store({ ...read(), [stepId]: fields }),
+		clear: (stepId) => {
+			const j = read();
+			if (!(stepId in j)) return;
+			delete j[stepId];
+			store(j);
+		},
+		keep: (stepIds) => store(Object.fromEntries(Object.entries(read()).filter(([k]) => stepIds.includes(k))))
+	};
+}
+
+/**
+ * A step's journal entry when it is half way from the implicit outcome to named ones (IMM-3197): it has answers and
+ * only shared fields, the entry names exactly its fields, and every label it gives is one of its answers. Else null.
+ */
+function resumable(s: WorkflowStep, journal: Journal | undefined): Record<string, string> | null {
+	const entry = journal?.[s.id];
+	const fields = fieldsOf(s);
+	if (!entry || answersOf(s).length === 0 || fields.length === 0 || fields.some((f) => f.answer_id)) return null;
+	const names = Object.keys(entry);
+	if (names.length !== fields.length || fields.some((f) => !names.includes(f.name))) return null;
+	const labels = new Set(answersOf(s).map((a) => a.label.toLowerCase()));
+	return names.every((n) => labels.has(entry[n].toLowerCase())) ? entry : null;
+}
+
+/**
  * The steps in the order the new editor draws them, or null when the graph is
  * not a plain sequence: every step a prompt step whose answers and fields fit
  * the editor's outcomes, outputs it can show and no visual group, and Any links
  * that walk from the first step (by position) through every step once, with no
  * split, join or loop. An answer with links of its own (a branch) is not drawn
- * yet (IMM-3197).
+ * yet (IMM-3197). A step half way to named outcomes fits when the journal has a matching entry for it.
  */
-export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[]): WorkflowStep[] | null {
+export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal): WorkflowStep[] | null {
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
 	// A step in a visual group (group_id) is not drawn by the new editor yet, so it is read-only too (IMM-3189).
-	const plain = (s: WorkflowStep) => kindOf(s) === 'prompt' && outcomesFit(s) && fieldsOf(s).every((f) => FROM_SERVER[f.type]) && !s.group_id;
+	const plain = (s: WorkflowStep) =>
+		kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]) && !s.group_id;
 	if (!ordered.every(plain)) return null;
 	const byId = new Map(ordered.map((s) => [s.id, s]));
 	const next = new Map<string, string | null>();
@@ -94,11 +164,19 @@ export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[]): Workf
  * The flow for what the server holds. `editable` is false when it is not a
  * plain sequence: the flow then shows its steps in position order, with the
  * outputs it can show, for reading only.
+ *
+ * `resumed` are the server ids of steps loaded from their journal entry (IMM-3197): half way to named outcomes, with
+ * the second write still to do, so the flow is unsaved as loaded. Other entries are stale or unmatched.
  */
-export function fromServer(steps: WorkflowStep[], links: WorkflowStepLink[]): { flow: Flow; ids: Ids; editable: boolean } {
-	const chain = chainOf(steps, links);
+export function fromServer(
+	steps: WorkflowStep[],
+	links: WorkflowStepLink[],
+	journal?: Journal
+): { flow: Flow; ids: Ids; editable: boolean; resumed: string[] } {
+	const chain = chainOf(steps, links, journal);
 	const shown = chain ?? [...steps].sort((a, b) => a.position - b.position);
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
+	const resumed: string[] = [];
 	const rows = shown.map((s, i) => {
 		ids.steps.set(s.id, s.id);
 		const drafts = (fs: OutputField[]) =>
@@ -110,12 +188,16 @@ export function fromServer(steps: WorkflowStep[], links: WorkflowStepLink[]): { 
 					return { id, label: f.label, type: FROM_SERVER[f.type]! };
 				});
 		let outcomes: Outcome[];
-		if (answersOf(s).length > 0 && outcomesFit(s)) {
-			// Its answers as named outcomes in order, each with its own fields (IMM-3197). Conditions stay on the server, unshown.
+		const entry = chain !== null && !outcomesFit(s) ? resumable(s, journal) : null;
+		if (entry) resumed.push(s.id);
+		if (answersOf(s).length > 0 && (outcomesFit(s) || entry)) {
+			// Its answers as named outcomes in order, each with its own fields (IMM-3197): by answer_id, or by the
+			// journal's labels for a step half way. Conditions stay on the server, unshown.
+			const mine = (f: OutputField, a: { id: string; label: string }) => (entry ? entry[f.name].toLowerCase() === a.label.toLowerCase() : f.answer_id === a.id);
 			outcomes = answersOf(s).map((a) => {
 				const id = `saved-answer-${a.id}`;
 				ids.answers.set(id, a.id);
-				return { id, label: a.label, fields: drafts(fieldsOf(s).filter((f) => f.answer_id === a.id)) };
+				return { id, label: a.label, fields: drafts(fieldsOf(s).filter((f) => mine(f, a))), saved: true };
 			});
 		} else {
 			// Its fields as the implicit outcome (IMM-3196); a step whose answers do not fit is read-only and shows them so.
@@ -125,7 +207,19 @@ export function fromServer(steps: WorkflowStep[], links: WorkflowStepLink[]): { 
 		const step: StepNode = { id: s.id, title: s.name, prompt: s.prompt ?? '', outcomes };
 		return { id: `row-${i + 1}`, steps: [step] };
 	});
-	return { flow: { rows }, ids, editable: chain !== null };
+	return { flow: { rows }, ids, editable: chain !== null, resumed };
+}
+
+/**
+ * The flow with each named outcome that is now one of its step's answers marked saved (IMM-3197), so tidyOutcomes
+ * keeps it named. Call it after a save, even one that failed part way. The same flow when nothing changes.
+ */
+export function markSaved(flow: Flow, ids: Ids): Flow {
+	const now = (o: Outcome) => !o.saved && o.label !== null && ids.answers.has(o.id);
+	if (!flowSteps(flow).some((s) => s.outcomes.some(now))) return flow;
+	return {
+		rows: flow.rows.map((r) => ({ ...r, steps: r.steps.map((s) => (s.outcomes.some(now) ? { ...s, outcomes: s.outcomes.map((o) => (now(o) ? { ...o, saved: true } : o)) } : s)) }))
+	};
 }
 
 /**
@@ -144,9 +238,18 @@ type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields
 /**
  * A step's patch. With `answers` in the body, `answerKeys` names the outcome each answer is, in order, so its id is
  * recorded once the server returns it. `answerFor` gives a field (by its index in `output_fields`) the id of an answer
- * that is new in this plan, known only once an earlier patch has made it (IMM-3197).
+ * that is new in this plan, known only once an earlier patch has made it (IMM-3197). `journal` is written to the save
+ * journal before the patch: the first of two writes, it leaves answers and shared fields until the second lands.
  */
-type Patch = { op: 'patch'; stepId: string; body: Body; fieldNames: [string, string][]; answerKeys?: string[]; answerFor?: [number, string][] };
+type Patch = {
+	op: 'patch';
+	stepId: string;
+	body: Body;
+	fieldNames: [string, string][];
+	answerKeys?: string[];
+	answerFor?: [number, string][];
+	journal?: Record<string, string>;
+};
 
 /** One write. Steps are named by editor id (a step created earlier in the same plan has no server id until then). */
 export type Op =
@@ -167,6 +270,8 @@ export type Plan = { ops: Op[] } | { problem: string };
 export const GROUPS_NOT_SAVED = "Groups and for-each aren't saved yet";
 
 const MAX_ANSWER = 50;
+/** The server's cap on a step's answers (IMM-3197), so on its named outcomes. */
+const MAX_ANSWERS = 20;
 
 /** What a step's outcomes save as (IMM-3197): its answers (named outcomes, in order), its fields, and each tab's field name. */
 interface Output {
@@ -174,6 +279,8 @@ interface Output {
 	/** The outcome each answer is, aligned with `answers`. */
 	answerKeys: string[];
 	fields: OutputField[];
+	/** The label of the outcome each field is in, aligned with `fields` (null: the implicit outcome). */
+	labels: (string | null)[];
 	names: [string, string][];
 	/** Fields of an answer with no id yet: index in `fields` to the outcome. */
 	pending: [number, string][];
@@ -182,7 +289,8 @@ interface Output {
 /**
  * The output declaration of a step, or a problem in the person's words. The implicit outcome's fields are shared (no
  * answer_id, IMM-3196); a named outcome is an answer, kept by its id when it has one on the server, and its fields
- * name that answer (IMM-3197). An outcome still being named is left out, as an unnamed field is. Conditions are never
+ * name that answer (IMM-3197). Saving pauses while an outcome is being named: left out, an implicit outcome just made
+ * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. Conditions are never
  * sent, so the server keeps those set in the classic editor.
  */
 function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Output | { problem: string } {
@@ -194,15 +302,15 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Ou
 	const outcomes: Outcome[] = [];
 	for (const o of step.outcomes) {
 		const label = o.label?.trim();
-		if (label === '') {
-			if (o.fields.some((f) => f.label.trim() !== '')) return { problem: 'Name every outcome to save.' };
-			continue;
-		}
-		if (label !== undefined && label.toLowerCase() === ANY_ANSWER.toLowerCase()) return { problem: `An outcome can't be called ${ANY_ANSWER}. Rename it to save.` };
+		// The server's checks on an answer, in its order (IMM-3197): blank, over 50 characters, a NUL character, Any.
+		if (label === '') return { problem: 'Name every outcome to save.' };
 		if (label !== undefined && Array.from(label).length > MAX_ANSWER) return { problem: `Outcome names are at most ${MAX_ANSWER} characters. Shorten “${label}” to save.` };
+		if (label !== undefined && label.includes('\u0000')) return { problem: "An outcome name can't contain a NUL character. Rename it to save." };
+		if (label !== undefined && label.toLowerCase() === ANY_ANSWER.toLowerCase()) return { problem: `An outcome can't be called ${ANY_ANSWER}. Rename it to save.` };
 		outcomes.push(o);
 	}
 	const named = outcomes.filter((o) => o.label !== null);
+	if (named.length > MAX_ANSWERS) return { problem: `A step has at most ${MAX_ANSWERS} outcomes. Remove one to save.` };
 	const drafts = outcomes.flatMap((o) => o.fields.map((d) => ({ d, o })));
 	const savedFields = fieldsOf(saved);
 	const rows: FieldRow[] = drafts.map(({ d, o }, key) => {
@@ -239,6 +347,7 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Ou
 		}),
 		answerKeys: named.map((o) => o.id),
 		fields: toFields(rows),
+		labels: drafts.flatMap(({ o }, i) => (names[i] ? [o.label === null ? null : o.label.trim()] : [])),
 		names: drafts.flatMap(({ d }, i): [string, string][] => (names[i] ? [[d.id, names[i]]] : [])),
 		pending
 	};
@@ -316,8 +425,18 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		// Fields naming a new answer wait for its id: a second patch after this one (IMM-3197).
 		const split = fieldsChange && out.pending.length > 0;
 		if (fieldsChange && !split) body.output_fields = out.fields;
+		// Until the second write lands the server holds answers and the step's shared fields: journal what it will do to them.
+		const shared = new Set(left.filter((f) => !f.answer_id).map((f) => f.name));
+		const entry = split ? Object.fromEntries(out.fields.flatMap((f, i): [string, string][] => (shared.has(f.name) && out.labels[i] !== null ? [[f.name, out.labels[i]!]] : []))) : {};
 		if (Object.keys(body).length > 0)
-			patches.push({ op: 'patch', stepId: s.id, body, fieldNames: split ? [] : out.names, ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
+			patches.push({
+				op: 'patch',
+				stepId: s.id,
+				body,
+				fieldNames: split ? [] : out.names,
+				...(answersChange ? { answerKeys: out.answerKeys } : {}),
+				...(Object.keys(entry).length > 0 ? { journal: entry } : {})
+			});
 		if (split) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
 	}
 
@@ -426,9 +545,17 @@ const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
 /**
  * Runs a plan's writes in order, updating `saved` and `ids` after each, and
  * stops at the first failure with a SaveFailed in the person's words. A remove
- * of something already gone counts as done.
+ * of something already gone counts as done. With a journal, a patch's entry is
+ * written before it, and a step's entry goes once its fields are written (IMM-3197).
  */
-export async function applyPlan(ops: Op[], saved: Saved, ids: Ids, stepsApi: WorkflowStepsRegistry, linksApi: WorkflowLinksRegistry): Promise<void> {
+export async function applyPlan(
+	ops: Op[],
+	saved: Saved,
+	ids: Ids,
+	stepsApi: WorkflowStepsRegistry,
+	linksApi: WorkflowLinksRegistry,
+	journal?: SaveJournal
+): Promise<void> {
 	const serverId = (stepId: string) => {
 		const id = ids.steps.get(stepId);
 		if (!id) throw new SaveFailed('Something went wrong. Please try again.');
@@ -445,6 +572,7 @@ export async function applyPlan(ops: Op[], saved: Saved, ids: Ids, stepsApi: Wor
 						if (!gone(e)) throw e;
 					}
 					saved.steps = saved.steps.filter((s) => s.id !== o.serverId);
+					journal?.clear(o.serverId);
 					saved.links = saved.links.filter((l) => l.from_step_id !== o.serverId && l.to_step_id !== o.serverId);
 					for (const [k, v] of ids.steps) if (v === o.serverId) ids.steps.delete(k);
 					break;
@@ -456,8 +584,10 @@ export async function applyPlan(ops: Op[], saved: Saved, ids: Ids, stepsApi: Wor
 					break;
 				}
 				case 'patch': {
+					if (o.journal) journal?.write(serverId(o.stepId), o.journal);
 					const step = await stepsApi.patch(serverId(o.stepId), withAnswerIds(o, ids));
 					replace(step);
+					if (o.body.output_fields) journal?.clear(step.id);
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
 					// Each outcome's answer id, found by its label (unique ignoring case), new ones included (IMM-3197).
 					o.answerKeys?.forEach((key, i) => {

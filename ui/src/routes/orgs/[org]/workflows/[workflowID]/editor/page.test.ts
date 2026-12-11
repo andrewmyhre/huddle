@@ -295,6 +295,58 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
 	});
 
+	it('finishes a step left between the two writes from the save journal on reload (IMM-3197)', async () => {
+		const done = '00000000-0000-4000-8000-0000000000d1';
+		const summary = { name: 'summary', label: 'Summary', type: 'text' as const, description: '' };
+		const answers = [
+			{ id: done, label: 'Done', condition: '' },
+			{ id: '00000000-0000-4000-8000-0000000000d2', label: 'Rejected', condition: '' }
+		];
+		const server = workflowStepsServer([step('a', 'Plan', 0, { answers, output_fields: [summary] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		const key = `huddle.workflowEditor.saveJournal.${flow.id}`;
+		localStorage.setItem(key, JSON.stringify({ a: { summary: 'Done' }, gone: { x: 'Done' } }));
+		render(Page);
+		const outcome = await screen.findByRole('group', { name: 'Outcome Done' });
+		expect(within(outcome).getByRole('button', { name: 'Edit field: Summary, Text' })).toBeTruthy();
+		expect(screen.queryByRole('note')).toBeNull();
+		// Unsaved as loaded: the second write follows, and the journal empties.
+		await waitFor(() => expect(server.state().steps[0].output_fields).toEqual([{ ...summary, answer_id: done }]), { timeout: 2000 });
+		expect(server.calls.map((c) => [c[0], Object.keys(c[2] as object)])).toEqual([['patch', ['output_fields']]]);
+		await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+	});
+
+	it('shows the same step read-only on reload with no journal (IMM-3197)', async () => {
+		localStorage.clear();
+		const answers = [{ id: '00000000-0000-4000-8000-0000000000d1', label: 'Done', condition: '' }];
+		const server = workflowStepsServer([step('a', 'Plan', 0, { answers, output_fields: [{ name: 'summary', label: 'Summary', type: 'text', description: '' }] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		render(Page);
+		expect((await screen.findByRole('note')).textContent).toContain("can't show yet");
+		await fireEvent.blur(window);
+		expect(server.calls).toEqual([]);
+	});
+
+	it('pauses while a new outcome is named, and saves nothing when it is cancelled (IMM-3197)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { output_fields: [{ name: 'summary', label: 'Summary', type: 'text', description: '' }] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit field: Summary, Text' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Plan' }));
+		const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Name every outcome to save.'));
+		expect(server.calls).toEqual([]);
+		await fireEvent.keyDown(name, { key: 'Escape' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(server.calls).toEqual([]);
+		expect(screen.queryByRole('button', { name: 'Edit outcome: Done' })).toBeNull();
+	});
+
 	it('shows a workflow with a grouped step read-only', async () => {
 		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
 		render(Page);

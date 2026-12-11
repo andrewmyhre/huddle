@@ -10,7 +10,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * fields (IMM-3195, docs/workflows.md): a create naming an answer is a 422; `answers` replaces the list (an entry with
  * an id keeps that answer and its condition unless one is sent, one without an id is new, one left out is removed with
  * its fields); a sent field naming an id that was never one of the step's answers is a 422; field names are unique in
- * the step and answer labels unique ignoring case. Every write is in `calls`, and `failNext` makes the next one fail.
+ * the list as sent and answer labels unique ignoring case. As strict as the server on the rest too: at most 20 answers
+ * and 20 fields, a label of 1 to 50 characters with no NUL, answer ids that are uuids and not listed twice; answer ids
+ * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail.
  */
 export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: WorkflowStepLink[] = []) {
 	const steps = new Map<string, WorkflowStep>(initial.map((s) => [s.id, clone(s)]));
@@ -27,6 +29,7 @@ export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: 
 			throw e;
 		}
 	};
+	const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 	const ordered = () => [...steps.values()].sort((a, b) => a.position - b.position);
 	const renumber = (order: WorkflowStep[]) => order.forEach((s, i) => (s.position = i));
 
@@ -34,28 +37,39 @@ export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: 
 		const before = (cur.answers ?? []).map((a) => a.id);
 		let answers = cur.answers ?? [];
 		if (body.answers) {
+			if (body.answers.length > 20) throw refuse('a step may declare at most 20 answers');
 			const labels = new Set<string>();
+			const listed = new Set<string>();
 			answers = body.answers.map((a: AnswerInput) => {
 				const label = a.label.trim();
-				if (label === '' || label.toLowerCase() === 'any' || labels.has(label.toLowerCase())) throw refuse(`answer ${label}`);
+				const len = Array.from(label).length;
+				if (len === 0 || len > 50 || label.includes('\u0000') || label.toLowerCase() === 'any' || labels.has(label.toLowerCase())) throw refuse(`answer ${label}`);
 				labels.add(label.toLowerCase());
 				if (a.id !== undefined) {
+					if (!UUID.test(a.id)) throw refuse('an answer id is not a uuid');
+					if (listed.has(a.id)) throw refuse('an answer id is listed twice');
+					listed.add(a.id);
 					const had = (cur.answers ?? []).find((x) => x.id === a.id);
 					if (!had) throw refuse('answer id is not one of the step’s');
 					return { id: a.id, label, condition: a.condition === undefined ? had.condition : (a.condition ?? '') };
 				}
-				return { id: `ans-${++n}`, label, condition: a.condition ?? '' };
+				return { id: uuid(), label, condition: a.condition ?? '' };
 			});
 		}
 		const after = answers.map((a) => a.id);
 		let fields: OutputField[] = cur.output_fields ?? [];
 		if (body.output_fields) {
+			// As the server does: the list as sent is checked, before an answer removed takes its fields.
+			if (body.output_fields.length > 20) throw refuse('a step declares at most 20 output fields');
+			if (new Set(body.output_fields.map((f) => f.name)).size !== body.output_fields.length) throw refuse('output field names must be unique');
 			const known = new Set([...before, ...after]);
-			for (const f of body.output_fields) if (f.answer_id && !known.has(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not one of the step's answers`);
+			for (const f of body.output_fields) {
+				if (f.answer_id && !UUID.test(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not a uuid`);
+				if (f.answer_id && !known.has(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not one of the step's answers`);
+			}
 			fields = body.output_fields;
 		}
 		fields = fields.filter((f) => !f.answer_id || after.includes(f.answer_id));
-		if (new Set(fields.map((f) => f.name)).size !== fields.length) throw refuse('output field names must be unique');
 		const next = { ...cur, answers, output_fields: fields } as WorkflowStep;
 		if (body.name !== undefined) next.name = body.name;
 		if (body.prompt !== undefined) next.prompt = body.prompt;
@@ -125,5 +139,7 @@ export function workflowStepsServer(initial: WorkflowStep[] = [], initialLinks: 
 		}
 	};
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;

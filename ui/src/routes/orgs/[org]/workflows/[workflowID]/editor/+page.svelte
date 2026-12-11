@@ -7,7 +7,7 @@
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import { addForEach, addStep, deleteStep, emptyFlow, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
-	import { applyPlan, forgetGone, fromServer, planSave, SaveFailed, type Ids, type Saved } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -21,6 +21,8 @@
 	 * that is not a plain sequence of steps is shown read-only, pointing to the
 	 * classic editor. Groups and for-each are not saved yet (IMM-3190, IMM-3191).
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
+	 * A step half way through the two writes that takes is finished from the
+	 * save journal when the page is reloaded.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -40,7 +42,7 @@
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
 	let saved: Saved = { steps: [], links: [] };
 	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map() };
-	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry } | null = null;
+	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; journal: SaveJournal } | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
 	let running = false;
@@ -58,15 +60,22 @@
 			const stepsApi = workflowStepsRegistry(org.id, workflowID);
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
 			const [workflow, steps, graph] = await Promise.all([workflowsRegistry(org.id).get(workflowID), stepsApi.list(), linksApi.list()]);
-			const loaded = fromServer(steps, graph.links);
+			const journal = storedJournal(workflowID);
+			const loaded = fromServer(steps, graph.links, journal.read());
+			// IMM-3197: only entries for steps loaded half way stay; their second write is still to do.
+			journal.keep(loaded.resumed);
 			saved = { steps, links: graph.links };
 			ids = loaded.ids;
 			// No steps yet: the placeholder first step, saved once it is edited.
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
 			dirty = false;
 			status = { kind: 'idle' };
-			if (loaded.editable) api = { steps: stepsApi, links: linksApi };
+			if (loaded.editable) api = { steps: stepsApi, links: linksApi, journal };
 			view = { kind: 'ready', workflow, orgRef, editable: loaded.editable };
+			if (api && loaded.resumed.length > 0) {
+				dirty = true;
+				timer = setTimeout(save, SAVE_AFTER_MS);
+			}
 		} catch (e) {
 			view = { kind: 'error', message: workflowErrorText(e, 'read') };
 		}
@@ -108,13 +117,15 @@
 		running = true;
 		status = { kind: 'saving' };
 		try {
-			await applyPlan(plan.ops, saved, ids, api.steps, api.links);
+			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal);
 			status = { kind: 'saved' };
 		} catch (e) {
 			dirty = true;
 			status = { kind: 'error', message: e instanceof SaveFailed ? e.message : 'Something went wrong. Please try again.' };
 		} finally {
 			running = false;
+			// Outcomes now saved as answers stay named whatever they are called (IMM-3197).
+			flow = markSaved(flow, ids);
 		}
 		if (again) {
 			again = false;
