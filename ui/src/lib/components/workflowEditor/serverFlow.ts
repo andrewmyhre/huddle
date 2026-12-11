@@ -195,6 +195,52 @@ export function storedJournal(workflowId: string, storage?: Pick<Storage, 'getIt
 }
 
 /**
+ * IMM-3199: an input rename is two writes too: the workflow's inputs, then the step prompts rewritten from {{from}} to
+ * {{to}}. Before the first the editor records the renames waiting, in order, and clears them once the prompts are
+ * written. A load that finds `from` no longer declared and `to` declared rewrites the prompts still saying {{from}}.
+ */
+export type Rename = { from: string; to: string };
+
+export interface RenameJournal {
+	read(): Rename[];
+	/** The renames still to finish; none removes the entry. */
+	write(renames: Rename[]): void;
+}
+
+const isRenames = (v: unknown): v is Rename[] =>
+	Array.isArray(v) && v.every((r) => typeof r === 'object' && r !== null && typeof r.from === 'string' && typeof r.to === 'string');
+
+/** The rename journal of one workflow in this browser's storage (IMM-3199), as forgiving as the save journal. */
+export function storedRenames(workflowId: string, storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): RenameJournal {
+	const area = () => {
+		try {
+			return storage ?? globalThis.localStorage ?? null;
+		} catch {
+			return null;
+		}
+	};
+	const key = `huddle.workflowEditor.renameJournal.${workflowId}`;
+	return {
+		read() {
+			try {
+				const v: unknown = JSON.parse(area()?.getItem(key) ?? '[]');
+				return isRenames(v) ? v.map((r) => ({ from: r.from, to: r.to })) : [];
+			} catch {
+				return [];
+			}
+		},
+		write(renames) {
+			try {
+				if (renames.length === 0) area()?.removeItem(key);
+				else area()?.setItem(key, JSON.stringify(renames));
+			} catch {
+				// Full or blocked: a reload part way leaves the prompts as the server has them.
+			}
+		}
+	};
+}
+
+/**
  * A step's journal entry when it is half way from the implicit outcome to named ones (IMM-3197): it has answers and
  * only shared fields, the entry names exactly its fields, and every label it gives is one of its answers. Else null.
  */
