@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
@@ -133,7 +133,11 @@
 	}
 
 	$effect(() => {
-		load(page.params.org ?? '', page.params.workflowID ?? '', page.url?.searchParams.get('parent') ?? null);
+		const org = page.params.org ?? '';
+		const id = page.params.workflowID ?? '';
+		const parentID = page.url?.searchParams.get('parent') ?? null;
+		// IMM-3191: load() can save first, which reads the flow and the status; only the route may re-run it.
+		untrack(() => void load(org, id, parentID));
 	});
 
 	/** An edit: shown at once, saved a moment later. A read-only flow takes none. */
@@ -194,11 +198,16 @@
 	 */
 	async function saveFirst(): Promise<string | null> {
 		if (!api) return "This workflow can't be saved here.";
-		while (running) await inflight;
-		await save();
-		while (running) await inflight;
-		if (!dirty) return null;
-		return status.kind === 'paused' || status.kind === 'error' ? status.message : 'Something went wrong. Please try again.';
+		// IMM-3191: an edit that lands while saving leaves it dirty with no failure to show: save once more.
+		for (let attempt = 0; attempt < 2; attempt++) {
+			while (running) await inflight;
+			await save();
+			while (running) await inflight;
+			if (!dirty) return null;
+			if (status.kind === 'paused' || status.kind === 'error') break;
+		}
+		if (status.kind === 'paused' || status.kind === 'error') return status.message;
+		return 'You edited while saving; try again.';
 	}
 
 	/** The organization's workflows, read once (IMM-3191); a failed read is tried again next time. */
@@ -292,12 +301,22 @@
 		saveFirst()
 			.then(async (why) => {
 				if (why) {
-					leaveError = `Not left: this workflow's edits are not saved. ${why}`;
-					return;
+					// IMM-3191: a failing or paused save must not trap the person: they may leave and lose the edits.
+					if (!confirm(`${why} Leave anyway and lose these edits?`)) {
+						leaveError = `Not left: this workflow's edits are not saved. ${why}`;
+						return;
+					}
+					// Nothing unsaved for this workflow now, so neither this guard nor beforeunload fires again.
+					clearTimeout(timer);
+					timer = undefined;
+					dirty = false;
+					again = false;
 				}
 				leaveError = '';
 				leaving = false;
 				if (delta) history.go(delta);
+				// IMM-3191: SvelteKit's navigation object does not expose replaceState or noScroll, so a re-issued move
+				// goes with the defaults.
 				else await goto(to);
 			})
 			.finally(() => (leaving = false));

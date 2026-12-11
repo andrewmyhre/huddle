@@ -543,8 +543,11 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 		beforeEach(() => {
 			page.url = here;
 			gotoMock.mockImplementation(async () => void order.push('goto'));
+			// jsdom has no confirm: declined unless a test says otherwise (IMM-3191).
+			vi.stubGlobal('confirm', vi.fn(() => false));
 		});
 		afterEach(() => {
+			vi.unstubAllGlobals();
 			delete page.url;
 			gotoMock.mockReset();
 		});
@@ -595,6 +598,84 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			expect(n.cancel).toHaveBeenCalled();
 			const why = await screen.findByText(/Give “!!” a name with a letter or a digit/, { selector: '[role="alert"]' });
 			expect(why.closest('header')).toBeTruthy();
+			expect(gotoMock).not.toHaveBeenCalled();
+		});
+
+		it('asks to leave anyway when saving is paused: yes goes without saving (IMM-3191)', async () => {
+			setup();
+			const ask = vi.fn((_message: string) => true);
+			vi.stubGlobal('confirm', ask);
+			render(Page);
+			await addForEach();
+			await renameFirst('!!');
+			guard()(nav(back));
+			await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+			expect(ask.mock.calls[0][0]).toMatch(/Give “!!” a name.* Leave anyway and lose these edits\?$/);
+			expect(order).not.toContain('step patch');
+			const again = nav(back);
+			guard()(again);
+			expect(again.cancel).not.toHaveBeenCalled();
+		});
+
+		it('stays with the reason when leaving anyway is declined (IMM-3191)', async () => {
+			setup();
+			const ask = vi.fn((_message: string) => false);
+			vi.stubGlobal('confirm', ask);
+			render(Page);
+			await addForEach();
+			await renameFirst('!!');
+			guard()(nav(back));
+			await screen.findByText(/Give “!!” a name with a letter or a digit/, { selector: '[role="alert"]' });
+			expect(ask).toHaveBeenCalled();
+			expect(gotoMock).not.toHaveBeenCalled();
+		});
+
+		/** Every write of a step edits the title again while it is being written, `times` times (IMM-3191). */
+		function editDuringSaves(times: number) {
+			const make = stepsMock.getMockImplementation()!;
+			let n = 0;
+			let name = 'Find them';
+			stepsMock.mockImplementation((org, id) => {
+				const reg = make(org, id) as WorkflowStepsRegistry;
+				if (id !== flow.id) return reg;
+				const patch = reg.patch;
+				return {
+					...reg,
+					patch: (async (...a: Parameters<typeof patch>) => {
+						if (n++ < times) {
+							const next = `${name} ${n}`;
+							await fireEvent.click(screen.getByRole('button', { name: `Edit title: ${name}` }));
+							const input = screen.getByRole('textbox', { name: 'Step title' });
+							await fireEvent.input(input, { target: { value: next } });
+							await fireEvent.keyDown(input, { key: 'Enter' });
+							name = next;
+						}
+						return patch(...a);
+					}) as typeof patch
+				};
+			});
+		}
+
+		it('saves again once when an edit lands while saving, then moves (IMM-3191)', async () => {
+			setup();
+			editDuringSaves(1);
+			render(Page);
+			await renameFirst('Find them');
+			guard()(nav(back));
+			await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+			expect(order.filter((o) => o === 'step patch').length).toBe(2);
+		});
+
+		it('says so when edits keep landing while saving (IMM-3191)', async () => {
+			setup();
+			editDuringSaves(5);
+			const ask = vi.fn((_message: string) => false);
+			vi.stubGlobal('confirm', ask);
+			render(Page);
+			await renameFirst('Find them');
+			guard()(nav(back));
+			await screen.findByText(/You edited while saving; try again\./, { selector: '[role="alert"]' });
+			expect(ask.mock.calls[0][0]).toMatch(/^You edited while saving; try again\. Leave anyway/);
 			expect(gotoMock).not.toHaveBeenCalled();
 		});
 
