@@ -15,10 +15,10 @@
 	import RunDialog from '$lib/components/workflowEditor/RunDialog.svelte';
 	import RunBar from '$lib/components/workflowEditor/RunBar.svelte';
 	import RunStepMenu, { type GateAnswer } from '$lib/components/workflowEditor/RunStepMenu.svelte';
+	import StreamPanel from '$lib/components/workflowEditor/StreamPanel.svelte';
 	import type { GraphRun } from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import { RUN_STATUS_LABEL, runGraph, type CardRun } from '$lib/components/workflowEditor/runGraph';
 	import { projectWorkflowsHref } from '$lib/routing';
-	import { sessionHref } from '$lib/sessions';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
 	import type { ProjectWorkflow, WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
@@ -62,6 +62,9 @@
 	 * IMM-3213: a started run is shown on the graph (run mode): the graph and the inputs are locked (no edits, no undo or
 	 * redo), the run bar replaces that line, each card shows its step's state with a hover menu (a waiting gate is
 	 * answered there), and Back to editing leaves run mode while a live run carries on (Stop still stops it).
+	 * IMM-3214: "Open agent stream" in that menu opens the step's session in a popout over the graph (StreamPanel; a
+	 * full-screen sheet on a phone), read-only with a link to Sessions. It stays open across Back to editing and Show
+	 * run, switches when another step's stream is opened, and closes on Close, Esc or loading another workflow.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -155,6 +158,13 @@
 	/** IMM-3213: the gates whose answers are being sent, by execution id, and each gate's last failure. */
 	let gateBusy = $state<Record<string, boolean>>({});
 	let gateErrors = $state<Record<string, string>>({});
+	/**
+	 * IMM-3214: the agent stream open in the popout: the session, the editor id of its step (for the card's highlight,
+	 * when the editor has it), the name shown, the run's project, and what had focus when it opened (focus goes back there).
+	 */
+	let stream = $state<{ sessionID: string; stepID?: string; name: string; project: RunnableProject; opener: HTMLElement | null } | null>(null);
+	/** IMM-3214: the organization's slug, which the session's reads send. */
+	let orgSlug = $state('');
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
 		const mine = ++loads;
@@ -187,6 +197,8 @@
 		runTarget = null;
 		askStop = false;
 		stopError = '';
+		// IMM-3214: another workflow's editor does not keep this one's agent stream.
+		stream = null;
 		// IMM-3191: only a workflow id; anything else gets no link back.
 		parent = parentID && isUUID(parentID) ? { href: `/orgs/${orgRef}/workflows/${parentID}/editor`, name: null } : null;
 		try {
@@ -201,6 +213,7 @@
 			const linksApi = workflowLinksRegistry(org.id, workflowID);
 			const groupsApi = workflowGroupsRegistry(org.id, workflowID);
 			orgId = org.id;
+			orgSlug = org.slug;
 			workflowsApi = workflowsRegistry(org.id);
 			// IMM-3190: a failed groups read loads read-only, not an error: without the groups a save cannot tell them apart.
 			const [workflow, steps, graph, groups] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list().catch(() => null)]);
@@ -607,7 +620,7 @@
 	const shownRun = $derived(runMode && run.current ? runGraph(flow, (id) => ids.steps.get(id), run.current.detail) : null);
 	/** IMM-3213: a run's page (the run itself, or a for-each item's child run) in the project it runs in. */
 	const runHref = (project: RunnableProject) => (runID: string) => projectWorkflowsHref(project, { run: runID });
-	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project) } : undefined);
+	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID } : undefined);
 
 	/** IMM-3213: a step's gate, waiting or just answered (a failure stays shown). */
 	function gateOf(card: CardRun): GateAnswer | undefined {
@@ -636,13 +649,26 @@
 	}
 
 	/**
-	 * IMM-3213: "Open agent stream" in a step's hover menu: the execution, its session and the run's project. IMM-3214
-	 * replaces this with the agent-stream popout; for now it opens the session's page in a new tab.
+	 * IMM-3213: "Open agent stream" in a step's hover menu: the execution, its session and the run's project. IMM-3214:
+	 * opens it in the popout, or switches the open popout to it.
 	 */
 	function openStream(execution: WorkflowRunStep, sessionID: string, project: RunnableProject) {
-		void execution;
-		void project;
-		window.open(sessionHref(sessionID), '_blank', 'noopener');
+		const stepID = [...ids.steps].find(([, serverID]) => serverID === execution.step_id)?.[0];
+		const title = stepID ? flow.rows.flatMap((r) => r.steps).find((s) => s.id === stepID)?.title : undefined;
+		const active = document.activeElement;
+		// A switch keeps the first opener: focus goes back to where the person was before the popout.
+		const opener = stream?.opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+		stream = { sessionID, stepID, name: title || execution.step_name || UNTITLED, project, opener };
+	}
+
+	/** IMM-3214: closes the popout; focus goes back to its opener, or to the card's run badge when the opener is gone (a hover menu). */
+	function closeStream() {
+		const open = stream;
+		if (!open) return;
+		const badge = document.querySelector<HTMLElement>('[data-streaming] .run-badge');
+		stream = null;
+		const back = open.opener?.isConnected ? open.opener : badge;
+		back?.focus({ preventScroll: true });
 	}
 
 	/** IMM-3212: the edits reach the server before the run starts; null once they have, else why not. */
@@ -804,6 +830,10 @@
 				{/if}
 				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} />
 			</div>
+			{#if stream}
+				<!-- IMM-3214: the step's agent stream, over the graph's bottom-right corner (a full-screen sheet on a phone). -->
+				<StreamPanel sessionID={stream.sessionID} stepName={stream.name} project={stream.project} organization={stream.project.organization_slug || orgSlug || view.orgRef} phone={narrow.current} onclose={closeStream} />
+			{/if}
 		{/if}
 	</div>
 </div>

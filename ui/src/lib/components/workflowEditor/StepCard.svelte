@@ -48,7 +48,8 @@
 		readonly = false,
 		run,
 		now = 0,
-		runMenu
+		runMenu,
+		streaming = false
 	}: {
 		step: StepNode;
 		/** IMM-3201: `unnamed` marks an output added and not yet named, or its undoing (one undo entry with its name). */
@@ -68,6 +69,8 @@
 		now?: number;
 		/** IMM-3213: the hover menu's content in run mode, for this step and its state. */
 		runMenu?: Snippet<[StepNode, CardRun]>;
+		/** IMM-3214: this step's agent stream is open in the popout: the card is highlighted. */
+		streaming?: boolean;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -355,7 +358,7 @@
 	onfocusout={runMenu ? focusOut : undefined}
 	onkeydown={runMenu ? runKey : undefined}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
+<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} class:streaming={streaming && run !== undefined} data-streaming={streaming && run !== undefined ? '' : undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
 	{#if run}
 		<!-- IMM-3213: the step's state in the run; a button, so a keyboard reaches the run menu too. -->
 		<button
@@ -865,6 +868,12 @@
 
 	.suggestions code {
 		color: var(--ink-dim);
+	}
+
+	/* IMM-3214: the card whose agent stream is open in the popout: a subtle ring outside its own border. */
+	.card.streaming {
+		outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+		outline-offset: 3px;
 	}
 
 	/* IMM-3213: run mode. The card takes its state's tone down its left edge; the badge sits in its top-right corner. */
