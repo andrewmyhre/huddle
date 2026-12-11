@@ -4,7 +4,7 @@ import Page from './+page.svelte';
 import pageSource from './+page.svelte?raw';
 import graphSource from '$lib/components/workflowEditor/FlowGraph.svelte?raw';
 import { beforeNavigate, goto } from '$app/navigation';
-import { ApiError, getMe, listOrganizations, listProjects, type Me, type Project } from '$lib/api';
+import { ApiError, getMe, getSession, listOrganizations, listProjects, listRequests, listSessionEvents, listSessionPage, type Me, type Project, type Session } from '$lib/api';
 import { workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -20,7 +20,8 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	// IMM-3212: the Run button's projects: none unless a test gives some.
-	return { ...actual, listOrganizations: vi.fn(), getMe: vi.fn(async () => null), listProjects: vi.fn(async () => []) };
+	// IMM-3214: the agent stream popout's session reads, stubbed per test.
+	return { ...actual, listOrganizations: vi.fn(), getMe: vi.fn(async () => null), listProjects: vi.fn(async () => []), getSession: vi.fn(), listSessionEvents: vi.fn(), listSessionPage: vi.fn(), listRequests: vi.fn() };
 });
 vi.mock('$lib/api/workflows', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
@@ -2486,15 +2487,12 @@ describe('workflow editor page: the run on the graph (IMM-3213)', () => {
 		expect(bar().textContent).toContain('Run running');
 		expect(within(bar()).queryByRole('note')).toBeNull();
 
-		// The hover menu: its state, its output, and the agent stream (IMM-3214 hook: for now the session page in a new tab).
-		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		// The hover menu: its state, its output, and the agent stream (IMM-3214: opened in the popout, tested below).
 		await fireEvent.pointerEnter(cardOf('Plan').parentElement!, { pointerType: 'mouse' });
 		const menu = screen.getByRole('region', { name: 'Run details for Plan' });
 		expect(within(menu).getByTestId('run-step-state').textContent).toBe('Done');
 		expect(within(menu).getByTestId('run-step-output').textContent).toContain('"plan": "done"');
-		await fireEvent.click(within(menu).getByRole('button', { name: 'Open agent stream' }));
-		expect(open).toHaveBeenCalledWith('/?session=sess-1', '_blank', 'noopener');
-		open.mockRestore();
+		expect(within(menu).getByRole('button', { name: 'Open agent stream' })).toBeTruthy();
 
 		server.advanceRun(id, { status: 'failed', steps: [exec('x0', ids[0], 0, 'finished'), exec('x1', ids[1], 1, 'failed', { error: 'boom' })] as never });
 		await waitFor(() => expect(cardOf('Review').dataset.runState).toBe('failed'), { timeout: 5000 });
@@ -2591,4 +2589,152 @@ describe('workflow editor page: the run on the graph (IMM-3213)', () => {
 			expect(within(screen.getByRole('region', { name: 'Run details for Plan' })).queryByRole('button', { name: 'Approve' })).toBeNull();
 		}, 10000);
 	});
+});
+
+describe('workflow editor page: the agent stream popout (IMM-3214)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const me = { roles: [{ role: 'Contributor', domain: research.id }] } as unknown as Me;
+
+	/** EventSource, faked as the session tests do: each opened stream, and whether it was closed. */
+	class FakeES {
+		static all: FakeES[] = [];
+		closed = false;
+		constructor(public url: string) {
+			FakeES.all.push(this);
+		}
+		addEventListener() {}
+		close() {
+			this.closed = true;
+		}
+	}
+	const openStreams = () => FakeES.all.filter((e) => !e.closed);
+	const sessionOf = (id: string) => ({ session: { id, title: id, status: 'running', provider_name: 'P', model: 'm', updated_at: '2026-01-01T00:00:00Z' } as unknown as Session, messages: [], view: { roots: [] } }) as never;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		vi.mocked(getMe).mockResolvedValue(me);
+		vi.mocked(listProjects).mockResolvedValue([research]);
+		FakeES.all = [];
+		vi.stubGlobal('EventSource', FakeES);
+		vi.mocked(getSession).mockImplementation(async (_c, _p, id) => sessionOf(id));
+		vi.mocked(listSessionEvents).mockResolvedValue({ events: [], next_after_seq: 0 } as never);
+		vi.mocked(listSessionPage).mockResolvedValue({ sessions: [] } as never);
+		vi.mocked(listRequests).mockResolvedValue({ requests: [] } as never);
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const bar = () => screen.getByTestId('editor-run-bar');
+	const cardOf = (title: string) => screen.getAllByTestId('step-card').find((c) => c.textContent?.includes(title))!;
+	const panel = () => screen.queryByTestId('stream-panel');
+	const exec = (id: string, stepID: string, seq: number, status: string, extra: object = {}) => ({ id, seq, step_id: stepID, step_name: stepID, step_kind: 'prompt', status, answer: '', error: '', branch: '', created_at: '', ...extra });
+
+	/** Plan and Review, run in Research; both steps have run with a session each. */
+	async function running() {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' }), step('b', 'Review', 1, { prompt: 'Check it' })], [link('l1', 'a', 'b')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		vi.mocked(workflowRunsRegistry).mockReturnValue(server.runs);
+		const view = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Run workflow' }));
+		await fireEvent.input(await within(await screen.findByRole('alertdialog')).findByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		const ids = server.state().steps.map((s) => s.id);
+		server.advanceRun(server.runIds()[0], { status: 'running', steps: [exec('x0', ids[0], 0, 'finished', { session_id: 'sess-1' }), exec('x1', ids[1], 1, 'running', { session_id: 'sess-2', started_at: new Date().toISOString() })] as never });
+		await waitFor(() => expect(cardOf('Review').dataset.runState).toBe('running'), { timeout: 5000 });
+		return view;
+	}
+
+	async function openFrom(title: string) {
+		await fireEvent.pointerEnter(cardOf(title).parentElement!, { pointerType: 'mouse' });
+		const button = within(screen.getByRole('region', { name: `Run details for ${title}` })).getByRole('button', { name: 'Open agent stream' });
+		button.focus();
+		await fireEvent.click(button);
+		return button;
+	}
+
+	it('opens over the graph, switches to another step, stays across Back to editing and Show run, and closes', async () => {
+		await running();
+		const opener = await openFrom('Plan');
+		expect(panel()!.dataset.sessionId).toBe('sess-1');
+		expect(within(panel()!).getByRole('heading', { name: /Plan/ })).toBeTruthy();
+		expect(within(panel()!).getByRole('link', { name: 'Open in Sessions' }).getAttribute('href')).toBe('/?session=sess-1');
+		expect(screen.getByTestId('workflow-graph').contains(panel())).toBe(false);
+		expect(vi.mocked(getSession)).toHaveBeenCalledWith(expect.anything(), research.id, 'sess-1', expect.anything());
+		await waitFor(() => expect(openStreams()).toHaveLength(1));
+		await waitFor(() => expect(panel()!.contains(document.activeElement)).toBe(true));
+		// The card whose stream is open is highlighted.
+		expect(cardOf('Plan').hasAttribute('data-streaming')).toBe(true);
+		expect(cardOf('Review').hasAttribute('data-streaming')).toBe(false);
+
+		// Another step's stream switches the panel: one panel, one stream, the highlight moves.
+		await fireEvent.pointerLeave(cardOf('Plan').parentElement!, { pointerType: 'mouse' });
+		await openFrom('Review');
+		expect(screen.getAllByTestId('stream-panel')).toHaveLength(1);
+		expect(panel()!.dataset.sessionId).toBe('sess-2');
+		expect(FakeES.all[0].closed).toBe(true);
+		await waitFor(() => expect(openStreams()).toHaveLength(1));
+		expect(openStreams()[0].url).toContain('/sessions/sess-2/');
+		expect(cardOf('Review').hasAttribute('data-streaming')).toBe(true);
+		expect(cardOf('Plan').hasAttribute('data-streaming')).toBe(false);
+
+		// Back to editing and Show run keep it open.
+		await fireEvent.click(within(bar()).getByRole('button', { name: 'Back to editing' }));
+		expect(panel()!.dataset.sessionId).toBe('sess-2');
+		await fireEvent.click(within(screen.getByTestId('editor-run-line')).getByRole('button', { name: 'Show run' }));
+		expect(panel()!.dataset.sessionId).toBe('sess-2');
+		expect(cardOf('Review').hasAttribute('data-streaming')).toBe(true);
+
+		// Close: gone, its stream closed, focus back to where it was opened from (the first opener, or its card's badge).
+		await fireEvent.click(within(panel()!).getByRole('button', { name: 'Close' }));
+		expect(panel()).toBeNull();
+		expect(openStreams()).toHaveLength(0);
+		expect(cardOf('Review').hasAttribute('data-streaming')).toBe(false);
+		const back = document.activeElement as HTMLElement;
+		expect(back === opener || back.classList.contains('run-badge')).toBe(true);
+	}, 20000);
+
+	it('Esc inside the panel closes it and focus goes back', async () => {
+		await running();
+		const opener = await openFrom('Plan');
+		await waitFor(() => expect(panel()!.contains(document.activeElement)).toBe(true));
+		await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+		expect(panel()).toBeNull();
+		const back = document.activeElement as HTMLElement;
+		expect(back === opener || (back.classList.contains('run-badge') && cardOf('Plan').contains(back))).toBe(true);
+	}, 15000);
+
+	it('leaving the editor tears it down', async () => {
+		const { unmount } = await running();
+		await openFrom('Plan');
+		await waitFor(() => expect(openStreams()).toHaveLength(1));
+		unmount();
+		expect(openStreams()).toHaveLength(0);
+	}, 15000);
+
+	it('on a phone it is a full-screen sheet with Close', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		narrow.current = true;
+		try {
+			await running();
+			// A phone taps the card's run badge for its menu (a sheet); its Open agent stream opens the popout.
+			await fireEvent.click(within(cardOf('Plan')).getByTestId('run-badge'));
+			await fireEvent.click(await screen.findByRole('button', { name: 'Open agent stream' }));
+			const sheet = panel()!;
+			expect(sheet.classList.contains('sheet')).toBe(true);
+			expect(sheet.getAttribute('aria-modal')).toBe('true');
+			expect(within(sheet).queryByRole('button', { name: /Resize/ })).toBeNull();
+			await fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+			expect(panel()).toBeNull();
+		} finally {
+			narrow.current = false;
+		}
+	}, 15000);
 });
