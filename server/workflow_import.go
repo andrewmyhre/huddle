@@ -412,6 +412,24 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 	return plan, nil, nil
 }
 
+// checkImportSchemas refuses an import whose prompt step would send a reply
+// schema a run cannot (IMM-3198), as create and PATCH do with checkStepSchema:
+// the 422 names the step and its place in the file.
+func checkImportSchemas(ctx context.Context, plan *importPlan) error {
+	for i, st := range plan.Steps {
+		err := checkStepSchema(ctx, st.In.Kind, schemaAnswers(st.In.Answers), st.In.OutputFields)
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return huma.Error422UnprocessableEntity("step "+quote(st.In.Name)+": "+err.Error()+"; nothing was imported",
+			&huma.ErrorDetail{Location: fmt.Sprintf("body.steps[%d].output_fields", i), Message: err.Error()})
+	}
+	return nil
+}
+
 // Import is POST .../workflows/import.
 func (a *WorkflowAPI) Import(ctx context.Context, in *ImportWorkflowInput) (*WorkflowOutput, error) {
 	actor, err := workflowActor(ctx, "import workflows")
@@ -447,6 +465,9 @@ func (a *WorkflowAPI) Import(ctx context.Context, in *ImportWorkflowInput) (*Wor
 		}
 		if len(probs) > 0 {
 			return nil, importProblems(probs)
+		}
+		if err := checkImportSchemas(ctx, plan); err != nil {
+			return nil, err
 		}
 		w, err := a.store.Import(ctx, *plan)
 		if errors.Is(err, errStepNameTaken) {
