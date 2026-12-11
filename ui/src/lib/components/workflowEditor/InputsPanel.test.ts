@@ -7,9 +7,9 @@ import { MAX_INPUTS, type InputDraft } from './inputs';
 const input = (id: string, name: string, extra: Partial<InputDraft> = {}): InputDraft => ({ id, name, label: name ? name[0].toUpperCase() + name.slice(1).replace(/_/g, ' ') : '', required: true, description: '', ...extra });
 
 /** Renders the panel with a parent that keeps what it changes, as the editor page does. */
-function live(inputs: InputDraft[], extra: { used?: Set<string>; readonly?: boolean; collapsible?: boolean; placeholders?: Set<string> } = {}) {
+function live(inputs: InputDraft[], extra: { used?: Set<string>; readonly?: boolean; startCollapsed?: boolean; placeholders?: Set<string> } = {}) {
 	const onchange = vi.fn();
-	const props = () => ({ inputs, used: extra.used ?? new Set(inputs.map((i) => i.name)), onchange, readonly: extra.readonly, collapsible: extra.collapsible, placeholders: extra.placeholders });
+	const props = () => ({ inputs, used: extra.used ?? new Set(inputs.map((i) => i.name)), onchange, readonly: extra.readonly, startCollapsed: extra.startCollapsed, placeholders: extra.placeholders });
 	const view = render(InputsPanel, props());
 	onchange.mockImplementation((next: InputDraft[]) => {
 		inputs = next;
@@ -39,7 +39,8 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(last[1]).toBeUndefined();
 		expect(last[2]).toBeUndefined();
 		expect(rows()[0].textContent).toContain('customer_name');
-		expect(rows()[0].textContent).toContain('Customer name');
+		// IMM-3209: the name is the only identifier shown; the label is not.
+		expect(rows()[0].textContent).not.toContain('Customer name');
 	});
 
 	it('drops a new input left unnamed', async () => {
@@ -50,7 +51,7 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(onchange.mock.lastCall![2]).toBe('drop');
 	});
 
-	it('renames in place, asking for the prompts to be rewritten; the label follows a default one', async () => {
+	it('renames in place, asking for the prompts to be rewritten; the label is set from the new name (IMM-3209)', async () => {
 		const onchange = live([input('a', 'issue'), input('b', 'repo', { label: 'Repository' })]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: issue' }));
 		const name = screen.getByRole('textbox', { name: 'Input name' });
@@ -61,7 +62,60 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		const repo = screen.getByRole('textbox', { name: 'Input name' });
 		await fireEvent.input(repo, { target: { value: 'source' } });
 		await fireEvent.blur(repo);
-		expect(onchange.mock.lastCall![0][1]).toEqual(input('b', 'source', { label: 'Repository' }));
+		expect(onchange.mock.lastCall![0][1]).toEqual(input('b', 'source', { label: 'Source' }));
+	});
+
+	it('keeps a label set by hand elsewhere until the input is renamed (IMM-3209)', async () => {
+		const onchange = live([input('a', 'repo', { label: 'Repository' })]);
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Required: repo' }));
+		expect(onchange.mock.lastCall![0][0]).toEqual(input('a', 'repo', { label: 'Repository', required: false }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit description of repo' }));
+		const text = screen.getByRole('textbox', { name: 'Input description' });
+		await fireEvent.input(text, { target: { value: 'Which repo' } });
+		await fireEvent.blur(text);
+		expect(onchange.mock.lastCall![0][0].label).toBe('Repository');
+		// Committing the same name is no rename: the label stays.
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: repo' }));
+		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Input name' }), { key: 'Enter' });
+		expect(onchange).toHaveBeenCalledTimes(2);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: repo' }));
+		const name = screen.getByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(name, { target: { value: 'source_repo' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(onchange.mock.lastCall![0][0]).toEqual(input('a', 'source_repo', { label: 'Source repo', required: false, description: 'Which repo' }));
+	});
+
+	it.each([
+		['Customer email', 'customer_email', 'Customer email'],
+		['2nd step', 'v2nd_step', 'V2nd step'],
+		['ünïcode', 'n_code', 'N code'],
+		['done?!', 'done', 'Done'],
+		['  --Ticket ID--  ', 'ticket_id', 'Ticket id']
+	])('sanitizes the name %j as it is committed, to %s (IMM-3209)', async (typed, name, label) => {
+		const onchange = live([input('a', 'issue')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
+		const box = await screen.findByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(box, { target: { value: typed } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(onchange.mock.lastCall![0][1]).toEqual({ id: expect.any(String), name, label, required: true, description: '' });
+		expect(screen.getByRole('button', { name: `Edit input name: ${name}` })).toBeTruthy();
+	});
+
+	it('cancels a name that sanitizes to nothing: a new input is dropped, a named one keeps its name (IMM-3209)', async () => {
+		const onchange = live([input('a', 'issue')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
+		const box = await screen.findByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(box, { target: { value: '?! ' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(onchange.mock.lastCall![0]).toEqual([input('a', 'issue')]);
+		expect(onchange.mock.lastCall![2]).toBe('drop');
+		onchange.mockClear();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: issue' }));
+		const again = screen.getByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(again, { target: { value: '***' } });
+		await fireEvent.keyDown(again, { key: 'Enter' });
+		expect(onchange).not.toHaveBeenCalled();
+		expect(screen.getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
 	});
 
 	it('refuses a name another input has, or the server would, in red with a hidden reason', async () => {
@@ -75,10 +129,12 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(reason.textContent).toBe('Another input is called that');
 		expect(reason.classList.contains('visually-hidden')).toBe(true);
 		expect(source).toMatch(/\.edit\[aria-invalid='true'\] \{[^}]*border-color: var\(--red\);[^}]*color: var\(--red\);/);
-		await fireEvent.input(name, { target: { value: 'Has Caps' } });
+		// IMM-3209: a clash after sanitizing is red too, showing the name as it would be saved.
+		await fireEvent.input(name, { target: { value: 'Repo!' } });
 		expect(name.getAttribute('aria-invalid')).toBe('false');
 		await fireEvent.keyDown(name, { key: 'Enter' });
 		expect(name.getAttribute('aria-invalid')).toBe('true');
+		expect((name as HTMLInputElement).value).toBe('repo');
 		expect(onchange).not.toHaveBeenCalled();
 		// Leaving a refused name keeps the old one.
 		await fireEvent.blur(name);
@@ -104,28 +160,27 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(onchange.mock.lastCall![0].map((i: InputDraft) => i.name)).toEqual(['issue', 'repo']);
 	});
 
-	it('edits the label in place from the toolbar; emptied, it is the name’s again', async () => {
+	it('Required is a checkbox on the row: one change, saved at once (IMM-3209)', async () => {
 		const onchange = live([input('a', 'issue')]);
-		const tools = screen.getByRole('toolbar', { name: 'Input issue' });
-		await fireEvent.click(within(tools).getByRole('button', { name: 'Edit label of issue' }));
-		const label = screen.getByRole('textbox', { name: 'Input label' });
-		await fireEvent.input(label, { target: { value: ' The issue ' } });
-		await fireEvent.keyDown(label, { key: 'Enter' });
-		expect(onchange).toHaveBeenLastCalledWith([input('a', 'issue', { label: 'The issue' })]);
-		await fireEvent.click(within(tools).getByRole('button', { name: 'Edit label of issue' }));
-		const again = screen.getByRole('textbox', { name: 'Input label' });
-		await fireEvent.input(again, { target: { value: '  ' } });
-		await fireEvent.blur(again);
-		expect(onchange).toHaveBeenLastCalledWith([input('a', 'issue', { label: 'Issue' })]);
+		const required = screen.getByRole('checkbox', { name: 'Required: issue' }) as HTMLInputElement;
+		expect(required.checked).toBe(true);
+		await fireEvent.click(required);
+		expect(onchange).toHaveBeenCalledTimes(1);
+		expect(onchange).toHaveBeenLastCalledWith([input('a', 'issue', { required: false })]);
+		expect((screen.getByRole('checkbox', { name: 'Required: issue' }) as HTMLInputElement).checked).toBe(false);
+		// No Label / Required / Description toolbar any more.
+		expect(screen.queryByRole('toolbar')).toBeNull();
+		expect(screen.queryByRole('button', { name: /Edit label/ })).toBeNull();
 	});
 
-	it('toggles Required', async () => {
-		const onchange = live([input('a', 'issue')]);
-		const required = screen.getByRole('button', { name: 'Required: issue' });
-		expect(required.getAttribute('aria-pressed')).toBe('true');
-		await fireEvent.click(required);
-		expect(onchange).toHaveBeenLastCalledWith([input('a', 'issue', { required: false })]);
-		expect(screen.getByRole('button', { name: 'Required: issue' }).getAttribute('aria-pressed')).toBe('false');
+	it('shows a muted placeholder for an empty description and the description itself when set (IMM-3209)', () => {
+		live([input('a', 'issue'), input('b', 'repo', { description: 'Which repo' })]);
+		const empty = screen.getByRole('button', { name: 'Edit description of issue' });
+		expect(empty.textContent).toBe('Add a description');
+		expect(empty.classList.contains('unset')).toBe(true);
+		const set = screen.getByRole('button', { name: 'Edit description of repo' });
+		expect(set.textContent).toBe('Which repo');
+		expect(set.classList.contains('unset')).toBe(false);
 	});
 
 	it('edits a multi-line description: Enter adds a line, Ctrl+Enter saves, Escape cancels', async () => {
@@ -143,6 +198,7 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		await fireEvent.input(again, { target: { value: 'Gone' } });
 		await fireEvent.keyDown(again, { key: 'Escape' });
 		expect(onchange).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole('button', { name: 'Edit description of issue' }).textContent).toBe('Line one\nLine two');
 	});
 
 	it('removes an input', async () => {
@@ -160,9 +216,9 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(within(repo).getByRole('button', { name: 'Remove input repo' })).toBeTruthy();
 	});
 
-	it('keeps the toolbar open once tapped, until a press lands outside', async () => {
+	it('shows remove on hover, focus or a tap, kept until a press lands outside', async () => {
 		live([input('a', 'issue')]);
-		expect(source).toMatch(/\.input:hover \.tools,\s*\.input:focus-within \.tools \{[^}]*opacity: 1;/);
+		expect(source).toMatch(/\.input\.selected \.remove,\s*\.input:hover \.remove,\s*\.input:focus-within \.remove \{[^}]*opacity: 1;[^}]*pointer-events: auto;/);
 		const row = rows()[0];
 		await fireEvent.pointerDown(row);
 		expect(row.classList.contains('selected')).toBe(true);
@@ -180,21 +236,36 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(screen.getByText(`A workflow takes at most ${MAX_INPUTS} inputs.`)).toBeTruthy();
 	});
 
-	it('collapses to a rail and remembers it in this browser', async () => {
-		live([input('a', 'issue')]);
+	it('collapses to one line per input name and remembers it in this browser (IMM-3209)', async () => {
+		live([input('a', 'issue', { description: 'Which issue' }), input('b', 'repo')], { used: new Set(['issue']) });
 		await fireEvent.click(screen.getByRole('button', { name: 'Collapse inputs' }));
-		expect(rows()).toHaveLength(0);
+		expect(rows().map((r) => r.textContent)).toEqual(['issue', 'repo']);
+		expect(rows()[1].classList.contains('unused')).toBe(true);
+		// Collapsed: names only, nothing to edit.
+		const panel = screen.getByRole('complementary', { name: 'Inputs' });
+		expect(panel.textContent).not.toContain('Which issue');
+		expect(within(panel).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Expand inputs (2)']);
+		expect(within(panel).queryByRole('checkbox')).toBeNull();
 		expect(localStorage.getItem(COLLAPSED_KEY)).toBe('1');
 		cleanup();
 		live([input('a', 'issue')]);
-		const rail = screen.getByRole('button', { name: 'Show inputs (1)' });
-		expect(rail.getAttribute('aria-expanded')).toBe('false');
-		await fireEvent.click(rail);
-		expect(rows()).toHaveLength(1);
+		const expand = screen.getByRole('button', { name: 'Expand inputs (1)' });
+		expect(expand.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(expand);
+		expect(screen.getByRole('button', { name: 'Collapse inputs' }).getAttribute('aria-expanded')).toBe('true');
+		expect(screen.getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
 		expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull();
 	});
 
-	it('starts open when the browser blocks site storage, and still collapses', async () => {
+	it('adding an input expands the panel and starts naming it', async () => {
+		live([input('a', 'issue')], { startCollapsed: true });
+		expect(screen.queryByRole('button', { name: 'Add an input' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand inputs (1)' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an input' }));
+		expect(await screen.findByRole('textbox', { name: 'Input name' })).toBeTruthy();
+	});
+
+	it('starts expanded when the browser blocks site storage, and still collapses', async () => {
 		const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
 			throw new Error('blocked');
 		});
@@ -203,20 +274,20 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		});
 		try {
 			live([input('a', 'issue')]);
-			expect(rows()).toHaveLength(1);
+			expect(screen.getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
 			await fireEvent.click(screen.getByRole('button', { name: 'Collapse inputs' }));
-			expect(rows()).toHaveLength(0);
+			expect(screen.queryByRole('button', { name: 'Edit input name: issue' })).toBeNull();
+			expect(screen.getByRole('button', { name: 'Expand inputs (1)' })).toBeTruthy();
 		} finally {
 			spy.mockRestore();
 			set.mockRestore();
 		}
 	});
 
-	it('has no collapse as a sheet', () => {
-		localStorage.setItem(COLLAPSED_KEY, '1');
-		live([input('a', 'issue')], { collapsible: false });
-		expect(rows()).toHaveLength(1);
-		expect(screen.queryByRole('button', { name: 'Collapse inputs' })).toBeNull();
+	it('starts collapsed when asked (a phone), whatever this browser remembers (IMM-3209)', () => {
+		live([input('a', 'issue')], { startCollapsed: true });
+		expect(rows().map((r) => r.textContent)).toEqual(['issue']);
+		expect(screen.getByRole('button', { name: 'Expand inputs (1)' })).toBeTruthy();
 	});
 
 	it('read-only shows the inputs with nothing to edit', async () => {
@@ -225,7 +296,9 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(rows().map((r) => r.textContent)).toEqual([expect.stringContaining('issue'), expect.stringContaining('unused')]);
 		expect(panel.textContent).toContain('Which issue');
 		expect(within(panel).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Collapse inputs']);
-		expect(screen.queryByRole('toolbar')).toBeNull();
+		expect(within(panel).queryByRole('checkbox')).toBeNull();
+		expect(panel.textContent).toContain('required');
+		expect(panel.textContent).not.toContain('Add a description');
 		await fireEvent.click(screen.getByText('issue'));
 		expect(screen.queryByRole('textbox')).toBeNull();
 	});
