@@ -3,8 +3,11 @@
 	import type { CardRun, RunGraph } from './runGraph';
 	import type { StepNode as Step } from './flow';
 
-	/** IMM-3213: a run shown on the graph: each card's and container's state, the time now, and a step's hover menu. */
-	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun]> };
+	/**
+	 * IMM-3213: a run shown on the graph: each card's and container's state, the time now, a step's hover menu, and the
+	 * link to a run (a for-each item's child run that needs an answer).
+	 */
+	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun]>; runHref?: (runID: string) => string };
 </script>
 
 <script lang="ts">
@@ -70,7 +73,7 @@
 	 *
 	 * IMM-3213: with `run` (run mode, read-only) each card shows its step's state in the run and a hover menu, and a
 	 * container a pill on its top-right edge: a parallel group's branches done with its join's state, a for-each's
-	 * items done, a Repeat's round.
+	 * items done (and a link to an item's child run that needs an answer), a Repeat's round in its latest step's state.
 	 */
 	let {
 		flow,
@@ -270,10 +273,10 @@
 					</span>
 				{:else if rowRun.kind === 'foreach' && rowRun.card}
 					<span class="frame-run" data-run-state={rowRun.card.state} data-testid="frame-run" title={rowRun.items ? itemsProgress(rowRun.items) : undefined}>
-						{#if rowRun.items && rowRun.items.total > 0}{rowRun.items.finished} of {rowRun.items.total} items done{#if rowRun.items.failed > 0}<span class="frame-sep" aria-hidden="true">·</span>{rowRun.items.failed} failed{/if}{:else}{rowRun.card.label}{/if}
+						{#if rowRun.items && rowRun.items.total > 0}{rowRun.items.finished} of {rowRun.items.total} items done{#if rowRun.items.failed > 0}<span class="frame-sep" aria-hidden="true">·</span>{rowRun.items.failed} failed{/if}{:else}{rowRun.card.label}{/if}{#if rowRun.waiting}<span class="frame-sep" aria-hidden="true">·</span>{#if run?.runHref}<a class="frame-link" href={run.runHref(rowRun.waiting.runID)} data-testid="frame-run-waiting">Item {rowRun.waiting.index + 1} needs an answer</a>{:else}<span data-testid="frame-run-waiting">Item {rowRun.waiting.index + 1} needs an answer</span>{/if}{/if}
 					</span>
 				{:else if rowRun.kind === 'repeat' && rowRun.rounds > 0}
-					<span class="frame-run" data-run-state="running" data-testid="frame-run">Round {rowRun.rounds} of at most {MAX_REPEATS}</span>
+					<span class="frame-run" data-run-state={rowRun.state ?? 'running'} data-testid="frame-run">Round {rowRun.rounds} of at most {MAX_REPEATS}</span>
 				{/if}
 			{/if}
 			{#if fe}
@@ -660,6 +663,17 @@
 
 	.frame-sep {
 		opacity: 0.6;
+	}
+
+	/* A for-each item's child run waiting for an answer: a link to it, in the waiting tone. */
+	.frame-link {
+		color: var(--tone-amber);
+		text-decoration: underline;
+	}
+
+	.frame-link:hover,
+	.frame-link:focus-visible {
+		text-decoration-thickness: 2px;
 	}
 
 	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */

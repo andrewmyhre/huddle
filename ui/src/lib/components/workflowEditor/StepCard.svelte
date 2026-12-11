@@ -34,7 +34,9 @@
 	 * IMM-3213: in run mode (`run` set, the card read-only) the card shows its step's state in the run: a progress ring
 	 * and the time so far while running, a tick when finished, red with an error mark when failed, muted when
 	 * cancelled, a pulse and "Needs answer" while a gate waits, dimmed when not reached; `×n` for a step that ran more
-	 * than once. Hovering or focusing it shows `runMenu` beside it; tapping pins it, and on a phone opens it as a sheet.
+	 * than once. Hovering or focusing it shows `runMenu` beside it (to its left when the right has no room); tapping
+	 * pins it, and on a phone opens it as a sheet, which takes focus while open. Not reached has a dashed outline and its
+	 * own glyph, so it differs from not started.
 	 */
 	let {
 		step,
@@ -181,6 +183,56 @@
 	}
 	$effect(() => () => clearTimeout(leaveTimer));
 
+	/**
+	 * A press selects the card, except on the run badge (IMM-3213): its click toggles the menu, so a press that selected
+	 * first would have the click close what it just opened. The press still reaches the window, closing other cards.
+	 */
+	function press(e: PointerEvent) {
+		if (e.target instanceof Element && e.target.closest('.run-badge')) return;
+		selected = true;
+	}
+
+	// IMM-3213: the phone sheet takes focus on its Close button when it opens, and gives it back to the badge when it
+	// closes (unless focus has since moved somewhere else on purpose).
+	let badge: HTMLButtonElement | undefined = $state();
+	let sheetEl: HTMLDivElement | undefined = $state();
+	let closeButton: HTMLButtonElement | undefined = $state();
+	$effect(() => {
+		if (!sheet) return;
+		void tick().then(() => closeButton?.focus());
+		return () => {
+			const at = document.activeElement;
+			if (!at || at === document.body || sheetEl?.contains(at)) badge?.focus();
+		};
+	});
+
+	// IMM-3213: the run menu hangs to the right of the card, or to its left when the right has no room for it (the
+	// graph's scroll area, or the window, would clip it).
+	let menuEl: HTMLDivElement | undefined = $state();
+	let menuLeft = $state(false);
+	function clipBounds(el: HTMLElement): { left: number; right: number } {
+		let left = 0;
+		let right = window.innerWidth;
+		for (let p = el.parentElement; p; p = p.parentElement) {
+			if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(p).overflowX)) {
+				const b = p.getBoundingClientRect();
+				left = Math.max(left, b.left);
+				right = Math.min(right, b.right);
+				break;
+			}
+		}
+		return { left, right };
+	}
+	$effect(() => {
+		if (!showMenu || !menuEl || !root) return;
+		const card = root.getBoundingClientRect();
+		const width = menuEl.offsetWidth;
+		const bounds = clipBounds(root);
+		const roomRight = bounds.right - card.right;
+		const roomLeft = card.left - bounds.left;
+		menuLeft = roomRight < width && roomLeft > roomRight;
+	});
+
 	const empty = $derived(step.prompt.trim() === '');
 
 	// IMM-3200: what the prompt may use, from the page; with none (a card on its own), nothing is known.
@@ -296,17 +348,18 @@
 	class="step"
 	class:active={selected || editing !== null || menuOpen}
 	bind:this={root}
-	onpointerdown={() => (selected = true)}
+	onpointerdown={press}
 	onpointerenter={runMenu ? enter : undefined}
 	onpointerleave={runMenu ? leave : undefined}
 	onfocusin={runMenu ? () => (focused = true) : undefined}
 	onfocusout={runMenu ? focusOut : undefined}
 	onkeydown={runMenu ? runKey : undefined}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
+<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
 	{#if run}
 		<!-- IMM-3213: the step's state in the run; a button, so a keyboard reaches the run menu too. -->
 		<button
+			bind:this={badge}
 			type="button"
 			class="run-badge {run.state}"
 			data-testid="run-badge"
@@ -324,6 +377,9 @@
 				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M4 12l8-8" stroke="currentColor" stroke-width="1.6" /></svg>
 			{:else if run.state === 'waiting'}
 				<span class="needs">Needs answer</span>
+			{:else if run.state === 'skipped'}
+				<!-- Not reached: an arrow passing over, unlike not started's dotted ring. -->
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" data-testid="run-glyph-skipped"><path d="M2.5 11a5.5 5.5 0 0 1 10-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M13 4.5V8.5H9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /><path d="M2.5 13.5h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="1.5 2" /></svg>
 			{:else}
 				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2.5" /></svg>
 			{/if}
@@ -432,16 +488,16 @@
 {/if}
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
-	<div class="run-menu" role="region" aria-label="Run details for {step.title || UNTITLED}">
+	<div bind:this={menuEl} class="run-menu" class:left={menuLeft} role="region" aria-label="Run details for {step.title || UNTITLED}">
 		<div class="run-menu-panel">{@render runMenu(step, run)}</div>
 	</div>
 {/if}
 {#if sheet && runMenu && run}
 	<!-- IMM-3213: on a phone a tap opens the same content as a sheet from the bottom. -->
-	<div class="run-sheet" role="dialog" aria-modal="false" aria-label="Run details for {step.title || UNTITLED}">
+	<div bind:this={sheetEl} class="run-sheet" role="dialog" aria-modal="false" aria-label="Run details for {step.title || UNTITLED}">
 		<div class="sheet-bar">
 			<span class="sheet-grip" aria-hidden="true"></span>
-			<button type="button" class="icon" aria-label="Close run details" onclick={() => (selected = false)}>
+			<button bind:this={closeButton} type="button" class="icon" aria-label="Close run details" onclick={() => (selected = false)}>
 				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 			</button>
 		</div>
@@ -855,6 +911,12 @@
 		opacity: 0.55;
 	}
 
+	/* Not reached (the flow went another way), set apart from not started: a dashed outline, fainter still. */
+	.card[data-run-state='skipped'] {
+		border-style: dashed;
+		opacity: 0.45;
+	}
+
 	/* On the card's top edge, as the actions are while editing, so it never covers the title. */
 	.run-badge {
 		position: absolute;
@@ -929,6 +991,14 @@
 		left: 100%;
 		z-index: 20;
 		padding-left: 0.5rem;
+	}
+
+	/* No room on the right: it hangs to the card's left instead. */
+	.run-menu.left {
+		right: 100%;
+		left: auto;
+		padding-right: 0.5rem;
+		padding-left: 0;
 	}
 
 	.run-menu-panel {

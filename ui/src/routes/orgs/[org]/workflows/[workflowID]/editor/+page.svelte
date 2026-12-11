@@ -16,7 +16,8 @@
 	import RunBar from '$lib/components/workflowEditor/RunBar.svelte';
 	import RunStepMenu, { type GateAnswer } from '$lib/components/workflowEditor/RunStepMenu.svelte';
 	import type { GraphRun } from '$lib/components/workflowEditor/FlowGraph.svelte';
-	import { runGraph, type CardRun } from '$lib/components/workflowEditor/runGraph';
+	import { RUN_STATUS_LABEL, runGraph, type CardRun } from '$lib/components/workflowEditor/runGraph';
+	import { projectWorkflowsHref } from '$lib/routing';
 	import { sessionHref } from '$lib/sessions';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
@@ -151,8 +152,8 @@
 	const runMode = $derived(showRun && run.current !== null);
 	/** IMM-3213: the time now, ticking each second while the run is live, for the times so far. */
 	let now = $state(Date.now());
-	/** IMM-3213: the gate whose answer is being sent, by execution id, and each gate's last failure. */
-	let gateBusy = $state<string | null>(null);
+	/** IMM-3213: the gates whose answers are being sent, by execution id, and each gate's last failure. */
+	let gateBusy = $state<Record<string, boolean>>({});
 	let gateErrors = $state<Record<string, string>>({});
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
@@ -180,7 +181,7 @@
 		leaveError = '';
 		run.reset();
 		showRun = false;
-		gateBusy = null;
+		gateBusy = {};
 		gateErrors = {};
 		runProjects = null;
 		runTarget = null;
@@ -581,6 +582,13 @@
 		showRun = true;
 	}
 
+	/** IMM-3213: back to run mode for the run last shown (the status line's Show run). */
+	function showRunAgain() {
+		if (!run.current) return;
+		gateErrors = {};
+		showRun = true;
+	}
+
 	/** IMM-3213: leaves run mode; a live run carries on, read in the background so Stop stays right. */
 	function backToEditing() {
 		showRun = false;
@@ -597,7 +605,9 @@
 
 	/** IMM-3213: the run's state on the graph: each card's and container's, mapped through the editor's server ids. */
 	const shownRun = $derived(runMode && run.current ? runGraph(flow, (id) => ids.steps.get(id), run.current.detail) : null);
-	const graphRun = $derived<GraphRun | undefined>(shownRun ? { graph: shownRun, now, menu: stepMenu } : undefined);
+	/** IMM-3213: a run's page (the run itself, or a for-each item's child run) in the project it runs in. */
+	const runHref = (project: RunnableProject) => (runID: string) => projectWorkflowsHref(project, { run: runID });
+	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project) } : undefined);
 
 	/** IMM-3213: a step's gate, waiting or just answered (a failure stays shown). */
 	function gateOf(card: CardRun): GateAnswer | undefined {
@@ -606,7 +616,7 @@
 		const id = last.id;
 		return {
 			step: (run.current.detail.snapshot?.steps ?? []).find((s) => s.id === card.serverId),
-			busy: gateBusy === id,
+			busy: gateBusy[id] === true,
 			error: gateErrors[id] || null,
 			onanswer: (answerID, comment, output) => void answerGate(id, answerID, comment, output)
 		};
@@ -614,11 +624,14 @@
 
 	/** IMM-3213: sends a gate's answer; a 409 says "Already answered." and the run is read again (EditorRunState.answer). */
 	async function answerGate(executionID: string, answerID: string, comment: string, output: Record<string, unknown>) {
-		if (gateBusy) return;
-		gateBusy = executionID;
+		// One answer per gate at a time; another gate's answer goes on its own.
+		if (gateBusy[executionID]) return;
+		gateBusy = { ...gateBusy, [executionID]: true };
 		gateErrors = { ...gateErrors, [executionID]: '' };
 		const why = await run.answer(executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
-		gateBusy = null;
+		const next = { ...gateBusy };
+		delete next[executionID];
+		gateBusy = next;
 		gateErrors = { ...gateErrors, [executionID]: why ?? '' };
 	}
 
@@ -775,7 +788,20 @@
 		{#if view.kind === 'ready'}
 			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
 			<div class="float" data-testid="editor-panel">
-				{#if view.editable}<div class="float-tools">{@render toolbar()}</div>{/if}
+				{#if view.editable}
+					<div class="float-tools">
+						{@render toolbar()}
+						{#if run.current && !showRun}
+							<!-- IMM-3213: after Back to editing, the run's status stays in view, with the way back to it. -->
+							<div class="run-line" data-testid="editor-run-line" data-run-status={run.current.status}>
+								<span class="run-line-status" role="status">Run {RUN_STATUS_LABEL[run.current.status].toLowerCase()}</span>
+								<a href={projectWorkflowsHref(run.current.project, { run: run.current.id })}>Open run</a>
+								<button type="button" class="run-line-show" onclick={showRunAgain}>Show run</button>
+								{#if run.error}<p class="run-line-error" role="alert">{run.error}</p>{/if}
+							</div>
+						{/if}
+					</div>
+				{/if}
 				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} />
 			</div>
 		{/if}
@@ -880,6 +906,67 @@
 		max-width: 18rem;
 		padding: 0.125rem 0.25rem;
 		border-bottom: 1px solid var(--divider);
+	}
+
+	/* IMM-3213: the run's status under the toolbar after Back to editing. */
+	.run-line {
+		--run-tone: var(--tone-blue);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.625rem;
+		padding: 0.25rem 0.375rem;
+		border-top: 1px solid var(--divider);
+		font-size: var(--text-s);
+	}
+
+	.run-line[data-run-status='finished'] {
+		--run-tone: var(--tone-green);
+	}
+
+	.run-line[data-run-status='failed'] {
+		--run-tone: var(--red);
+	}
+
+	.run-line[data-run-status='waiting'] {
+		--run-tone: var(--tone-amber);
+	}
+
+	.run-line[data-run-status='cancelled'] {
+		--run-tone: var(--ink-dim);
+	}
+
+	.run-line-status {
+		color: var(--run-tone);
+		font-weight: var(--font-semibold);
+	}
+
+	.run-line a {
+		color: var(--accent-text);
+		text-decoration: underline;
+	}
+
+	.run-line-show {
+		min-height: 1.75rem;
+		padding: 0.125rem 0.5rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		color: var(--ink);
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.run-line-show:hover,
+	.run-line-show:focus-visible {
+		background: var(--hover);
+	}
+
+	.run-line-error {
+		flex-basis: 100%;
+		margin: 0;
+		color: var(--red);
+		overflow-wrap: anywhere;
 	}
 
 	.float :global(.inputs-panel) {

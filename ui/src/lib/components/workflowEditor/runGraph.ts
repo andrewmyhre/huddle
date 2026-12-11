@@ -26,8 +26,8 @@ export interface CardRun {
 /** IMM-3213: what a container row shows: a parallel group's branches done and its join, a for-each's items, a Repeat's round. */
 export type RowRun =
 	| { kind: 'parallel'; done: number; total: number; join?: CardRun }
-	| { kind: 'foreach'; card?: CardRun; items?: ItemsView }
-	| { kind: 'repeat'; rounds: number };
+	| { kind: 'foreach'; card?: CardRun; items?: ItemsView; waiting?: { index: number; runID: string } }
+	| { kind: 'repeat'; rounds: number; state?: StepRunState };
 
 export interface RunGraph {
 	/** By editor step id. */
@@ -82,9 +82,14 @@ export function runGraph(flow: Flow, serverOf: (id: string) => string | undefine
 	for (const row of flow.rows) {
 		if (row.forEach) {
 			const card = cards[row.id];
-			rows[row.id] = { kind: 'foreach', card, items: card?.view.items };
+			// The first item whose child run waits for an answer (a gate in it), so the pill can link to that run.
+			const item = card?.view.items?.list.find((i) => i.status === 'waiting' && i.runID);
+			rows[row.id] = { kind: 'foreach', card, items: card?.view.items, waiting: item?.runID ? { index: item.index, runID: item.runID } : undefined };
 		} else if (row.repeat) {
-			rows[row.id] = { kind: 'repeat', rounds: Math.max(0, ...row.steps.map((s) => cards[s.id]?.rounds ?? 0)) };
+			// The round's state is that of the step that ran last (the highest `seq`).
+			const ran = row.steps.map((s) => cards[s.id]).filter((c): c is CardRun => c?.last !== undefined);
+			const latest = ran.reduce<CardRun | undefined>((a, c) => (!a || c.last!.seq > a.last!.seq ? c : a), undefined);
+			rows[row.id] = { kind: 'repeat', rounds: Math.max(0, ...row.steps.map((s) => cards[s.id]?.rounds ?? 0)), state: latest?.state };
 		} else if (row.steps.length > 1 && (row.mode ?? 'parallel') === 'parallel') {
 			rows[row.id] = { kind: 'parallel', done: row.steps.filter((s) => cards[s.id]?.state === 'finished').length, total: row.steps.length, join: cards[joinKey(row.id)] };
 		}
@@ -118,4 +123,21 @@ export function elapsed(from: string | undefined, to: string | undefined, now: n
 	if (Number.isNaN(start)) return '';
 	const end = to ? Date.parse(to) : now;
 	return formatDuration((Number.isNaN(end) ? now : end) - start);
+}
+
+/**
+ * IMM-3213: how long a run has taken: from its start (`started_at` when it has one, else `created_at`) to now while it
+ * is live, or to its end (`finished_at`, else `updated_at`) once ended. Empty for an ended run when a time is missing or
+ * the end is before the start, never a misleading 0s.
+ */
+export function runElapsed(run: { created_at?: string; started_at?: string | null; finished_at?: string | null; updated_at?: string | null }, live: boolean, now: number): string {
+	const from = run.started_at || run.created_at;
+	const to = live ? undefined : run.finished_at || run.updated_at;
+	if (!from || (!live && !to)) return '';
+	const start = Date.parse(from);
+	const end = to ? Date.parse(to) : now;
+	if (Number.isNaN(start) || Number.isNaN(end)) return '';
+	// A live run's clock may lag its start a moment; an ended run that ends before it starts has no honest time.
+	if (end < start) return live ? formatDuration(0) : '';
+	return formatDuration(end - start);
 }

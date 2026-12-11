@@ -2443,6 +2443,37 @@ describe('workflow editor page: the run on the graph (IMM-3213)', () => {
 		expect(screen.getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
 	}, 10000);
 
+	it('after Back to editing keeps a status line under the toolbar: status, Open run, a read error, and Show run back', async () => {
+		const { server, get } = setup();
+		render(Page);
+		await startRun();
+		expect(screen.queryByTestId('editor-run-line')).toBeNull();
+		await fireEvent.click(within(bar()).getByRole('button', { name: 'Back to editing' }));
+		const line = () => screen.getByTestId('editor-run-line');
+		const id = server.runIds()[0];
+		expect(within(line()).getByRole('status').textContent).toMatch(/^Run (pending|running)$/);
+		expect(within(line()).getByRole('link', { name: 'Open run' }).getAttribute('href')).toContain(`run=${id}`);
+		expect(within(line()).queryByRole('alert')).toBeNull();
+
+		// A read that fails says so on the line.
+		get.mockRejectedValueOnce(new ApiError(500, 'GET'));
+		await waitFor(() => expect(within(line()).getByRole('alert').textContent).not.toBe(''), { timeout: 5000 });
+
+		// Show run goes back to run mode: the bar again, the cards in the run, no line.
+		await fireEvent.click(within(line()).getByRole('button', { name: 'Show run' }));
+		expect(within(bar()).getByRole('button', { name: 'Back to editing' })).toBeTruthy();
+		expect(cardOf('Plan').dataset.runState).toBeDefined();
+		expect(screen.queryByTestId('editor-run-line')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
+
+		// An ended run keeps its line after Back to editing too, with its final status.
+		server.setRunStatus(id, 'finished');
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Run workflow' })).toBeTruthy(), { timeout: 5000 });
+		await fireEvent.click(within(bar()).getByRole('button', { name: 'Back to editing' }));
+		expect(within(line()).getByRole('status').textContent).toBe('Run finished');
+		expect(line().dataset.runStatus).toBe('finished');
+	}, 15000);
+
 	it("draws the executions on the cards as the run is polled, then stops reading once it ends, keeping its last state", async () => {
 		const { server, get } = setup();
 		render(Page);
@@ -2514,6 +2545,42 @@ describe('workflow editor page: the run on the graph (IMM-3213)', () => {
 			expect(server.calls.filter((c) => c[0] === 'run-answer')).toEqual([['run-answer', id, 'g1', { answer_id: 'approve', comment: 'ok', output: {} }]]);
 			expect(bar().textContent).toContain('Run running');
 		}, 10000);
+
+		it('sends a second gate’s answer while the first is still in flight, so no click is dropped', async () => {
+			const s = setup();
+			render(Page);
+			await startRun();
+			const id = s.server.runIds()[0];
+			const snap = s.server.state().steps;
+			const answers = [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }];
+			s.server.advanceRun(id, {
+				status: 'waiting',
+				snapshot: { steps: [{ ...snap[0], answers }, { ...snap[1], answers }], links: [] } as never,
+				steps: [exec('g1', snap[0].id, 0, 'waiting', { step_kind: 'approval', request: { message: 'Plan ok?' } }), exec('g2', snap[1].id, 1, 'waiting', { step_kind: 'approval', request: { message: 'Review ok?' } })] as never
+			});
+			await waitFor(() => expect(cardOf('Review').dataset.runState).toBe('waiting'), { timeout: 5000 });
+			// Each answer is held until released.
+			const sent: string[] = [];
+			let release: () => void = () => {};
+			const held = new Promise<void>((r) => (release = r));
+			vi.mocked(workflowRunsRegistry).mockReturnValue({
+				...s.server.runs,
+				get: s.get,
+				answerGate: vi.fn(async (runID: string, executionID: string, body: Parameters<typeof s.server.runs.answerGate>[2]) => {
+					sent.push(executionID);
+					await held;
+					return s.server.runs.answerGate(runID, executionID, body);
+				})
+			});
+			await fireEvent.pointerEnter(cardOf('Plan').parentElement!, { pointerType: 'mouse' });
+			await fireEvent.click(within(screen.getByRole('region', { name: 'Run details for Plan' })).getByRole('button', { name: 'Approve' }));
+			await fireEvent.pointerEnter(cardOf('Review').parentElement!, { pointerType: 'mouse' });
+			await fireEvent.click(within(screen.getByRole('region', { name: 'Run details for Review' })).getByRole('button', { name: 'Approve' }));
+			expect(sent).toEqual(['g1', 'g2']);
+			release();
+			await waitFor(() => expect(cardOf('Review').dataset.runState).not.toBe('waiting'), { timeout: 5000 });
+			expect(cardOf('Plan').dataset.runState).not.toBe('waiting');
+		}, 15000);
 
 		it('says Already answered when someone answered first (409), and reads the run again', async () => {
 			const { server, menu, id } = await waiting();

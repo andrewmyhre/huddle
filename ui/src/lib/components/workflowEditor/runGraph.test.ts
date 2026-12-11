@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 import type { Flow, StepNode } from './flow';
-import { elapsed, formatDuration, runGraph } from './runGraph';
+import { elapsed, formatDuration, runElapsed, runGraph } from './runGraph';
 import { joinKey, startKey } from './serverFlow';
 
 // IMM-3213: a run's executions mapped onto the editor's cards and containers.
@@ -71,7 +71,16 @@ describe('runGraph (IMM-3213)', () => {
 		expect(g.cards.b.rounds).toBe(3);
 		expect(g.cards.c.rounds).toBe(2);
 		expect(g.cards.b.state).toBe('running');
-		expect(g.rows['row-2']).toEqual({ kind: 'repeat', rounds: 3 });
+		expect(g.rows['row-2']).toEqual({ kind: 'repeat', rounds: 3, state: 'running' });
+	});
+
+	it("gives a Repeat the state of the step that ran last, by seq", () => {
+		const failed = runGraph(flow, serverOf, run('failed', [exec('a', 'finished'), exec('b', 'finished'), exec('c', 'failed')]));
+		expect(failed.rows['row-2']).toEqual({ kind: 'repeat', rounds: 1, state: 'failed' });
+		const waiting = runGraph(flow, serverOf, run('waiting', [exec('a', 'finished'), exec('b', 'finished'), exec('c', 'finished'), exec('b', 'waiting')]));
+		expect(waiting.rows['row-2']).toEqual({ kind: 'repeat', rounds: 2, state: 'waiting' });
+		const none = runGraph(flow, serverOf, run('running', [exec('a', 'running')]));
+		expect(none.rows['row-2']).toEqual({ kind: 'repeat', rounds: 0, state: undefined });
 	});
 
 	it("shows a parallel group's branches done of all, with its hidden join's state", () => {
@@ -102,6 +111,15 @@ describe('runGraph (IMM-3213)', () => {
 		if (row.kind !== 'foreach') return;
 		expect(row.card?.state).toBe('running');
 		expect(row.items).toMatchObject({ total: 3, finished: 1, running: 2, complete: false });
+		expect(row.waiting).toBeUndefined();
+	});
+
+	it("names a for-each item whose child run waits for an answer, with that child run's id", () => {
+		const fe = exec('fe', 'running');
+		const children = [0, 1, 2].map((i) => ({ id: `child-${i}`, parent_step_execution_id: fe.id, item_index: i, status: i === 0 ? 'finished' : 'waiting', workflow_name: 'Each', error: '' }));
+		const g = runGraph(flow, serverOf, run('waiting', [exec('a', 'finished'), fe], { children } as Partial<WorkflowRunDetail>));
+		const row = g.rows['row-4'];
+		expect(row).toMatchObject({ kind: 'foreach', waiting: { index: 1, runID: 'child-1' } });
 	});
 
 	it('says the workflow changed when the snapshot and the editor have different steps, and skips the ids it cannot map', () => {
@@ -126,5 +144,21 @@ describe('durations (IMM-3213)', () => {
 		expect(elapsed('2026-12-11T10:00:00Z', undefined, now)).toBe('1m 30s');
 		expect(elapsed('2026-12-11T10:00:00Z', '2026-12-11T10:00:12Z', now)).toBe('12s');
 		expect(elapsed(undefined, undefined, now)).toBe('');
+	});
+
+	it("times a run from its start to now while live, and to its end once ended; never a misleading 0s", () => {
+		const now = Date.parse('2026-12-11T10:05:00Z');
+		const created_at = '2026-12-11T10:00:00Z';
+		expect(runElapsed({ created_at }, true, now)).toBe('5m 00s');
+		expect(runElapsed({ created_at, started_at: '2026-12-11T10:01:00Z' }, true, now)).toBe('4m 00s');
+		expect(runElapsed({ created_at, finished_at: '2026-12-11T10:00:42Z', updated_at: '2026-12-11T10:00:50Z' }, false, now)).toBe('42s');
+		// No finished_at: the last update is its end.
+		expect(runElapsed({ created_at, finished_at: null, updated_at: '2026-12-11T10:00:50Z' }, false, now)).toBe('50s');
+		// An ended run with no end time, or a clock that went backwards, shows no time rather than 0s.
+		expect(runElapsed({ created_at }, false, now)).toBe('');
+		expect(runElapsed({ created_at, finished_at: '2026-12-11T09:59:00Z' }, false, now)).toBe('');
+		// An ended run read with a stale clock (earlier than the run) still shows its real time.
+		expect(runElapsed({ created_at, finished_at: '2026-12-11T10:00:07Z' }, false, 0)).toBe('7s');
+		expect(runElapsed({}, false, now)).toBe('');
 	});
 });

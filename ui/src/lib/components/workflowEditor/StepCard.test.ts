@@ -378,6 +378,70 @@ describe('StepCard in run mode (IMM-3213)', () => {
 		}
 	});
 
+	it('keeps the menu open when the badge is pressed and clicked (pointerdown, then click)', async () => {
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+		const badge = screen.getByTestId('run-badge');
+		await fireEvent.pointerDown(badge);
+		await fireEvent.click(badge);
+		expect(screen.getByRole('region', { name: 'Run details for Plan' })).toBeTruthy();
+		expect(badge.getAttribute('aria-expanded')).toBe('true');
+		// A second press and click closes it.
+		await fireEvent.pointerDown(badge);
+		await fireEvent.click(badge);
+		expect(screen.queryByTestId('menu-body')).toBeNull();
+	});
+
+	it('on a phone, the badge opens the sheet and it stays open; focus goes to Close, and back to the badge on close', async () => {
+		narrow.current = true;
+		try {
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			const badge = screen.getByTestId('run-badge');
+			badge.focus();
+			await fireEvent.pointerDown(badge);
+			await fireEvent.click(badge);
+			const sheet = screen.getByRole('dialog', { name: 'Run details for Plan' });
+			const close = within(sheet).getByRole('button', { name: 'Close run details' });
+			await vi.waitFor(() => expect(document.activeElement).toBe(close));
+			await fireEvent.click(close);
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(document.activeElement).toBe(badge);
+		} finally {
+			narrow.current = false;
+		}
+	});
+
+	it('sets not reached apart from not started: its own glyph and a dashed outline', () => {
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('skipped'), runMenu: menu });
+		expect(screen.getByTestId('run-glyph-skipped')).toBeTruthy();
+		cleanup();
+		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('pending'), runMenu: menu });
+		expect(screen.queryByTestId('run-glyph-skipped')).toBeNull();
+		expect(source).toMatch(/\.card\[data-run-state='skipped'\] \{\s*border-style: dashed;/);
+	});
+
+	it('hangs the run menu to the left of a card near the right edge, and to the right otherwise', async () => {
+		const width = window.innerWidth;
+		const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+		const offset = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320);
+		try {
+			window.innerWidth = 1000;
+			rect.mockReturnValue({ left: 700, right: 900, top: 0, bottom: 80, width: 200, height: 80, x: 700, y: 0, toJSON: () => ({}) });
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			const badge = screen.getByTestId('run-badge');
+			await fireEvent.click(badge);
+			await vi.waitFor(() => expect(screen.getByRole('region', { name: 'Run details for Plan' }).classList.contains('left')).toBe(true));
+			cleanup();
+			rect.mockReturnValue({ left: 100, right: 300, top: 0, bottom: 80, width: 200, height: 80, x: 100, y: 0, toJSON: () => ({}) });
+			render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn(), readonly: true, run: runOf('finished'), runMenu: menu });
+			await fireEvent.click(screen.getByTestId('run-badge'));
+			expect(screen.getByRole('region', { name: 'Run details for Plan' }).classList.contains('left')).toBe(false);
+		} finally {
+			rect.mockRestore();
+			offset.mockRestore();
+			window.innerWidth = width;
+		}
+	});
+
 	it('spins its progress ring and pulses a waiting gate only without reduced motion', () => {
 		expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.run-badge \.ring,\s*\.card\[data-run-state='waiting'\] \{\s*animation: none;/);
 	});

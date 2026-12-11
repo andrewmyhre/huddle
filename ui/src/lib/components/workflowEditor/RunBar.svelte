@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { projectWorkflowsHref } from '$lib/routing';
-	import { elapsed, RUN_STATUS_LABEL } from './runGraph';
+	import { runElapsed, RUN_STATUS_LABEL } from './runGraph';
 	import type { EditorRun } from './run.svelte';
 
 	/**
@@ -27,7 +27,7 @@
 	} = $props();
 
 	const status = $derived(run ? RUN_STATUS_LABEL[run.status] : '');
-	const time = $derived(run ? elapsed(run.detail.created_at, live ? undefined : (run.detail.finished_at ?? run.detail.updated_at), now) : '');
+	const time = $derived(run ? runElapsed(run.detail, live, now) : '');
 </script>
 
 <div class="run-bar" class:idle={!run} data-testid="editor-run-bar" data-run-status={run?.status}>
