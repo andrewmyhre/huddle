@@ -1,17 +1,21 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
 	import { isUUID } from '$lib/activity';
-	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
+	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
+	import { narrow } from '$lib/narrow.svelte';
+	import { inertOutside } from '$lib/inertOutside';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
+	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
+	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
-	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, type Ids, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -32,6 +36,8 @@
 	 * Named outcomes save as the step's answers, each with its fields (IMM-3197).
 	 * A step half way through the two writes that takes is finished from the
 	 * save journal when the page is reloaded.
+	 * IMM-3199: the workflow's inputs are listed in a panel beside the graph (a sheet on a phone) and saved with the
+	 * same queue as the steps, through the workflow PATCH; renaming one rewrites {{old}} in the step prompts too.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -47,11 +53,30 @@
 	/** The graph being edited. */
 	let flow = $state<Flow>(emptyFlow());
 	let status = $state<SaveStatus>({ kind: 'idle' });
+	/** IMM-3199: the workflow's inputs being edited, and the list the server holds (as a PATCH would send it). */
+	let inputs = $state<InputDraft[]>([]);
+	let savedInputs: WorkflowDeclaredInputIn[] = [];
+	/** IMM-3199: input renames whose prompt rewrite is not yet on the server, in order (journalled while it is not). */
+	let renames: Rename[] = [];
+	/** IMM-3199: on a phone the inputs open as a sheet from the title bar. */
+	let inputsSheet = $state(false);
+	/** IMM-3199: opened from a parent, a rename may break the parent's for-each map: said under the inputs. */
+	let renameHint = $state('');
+	let inputsButton: HTMLButtonElement | undefined = $state();
+	let sheet: HTMLElement | undefined = $state();
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
 	let saved: Saved = { steps: [], links: [], groups: [] };
 	let ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
-	let api: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; groups: WorkflowGroupsRegistry; journal: SaveJournal } | null = null;
+	let api: {
+		steps: WorkflowStepsRegistry;
+		links: WorkflowLinksRegistry;
+		groups: WorkflowGroupsRegistry;
+		journal: SaveJournal;
+		/** IMM-3199: the whole inputs list, saved with the workflow PATCH. */
+		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
+		renames: RenameJournal;
+	} | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let dirty = false;
 	let running = false;
@@ -88,6 +113,8 @@
 		view = { kind: 'loading' };
 		api = null;
 		dirty = false;
+		renames = [];
+		renameHint = '';
 		workflowList = null;
 		leaveError = '';
 		// IMM-3191: only a workflow id; anything else gets no link back.
@@ -124,11 +151,30 @@
 			ids = loaded.ids;
 			// No steps yet: the placeholder first step, saved once it is edited.
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
+			inputs = fromServerInputs(workflow.inputs);
+			savedInputs = toServerInputs(inputs);
+			// IMM-3199: renames whose inputs reached the server but whose prompts did not: rewrite what still says {{from}}
+			// and save it; the entries stay until that save lands. Stale ones are dropped.
+			const renameJournal = storedRenames(workflowID);
+			const resumable = pendingRenames(renameJournal.read(), savedInputs.map((i) => i.name));
+			if (editable && resumable.length > 0) {
+				const next = resumable.reduce((f, r) => renameInFlow(f, r.from, r.to), flow);
+				if (next !== flow) {
+					flow = next;
+					renames = resumable;
+				}
+			}
+			renameJournal.write(editable ? renames : resumable);
+			const sheetWasOpen = inputsSheet;
+			inputsSheet = false;
 			dirty = false;
 			status = { kind: 'idle' };
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal };
+			const workflows = workflowsApi;
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
 			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
-			if (api && loaded.resumed.length > 0) {
+			// IMM-3199: a reload closed the sheet: focus goes back to the Inputs button, as closing it does.
+			if (sheetWasOpen) void tick().then(() => inputsButton?.focus());
+			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
 				dirty = true;
 				timer = setTimeout(save, SAVE_AFTER_MS);
 			}
@@ -156,6 +202,15 @@
 		timer = setTimeout(save, SAVE_AFTER_MS);
 	}
 
+	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
+	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
+		if (!api) return;
+		inputs = next;
+		if (rename) renames = addRename(renames, rename);
+		if (rename && parent) renameHint = `The parent's for-each maps ${rename.from}; update it there.`;
+		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow);
+	}
+
 	/** Writes what changed since the last save. One save at a time: an edit during it saves again after. */
 	async function save() {
 		clearTimeout(timer);
@@ -166,12 +221,21 @@
 			return;
 		}
 		const plan = planSave($state.snapshot(flow), saved, ids);
-		if ('problem' in plan) {
-			status = { kind: 'paused', message: plan.problem };
+		// IMM-3199: the inputs as the server would take them; sent whole when they differ from what it holds.
+		const list = toServerInputs($state.snapshot(inputs));
+		const inputsChanged = JSON.stringify(list) !== JSON.stringify(savedInputs);
+		// IMM-3199: steps paused on a problem still let the inputs save; the steps wait.
+		const paused = 'problem' in plan ? plan.problem : null;
+		const ops = 'problem' in plan ? [] : plan.ops;
+		// A rename waits with them: the server would declare the new name while the prompts still say {{old}} (IMM-3199).
+		if (paused !== null && (!inputsChanged || renames.length > 0)) {
+			status = { kind: 'paused', message: inputsChanged ? `${paused} The renamed input waits with it.` : paused };
 			return;
 		}
+		const sent = renames;
 		dirty = false;
-		if (plan.ops.length === 0) {
+		if (ops.length === 0 && !inputsChanged) {
+			finished(sent);
 			if (status.kind !== 'idle') status = { kind: 'saved' };
 			return;
 		}
@@ -180,8 +244,24 @@
 		let done = () => {};
 		inflight = new Promise((r) => (done = r));
 		try {
-			await applyPlan(plan.ops, saved, ids, api.steps, api.links, api.journal, api.groups);
-			status = { kind: 'saved' };
+			if (inputsChanged) {
+				// IMM-3199: journalled first, so a page that dies between the two writes finishes the prompts on reload.
+				if (sent.length > 0) api.renames.write(sent);
+				try {
+					await api.inputs(list);
+				} catch (e) {
+					throw new SaveFailed(`The inputs were not saved. ${workflowErrorText(e, 'change')}`);
+				}
+				savedInputs = list;
+			}
+			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (paused !== null) {
+				dirty = true;
+				status = { kind: 'paused', message: paused };
+			} else {
+				finished(sent);
+				status = { kind: 'saved' };
+			}
 		} catch (e) {
 			dirty = true;
 			status = { kind: 'error', message: e instanceof SaveFailed ? e.message : 'Something went wrong. Please try again.' };
@@ -195,6 +275,13 @@
 			again = false;
 			save();
 		}
+	}
+
+	/** IMM-3199: these renames' prompts are on the server: out of the list and the journal. */
+	function finished(sent: Rename[]) {
+		if (sent.length === 0) return;
+		renames = renames.filter((r) => !sent.includes(r));
+		api?.renames.write(renames);
 	}
 
 	/**
@@ -289,6 +376,56 @@
 
 	onDestroy(flush);
 
+	// IMM-3199: the inputs panel sits beside the graph, or opens as a sheet on a phone.
+	onMount(() => narrow.watch());
+	const used = $derived(usedInputs(flow, inputs));
+	const prompted = $derived(placeholders(flow));
+
+	/**
+	 * IMM-3199: the phone's inputs sheet is modal, as ModalDialog: open, focus moves into it, Tab and Shift+Tab wrap
+	 * inside it and the page behind is inert; Done or Escape closes it and focus goes back to the Inputs button.
+	 */
+	async function openSheet() {
+		inputsSheet = true;
+		await tick();
+		(sheet?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled])') ?? sheet)?.focus();
+	}
+
+	async function closeSheet() {
+		inputsSheet = false;
+		await tick();
+		inputsButton?.focus();
+	}
+
+	$effect(() => {
+		if (!inputsSheet || !sheet) return;
+		return inertOutside(sheet);
+	});
+
+	/** IMM-3199: Escape anywhere closes the sheet, unless something in it used it first (cancelling an edit). */
+	function sheetEscape(e: KeyboardEvent) {
+		if (!inputsSheet || e.key !== 'Escape' || e.defaultPrevented) return;
+		e.preventDefault();
+		void closeSheet();
+	}
+
+	/** Tab and Shift+Tab wrap between the sheet's first and last control (IMM-3199). */
+	function sheetTab(e: KeyboardEvent) {
+		if (e.key !== 'Tab' || !sheet) return;
+		const items = [...sheet.querySelectorAll<HTMLElement>('input:not([disabled]), textarea:not([disabled]), button:not([disabled])')];
+		if (items.length === 0) return;
+		const first = items[0];
+		const last = items[items.length - 1];
+		const at = document.activeElement;
+		if (e.shiftKey && (at === first || at === sheet)) {
+			e.preventDefault();
+			last.focus();
+		} else if (!e.shiftKey && at === last) {
+			e.preventDefault();
+			first.focus();
+		}
+	}
+
 	/**
 	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
 	 * runs. With edits not yet saved it is held, the edits saved, then made again; when they can't be saved it stays,
@@ -343,7 +480,7 @@
 	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
 </script>
 
-<svelte:window onblur={flush} onpagehide={flush} onbeforeunload={beforeunload} />
+<svelte:window onblur={flush} onpagehide={flush} onbeforeunload={beforeunload} onkeydown={sheetEscape} />
 <svelte:document onvisibilitychange={hidden} />
 
 <svelte:head><title>{title} - Workflow editor</title></svelte:head>
@@ -362,6 +499,9 @@
 				{#if status.kind === 'error'}<button type="button" class="retry" onclick={() => save()}>Retry</button>{/if}
 			</p>
 		{/if}
+		{#if view.kind === 'ready' && narrow.current}
+			<button type="button" class="inputs-button" aria-expanded={inputsSheet} aria-controls="workflow-inputs-sheet" bind:this={inputsButton} onclick={() => (inputsSheet ? closeSheet() : openSheet())}>Inputs ({inputs.length})</button>
+		{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
 		<p class="notice" role="note">
@@ -370,30 +510,42 @@
 			{:else}This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
 		</p>
 	{/if}
-	<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
-		{#if view.kind === 'loading'}
-			<p class="status" role="status">Loading workflow…</p>
-		{:else if view.kind === 'error'}
-			<p class="status error" role="alert">{view.message}</p>
-		{:else if view.kind === 'missing'}
-			<p class="status">There is no such organization, or you are not in it.</p>
-		{:else}
-			<FlowGraph
-				{flow}
-				readonly={!view.editable}
-				onchange={(id, change) => edit(updateStep(flow, id, change))}
-				ondelete={(id) => edit(deleteStep(flow, id))}
-				onmove={(id, target) => edit(moveStep(flow, id, target))}
-				onadd={() => edit(addStep(flow))}
-				onrowchange={(id, change) => edit(updateRow(flow, id, change))}
-				onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
-				onremoveforeach={(id) => edit(removeForEach(flow, id))}
-				onrepeat={(id) => edit(addRepeat(flow, id))}
-				ongiveoutcomes={(id) => edit(giveRepeatOutcomes(flow, id))}
-				{calls}
-			/>
+	<div class="body">
+		<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
+			{#if view.kind === 'loading'}
+				<p class="status" role="status">Loading workflow…</p>
+			{:else if view.kind === 'error'}
+				<p class="status error" role="alert">{view.message}</p>
+			{:else if view.kind === 'missing'}
+				<p class="status">There is no such organization, or you are not in it.</p>
+			{:else}
+				<FlowGraph
+					{flow}
+					readonly={!view.editable}
+					onchange={(id, change) => edit(updateStep(flow, id, change))}
+					ondelete={(id) => edit(deleteStep(flow, id))}
+					onmove={(id, target) => edit(moveStep(flow, id, target))}
+					onadd={() => edit(addStep(flow))}
+					onrowchange={(id, change) => edit(updateRow(flow, id, change))}
+					onforeach={(stepId, fieldId) => edit(addForEach(flow, stepId, fieldId))}
+					onremoveforeach={(id) => edit(removeForEach(flow, id))}
+					onrepeat={(id) => edit(addRepeat(flow, id))}
+					ongiveoutcomes={(id) => edit(giveRepeatOutcomes(flow, id))}
+					{calls}
+				/>
+			{/if}
+		</div>
+		{#if view.kind === 'ready' && !narrow.current}
+			<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} onchange={editInputs} />
 		{/if}
 	</div>
+	{#if view.kind === 'ready' && narrow.current && inputsSheet}
+		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->
+		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-modal="true" aria-label="Workflow inputs" tabindex="-1" bind:this={sheet} onkeydown={sheetTab}>
+			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={closeSheet}>Done</button>
+			<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable} collapsible={false} onchange={editInputs} />
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -456,6 +608,42 @@
 		padding: 0.5rem 1rem;
 		border-bottom: 1px solid var(--divider);
 		background: var(--page);
+	}
+
+	/* The graph, with the inputs panel on its right edge (IMM-3199). */
+	.body {
+		display: flex;
+		flex: 1 1 auto;
+		min-height: 0;
+	}
+
+	.inputs-button {
+		margin-left: auto;
+		white-space: nowrap;
+	}
+
+	.save-status + .inputs-button {
+		margin-left: 0;
+	}
+
+	/* IMM-3199: the phone's inputs sheet, over the lower part of the page. */
+	.sheet {
+		position: fixed;
+		inset: auto 0 0 0;
+		z-index: 20;
+		display: flex;
+		flex-direction: column;
+		max-height: 70dvh;
+		border-top: 1px solid var(--divider);
+		border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+		background: var(--surface-raised);
+		box-shadow: 0 -2px 12px var(--shadow);
+	}
+
+	.sheet-close {
+		align-self: flex-end;
+		margin: 0.5rem 0.5rem 0;
+		min-height: 44px;
 	}
 
 	.graph-area {

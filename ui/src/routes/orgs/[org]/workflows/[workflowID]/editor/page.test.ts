@@ -9,6 +9,7 @@ import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLin
 import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { acme } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
+import { narrow, NARROW_QUERY } from '$lib/narrow.svelte';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
@@ -856,5 +857,268 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			await screen.findByRole('heading', { level: 1, name: 'Fix one issue' });
 			expect((await screen.findByRole('link', { name: 'Back' })).getAttribute('href')).toBe(`/orgs/acme/workflows/${parentID}/editor`);
 		});
+	});
+});
+
+describe('workflow editor page: inputs (IMM-3199)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+
+	const renameKey = `huddle.workflowEditor.renameJournal.${flow.id}`;
+	const rewritten = 'Fix {{ticket}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ ticket }}';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		narrow.current = false;
+	});
+
+	/** This workflow and its steps on the fake server. */
+	function setup(prompt = 'Fix {{issue}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ issue }}') {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt })], [], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return server;
+	}
+
+	const panel = () => screen.findByRole('complementary', { name: 'Inputs' });
+
+	async function name(textbox: HTMLElement, value: string) {
+		await fireEvent.input(textbox, { target: { value } });
+		await fireEvent.keyDown(textbox, { key: 'Enter' });
+	}
+
+	it('adds an input and renames one, rewriting the prompts, both saved; a reload shows them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const side = await panel();
+		await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+		await name(await within(side).findByRole('textbox', { name: 'Input name' }), 'customer_name');
+		await fireEvent.blur(window);
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'customer_name']));
+		expect((server.state().workflow?.inputs ?? [])[1]).toEqual({ name: 'customer_name', label: 'Customer name', required: true, description: '' });
+
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{ticket}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ ticket }}'));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect((server.state().workflow?.inputs ?? []).map((i) => [i.name, i.label])).toEqual([
+			['ticket', 'Ticket'],
+			['customer_name', 'Customer name']
+		]);
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow', 'workflow', 'patch']);
+		expect(server.calls[2][2]).toEqual({ prompt: 'Fix {{ticket}} now, not {{issue_id}} or {{steps.issue.output.x}}; again {{ ticket }}' });
+
+		unmount();
+		render(Page);
+		const again = await panel();
+		const rows = within(again).getAllByTestId('input-row');
+		expect(rows.map((r) => r.querySelector('.name')?.textContent)).toEqual(['ticket', 'customer_name']);
+		// No prompt mentions customer_name yet.
+		expect(rows.map((r) => r.classList.contains('unused'))).toEqual([false, true]);
+	});
+
+	/** Renames issue to ticket; the inputs save, the prompt write fails (IMM-3199). */
+	async function renameWithPromptFailing(server: ReturnType<typeof setup>) {
+		const side = await panel();
+		server.failNext(new ApiError(500, 'PATCH'), 'patch');
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+		await fireEvent.blur(window);
+		const status = await screen.findByTestId('save-status');
+		await waitFor(() => expect(within(status).getByRole('button', { name: 'Retry' })).toBeTruthy());
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
+		expect(server.state().steps[0].prompt).toContain('{{issue}}');
+		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'issue', to: 'ticket' }]);
+		// Not opened from a parent: no hint about one.
+		expect(screen.queryByTestId('inputs-note')).toBeNull();
+		return status;
+	}
+
+	it('a rename whose prompt write fails converges on Retry, then clears its journal (IMM-3199)', async () => {
+		const server = setup();
+		render(Page);
+		const status = await renameWithPromptFailing(server);
+		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(status.textContent).toContain('Saved'));
+		expect(server.state().steps[0].prompt).toBe(rewritten);
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
+	it('a reload after a rename whose prompt write failed finishes the rewrite and saves it (IMM-3199)', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await renameWithPromptFailing(server);
+		unmount();
+		server.calls.length = 0;
+		render(Page);
+		await panel();
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe(rewritten), { timeout: 2000 });
+		expect(server.calls.map((c) => c[0])).toEqual(['patch']);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
+	it('drops a stale rename journal on load and writes nothing (IMM-3199)', async () => {
+		const server = setup();
+		// issue is still declared: the inputs never changed, so the prompts are right as they are.
+		localStorage.setItem(renameKey, JSON.stringify([{ from: 'issue', to: 'ticket' }]));
+		render(Page);
+		await panel();
+		await waitFor(() => expect(localStorage.getItem(renameKey)).toBeNull());
+		await fireEvent.blur(window);
+		expect(server.calls).toEqual([]);
+	});
+
+	it('saves an input edit while the steps are paused on a problem, which still shows (IMM-3199)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: '{{issue}}' }), step('b', 'Build', 1)], [link('l1', 'a', 'b')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		render(Page);
+		const side = await panel();
+		// Two steps called the same, ignoring case: the steps wait.
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Build' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'plan' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await fireEvent.click(within(side).getByRole('button', { name: 'Required: issue' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow']);
+		expect(server.state().steps[1].name).toBe('Build');
+	});
+
+	it('keeps a rename waiting while the steps are paused, then writes inputs and prompts together (IMM-3199)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' }), step('b', 'Build', 1)], [link('l1', 'a', 'b')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		render(Page);
+		const side = await panel();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Build' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'plan' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
+		expect(screen.getByTestId('save-status').textContent).toContain('renamed input waits');
+		// Nothing was sent: the server still declares issue, and the prompt still says it.
+		expect(server.calls).toEqual([]);
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
+		// Clear the problem: both land, and the journal goes.
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: plan' }));
+		const again = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(again, { target: { value: 'Build' } });
+		await fireEvent.keyDown(again, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
+		expect(server.state().steps[0].prompt).toBe('Fix {{ticket}}');
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
+	it('opened from a parent, a rename says to update the parent’s for-each map (IMM-3199)', async () => {
+		const page = route.page as { url?: URL };
+		page.url = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=00000000-0000-4000-8000-00000000aaaa`);
+		try {
+			setup();
+			render(Page);
+			const side = await panel();
+			expect(within(side).queryByTestId('inputs-note')).toBeNull();
+			await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+			await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+			expect(within(side).getByTestId('inputs-note').textContent).toBe("The parent's for-each maps issue; update it there.");
+		} finally {
+			delete page.url;
+		}
+	});
+
+	it('shows a refused inputs save with Retry', async () => {
+		const server = setup();
+		render(Page);
+		const side = await panel();
+		server.failNext(new ApiError(500, 'PATCH'));
+		await fireEvent.click(within(side).getByRole('button', { name: 'Required: issue' }));
+		await fireEvent.blur(window);
+		const status = await screen.findByTestId('save-status');
+		await waitFor(() => expect(status.textContent).toContain('The inputs were not saved.'));
+		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(true);
+		await fireEvent.click(within(status).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(status.textContent).toContain('Saved'));
+		expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false);
+	});
+
+	it('on a phone opens the inputs as a sheet from the title bar', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		const server = setup();
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Inputs (1)' });
+		expect(screen.queryByRole('complementary', { name: 'Inputs' })).toBeNull();
+		expect(button.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(button);
+		const sheet = screen.getByRole('dialog', { name: 'Workflow inputs' });
+		expect(button.getAttribute('aria-expanded')).toBe('true');
+		expect(within(sheet).queryByRole('button', { name: 'Collapse inputs' })).toBeNull();
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Add an input' }));
+		await name(await within(sheet).findByRole('textbox', { name: 'Input name' }), 'repo');
+		await fireEvent.blur(window);
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'repo']));
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Close inputs' }));
+		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
+	});
+
+	it('on a phone the sheet is modal: focus moves in, Escape while naming only cancels, Escape or Done closes back to the button (IMM-3199)', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		setup();
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Inputs (1)' });
+		await fireEvent.click(button);
+		const sheet = screen.getByRole('dialog', { name: 'Workflow inputs' });
+		expect(sheet.getAttribute('aria-modal')).toBe('true');
+		await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+		// Done returns focus to the Inputs button.
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Close inputs' }));
+		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(button));
+		// Escape while naming cancels the name and keeps the sheet.
+		await fireEvent.click(button);
+		const again = screen.getByRole('dialog', { name: 'Workflow inputs' });
+		await fireEvent.click(within(again).getByRole('button', { name: 'Edit input name: issue' }));
+		const textbox = await within(again).findByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(textbox, { target: { value: 'ticket' } });
+		await fireEvent.keyDown(textbox, { key: 'Escape' });
+		expect(screen.getByRole('dialog', { name: 'Workflow inputs' })).toBe(again);
+		expect(within(again).queryByRole('textbox', { name: 'Input name' })).toBeNull();
+		expect(within(again).getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
+		// Escape otherwise closes, focus back on the button.
+		await fireEvent.keyDown(within(again).getByRole('button', { name: 'Close inputs' }), { key: 'Escape' });
+		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(button));
+	});
+
+	it('read-only shows the inputs with nothing to edit', async () => {
+		const server = setup();
+		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')) } as unknown as WorkflowGroupsRegistry);
+		render(Page);
+		const side = await panel();
+		await screen.findByRole('note');
+		expect(within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue']);
+		expect(within(side).queryByRole('button', { name: 'Add an input' })).toBeNull();
+		expect(within(side).queryByRole('toolbar')).toBeNull();
+		await fireEvent.blur(window);
+		expect(server.calls).toEqual([]);
 	});
 });

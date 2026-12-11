@@ -3,6 +3,7 @@ import type { OutputField } from '$lib/api/outputFields';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
+import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowsRegistry } from '$lib/api/workflows';
 
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
 const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
@@ -16,7 +17,7 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * its fields); a sent field naming an id that was never one of the step's answers is a 422; field names are unique in
  * the list as sent and answer labels unique ignoring case. As strict as the server on the rest too: at most 20 answers
  * and 20 fields, a label of 1 to 50 characters with no NUL, answer ids that are uuids and not listed twice; answer ids
- * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail.
+ * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail (IMM-3199: or the next of one kind, such as `patch`).
  *
  * IMM-3190: links, join steps and groups as the server holds them (server/workflow_links.go, workflow_groups.go,
  * workflow_steps.go): step names unique ignoring case (409); a kind fixed at create, a join with no prompt, answers or
@@ -35,6 +36,10 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * send null for input_map or concurrency; null call_workflow_id or list_path clears it. Step names are unique ignoring
  * case (409).
  *
+ * IMM-3199: with `opts.workflow`, the workflow itself, read and patched (`workflow`): a PATCH's `inputs` is the whole new
+ * list, checked as server/workflow_inputs.go does (at most 20; a name `[a-z][a-z0-9_]*` of at most 40, unique; a label
+ * of 1 to 100 characters once trimmed, stored trimmed; a description of at most 500; no NUL), else a 422 and nothing
+ * changes. Omitted keeps the list, null is a 422. Its writes are in `calls` as ['workflow', body].
  * Loops (IMM-3194): a link may go back to an earlier step or to its own step, as on the server; an answer link is that
  * answer's own output, End included, and removing the answer removes its links.
  */
@@ -42,22 +47,26 @@ export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
 	initialLinks: WorkflowStepLink[] = [],
 	initialGroups: WorkflowGroup[] = [],
-	opts: { workflows?: string[] } = {}
+	opts: { workflows?: string[]; workflow?: Workflow } = {}
 ) {
+	let workflow = opts.workflow ? clone(opts.workflow) : null;
 	const steps = new Map<string, WorkflowStep>(initial.map((s) => [s.id, clone(s)]));
 	let links = initialLinks.map(clone);
 	let groups = initialGroups.map(clone);
 	let n = 0;
 	const calls: [string, ...unknown[]][] = [];
 	let failing: ApiError | null = null;
+	/** IMM-3199: when set, only the next write of this kind (`calls`' first item) fails. */
+	let failingKind: string | null = null;
 	const refuse = (detail: string) => new ApiError(422, 'PATCH', { detail } as ConstructorParameters<typeof ApiError>[2]);
 	const conflict = (detail: string) => new ApiError(409, 'POST', { detail } as ConstructorParameters<typeof ApiError>[2]);
 	const clash = (detail: string) => new ApiError(409, 'PATCH', { detail } as ConstructorParameters<typeof ApiError>[2]);
 	const write = (call: [string, ...unknown[]]) => {
 		calls.push(clone(call));
-		if (failing) {
+		if (failing && (failingKind === null || failingKind === call[0])) {
 			const e = failing;
 			failing = null;
+			failingKind = null;
 			throw e;
 		}
 	};
@@ -320,15 +329,50 @@ export function workflowStepsServer(
 		}
 	};
 
+	/** IMM-3199: the server's cleanWorkflowInputs. */
+	function cleanInputs(list: WorkflowDeclaredInputIn[]): WorkflowDeclaredInput[] {
+		if (list.length > 20) throw refuse('a workflow takes at most 20 inputs');
+		const seen = new Set<string>();
+		return list.map((x, i) => {
+			const where = `inputs[${i}]: `;
+			const label = x.label.trim();
+			const len = Array.from(label).length;
+			if ([x.name, x.label, x.description ?? ''].some((v) => v.includes('\u0000'))) throw refuse(where + 'must not contain a NUL character');
+			if (x.name.length > 40 || !INPUT_NAME.test(x.name)) throw refuse(where + 'name must be a lowercase letter then lowercase letters, digits or underscores, at most 40 characters');
+			if (seen.has(x.name)) throw refuse(where + `name "${x.name}" is declared twice`);
+			if (len < 1 || len > 100) throw refuse(where + 'label must be 1 to 100 characters');
+			if (Array.from(x.description ?? '').length > 500) throw refuse(where + 'description must be at most 500 characters');
+			seen.add(x.name);
+			return { name: x.name, label, required: x.required ?? false, description: x.description ?? '' };
+		});
+	}
+
+	const workflowApi = {
+		async get(id: string) {
+			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
+			return clone(workflow);
+		},
+		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null }) {
+			write(['workflow', body]);
+			if (!workflow || workflow.id !== id) throw new ApiError(404, 'PATCH');
+			if (body.inputs === null) throw refuse('inputs may be left out but not null');
+			const next = { ...workflow, ...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}) };
+			workflow = next;
+			return clone(next);
+		}
+	} as unknown as WorkflowsRegistry;
+
 	return {
 		steps: stepsApi,
+		workflow: workflowApi,
 		links: linksApi,
 		groups: groupsApi,
 		calls,
 		/** The graph as the server holds it now. */
-		state: () => ({ steps: clone(ordered()), links: clone(links), groups: clone(groups) }),
-		failNext(e: ApiError = new ApiError(500, 'PATCH')) {
+		state: () => ({ steps: clone(ordered()), links: clone(links), groups: clone(groups), workflow: clone(workflow) }),
+		failNext(e: ApiError = new ApiError(500, 'PATCH'), kind?: string) {
 			failing = e;
+			failingKind = kind ?? null;
 		}
 	};
 }
