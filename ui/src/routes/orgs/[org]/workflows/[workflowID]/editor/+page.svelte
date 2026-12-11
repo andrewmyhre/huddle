@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick, untrack } from 'svelte';
+	import { onMount, setContext, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
@@ -15,8 +15,9 @@
 	import EditorToolbar, { type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
 	import { emptyHistory, historyKey, pushHistory, redoHistory, undoHistory, type History } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
+	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, updateRow, updateStep, type Flow, type StepChange } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -40,6 +41,7 @@
 	 * save journal when the page is reloaded.
 	 * IMM-3199: the workflow's inputs are listed in a panel beside the graph (a sheet on a phone) and saved with the
 	 * same queue as the steps, through the workflow PATCH; renaming one rewrites {{old}} in the step prompts too.
+	 * IMM-3200: a committed prompt that writes {{name}} for a new valid name creates that input, saved the same way.
 	 * IMM-3201: every committed change saves at once (no wait), and undo and redo step through them, from a toolbar above
 	 * the inputs (in the title bar on a phone) or Ctrl or Cmd+Z, Ctrl or Cmd+Shift+Z and Ctrl+Y outside a text field.
 	 */
@@ -217,6 +219,19 @@
 		current = { kept: new Map(), ...(rename ? { rename } : {}) };
 		show(next, nextInputs);
 	}
+
+	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
+	function stepEdit(id: string, change: StepChange) {
+		// A read-only view takes no edit, whether or not the graph shows its controls.
+		if (!api || view.kind !== 'ready' || !view.editable) return;
+		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
+		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt) : inputs);
+	}
+
+	setContext<PromptHelp>(PROMPT_HELP, {
+		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
+		inputCount: () => inputs.length
+	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
 	function editInputs(next: InputDraft[], rename?: { from: string; to: string }) {
@@ -578,7 +593,7 @@
 				<FlowGraph
 					{flow}
 					readonly={!view.editable}
-					onchange={(id, change) => edit(updateStep(flow, id, change))}
+					onchange={stepEdit}
 					ondelete={(id) => edit(deleteStep(flow, id))}
 					onmove={(id, target) => edit(moveStep(flow, id, target))}
 					onadd={() => edit(addStep(flow))}

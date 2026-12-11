@@ -1095,6 +1095,64 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(localStorage.getItem(renameKey)).toBeNull();
 	});
 
+	it('a committed prompt that writes {{customer}} creates the input, not per keystroke; both save and a reload shows them (IMM-3200)', async () => {
+		const server = setup('Fix {{issue}}');
+		const { unmount } = render(Page);
+		const side = await panel();
+		const names = () => within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit prompt' }));
+		const area = screen.getByRole('combobox', { name: 'Step prompt' });
+		await fireEvent.input(area, { target: { value: 'Fix {{issue}} for {{customer}}' } });
+		// Not per keystroke: nothing until the prompt is committed.
+		expect(names()).toEqual(['issue']);
+		await fireEvent.blur(area);
+		expect(names()).toEqual(['issue', 'customer']);
+		expect([...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.getAttribute('data-kind'))).toEqual(['input', 'input']);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(server.state().workflow?.inputs).toEqual([
+			{ name: 'issue', label: 'Issue', required: true, description: '' },
+			{ name: 'customer', label: 'Customer', required: true, description: '' }
+		]);
+		expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer}}');
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow', 'patch']);
+
+		unmount();
+		render(Page);
+		const again = await panel();
+		expect(within(again).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue', 'customer']);
+		expect(within(again).getAllByTestId('input-row').map((r) => r.classList.contains('unused'))).toEqual([false, false]);
+	});
+
+	it('the one-tap fix rewrites an invalid placeholder and creates its input (IMM-3200)', async () => {
+		const server = setup('Fix {{issue}} for {{Customer Name}}');
+		render(Page);
+		const side = await panel();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Use {{customer_name}}' }));
+		expect(within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue', 'customer_name']);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer_name}}'));
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => [i.name, i.label])).toEqual([['issue', 'Issue'], ['customer_name', 'Customer name']]));
+	});
+
+	it('opened from a parent, {{item}} and {{item_index}} are made inputs like any name; {{item.x}} is not (IMM-3200)', async () => {
+		const page = route.page as { url?: URL };
+		page.url = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=00000000-0000-4000-8000-00000000aaaa`);
+		try {
+			setup('Fix {{issue}}');
+			render(Page);
+			const side = await panel();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Edit prompt' }));
+			const area = screen.getByRole('combobox', { name: 'Step prompt' });
+			await fireEvent.input(area, { target: { value: 'Do {{item}} at {{item_index}} for {{who}} on {{item.title}}' } });
+			await fireEvent.blur(area);
+			expect(within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['issue', 'item', 'item_index', 'who']);
+			expect([...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.getAttribute('data-kind'))).toEqual(['input', 'input', 'input', 'invalid']);
+		} finally {
+			delete page.url;
+		}
+	});
+
 	it('opened from a parent, a rename says to update the parent’s for-each map (IMM-3199)', async () => {
 		const page = route.page as { url?: URL };
 		page.url = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=00000000-0000-4000-8000-00000000aaaa`);
@@ -1258,6 +1316,55 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		await waitFor(() => expect(server.state().steps[1].name).toBe('Make'));
 		expect(button('Redo').disabled).toBe(true);
 		expect(button('Undo').disabled).toBe(false);
+	});
+
+	it('a prompt that creates {{customer}} saves at once; one undo takes back the prompt and the input, one redo puts both back (IMM-3201)', async () => {
+		const server = setup();
+		render(Page);
+		await toolbar();
+		const side = screen.getByTestId('inputs-panel');
+		const names = () => within(side).getAllByTestId('input-row').map((r) => r.querySelector('.name')?.textContent);
+		const serverNames = () => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit prompt' }));
+		const area = screen.getByRole('combobox', { name: 'Step prompt' });
+		await fireEvent.input(area, { target: { value: 'Fix {{issue}} for {{customer}}' } });
+		await fireEvent.blur(area);
+		expect(names()).toEqual(['issue', 'customer']);
+		// Saved at once, no window blur: the inputs PATCH and the step write in the one save.
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue', 'customer']));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue']));
+		await saved();
+		expect(names()).toEqual(['issue']);
+		// One entry: nothing left to undo.
+		expect(button('Undo').disabled).toBe(true);
+
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue', 'customer']));
+		await saved();
+		expect(names()).toEqual(['issue', 'customer']);
+		expect(button('Redo').disabled).toBe(true);
+	});
+
+	it('the one-tap slug fix and the input it creates are one undo entry (IMM-3201)', async () => {
+		const server = setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}} for {{Customer Name}}' }), step('b', 'Build', 1)]);
+		render(Page);
+		await toolbar();
+		const serverNames = () => (server.state().workflow?.inputs ?? []).map((i) => i.name);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Use {{customer_name}}' }));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{customer_name}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue', 'customer_name']));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[0].prompt).toBe('Fix {{issue}} for {{Customer Name}}'));
+		await waitFor(() => expect(serverNames()).toEqual(['issue']));
+		expect(button('Undo').disabled).toBe(true);
 	});
 
 	it('undo of a delete re-creates the step with the settings the editor does not show, its answers’ conditions and its link', async () => {

@@ -42,7 +42,11 @@ export const templateOf = (o: Pick<ValueOption, 'path'>): string => `{{${o.path}
 export const INPUTS_GROUP = 'Workflow inputs';
 export const ITEM_GROUP = 'Current item';
 
-type StepLike = Pick<WorkflowStep, 'id' | 'name'> & Partial<Pick<WorkflowStep, 'kind' | 'output_fields' | 'call_workflow_id'>>;
+/**
+ * `slug`, when given, is the step's name as the server reads it in a path (IMM-3200: the new editor passes Go's
+ * Unicode lowercasing); else it is `stepSlug(name)`.
+ */
+type StepLike = Pick<WorkflowStep, 'id' | 'name'> & Partial<Pick<WorkflowStep, 'kind' | 'output_fields' | 'call_workflow_id'>> & { slug?: string };
 type LinkLike = Pick<WorkflowStepLink, 'from_step_id'> & { to_step_id?: string | null };
 
 /**
@@ -111,10 +115,11 @@ function itemFieldsOf(fields: { name: string; label: string; type: string }[] | 
 export function availableValues(ctx: ValueContext): ValueOption[] {
 	const out: ValueOption[] = (ctx.inputs ?? []).map((i) => ({ path: i.name, group: INPUTS_GROUP, label: i.label || i.name, type: 'text' as const, source: 'input' as const }));
 	const count = new Map<string, number>();
-	for (const s of ctx.steps) count.set(stepSlug(s.name), (count.get(stepSlug(s.name)) ?? 0) + 1);
+	const slugOf = (s: StepLike) => s.slug ?? stepSlug(s.name);
+	for (const s of ctx.steps) count.set(slugOf(s), (count.get(slugOf(s)) ?? 0) + 1);
 	const before = ctx.selfID === undefined ? null : precedingStepIDs(ctx.links ?? [], ctx.selfID ?? '');
 	for (const s of ctx.steps) {
-		const slug = stepSlug(s.name);
+		const slug = slugOf(s);
 		if (slug === '' || (count.get(slug) ?? 0) > 1) continue;
 		if (before && !before.has(s.id)) continue;
 		out.push(...stepValues(s, slug, ctx.workflows));

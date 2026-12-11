@@ -66,6 +66,13 @@ describe('the values available at a step', () => {
 		const dup = [steps[0], { ...(steps[0] as object), id: 'x', name: 'assess SIZE' }, steps[6]] as never[];
 		expect(paths(availableValues({ steps: dup, links: [to('a', 'f'), to('x', 'f')], selfID: 'f' }))).toEqual([]);
 	});
+	it('uses a given slug instead of the ASCII one, also for ambiguity (IMM-3200)', () => {
+		const one = [{ id: 'a', name: 'Aİb' }];
+		expect(paths(availableValues({ steps: one }))).toEqual(['steps.ai_b.answer', 'steps.ai_b.output']);
+		expect(paths(availableValues({ steps: [{ ...one[0], slug: 'aib' }] }))).toEqual(['steps.aib.answer', 'steps.aib.output']);
+		const two = [{ id: 'a', name: 'X', slug: 'same' }, { id: 'b', name: 'Y', slug: 'same' }];
+		expect(availableValues({ steps: two })).toEqual([]);
+	});
 });
 
 describe('filters and the for-each item', () => {

@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import source from './StepCard.svelte?raw';
 import StepCard from './StepCard.svelte';
 import type { StepNode } from './flow';
+import { PROMPT_HELP, type PromptHelp } from './prompts';
+import type { ValueOption } from '$lib/workflowValues';
 
 const step: StepNode = { id: 's1', title: 'Plan', prompt: '', outcomes: [] };
 
@@ -60,7 +62,7 @@ describe('StepCard (IMM-3184)', () => {
 	it('edits the prompt in a multi-line field that sizes itself; leaving it saves', async () => {
 		const { onchange } = setup();
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a prompt' }));
-		const area = screen.getByRole('textbox', { name: 'Step prompt' }) as HTMLTextAreaElement;
+		const area = screen.getByRole('combobox', { name: 'Step prompt' }) as HTMLTextAreaElement;
 		expect(area.tagName).toBe('TEXTAREA');
 		expect(area.getAttribute('rows')).toBe('1');
 		await fireEvent.input(area, { target: { value: 'Read the issue\nthen plan\n' } });
@@ -108,7 +110,7 @@ describe('StepCard (IMM-3184)', () => {
 		expect(screen.getByTestId('prompt-text').classList.contains('clamp')).toBe(true);
 		expect(source).toMatch(/\.clamp \{[^}]*-webkit-line-clamp: 3;[^}]*overflow: hidden;/);
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit prompt' }));
-		expect((screen.getByRole('textbox', { name: 'Step prompt' }) as HTMLTextAreaElement).value).toBe(long);
+		expect((screen.getByRole('combobox', { name: 'Step prompt' }) as HTMLTextAreaElement).value).toBe(long);
 	});
 
 	it('shows a dashed placeholder card until the step has a prompt', () => {
@@ -135,5 +137,163 @@ describe('StepCard: Repeat (IMM-3194)', () => {
 		render(StepCard, { step, onchange: vi.fn(), ondelete: vi.fn() });
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Plan' }));
 		expect(screen.queryByRole('menuitem', { name: 'Repeat' })).toBeNull();
+	});
+});
+
+describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
+	afterEach(cleanup);
+
+	const values: ValueOption[] = [
+		{ path: 'issue', group: 'Workflow inputs', label: 'Issue', type: 'text', source: 'input' },
+		{ path: 'branch', group: 'Workflow inputs', label: 'Branch', type: 'text', source: 'input' },
+		{ path: 'steps.plan.answer', group: 'Plan', label: 'Answer chosen', type: 'text', source: 'step' }
+	];
+
+	function mount(prompt: string, extra: { readonly?: boolean; inputCount?: number } = {}) {
+		const onchange = vi.fn();
+		const help: PromptHelp = { values: () => values, inputCount: () => extra.inputCount ?? 2 };
+		render(StepCard, { props: { step: { ...step, prompt }, onchange, ondelete: vi.fn(), readonly: extra.readonly }, context: new Map([[PROMPT_HELP, help]]) });
+		return { onchange };
+	}
+
+	const chips = () => [...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => [c.textContent, c.getAttribute('data-kind')]);
+
+	it('shows each placeholder as a chip: input, step value, or red, the rest as plain text', () => {
+		const prompt = 'Fix {{ issue }} after {{steps.plan.answer}} for {{Customer Name}}, {{ghost}}, {{steps.gone.answer}} and {{item.title}}';
+		mount(prompt);
+		// The red chips' reasons are visually hidden text, read with the button as its description.
+		const shown = screen.getByTestId('prompt-text').cloneNode(true) as HTMLElement;
+		shown.querySelectorAll('.visually-hidden').forEach((n) => n.remove());
+		expect(shown.textContent).toBe(prompt);
+		expect([...screen.getByTestId('prompt-text').querySelectorAll('.visually-hidden')].map((n) => n.textContent)).toEqual([' (not an input name)', ' (not an input)', ' (not an earlier step’s value)', ' (not an input name)']);
+		expect(screen.getByRole('button', { name: 'Edit prompt' }).getAttribute('aria-describedby')).toBe(screen.getByTestId('prompt-text').id);
+		expect(chips()).toEqual([
+			['{{ issue }}', 'input'],
+			['{{steps.plan.answer}}', 'step'],
+			['{{Customer Name}}', 'invalid'],
+			['{{ghost}}', 'unknown'],
+			['{{steps.gone.answer}}', 'unknown'],
+			['{{item.title}}', 'invalid']
+		]);
+		const kinds = [...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.className.split(' ').find((x) => ['input', 'value', 'bad'].includes(x)));
+		expect(kinds).toEqual(['input', 'value', 'bad', 'bad', 'bad', 'bad']);
+		expect(source).toMatch(/\.chip\.bad \{[^}]*color: var\(--red\);/);
+		expect(source).toMatch(/\.chip\.input \{[^}]*var\(--wf-input, var\(--tone-green\)\)/);
+		// A valid name no input declares, under the cap: it is made on the prompt's next change.
+		expect(screen.getByText(/No input is called \{\{ghost\}\}; edit the prompt to add it\./)).toBeTruthy();
+		// The clamp still applies.
+		expect(screen.getByTestId('prompt-text').classList.contains('clamp')).toBe(true);
+	});
+
+	it('blames the 20-input cap for an undeclared name only at the cap (IMM-3200)', () => {
+		mount('{{ghost}}', { inputCount: 20 });
+		expect(screen.getByText(/No input is called \{\{ghost\}\}: a workflow takes at most 20 inputs\./)).toBeTruthy();
+	});
+
+	it('builds nodes, never HTML, from the prompt', () => {
+		mount('<b>bold</b> {{issue}} <img src=x onerror=alert(1)>');
+		const text = screen.getByTestId('prompt-text');
+		expect(text.querySelector('b, img')).toBeNull();
+		expect(text.textContent).toBe('<b>bold</b> {{issue}} <img src=x onerror=alert(1)>');
+	});
+
+	it('fixes an invalid placeholder in one tap, everywhere in the prompt', async () => {
+		const { onchange } = mount('Hi {{Customer Name}} and {{ Customer Name }}; {{2x}} {{!!}}');
+		expect(screen.queryByRole('button', { name: /Use \{\{\}\}/ })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Use {{customer_name}}' }));
+		expect(onchange).toHaveBeenCalledWith({ prompt: 'Hi {{customer_name}} and {{customer_name}}; {{2x}} {{!!}}' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Use {{v2x}}' }));
+		expect(onchange).toHaveBeenLastCalledWith({ prompt: 'Hi {{Customer Name}} and {{ Customer Name }}; {{v2x}} {{!!}}' });
+	});
+
+	it('shows chips but no fix when read-only', () => {
+		mount('{{Customer Name}} {{issue}}', { readonly: true });
+		expect(chips()).toEqual([
+			['{{Customer Name}}', 'invalid'],
+			['{{issue}}', 'input']
+		]);
+		expect(screen.queryByRole('button', { name: /Use/ })).toBeNull();
+	});
+
+	/** Types `text` into the field with the caret at `caret` (default the end), as the browser would. */
+	async function type(box: HTMLTextAreaElement, text: string, caret = text.length) {
+		box.value = text;
+		box.setSelectionRange(caret, caret);
+		await fireEvent.input(box);
+	}
+
+	async function open(prompt = '') {
+		const out = mount(prompt);
+		await fireEvent.click(screen.getByRole('button', { name: prompt ? 'Edit prompt' : 'Add a prompt' }));
+		return { ...out, box: screen.getByRole('combobox', { name: 'Step prompt' }) as HTMLTextAreaElement };
+	}
+
+	it('typing {{ lists the inputs and earlier steps’ values, filtered as more is typed', async () => {
+		const { box } = await open();
+		expect(box.getAttribute('aria-autocomplete')).toBe('list');
+		expect(box.getAttribute('aria-expanded')).toBe('false');
+		await type(box, 'Fix {{');
+		expect(box.getAttribute('aria-expanded')).toBe('true');
+		const options = screen.getAllByRole('option');
+		expect(options.map((o) => o.textContent)).toEqual([
+			expect.stringContaining('{{issue}}'),
+			expect.stringContaining('{{branch}}'),
+			expect.stringContaining('Plan: Answer chosen')
+		]);
+		expect(box.getAttribute('aria-activedescendant')).toBe(options[0].id);
+		expect(box.getAttribute('aria-controls')).toBe(screen.getByRole('listbox').id);
+		await type(box, 'Fix {{br');
+		expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([expect.stringContaining('{{branch}}')]);
+		await type(box, 'Fix {{zz');
+		expect(screen.queryByRole('option')).toBeNull();
+	});
+
+	it('arrows move, Enter or Tab inserts, and a }} after the caret is reused', async () => {
+		const { box, onchange } = await open();
+		await type(box, 'Fix {{');
+		await fireEvent.keyDown(box, { key: 'ArrowDown' });
+		expect(box.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[1].id);
+		await fireEvent.keyDown(box, { key: 'ArrowUp' });
+		await fireEvent.keyDown(box, { key: 'ArrowUp' });
+		expect(box.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[2].id);
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(box.value).toBe('Fix {{steps.plan.answer}}');
+		expect(screen.queryByRole('option')).toBeNull();
+		await type(box, 'a {{is}} b', 6);
+		await fireEvent.keyDown(box, { key: 'Tab' });
+		expect(box.value).toBe('a {{issue}} b');
+		// Picking does not commit: the prompt is still being edited.
+		expect(onchange).not.toHaveBeenCalled();
+		expect(screen.getByRole('combobox', { name: 'Step prompt' })).toBe(box);
+	});
+
+	it('a tap on an option inserts it and keeps editing', async () => {
+		const { box, onchange } = await open('Hello ');
+		await type(box, 'Hello {{');
+		const option = screen.getAllByRole('option')[1];
+		expect((await fireEvent.pointerDown(option)) === false).toBe(true);
+		await fireEvent.click(option);
+		expect(box.value).toBe('Hello {{branch}}');
+		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('Escape closes the list only; a second Escape cancels the edit', async () => {
+		const { box, onchange } = await open();
+		await type(box, '{{');
+		await fireEvent.keyDown(box, { key: 'Escape' });
+		await fireEvent.keyUp(box, { key: 'Escape' });
+		expect(screen.queryByRole('option')).toBeNull();
+		expect(screen.getByRole('combobox', { name: 'Step prompt' })).toBe(box);
+		await fireEvent.keyDown(box, { key: 'Escape' });
+		expect(screen.queryByRole('combobox')).toBeNull();
+		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('Ctrl+Enter commits even with the list open', async () => {
+		const { box, onchange } = await open();
+		await type(box, 'Ask {{is');
+		expect(box.getAttribute('aria-expanded')).toBe('true');
+		await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+		expect(onchange).toHaveBeenCalledWith({ prompt: 'Ask {{is' });
 	});
 });

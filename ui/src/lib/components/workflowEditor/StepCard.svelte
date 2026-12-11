@@ -1,8 +1,12 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { getContext, tick } from 'svelte';
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
 	import { addField as withField, addOutcome as withOutcome, UNTITLED, type StepChange, type StepNode } from './flow';
+	import { MAX_INPUTS } from './inputs';
+	import { classify, parsePrompt, PROMPT_HELP, replaceToken, slugName, type PlaceholderKind, type PromptHelp } from './prompts';
+	import { suggestionsOf } from '$lib/workflowValues';
+	import { applySuggestion, filterSuggestions, findOpenPlaceholder, type OpenPlaceholder, type PromptSuggestion } from '$lib/promptPlaceholders';
 
 	/**
 	 * One step in the new editor (IMM-3184). Everything is edited in place:
@@ -18,6 +22,11 @@
 	 * outputs then sit in a section joined to the card's bottom edge: its
 	 * fields, or its outcomes (Add an outcome), each with fields of its own
 	 * (IMM-3196).
+	 *
+	 * IMM-3200: while not being edited, each `{{placeholder}}` in the prompt is a chip: an input, a step's value, or red
+	 * when it is not one (with a one-tap fix to a valid input name). Typing `{{` while editing opens a list of what
+	 * the prompt may use, as the classic PromptField does. The page supplies what the step can see through the
+	 * PROMPT_HELP context, so the graph between them does not carry it.
 	 */
 	let {
 		step,
@@ -82,6 +91,22 @@
 	}
 
 	function promptKey(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
+		// IMM-3200: with the `{{` list open, the keys move in it, pick from it, or close it (only it).
+		if (listOpen && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+			let used = true;
+			if (e.key === 'ArrowDown') active = (active + 1) % matches.length;
+			else if (e.key === 'ArrowUp') active = (active - 1 + matches.length) % matches.length;
+			else if (e.key === 'Enter' || e.key === 'Tab') void pick(matches[active]);
+			else if (e.key === 'Escape') {
+				dismissed = true;
+				e.stopPropagation();
+			} else used = false;
+			if (used) {
+				e.preventDefault();
+				return;
+			}
+		}
 		// Enter adds a line; Ctrl or Cmd with Enter saves, as does leaving the field.
 		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
 			e.preventDefault();
@@ -108,6 +133,80 @@
 	}
 
 	const empty = $derived(step.prompt.trim() === '');
+
+	// IMM-3200: what the prompt may use, from the page; with none (a card on its own), nothing is known.
+	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
+	const values = $derived(help ? help.values(step.id) : []);
+	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), values });
+
+	/** The prompt as text and chips; a valid name no input declares is red too (see `undeclared`). */
+	const parts = $derived(
+		parsePrompt(step.prompt).map((p) => {
+			if (!('raw' in p)) return p;
+			const kind: PlaceholderKind = classify(p.token, scope);
+			return { ...p, kind: kind === 'new' ? ('unknown' as const) : kind };
+		})
+	);
+	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	const chipTitle = (kind: PlaceholderKind, token: string) =>
+		kind === 'input' ? `Input ${token}` : kind === 'step' ? `A value of an earlier step` : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
+	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). */
+	const chipReason = (kind: PlaceholderKind, token: string) =>
+		kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : '(not an input)') : '';
+	/** Each invalid token once, with the name it can become. */
+	const fixes = $derived([...new Map(parts.flatMap((p) => ('raw' in p && p.kind === 'invalid' && slugName(p.token) !== '' ? [[p.token, slugName(p.token)] as const] : []))).entries()]);
+	/**
+	 * Valid names no input declares (IMM-3200). A name is created when the prompt that writes it is committed with a
+	 * change, not on an unrelated commit: so it stays undeclared when there was no room (the 20-input cap), or when
+	 * its input was since removed, until this prompt is next changed.
+	 */
+	const undeclared = $derived([...new Set(parts.flatMap((p) => ('raw' in p && p.kind === 'unknown' && !p.token.startsWith('steps.') ? [p.token] : [])))]);
+
+	/** The one-tap fix: the token becomes the name everywhere in the prompt, which is then committed. */
+	function fix(token: string, name: string) {
+		onchange({ prompt: replaceToken(step.prompt, token, name) });
+	}
+
+	// IMM-3200: the `{{` list, as PromptField (IMM-3180): an ARIA combobox on the textarea, focus stays in the text.
+	const suggestions = $derived<PromptSuggestion[]>(editing === 'prompt' ? suggestionsOf(values) : []);
+	let span = $state<OpenPlaceholder | null>(null);
+	let active = $state(0);
+	/** Escape closes the list until the next edit or caret move. */
+	let dismissed = $state(false);
+	const matches = $derived(span ? filterSuggestions(suggestions, span.filter) : []);
+	const listOpen = $derived(editing === 'prompt' && !dismissed && span !== null && matches.length > 0);
+	const listID = $derived(`prompt-${step.id}-suggestions`);
+	const optionID = (i: number) => `prompt-${step.id}-option-${i}`;
+
+	function track(reset: boolean) {
+		if (!promptInput) return;
+		const before = span;
+		span = promptInput.selectionStart === promptInput.selectionEnd ? findOpenPlaceholder(promptInput.value, promptInput.selectionStart) : null;
+		if (reset || span?.start !== before?.start) {
+			dismissed = false;
+			active = 0;
+		}
+	}
+	$effect(() => {
+		if (active >= matches.length) active = Math.max(0, matches.length - 1);
+	});
+
+	async function pick(s: PromptSuggestion) {
+		if (!promptInput || !span) return;
+		const next = applySuggestion(promptInput.value, span, s.name);
+		promptInput.focus();
+		// setRangeText plus an input event keeps the field's own edit flow; a `}}` after the caret is reused.
+		promptInput.setRangeText(`{{${s.name}}}`, span.start, span.end, 'end');
+		span = null;
+		promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await tick();
+		promptInput.setSelectionRange(next.caret, next.caret);
+	}
+
+	function promptBlur() {
+		span = null;
+		commit();
+	}
 
 	let outputs: Outcomes | undefined = $state();
 	const hasOutputs = $derived(step.outcomes.length > 0);
@@ -137,6 +236,9 @@
 		onchange({ outcomes: [] });
 	}
 </script>
+
+<!-- IMM-3200: the prompt as text and chips, built as nodes (never as HTML). -->
+{#snippet promptParts()}{#each parts as p, i (i)}{#if 'raw' in p}<span class="chip {CHIP[p.kind]}" data-kind={p.kind} title={chipTitle(p.kind, p.token)}>{p.raw}</span>{#if chipReason(p.kind, p.token)}<span class="visually-hidden">{` ${chipReason(p.kind, p.token)}`}</span>{/if}{:else}{p.text}{/if}{/each}{/snippet}
 
 <svelte:window onpointerdown={outside} />
 
@@ -176,7 +278,7 @@
 
 	{#if readonly}
 	<p class="title text">{step.title || UNTITLED}</p>
-	<p class="prompt text" class:placeholder={empty}><span class="clamp" data-testid="prompt-text">{empty ? 'No prompt' : step.prompt}</span></p>
+	<p class="prompt text" class:placeholder={empty}><span class="clamp" data-testid="prompt-text">{#if empty}No prompt{:else}{@render promptParts()}{/if}</span></p>
 	{:else}
 	{#if editing === 'title'}
 		<input bind:this={titleInput} bind:value={draft} class="title field" aria-label="Step title" onkeydown={titleKey} onblur={commit} />
@@ -185,9 +287,51 @@
 	{/if}
 
 	{#if editing === 'prompt'}
-		<textarea bind:this={promptInput} bind:value={draft} class="prompt field" rows="1" aria-label="Step prompt" placeholder="What should this step do?" use:autosize onkeydown={promptKey} onblur={commit}></textarea>
+		<div class="prompt-wrap">
+			<textarea
+				bind:this={promptInput}
+				bind:value={draft}
+				class="prompt field"
+				rows="1"
+				aria-label="Step prompt"
+				placeholder="What should this step do?"
+				role="combobox"
+				aria-autocomplete="list"
+				aria-haspopup="listbox"
+				aria-expanded={listOpen}
+				aria-controls={listID}
+				aria-activedescendant={listOpen ? optionID(active) : undefined}
+				use:autosize
+				oninput={() => track(true)}
+				onclick={() => track(true)}
+				onkeyup={(e) => {
+					if (e.key !== 'Escape') track(false);
+				}}
+				onkeydown={promptKey}
+				onblur={promptBlur}
+			></textarea>
+			<ul id={listID} class="suggestions" role="listbox" aria-label="Values" hidden={!listOpen}>
+				{#if listOpen}
+					{#each matches as s, i (s.name)}
+						<!-- Pointer down keeps focus in the text, so a tap picks without leaving (and saving) the field. -->
+						<li id={optionID(i)} role="option" aria-selected={i === active} class:active={i === active} onpointerdown={(e) => e.preventDefault()} onmousedown={(e) => e.preventDefault()} onclick={() => pick(s)} onkeydown={null}>
+							<span class="label">{s.label}</span> <code>{`{{${s.name}}}`}</code>
+						</li>
+					{/each}
+				{/if}
+			</ul>
+			<p class="sr-only" role="status">{listOpen ? `${matches.length} ${matches.length === 1 ? 'value' : 'values'} available` : ''}</p>
+		</div>
 	{:else}
-		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}><span class="clamp" data-testid="prompt-text">{empty ? 'Add a prompt…' : step.prompt}</span></button>
+		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} aria-describedby={empty ? undefined : `prompt-${step.id}-text`} onclick={() => edit('prompt')}><span class="clamp" id="prompt-{step.id}-text" data-testid="prompt-text">{#if empty}Add a prompt…{:else}{@render promptParts()}{/if}</span></button>
+		{#each fixes as [token, name] (token)}
+			<p class="prompt-note"><code class="chip bad">{`{{${token}}}`}</code> is not an input name. <button type="button" class="fix" onpointerdown={keepFocus} onclick={() => fix(token, name)}>Use {`{{${name}}}`}</button></p>
+		{/each}
+		{#if undeclared.length > 0}
+			<p class="prompt-note">
+				No input is called {undeclared.map((n) => `{{${n}}}`).join(', ')}{(help?.inputCount() ?? 0) >= MAX_INPUTS ? `: a workflow takes at most ${MAX_INPUTS} inputs.` : '; edit the prompt to add it.'}
+			</p>
+		{/if}
 	{/if}
 	{/if}
 
@@ -457,5 +601,117 @@
 
 	.prompt.placeholder {
 		color: var(--ink-dim);
+	}
+
+	/* IMM-3200: a placeholder in the read view: an input (the inputs panel's colour), a step's value, or red. */
+	.chip {
+		padding: 0 0.25rem;
+		border-radius: var(--radius-xs);
+		font-family: var(--font-mono);
+		font-size: 0.95em;
+		white-space: pre-wrap;
+	}
+
+	.chip.input {
+		background: color-mix(in srgb, var(--wf-input, var(--tone-green)) 14%, transparent);
+		color: var(--wf-input, var(--tone-green));
+	}
+
+	.chip.value {
+		background: color-mix(in srgb, var(--wf-step, var(--tone-blue)) 14%, transparent);
+		color: var(--wf-step, var(--tone-blue));
+	}
+
+	.chip.bad {
+		background: color-mix(in srgb, var(--red) 12%, transparent);
+		color: var(--red);
+	}
+
+	.prompt-note {
+		margin: 0;
+		padding: 0 0.375rem;
+		font-size: var(--text-s);
+		color: var(--ink-dim);
+		overflow-wrap: anywhere;
+	}
+
+	.fix {
+		min-height: 2rem;
+		padding: 0.125rem 0.5rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		color: var(--ink);
+		font: inherit;
+		font-family: var(--font-mono);
+		cursor: pointer;
+	}
+
+	.fix:hover,
+	.fix:focus-visible {
+		background: var(--hover);
+	}
+
+	/* IMM-3200: the `{{` list hangs under the prompt field, as PromptField's. */
+	.prompt-wrap {
+		position: relative;
+	}
+
+	.suggestions {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		z-index: 3;
+		box-sizing: border-box;
+		min-width: 100%;
+		max-width: 24rem;
+		max-height: 14rem;
+		overflow-y: auto;
+		margin: 0.125rem 0 0;
+		padding: 0.25rem;
+		list-style: none;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		box-shadow: 0 6px 20px var(--shadow);
+		font-size: var(--text-s);
+	}
+
+	.suggestions[hidden] {
+		display: none;
+	}
+
+	.suggestions li {
+		min-height: 2.25rem;
+		padding: 0.375rem 0.5rem;
+		box-sizing: border-box;
+		border-radius: var(--radius-xs);
+		overflow-wrap: anywhere;
+		cursor: pointer;
+	}
+
+	.suggestions li.active {
+		background: var(--hover);
+		outline: 2px solid var(--wf-step, var(--tone-blue));
+		outline-offset: -2px;
+	}
+
+	.suggestions .label {
+		font-weight: var(--font-semibold);
+	}
+
+	.suggestions code {
+		color: var(--ink-dim);
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		padding: 0;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 </style>
