@@ -255,6 +255,13 @@ describe('export as YAML (IMM-3083)', () => {
 		expect(screen.queryByRole('button', { name: 'Export YAML' })).toBeNull();
 	});
 
+	it('links to the new editor for this workflow (IMM-3184)', async () => {
+		exportStub(async () => ({ filename: 'issue-flow.yaml', file: new Blob(['version: 1\n']) }));
+		renderTab(Page, { me: acmeManager });
+		const link = await screen.findByRole('link', { name: 'Try the new editor (preview)' });
+		expect(link.getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}/editor`);
+	});
+
 	it('downloads the file under the filename the server gives', async () => {
 		const reg = exportStub(async () => ({ filename: 'issue-flow.yaml', file: new Blob(['version: 1\n']) }));
 		const createObjectURL = vi.fn(() => 'blob:export');
