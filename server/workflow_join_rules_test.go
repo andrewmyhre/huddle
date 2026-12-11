@@ -560,3 +560,24 @@ func TestJoinRuleYAMLImport(t *testing.T) {
 		}
 	}
 }
+
+// A cancelled row with no join row after it (IMM-3193): the engine-error path
+// cancels open rows before it fails the run, and a restart between the two
+// finds the run open. The cancelled branch fails the split (D3): the join's
+// row is stored failed and the run fails rather than carrying on without the
+// branch's work.
+func TestRestartWithACancelledBranchAndNoJoinFailsTheRun(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, answers(nil))
+	id, snap := f.insertRun(diamond(), nil, RunRunning)
+	f.seed(id, snap, []resumeRow{
+		{step: "A", status: RunFinished, answer: "Any"},
+		{step: "B", branch: "0.0", status: RunFinished, answer: "Any"},
+		{step: "C", branch: "0.1", status: RunCancelled},
+	})
+	f.run(id)
+	if r := f.status(id); r.Status != RunFailed || !strings.Contains(r.Error, "cancelled") {
+		t.Fatalf("run is %s: %q", r.Status, r.Error)
+	}
+	eq(t, f.rowsOf(id), []string{"A@:finished:Any", "B@0.0:finished:Any", "C@0.1:cancelled:", "J@:failed:"})
+}
