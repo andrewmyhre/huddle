@@ -1427,6 +1427,9 @@ func (d *Driver) LiveHarnessSessions(ctx context.Context) (map[string][]string, 
 type Status struct {
 	Phase  corev1.PodPhase
 	Reason string
+	// Infra is true when the cluster, not the agent, ended the pod
+	// (IMM-3202): evicted, OOMKilled, exit 137, or a node that was lost.
+	Infra bool
 }
 
 // Handle is one harness pod.
@@ -1544,7 +1547,32 @@ func statusOf(pod *corev1.Pod) Status {
 	if pod == nil {
 		return Status{Reason: "deleted"}
 	}
-	return Status{Phase: pod.Status.Phase, Reason: terminatedReason(pod)}
+	st := Status{Phase: pod.Status.Phase, Reason: terminatedReason(pod), Infra: infraKilled(pod)}
+	if r := pod.Status.Reason; st.Infra && r != "" && !strings.Contains(st.Reason, r) {
+		// An eviction's containers read "Error exit 137": name the eviction.
+		st.Reason = r + ": " + st.Reason
+	}
+	return st
+}
+
+// infraKilled reports whether a pod that has ended was ended by the cluster
+// (IMM-3202): the pod's own reason is Evicted, NodeLost or a node shutdown
+// (an eviction's containers usually read "Error exit 137", so the pod's
+// reason is the only place that names it), or the agent container was
+// OOMKilled or SIGKILLed (exit 137). A harness that exits on its own with any
+// other status is a crash, and an init container's death is a launch failure.
+// A stop Huddle asked for is told apart by the caller (ErrStopped).
+func infraKilled(pod *corev1.Pod) bool {
+	switch pod.Status.Reason {
+	case "Evicted", "NodeLost", "Shutdown", "NodeShutdown":
+		return true
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if t := cs.State.Terminated; t != nil {
+			return t.Reason == "OOMKilled" || t.ExitCode == 137
+		}
+	}
+	return false
 }
 
 // pendingReason says why a pod is not Running yet: an image that will not
@@ -1608,10 +1636,16 @@ var ErrStopped = errors.New("kube: harness stopped")
 func exitOf(st Status) (exit error, terminal bool) {
 	switch {
 	case st.Phase == "" && st.Reason == "deleted":
-		return errors.New("kube: harness pod deleted"), true
+		// Not one Stop asked for (the watch swaps that for ErrStopped): the
+		// pod was deleted under the harness, by an eviction API call or an
+		// operator (IMM-3202).
+		return fmt.Errorf("%w: kube: harness pod deleted", runtime.ErrInfraKilled), true
 	case st.Phase == corev1.PodSucceeded:
 		return nil, true
 	case st.Phase == corev1.PodFailed:
+		if st.Infra {
+			return fmt.Errorf("%w: kube: harness pod failed: %s", runtime.ErrInfraKilled, st.Reason), true
+		}
 		return fmt.Errorf("kube: harness pod failed: %s", st.Reason), true
 	}
 	return nil, false

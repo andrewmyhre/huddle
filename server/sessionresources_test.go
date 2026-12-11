@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -152,4 +153,83 @@ func TestSessionOutOfMemory(t *testing.T) {
 			t.Fatalf("summary = %+v, want end_reason out_of_memory and the error", got.Summary)
 		}
 	})
+}
+
+// TestSessionInfraKill (IMM-3202): a harness the cluster killed (evicted,
+// OOMKilled, SIGKILLed) after it said Hello ends the session interrupted,
+// mid-turn or between turns, with a notice that a message resumes it, and a
+// following message resumes it. A harness that crashed on its own, with the
+// same shape of exit status but no infrastructure marker, still ends failed.
+func TestSessionInfraKill(t *testing.T) {
+	t.Parallel()
+	kill := func(t *testing.T, rig *convAPIRig, id string, exit error) {
+		t.Helper()
+		s := rig.launcher.all()[0]
+		s.mu.Lock()
+		s.exitErr = exit
+		s.mu.Unlock()
+		s.end(nil)
+		waitUntil(t, "session ended", func() bool { return rig.api.runner.activeSession(id) == nil })
+	}
+	evicted := fmt.Errorf("%w: kube: harness pod failed: Evicted: Error exit 137", runtime.ErrInfraKilled)
+	t.Run("mid-turn", func(t *testing.T) {
+		t.Parallel()
+		rig := newConvAPIRig(t, &sessionPlan{hang: map[int]bool{1: true}})
+		c := rig.create(t, "go test ./...")
+		waitUntil(t, "turn open", func() bool { r := rig.api.runner.activeSession(c.ID); return r != nil && r.turnOpen() })
+		kill(t, rig, c.ID, evicted)
+		got := rig.get(t, c.ID).Body.Conversation
+		if got.Status != SessionInterrupted || got.Summary == nil || got.Summary.EndReason != SessionEndInfraKilled {
+			t.Fatalf("status %q, summary %+v; want interrupted with end_reason infra_killed", got.Status, got.Summary)
+		}
+		if n := noticesWith(rig.eventsAs(t, "", c.ID), NoticeInfraKilled); n != 1 {
+			t.Errorf("%d infra_killed notices, want 1", n)
+		}
+		rig.plan.mu.Lock()
+		rig.plan.hang = nil
+		rig.plan.mu.Unlock()
+		if rec := rig.send(t, c.ID, "carry on"); rec.Code >= 300 {
+			t.Fatalf("resume = %d: %s", rec.Code, rec.Body.String())
+		}
+		waitUntil(t, "relaunched", func() bool { return len(rig.launcher.all()) == 2 })
+	})
+	t.Run("OOMKilled between turns", func(t *testing.T) {
+		t.Parallel()
+		rig := newConvAPIRig(t, nil)
+		c := rig.create(t, "go test ./...")
+		rig.waitTurns(t, c.ID, 1)
+		kill(t, rig, c.ID, fmt.Errorf("%w: kube: harness pod failed: OOMKilled exit 137", runtime.ErrInfraKilled))
+		got := rig.get(t, c.ID).Body.Conversation
+		if got.Status != SessionInterrupted || got.Summary == nil || got.Summary.EndReason != SessionEndOutOfMemory {
+			t.Fatalf("status %q, summary %+v; want interrupted with end_reason out_of_memory", got.Status, got.Summary)
+		}
+		if errs := strings.Join(got.Summary.Errors, "|"); !strings.Contains(errs, "send a message to resume") || strings.Contains(errs, "ask an administrator") {
+			t.Errorf("errors = %q, want the resumable out-of-memory wording", errs)
+		}
+		if n := noticesWith(rig.eventsAs(t, "", c.ID), NoticeInfraKilled); n != 1 {
+			t.Errorf("%d infra_killed notices, want 1", n)
+		}
+	})
+	t.Run("a crash is failed", func(t *testing.T) {
+		t.Parallel()
+		rig := newConvAPIRig(t, &sessionPlan{hang: map[int]bool{1: true}})
+		c := rig.create(t, "go test ./...")
+		waitUntil(t, "turn open", func() bool { r := rig.api.runner.activeSession(c.ID); return r != nil && r.turnOpen() })
+		kill(t, rig, c.ID, errors.New("kube: harness pod failed: Error exit 1"))
+		got := rig.get(t, c.ID).Body.Conversation
+		if got.Status != SessionFailed {
+			t.Fatalf("status %q, want failed", got.Status)
+		}
+	})
+}
+
+// noticesWith counts the notice events whose payload carries code.
+func noticesWith(evs []LabEvent, code string) int {
+	n := 0
+	for _, b := range ofKind(evs, noticeEventKind) {
+		if strings.Contains(b, `"`+code+`"`) {
+			n++
+		}
+	}
+	return n
 }
