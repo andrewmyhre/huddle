@@ -40,8 +40,12 @@
 	let selected: string | null = $state(null);
 	let root: HTMLElement | undefined = $state();
 	let draft = $state('');
-	/** Why the name being edited was refused (IMM-3196): another field or outcome of the step already has it. */
+	/**
+	 * Why the name being edited was refused (IMM-3196): another field or outcome of the step already has it. Not shown:
+	 * the input turns red, and this is its accessible description, announced politely.
+	 */
 	let clash = $state('');
+	const uid = $props.id();
 	let input: HTMLInputElement | undefined = $state();
 
 	/**
@@ -60,6 +64,7 @@
 	const labelOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
 	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
 
+	/** Every change to the outcomes goes through here, so a lone Done with fields is implicit whatever the edit (IMM-3196). */
 	const change = (next: Outcome[]) => onchange(tidyOutcomes(next));
 	const mapFields = (fn: (fields: OutputFieldDraft[]) => OutputFieldDraft[]) => outcomes.map((o) => ({ ...o, fields: fn(o.fields) }));
 	const withoutField = (id: string) => mapFields((fs) => fs.filter((f) => f.id !== id));
@@ -79,7 +84,7 @@
 	/** Add a field to an outcome (null: the last) and start naming it. */
 	export async function addField(outcomeId: string | null = null) {
 		const f = newField();
-		onchange(withField(outcomes, outcomeId, f));
+		change(withField(outcomes, outcomeId, f));
 		await tick();
 		await edit('field', f.id, '');
 	}
@@ -87,7 +92,7 @@
 	/** Add an outcome (the implicit one becomes Done) and start naming it. */
 	export async function addOutcome() {
 		const o = newOutcome();
-		onchange(withOutcome(outcomes, o));
+		change(withOutcome(outcomes, o));
 		await tick();
 		await edit('outcome', o.id, '');
 	}
@@ -96,8 +101,8 @@
 
 	/**
 	 * Names are unique within a step, case-insensitively (IMM-3196, as the server requires, IMM-3195): a field's among
-	 * all its fields across outcomes, an outcome's among its outcomes. A clash is refused in place: editing goes on, with
-	 * a short note saying why.
+	 * all its fields across outcomes, an outcome's among its outcomes. A clash is refused in place: the input turns red
+	 * and Enter keeps editing; leaving the input cancels, as Escape does, so nothing is left half-edited.
 	 */
 	function taken(kind: Editing['kind'], id: string, label: string): string {
 		if (label === '') return '';
@@ -105,12 +110,15 @@
 		return outcomes.some((o) => o.id !== id && same(o.label, label)) ? 'Another outcome of this step is called that' : '';
 	}
 
-	function commit() {
+	function commit(leaving = false) {
 		if (editing === null) return;
 		const { kind, id } = editing;
 		const label = draft.trim();
 		clash = taken(kind, id, label);
-		if (clash) return;
+		if (clash) {
+			if (leaving) cancel();
+			return;
+		}
 		editing = null;
 		if (kind === 'field') {
 			const f = findField(id);
@@ -120,7 +128,7 @@
 				if (f.label === '') change(withoutField(id));
 				return;
 			}
-			if (label !== f.label) onchange(mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, label } : x))));
+			if (label !== f.label) change(mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, label } : x))));
 			return;
 		}
 		const o = outcomes.find((x) => x.id === id);
@@ -160,7 +168,7 @@
 	});
 
 	function retype(id: string, type: OutputType) {
-		onchange(mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f))));
+		change(mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f))));
 	}
 </script>
 
@@ -176,8 +184,8 @@
 					{#if readonly}
 						<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
 					{:else if isEditing('outcome', o.id)}
-						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="Outcome name" aria-invalid={clash !== ''} placeholder="Outcome" oninput={() => (clash = '')} onkeydown={key} onblur={commit} />
-						{#if clash}<span class="clash" role="alert">{clash}</span>{/if}
+						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="Outcome name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Outcome" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+						<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 					{:else}
 						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit outcome: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
 					{/if}
@@ -197,8 +205,8 @@
 							{#if readonly}
 								<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
 							{:else if isEditing('field', f.id)}
-								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={commit} />
-								{#if clash}<span class="clash" role="alert">{clash}</span>{/if}
+								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+								<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 							{:else}
 								<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
 							{/if}
@@ -361,12 +369,10 @@
 		color: var(--ink);
 	}
 
-	/* Why a name was refused (IMM-3196). */
-	.clash {
+	/* A name refused as taken (IMM-3196): red, with the reason only for a screen reader. */
+	.input[aria-invalid='true'] {
+		border-color: var(--red);
 		color: var(--red);
-		font-size: 0.85em;
-		font-weight: normal;
-		white-space: nowrap;
 	}
 
 	/* A field's toolbar floats below it, shown on hover, focus or a tap. */

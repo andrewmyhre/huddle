@@ -280,17 +280,30 @@ describe('a step gets outputs (IMM-3184, IMM-3196)', () => {
 describe('names are unique within a step (IMM-3196)', () => {
 	afterEach(cleanup);
 
-	it('refuses a field name another field of the step has, in any outcome and any case, and keeps editing', async () => {
+	/** The reason a name was refused: the input's accessible description, not shown. */
+	const reason = (input: HTMLElement) => {
+		const id = input.getAttribute('aria-describedby');
+		return id ? (document.getElementById(id)?.textContent ?? '') : '';
+	};
+
+	it('refuses a field name another field of the step has, in any outcome and any case: red, no visible message, and Enter keeps editing', async () => {
 		const onchange = live([named('o1', 'Approved', field('a', 'Summary')), named('o2', 'Rejected', field('b', 'Reason'))]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Reason, Text' }));
 		const input = screen.getByRole('textbox', { name: 'Field name' });
 		await fireEvent.input(input, { target: { value: ' summary ' } });
 		await fireEvent.keyDown(input, { key: 'Enter' });
 		expect(onchange).not.toHaveBeenCalled();
-		expect(screen.getByRole('alert').textContent).toBe('Another field of this step is called that');
-		expect(screen.getByRole('textbox', { name: 'Field name' }).getAttribute('aria-invalid')).toBe('true');
-		await fireEvent.input(input, { target: { value: 'Why' } });
+		expect(screen.getByRole('textbox', { name: 'Field name' })).toBe(input);
+		expect(input.getAttribute('aria-invalid')).toBe('true');
+		expect(reason(input)).toBe('Another field of this step is called that');
+		const hidden = document.getElementById(input.getAttribute('aria-describedby')!)!;
+		expect(hidden.classList.contains('visually-hidden')).toBe(true);
+		expect(hidden.getAttribute('aria-live')).toBe('polite');
 		expect(screen.queryByRole('alert')).toBeNull();
+		expect(source).toMatch(/\.input\[aria-invalid='true'\] \{[^}]*border-color: var\(--red\);[^}]*color: var\(--red\);/);
+		await fireEvent.input(input, { target: { value: 'Why' } });
+		expect(input.getAttribute('aria-invalid')).toBe('false');
+		expect(reason(input)).toBe('');
 		await fireEvent.keyDown(input, { key: 'Enter' });
 		expect((onchange.mock.lastCall![0] as Outcome[])[1].fields).toEqual([field('b', 'Why')]);
 	});
@@ -299,11 +312,82 @@ describe('names are unique within a step (IMM-3196)', () => {
 		const onchange = live([named('o1', 'Approved'), named('o2', '')]);
 		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
 		await fireEvent.input(input, { target: { value: 'APPROVED' } });
-		await fireEvent.blur(input);
+		await fireEvent.keyDown(input, { key: 'Enter' });
 		expect(onchange).not.toHaveBeenCalled();
-		expect(screen.getByRole('alert').textContent).toBe('Another outcome of this step is called that');
+		expect(input.getAttribute('aria-invalid')).toBe('true');
+		expect(reason(input)).toBe('Another outcome of this step is called that');
 		await fireEvent.keyDown(input, { key: 'Escape' });
 		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')]);
-		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.queryByRole('textbox')).toBeNull();
+	});
+
+	it('leaving a clashing name keeps the old one and closes the input', async () => {
+		const onchange = live([named('o1', 'Approved', field('a', 'Summary')), named('o2', 'Rejected', field('b', 'Reason'))]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Reason, Text' }));
+		const input = screen.getByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(input, { target: { value: 'SUMMARY' } });
+		await fireEvent.blur(input);
+		expect(onchange).not.toHaveBeenCalled();
+		expect(screen.queryByRole('textbox')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Edit field: Reason, Text' })).toBeTruthy();
+	});
+
+	it('leaving a clashing name on a new outcome drops it, as Escape does', async () => {
+		const onchange = live([named('o1', 'Approved'), named('o2', '')]);
+		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: 'approved' } });
+		await fireEvent.blur(input);
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')]);
+		expect(screen.queryByRole('textbox')).toBeNull();
+	});
+
+	it('allows renaming a field or an outcome to its own name in another case', async () => {
+		const onchange = live([named('o1', 'Approved', field('a', 'Summary')), named('o2', 'Rejected')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Summary, Text' }));
+		let input = screen.getByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(input, { target: { value: 'SUMMARY' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved', field('a', 'SUMMARY')), named('o2', 'Rejected')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit outcome: Approved' }));
+		input = screen.getByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: 'approved' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'approved', field('a', 'SUMMARY')), named('o2', 'Rejected')]);
+	});
+});
+
+describe('every outcomes change is tidied the same way (IMM-3196)', () => {
+	afterEach(cleanup);
+
+	it('a lone outcome named Done is implicit as soon as + field gives it a field', async () => {
+		const onchange = live([named('o1', '')]);
+		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: 'Done' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Done')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to outcome Done' }));
+		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [expect.objectContaining({ label: '' })] }]);
+		const name = await screen.findByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(name, { target: { value: 'Summary' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [expect.objectContaining({ label: 'Summary' })] }]);
+		expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+	});
+
+	it('a field type change on a lone Done with fields makes it implicit', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Review', outcomes: [named('o1', 'Done', field('a', 'Count'))], onchange });
+		await fireEvent.click(screen.getByRole('button', { name: 'Number field' }));
+		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [field('a', 'Count', 'number')] }]);
+	});
+
+	it('a field rename on a lone Done with fields makes it implicit', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Review', outcomes: [named('o1', 'Done', field('a', 'Count'))], onchange });
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Count, Text' }));
+		const input = screen.getByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(input, { target: { value: 'Total' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [field('a', 'Total')] }]);
 	});
 });
