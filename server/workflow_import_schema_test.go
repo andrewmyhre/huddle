@@ -54,13 +54,22 @@ func TestCheckImportSchemas(t *testing.T) {
 		}
 		return p
 	}
-	if err := checkImportSchemas(ctx, plan(true)); err != nil {
-		t.Errorf("the same fields shared: %v", err)
+	if probs, err := checkImportSchemas(ctx, plan(true)); err != nil || len(probs) > 0 {
+		t.Errorf("the same fields shared: %v %v", probs, err)
 	}
-	err := checkImportSchemas(ctx, plan(false))
+	// An oversized schema is one more problem of the file, refused with the
+	// same 400 and problem list as every other import problem (IMM-3198).
+	probs, err := checkImportSchemas(ctx, plan(false))
+	if err != nil || len(probs) != 1 {
+		t.Fatalf("an oversized schema: %v %v, want one problem", probs, err)
+	}
+	if p := probs[0]; p.Path != "steps[1].output_fields" || !strings.Contains(p.Message, `"Big"`) || !strings.Contains(p.Message, "reply schema") {
+		t.Errorf("problem = %+v, want the second step's output_fields naming the step", p)
+	}
+	err = importProblems(probs)
 	var se huma.StatusError
-	if !errors.As(err, &se) || se.GetStatus() != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), `"Big"`) || !strings.Contains(err.Error(), "reply schema") {
-		t.Fatalf("an oversized schema: %v, want a 422 naming the step", err)
+	if !errors.As(err, &se) || se.GetStatus() != http.StatusBadRequest {
+		t.Fatalf("refusal = %v, want a 400", err)
 	}
 	var em *huma.ErrorModel
 	if !errors.As(err, &em) || len(em.Errors) != 1 || em.Errors[0].Location != "body.steps[1].output_fields" {
