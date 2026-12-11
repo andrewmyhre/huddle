@@ -82,6 +82,31 @@ describe('group settings (IMM-3184)', () => {
 		expect(modeOf(joined.rows[0])).toBe('sequential');
 		expect(modeOf(moveStep(joined, 'c', { kind: 'row', before: null }).rows[0])).toBe('sequential');
 	});
+
+	it('keeps a pair its mode and rule when a step is reordered within it (IMM-3193)', async () => {
+		const { modeOf, waitForOf } = await import('./flow');
+		const seq = updateRow(flowOf([['a', 'b']]), 'row-1', { mode: 'sequential' });
+		const swapped = moveStep(seq, 'a', { kind: 'beside', stepId: 'b', side: 'after' });
+		expect(shape(swapped)).toEqual([['b', 'a']]);
+		expect(modeOf(swapped.rows[0])).toBe('sequential');
+		const first = updateRow(flowOf([['a', 'b']]), 'row-1', { waitFor: 'first' });
+		const back = moveStep(first, 'b', { kind: 'beside', stepId: 'a', side: 'before' });
+		expect(shape(back)).toEqual([['b', 'a']]);
+		expect(modeOf(back.rows[0])).toBe('parallel');
+		expect(waitForOf(back.rows[0])).toBe('first');
+	});
+
+	it('forgets a pair its mode and rule when a member is deleted, so a step dragged beside the survivor regroups at parallel, all succeed (IMM-3193)', async () => {
+		const { modeOf, waitForOf } = await import('./flow');
+		const f = updateRow(flowOf([['a', 'b'], ['c']]), 'row-1', { mode: 'sequential', waitFor: 'first' });
+		const one = deleteStep(f, 'b');
+		expect(one.rows[0].mode).toBeUndefined();
+		expect(one.rows[0].waitFor).toBeUndefined();
+		const again = moveStep(one, 'c', { kind: 'beside', stepId: 'a', side: 'after' });
+		expect(shape(again)).toEqual([['a', 'c']]);
+		expect(modeOf(again.rows[0])).toBe('parallel');
+		expect(waitForOf(again.rows[0])).toBe('all_succeed');
+	});
 });
 
 describe('for-each (IMM-3184)', () => {
