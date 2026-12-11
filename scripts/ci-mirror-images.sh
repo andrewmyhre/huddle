@@ -37,10 +37,24 @@ while read -r src digest mirror rest <&3; do
   tag=${src##*:}
   dst="$mirror:$tag"
   echo "ci-mirror-images: $src@$digest -> $dst"
+  # --insecure lets crane use plain HTTP for every registry in the call, so
+  # also for the Docker Hub source. That is safe: the source is fetched by
+  # its pinned digest, which crane verifies, and the mirror's digest is
+  # re-checked below.
+  # A failed copy or digest is reported and the next image is tried; the
+  # script still exits non-zero at the end.
   # shellcheck disable=SC2086 # INSECURE is empty or one flag.
-  crane copy $INSECURE "$src@$digest" "$dst"
+  if ! crane copy $INSECURE "$src@$digest" "$dst"; then
+    echo "ci-mirror-images: copy of $src@$digest to $dst failed" >&2
+    fail=1
+    continue
+  fi
   # shellcheck disable=SC2086
-  got=$(crane digest $INSECURE "$dst")
+  if ! got=$(crane digest $INSECURE "$dst"); then
+    echo "ci-mirror-images: reading the digest of $dst failed" >&2
+    fail=1
+    continue
+  fi
   if [ "$got" != "$digest" ]; then
     echo "ci-mirror-images: $dst has digest $got, want $digest" >&2
     fail=1

@@ -65,7 +65,7 @@ func TestUIStep(t *testing.T) {
 	}
 	for name, tail := range want {
 		step := pipelineStepNamed(t, name)
-		if w := []map[string]string{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
+		if w := []map[string]any{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
 			t.Errorf("%s when = %v, want %v (pushes only, not manual)", name, step.When, w)
 		}
 		if cmds := append(slices.Clone(head), tail...); !reflect.DeepEqual(step.Commands, cmds) {
@@ -85,7 +85,7 @@ func TestUIStep(t *testing.T) {
 func TestBuildUIStep(t *testing.T) {
 	step := pipelineStepNamed(t, "build-ui")
 
-	want := []map[string]string{{"event": "push", "branch": "main"}}
+	want := []map[string]any{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(step.When, want) {
 		t.Errorf("build-ui when = %v, want exactly %v (push to main only)", step.When, want)
 	}

@@ -63,11 +63,12 @@ type pipelineStep struct {
 	DependsOn []string `yaml:"depends_on"`
 	// HasDependsOn is set by UnmarshalYAML when the step has a depends_on
 	// key at all, so `depends_on: []` is told apart from no key.
-	HasDependsOn bool                `yaml:"-"`
-	When         []map[string]string `yaml:"when"`
-	Environment  map[string]any      `yaml:"environment"`
-	Volumes      []string            `yaml:"volumes"`
-	Commands     []string            `yaml:"commands"`
+	HasDependsOn bool             `yaml:"-"`
+	When         []map[string]any `yaml:"when"`
+	Failure      string           `yaml:"failure"`
+	Environment  map[string]any   `yaml:"environment"`
+	Volumes      []string         `yaml:"volumes"`
+	Commands     []string         `yaml:"commands"`
 	Backend      struct {
 		Kubernetes struct {
 			ServiceAccountName string `yaml:"serviceAccountName"`
@@ -183,7 +184,7 @@ func TestBuildAPIStep(t *testing.T) {
 		t.Fatal("pipeline has no build-api step")
 	}
 
-	want := []map[string]string{{"event": "push", "branch": "main"}}
+	want := []map[string]any{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(step.When, want) {
 		t.Errorf("build-api when = %v, want exactly %v (push to main only)", step.When, want)
 	}
@@ -208,7 +209,7 @@ func TestBuildAPIStep(t *testing.T) {
 // event, which runs deploy-prod alone (IMM-2226).
 func TestHarnessClaudeStep(t *testing.T) {
 	step := pipelineStepNamed(t, "harness-claude")
-	if w := []map[string]string{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
+	if w := []map[string]any{{"event": "push"}}; !reflect.DeepEqual(step.When, w) {
 		t.Errorf("harness-claude when = %v, want %v (pushes only, not manual)", step.When, w)
 	}
 	want := []string{
@@ -288,7 +289,7 @@ func TestSharedCICache(t *testing.T) {
 func TestBuildHarnessClaudeStep(t *testing.T) {
 	step := pipelineStepNamed(t, "build-harness-claude")
 
-	want := []map[string]string{{"event": "push", "branch": "main"}}
+	want := []map[string]any{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(step.When, want) {
 		t.Errorf("build-harness-claude when = %v, want exactly %v (push to main only)", step.When, want)
 	}
@@ -310,7 +311,7 @@ func TestBuildHarnessClaudeStep(t *testing.T) {
 // commit's tag from deploy/harness-cli.Dockerfile, its digest recorded.
 func TestBuildHarnessCLIStep(t *testing.T) {
 	step := pipelineStepNamed(t, "build-harness-cli")
-	want := []map[string]string{{"event": "push", "branch": "main"}}
+	want := []map[string]any{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(step.When, want) {
 		t.Errorf("build-harness-cli when = %v, want exactly %v (push to main only)", step.When, want)
 	}
@@ -430,7 +431,7 @@ func TestHarnessClaudeDockerfile(t *testing.T) {
 func TestBuildFilesStep(t *testing.T) {
 	step := pipelineStepNamed(t, "build-files")
 
-	want := []map[string]string{{"event": "push", "branch": "main"}}
+	want := []map[string]any{{"event": "push", "branch": "main"}}
 	if !reflect.DeepEqual(step.When, want) {
 		t.Errorf("build-files when = %v, want exactly %v (push to main only)", step.When, want)
 	}

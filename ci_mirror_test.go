@@ -3,6 +3,7 @@ package huddle
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -300,8 +301,14 @@ func TestCIMirrorScript(t *testing.T) {
 	}) {
 		t.Errorf("mirror-ci-images commands = %v, want the script for %s with --insecure", m.Commands, clusterMirrorPrefix)
 	}
-	if len(m.When) != 1 || m.When[0]["event"] != "push" || m.When[0]["branch"] != "main" || m.When[0]["path"] != mirrorListPath {
-		t.Errorf("mirror-ci-images when = %v, want a push to main that changes %s", m.When, mirrorListPath)
+	wantPath := []any{mirrorListPath, "scripts/ci-mirror-images.sh"}
+	if len(m.When) != 1 || m.When[0]["event"] != "push" || m.When[0]["branch"] != "main" || !reflect.DeepEqual(m.When[0]["path"], wantPath) {
+		t.Errorf("mirror-ci-images when = %v, want a push to main that changes one of %v", m.When, wantPath)
+	}
+	// A failed mirror (Docker Hub down, say) must not skip the later stages,
+	// publish-charts included.
+	if m.Failure != "ignore" {
+		t.Errorf("mirror-ci-images failure = %q, want ignore so a failed mirror blocks nothing", m.Failure)
 	}
 	if !m.HasDependsOn || len(m.DependsOn) != 0 {
 		t.Errorf("mirror-ci-images depends_on = %v, want an explicit []", m.DependsOn)
