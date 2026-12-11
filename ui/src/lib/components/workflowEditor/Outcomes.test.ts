@@ -1,0 +1,267 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import Outcomes from './Outcomes.svelte';
+import StepCard from './StepCard.svelte';
+import source from './Outcomes.svelte?raw';
+import type { Outcome, OutputFieldDraft, StepNode } from './flow';
+
+const field = (id: string, label = '', type: OutputFieldDraft['type'] = 'text'): OutputFieldDraft => ({ id, label, type });
+const implicit = (...fields: OutputFieldDraft[]): Outcome[] => [{ id: 'o0', label: null, fields }];
+/** A field row as read: its name, a dot and its type mark (its toolbar left out). */
+const rowText = (n: HTMLElement) => [...n.children].filter((c) => c.getAttribute('role') !== 'toolbar').map((c) => c.textContent?.trim()).join(' ');
+const named = (id: string, label: string, ...fields: OutputFieldDraft[]): Outcome => ({ id, label, fields });
+
+/** Renders the outcomes with a parent that keeps what they change, as the graph does. */
+function live(outcomes: Outcome[], extra: { onforeach?: (id: string) => void } = {}) {
+	const onchange = vi.fn();
+	const view = render(Outcomes, { stepTitle: 'Review', outcomes, onchange, ...extra });
+	onchange.mockImplementation((next: Outcome[]) => view.rerender({ stepTitle: 'Review', outcomes: next, onchange, ...extra }));
+	return onchange;
+}
+
+describe('fields of the implicit outcome (IMM-3184, IMM-3196)', () => {
+	afterEach(cleanup);
+
+	it('shows its fields with their type marks and no outcome header, and renames one in place like a title', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Triage', outcomes: implicit(field('a', 'Blue'), field('b', 'Issues', 'list')), onchange });
+		expect(screen.getAllByTestId('output-field').map((n) => n.dataset.type)).toEqual(['text', 'list']);
+		expect(screen.getAllByTestId('output-field').map(rowText)).toEqual(['Blue · Aa', 'Issues · [ ]']);
+		expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+		expect(screen.getByRole('group', { name: 'Fields of Triage' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Blue, Text' }));
+		const input = screen.getByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(input, { target: { value: ' Red ' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Red'), field('b', 'Issues', 'list')));
+	});
+
+	it('sets a type from the field toolbar and removes a field; the last one going leaves no outputs', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Triage', outcomes: implicit(field('a', 'Count')), onchange });
+		expect(source).toMatch(/\.field:hover \.tools,\s*\.field:focus-within \.tools \{[^}]*opacity: 1;/);
+		const tools = screen.getByRole('toolbar', { name: 'Field Count' });
+		expect(tools.querySelector('[aria-pressed="true"]')?.textContent).toBe('Text');
+		await fireEvent.click(screen.getByRole('button', { name: 'Number field' }));
+		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Count', 'number')));
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove field Count' }));
+		expect(onchange).toHaveBeenLastCalledWith([]);
+	});
+
+	it('adds a field from the + field ghost and starts naming it; a field left unnamed is dropped', async () => {
+		const onchange = live(implicit(field('a', 'Blue')));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to Review' }));
+		expect((onchange.mock.lastCall![0] as Outcome[])[0].fields).toHaveLength(2);
+		const input = await screen.findByRole('textbox', { name: 'Field name' });
+		expect(document.activeElement).toBe(input);
+		await fireEvent.keyDown(input, { key: 'Escape' });
+		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Blue')));
+	});
+
+	it("keeps a tapped field's toolbar open (no hover on touch) until a press lands outside the outputs", async () => {
+		render(Outcomes, { stepTitle: 'Find', outcomes: implicit(field('a', 'Issues', 'list')), onchange: vi.fn(), onforeach: vi.fn() });
+		const row = screen.getByTestId('output-field');
+		expect(row.classList.contains('selected')).toBe(false);
+		await fireEvent.pointerDown(row);
+		expect(row.classList.contains('selected')).toBe(true);
+		expect(source).toMatch(/\.field\.selected \.tools,\s*\.field:hover \.tools,\s*\.field:focus-within \.tools \{[^}]*opacity: 1;/);
+		await fireEvent.pointerDown(screen.getByRole('button', { name: 'List field' }));
+		expect(row.classList.contains('selected')).toBe(true);
+		await fireEvent.pointerDown(document.body);
+		expect(row.classList.contains('selected')).toBe(false);
+	});
+
+	it('keeps focus on a press of a toolbar button or a ghost, so a blur does not shift the layout under it', async () => {
+		render(Outcomes, { stepTitle: 'Find', outcomes: implicit(field('a', 'Issues', 'list')), onchange: vi.fn(), onforeach: vi.fn() });
+		for (const name of ['Text field', 'For each item of Issues', 'Remove field Issues', 'Add a field to Find', 'Add an outcome to Find']) {
+			const press = new PointerEvent('pointerdown', { bubbles: true, cancelable: true });
+			screen.getByRole('button', { name }).dispatchEvent(press);
+			expect(press.defaultPrevented, name).toBe(true);
+		}
+	});
+
+	it('offers For each on a list field only', async () => {
+		const onforeach = vi.fn();
+		render(Outcomes, { stepTitle: 'Find', outcomes: implicit(field('a', 'Issues', 'list'), field('b', 'Count', 'number')), onchange: vi.fn(), onforeach });
+		expect(screen.queryByRole('button', { name: 'For each item of Count' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));
+		expect(onforeach).toHaveBeenCalledWith('a');
+	});
+
+	it('keeps a named field when its name is emptied', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Triage', outcomes: implicit(field('a', 'Blue')), onchange });
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Blue, Text' }));
+		const input = screen.getByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(input, { target: { value: '  ' } });
+		await fireEvent.blur(input);
+		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('shows names only when read-only: no toolbars, no ghosts', () => {
+		render(Outcomes, { stepTitle: 'Triage', outcomes: [named('o1', 'Approved', field('a', 'Summary'))], onchange: vi.fn(), readonly: true });
+		expect(screen.queryAllByRole('button')).toEqual([]);
+		expect(screen.queryByRole('toolbar')).toBeNull();
+		expect(screen.getByRole('group', { name: 'Outcome Approved' }).textContent).toContain('Summary');
+	});
+});
+
+describe('outcomes (IMM-3196)', () => {
+	afterEach(cleanup);
+
+	it('shows each named outcome as an exit, with its own fields beneath it', () => {
+		render(Outcomes, {
+			stepTitle: 'Review',
+			outcomes: [named('o1', 'Approved', field('s', 'Summary')), named('o2', 'Needs changes', field('c', 'Comments', 'list'), field('r', 'Risk', 'number'))],
+			onchange: vi.fn()
+		});
+		const groups = screen.getAllByTestId('outcome');
+		expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Outcome Approved', 'Outcome Needs changes']);
+		expect(groups[0].textContent).toContain('→');
+		expect(within(groups[0]).getAllByTestId('output-field').map(rowText)).toEqual(['Summary · Aa']);
+		expect(within(groups[1]).getAllByTestId('output-field').map(rowText)).toEqual(['Comments · [ ]', 'Risk · #']);
+		// Each field keeps its own toolbar.
+		expect(within(groups[1]).getAllByRole('toolbar').map((t) => t.getAttribute('aria-label'))).toEqual(['Field Comments', 'Field Risk']);
+	});
+
+	it('adding a second outcome names the implicit one Done, keeping its id and fields, and starts naming the new one', async () => {
+		const onchange = live(implicit(field('a', 'Summary')));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Review' }));
+		const [done, added] = onchange.mock.lastCall![0] as Outcome[];
+		expect(done).toEqual({ id: 'o0', label: 'Done', fields: [field('a', 'Summary')] });
+		expect(added).toEqual(expect.objectContaining({ label: '', fields: [] }));
+		const input = await screen.findByRole('textbox', { name: 'Outcome name' });
+		expect(document.activeElement).toBe(input);
+		await fireEvent.input(input, { target: { value: 'Needs changes' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect((onchange.mock.lastCall![0] as Outcome[]).map((o) => o.label)).toEqual(['Done', 'Needs changes']);
+		expect(screen.getByRole('button', { name: 'Edit outcome: Done' })).toBeTruthy();
+	});
+
+	it('drops a new outcome left unnamed, and a lone Done is implicit again', async () => {
+		const onchange = live(implicit(field('a', 'Summary')));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an outcome to Review' }));
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Outcome name' }), { key: 'Escape' });
+		expect(onchange).toHaveBeenLastCalledWith(implicit(field('a', 'Summary')));
+		expect(screen.queryByRole('button', { name: /^Edit outcome/ })).toBeNull();
+	});
+
+	it('renames an outcome in place; Escape cancels, and emptying a named one keeps its name', async () => {
+		const onchange = live([named('o1', 'Approved'), named('o2', 'Rejected')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit outcome: Approved' }));
+		let input = screen.getByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: 'Nope' } });
+		await fireEvent.keyDown(input, { key: 'Escape' });
+		expect(onchange).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit outcome: Approved' }));
+		input = screen.getByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: ' ' } });
+		await fireEvent.blur(input);
+		expect(onchange).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit outcome: Approved' }));
+		input = screen.getByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(input, { target: { value: 'Accepted ' } });
+		await fireEvent.blur(input);
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Accepted'), named('o2', 'Rejected')]);
+	});
+
+	it('adds a field to one outcome from its + field ghost', async () => {
+		const onchange = live([named('o1', 'Approved'), named('o2', 'Rejected', field('c', 'Comments'))]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to outcome Approved' }));
+		const input = await screen.findByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(input, { target: { value: 'Summary' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		const [a, b] = onchange.mock.lastCall![0] as Outcome[];
+		expect(a.fields.map((f) => f.label)).toEqual(['Summary']);
+		expect(b.fields).toEqual([field('c', 'Comments')]);
+	});
+
+	it('removes an outcome with its fields; back to a lone Done, the step is implicit again', async () => {
+		const onchange = live([named('o1', 'Done', field('s', 'Summary')), named('o2', 'Rejected', field('c', 'Comments')), named('o3', 'Later')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove outcome Later' }));
+		expect((onchange.mock.lastCall![0] as Outcome[]).map((o) => o.id)).toEqual(['o1', 'o2']);
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove outcome Rejected' }));
+		expect(onchange).toHaveBeenLastCalledWith([{ id: 'o1', label: null, fields: [field('s', 'Summary')] }]);
+	});
+
+	it('keeps a lone outcome with another name named', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Review', outcomes: [named('o1', 'Approved'), named('o2', 'Rejected')], onchange });
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove outcome Rejected' }));
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved')]);
+	});
+
+	it('removing the last field of a named outcome keeps the outcome', async () => {
+		const onchange = vi.fn();
+		render(Outcomes, { stepTitle: 'Review', outcomes: [named('o1', 'Approved', field('s', 'Summary')), named('o2', 'Rejected')], onchange });
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove field Summary' }));
+		expect(onchange).toHaveBeenLastCalledWith([named('o1', 'Approved'), named('o2', 'Rejected')]);
+	});
+
+	it('offers For each on a list field of a named outcome', async () => {
+		const onforeach = vi.fn();
+		render(Outcomes, { stepTitle: 'Find', outcomes: [named('o1', 'Found', field('i', 'Issues', 'list')), named('o2', 'None')], onchange: vi.fn(), onforeach });
+		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));
+		expect(onforeach).toHaveBeenCalledWith('i');
+	});
+
+	it("keeps a tapped outcome's remove control shown until a press lands outside", async () => {
+		render(Outcomes, { stepTitle: 'Review', outcomes: [named('o1', 'Approved'), named('o2', 'Rejected')], onchange: vi.fn() });
+		const head = screen.getByRole('button', { name: 'Edit outcome: Approved' }).parentElement!;
+		await fireEvent.pointerDown(head);
+		expect(head.classList.contains('selected')).toBe(true);
+		expect(source).toMatch(/\.head\.selected \.head-tools,\s*\.head:hover \.head-tools,\s*\.head:focus-within \.head-tools \{[^}]*opacity: 1;/);
+		await fireEvent.pointerDown(document.body);
+		expect(head.classList.contains('selected')).toBe(false);
+	});
+
+	it('shows its ghosts with the step\'s hover controls and on a tap', () => {
+		expect(source).toMatch(/:global\(\.step:hover\) \.ghost,\s*:global\(\.step:focus-within\) \.ghost,\s*:global\(\.step\.active\) \.ghost \{[^}]*opacity: 1;/);
+	});
+});
+
+describe('a step gets outputs (IMM-3184, IMM-3196)', () => {
+	afterEach(cleanup);
+	const step: StepNode = { id: 's1', title: 'Triage', prompt: '', outcomes: [] };
+
+	it('has none by default, and the ghost under the card adds the implicit outcome\'s first field, named straight away', async () => {
+		const onchange = vi.fn();
+		const { rerender } = render(StepCard, { step, onchange, ondelete: vi.fn() });
+		expect(screen.queryByTestId('outcomes')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an output to Triage' }));
+		const outcomes = onchange.mock.lastCall![0].outcomes as Outcome[];
+		expect(outcomes).toEqual([{ id: expect.any(String), label: null, fields: [expect.objectContaining({ label: '', type: 'text' })] }]);
+		await rerender({ step: { ...step, outcomes }, onchange, ondelete: vi.fn() });
+		expect(document.activeElement).toBe(await screen.findByRole('textbox', { name: 'Field name' }));
+		expect(screen.getByTestId('step-card').classList.contains('joined')).toBe(true);
+	});
+
+	it('adds a field or an outcome from the more menu, and the menu removes them all', async () => {
+		const onchange = vi.fn();
+		const { rerender } = render(StepCard, { step: { ...step, outcomes: implicit(field('a', 'Blue')) }, onchange, ondelete: vi.fn() });
+		const more = () => fireEvent.click(screen.getByRole('button', { name: 'More actions for Triage' }));
+		await more();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Add a field' }));
+		expect((onchange.mock.lastCall![0].outcomes as Outcome[])[0].fields.length).toBe(2);
+		await more();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Add an outcome' }));
+		const two = onchange.mock.lastCall![0].outcomes as Outcome[];
+		expect(two.map((o) => o.label)).toEqual(['Done', '']);
+		await rerender({ step: { ...step, outcomes: two }, onchange, ondelete: vi.fn() });
+		await more();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Remove all outputs' }));
+		expect(onchange).toHaveBeenLastCalledWith({ outcomes: [] });
+	});
+
+	it('adds an outcome from the menu of a step with no outputs: Done and a new one, named straight away', async () => {
+		const onchange = vi.fn();
+		const { rerender } = render(StepCard, { step, onchange, ondelete: vi.fn() });
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Triage' }));
+		expect(screen.queryByRole('menuitem', { name: 'Remove all outputs' })).toBeNull();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Add an outcome' }));
+		const outcomes = onchange.mock.lastCall![0].outcomes as Outcome[];
+		expect(outcomes.map((o) => o.label)).toEqual(['Done', '']);
+		await rerender({ step: { ...step, outcomes }, onchange, ondelete: vi.fn() });
+		expect(document.activeElement).toBe(await screen.findByRole('textbox', { name: 'Outcome name' }));
+	});
+});

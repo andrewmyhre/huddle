@@ -4,7 +4,7 @@ import source from './StepCard.svelte?raw';
 import StepCard from './StepCard.svelte';
 import type { StepNode } from './flow';
 
-const step: StepNode = { id: 's1', title: 'Plan', prompt: '', output: null };
+const step: StepNode = { id: 's1', title: 'Plan', prompt: '', outcomes: [] };
 
 function setup(s: StepNode = step) {
 	const onchange = vi.fn();
@@ -82,6 +82,24 @@ describe('StepCard (IMM-3184)', () => {
 		await fireEvent.pointerDown(document.body);
 		expect(card.classList.contains('active')).toBe(false);
 		expect(screen.queryByRole('menu')).toBeNull();
+	});
+
+	it('joins its outcomes under the card, and a tap on them shows the step\'s hover controls (IMM-3196)', async () => {
+		const outcomes = [
+			{ id: 'o1', label: 'Approved', fields: [{ id: 'f1', label: 'Summary', type: 'text' as const }] },
+			{ id: 'o2', label: 'Needs changes', fields: [] }
+		];
+		setup({ ...step, outcomes });
+		const card = screen.getByTestId('step-card');
+		expect(card.classList.contains('joined')).toBe(true);
+		expect(source).toMatch(/\.card\.joined \{[^}]*border-bottom-left-radius: 0;/);
+		expect(screen.getAllByTestId('outcome').map((o) => o.getAttribute('aria-label'))).toEqual(['Outcome Approved', 'Outcome Needs changes']);
+		expect(screen.queryByRole('button', { name: 'Add an output to Plan' })).toBeNull();
+		const wrap = card.parentElement!;
+		await fireEvent.pointerDown(screen.getByTestId('outcomes'));
+		expect(wrap.classList.contains('active')).toBe(true);
+		await fireEvent.pointerDown(document.body);
+		expect(wrap.classList.contains('active')).toBe(false);
 	});
 
 	it('shows the prompt cut to three lines while not editing, and all of it in the field', async () => {

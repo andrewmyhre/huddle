@@ -23,15 +23,32 @@ export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string }[] 
 	{ value: 'list', label: 'List', mark: '[ ]' }
 ];
 
+/**
+ * One way a step can end, with the fields it hands on then (IMM-3196). The agent picks exactly one outcome per run.
+ * A step with no named outcome has one implicit outcome (label null) holding its fields.
+ */
+export interface Outcome {
+	id: string;
+	/** Null for the implicit outcome; '' while a new one is being named. */
+	label: string | null;
+	fields: OutputFieldDraft[];
+}
+
+/** The name an implicit outcome takes when a second outcome is added (IMM-3196). */
+export const DONE = 'Done';
+
 export interface StepNode {
 	id: string;
 	title: string;
 	prompt: string;
-	/** Its output nodes, or null: by default a step just does its task and succeeds or fails. */
-	output: OutputFieldDraft[] | null;
+	/**
+	 * Its outcomes (IMM-3196): none by default, when a step just does its task and succeeds or fails; one implicit
+	 * outcome (label null) when it only has fields; or named outcomes, one of which the agent picks.
+	 */
+	outcomes: Outcome[];
 }
 
-export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'output'>>;
+export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes'>>;
 
 /** How a group runs its steps: side by side at once, or one after another. */
 export type GroupMode = 'parallel' | 'sequential';
@@ -94,7 +111,7 @@ export const UNTITLED = 'Untitled step';
 
 /** The flow for a workflow with no steps yet: a placeholder first step after Start. */
 export function emptyFlow(): Flow {
-	return { rows: [{ id: 'row-1', steps: [{ id: 'step-1', title: 'First step', prompt: '', output: null }] }] };
+	return { rows: [{ id: 'row-1', steps: [{ id: 'step-1', title: 'First step', prompt: '', outcomes: [] }] }] };
 }
 
 /** Every step, in flow order. */
@@ -132,7 +149,7 @@ export function addStep(flow: Flow): Flow {
 	const taken = new Set(steps(flow).map((s) => s.title.trim().toLowerCase()));
 	let title = 'New step';
 	for (let i = 2; taken.has(title.toLowerCase()); i++) title = `New step ${i}`;
-	const step: StepNode = { id: nextId(flow, 'step'), title, prompt: '', output: null };
+	const step: StepNode = { id: nextId(flow, 'step'), title, prompt: '', outcomes: [] };
 	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
 }
 
@@ -182,11 +199,52 @@ export function newField(): OutputFieldDraft {
 	return { id: `field-${++fieldSeq}`, label: '', type: 'text' };
 }
 
+let outcomeSeq = 0;
+/** A new outcome: no fields yet, and named '' until it is named (IMM-3196). */
+export function newOutcome(label: string | null = ''): Outcome {
+	return { id: `outcome-${++outcomeSeq}`, label, fields: [] };
+}
+
+/** Every field of a step, outcome by outcome (IMM-3196). */
+export const fieldsOf = (step: StepNode): OutputFieldDraft[] => step.outcomes.flatMap((o) => o.fields);
+
+/** Whether a step has a named outcome, so more than the implicit one (IMM-3196). */
+export const hasNamedOutcome = (step: StepNode): boolean => step.outcomes.some((o) => o.label !== null);
+
+/**
+ * Outcomes as they settle after an edit (IMM-3196): a lone outcome named Done (the name the implicit one took) is
+ * implicit again, and an implicit outcome with no fields goes, leaving the step with no outputs.
+ */
+export function tidyOutcomes(outcomes: Outcome[]): Outcome[] {
+	if (outcomes.length !== 1) return outcomes;
+	const [o] = outcomes;
+	const lone = o.label !== null && o.label.trim().toLowerCase() === DONE.toLowerCase() ? { ...o, label: null } : o;
+	if (lone.label === null && lone.fields.length === 0) return [];
+	return lone === o ? outcomes : [lone];
+}
+
+/**
+ * Outcomes with a new, unnamed one at the end (IMM-3196). An implicit outcome (or none) becomes a named Done first, so
+ * the step then has two to pick from. Keeps every id.
+ */
+export function addOutcome(outcomes: Outcome[], added: Outcome = newOutcome()): Outcome[] {
+	if (outcomes.length === 0) return [newOutcome(DONE), added];
+	return [...outcomes.map((o) => (o.label === null ? { ...o, label: DONE } : o)), added];
+}
+
+/** Outcomes with a field added to one outcome (null: the last, or a new implicit one when there are none) (IMM-3196). */
+export function addField(outcomes: Outcome[], outcomeId: string | null, field: OutputFieldDraft = newField()): Outcome[] {
+	if (outcomes.length === 0) return [{ ...newOutcome(null), fields: [field] }];
+	const id = outcomeId ?? outcomes[outcomes.length - 1].id;
+	return outcomes.map((o) => (o.id === id ? { ...o, fields: [...o.fields, field] } : o));
+}
+
 /** The step and output a for-each fans out over, or null when either is gone or the output is no longer a list. */
 export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: OutputFieldDraft } | null {
 	if (!row.forEach) return null;
 	const step = steps(flow).find((s) => s.id === row.forEach!.stepId);
-	const field = step?.output?.find((f) => f.id === row.forEach!.fieldId);
+	// A list field in any of the step's outcomes (IMM-3196).
+	const field = step ? fieldsOf(step).find((f) => f.id === row.forEach!.fieldId) : undefined;
 	return step && field && field.type === 'list' ? { step, field } : null;
 }
 
