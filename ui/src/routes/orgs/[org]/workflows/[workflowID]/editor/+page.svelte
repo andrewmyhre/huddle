@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { listOrganizations } from '$lib/api';
 	import { isUUID } from '$lib/activity';
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
+	import { inertOutside } from '$lib/inertOutside';
 	import { workflowStepsRegistry, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
@@ -59,6 +60,8 @@
 	let renames: Rename[] = [];
 	/** IMM-3199: on a phone the inputs open as a sheet from the title bar. */
 	let inputsSheet = $state(false);
+	let inputsButton: HTMLButtonElement | undefined = $state();
+	let sheet: HTMLElement | undefined = $state();
 
 	// What the server holds and how editor ids map onto it: plain values, not drawn.
 	let saved: Saved = { steps: [], links: [], groups: [] };
@@ -370,6 +373,51 @@
 	const used = $derived(usedInputs(flow, inputs));
 
 	/**
+	 * IMM-3199: the phone's inputs sheet is modal, as ModalDialog: open, focus moves into it, Tab and Shift+Tab wrap
+	 * inside it and the page behind is inert; Done or Escape closes it and focus goes back to the Inputs button.
+	 */
+	async function openSheet() {
+		inputsSheet = true;
+		await tick();
+		(sheet?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled])') ?? sheet)?.focus();
+	}
+
+	async function closeSheet() {
+		inputsSheet = false;
+		await tick();
+		inputsButton?.focus();
+	}
+
+	$effect(() => {
+		if (!inputsSheet || !sheet) return;
+		return inertOutside(sheet);
+	});
+
+	/** IMM-3199: Escape anywhere closes the sheet, unless something in it used it first (cancelling an edit). */
+	function sheetEscape(e: KeyboardEvent) {
+		if (!inputsSheet || e.key !== 'Escape' || e.defaultPrevented) return;
+		e.preventDefault();
+		void closeSheet();
+	}
+
+	/** Tab and Shift+Tab wrap between the sheet's first and last control (IMM-3199). */
+	function sheetTab(e: KeyboardEvent) {
+		if (e.key !== 'Tab' || !sheet) return;
+		const items = [...sheet.querySelectorAll<HTMLElement>('input:not([disabled]), textarea:not([disabled]), button:not([disabled])')];
+		if (items.length === 0) return;
+		const first = items[0];
+		const last = items[items.length - 1];
+		const at = document.activeElement;
+		if (e.shiftKey && (at === first || at === sheet)) {
+			e.preventDefault();
+			last.focus();
+		} else if (!e.shiftKey && at === last) {
+			e.preventDefault();
+			first.focus();
+		}
+	}
+
+	/**
 	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
 	 * runs. With edits not yet saved it is held, the edits saved, then made again; when they can't be saved it stays,
 	 * saying why. Leaving the app altogether is beforeunload's.
@@ -423,7 +471,7 @@
 	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
 </script>
 
-<svelte:window onblur={flush} onpagehide={flush} onbeforeunload={beforeunload} />
+<svelte:window onblur={flush} onpagehide={flush} onbeforeunload={beforeunload} onkeydown={sheetEscape} />
 <svelte:document onvisibilitychange={hidden} />
 
 <svelte:head><title>{title} - Workflow editor</title></svelte:head>
@@ -443,7 +491,7 @@
 			</p>
 		{/if}
 		{#if view.kind === 'ready' && narrow.current}
-			<button type="button" class="inputs-button" aria-expanded={inputsSheet} aria-controls="workflow-inputs-sheet" onclick={() => (inputsSheet = !inputsSheet)}>Inputs ({inputs.length})</button>
+			<button type="button" class="inputs-button" aria-expanded={inputsSheet} aria-controls="workflow-inputs-sheet" bind:this={inputsButton} onclick={() => (inputsSheet ? closeSheet() : openSheet())}>Inputs ({inputs.length})</button>
 		{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
@@ -482,8 +530,8 @@
 	</div>
 	{#if view.kind === 'ready' && narrow.current && inputsSheet}
 		<!-- IMM-3199: on a phone the inputs open as a sheet over the graph's lower part. -->
-		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-label="Workflow inputs" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (inputsSheet = false)}>
-			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={() => (inputsSheet = false)}>Done</button>
+		<div class="sheet" id="workflow-inputs-sheet" role="dialog" aria-modal="true" aria-label="Workflow inputs" tabindex="-1" bind:this={sheet} onkeydown={sheetTab}>
+			<button type="button" class="sheet-close" aria-label="Close inputs" onclick={closeSheet}>Done</button>
 			<InputsPanel {inputs} {used} readonly={!view.editable} collapsible={false} onchange={editInputs} />
 		</div>
 	{/if}

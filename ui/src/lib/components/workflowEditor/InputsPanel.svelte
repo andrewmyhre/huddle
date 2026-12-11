@@ -166,7 +166,9 @@
 			e.preventDefault();
 			commit();
 		} else if (e.key === 'Escape') {
+			// IMM-3199: the Escape cancels the edit only; the phone's sheet around the panel stays open.
 			e.preventDefault();
+			e.stopPropagation();
 			cancel();
 		}
 	}
@@ -178,6 +180,7 @@
 			commit();
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
+			e.stopPropagation();
 			cancel();
 		}
 	}

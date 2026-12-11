@@ -956,6 +956,35 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
 	});
 
+	it('on a phone the sheet is modal: focus moves in, Escape while naming only cancels, Escape or Done closes back to the button (IMM-3199)', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		setup();
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Inputs (1)' });
+		await fireEvent.click(button);
+		const sheet = screen.getByRole('dialog', { name: 'Workflow inputs' });
+		expect(sheet.getAttribute('aria-modal')).toBe('true');
+		await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+		// Done returns focus to the Inputs button.
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Close inputs' }));
+		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(button));
+		// Escape while naming cancels the name and keeps the sheet.
+		await fireEvent.click(button);
+		const again = screen.getByRole('dialog', { name: 'Workflow inputs' });
+		await fireEvent.click(within(again).getByRole('button', { name: 'Edit input name: issue' }));
+		const textbox = await within(again).findByRole('textbox', { name: 'Input name' });
+		await fireEvent.input(textbox, { target: { value: 'ticket' } });
+		await fireEvent.keyDown(textbox, { key: 'Escape' });
+		expect(screen.getByRole('dialog', { name: 'Workflow inputs' })).toBe(again);
+		expect(within(again).queryByRole('textbox', { name: 'Input name' })).toBeNull();
+		expect(within(again).getByRole('button', { name: 'Edit input name: issue' })).toBeTruthy();
+		// Escape otherwise closes, focus back on the button.
+		await fireEvent.keyDown(within(again).getByRole('button', { name: 'Close inputs' }), { key: 'Escape' });
+		expect(screen.queryByRole('dialog', { name: 'Workflow inputs' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(button));
+	});
+
 	it('read-only shows the inputs with nothing to edit', async () => {
 		const server = setup();
 		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')) } as unknown as WorkflowGroupsRegistry);
