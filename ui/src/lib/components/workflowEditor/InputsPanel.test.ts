@@ -372,4 +372,20 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		await fireEvent.click(screen.getByText('issue'));
 		expect(screen.queryByRole('textbox')).toBeNull();
 	});
+
+	// IMM-3209 (owner 2026-12-11): one look for an input's name in every view, so one class carries it.
+	it('gives the name the same class in the collapsed, expanded, editing and read-only views', async () => {
+		const hooked = () => Array.from(document.querySelectorAll('.input-name')).map((e) => e.textContent?.trim());
+		live([input('a', 'issue')], { startCollapsed: true });
+		expect(hooked()).toEqual(['issue']);
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand inputs (1)' }));
+		expect(hooked()).toEqual(['issue']);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit input name: issue' }));
+		expect(screen.getByRole('textbox', { name: 'Input name' }).classList.contains('input-name')).toBe(true);
+		cleanup();
+		live([input('a', 'issue')], { readonly: true });
+		expect(hooked()).toEqual(['issue']);
+		// The look is one rule, not a font set separately per view.
+		expect(source.match(/font-family: var\(--font-mono\)/g)).toHaveLength(1);
+	});
 });

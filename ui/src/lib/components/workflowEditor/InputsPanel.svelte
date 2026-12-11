@@ -277,7 +277,7 @@
 		{#if inputs.length > 0 && !pill}
 			<ul id="{uid}-list" class="list compact" aria-label="Workflow inputs">
 				{#each inputs as i (i.id)}
-					<li class="input" class:unused={i.name !== '' && !used.has(i.name)} data-testid="input-row"><span class="name text">{nameOf(i)}</span></li>
+					<li class="input" class:unused={i.name !== '' && !used.has(i.name)} data-testid="input-row"><span class="name input-name text">{nameOf(i)}</span></li>
 				{/each}
 			</ul>
 		{/if}
@@ -289,12 +289,12 @@
 					<li class="input" class:selected={selected === i.id} class:unused data-testid="input-row" onpointerdown={() => (selected = i.id)}>
 						<div class="line">
 							{#if readonly}
-								<span class="name text">{nameOf(i)}</span>
+								<span class="name input-name text">{nameOf(i)}</span>
 							{:else if isEditing('name', i.id)}
-								<input bind:this={field} bind:value={draft} class="name edit" size={Math.max(8, draft.length + 1)} maxlength="60" autocapitalize="none" autocomplete="off" spellcheck="false" aria-label="Input name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+								<input bind:this={field} bind:value={draft} class="name input-name edit" size={Math.max(8, draft.length + 1)} maxlength="60" autocapitalize="none" autocomplete="off" spellcheck="false" aria-label="Input name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
 								<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 							{:else}
-								<button type="button" class="name editable" class:unset={!i.name} aria-label="Edit input name: {nameOf(i)}" onclick={() => edit('name', i)}>{nameOf(i)}</button>
+								<button type="button" class="name input-name editable" class:unset={!i.name} aria-label="Edit input name: {nameOf(i)}" onclick={() => edit('name', i)}>{nameOf(i)}</button>
 							{/if}
 							{#if unused}<span class="mark unused-mark" title="No step's prompt uses this input">unused</span>{/if}
 							{#if readonly}
@@ -455,9 +455,6 @@
 
 	.name {
 		min-width: 0;
-		color: var(--wf-input, var(--tone-green));
-		font-family: var(--font-mono);
-		font-weight: var(--font-semibold);
 	}
 
 	.mark {
@@ -503,6 +500,15 @@
 
 	.editable.unset {
 		color: var(--ink-dim);
+	}
+
+	/* IMM-3209 (owner 2026-12-11): an input's name looks the same collapsed, expanded, editing and read-only: monospace,
+	   semibold, green. After .editable and .edit, whose `font: inherit` would otherwise win. */
+	.input-name {
+		color: var(--wf-input, var(--tone-green));
+		font-family: var(--font-mono);
+		font-size: 1em;
+		font-weight: var(--font-semibold);
 	}
 
 	.description.editable {
