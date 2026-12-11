@@ -1596,6 +1596,150 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		await saved();
 	});
 
+	describe('undo with saves in flight, failing, and of deletes (IMM-3201 review)', () => {
+		const W = '22222222-2222-4222-8222-222222222222';
+		const names = (server: ReturnType<typeof setup>) => server.state().steps.map((s) => s.name);
+		/** The links as names: `From [answer] > To`. */
+		const links = (server: ReturnType<typeof setup>) => {
+			const held = server.state();
+			const name = (id: string | null) => (id === null ? 'End' : held.steps.find((s) => s.id === id)!.name);
+			const answer = (id: string | null) => (id === null ? '' : ` [${held.steps.flatMap((s) => s.answers ?? []).find((a) => a.id === id)!.label}]`);
+			return held.links.map((l) => `${name(l.from_step_id)}${answer(l.answer_id)} > ${name(l.to_step_id)}`).sort();
+		};
+		/** The steps' writes, held while `hold()`'s release is not called: to act while a save is in flight. */
+		function gated(server: ReturnType<typeof setup>) {
+			let gate: Promise<void> | null = null;
+			const wrap = <F extends (...a: never[]) => Promise<unknown>>(fn: F) => (async (...a: Parameters<F>) => {
+				if (gate) await gate;
+				return fn(...a);
+			}) as unknown as F;
+			stepsMock.mockReturnValue({ ...server.steps, create: wrap(server.steps.create), patch: wrap(server.steps.patch), remove: wrap(server.steps.remove) } as WorkflowStepsRegistry);
+			return () => {
+				let release = () => {};
+				gate = new Promise((r) => (release = r));
+				return () => {
+					gate = null;
+					release();
+				};
+			};
+		}
+
+		it('undo while a save is running: the server ends as the undone flow', async () => {
+			const server = setup();
+			const hold = gated(server);
+			render(Page);
+			await toolbar();
+			const release = hold();
+			await retitle('Plan', 'Plan it');
+			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saving'));
+			await fireEvent.click(button('Undo'));
+			expect(screen.getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
+			release();
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Build']));
+			await saved();
+			expect(names(server)).toEqual(['Plan', 'Build']);
+			expect(button('Redo').disabled).toBe(false);
+		});
+
+		it('undo after a failed save, then Retry: the server ends as the undone flow', async () => {
+			const server = setup();
+			render(Page);
+			await toolbar();
+			server.failNext(new ApiError(500, 'PATCH'), 'patch');
+			await retitle('Plan', 'Plan it');
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+			server.failNext(new ApiError(500, 'PATCH'), 'patch');
+			await retitle('Build', 'Make');
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+			expect(names(server)).toEqual(['Plan', 'Build']);
+
+			// Undo takes back Make; its save, of Plan it, fails too.
+			server.failNext(new ApiError(500, 'PATCH'), 'patch');
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+			expect(names(server)).toEqual(['Plan', 'Build']);
+			await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+			await saved();
+			expect(names(server)).toEqual(['Plan it', 'Build']);
+			expect(screen.getByRole('button', { name: 'Edit title: Plan it' })).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Edit title: Build' })).toBeTruthy();
+		});
+
+		it('two deletes are undone in order, each with its place and links', async () => {
+			const server = setup([step('a', 'Plan', 0), step('b', 'Build', 1), step('c', 'Ship', 2)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+			render(Page);
+			await toolbar();
+			await fireEvent.click(await screen.findByRole('button', { name: 'Delete Build' }));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Ship']));
+			await saved();
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Ship' }));
+			await waitFor(() => expect(names(server)).toEqual(['Plan']));
+			await saved();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Ship']));
+			await saved();
+			expect(links(server)).toEqual(['Plan > Ship']);
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Build', 'Ship']));
+			await saved();
+			expect(links(server)).toEqual(['Build > Ship', 'Plan > Build']);
+			expect(button('Undo').disabled).toBe(true);
+		});
+
+		it('deleting a Repeat’s last step and undoing it restores the step, its until and the loop', async () => {
+			const server = setup(
+				[step('a', 'Plan', 0), step('b', 'Review', 1, { answers: [{ id: A1, label: 'Done', condition: '' }, { id: A2, label: 'Try again', condition: '' }] } as Partial<WorkflowStep>), step('c', 'Ship', 2)],
+				[link('l1', 'a', 'b'), link('l2', 'b', 'b'), { ...link('l3', 'b', 'c'), answer_id: A1 }]
+			);
+			render(Page);
+			await toolbar();
+			expect(await screen.findByRole('listitem', { name: 'Repeat of 1 step until Done, then back to Review' })).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Review' }));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Ship']));
+			await saved();
+			expect(screen.queryByRole('listitem', { name: /^Repeat/ })).toBeNull();
+
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(names(server)).toEqual(['Plan', 'Review', 'Ship']));
+			await saved();
+			const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until Done, then back to Review' });
+			const review = server.state().steps[1];
+			expect((within(box).getByRole('combobox', { name: 'Repeat until' }) as HTMLSelectElement).selectedOptions[0].textContent).toBe('Done');
+			expect(review.answers!.map((a) => a.label)).toEqual(['Done', 'Try again']);
+			expect(links(server)).toEqual(['Plan > Review', 'Review > Review', 'Review [Done] > Ship']);
+		});
+
+		it('deleting a for-each’s list source and undoing it leaves the for-each resolving its list', async () => {
+			const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+			const server = setup(
+				[
+					step('a', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>),
+					step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: W, input_map: { item: '{{item}}' } } as Partial<WorkflowStep>),
+					step('c', 'Ship', 2)
+				],
+				[link('l1', 'a', 'fe'), link('l2', 'fe', 'c')]
+			);
+			render(Page);
+			await toolbar();
+			expect(await screen.findByRole('listitem', { name: 'For each item of Items' })).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete Find' }));
+			// Its list gone, the for-each holds the save back: nothing is written.
+			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('“For each Items” has lost its list.'));
+			expect(screen.getByRole('listitem', { name: 'For each item of a missing list' })).toBeTruthy();
+			expect(server.calls).toEqual([]);
+
+			// Undo brings the step back (re-created from its kept record, as any undone delete is) and the list with it.
+			await fireEvent.click(button('Undo'));
+			await saved();
+			expect(screen.getByRole('listitem', { name: 'For each item of Items' })).toBeTruthy();
+			const find = server.state().steps.find((s) => s.name === 'Find')!;
+			expect(find.output_fields!.map((f) => f.name)).toEqual(['items']);
+			expect(server.state().steps.find((s) => s.kind === 'for_each')).toMatchObject({ list_path: 'steps.find.output.items', call_workflow_id: W });
+			expect(links(server)).toEqual(['Find > For each Items', 'For each Items > Ship']);
+		});
+	});
+
 	describe('an item added and then named is one undo entry (IMM-3201 review)', () => {
 		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
 		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
