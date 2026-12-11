@@ -165,12 +165,15 @@
 				}
 			}
 			renameJournal.write(editable ? renames : resumable);
+			const sheetWasOpen = inputsSheet;
 			inputsSheet = false;
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
 			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
 			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
+			// IMM-3199: a reload closed the sheet: focus goes back to the Inputs button, as closing it does.
+			if (sheetWasOpen) void tick().then(() => inputsButton?.focus());
 			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
 				dirty = true;
 				timer = setTimeout(save, SAVE_AFTER_MS);
@@ -224,8 +227,9 @@
 		// IMM-3199: steps paused on a problem still let the inputs save; the steps wait.
 		const paused = 'problem' in plan ? plan.problem : null;
 		const ops = 'problem' in plan ? [] : plan.ops;
-		if (paused !== null && !inputsChanged) {
-			status = { kind: 'paused', message: paused };
+		// A rename waits with them: the server would declare the new name while the prompts still say {{old}} (IMM-3199).
+		if (paused !== null && (!inputsChanged || renames.length > 0)) {
+			status = { kind: 'paused', message: inputsChanged ? `${paused} The renamed input waits with it.` : paused };
 			return;
 		}
 		const sent = renames;

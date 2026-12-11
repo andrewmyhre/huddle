@@ -998,6 +998,38 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(server.state().steps[1].name).toBe('Build');
 	});
 
+	it('keeps a rename waiting while the steps are paused, then writes inputs and prompts together (IMM-3199)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' }), step('b', 'Build', 1)], [link('l1', 'a', 'b')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		render(Page);
+		const side = await panel();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Build' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'plan' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: issue' }));
+		await name(within(side).getByRole('textbox', { name: 'Input name' }), 'ticket');
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
+		expect(screen.getByTestId('save-status').textContent).toContain('renamed input waits');
+		// Nothing was sent: the server still declares issue, and the prompt still says it.
+		expect(server.calls).toEqual([]);
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
+		// Clear the problem: both land, and the journal goes.
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: plan' }));
+		const again = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(again, { target: { value: 'Build' } });
+		await fireEvent.keyDown(again, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['ticket']);
+		expect(server.state().steps[0].prompt).toBe('Fix {{ticket}}');
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
 	it('opened from a parent, a rename says to update the parent’s for-each map (IMM-3199)', async () => {
 		const page = route.page as { url?: URL };
 		page.url = new URL(`http://localhost/orgs/acme/workflows/${flow.id}/editor?parent=00000000-0000-4000-8000-00000000aaaa`);
