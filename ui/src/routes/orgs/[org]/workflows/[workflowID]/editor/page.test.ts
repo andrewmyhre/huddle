@@ -922,6 +922,27 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		expect(server.calls).toEqual([]);
 	});
 
+	it('saves an input edit while the steps are paused on a problem, which still shows (IMM-3199)', async () => {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: '{{issue}}' }), step('b', 'Build', 1)], [link('l1', 'a', 'b')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		render(Page);
+		const side = await panel();
+		// Two steps called the same, ignoring case: the steps wait.
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Build' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'plan' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await fireEvent.click(within(side).getByRole('button', { name: 'Required: issue' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect((server.state().workflow?.inputs ?? [])[0].required).toBe(false));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Rename one to save.'));
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow']);
+		expect(server.state().steps[1].name).toBe('Build');
+	});
+
 	it('shows a refused inputs save with Retry', async () => {
 		const server = setup();
 		render(Page);
