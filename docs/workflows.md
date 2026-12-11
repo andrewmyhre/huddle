@@ -544,6 +544,8 @@ A for-each step runs the workflow it calls once per item of a list an earlier st
 - **Cancel.** Cancelling the top run cascades over the whole tree, as for sub-workflows. When a run ends in any state other than finished the engine also cancels every child run still open, so none is orphaned.
 - **Recursion.** A for-each inside a callee, including one that calls its own workflow, works as a sub-workflow does: the called map is the top run's, read once per walk.
 
+**Inline bodies (accepted, not yet built).** ADR 0006 (`docs/adr/0006-for-each-inline-body.md`, IMM-3216, epic IMM-3215) is the accepted plan for a for-each that holds its own steps instead of calling a workflow: each item runs the body as a child run, body steps marked `yield` fill the output's `yields`, and the call form above stays as it is.
+
 ## Progress in the session stream (IMM-3093)
 
 A run has no session of its own: each step is its own session (see *One step, one session*), so a person watching a run watches the step sessions, and the run view links to each. The engine stores structured **notices** in those sessions' streams (`server/workflow_notices.go`), through the same `notice` event kind goal notices use (`SessionNotice`, with an optional `workflow` object), so no new event kind, route or OpenAPI schema was needed:
