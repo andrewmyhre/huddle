@@ -460,6 +460,9 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 	if err := w.replay(execs); err != nil {
 		return err
 	}
+	// Branches a first join released without, still open when the engine
+	// stopped, are cancelled now (IMM-3193).
+	w.stopCancelled(wctx)
 	// Steps that were running when the engine stopped are awaited again: the
 	// session is found by its id, never started twice.
 	for _, b := range w.order {

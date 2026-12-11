@@ -167,6 +167,34 @@ func (m *memEngineStore) FinishWorkflowRunStep(_ context.Context, a sqlc.FinishW
 	return 0, nil
 }
 
+// CancelWorkflowRunStep ends one open execution cancelled (IMM-3193).
+func (m *memEngineStore) CancelWorkflowRunStep(_ context.Context, id pgtype.UUID) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for run := range m.steps {
+		for i := range m.steps[run] {
+			if s := &m.steps[run][i]; s.ID == id && isOpen(s.Status) {
+				s.Status = RunCancelled
+				return 1, nil
+			}
+		}
+	}
+	return 0, nil
+}
+
+// ListChildWorkflowRunsOfStep is the child runs one execution started (IMM-3193).
+func (m *memEngineStore) ListChildWorkflowRunsOfStep(_ context.Context, exec pgtype.UUID) ([]pgtype.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []pgtype.UUID
+	for id, r := range m.runs {
+		if r.ParentStepExecutionID == exec {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func (m *memEngineStore) WorkflowOutputSize(_ context.Context, b []byte) (int32, error) {
 	if !json.Valid(b) {
 		return 0, pgx.ErrNoRows

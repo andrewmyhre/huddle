@@ -911,6 +911,7 @@ type WorkflowStep struct {
 	OutputFields   []byte
 	GroupID        pgtype.UUID
 	ShowOutputs    []byte
+	JoinRule       string
 }
 
 type WorkflowStepAnswer struct {

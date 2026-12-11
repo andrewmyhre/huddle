@@ -36,6 +36,21 @@ func (q *Queries) CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID)
 	return result.RowsAffected(), nil
 }
 
+const cancelWorkflowRunStep = `-- name: CancelWorkflowRunStep :execrows
+UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
+WHERE id = $1 AND status IN ('pending', 'running', 'waiting')
+`
+
+// IMM-3193: ends one open execution cancelled, the in-flight step of a branch a
+// first join released without. 0 rows: it had ended already.
+func (q *Queries) CancelWorkflowRunStep(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelWorkflowRunStep, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countWorkflowRunTreeChildren = `-- name: CountWorkflowRunTreeChildren :one
 SELECT count(*)::int AS children FROM workflow_runs WHERE root_run_id = $1
 `
@@ -569,6 +584,32 @@ func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowR
 		&i.AnsweredAt,
 	)
 	return i, err
+}
+
+const listChildWorkflowRunsOfStep = `-- name: ListChildWorkflowRunsOfStep :many
+SELECT id FROM workflow_runs WHERE parent_step_execution_id = $1 ORDER BY item_index, id
+`
+
+// IMM-3193: the child runs one execution started (a sub_workflow's one, a
+// for_each's items), to cancel with a branch a first join released without.
+func (q *Queries) ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExecutionID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listChildWorkflowRunsOfStep, parentStepExecutionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listOpenWorkflowRuns = `-- name: ListOpenWorkflowRuns :many

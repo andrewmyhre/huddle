@@ -314,17 +314,20 @@ func (w *runWalk) resumeSub(ctx context.Context, b *runBranch) error {
 // step's helper does.
 func (w *runWalk) startSub(b *runBranch, exec sqlc.WorkflowRunStep, spec subSpec, reason string) {
 	step, e := b.step, w.e
+	// Cancelled when a first join releases without b (IMM-3193).
+	ctx, cancel := w.stepCtx(b)
 	w.inflight++
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
+		defer cancel(nil)
 		x := exec
 		var answer pgtype.UUID
 		var err error
 		if reason != "" {
 			err = e.failSubExecution(w.wctx, step, &x, reason)
 		} else {
-			answer, err = e.runSubWorkflow(w.wctx, w.run, w.treeRoot(), step, &x, spec)
+			answer, err = e.runSubWorkflow(ctx, w.run, w.treeRoot(), step, &x, spec)
 		}
 		select {
 		case w.results <- stepOutcome{b: b, exec: x, answer: answer, err: err}:
