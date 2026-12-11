@@ -1,12 +1,15 @@
 <script lang="ts">
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
-	import { moveStep, UNTITLED, type DropTarget, type Flow, type StepChange, type StepNode } from './flow';
+	import { modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * The new editor's graph (IMM-3184). Nodes place themselves: Start, then
 	 * rows in a centred column joined by connectors; a row of several steps is
-	 * a group, side by side inside a container.
+	 * a group, side by side inside a container. A group runs in parallel (fork
+	 * lines from its top edge, join lines to its bottom edge, and a rule on the
+	 * bottom edge for when the flow carries on) or in sequence (arrows from step
+	 * to step); its top label switches between the two.
 	 *
 	 * Grouping is a drag. Dragging a step near another previews it beside that
 	 * step (the others shift to make room); dragging it into the gap between
@@ -20,13 +23,15 @@
 		onchange,
 		ondelete,
 		onmove,
-		onadd
+		onadd,
+		onrowchange
 	}: {
 		flow: Flow;
 		onchange: (id: string, change: StepChange) => void;
 		ondelete: (id: string) => void;
 		onmove: (id: string, target: DropTarget) => void;
 		onadd: () => void;
+		onrowchange: (rowId: string, change: RowChange) => void;
 	} = $props();
 
 	type Drag = { id: string; step: StepNode; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null };
@@ -146,14 +151,38 @@
 		<div class="start">Start</div>
 	</li>
 	{#each shown.rows as row (row.id)}
-		<li class="row" class:group={row.steps.length > 1} data-row-id={row.id} aria-label={row.steps.length > 1 ? `Group of ${row.steps.length} steps` : undefined} animate:flip={{ duration: 160 }}>
-			{#if row.steps.length > 1}
-				<span class="group-label" aria-hidden="true">Group · {row.steps.length} steps</span>
+		{@const group = row.steps.length > 1}
+		{@const mode = modeOf(row)}
+		<li
+			class="row"
+			class:group
+			class:parallel={group && mode === 'parallel'}
+			class:sequential={group && mode === 'sequential'}
+			data-row-id={row.id}
+			data-mode={group ? mode : undefined}
+			aria-label={group ? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps` : undefined}
+			animate:flip={{ duration: 160 }}
+		>
+			{#if group}
+				<div class="group-label" role="group" aria-label="How this group runs">
+					<button type="button" class="mode" aria-pressed={mode === 'parallel'} title="Run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉ Parallel</button>
+					<button type="button" class="mode" aria-pressed={mode === 'sequential'} title="Run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential' })}>→ Sequential</button>
+					<span class="count">· {row.steps.length} steps</span>
+				</div>
+				{#if mode === 'parallel'}
+					<label class="join-label">
+						<span>Continue when</span>
+						<select value={waitForOf(row)} onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as RowChange['waitFor'] })}>
+							{#each WAIT_FOR as w (w.value)}<option value={w.value}>{w.label}</option>{/each}
+						</select>
+					</label>
+				{/if}
 			{/if}
 			{#each row.steps as step (step.id)}
 				{@const lifted = drag?.id === step.id}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="cell" data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
+					{#if group && mode === 'parallel'}<span class="fork" aria-hidden="true"></span>{/if}
 					{#if lifted && drag?.target}
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
@@ -161,6 +190,7 @@
 							<StepCard {step} onchange={(c) => onchange(step.id, c)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
 						</div>
 					{/if}
+					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
 				</div>
 			{/each}
 		</li>
@@ -226,12 +256,17 @@
 		background: color-mix(in srgb, var(--wf-group) 7%, var(--page));
 	}
 
+	/* The top label: the group's mode, as a two-way switch, and its size. */
 	.group-label {
 		position: absolute;
 		top: 0;
 		left: var(--group-pad);
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		gap: 0.125rem;
 		transform: translateY(-50%);
-		padding: 0.1rem 0.5rem;
+		padding: 0.125rem;
 		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
 		border-radius: 999px;
 		background: var(--page);
@@ -239,6 +274,127 @@
 		font-size: var(--text-s);
 		font-weight: var(--font-semibold);
 		white-space: nowrap;
+	}
+
+	.mode {
+		padding: 0.05rem 0.5rem;
+		border: 0;
+		border-radius: 999px;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		opacity: 0.6;
+		cursor: pointer;
+	}
+
+	.mode:hover,
+	.mode:focus-visible {
+		opacity: 1;
+	}
+
+	.mode[aria-pressed='true'] {
+		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		opacity: 1;
+	}
+
+	.count {
+		padding-right: 0.375rem;
+		color: var(--ink-dim);
+		font-weight: normal;
+	}
+
+	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */
+	.join-label {
+		position: absolute;
+		bottom: 0;
+		left: 50%;
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		transform: translate(-50%, 50%);
+		padding: 0.125rem 0.125rem 0.125rem 0.625rem;
+		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
+		border-radius: 999px;
+		background: var(--page);
+		color: var(--wf-group);
+		font-size: var(--text-s);
+		white-space: nowrap;
+	}
+
+	.join-label select {
+		padding: 0.05rem 0.25rem;
+		border: 0;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		color: inherit;
+		font: inherit;
+		font-weight: var(--font-semibold);
+		cursor: pointer;
+	}
+
+	/* Parallel: every step hangs from the top edge (fork) and drops to the bottom edge (join). */
+	.row.parallel {
+		align-items: stretch;
+		padding-bottom: calc(var(--group-pad) + 0.75rem);
+	}
+
+	.row.parallel .cell {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.fork,
+	.join {
+		border-left: 2px solid color-mix(in srgb, var(--wf-group) 55%, transparent);
+	}
+
+	.fork {
+		position: absolute;
+		top: calc(-1 * (var(--group-pad) + 0.5rem));
+		left: 50%;
+		height: calc(var(--group-pad) + 0.5rem);
+		transform: translateX(-1px);
+	}
+
+	/* The join line fills the cell below a shorter step, then carries on through the bottom padding to the edge. */
+	.join {
+		position: relative;
+		flex: 1 1 auto;
+		min-height: 0;
+	}
+
+	.join::after {
+		content: '';
+		position: absolute;
+		top: 100%;
+		left: -2px;
+		height: calc(var(--group-pad) + 0.75rem);
+		border-left: 2px solid color-mix(in srgb, var(--wf-group) 55%, transparent);
+	}
+
+	/* Sequential: arrows from each step to the next, left to right, at title height. */
+	.row.sequential {
+		--col-gap: 2rem;
+	}
+
+	.row.sequential .cell + .cell::before {
+		content: '';
+		position: absolute;
+		top: 1.5rem;
+		right: 100%;
+		width: var(--col-gap);
+		border-top: 2px solid color-mix(in srgb, var(--wf-group) 55%, transparent);
+	}
+
+	.row.sequential .cell + .cell::after {
+		content: '';
+		position: absolute;
+		top: calc(1.5rem - 4px);
+		right: 100%;
+		border: 5px solid transparent;
+		border-left-color: color-mix(in srgb, var(--wf-group) 55%, transparent);
 	}
 
 	.cell {
