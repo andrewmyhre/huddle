@@ -468,7 +468,7 @@ Built on ADR 0005 sections 4.3, 5.1, 5.2, 5.5, 5.6 and 7 (`server/workflow_branc
 
 **Failure (owner decision D3).** A failed step fails its branch only. The siblings carry on, including starting their next steps, until they settle; then the join (or, with no join, the split) fails the parent branch. The join's row is stored `failed` with every branch's result in its output and the failures in its `error`. The failure climbs split by split, and the run fails when the root branch fails; its `error` names each failed branch (`branch 0.1: step "C" failed: boom`). With no split a failed step fails the run exactly as before. A step that fails for a reason of the engine's own (a database error) stops the whole run: every open session is stopped and the open rows are closed `cancelled`.
 
-**Join rules (IMM-3193).** A join's `join_rule` says when it releases and what a failed branch does. The editor offers only *All succeed* until its follow-up lands; the API and YAML take all three.
+**Join rules (IMM-3193).** A join's `join_rule` says when it releases and what a failed branch does. The editor offers all three as a fan-in picker on each parallel group (*All succeed*, *All finish*, *First to finish*), saved as `join_rule` on the group's hidden Join step; the API and YAML take the same three.
 
 | rule | releases when | a failed branch | the join's output |
 |---|---|---|---|
