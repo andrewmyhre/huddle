@@ -81,8 +81,8 @@ export interface Row {
 	forEach?: ForEach;
 	/**
 	 * Set on a Repeat container (IMM-3194): its steps run in sequence, again and again, until the last step picks the
-	 * outcome named here. The engine runs a step at most 3 times in a run (a fourth time fails the run), so it repeats
-	 * at most 3 times. It never holds a group, a for-each or another repeat.
+	 * outcome named here. The engine lets a step run 3 times in all in a run (a fourth fails the run), so the loop goes
+	 * round at most 3 times: the first pass and 2 repeats. It never holds a group, a for-each or another repeat.
 	 */
 	repeat?: Repeat;
 }
@@ -194,7 +194,11 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 		if (at < 0) return flow;
 		const row = rows[at];
 		const i = row.steps.findIndex((s) => s.id === target.stepId) + (target.side === 'after' ? 1 : 0);
-		rows[at] = { ...row, steps: [...row.steps.slice(0, i), step, ...row.steps.slice(i)] };
+		const steps2 = [...row.steps.slice(0, i), step, ...row.steps.slice(i)];
+		// IMM-3194: a step that lands last in a Repeat with no until picked takes its first named outcome, as addRepeat does.
+		const first = step.outcomes.find((o) => o.label !== null);
+		const pick = row.repeat && !untilOf({ ...row, steps: steps2 }) && steps2[steps2.length - 1] === step && first;
+		rows[at] = { ...row, steps: steps2, ...(pick ? { repeat: { untilOutcomeId: first.id } } : {}) };
 		return { rows: prune(rows) };
 	}
 

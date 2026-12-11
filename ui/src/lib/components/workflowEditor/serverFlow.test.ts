@@ -1370,12 +1370,23 @@ describe('groups as splits and joins (IMM-3190)', () => {
 
 		it('warns of a join with no split upstream, except a start split, as the server does', async () => {
 			const J = step('j', 0, { kind: 'join', name: 'Start', prompt: '' });
-			const one = workflowStepsServer([J, step('a', 1), step('b', 2)], [link('l1', 'j', 'a')]);
+			const one = workflowStepsServer([J, step('a', 1), step('b', 2)], [link('l1', 'j', 'a'), link('l2', 'a', 'b')]);
 			expect(await warned(one)).toEqual(['join_without_split/Start']);
 			const split = workflowStepsServer([J, step('a', 1), step('b', 2)], [link('l1', 'j', 'a'), link('l2', 'j', 'b')]);
 			expect(await warned(split)).toEqual([]);
 			const later = workflowStepsServer([step('a', 0), { ...J, position: 1 }, step('b', 2), step('c', 3)], [link('l1', 'a', 'j'), link('l2', 'j', 'b'), link('l3', 'j', 'c')]);
 			expect(await warned(later)).toEqual(['join_without_split/Start']);
+		});
+
+		it('warns of a loop with no way out and of an unreachable step, as the server does (IMM-3194)', async () => {
+			const loop = (links: WorkflowStepLink[], answers = [{ id: 'x', label: 'Done', condition: '' }]) => workflowStepsServer([step('a', 0), step('b', 1, { answers })], links);
+			// B loops on itself and its Done answer follows Any back round: nothing ends the run.
+			expect(await warned(loop([link('l1', 'a', 'b'), link('l2', 'b', 'b')]))).toEqual(['no_exit/A', 'no_exit/B']);
+			// An End link on Done is the way out; an unlinked Any alone is another.
+			expect(await warned(loop([link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', null, 'x')]))).toEqual([]);
+			expect(await warned(loop([link('l1', 'a', 'b')]))).toEqual([]);
+			// A step nothing links to is unreachable.
+			expect(await warned(workflowStepsServer([step('a', 0), step('b', 1)], []))).toEqual(['unreachable/B']);
 		});
 	});
 });
@@ -1864,6 +1875,19 @@ describe('Repeat containers (IMM-3194)', () => {
 		const ok = fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'c', 'ab')]);
 		expect(ok.editable).toBe(true);
 		expect(shape(ok.flow)).toEqual(['A', { repeat: ['B'], until: 'Done' }, 'C']);
+	});
+
+	it('routes the until of a Repeat straight before a for-each row to the for_each step, and loads the same flow back (IMM-3194)', async () => {
+		const server = serverN(2);
+		const { flow, ids, saved } = reload(server);
+		const withFe = addForEach(flow, 'a', 'saved-a-items');
+		const fe = withFe.rows[1];
+		const repeat = giveRepeatOutcomes(addRepeat(flow, 'b'), 'row-2').rows[1];
+		const picked = { ...fe, forEach: pickWorkflow(fe.forEach!, { id: W, inputs: [{ name: 'issue' }] }) };
+		const next: Flow = { rows: [flow.rows[0], repeat, picked] };
+		expect(shape(next)).toEqual(['A', { repeat: ['B'], until: 'Done' }, { forEach: 'For each Items' }]);
+		await roundTrip(next, saved, ids, server);
+		expect(held(server).links).toEqual(['A > B', 'B > B', 'B [Done] > For each Items']);
 	});
 
 	it('names a hidden join so it never reads as a visible step in a path, for-each or not', () => {

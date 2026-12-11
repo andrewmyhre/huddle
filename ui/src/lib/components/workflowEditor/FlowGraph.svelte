@@ -62,6 +62,7 @@
 		onforeach,
 		onremoveforeach,
 		onrepeat,
+		ongiveoutcomes,
 		calls,
 		readonly = false
 	}: {
@@ -76,6 +77,8 @@
 		onremoveforeach: (rowId: string) => void;
 		/** Wrap a step in a new Repeat container (IMM-3194). */
 		onrepeat?: (stepId: string) => void;
+		/** Give a Repeat's last step the outcomes Done and Try again and pick Done, as one edit (IMM-3194, giveRepeatOutcomes). */
+		ongiveoutcomes: (rowId: string) => void;
 		/** What a for-each body needs from the page (IMM-3191): workflows to pick, previews, and leaving to edit one. */
 		calls?: ForEachCalls;
 		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
@@ -165,13 +168,10 @@
 		}
 	}
 
-	/** IMM-3194: give a Repeat's last step the outcomes Done and Try again, and pick Done. */
+	/** IMM-3194: give a Repeat's last step the outcomes Done and Try again, and pick Done, as one flow edit. */
 	function giveOutcomes(row: Row) {
-		const next = giveRepeatOutcomes(flow, row.id).rows.find((r) => r.id === row.id);
-		const last = next && repeatLast(next);
-		if (!next?.repeat || !last) return;
-		onchange(last.id, { outcomes: last.outcomes });
-		onrowchange(row.id, { repeat: next.repeat });
+		// One edit, so a future undo is one step.
+		ongiveoutcomes(row.id);
 	}
 
 	/** The click that ends a mouse drag must not also start editing what it was over. */
@@ -215,7 +215,7 @@
 			aria-label={fe
 				? `For each item of ${listName}`
 				: rp
-					? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'} until ${until?.label || 'an outcome is picked'}`
+					? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'} until ${until?.label || 'an outcome is picked'}, then back to ${row.steps[0]?.title || UNTITLED}`
 					: group
 						? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps`
 						: undefined}
@@ -255,7 +255,7 @@
 					{/if}
 					<span class="rp-cap" title="A step runs at most {MAX_REPEATS} times in one run: a fourth time fails the run">· at most {MAX_REPEATS} times</span>
 					{#if !readonly}
-						<button type="button" class="fe-remove" aria-label="Stop repeating {lastTitle}" onclick={() => onrowchange(row.id, unrepeat(row))}>
+						<button type="button" class="fe-remove" aria-label={row.steps.length > 1 ? `Stop repeating these ${row.steps.length} steps` : `Stop repeating ${lastTitle}`} onclick={() => onrowchange(row.id, unrepeat(row))}>
 							<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 						</button>
 					{/if}
