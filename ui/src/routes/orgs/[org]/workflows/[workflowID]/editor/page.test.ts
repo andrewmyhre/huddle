@@ -1531,6 +1531,21 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		expect(status.textContent).not.toContain('renamed input waits');
 	});
 
+	it('a change that changes nothing (a type set to the type it has) is neither kept nor saved (IMM-3201 review)', async () => {
+		const server = setup([step('a', 'Plan', 0, { output_fields: [{ name: 'summary', label: 'Summary', type: 'text', description: '' }] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
+		render(Page);
+		await toolbar();
+		const tools = await screen.findByRole('toolbar', { name: 'Field Summary' });
+		await fireEvent.click(within(tools).getByRole('button', { name: 'Text field' }));
+		expect(button('Undo').disabled).toBe(true);
+		expect(screen.getByTestId('save-status').textContent?.trim()).toBe('');
+		expect(server.calls).toEqual([]);
+		// A real change is kept.
+		await fireEvent.click(within(tools).getByRole('button', { name: 'Number field' }));
+		await waitFor(() => expect(server.state().steps[0].output_fields![0].type).toBe('number'));
+		expect(button('Undo').disabled).toBe(false);
+	});
+
 	describe('an item added and then named is one undo entry (IMM-3201 review)', () => {
 		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
 		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);

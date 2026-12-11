@@ -13,7 +13,7 @@
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import EditorToolbar, { type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
-	import { emptyHistory, historyKey, pushHistory, redoHistory, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
+	import { emptyHistory, historyKey, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
@@ -214,12 +214,14 @@
 	});
 
 	/**
-	 * A committed change: kept for undo (IMM-3201), shown at once and saved at once. A read-only flow takes none.
+	 * A committed change: kept for undo (IMM-3201), shown at once and saved at once. A read-only flow takes none, and
+	 * one that changes nothing (IMM-3201: a drop back in place) is neither kept nor saved.
 	 * IMM-3201: an add not yet named (`unnamed` add) is shown and saved (paused while unnamed) but not kept; the change
 	 * that names it is kept as one entry from the state before the add, and dropping it again (`unnamed` drop) keeps nothing.
 	 */
 	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed) {
 		if (!api) return;
+		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs)) return;
 		if (draft === 'drop' && unnamed) {
 			unnamed = null;
 			show(next, nextInputs);

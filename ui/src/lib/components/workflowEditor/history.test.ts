@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { emptyHistory, HISTORY_LIMIT, historyKey, isTextField, pushHistory, redoHistory, shortcutTitle, undoHistory, type History } from './history';
+import { emptyHistory, HISTORY_LIMIT, historyKey, isTextField, pushHistory, redoHistory, sameValue, shortcutTitle, undoHistory, type History } from './history';
 import { renameInFlow } from './inputs';
 import type { Flow } from './flow';
 
@@ -106,6 +106,17 @@ describe('historyKey (IMM-3201)', () => {
 		expect(isTextField(box)).toBe(false);
 		expect(key('z', { ctrlKey: true }, box)).toBe('undo');
 		expect(key('z', { ctrlKey: true }, document.createElement('button'))).toBe('undo');
+	});
+});
+
+describe('sameValue (IMM-3201)', () => {
+	it('compares plain values deeply, whatever the key order, a key set to undefined as missing', () => {
+		expect(sameValue({ rows: [{ id: 'a', steps: [1, 2] }] }, { rows: [{ steps: [1, 2], id: 'a' }] })).toBe(true);
+		expect(sameValue({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+		expect(sameValue({ a: [1, 2] }, { a: [2, 1] })).toBe(false);
+		expect(sameValue({ a: null }, { a: {} })).toBe(false);
+		expect(sameValue([], {})).toBe(false);
+		expect(sameValue({ a: 'x' }, { a: 'y' })).toBe(false);
 	});
 });
 

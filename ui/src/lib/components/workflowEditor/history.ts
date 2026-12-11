@@ -23,6 +23,18 @@ export const emptyHistory = <T>(): History<T> => ({ past: [], future: [] });
  */
 export type Unnamed = 'add' | 'drop';
 
+/** IMM-3201: whether two plain values (states of the flow or the inputs) are the same; a key set to undefined counts as missing. */
+export function sameValue(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+	if (Array.isArray(a) !== Array.isArray(b)) return false;
+	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+	const x = a as Record<string, unknown>;
+	const y = b as Record<string, unknown>;
+	const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+	return [...keys].every((k) => sameValue(x[k], y[k]));
+}
+
 /** A committed change: `before` is the state it changed, kept for undo (the oldest goes past the limit); redo is cleared. */
 export function pushHistory<T>(h: History<T>, before: T): History<T> {
 	const past = [...h.past, before];
