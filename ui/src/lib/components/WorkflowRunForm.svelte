@@ -6,23 +6,45 @@
 	 * The form that starts a run (IMM-3036): a field for each input the workflow declares, required ones marked.
 	 * Start calls the API; a refusal (422: a missing input, or the warning that stops the workflow) stays in the
 	 * form in the server's words so the person can fix it or give up.
+	 * IMM-3212: the editor's Run sets `requireInputs` (Start waits for every required input) and `beforeStart` (its
+	 * save queue flushed first: a reason back means no start, and the reason is shown).
 	 */
 	let {
 		projectID,
 		workflow,
 		onstarted,
-		oncancel
-	}: { projectID: string; workflow: ProjectWorkflow; onstarted: (run: WorkflowRunDetail) => void; oncancel: () => void } = $props();
+		oncancel,
+		requireInputs = false,
+		beforeStart
+	}: {
+		projectID: string;
+		workflow: ProjectWorkflow;
+		onstarted: (run: WorkflowRunDetail) => void;
+		oncancel: () => void;
+		requireInputs?: boolean;
+		beforeStart?: () => Promise<string | null>;
+	} = $props();
 
 	const declared = $derived(workflow.inputs ?? []);
 	let values: Record<string, string> = $state({});
 	let busy = $state(false);
 	let error: string | null = $state(null);
+	/** IMM-3212: a required input still blank (only when `requireInputs`). */
+	const missing = $derived(requireInputs && declared.some((i) => i.required && (values[i.name] ?? '').trim() === ''));
 
 	async function start() {
+		// IMM-3212: a second click before the button shows busy starts nothing more.
+		if (busy) return;
 		busy = true;
 		error = null;
 		try {
+			if (beforeStart) {
+				const why = await beforeStart();
+				if (why !== null) {
+					error = `The run was not started: the workflow's edits are not saved. ${why}`;
+					return;
+				}
+			}
 			// A blank optional input is left out, as a person who skipped it.
 			const given: Record<string, string> = {};
 			for (const i of declared) if ((values[i.name] ?? '') !== '') given[i.name] = values[i.name];
@@ -35,7 +57,7 @@
 	}
 </script>
 
-<ConfirmDialog title="Run {workflow.name}" confirmLabel="Start run" busyLabel="Starting…" danger={false} {busy} {oncancel} onconfirm={start}>
+<ConfirmDialog title="Run {workflow.name}" confirmLabel="Start run" busyLabel="Starting…" danger={false} {busy} confirmDisabled={missing} {oncancel} onconfirm={start}>
 	{#if declared.length === 0}<p>This workflow takes no inputs.</p>{/if}
 	{#each declared as i (i.name)}
 		<label class="field">

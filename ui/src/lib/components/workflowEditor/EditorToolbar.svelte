@@ -1,6 +1,11 @@
 <script lang="ts" module>
 	/** What the save loop is doing (IMM-3189), shown in the toolbar (IMM-3201). */
 	export type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'paused'; message: string } | { kind: 'error'; message: string };
+	/**
+	 * IMM-3212: the Run button beside Redo: Run (`blocked` holds it, the reason in its tooltip and its description), or
+	 * Stop while the editor's run is live; `busy` holds either.
+	 */
+	export type RunButton = { mode: 'run' | 'stop'; blocked?: string; busy?: boolean; onclick: () => void };
 </script>
 
 <script lang="ts">
@@ -9,7 +14,7 @@
 
 	/**
 	 * IMM-3201: the editor's toolbar: Undo and Redo (disabled with nothing to undo or redo, their shortcut in the
-	 * tooltip) and the save status, with Retry after a failed save. At the top of the editor's floating panel (IMM-3209).
+	 * tooltip), Run or Stop (IMM-3212) and the save status, with Retry after a failed save. At the top of the editor's floating panel (IMM-3209).
 	 * A labelled group, not an ARIA toolbar: its few buttons each take Tab, with no arrow-key roving (IMM-3201 review).
 	 * Only the status text is a live region; Retry sits beside it.
 	 */
@@ -20,6 +25,7 @@
 		onundo,
 		onredo,
 		onretry,
+		run,
 		keepFocus = false,
 		mac = isMacPlatform()
 	}: {
@@ -29,6 +35,8 @@
 		onundo: () => void;
 		onredo: () => void;
 		onretry: () => void;
+		/** IMM-3212: absent, no Run button. */
+		run?: RunButton;
 		/**
 		 * IMM-3201: pressing Undo or Redo keeps focus where it is: set while an added item is named, so the press does not
 		 * commit or cancel the name first and Undo takes the add back whole.
@@ -38,6 +46,7 @@
 	} = $props();
 
 	const hold = (e: PointerEvent) => keepFocus && e.preventDefault();
+	const uid = $props.id();
 </script>
 
 <div class="toolbar" role="group" aria-label="Editor" data-testid="editor-toolbar">
@@ -48,6 +57,32 @@
 	<button type="button" class="tool" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title={shortcutTitle('redo', mac)} disabled={!canRedo} onpointerdown={hold} onclick={onredo}>
 		<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 3.5l3 3-3 3M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>
 	</button>
+	{#if run}
+		{@const stop = run.mode === 'stop'}
+		{@const held = run.busy || (!stop && run.blocked !== undefined)}
+		<!--
+			IMM-3212: one button for Run and Stop, so focus comes back to it when the Run dialog or the Stop confirm closes.
+			Held with aria-disabled, not disabled, so it keeps focus and its reason (aria-describedby) can be read.
+		-->
+		<button
+			type="button"
+			class="tool"
+			aria-label={stop ? 'Stop run' : 'Run workflow'}
+			title={stop ? 'Stop run' : (run.blocked ?? 'Run workflow')}
+			aria-disabled={held ? 'true' : undefined}
+			aria-describedby={!stop && run.blocked !== undefined ? `${uid}-run-blocked` : undefined}
+			onclick={() => !held && run.onclick()}
+			data-testid={stop ? 'editor-stop' : 'editor-run'}>
+			{#if stop}
+				<!-- IMM-3212: a square stop glyph. -->
+				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1" fill="currentColor" /></svg>
+			{:else}
+				<!-- IMM-3212: a play glyph. -->
+				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round" /></svg>
+			{/if}
+		</button>
+		{#if !stop && run.blocked !== undefined}<span id="{uid}-run-blocked" class="visually-hidden">{run.blocked}</span>{/if}
+	{/if}
 	<p class="save-status" class:error={status.kind === 'error'} class:paused={status.kind === 'paused'} role="status" data-testid="save-status">
 		{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
 	</p>
@@ -78,12 +113,13 @@
 		cursor: pointer;
 	}
 
-	.tool:hover:not(:disabled),
+	.tool:hover:not(:disabled, [aria-disabled='true']),
 	.tool:focus-visible {
 		background: var(--hover);
 	}
 
-	.tool:disabled {
+	.tool:disabled,
+	.tool[aria-disabled='true'] {
 		color: var(--ink-dim);
 		cursor: default;
 		opacity: 0.5;

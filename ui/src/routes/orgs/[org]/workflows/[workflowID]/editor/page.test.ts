@@ -4,12 +4,13 @@ import Page from './+page.svelte';
 import pageSource from './+page.svelte?raw';
 import graphSource from '$lib/components/workflowEditor/FlowGraph.svelte?raw';
 import { beforeNavigate, goto } from '$app/navigation';
-import { ApiError, listOrganizations } from '$lib/api';
+import { ApiError, getMe, listOrganizations, listProjects, type Me, type Project } from '$lib/api';
+import { workflowRunsRegistry, type WorkflowRunDetail } from '$lib/api/workflowRuns';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { workflowLinksRegistry, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
-import { acme } from '$lib/testing/orgFixtures';
+import { acme, other, research } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { narrow, NARROW_QUERY } from '$lib/narrow.svelte';
 
@@ -18,11 +19,17 @@ vi.mock('$app/state', () => route);
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
-	return { ...actual, listOrganizations: vi.fn() };
+	// IMM-3212: the Run button's projects: none unless a test gives some.
+	return { ...actual, listOrganizations: vi.fn(), getMe: vi.fn(async () => null), listProjects: vi.fn(async () => []) };
 });
 vi.mock('$lib/api/workflows', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, workflowsRegistry: vi.fn() };
+});
+
+vi.mock('$lib/api/workflowRuns', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowRunsRegistry: vi.fn() };
 });
 
 vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
@@ -2122,4 +2129,235 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			expect(button('Undo').disabled).toBe(true);
 		});
 	});
+});
+
+describe('workflow editor page: Run and Stop (IMM-3212)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const ops: Project = { ...research, id: '55555555-5555-4555-8555-555555555555', name: 'Ops', slug: 'ops' };
+	const elsewhere: Project = { ...research, id: '66666666-6666-4666-8666-666666666666', name: 'Elsewhere', slug: 'elsewhere', organization_id: other.id, organization_slug: 'other' };
+	/** A Contributor in Research and in another organization's project; nothing in Ops. */
+	const me = { roles: [{ role: 'Contributor', domain: research.id }, { role: 'Contributor', domain: elsewhere.id }] } as unknown as Me;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		vi.mocked(getMe).mockResolvedValue(me);
+		vi.mocked(listProjects).mockResolvedValue([research, ops, elsewhere]);
+	});
+
+	/** Plan on the fake server, with the workflow's one required input; its runs are Research's. */
+	function setup() {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], [], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		vi.mocked(workflowRunsRegistry).mockReturnValue(server.runs);
+		return server;
+	}
+
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const runButton = async () => (await screen.findByRole('button', { name: 'Run workflow' })) as HTMLButtonElement;
+
+	async function startRun() {
+		await fireEvent.click(await runButton());
+		await fireEvent.input(await within(await screen.findByRole('alertdialog')).findByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+	}
+
+	it('runs in the only project of this organization where the person may run and read runs, then shows Stop and the run', async () => {
+		const server = setup();
+		render(Page);
+		const run = await runButton();
+		expect(run.title).toBe('Run workflow');
+		await fireEvent.click(run);
+		// Research only: Ops has no role and Elsewhere is another organization's, so there is no project step.
+		expect(screen.queryByLabelText('Project to run it in')).toBeNull();
+		const start = screen.getByRole('button', { name: 'Start run' }) as HTMLButtonElement;
+		expect(start.disabled).toBe(true);
+		await fireEvent.input(within(screen.getByRole('alertdialog')).getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(start);
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(vi.mocked(workflowRunsRegistry)).toHaveBeenCalledWith(research.id);
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toEqual([['run-start', flow.id, { issue: 'IMM-1' }]]);
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+		const line = screen.getByTestId('editor-run-line');
+		expect(line.textContent).toContain('Run pending');
+		expect(within(line).getByRole('link', { name: 'Open run' }).getAttribute('href')).toMatch(/^\/projects\/research\?tab=workflows&run=[0-9a-f-]+&org=acme$/);
+	});
+
+	it('holds Run, saying why, when no project qualifies', async () => {
+		setup();
+		vi.mocked(listProjects).mockResolvedValue([ops, elsewhere]);
+		render(Page);
+		const run = await runButton();
+		// Held, not disabled: it takes focus and its reason is its description; a click opens nothing.
+		expect(run.disabled).toBe(false);
+		expect(run.getAttribute('aria-disabled')).toBe('true');
+		expect(run.title).toContain('None of your projects in this organization');
+		expect(document.getElementById(run.getAttribute('aria-describedby') ?? '')?.textContent).toContain('None of your projects in this organization');
+		run.focus();
+		expect(document.activeElement).toBe(run);
+		await fireEvent.click(run);
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+	});
+
+	it('gives focus back to the one Run and Stop button after starting and after stopping', async () => {
+		setup();
+		render(Page);
+		const button = await runButton();
+		button.focus();
+		await startRun();
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBe(button));
+		await waitFor(() => expect(document.activeElement).toBe(button));
+		expect(button.dataset.testid).toBe('editor-stop');
+		await fireEvent.click(button);
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Stop run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Run workflow' })).toBe(button));
+		await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+		expect(document.activeElement).toBe(button);
+		expect(button.dataset.testid).toBe('editor-run');
+	});
+
+	it('a double click on Start starts one run', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await runButton());
+		await fireEvent.input(within(await screen.findByRole('alertdialog')).getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		const start = screen.getByRole('button', { name: 'Start run' });
+		void fireEvent.click(start);
+		void fireEvent.click(start);
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toHaveLength(1);
+	});
+
+	it('reads nothing once the page is gone, even for a start that answers after', async () => {
+		const server = setup();
+		let answer: (d: WorkflowRunDetail) => void = () => {};
+		const start = vi.fn(() => new Promise<WorkflowRunDetail>((r) => (answer = r)));
+		const get = vi.fn(server.runs.get);
+		vi.mocked(workflowRunsRegistry).mockReturnValue({ ...server.runs, start, get });
+		const { unmount } = render(Page);
+		await startRun();
+		await waitFor(() => expect(start).toHaveBeenCalled());
+		unmount();
+		vi.useFakeTimers();
+		try {
+			answer({ id: 'r-late', workflow_id: flow.id, status: 'pending', steps: [] } as unknown as WorkflowRunDetail);
+			await vi.advanceTimersByTimeAsync(10000);
+			expect(get).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('keyboard undo and redo do nothing while the Run dialog or the Stop confirm is open', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findByRole('group', { name: 'Editor' });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit title: Plan' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'Plan it' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await waitFor(() => expect(server.state().steps[0].name).toBe('Plan it'));
+
+		await fireEvent.click(await runButton());
+		await screen.findByRole('alertdialog');
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
+		await fireEvent.input(within(screen.getByRole('alertdialog')).getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(server.state().steps[0].name).toBe('Plan it');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Stop run' }));
+		await screen.findByRole('alertdialog', { name: 'Stop this run?' });
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.state().steps[0].name).toBe('Plan it');
+	});
+
+	it('keeps the run status live region mounted before any run', async () => {
+		setup();
+		render(Page);
+		await runButton();
+		const status = within(screen.getByTestId('editor-run-line')).getByRole('status');
+		expect(status.textContent).toBe('');
+		await startRun();
+		await waitFor(() => expect(status.textContent).toBe('Run pending'));
+		expect(status.isConnected).toBe(true);
+	});
+
+	it('saves pending edits before starting: a failed save starts nothing and says why', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findByRole('group', { name: 'Editor' });
+		server.failNext(new ApiError(500, 'PATCH'), 'patch');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit title: Plan' }));
+		const title = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(title, { target: { value: 'Plan it' } });
+		await fireEvent.keyDown(title, { key: 'Enter' });
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		server.failNext(new ApiError(500, 'PATCH'), 'patch');
+		await startRun();
+		const dialog = screen.getByRole('alertdialog');
+		await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('The run was not started'));
+		expect(server.calls.some((c) => c[0] === 'run-start')).toBe(false);
+		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
+
+		// The next try saves, then starts.
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		const kinds = server.calls.map((c) => c[0]);
+		expect(kinds.lastIndexOf('patch')).toBeLessThan(kinds.indexOf('run-start'));
+		expect(server.state().steps[0].name).toBe('Plan it');
+	});
+
+	it('shows a 422 from the server in the dialog', async () => {
+		const server = setup();
+		vi.mocked(workflowRunsRegistry).mockReturnValue({
+			...server.runs,
+			start: vi.fn().mockRejectedValue(new ApiError(422, 'POST', { detail: 'the workflow cannot run: unreachable', errors: [{ location: 'unreachable:a', message: 'no link reaches Plan' }] } as ConstructorParameters<typeof ApiError>[2]))
+		});
+		render(Page);
+		await startRun();
+		const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
+		expect(alert.textContent).toContain('unreachable:a: no link reaches Plan');
+		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
+	});
+
+	it('Stop asks first, cancels the run and turns back into Run', async () => {
+		const server = setup();
+		render(Page);
+		await startRun();
+		const stop = await waitFor(() => tools().getByRole('button', { name: 'Stop run' }));
+		await fireEvent.click(stop);
+		const confirm = screen.getByRole('alertdialog', { name: 'Stop this run?' });
+		// Cancel keeps it running.
+		await fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+		expect(server.calls.some((c) => c[0] === 'run-cancel')).toBe(false);
+		await fireEvent.click(tools().getByRole('button', { name: 'Stop run' }));
+		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Stop run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Run workflow' })).toBeTruthy());
+		expect(server.calls.filter((c) => c[0] === 'run-cancel')).toHaveLength(1);
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+		expect(screen.getByTestId('editor-run-line').textContent).toContain('Run cancelled');
+	});
+
+	it('turns back into Run when a poll finds the run ended', async () => {
+		const server = setup();
+		render(Page);
+		await startRun();
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		const href = within(screen.getByTestId('editor-run-line')).getByRole('link', { name: 'Open run' }).getAttribute('href') ?? '';
+		// The Stop confirm is open when the run ends: it closes.
+		await fireEvent.click(tools().getByRole('button', { name: 'Stop run' }));
+		await screen.findByRole('alertdialog', { name: 'Stop this run?' });
+		server.setRunStatus(new URLSearchParams(href.split('?')[1]).get('run') ?? '', 'finished');
+		// The next 3s poll reads it.
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Run workflow' })).toBeTruthy(), { timeout: 5000 });
+		expect(screen.getByTestId('editor-run-line').textContent).toContain('Run finished');
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+		expect(server.calls.some((c) => c[0] === 'run-cancel')).toBe(false);
+	}, 10000);
 });
