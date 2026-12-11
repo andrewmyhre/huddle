@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import FlowGraph from './FlowGraph.svelte';
 import type { Flow } from './flow';
+import type { ForEachCalls } from './ForEachBody.svelte';
 
 const step = (id: string) => ({ id, title: id, prompt: '', outcomes: [] });
 const flow = (mode?: 'parallel' | 'sequential'): Flow => ({ rows: [{ id: 'row-1', steps: [step('a')] }, { id: 'row-2', steps: [step('b'), step('c')], mode }] });
@@ -43,39 +44,91 @@ describe('group controls (IMM-3184)', () => {
 	});
 });
 
-describe('for-each containers (IMM-3184)', () => {
+describe('for-each containers (IMM-3184, IMM-3191)', () => {
 	afterEach(cleanup);
 	const src = { id: 'q', title: 'Find issues', prompt: '', outcomes: [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'list' as const }] }] };
+	const fixWorkflows = [
+		{ id: 'w1', name: 'Fix one issue', inputs: [{ name: 'issue' }] },
+		{ id: 'w2', name: 'Triage', inputs: [{ name: 'a' }, { name: 'b' }] }
+	];
 
-	function setupFE(body: ReturnType<typeof step>[]) {
+	function setupFE(workflowId: string | null = null, extra: Partial<ForEachCalls> = {}, inputMap: Record<string, string> = {}) {
 		const onrowchange = vi.fn();
 		const onremoveforeach = vi.fn();
-		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: body, forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1 } }] };
-		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach });
-		return { onrowchange, onremoveforeach };
+		const calls: ForEachCalls = {
+			workflows: vi.fn().mockResolvedValue(fixWorkflows),
+			steps: vi.fn().mockResolvedValue(['Read the issue', 'Fix it']),
+			href: (id) => `/orgs/acme/workflows/${id}/editor?parent=p1`,
+			open: vi.fn().mockResolvedValue(null),
+			create: vi.fn().mockResolvedValue(null),
+			classic: '/orgs/acme/workflows/p1',
+			...extra
+		};
+		const fe = { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId, inputMap, name: 'For each Issues' };
+		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: fe }] };
+		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange, onforeach: vi.fn(), onremoveforeach, calls });
+		return { onrowchange, onremoveforeach, calls, fe };
 	}
 
-	it('names the list, sets how many run at once and the fan-in, and can be removed', async () => {
-		const { onrowchange, onremoveforeach } = setupFE([step('b')]);
-		const fe = screen.getByRole('listitem', { name: 'For each item of Issues' });
-		expect(fe.textContent).toContain('For each');
+	it('names the list, sets how many run at once, says it continues when all succeed, and can be removed', async () => {
+		const { onrowchange, onremoveforeach, fe } = setupFE();
+		const container = screen.getByRole('listitem', { name: 'For each item of Issues' });
+		expect(container.textContent).toContain('For each');
 		await fireEvent.change(screen.getByRole('combobox', { name: 'Items at a time' }), { target: { value: '3' } });
-		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { stepId: 'q', fieldId: 'issues', concurrency: 3 } });
-		const rule = screen.getByRole('combobox', { name: /Continue when/ }) as HTMLSelectElement;
-		expect([...rule.options].map((o) => o.value)).toEqual(['all_succeed', 'all_finish']);
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, concurrency: 3 } });
+		// IMM-3191: the engine's only fan-in, with no picker.
+		expect(container.textContent).toContain('Continue when all succeed');
+		expect(screen.queryByRole('combobox', { name: /Continue when/ })).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove for each over Issues' }));
 		expect(onremoveforeach).toHaveBeenCalledWith('row-2');
 	});
 
-	it('shows an empty body as a place to drop steps', () => {
-		setupFE([]);
-		const fe = screen.getByRole('listitem', { name: 'For each item of Issues' });
-		expect(fe.querySelector('[data-into="row-2"]')?.textContent).toContain('Drag steps here');
+	it('picks a workflow from the organization’s, giving a single input the item, and offers New workflow…', async () => {
+		const { onrowchange, calls, fe } = setupFE();
+		const choices = screen.getByRole('list', { name: 'Workflows to run for each item' });
+		expect(screen.getByRole('listitem', { name: 'For each item of Issues' }).querySelector('[data-into]')).toBeNull();
+		await fireEvent.click(await within(choices).findByRole('button', { name: 'Fix one issue' }));
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, workflowId: 'w1', inputMap: { issue: '{{item}}' } } });
+		await fireEvent.click(within(choices).getByRole('button', { name: 'New workflow…' }));
+		expect(calls.create).toHaveBeenCalledWith('row-2');
+		expect(screen.queryByRole('searchbox')).toBeNull();
 	});
 
-	it('runs several steps in its body in sequence', () => {
-		setupFE([step('b'), step('c')]);
-		expect(screen.getByRole('listitem', { name: 'For each item of Issues' }).classList.contains('sequential')).toBe(true);
+	it('searches a long list of workflows', async () => {
+		const many = Array.from({ length: 8 }, (_, i) => ({ id: `w${i}`, name: i === 5 ? 'Deploy' : `Flow ${i}`, inputs: [] }));
+		setupFE(null, { workflows: vi.fn().mockResolvedValue(many) });
+		const search = await screen.findByRole('searchbox', { name: 'Search workflows' });
+		await fireEvent.input(search, { target: { value: 'dep' } });
+		const choices = screen.getByRole('list', { name: 'Workflows to run for each item' });
+		expect(within(choices).getAllByRole('button').map((b) => b.textContent)).toEqual(['Deploy', 'New workflow…']);
+	});
+
+	it('shows a picked workflow by name with its steps as a nested preview, opening it through the page', async () => {
+		const { calls, onrowchange, fe } = setupFE('w1', {}, { issue: '{{item}}' });
+		const preview = await screen.findByRole('list', { name: 'Steps of Fix one issue' });
+		expect(within(preview).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Read the issue', 'Fix it']);
+		expect(calls.steps).toHaveBeenCalledWith('w1');
+		const open = screen.getByRole('link', { name: 'Open' });
+		expect(open.getAttribute('href')).toBe('/orgs/acme/workflows/w1/editor?parent=p1');
+		await fireEvent.click(open);
+		expect(calls.open).toHaveBeenCalledWith('w1');
+		await fireEvent.click(screen.getByRole('link', { name: 'Open Fix one issue' }));
+		expect(calls.open).toHaveBeenCalledTimes(2);
+		expect(screen.queryByText(/map inputs in the classic editor/)).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, workflowId: null, inputMap: {} } });
+	});
+
+	it('notes inputs left unmapped, pointing to the classic editor', async () => {
+		setupFE('w2');
+		const link = await screen.findByRole('link', { name: 'map inputs in the classic editor' });
+		expect(link.getAttribute('href')).toBe('/orgs/acme/workflows/p1');
+	});
+
+	it('shows why opening did not happen', async () => {
+		setupFE('w1', { open: vi.fn().mockResolvedValue("Groups aren't saved yet") }, { issue: '{{item}}' });
+		await fireEvent.click(await screen.findByRole('link', { name: 'Open' }));
+		expect((await screen.findByRole('alert')).textContent).toContain("Groups aren't saved yet");
 	});
 });
 
@@ -93,7 +146,7 @@ describe('outcomes in the graph (IMM-3196)', () => {
 				{ id: 'o2', label: 'None', fields: [] }
 			]
 		};
-		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1 } }] };
+		const f: Flow = { rows: [{ id: 'row-1', steps: [src] }, { id: 'row-2', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each Issues' } }] };
 		render(FlowGraph, { flow: f, onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach, onremoveforeach: vi.fn() });
 		expect(screen.getByRole('listitem', { name: 'For each item of Issues' })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'For each item of Issues' }));

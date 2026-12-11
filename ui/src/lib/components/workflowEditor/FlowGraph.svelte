@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
+	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { forEachSource, MAX_CONCURRENCY, modeOf, moveStep, UNTITLED, WAIT_FOR, waitForOf, type DropTarget, type Flow, type RowChange, type StepChange, type StepNode } from './flow';
 
@@ -18,10 +19,11 @@
 	 * ungroups or reorders. The zones come from a snapshot taken when the drag
 	 * starts (dropZones.ts), so the preview moving things does not move them.
 	 *
-	 * A for-each container runs its steps once per item of a step's list output
-	 * (made from that output's toolbar): its top label names the list and how
-	 * many items run at once, its bottom edge when the flow carries on, and its
-	 * body takes steps dragged in (they run in sequence, left to right).
+	 * A for-each container runs a picked workflow once per item of a step's list
+	 * output (made from that output's toolbar): its top label names the list and
+	 * how many items run at once, its bottom edge when the flow carries on (all
+	 * must succeed: the engine's only rule), and its body picks the workflow and
+	 * shows it as nested (ForEachBody, IMM-3191). Steps are not dragged into it.
 	 * Releasing commits, Escape or releasing anywhere else puts it back. A mouse
 	 * drags the card itself; a touch screen drags from the grip in the card's
 	 * actions, so a swipe over a card still scrolls.
@@ -35,6 +37,7 @@
 		onrowchange,
 		onforeach,
 		onremoveforeach,
+		calls,
 		readonly = false
 	}: {
 		flow: Flow;
@@ -46,6 +49,8 @@
 		/** Fan out over a step's list output. */
 		onforeach: (stepId: string, fieldId: string) => void;
 		onremoveforeach: (rowId: string) => void;
+		/** What a for-each body needs from the page (IMM-3191): workflows to pick, previews, and leaving to edit one. */
+		calls?: ForEachCalls;
 		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
 		readonly?: boolean;
 	} = $props();
@@ -67,14 +72,13 @@
 			return { left: r.left - base.left, right: r.right - base.left, top: r.top - base.top, bottom: r.bottom - base.top };
 		};
 		const cards = [...list!.querySelectorAll<HTMLElement>('[data-step-id]')].filter((c) => c.dataset.stepId !== id).map((c) => ({ stepId: c.dataset.stepId!, box: box(c) }));
-		const into = [...list!.querySelectorAll<HTMLElement>('[data-into]')].map((z) => ({ rowId: z.dataset.into!, box: box(z) }));
 		const rows = [...list!.querySelectorAll<HTMLElement>('[data-row-id]')]
 			.filter((r) => r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id))
 			.map((r) => {
 				const b = box(r);
 				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2 };
 			});
-		return { cards, into, rows, width: base.width };
+		return { cards, rows, width: base.width };
 	}
 
 	// A press, before it becomes a drag (a mouse must move a few pixels first, so a click still edits).
@@ -161,7 +165,7 @@
 			class:group={group || !!fe}
 			class:foreach={!!fe}
 			class:parallel={group && mode === 'parallel'}
-			class:sequential={(group && mode === 'sequential') || (!!fe && row.steps.length > 1)}
+			class:sequential={group && mode === 'sequential'}
 			data-row-id={row.id}
 			data-foreach={fe ? '' : undefined}
 			data-mode={group ? mode : undefined}
@@ -180,15 +184,9 @@
 						<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 					</button>
 				</div>
-				<label class="join-label">
-					<span>Continue when</span>
-					<select value={waitForOf(row)} onchange={(e) => onrowchange(row.id, { waitFor: e.currentTarget.value as RowChange['waitFor'] })}>
-						{#each WAIT_FOR.filter((w) => w.value !== 'first') as w (w.value)}<option value={w.value}>{w.label}</option>{/each}
-					</select>
-				</label>
-				{#if row.steps.length === 0}
-					<div class="drop-here" data-into={row.id}>Drag steps here to run them for each item</div>
-				{/if}
+				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
+				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
+				<ForEachBody rowId={row.id} forEach={fe} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
 			{/if}
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
@@ -343,21 +341,6 @@
 		color: var(--red);
 	}
 
-	/* An empty for-each body: somewhere obvious to drop steps. */
-	.drop-here {
-		display: grid;
-		place-items: center;
-		box-sizing: border-box;
-		min-width: 12rem;
-		min-height: 4rem;
-		padding: 0.5rem 1rem;
-		border: 1.5px dashed color-mix(in srgb, var(--wf-foreach) 55%, transparent);
-		border-radius: var(--radius-xs);
-		color: var(--ink-dim);
-		font-size: var(--text-s);
-		text-align: center;
-	}
-
 	/* The top label: the group's mode, as a two-way switch. */
 	.group-label {
 		position: absolute;
@@ -432,6 +415,11 @@
 		font: inherit;
 		font-weight: var(--font-semibold);
 		cursor: pointer;
+	}
+
+	/* A for-each's fan-in is fixed (IMM-3191): just the words, padded evenly. */
+	.foreach > .join-label {
+		padding-right: 0.625rem;
 	}
 
 	/* Parallel: every step hangs from the top edge (fork) and drops to the bottom edge (join). */

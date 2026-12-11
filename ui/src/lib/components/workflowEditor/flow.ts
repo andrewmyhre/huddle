@@ -71,12 +71,12 @@ export interface Row {
 	steps: StepNode[];
 	/** Only matters once the row is a group. Parallel when unset. */
 	mode?: GroupMode;
-	/** Only matters for a parallel group (and a for-each). All succeed when unset. */
+	/** Only matters for a parallel group. All succeed when unset. */
 	waitFor?: WaitFor;
 	/**
-	 * Set on a for-each container: its steps run once per item of a step's list
-	 * output, up to `concurrency` items at a time (the server allows 1 to 4). A
-	 * for-each stays when its last step leaves it, as an empty body to drop into.
+	 * Set on a for-each container: it runs a picked workflow once per item of a step's list output, up to
+	 * `concurrency` items at a time (the server allows 1 to 4). It has no steps of its own (IMM-3191): the called
+	 * workflow is edited on its own page, and the container only shows it, so it reads as nested.
 	 */
 	forEach?: ForEach;
 }
@@ -86,7 +86,16 @@ export interface ForEach {
 	stepId: string;
 	fieldId: string;
 	concurrency: number;
+	/** The workflow run once per item, null until one is picked (IMM-3191). */
+	workflowId: string | null;
+	/** Each input of the called workflow mapped to a template; the item is {{item}} (IMM-3191). */
+	inputMap: Record<string, string>;
+	/** Its name as a server step (IMM-3191): unique among the workflow's steps, like a step's title. */
+	name: string;
 }
+
+/** The template that hands a for-each's item to the called workflow (IMM-3191). */
+export const ITEM = '{{item}}';
 
 export const MAX_CONCURRENCY = 4;
 
@@ -99,16 +108,10 @@ export interface Flow {
 	rows: Row[];
 }
 
-/**
- * Where a dragged step lands: beside a step (joining its group or for-each), as a row of its own before a row (null:
- * at the end), or into an empty for-each.
- */
-export type DropTarget =
-	| { kind: 'beside'; stepId: string; side: 'before' | 'after' }
-	| { kind: 'row'; before: string | null }
-	| { kind: 'into'; rowId: string };
+/** Where a dragged step lands: beside a step (joining its group), or as a row of its own before a row (null: at the end). */
+export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null };
 
-/** Rows left with no steps go, except a for-each, which keeps its place as something to drop into. */
+/** Rows left with no steps go, except a for-each, which never has steps (IMM-3191). */
 const prune = (rows: Row[]) => rows.filter((r) => r.steps.length > 0 || r.forEach);
 
 /** A step's title when it has none. */
@@ -168,8 +171,8 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 	if (from < 0) return flow;
 	if (target.kind === 'beside' && target.stepId === id) return flow;
 	const step = flow.rows[from].steps.find((s) => s.id === id)!;
-	// A row the step leaves empty goes (a for-each stays).
-	const emptied = flow.rows[from].steps.length === 1 && !flow.rows[from].forEach;
+	// A row the step leaves empty goes.
+	const emptied = flow.rows[from].steps.length === 1;
 	const rows = flow.rows.map((r, i) => (i === from ? { ...r, steps: r.steps.filter((s) => s.id !== id) } : r));
 
 	if (target.kind === 'beside') {
@@ -178,13 +181,6 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 		const row = rows[at];
 		const i = row.steps.findIndex((s) => s.id === target.stepId) + (target.side === 'after' ? 1 : 0);
 		rows[at] = { ...row, steps: [...row.steps.slice(0, i), step, ...row.steps.slice(i)] };
-		return { rows: prune(rows) };
-	}
-
-	if (target.kind === 'into') {
-		const at = rows.findIndex((r) => r.id === target.rowId);
-		if (at < 0 || !rows[at].forEach) return flow;
-		rows[at] = { ...rows[at], steps: [...rows[at].steps, step] };
 		return { rows: prune(rows) };
 	}
 
@@ -256,19 +252,52 @@ export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: Ou
 	return step && field && field.type === 'list' ? { step, field } : null;
 }
 
+/** Every name a step or a for-each of the flow holds, lower-cased: the server's step names are unique ignoring case. */
+const takenNames = (flow: Flow) => new Set([...steps(flow).map((s) => s.title.trim()), ...flow.rows.flatMap((r) => (r.forEach ? [r.forEach.name] : []))].map((n) => n.toLowerCase()));
+
+/** A name no step or for-each holds: the base, or the base with 2, 3, ... (cut to the server's 100 characters). */
+function uniqueName(base: string, taken: Set<string>): string {
+	const cut = (n: string, suffix: string) => Array.from(n).slice(0, 100 - Array.from(suffix).length).join('').trimEnd() + suffix;
+	let name = cut(base, '');
+	for (let i = 2; taken.has(name.toLowerCase()); i++) name = cut(base, ` ${i}`);
+	return name;
+}
+
 /**
- * The flow with a for-each over a step's list output, as an empty container
- * right after the step's row. One per output: asking again changes nothing.
+ * The flow with a for-each over a step's list output, as a container right after the step's row with no workflow
+ * picked yet (IMM-3191). One per output: asking again changes nothing.
  */
 export function addForEach(flow: Flow, stepId: string, fieldId: string): Flow {
 	if (flow.rows.some((r) => r.forEach?.stepId === stepId && r.forEach.fieldId === fieldId)) return flow;
 	const at = flow.rows.findIndex((r) => r.steps.some((s) => s.id === stepId));
 	if (at < 0) return flow;
-	const row: Row = { id: nextId(flow, 'row'), steps: [], forEach: { stepId, fieldId, concurrency: 1 } };
+	const field = fieldsOf(flow.rows[at].steps.find((s) => s.id === stepId)!).find((f) => f.id === fieldId);
+	const name = uniqueName(`For each ${field?.label.trim() || 'item'}`, takenNames(flow));
+	const row: Row = { id: nextId(flow, 'row'), steps: [], forEach: { stepId, fieldId, concurrency: 1, workflowId: null, inputMap: {}, name } };
 	return { rows: [...flow.rows.slice(0, at + 1), row, ...flow.rows.slice(at + 1)] };
 }
 
-/** The flow without a for-each: its steps stay where it was, in order (a sequential group when several, as they ran in the body). */
+/** The flow without a for-each (IMM-3191: it holds no steps, so nothing stays behind). */
 export function removeForEach(flow: Flow, rowId: string): Flow {
-	return { rows: prune(flow.rows.map((r) => (r.id === rowId ? { id: r.id, steps: r.steps, mode: 'sequential' as const } : r))) };
+	return { rows: flow.rows.filter((r) => r.id !== rowId) };
+}
+
+/** A workflow a for-each may call, as much of it as picking needs (IMM-3191). */
+export interface Callee {
+	id: string;
+	inputs?: { name: string }[] | null;
+}
+
+/**
+ * A for-each calling a picked workflow (IMM-3191). Every input is text, so a workflow with a single input takes the
+ * item there; with none or several the mapping starts empty, to be filled in the classic editor for now.
+ */
+export function pickWorkflow(fe: ForEach, w: Callee): ForEach {
+	const inputs = w.inputs ?? [];
+	return { ...fe, workflowId: w.id, inputMap: inputs.length === 1 ? { [inputs[0].name]: ITEM } : {} };
+}
+
+/** The called workflow's inputs the for-each does not map yet (IMM-3191). */
+export function unmappedInputs(fe: ForEach, w: Callee): string[] {
+	return (w.inputs ?? []).map((i) => i.name).filter((n) => !(n in fe.inputMap));
 }

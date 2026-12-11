@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import Page from './+page.svelte';
+import { goto } from '$app/navigation';
 import { ApiError, listOrganizations } from '$lib/api';
 import { workflowsRegistry, type Workflow, type WorkflowsRegistry } from '$lib/api/workflows';
 import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -10,6 +11,7 @@ import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	return { ...actual, listOrganizations: vi.fn() };
@@ -407,5 +409,139 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		await fireEvent.blur(window);
 		await waitFor(() => expect(within(screen.getByTestId('save-status')).getByRole('button', { name: 'Retry' })).toBeTruthy());
 		expect(leave()).toBe(true);
+	});
+});
+
+describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const NEW = '00000000-0000-4000-8000-00000000bbbb';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const items = { name: 'items', label: 'Items', type: 'text_list' as const, description: '' };
+	const gotoMock = vi.mocked(goto);
+	/** Every write, to both registries, in order. */
+	let order: string[];
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		order = [];
+		orgsMock.mockResolvedValue([acme]);
+	});
+
+	/** This workflow's steps on a fake server, the called workflows' steps, and the organization's workflows. */
+	function setup(all: Workflow[] = [flow, fix]) {
+		const server = workflowStepsServer([step('a', 'Find issues', 0, { output_fields: [items] })], [], { workflows: [W, NEW] });
+		const steps = server.steps;
+		const write = (what: string, fn: (...a: never[]) => Promise<unknown>) =>
+			(async (...a: never[]) => {
+				order.push(what);
+				return fn(...a);
+			}) as never;
+		const tracked = { ...steps, create: write('step create', steps.create), patch: write('step patch', steps.patch) } as WorkflowStepsRegistry;
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x2', 'Fix it', 1), step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? tracked : childSteps));
+		linksMock.mockReturnValue(server.links);
+		const workflows = {
+			get: vi.fn(async (id: string) => all.find((w) => w.id === id) ?? Promise.reject(new ApiError(404, 'GET'))),
+			list: vi.fn(async () => all),
+			create: vi.fn(async (body: { name: string }) => {
+				order.push('workflow create');
+				return { id: NEW, organization_id: acme.id, name: body.name, inputs: [] } as unknown as Workflow;
+			})
+		};
+		registryMock.mockReturnValue(workflows as unknown as WorkflowsRegistry);
+		return { server, workflows };
+	}
+
+	async function addForEach() {
+		await fireEvent.click(await screen.findByRole('button', { name: 'For each item of Items' }));
+		return screen.getByRole('listitem', { name: 'For each item of Items' });
+	}
+
+	it('picks an existing workflow, saves it as a for_each step with the item mapped, and opens it with ?parent=', async () => {
+		const { server } = setup();
+		render(Page);
+		const container = await addForEach();
+		await fireEvent.click(await within(container).findByRole('button', { name: 'Fix one issue' }));
+		const preview = await within(container).findByRole('list', { name: 'Steps of Fix one issue' });
+		expect(within(preview).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Read the issue', 'Fix it']);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(server.state().steps[1]).toMatchObject({
+			name: 'For each Items',
+			kind: 'for_each',
+			list_path: 'steps.find_issues.output.items',
+			concurrency: 1,
+			call_workflow_id: W,
+			input_map: { issue: '{{item}}' }
+		});
+		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id])).toEqual([['a', server.state().steps[1].id]]);
+		await fireEvent.click(within(container).getByRole('link', { name: 'Open' }));
+		await waitFor(() => expect(gotoMock).toHaveBeenCalledWith(`/orgs/acme/workflows/${W}/editor?parent=${flow.id}`));
+	});
+
+	it('New workflow… saves this workflow first, creates one with an item input, maps it, and opens it with ?parent=', async () => {
+		const { server, workflows } = setup([flow, fix, { ...flow, id: 'other', name: 'issue flow · for each items' }]);
+		render(Page);
+		const container = await addForEach();
+		await fireEvent.click(await within(container).findByRole('button', { name: 'New workflow…' }));
+		await waitFor(() => expect(gotoMock).toHaveBeenCalledWith(`/orgs/acme/workflows/${NEW}/editor?parent=${flow.id}`));
+		expect(workflows.create).toHaveBeenCalledWith({ name: 'Issue flow · for each Items 2', inputs: [{ name: 'item', label: 'Item', required: true }] });
+		// The parent's for-each is on the server before the new workflow is made, then it is pointed at it.
+		expect(order).toEqual(['step create', 'workflow create', 'step patch']);
+		expect(server.state().steps[1]).toMatchObject({ kind: 'for_each', call_workflow_id: NEW, input_map: { item: '{{item}}' } });
+	});
+
+	it('does not create or navigate when the parent cannot be saved, and says why', async () => {
+		const { server, workflows } = setup();
+		render(Page);
+		const container = await addForEach();
+		server.failNext(new ApiError(500, 'POST'));
+		await fireEvent.click(await within(container).findByRole('button', { name: 'New workflow…' }));
+		expect((await within(container).findByRole('alert')).textContent).toContain('The server refused that (500). Please try again.');
+		expect(workflows.create).not.toHaveBeenCalled();
+		expect(gotoMock).not.toHaveBeenCalled();
+	});
+
+	it('does not navigate while saving is paused', async () => {
+		const { workflows } = setup();
+		render(Page);
+		const container = await addForEach();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit title: Find issues' }));
+		const input = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(input, { target: { value: '!!' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		await fireEvent.click(await within(container).findByRole('button', { name: 'New workflow…' }));
+		expect((await within(container).findByRole('alert')).textContent).toContain('Give “!!” a name with a letter or a digit');
+		expect(workflows.create).not.toHaveBeenCalled();
+		expect(gotoMock).not.toHaveBeenCalled();
+	});
+
+	describe('opened from a parent', () => {
+		const page = route.page as { params: { org: string; workflowID: string }; url?: URL };
+		const parentID = flow.id;
+		beforeEach(() => {
+			page.params = { org: 'acme', workflowID: W };
+			page.url = new URL(`http://localhost/orgs/acme/workflows/${W}/editor?parent=${parentID}`);
+		});
+		afterEach(() => {
+			page.params = { org: 'acme', workflowID: flow.id };
+			delete page.url;
+		});
+
+		it('shows the parent’s name before its own, linking back to the parent’s editor', async () => {
+			setup();
+			render(Page);
+			expect(await screen.findByRole('heading', { level: 1, name: 'Fix one issue' })).toBeTruthy();
+			const back = await screen.findByRole('link', { name: 'Issue flow' });
+			expect(back.getAttribute('href')).toBe(`/orgs/acme/workflows/${parentID}/editor`);
+			expect(back.closest('header')?.textContent).toMatch(/Issue flow\s*›\s*Fix one issue/);
+		});
+
+		it('links Back when the parent cannot be read', async () => {
+			setup([fix]);
+			render(Page);
+			await screen.findByRole('heading', { level: 1, name: 'Fix one issue' });
+			expect((await screen.findByRole('link', { name: 'Back' })).getAttribute('href')).toBe(`/orgs/acme/workflows/${parentID}/editor`);
+		});
 	});
 });
