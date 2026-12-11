@@ -10,7 +10,8 @@ import { forEachSource, forEachWarning, modeOf, repeatLast, steps as flowSteps, 
  * in order and links between their outputs; the editor keeps rows. A plain row
  * is a prompt step whose Any output links to the next row. A step's named
  * outcomes are its declared answers, each with its own fields (IMM-3197); the
- * answers have no links of their own, so every outcome follows Any. The last
+ * answers have no links of their own (but a Repeat's until, IMM-3194, below),
+ * so every outcome follows Any. The last
  * row's Any is left unlinked, which the server treats as the end of the run (an
  * explicit End link found there on load is kept: it means the same).
  *
