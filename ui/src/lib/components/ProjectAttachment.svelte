@@ -31,7 +31,8 @@
 		organization,
 		slug,
 		attachment,
-		files = shared
+		files = shared,
+		readonly = false
 	}: {
 		projectID: string;
 		organization?: string;
@@ -39,6 +40,8 @@
 		slug: string;
 		attachment: ProjectAttachment;
 		files?: AttachmentFiles;
+		/** IMM-3214: the menu has only Open and Open folder, no Move or Delete. */
+		readonly?: boolean;
 	} = $props();
 
 	// The URL the browser failed to load (IMM-2850): the image is only given up on for that URL, so a move to a
@@ -134,7 +137,7 @@
 		<span class="note gone" role="status" tabindex="-1" bind:this={note}>{resolved.how === 'deleted' ? 'Deleted' : 'Moved or deleted'}</span>
 	{:else}
 		{#if resolved.how === 'moved'}<span class="note">Moved to {at}</span>{/if}
-		<AttachmentMenu {projectID} {slug} {organization} name={label} {resolved} {files} />
+		<AttachmentMenu {projectID} {slug} {organization} name={label} {resolved} {files} {readonly} />
 	{/if}
 </li>
 

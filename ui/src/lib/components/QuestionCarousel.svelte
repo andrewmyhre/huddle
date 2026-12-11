@@ -20,7 +20,9 @@
 		live,
 		resolution,
 		answer,
-		meID
+		meID,
+		readonly = false,
+		answerHref
 	}: {
 		asked: QuestionAskedJSON;
 		live?: LabQuestionRequest;
@@ -28,6 +30,10 @@
 		answer?: (requestID: string, replies: QuestionReply[]) => Promise<void>;
 		/** The signed-in user's id, so their own answer reads "you" (IMM-2202). */
 		meID?: string;
+		/** IMM-3214: shown, never answered here: the options are listed and a held question says to answer it in Sessions (`answerHref`). */
+		readonly?: boolean;
+		/** The session's page, where a read-only question is answered. */
+		answerHref?: string;
 	} = $props();
 
 	/** The value of a single-select question's own-answer and discuss choices. */
@@ -202,6 +208,13 @@
 				<span class="count">{at + 1} of {questions.length}</span>
 			</div>
 			<p class="text">{q.question}</p>
+			{#if readonly}
+				<ul class="options" aria-label="Options">
+					{#each q.options as o (o.label)}
+						<li><span class="label">{o.label}</span>{#if o.description}<span class="desc">{o.description}</span>{/if}</li>
+					{/each}
+				</ul>
+			{:else}
 			<fieldset class="choices" disabled={!pending || sending}>
 				<legend class="sr">{q.multi ? 'Pick any that apply' : 'Pick one'}</legend>
 				{#if q.multi}
@@ -249,6 +262,7 @@
 					/>
 				</label>
 			</fieldset>
+			{/if}
 		</div>
 
 		{#if questions.length > 1}
@@ -276,7 +290,11 @@
 			</p>
 		{/if}
 
-		{#if pending}
+		{#if pending && readonly}
+			<p class="outcome" data-testid="answer-in-sessions">
+				Waiting for an answer: answer in {#if answerHref}<a href={answerHref} target="_blank" rel="noopener">Sessions</a>{:else}Sessions{/if}.
+			</p>
+		{:else if pending}
 			<div class="actions">
 				<button type="button" class="button primary" onclick={send} disabled={!ready || sending}>
 					{sending ? 'Sending…' : questions.length === 1 ? 'Send answer' : 'Send answers'}
@@ -430,6 +448,19 @@
 
 	.desc {
 		font-size: 0.85rem;
+	}
+
+	/* IMM-3214: the read-only list of options, in place of the inputs. */
+	.options {
+		display: grid;
+		gap: 0.25rem;
+		margin: 0;
+		padding-left: 1.25rem;
+	}
+
+	.options li {
+		display: grid;
+		min-width: 0;
 	}
 
 	.field {

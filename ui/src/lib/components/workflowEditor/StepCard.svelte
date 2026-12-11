@@ -67,8 +67,8 @@
 		run?: CardRun;
 		/** IMM-3213: the time now, ticking while the run is live, for a running step's time so far. */
 		now?: number;
-		/** IMM-3213: the hover menu's content in run mode, for this step and its state. */
-		runMenu?: Snippet<[StepNode, CardRun]>;
+		/** IMM-3213: the hover menu's content in run mode, for this step and its state. IMM-3214: and `close`, which closes the menu (or the phone sheet). */
+		runMenu?: Snippet<[StepNode, CardRun, () => void]>;
 		/** IMM-3214: this step's agent stream is open in the popout: the card is highlighted. */
 		streaming?: boolean;
 	} = $props();
@@ -185,6 +185,13 @@
 		}
 	}
 	$effect(() => () => clearTimeout(leaveTimer));
+	/** IMM-3214: closes the run menu, pinned or not, and the phone sheet: an action in it opened something else (the agent stream). */
+	function closeRun() {
+		clearTimeout(leaveTimer);
+		selected = false;
+		hovered = false;
+		focused = false;
+	}
 
 	/**
 	 * A press selects the card, except on the run badge (IMM-3213): its click toggles the menu, so a press that selected
@@ -492,7 +499,7 @@
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
 	<div bind:this={menuEl} class="run-menu" class:left={menuLeft} role="region" aria-label="Run details for {step.title || UNTITLED}">
-		<div class="run-menu-panel">{@render runMenu(step, run)}</div>
+		<div class="run-menu-panel">{@render runMenu(step, run, closeRun)}</div>
 	</div>
 {/if}
 {#if sheet && runMenu && run}
@@ -504,7 +511,7 @@
 				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 			</button>
 		</div>
-		{@render runMenu(step, run)}
+		{@render runMenu(step, run, closeRun)}
 	</div>
 {/if}
 </div>

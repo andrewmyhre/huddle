@@ -15,6 +15,7 @@
 	import { foldToolCalls } from '$lib/foldToolCalls';
 	import { staleRequests, staleToolCalls } from '$lib/staleRequests';
 	import { sessionHref } from '$lib/sessions';
+	import { inertOutside } from '$lib/inertOutside';
 	import SessionStream from '$lib/components/SessionStream.svelte';
 	import StreamStatus from '$lib/components/sessions/StreamStatus.svelte';
 	import { SessionController } from '$lib/components/sessions/sessionController.svelte';
@@ -24,7 +25,8 @@
 	/**
 	 * IMM-3214: a step's agent stream in the workflow editor, floating over the graph (bottom-right, resizable from its
 	 * top-left corner) or, on a phone, a full-screen sheet. It shows the step's session read-only: the stream as the
-	 * session page draws it (SessionStream) and its status, with "Open in Sessions" for the rest. Not SessionThread: that
+	 * session page draws it (SessionStream, read-only: an attachment's menu only opens, and a held prompt or question says to
+	 * answer it in Sessions) and its status, with "Open in Sessions" for the rest. Not SessionThread: that
 	 * is page-sized (it follows the window's scroll and takes over the phone's page bar) and brings the follow-up box,
 	 * and a message typed here would steer an agent the workflow engine is driving.
 	 *
@@ -37,6 +39,7 @@
 		project,
 		organization,
 		phone = false,
+		above,
 		onclose
 	}: {
 		/** The step execution's session. */
@@ -49,6 +52,8 @@
 		organization: string;
 		/** A phone: a full-screen sheet, not resizable. */
 		phone?: boolean;
+		/** What the panel stays below (the editor's floating toolbar and inputs, in the same area), so it never covers them. */
+		above?: HTMLElement;
 		onclose: () => void;
 	} = $props();
 
@@ -82,11 +87,16 @@
 	const href = $derived(sessionHref(sessionID));
 	const status = $derived(s ? statusLabel(s.session.status) : ctrl?.openError ? 'Unavailable' : 'Loading');
 
-	// ---- Focus: into the panel on open and on each switch; Esc inside closes it. The page puts focus back. ----
+	// ---- Focus: into the panel on open and on each switch; Esc inside closes it. The page puts focus back. A phone's
+	// sheet is modal: the page behind it is inert while it is open. ----
 	let heading: HTMLElement | undefined = $state();
 	$effect(() => {
 		void sessionID;
 		void tick().then(() => heading?.focus({ preventScroll: true }));
+	});
+	$effect(() => {
+		if (!phone || !panel) return;
+		return inertOutside(panel);
 	});
 	function keydown(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || e.defaultPrevented) return;
@@ -116,12 +126,20 @@
 	// ---- Size (desktop): null is the CSS default; a resize sets both, clamped to the area the panel floats in. ----
 	let panel: HTMLElement | undefined = $state();
 	let size = $state<{ w: number; h: number } | null>(null);
+	/** How far down the area `above` reaches, in px: the panel's top edge stays below it. */
+	let reserve = $state(0);
+	function measure() {
+		const area = panel?.offsetParent as HTMLElement | null;
+		reserve = above && area ? Math.max(0, Math.round(above.getBoundingClientRect().bottom - area.getBoundingClientRect().top)) : 0;
+	}
 	function bounds(): { w: number; h: number } {
 		const area = panel?.offsetParent as HTMLElement | null;
 		const w = area?.clientWidth || window.innerWidth;
 		const h = area?.clientHeight || window.innerHeight;
-		return { w: Math.max(STREAM_MIN_W, w - 2 * STREAM_EDGE), h: Math.max(STREAM_MIN_H, h - 2 * STREAM_EDGE) };
+		return { w: Math.max(STREAM_MIN_W, w - 2 * STREAM_EDGE), h: Math.max(STREAM_MIN_H, h - reserve - 2 * STREAM_EDGE) };
 	}
+	/** The tallest the panel may be (desktop): the area below `above`; null before it is measured. */
+	let maxH = $state<number | null>(null);
 	function clamp(w: number, h: number) {
 		const max = bounds();
 		return { w: Math.round(Math.min(max.w, Math.max(STREAM_MIN_W, w))), h: Math.round(Math.min(max.h, Math.max(STREAM_MIN_H, h))) };
@@ -136,6 +154,11 @@
 	}
 	function pull(e: PointerEvent) {
 		if (!drag || e.pointerId !== drag.id) return;
+		// The button came up where no pointerup reached the grip: the drag is over.
+		if (!(e.buttons & 1)) {
+			drag = null;
+			return;
+		}
 		// Anchored bottom-right, so pulling the top-left corner up and left grows it.
 		size = clamp(drag.w - (e.clientX - drag.x), drag.h - (e.clientY - drag.y));
 	}
@@ -149,10 +172,21 @@
 		const r = panel.getBoundingClientRect();
 		size = clamp((size?.w ?? r.width) + d[0] * STREAM_KEY_STEP, (size?.h ?? r.height) + d[1] * STREAM_KEY_STEP);
 	}
-	// A smaller window keeps a resized panel inside it.
+	// A smaller window, or the floating panel above growing, keeps a resized panel inside the room it has.
 	function refit() {
+		measure();
+		maxH = panel?.offsetParent ? bounds().h : null;
 		if (size) size = clamp(size.w, size.h);
 	}
+	$effect(() => {
+		if (phone || !panel) return;
+		const area = panel.offsetParent;
+		untrack(refit);
+		const ro = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => refit());
+		if (above) ro?.observe(above);
+		if (area) ro?.observe(area);
+		return () => ro?.disconnect();
+	});
 </script>
 
 <svelte:window onresize={refit} />
@@ -169,6 +203,7 @@
 	data-session-id={sessionID}
 	style:width={!phone && size ? `${size.w}px` : undefined}
 	style:height={!phone && size ? `${size.h}px` : undefined}
+	style:max-height={!phone && maxH !== null ? `${maxH}px` : undefined}
 	onkeydown={keydown}>
 	{#if !phone}
 		<!-- IMM-3214: the resize handle, top-left (the panel is anchored bottom-right). Arrow keys resize it too. -->
@@ -182,6 +217,7 @@
 			onpointermove={pull}
 			onpointerup={release}
 			onpointercancel={release}
+			onlostpointercapture={release}
 			onkeydown={resizeKey}>
 			<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M1 9V1h8M1 5V1h4" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
 		</button>
@@ -209,15 +245,18 @@
 				</div>
 			{/if}
 			{#if s.loaded && entries.length === 0}<p class="dim">Nothing from the agent yet.</p>{/if}
-			<!-- Read-only: no answer handlers, so a held prompt or question is shown but answered in Sessions. -->
-			<SessionStream {entries} pending={heldPermissions(s.view)} stale={stale.requests} pendingQuestions={heldQuestions(s.view)} projectFiles={{ projectID: project.id, organization, slug: project.slug, sessionID }} />
-			<StreamStatus {s} />
+			<!-- Read-only (IMM-3214): no answer handlers and `readonly`, so an attachment's menu only opens, and a held prompt or
+			     question shows no controls, only "answer in Sessions". -->
+			<SessionStream {entries} pending={heldPermissions(s.view)} stale={stale.requests} pendingQuestions={heldQuestions(s.view)} projectFiles={{ projectID: project.id, organization, slug: project.slug, sessionID }} readonly answerHref={href} />
+			<StreamStatus {s} readonly {href} />
 		{/if}
 	</div>
 </div>
 
 <style>
-	/* IMM-3214: floats over the graph's bottom-right corner, styled like the editor's floating inputs panel (IMM-3209). */
+	/* IMM-3214: floats over the graph's bottom-right corner, styled like the editor's floating inputs panel (IMM-3209). Short
+	   by default, so the graph above it stays in view; never taller than the room below the floating panel (max-height,
+	   set when measured). */
 	.stream-panel {
 		position: absolute;
 		right: 1.25rem;
@@ -226,7 +265,7 @@
 		display: flex;
 		flex-direction: column;
 		width: min(32rem, calc(100% - 1.75rem));
-		height: min(28rem, 55%);
+		height: min(28rem, 45%);
 		min-width: min(18rem, calc(100% - 1.5rem));
 		min-height: min(12rem, calc(100% - 1.5rem));
 		max-width: calc(100% - 1.5rem);

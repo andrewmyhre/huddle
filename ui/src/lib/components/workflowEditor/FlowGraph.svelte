@@ -6,9 +6,9 @@
 	/**
 	 * IMM-3213: a run shown on the graph: each card's and container's state, the time now, a step's hover menu, and the
 	 * link to a run (a for-each item's child run that needs an answer). IMM-3214: `streaming`, the step whose agent stream
-	 * is open in the popout, whose card is highlighted.
+	 * is open in the popout, whose card is highlighted. `menu` gets a `close` that closes the card's menu.
 	 */
-	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun]>; runHref?: (runID: string) => string; streaming?: string };
+	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun, () => void]>; runHref?: (runID: string) => string; streaming?: string };
 </script>
 
 <script lang="ts">

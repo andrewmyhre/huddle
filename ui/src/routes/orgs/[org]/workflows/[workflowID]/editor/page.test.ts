@@ -13,6 +13,7 @@ import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/wo
 import { acme, other, research } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { narrow, NARROW_QUERY } from '$lib/narrow.svelte';
+import { reactiveParams } from '$lib/testing/reactiveParams.svelte';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
@@ -2735,6 +2736,56 @@ describe('workflow editor page: the agent stream popout (IMM-3214)', () => {
 			expect(panel()).toBeNull();
 		} finally {
 			narrow.current = false;
+		}
+	}, 15000);
+
+	it('opening it closes the step hover menu, even one pinned by a click, and focus lands in the panel', async () => {
+		await running();
+		// Pinned: the badge's click keeps the menu open after the pointer leaves.
+		await fireEvent.click(within(cardOf('Plan')).getByTestId('run-badge'));
+		await openFrom('Plan');
+		expect(panel()!.dataset.sessionId).toBe('sess-1');
+		expect(screen.queryByRole('region', { name: 'Run details for Plan' })).toBeNull();
+		await waitFor(() => expect(panel()!.contains(document.activeElement)).toBe(true));
+		expect(screen.queryByRole('region', { name: 'Run details for Plan' })).toBeNull();
+	}, 15000);
+
+	it('on a phone, opening it closes the step sheet, focus lands in it, and the page behind is inert until it closes', async () => {
+		vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY, addEventListener: () => {}, removeEventListener: () => {} }));
+		narrow.current = true;
+		try {
+			await running();
+			await fireEvent.click(within(cardOf('Plan')).getByTestId('run-badge'));
+			await fireEvent.click(await screen.findByRole('button', { name: 'Open agent stream' }));
+			const sheet = panel()!;
+			expect(screen.queryByRole('dialog', { name: 'Run details for Plan' })).toBeNull();
+			await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+			expect(screen.getByTestId('workflow-graph').closest('[inert]')).not.toBeNull();
+			expect(sheet.closest('[inert]')).toBeNull();
+			await fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+			expect(panel()).toBeNull();
+			expect(document.querySelector('[inert]')).toBeNull();
+			// Focus goes back to the card's badge (its sheet, the opener, is gone).
+			expect((document.activeElement as HTMLElement).classList.contains('run-badge')).toBe(true);
+		} finally {
+			narrow.current = false;
+		}
+	}, 15000);
+
+	it('loading another workflow closes it and its stream', async () => {
+		const page = route.page as { params: { org: string; workflowID: string } };
+		const before = page.params;
+		const params = reactiveParams({ ...before });
+		page.params = params;
+		try {
+			await running();
+			await openFrom('Plan');
+			await waitFor(() => expect(openStreams()).toHaveLength(1));
+			params.workflowID = '22222222-2222-4222-8222-222222222222';
+			await waitFor(() => expect(panel()).toBeNull());
+			expect(openStreams()).toHaveLength(0);
+		} finally {
+			page.params = before;
 		}
 	}, 15000);
 });

@@ -22,7 +22,8 @@
 		organization,
 		name,
 		resolved,
-		files = shared
+		files = shared,
+		readonly = false
 	}: {
 		projectID: string;
 		/** The project's slug: Open and Open folder go to its Files tab (IMM-2779). */
@@ -33,6 +34,8 @@
 		/** Where the file is now and whether it is there. */
 		resolved: Resolved;
 		files?: AttachmentFiles;
+		/** IMM-3214: only Open and Open folder (the workflow editor's read-only agent stream). */
+		readonly?: boolean;
 	} = $props();
 
 	// Calls in flight stop with the row: a menu that goes away must not act on a screen that is gone.
@@ -144,7 +147,7 @@
 				href={projectFilesHref({ slug, organization_slug: organization }, { path: resolved.state === 'folder' ? path : folderOf(path) })}
 				onclick={() => mb.close(false)}>Open folder</a
 			>
-			{#if exists}
+			{#if exists && !readonly}
 				<button type="button" role="menuitem" tabindex="-1" onclick={() => void begin('move')}>Move…</button>
 				<button type="button" role="menuitem" tabindex="-1" class="danger" onclick={() => void begin('delete')}>Delete…</button>
 			{/if}

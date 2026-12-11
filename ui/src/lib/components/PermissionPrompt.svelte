@@ -22,7 +22,9 @@
 		stale,
 		answer,
 		alwaysAllow,
-		meID
+		meID,
+		readonly = false,
+		answerHref
 	}: {
 		request: PermissionRequestedJSON;
 		live?: LabPermissionRequest;
@@ -34,6 +36,10 @@
 		alwaysAllow?: (requestID: string, suggestionID: string) => Promise<void>;
 		/** The signed-in user's id, so their own answer reads "you" (IMM-2202). */
 		meID?: string;
+		/** IMM-3214: shown, never answered here: a held prompt says to answer it in Sessions (`answerHref`). */
+		readonly?: boolean;
+		/** The session's page, where a read-only prompt is answered. */
+		answerHref?: string;
 	} = $props();
 
 	let reason = $state('');
@@ -252,7 +258,11 @@
 	</div>
 	{/if}
 
-	{#if pending}
+	{#if pending && readonly}
+		<p class="outcome" data-testid="answer-in-sessions">
+			Waiting for an answer: answer in {#if answerHref}<a href={answerHref} target="_blank" rel="noopener">Sessions</a>{:else}Sessions{/if}.
+		</p>
+	{:else if pending}
 		{#if (live?.suggestions ?? []).length > 0}
 			<fieldset class="rules">
 				<legend>With Allow, also</legend>

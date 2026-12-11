@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, setContext, untrack } from 'svelte';
+	import { flushSync, onMount, setContext, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { getMe, listOrganizations, listProjects, projectAccess } from '$lib/api';
@@ -165,6 +165,8 @@
 	let stream = $state<{ sessionID: string; stepID?: string; name: string; project: RunnableProject; opener: HTMLElement | null } | null>(null);
 	/** IMM-3214: the organization's slug, which the session's reads send. */
 	let orgSlug = $state('');
+	/** IMM-3214: the floating toolbar and inputs, which the stream panel stays below. */
+	let floatEl = $state<HTMLElement>();
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
 		const mine = ++loads;
@@ -667,6 +669,8 @@
 		if (!open) return;
 		const badge = document.querySelector<HTMLElement>('[data-streaming] .run-badge');
 		stream = null;
+		// The panel goes now: a phone's sheet makes the page inert, and nothing inert takes focus.
+		flushSync();
 		const back = open.opener?.isConnected ? open.opener : badge;
 		back?.focus({ preventScroll: true });
 	}
@@ -760,9 +764,20 @@
 {/snippet}
 
 <!-- IMM-3213: a step's hover menu in run mode. -->
-{#snippet stepMenu(step: StepNode, card: CardRun)}
+{#snippet stepMenu(step: StepNode, card: CardRun, close: () => void)}
 	{@const project = run.current?.project}
-	<RunStepMenu title={step.title || UNTITLED} {card} {now} gate={gateOf(card)} onstream={project ? (e, sid) => openStream(e, sid, project) : undefined} />
+	<!-- IMM-3214: opening the stream closes the card's menu, so it is not left over the panel. -->
+	<RunStepMenu
+		title={step.title || UNTITLED}
+		{card}
+		{now}
+		gate={gateOf(card)}
+		onstream={project
+			? (e, sid) => {
+					openStream(e, sid, project);
+					close();
+				}
+			: undefined} />
 {/snippet}
 
 <div class="editor" data-testid="workflow-editor-page">
@@ -813,7 +828,7 @@
 		</div>
 		{#if view.kind === 'ready'}
 			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
-			<div class="float" data-testid="editor-panel">
+			<div class="float" data-testid="editor-panel" bind:this={floatEl}>
 				{#if view.editable}
 					<div class="float-tools">
 						{@render toolbar()}
@@ -832,7 +847,7 @@
 			</div>
 			{#if stream}
 				<!-- IMM-3214: the step's agent stream, over the graph's bottom-right corner (a full-screen sheet on a phone). -->
-				<StreamPanel sessionID={stream.sessionID} stepName={stream.name} project={stream.project} organization={stream.project.organization_slug || orgSlug || view.orgRef} phone={narrow.current} onclose={closeStream} />
+				<StreamPanel sessionID={stream.sessionID} stepName={stream.name} project={stream.project} organization={stream.project.organization_slug || orgSlug || view.orgRef} phone={narrow.current} above={floatEl} onclose={closeStream} />
 			{/if}
 		{/if}
 	</div>
