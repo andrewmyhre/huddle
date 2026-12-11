@@ -100,11 +100,11 @@ func TestRolloutRelaunchKeepsAcceptEdits(t *testing.T) {
 // TestNonRolloutEndingsStillResetToAsk: an interrupted or idle session
 // whose recorded cause is anything but a rollout resets on relaunch. Each
 // row's reason is what the run that ended the harness writes: an idle
-// timeout, a lost harness, an OOM, a person's stop, and no reason at all
+// timeout, a lost harness, a person's stop, and no reason at all
 // (a summary written before any ending).
 func TestNonRolloutEndingsStillResetToAsk(t *testing.T) {
 	t.Parallel()
-	for _, reason := range []string{"idle_timeout", SessionEndLost, SessionEndOutOfMemory, LabEndStopped, ""} {
+	for _, reason := range []string{"idle_timeout", SessionEndLost, LabEndStopped, ""} {
 		t.Run("end_reason="+reason, func(t *testing.T) {
 			t.Parallel()
 			rig := newModeRig(t)
@@ -242,5 +242,28 @@ func TestRolloutRelaunchThatNeverHellosKeepsTheCause(t *testing.T) {
 	r.helloed, r.keepReason = false, ""
 	if endedByRollout(r.summaryJSONLocked()) {
 		t.Fatal("a relaunch that kept nothing names no rollout")
+	}
+}
+
+// TestInfraKillRelaunchKeepsAuto (IMM-3202): a session the cluster killed
+// (evicted, or OOM-killed) resumes with the mode it had, as after a restart.
+func TestInfraKillRelaunchKeepsAuto(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{SessionEndInfraKilled, SessionEndOutOfMemory} {
+		t.Run("end_reason="+reason, func(t *testing.T) {
+			t.Parallel()
+			rig := newModeRig(t)
+			c := rig.create(t, "run ls")
+			rig.waitPending(t, c.ID)
+			rig.setMode(t, c.ID, PermissionModeAuto)
+			rig.waitTurns(t, c.ID, 1)
+			rig.waitHarnessGone(t, c.ID)
+			rig.endReasonInStore(t, c.ID, reason)
+			rig.send(t, c.ID, "run pwd")
+			rig.waitPending(t, c.ID)
+			if got := rig.get(t, c.ID).Body.Conversation.PermissionMode; got != PermissionModeAuto {
+				t.Fatalf("mode after a relaunch following %q = %q, want auto", reason, got)
+			}
+		})
 	}
 }

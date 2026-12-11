@@ -182,6 +182,9 @@ func TestSessionInfraKill(t *testing.T) {
 		if got.Status != SessionInterrupted || got.Summary == nil || got.Summary.EndReason != SessionEndInfraKilled {
 			t.Fatalf("status %q, summary %+v; want interrupted with end_reason infra_killed", got.Status, got.Summary)
 		}
+		if n := noticesWith(rig.eventsAs(t, "", c.ID), NoticeInfraKilled); n != 1 {
+			t.Errorf("%d infra_killed notices, want 1", n)
+		}
 		rig.plan.mu.Lock()
 		rig.plan.hang = nil
 		rig.plan.mu.Unlock()
@@ -197,8 +200,14 @@ func TestSessionInfraKill(t *testing.T) {
 		rig.waitTurns(t, c.ID, 1)
 		kill(t, rig, c.ID, fmt.Errorf("%w: kube: harness pod failed: OOMKilled exit 137", runtime.ErrInfraKilled))
 		got := rig.get(t, c.ID).Body.Conversation
-		if got.Status != SessionInterrupted {
-			t.Fatalf("status %q, want interrupted", got.Status)
+		if got.Status != SessionInterrupted || got.Summary == nil || got.Summary.EndReason != SessionEndOutOfMemory {
+			t.Fatalf("status %q, summary %+v; want interrupted with end_reason out_of_memory", got.Status, got.Summary)
+		}
+		if errs := strings.Join(got.Summary.Errors, "|"); !strings.Contains(errs, "send a message to resume") || strings.Contains(errs, "ask an administrator") {
+			t.Errorf("errors = %q, want the resumable out-of-memory wording", errs)
+		}
+		if n := noticesWith(rig.eventsAs(t, "", c.ID), NoticeInfraKilled); n != 1 {
+			t.Errorf("%d infra_killed notices, want 1", n)
 		}
 	})
 	t.Run("a crash is failed", func(t *testing.T) {
@@ -212,4 +221,15 @@ func TestSessionInfraKill(t *testing.T) {
 			t.Fatalf("status %q, want failed", got.Status)
 		}
 	})
+}
+
+// noticesWith counts the notice events whose payload carries code.
+func noticesWith(evs []LabEvent, code string) int {
+	n := 0
+	for _, b := range ofKind(evs, noticeEventKind) {
+		if strings.Contains(b, `"`+code+`"`) {
+			n++
+		}
+	}
+	return n
 }

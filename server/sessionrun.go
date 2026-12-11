@@ -2304,7 +2304,12 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 		// must be able to learn it ran out of memory (IMM-2619).
 		r.mu.Lock()
 		r.endReason = SessionEndOutOfMemory
-		r.counter.addError(r.scrub.text(outOfMemoryText))
+		text := outOfMemoryText
+		if helloed && !r.fatal && !r.userStopped && !r.singleReply {
+			// It will end interrupted (IMM-3202): say a message resumes it.
+			text = outOfMemoryResumableText
+		}
+		r.counter.addError(r.scrub.text(text))
 		r.mu.Unlock()
 		r.log.Warn("session harness ran out of memory", zap.String("image", r.spec.Image), zap.Error(e))
 	}
@@ -2348,7 +2353,11 @@ func (r *sessionRun) drive(base context.Context, launcher LabLauncher) string {
 		// turns: the transcript is intact, so it is resumable like a
 		// server restart. The message that was open stays unanswered.
 		r.endedLocked(SessionEndInfraKilled)
-		r.noticeLocked(SessionNotice{Code: NoticeInfraKilled, Text: infraKilledText})
+		text := infraKilledText
+		if runtime.IsOutOfMemory(exitErrOf(sess)) {
+			text = outOfMemoryResumableText
+		}
+		r.noticeLocked(SessionNotice{Code: NoticeInfraKilled, Text: text})
 		return SessionInterrupted
 	case !helloed && !interrupted && !r.fatal && r.resumedFrom != "":
 		// A resume whose harness never said Hello: the agent saw nothing.
@@ -2972,6 +2981,8 @@ func (r *sessionRun) sendTaken(ctx context.Context, req labPromptReq) (labPrompt
 // NoticeInfraKilled is the notice of a session whose harness the cluster
 // stopped (IMM-3202).
 const NoticeInfraKilled = "infra_killed"
+
+const outOfMemoryResumableText = "The agent ran out of memory (the container was killed at its memory limit). Nothing was lost: send a message to resume it. If it keeps happening, the harness image's memory limit needs raising."
 
 const infraKilledText = "The agent was stopped by the cluster (it ran out of memory or its node evicted it). Nothing was lost: send a message to resume it."
 
