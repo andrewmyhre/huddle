@@ -71,7 +71,9 @@ export const toServerInputs = (inputs: InputDraft[]): WorkflowDeclaredInputIn[] 
 			description: i.description
 		}));
 
-const token = (name: string) => new RegExp(String.raw`\{\{(\s*)${name}(\s*)\}\}`, 'g');
+/** IMM-3199: the spaces the engine allows inside the braces: Go's `\s` (server/workflow_engine.go), not JavaScript's, which also takes NBSP and other Unicode spaces. */
+const SPACE = '[\\t\\n\\f\\r ]*';
+const token = (name: string) => new RegExp(`\\{\\{(${SPACE})${name}(${SPACE})\\}\\}`, 'g');
 
 /** Whether a prompt mentions `{{name}}` as a whole token, spaces inside the braces allowed. */
 export const mentions = (text: string, name: string): boolean => name !== '' && NAME.test(name) && token(name).test(text);

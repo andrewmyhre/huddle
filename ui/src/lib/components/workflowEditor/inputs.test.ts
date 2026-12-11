@@ -32,6 +32,12 @@ describe('workflow inputs in the new editor (IMM-3199)', () => {
 		expect(mentions('{{issue_id}}', 'issue')).toBe(false);
 	});
 
+	it('takes only the spaces the engine takes inside the braces, not a no-break space', () => {
+		expect(mentions('{{\tissue\n}}', 'issue')).toBe(true);
+		expect(mentions('{{\u00a0issue}}', 'issue')).toBe(false);
+		expect(renameInText('{{\u00a0issue}} {{\fissue\r}}', 'issue', 'ticket')).toBe('{{\u00a0issue}} {{\fticket\r}}');
+	});
+
 	it('defaults a label from the name', () => {
 		expect(labelFromName('customer_name')).toBe('Customer name');
 		expect(labelFromName('a')).toBe('A');
