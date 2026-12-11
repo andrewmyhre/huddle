@@ -72,6 +72,29 @@ const (
 	maxConcurrency = 4
 )
 
+// A join step's fan-in rule (IMM-3193, ADR 0005 section 4.3): when it releases
+// and whether a failed branch fails it.
+const (
+	// joinAllSucceed waits for every branch of the split and fails if any
+	// failed (D3). The default, and the rule of every join before IMM-3193.
+	joinAllSucceed = "all_succeed"
+	// joinAllFinish waits for every branch and carries on even if some failed.
+	joinAllFinish = "all_finish"
+	// joinFirst releases when one branch reaches the join and cancels the rest.
+	joinFirst = "first"
+)
+
+// joinRules are the rules a join may have.
+var joinRules = map[string]bool{joinAllSucceed: true, joinAllFinish: true, joinFirst: true}
+
+// cleanJoinRule checks a join rule a caller sent; empty is the default.
+func cleanJoinRule(r string) (string, error) {
+	if r != "" && !joinRules[r] {
+		return "", huma.Error422UnprocessableEntity("join_rule must be one of all_succeed, all_finish, first")
+	}
+	return r, nil
+}
+
 var (
 	errStepNameTaken = errors.New("workflow step name taken")
 	errStepNotFound  = errors.New("workflow step not found")
@@ -120,6 +143,8 @@ type stepKindFields struct {
 	// ListPath and Concurrency are the for_each's. Concurrency 0 means 1.
 	ListPath    string
 	Concurrency int
+	// JoinRule is a join's fan-in rule (IMM-3193); "" means all_succeed.
+	JoinRule string
 	// OutputFields are the structured output a prompt step declares (IMM-3176),
 	// or the values a person may fill in at an approval gate (IMM-3179).
 	OutputFields []OutputField
@@ -321,7 +346,7 @@ func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepR
 		ml, mr, cl := resourceText(in.Resources)
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), CreatedBy: in.Actor})
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -343,6 +368,14 @@ func concurrencyOf(n int) int16 {
 		return 1
 	}
 	return int16(n)
+}
+
+// joinRuleOf is the stored join rule: "" (not given) is all_succeed (IMM-3193).
+func joinRuleOf(r string) string {
+	if r == "" {
+		return joinAllSucceed
+	}
+	return r
 }
 
 // inputMapJSON is the stored form of a step's input mapping.
@@ -435,7 +468,7 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), UpdatedBy: in.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if in.SetAnswers {
@@ -636,6 +669,7 @@ type WorkflowStep struct {
 	InputMap       map[string]string `json:"input_map" doc:"For sub_workflow and for_each: each input name of the called workflow mapped to a template, text with {{input}}, {{steps.<step>.<path>}}, and in a for_each {{item}}, {{item.<path>}} and {{item_index}} expressions. Empty on the other kinds."`
 	ListPath       string            `json:"list_path" doc:"For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds."`
 	Concurrency    int               `json:"concurrency" doc:"For for_each: how many items run at once, 1 to 4 (1 runs them in list order); 1 on the other kinds."`
+	JoinRule       string            `json:"join_rule" enum:"all_succeed,all_finish,first" doc:"For join: when it releases (IMM-3193). all_succeed waits for every branch of the split and fails the run if any failed; all_finish waits for every branch and carries on even if some failed; first carries on as soon as one branch reaches the join and cancels the branches still running. all_succeed on the other kinds."`
 	ShowOutputs    []string          `json:"show_outputs" doc:"For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it) shown to the person beside the message. Empty on the other kinds."`
 	OutputFields   []OutputField     `json:"output_fields" doc:"For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. For an approval step: the values the person may fill in when answering (the output also holds their comment). Always empty on the other kinds."`
 	GroupID        *string           `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
@@ -684,7 +718,7 @@ func workflowStepOut(s stepRow) WorkflowStep {
 	}
 	return WorkflowStep{
 		GroupID: gid, CanvasX: cx, CanvasY: cy,
-		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency), OutputFields: outputFieldsOf(s.OutputFields), ShowOutputs: showOutputsOf(s.ShowOutputs),
+		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency), JoinRule: joinRuleOf(s.JoinRule), OutputFields: outputFieldsOf(s.OutputFields), ShowOutputs: showOutputsOf(s.ShowOutputs),
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: s.CreatedAt.Time, UpdatedAt: s.UpdatedAt.Time,
@@ -737,6 +771,7 @@ type CreateWorkflowStepInput struct {
 		InputMap       map[string]string `json:"input_map,omitempty" required:"false" doc:"sub_workflow and for_each only: at most 20 entries, each key an input name (a lowercase letter, then lowercase letters, digits and underscores), each value a template of at most 2000 characters. 422 for a template that is not well formed."`
 		ListPath       string            `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces."`
 		Concurrency    int               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"for_each only: how many items run at once, 1 to 4. Omitted is 1."`
+		JoinRule       string            `json:"join_rule,omitempty" required:"false" doc:"join only (422 on the other kinds, unless all_succeed): all_succeed, all_finish or first (IMM-3193); 422 for another value. Omitted is all_succeed."`
 		OutputFields   []OutputField     `json:"output_fields,omitempty" required:"false" doc:"Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output."`
 		ShowOutputs    []string          `json:"show_outputs,omitempty" required:"false" doc:"Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, shown beside the message."`
 	}
@@ -761,6 +796,7 @@ type PatchWorkflowStepInput struct {
 		InputMap       Omittable[map[string]string] `json:"input_map,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new mapping. Otherwise as on create."`
 		ListPath       OmittableNullable[string]    `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"Omit to keep. Null or an empty string clears it. Otherwise as on create."`
 		Concurrency    Omittable[int]               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"Omit to keep. Not null. Otherwise as on create."`
+		JoinRule       Omittable[string]            `json:"join_rule,omitempty" required:"false" doc:"Omit to keep. Not null. Otherwise as on create. It applies to runs started afterwards."`
 		OutputFields   Omittable[[]OutputField]     `json:"output_fields,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new declaration, in order (an empty list goes back to free output). Otherwise as on create. It applies to runs started afterwards."`
 		ShowOutputs    Omittable[[]string]          `json:"show_outputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list. Approval steps only. Otherwise as on create."`
 		GroupID        OmittableNullable[string]    `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
@@ -1033,6 +1069,9 @@ func checkKindFields(kind, prompt, skill, profile string, res runtime.Resources,
 			return bad("concurrency")
 		}
 	}
+	if kind != kindJoin && f.JoinRule != "" && f.JoinRule != joinAllSucceed {
+		return bad("join_rule")
+	}
 	return nil
 }
 
@@ -1149,6 +1188,9 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if kf.Concurrency = in.Body.Concurrency; kf.Concurrency != 0 && (kf.Concurrency < 1 || kf.Concurrency > maxConcurrency) {
 		return nil, huma.Error422UnprocessableEntity("concurrency must be from 1 to 4")
 	}
+	if kf.JoinRule, err = cleanJoinRule(in.Body.JoinRule); err != nil {
+		return nil, err
+	}
 	if kf.OutputFields, err = cleanOutputFields(in.Body.OutputFields); err != nil {
 		return nil, err
 	}
@@ -1194,7 +1236,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, err
 	}
-	for field, null := range map[string]bool{"show_outputs": in.Body.ShowOutputs.Null, "name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null, "output_fields": in.Body.OutputFields.Null} {
+	for field, null := range map[string]bool{"show_outputs": in.Body.ShowOutputs.Null, "name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null, "join_rule": in.Body.JoinRule.Null, "output_fields": in.Body.OutputFields.Null} {
 		if null {
 			return nil, huma.Error422UnprocessableEntity(field + " may be left out but not null")
 		}
@@ -1213,7 +1255,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	}
 	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor,
 		Resources:      resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit),
-		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency), OutputFields: outputFieldsOf(cur.OutputFields), ShowOutputs: showOutputsOf(cur.ShowOutputs)}}
+		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency), JoinRule: joinRuleOf(cur.JoinRule), OutputFields: outputFieldsOf(cur.OutputFields), ShowOutputs: showOutputsOf(cur.ShowOutputs)}}
 	if in.Body.Kind.Sent && in.Body.Kind.Value != cur.Kind {
 		return nil, huma.Error422UnprocessableEntity("a step's kind cannot change (it is " + cur.Kind + "): delete the step and add a new one")
 	}
@@ -1299,6 +1341,11 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if in.Body.Concurrency.Sent {
 		if c.Concurrency = in.Body.Concurrency.Value; c.Concurrency < 1 || c.Concurrency > maxConcurrency {
 			return nil, huma.Error422UnprocessableEntity("concurrency must be from 1 to 4")
+		}
+	}
+	if in.Body.JoinRule.Sent {
+		if c.JoinRule, err = cleanJoinRule(in.Body.JoinRule.Value); err != nil {
+			return nil, err
 		}
 	}
 	if in.Body.OutputFields.Sent {

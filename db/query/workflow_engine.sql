@@ -39,6 +39,23 @@ WHERE id = sqlc.arg(id) AND status IN ('pending', 'running', 'waiting');
 UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
 WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running', 'waiting');
 
+-- name: CancelWorkflowRunStep :execrows
+-- IMM-3193: ends one open execution cancelled, the in-flight step of a branch a
+-- first join released without. 0 rows: it had ended already.
+UPDATE workflow_run_steps SET status = 'cancelled', finished_at = now()
+WHERE id = sqlc.arg(id) AND status IN ('pending', 'running', 'waiting');
+
+-- name: SetWorkflowJoinOutput :execrows
+-- IMM-3193: rewrites a first join's output when a branch it cancelled had
+-- ended on its own as the cancel came, so the join lists what the row says.
+UPDATE workflow_run_steps SET output = sqlc.arg(output)::jsonb
+WHERE id = sqlc.arg(id) AND step_kind = 'join';
+
+-- name: ListChildWorkflowRunsOfStep :many
+-- IMM-3193: the child runs one execution started (a sub_workflow's one, a
+-- for_each's items), to cancel with a branch a first join released without.
+SELECT id FROM workflow_runs WHERE parent_step_execution_id = sqlc.arg(parent_step_execution_id) ORDER BY item_index, id;
+
 -- name: ListWorkflowRunStepsForEngine :many
 SELECT * FROM workflow_run_steps WHERE run_id = sqlc.arg(run_id) ORDER BY seq;
 

@@ -6818,6 +6818,8 @@ export interface components {
             input_map?: {
                 [key: string]: string;
             };
+            /** @description join only (422 on the other kinds, unless all_succeed): all_succeed, all_finish or first (IMM-3193); 422 for another value. Omitted is all_succeed. */
+            join_rule?: string;
             /**
              * @description The step's kind, fixed from now on. Omitted is prompt. A join and a for_each step take no prompt, skill, profile, resources or answers; a join takes no called workflow, mapping or list either. An approval step takes a prompt (its message), at least one answer, show_outputs and output_fields, and no skill, profile or resources.
              * @enum {string}
@@ -8427,6 +8429,8 @@ export interface components {
             input_map?: {
                 [key: string]: string;
             };
+            /** @description Omit to keep. Not null. Otherwise as on create. It applies to runs started afterwards. */
+            join_rule?: string;
             /**
              * @description Omit to keep. A kind cannot change: sending the step's own kind is accepted, any other is 422 (delete the step and add a new one).
              * @enum {string}
@@ -9370,6 +9374,11 @@ export interface components {
             input_map?: {
                 [key: string]: string;
             };
+            /**
+             * @description A join step's fan-in rule (IMM-3193); absent is all_succeed, as in a run stored before join rules.
+             * @enum {string}
+             */
+            join_rule?: "all_succeed" | "all_finish" | "first";
             /**
              * @description The step's kind; absent in a run stored before kinds, which is a prompt step.
              * @enum {string}
@@ -10512,6 +10521,11 @@ export interface components {
             input_map: {
                 [key: string]: string;
             };
+            /**
+             * @description For join: when it releases (IMM-3193). all_succeed waits for every branch of the split and fails the run if any failed; all_finish waits for every branch and carries on even if some failed; first carries on as soon as one branch reaches the join and cancels the branches still running. all_succeed on the other kinds.
+             * @enum {string}
+             */
+            join_rule: "all_succeed" | "all_finish" | "first";
             /**
              * @description What the step does: prompt (a session sends the prompt to an agent), join (waits for the parallel branches of a split), sub_workflow (runs the called workflow as a step), for_each (runs the called workflow once per item of a list) or approval (waits for a person to answer; its prompt is the message they see). Fixed when the step is created.
              * @enum {string}

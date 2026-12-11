@@ -80,7 +80,7 @@ func (q *Queries) DeleteWorkflowStepAnswersExcept(ctx context.Context, arg Delet
 }
 
 const getWorkflowStep = `-- name: GetWorkflowStep :one
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit, s.kind, s.call_workflow_id, s.input_map, s.list_path, s.concurrency, s.output_fields, s.group_id, s.show_outputs FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit, s.kind, s.call_workflow_id, s.input_map, s.list_path, s.concurrency, s.output_fields, s.group_id, s.show_outputs, s.join_rule FROM workflow_steps s
 WHERE s.id = $1 AND s.workflow_id = $2
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $2 AND w.organization_id = $3)
 `
@@ -119,20 +119,21 @@ func (q *Queries) GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams
 		&i.OutputFields,
 		&i.GroupID,
 		&i.ShowOutputs,
+		&i.JoinRule,
 	)
 	return i, err
 }
 
 const insertWorkflowStep = `-- name: InsertWorkflowStep :one
-INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, output_fields, show_outputs, group_id, position, created_by, updated_by)
+INSERT INTO workflow_steps (id, workflow_id, kind, name, prompt, skill_name, profile_name, memory_limit, memory_request, cpu_limit, call_workflow_id, input_map, list_path, concurrency, join_rule, output_fields, show_outputs, group_id, position, created_by, updated_by)
 SELECT $1, w.id, $2, $3, $4, $5, $6,
     $7, $8, $9,
-    $10::uuid, $11::jsonb, $12, $13::smallint, $14::jsonb, $15::jsonb, $16::uuid,
+    $10::uuid, $11::jsonb, $12, $13::smallint, $14::text, $15::jsonb, $16::jsonb, $17::uuid,
     coalesce((SELECT max(s.position) + 1 FROM workflow_steps s WHERE s.workflow_id = w.id), 0),
-    $17, $17
+    $18, $18
 FROM workflows w
-WHERE w.id = $18 AND w.organization_id = $19
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency, output_fields, group_id, show_outputs
+WHERE w.id = $19 AND w.organization_id = $20
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency, output_fields, group_id, show_outputs, join_rule
 `
 
 type InsertWorkflowStepParams struct {
@@ -149,6 +150,7 @@ type InsertWorkflowStepParams struct {
 	InputMap       []byte
 	ListPath       string
 	Concurrency    int16
+	JoinRule       string
 	OutputFields   []byte
 	ShowOutputs    []byte
 	GroupID        pgtype.UUID
@@ -161,6 +163,7 @@ type InsertWorkflowStepParams struct {
 // organization. A name the workflow already has (ignoring case) is a unique
 // violation, as is a concurrent append that took the same position. group_id
 // (IMM-3171, import) is a group of the same workflow that already exists, or null.
+// join_rule (IMM-3193) is all_succeed on every kind but a join.
 func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowStep,
 		arg.ID,
@@ -176,6 +179,7 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		arg.InputMap,
 		arg.ListPath,
 		arg.Concurrency,
+		arg.JoinRule,
 		arg.OutputFields,
 		arg.ShowOutputs,
 		arg.GroupID,
@@ -209,6 +213,7 @@ func (q *Queries) InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStep
 		&i.OutputFields,
 		&i.GroupID,
 		&i.ShowOutputs,
+		&i.JoinRule,
 	)
 	return i, err
 }
@@ -296,7 +301,7 @@ func (q *Queries) ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowS
 
 const listWorkflowSteps = `-- name: ListWorkflowSteps :many
 
-SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit, s.kind, s.call_workflow_id, s.input_map, s.list_path, s.concurrency, s.output_fields, s.group_id, s.show_outputs FROM workflow_steps s
+SELECT s.id, s.workflow_id, s.name, s.prompt, s.skill_name, s.position, s.created_by, s.updated_by, s.created_at, s.updated_at, s.canvas_x, s.canvas_y, s.profile_name, s.memory_limit, s.memory_request, s.cpu_limit, s.kind, s.call_workflow_id, s.input_map, s.list_path, s.concurrency, s.output_fields, s.group_id, s.show_outputs, s.join_rule FROM workflow_steps s
 WHERE s.workflow_id = $1
   AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $1 AND w.organization_id = $2)
 ORDER BY s.position, s.id
@@ -347,6 +352,7 @@ func (q *Queries) ListWorkflowSteps(ctx context.Context, arg ListWorkflowStepsPa
 			&i.OutputFields,
 			&i.GroupID,
 			&i.ShowOutputs,
+			&i.JoinRule,
 		); err != nil {
 			return nil, err
 		}
@@ -526,10 +532,10 @@ const updateWorkflowStep = `-- name: UpdateWorkflowStep :one
 UPDATE workflow_steps s SET name = $1, prompt = $2,
     skill_name = $3, profile_name = $4,
     memory_limit = $5, memory_request = $6, cpu_limit = $7, group_id = $8,
-    call_workflow_id = $9::uuid, input_map = $10::jsonb, list_path = $11, concurrency = $12::smallint, output_fields = $13::jsonb, show_outputs = $14::jsonb, updated_by = $15, updated_at = now()
-WHERE s.id = $16 AND s.workflow_id = $17
-  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $17 AND w.organization_id = $18)
-RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency, output_fields, group_id, show_outputs
+    call_workflow_id = $9::uuid, input_map = $10::jsonb, list_path = $11, concurrency = $12::smallint, join_rule = $13::text, output_fields = $14::jsonb, show_outputs = $15::jsonb, updated_by = $16, updated_at = now()
+WHERE s.id = $17 AND s.workflow_id = $18
+  AND s.workflow_id IN (SELECT w.id FROM workflows w WHERE w.id = $18 AND w.organization_id = $19)
+RETURNING id, workflow_id, name, prompt, skill_name, position, created_by, updated_by, created_at, updated_at, canvas_x, canvas_y, profile_name, memory_limit, memory_request, cpu_limit, kind, call_workflow_id, input_map, list_path, concurrency, output_fields, group_id, show_outputs, join_rule
 `
 
 type UpdateWorkflowStepParams struct {
@@ -545,6 +551,7 @@ type UpdateWorkflowStepParams struct {
 	InputMap       []byte
 	ListPath       string
 	Concurrency    int16
+	JoinRule       string
 	OutputFields   []byte
 	ShowOutputs    []byte
 	UpdatedBy      string
@@ -569,6 +576,7 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		arg.InputMap,
 		arg.ListPath,
 		arg.Concurrency,
+		arg.JoinRule,
 		arg.OutputFields,
 		arg.ShowOutputs,
 		arg.UpdatedBy,
@@ -602,6 +610,7 @@ func (q *Queries) UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStep
 		&i.OutputFields,
 		&i.GroupID,
 		&i.ShowOutputs,
+		&i.JoinRule,
 	)
 	return i, err
 }

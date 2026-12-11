@@ -110,6 +110,7 @@ type RunSnapshotStep struct {
 	InputMap         map[string]string `json:"input_map,omitempty" required:"false" doc:"The callee's inputs mapped to templates."`
 	ListPath         string            `json:"list_path,omitempty" required:"false" doc:"A for_each step's list path."`
 	Concurrency      int               `json:"concurrency,omitempty" required:"false" doc:"A for_each step's concurrency, 1 to 4."`
+	JoinRule         string            `json:"join_rule,omitempty" required:"false" enum:"all_succeed,all_finish,first" doc:"A join step's fan-in rule (IMM-3193); absent is all_succeed, as in a run stored before join rules."`
 	OutputFields     []OutputField     `json:"output_fields,omitempty" required:"false" doc:"The structured output a prompt step declared when the run started; absent for free output, and in a run stored before declared outputs."`
 	// The step card's place on the canvas when the run started (IMM-3164), so
 	// the run page can draw the graph as the editor does. Absent when the step
@@ -342,6 +343,9 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		}
 		if rs.Kind == kindForEach {
 			rs.Concurrency = out.Concurrency
+		}
+		if rs.Kind == kindJoin && out.JoinRule != joinAllSucceed {
+			rs.JoinRule = out.JoinRule
 		}
 		snap.Steps = append(snap.Steps, rs)
 	}

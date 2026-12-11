@@ -23,6 +23,9 @@ import (
 // (an open parent, the unique (execution, item) and the tree cap).
 
 func (m *memEngineStore) InsertChildWorkflowRun(_ context.Context, a sqlc.InsertChildWorkflowRunParams) (sqlc.WorkflowRun, error) {
+	if m.beforeChild != nil {
+		m.beforeChild(a)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.runs[a.ParentRunID]

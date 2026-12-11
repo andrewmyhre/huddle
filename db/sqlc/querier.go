@@ -69,6 +69,9 @@ type Querier interface {
 	// A cancel that reached the engine before the API's own write (or with no
 	// actor). 0 rows: already final.
 	CancelWorkflowRunByEngine(ctx context.Context, id pgtype.UUID) (int64, error)
+	// IMM-3193: ends one open execution cancelled, the in-flight step of a branch a
+	// first join released without. 0 rows: it had ended already.
+	CancelWorkflowRunStep(ctx context.Context, id pgtype.UUID) (int64, error)
 	// The unfinished executions of a run that was just cancelled.
 	CancelWorkflowRunSteps(ctx context.Context, arg CancelWorkflowRunStepsParams) error
 	// The child runs of a run that was just cancelled, every depth, that were still
@@ -864,6 +867,7 @@ type Querier interface {
 	// organization. A name the workflow already has (ignoring case) is a unique
 	// violation, as is a concurrent append that took the same position. group_id
 	// (IMM-3171, import) is a group of the same workflow that already exists, or null.
+	// join_rule (IMM-3193) is all_succeed on every kind but a join.
 	InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error)
 	// No rows: the step is not in that workflow of that organization.
 	InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkflowStepAnswerParams) (WorkflowStepAnswer, error)
@@ -975,6 +979,9 @@ type Querier interface {
 	// The runs a run's sub-workflow steps started, in the order they began, without
 	// their snapshots (IMM-3166). Served by workflow_runs_parent.
 	ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error)
+	// IMM-3193: the child runs one execution started (a sub_workflow's one, a
+	// for_each's items), to cancel with a branch a first join released without.
+	ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExecutionID pgtype.UUID) ([]pgtype.UUID, error)
 	// User Claude subscriptions (IMM-2956): a registry of a user's own
 	// subscriptions; the credential is in a volume, never here. Every query is
 	// keyed by owner_user_id, so another user's row is simply not found, and
@@ -1867,6 +1874,9 @@ type Querier interface {
 	// the same compare-and-set, keyed by the server alone, because the row belongs
 	// to no project. A personal or project row never matches.
 	SetSharedMCPServerStatus(ctx context.Context, arg SetSharedMCPServerStatusParams) (int64, error)
+	// IMM-3193: rewrites a first join's output when a branch it cancelled had
+	// ended on its own as the cancel came, so the join lists what the row says.
+	SetWorkflowJoinOutput(ctx context.Context, arg SetWorkflowJoinOutputParams) (int64, error)
 	// Gives the listed answers of the step their label and place, in one
 	// statement. ids, labels, positions, conditions and set_conditions are the
 	// same length. An answer's condition is replaced only where set_conditions is
