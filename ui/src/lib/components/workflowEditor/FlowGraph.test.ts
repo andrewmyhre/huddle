@@ -20,12 +20,12 @@ describe('group controls (IMM-3184)', () => {
 		const group = screen.getByRole('listitem', { name: 'Parallel group of 2 steps' });
 		expect(group.querySelectorAll('.fork')).toHaveLength(2);
 		expect(group.querySelectorAll('.join')).toHaveLength(2);
-		expect(screen.getByRole('button', { name: '⇉ Parallel' }).getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByRole('button', { name: 'Parallel' }).getAttribute('aria-pressed')).toBe('true');
 		const rule = screen.getByRole('combobox', { name: /Continue when/ }) as HTMLSelectElement;
 		expect(rule.value).toBe('all_succeed');
 		await fireEvent.change(rule, { target: { value: 'first' } });
 		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { waitFor: 'first' });
-		await fireEvent.click(screen.getByRole('button', { name: '→ Sequential' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Sequential' }));
 		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { mode: 'sequential' });
 	});
 
@@ -34,7 +34,7 @@ describe('group controls (IMM-3184)', () => {
 		const group = screen.getByRole('listitem', { name: 'Sequential group of 2 steps' });
 		expect(group.querySelector('.fork, .join')).toBeNull();
 		expect(screen.queryByRole('combobox', { name: /Continue when/ })).toBeNull();
-		expect(screen.getByRole('button', { name: '→ Sequential' }).getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByRole('button', { name: 'Sequential' }).getAttribute('aria-pressed')).toBe('true');
 	});
 
 	it('gives a single step no group controls', () => {
