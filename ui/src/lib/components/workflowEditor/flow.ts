@@ -4,11 +4,22 @@
  * group whose steps sit side by side. Where a step sits in that structure
  * decides where it is drawn, so the graph lays itself out.
  */
+/** A field of a step's structured output: a label to read and a type (the server's OutputField types, IMM-3176). */
+export interface OutputFieldDraft {
+	id: string;
+	label: string;
+	type: 'text' | 'number' | 'yes_no' | 'text_list' | 'object_list';
+}
+
 export interface StepNode {
 	id: string;
 	title: string;
 	prompt: string;
+	/** Structured output, or null: by default a step just does its task and succeeds or fails. */
+	output: OutputFieldDraft[] | null;
 }
+
+export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'output'>>;
 
 export interface Row {
 	id: string;
@@ -27,7 +38,7 @@ export const UNTITLED = 'Untitled step';
 
 /** The flow for a workflow with no steps yet: a placeholder first step after Start. */
 export function emptyFlow(): Flow {
-	return { rows: [{ id: 'row-1', steps: [{ id: 'step-1', title: 'First step', prompt: '' }] }] };
+	return { rows: [{ id: 'row-1', steps: [{ id: 'step-1', title: 'First step', prompt: '', output: null }] }] };
 }
 
 /** Every step, in flow order. */
@@ -42,7 +53,7 @@ function nextId(flow: Flow, prefix: 'row' | 'step'): string {
 }
 
 /** The flow with one step's fields changed. */
-export function updateStep(flow: Flow, id: string, change: Partial<Pick<StepNode, 'title' | 'prompt'>>): Flow {
+export function updateStep(flow: Flow, id: string, change: StepChange): Flow {
 	return { rows: flow.rows.map((r) => ({ ...r, steps: r.steps.map((s) => (s.id === id ? { ...s, ...change } : s)) })) };
 }
 
@@ -53,7 +64,7 @@ export function deleteStep(flow: Flow, id: string): Flow {
 
 /** The flow with a new placeholder step as its last row. */
 export function addStep(flow: Flow): Flow {
-	const step = { id: nextId(flow, 'step'), title: 'New step', prompt: '' };
+	const step: StepNode = { id: nextId(flow, 'step'), title: 'New step', prompt: '', output: null };
 	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
 }
 
@@ -87,4 +98,10 @@ export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
 	const id2 = emptied ? flow.rows[from].id : nextId(flow, 'row');
 	kept.splice(at, 0, { id: id2, steps: [step] });
 	return { rows: kept };
+}
+
+let fieldSeq = 0;
+/** A new output field: no label yet, text. */
+export function newField(): OutputFieldDraft {
+	return { id: `field-${++fieldSeq}`, label: '', type: 'text' };
 }

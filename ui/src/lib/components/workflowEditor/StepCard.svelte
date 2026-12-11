@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { autosize } from './autosize';
-	import { UNTITLED, type StepNode } from './flow';
+	import OutputNode from './OutputNode.svelte';
+	import { newField, UNTITLED, type StepChange, type StepNode } from './flow';
 
 	/**
 	 * One step in the new editor (IMM-3184). Everything is edited in place:
@@ -11,6 +12,10 @@
 	 * and shows its first lines only while it is not being edited. A touch
 	 * screen has no hover, so tapping the card selects it and shows the actions
 	 * until something outside it is tapped.
+	 *
+	 * By default a step just does its task and succeeds or fails. It becomes a
+	 * structured output step from its menu, or from the ghost output node that
+	 * shows under it on hover or tap; its output node then sits under the card.
 	 */
 	let {
 		step,
@@ -19,7 +24,7 @@
 		ondragstart
 	}: {
 		step: StepNode;
-		onchange: (change: { title?: string; prompt?: string }) => void;
+		onchange: (change: StepChange) => void;
 		ondelete: () => void;
 		/** A press on the grip: starts a drag at once (a touch screen drags from here, IMM-3184). */
 		ondragstart?: (e: PointerEvent) => void;
@@ -29,7 +34,7 @@
 	let draft = $state('');
 	let menuOpen = $state(false);
 	let selected = $state(false);
-	let card: HTMLDivElement | undefined = $state();
+	let root: HTMLDivElement | undefined = $state();
 	let titleInput: HTMLInputElement | undefined = $state();
 	let promptInput: HTMLTextAreaElement | undefined = $state();
 
@@ -81,19 +86,31 @@
 
 	/** A press outside the card deselects it and closes its menu. */
 	function outside(e: PointerEvent) {
-		if (card && e.target instanceof Node && !card.contains(e.target)) {
+		if (root && e.target instanceof Node && !root.contains(e.target)) {
 			selected = false;
 			menuOpen = false;
 		}
 	}
 
 	const empty = $derived(step.prompt.trim() === '');
+
+	/** Make this a structured output step, with one field to name. */
+	function addOutput() {
+		menuOpen = false;
+		onchange({ output: [newField()] });
+	}
+
+	function removeOutput() {
+		menuOpen = false;
+		onchange({ output: null });
+	}
 </script>
 
 <svelte:window onpointerdown={outside} />
 
+<div class="step" bind:this={root}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div bind:this={card} class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
+<div class="card" class:empty class:active={selected || editing !== null || menuOpen} data-testid="step-card" onkeydown={menuKey} onpointerdown={() => (selected = true)}>
 	<div class="actions" data-testid="step-actions">
 		{#if ondragstart}
 			<button type="button" class="icon grip" aria-label="Drag {step.title} to group or move it" onpointerdown={ondragstart}>
@@ -106,7 +123,11 @@
 			</button>
 			{#if menuOpen}
 				<div class="menu" role="menu" aria-label="More actions">
-					<span class="menu-empty" role="menuitem" aria-disabled="true">Nothing here yet</span>
+					{#if step.output}
+						<button type="button" class="menu-item" role="menuitem" onclick={removeOutput}>Remove structured output</button>
+					{:else}
+						<button type="button" class="menu-item" role="menuitem" onclick={addOutput}>Add structured output</button>
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -126,6 +147,18 @@
 	{:else}
 		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} onclick={() => edit('prompt')}><span class="clamp" data-testid="prompt-text">{empty ? 'Add a prompt…' : step.prompt}</span></button>
 	{/if}
+
+	{#if !step.output}
+		<!-- The ghost output node: shown with the actions, it turns the step into a structured output step. -->
+		<div class="ghost-wrap">
+			<button type="button" class="ghost-output" aria-label="Add structured output to {step.title}" onclick={addOutput}>+ Structured output</button>
+		</div>
+	{/if}
+</div>
+
+{#if step.output}
+	<OutputNode stepTitle={step.title} fields={step.output} onchange={(output) => onchange({ output })} />
+{/if}
 </div>
 
 <style>
@@ -226,11 +259,64 @@
 		box-shadow: 0 6px 20px var(--shadow);
 	}
 
-	.menu-empty {
+	.menu-item {
 		display: block;
+		width: 100%;
 		padding: 0.375rem 0.5rem;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: inherit;
+		font: inherit;
 		font-size: var(--text-s);
-		opacity: 0.6;
+		text-align: left;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.menu-item:hover,
+	.menu-item:focus-visible {
+		background: var(--hover);
+	}
+
+	/* The ghost output node hangs below the card (in the gap before the next row), shown with the actions. The wrap
+	   starts at the card's edge so moving the pointer down onto it keeps the card hovered. */
+	.ghost-wrap {
+		position: absolute;
+		top: 100%;
+		left: 50%;
+		z-index: 1;
+		padding-top: 0.375rem;
+		transform: translateX(-50%);
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 120ms ease;
+	}
+
+	.card:hover .ghost-wrap,
+	.card:focus-within .ghost-wrap,
+	.card.active .ghost-wrap {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.ghost-output {
+		padding: 0.125rem 0.625rem;
+		border: 1.5px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		border-radius: 999px;
+		background: var(--page);
+		color: var(--wf-output, var(--tone-amber));
+		font: inherit;
+		font-size: var(--text-s);
+		font-weight: var(--font-semibold);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.ghost-output:hover,
+	.ghost-output:focus-visible {
+		border-style: solid;
+		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 10%, var(--page));
 	}
 
 	/* Read mode: plain text that shows an outline on hover, so it reads as editable. */

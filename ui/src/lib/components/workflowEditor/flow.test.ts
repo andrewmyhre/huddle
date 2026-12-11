@@ -3,7 +3,7 @@ import { addStep, deleteStep, emptyFlow, moveStep, steps, updateStep, type Flow 
 
 /** A flow from rows of step ids: [['a'], ['b', 'c']] is a, then b and c grouped. */
 function flowOf(rows: string[][]): Flow {
-	return { rows: rows.map((ids, i) => ({ id: `row-${i + 1}`, steps: ids.map((id) => ({ id, title: id, prompt: '' })) })) };
+	return { rows: rows.map((ids, i) => ({ id: `row-${i + 1}`, steps: ids.map((id) => ({ id, title: id, prompt: '', output: null })) })) };
 }
 const shape = (f: Flow) => f.rows.map((r) => r.steps.map((s) => s.id));
 
