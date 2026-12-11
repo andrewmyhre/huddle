@@ -24,7 +24,7 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * adds a target (409 if linked already, 422 past 10 links or for End beside step links), otherwise the link replaces
  * the output's; a group label of 1 to 100 characters trimmed with no NUL, at most 50 groups; `group_id` a group of
  * this workflow (422) or null; deleting a group keeps its steps, in no group. The links list carries the server's
- * `join_without_split` warning (server/workflow_graph.go), and only that one: a join with no split upstream, except a
+ * `unreachable`, `no_exit` and `join_without_split` warnings (server/workflow_graph.go, IMM-3194), and no others: a join with no split upstream, except a
  * start split (the join at position 0 with two or more step links from its Any).
  *
  * Step kinds as the server has them (IMM-3191, server/workflow_steps.go): the kind is fixed at create; only a prompt
@@ -34,6 +34,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * steps.<slug>.<path>, at most 500 characters, empty a draft) and `concurrency` other than 1 (1 to 4). A patch may not
  * send null for input_map or concurrency; null call_workflow_id or list_path clears it. Step names are unique ignoring
  * case (409).
+ *
+ * Loops (IMM-3194): a link may go back to an earlier step or to its own step, as on the server; an answer link is that
+ * answer's own output, End included, and removing the answer removes its links.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -165,6 +168,8 @@ export function workflowStepsServer(
 			const step = settle(cur, body);
 			if (body.group_id !== undefined) step.group_id = body.group_id;
 			steps.set(id, step);
+			// IMM-3194: removing an answer removes the links that name it (ON DELETE CASCADE, 000082).
+			links = links.filter((l) => l.from_step_id !== id || !l.answer_id || (step.answers ?? []).some((a) => a.id === l.answer_id));
 			if (body.position !== undefined) {
 				const rest = ordered().filter((s) => s.id !== id);
 				renumber([...rest.slice(0, body.position), step, ...rest.slice(body.position)]);
@@ -210,9 +215,54 @@ export function workflowStepsServer(
 			.map((j) => ({ kind: 'join_without_split', step_id: j.id, message: `join "${j.name}" has no split upstream of it, so it waits for nothing and passes through` }));
 	}
 
+	/**
+	 * IMM-3194, as validateGraph: `unreachable` (no path from the first step) and `no_exit` (no path from the step to an
+	 * output that ends the run: an End link, or an output with no link to follow and no Any link).
+	 */
+	function reachWarnings() {
+		const list = ordered();
+		const to = (from: string, answer: string | null) => links.filter((l) => l.from_step_id === from && l.answer_id === answer).map((l) => l.to_step_id);
+		const edges = new Map<string, string[]>();
+		const exits = new Set<string>();
+		for (const s of list) {
+			const hasAny = links.some((l) => l.from_step_id === s.id && l.answer_id === null);
+			const resolve = (tos: (string | null)[]) => {
+				for (const t of tos)
+					if (t === null) exits.add(s.id);
+					else if (steps.has(t)) edges.set(s.id, [...(edges.get(s.id) ?? []), t]);
+			};
+			for (const a of s.answers ?? []) {
+				if (links.some((l) => l.from_step_id === s.id && l.answer_id === a.id)) resolve(to(s.id, a.id));
+				else if (hasAny) resolve(to(s.id, null));
+			}
+			if (hasAny) resolve(to(s.id, null));
+			else exits.add(s.id);
+		}
+		const reached = new Set<string>();
+		if (list[0]) for (const stack = [list[0].id]; stack.length > 0; ) {
+			const id = stack.pop()!;
+			if (reached.has(id)) continue;
+			reached.add(id);
+			stack.push(...(edges.get(id) ?? []));
+		}
+		const canEnd = new Set(exits);
+		for (let changed = true; changed; ) {
+			changed = false;
+			for (const s of list)
+				if (!canEnd.has(s.id) && (edges.get(s.id) ?? []).some((t) => canEnd.has(t))) {
+					canEnd.add(s.id);
+					changed = true;
+				}
+		}
+		return list.flatMap((s) => [
+			...(reached.has(s.id) ? [] : [{ kind: 'unreachable', step_id: s.id, message: `step "${s.name}" cannot be reached from the first step` }]),
+			...(canEnd.has(s.id) ? [] : [{ kind: 'no_exit', step_id: s.id, message: `step "${s.name}" is in a loop with no way out: link one of its outputs, or a step it leads to, to End or leave it unlinked` }])
+		]);
+	}
+
 	const linksApi = {
 		async list() {
-			const warnings = joinWithoutSplit();
+			const warnings = [...reachWarnings(), ...joinWithoutSplit()];
 			return { links: clone(links), validation: { ok: warnings.length === 0, warnings } };
 		},
 		async set(from: string, answer: string | null, to: string | null, add = false) {
