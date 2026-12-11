@@ -54,9 +54,11 @@
 	/**
 	 * IMM-3201: an editor state undo and redo go back and forth between: the flow and the inputs, the server records of
 	 * the steps a change from it deleted (by editor id, so undo re-creates them with the settings the editor does not
-	 * show), and the input rename that made it, if one did (undo journals the reverse rename).
+	 * show), and the input rename that made it, if one did (undo journals the reverse rename). `placeholder`: the
+	 * state at load of a workflow with no steps, whose first step is a placeholder the server does not have; back at
+	 * it, the save deletes the steps rather than writing the placeholder.
 	 */
-	type Entry = { flow: Flow; inputs: InputDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename };
+	type Entry = { flow: Flow; inputs: InputDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename; placeholder?: true };
 
 	let view = $state<View>({ kind: 'loading' });
 	/** The graph being edited. */
@@ -73,7 +75,7 @@
 	let renameHint = $state('');
 	/** IMM-3201: the states before each change, and those undo left; the present one's kept records and rename. */
 	let undoStack = $state.raw<History<Entry>>(emptyHistory());
-	let current: Pick<Entry, 'kept' | 'rename'> = { kept: new Map() };
+	let current: Pick<Entry, 'kept' | 'rename' | 'placeholder'> = { kept: new Map() };
 	/** IMM-3201: the state before an outcome, field or input added and not yet named: its add and its name are one entry. */
 	let unnamed = $state.raw<Entry | null>(null);
 	/** IMM-3201: deleted steps undo brought back, by editor id, with their server records: planSave re-creates them from these. */
@@ -166,8 +168,9 @@
 			const editable = loaded.editable && groups !== null;
 			saved = { steps, links: graph.links, groups: groups ?? [] };
 			ids = loaded.ids;
-			// No steps yet: the placeholder first step, saved once it is edited.
+			// No steps yet: the placeholder first step, saved once it is edited (IMM-3201: and not while undone back to it).
 			flow = steps.length === 0 ? emptyFlow() : loaded.flow;
+			if (steps.length === 0) current = { kept: new Map(), placeholder: true };
 			inputs = fromServerInputs(workflow.inputs);
 			savedInputs = toServerInputs(inputs);
 			// IMM-3199: renames whose inputs reached the server but whose prompts did not: rewrite what still says {{from}}
@@ -301,7 +304,7 @@
 		// The steps this move deletes, kept with the state that has them, so the opposite move brings them back.
 		for (const [k, r] of goneRecords(to.flow, saved, ids)) now.kept.set(k, r);
 		undoStack = moved.history;
-		current = { kept: to.kept, ...(to.rename ? { rename: to.rename } : {}) };
+		current = { kept: to.kept, ...(to.rename ? { rename: to.rename } : {}), ...(to.placeholder ? { placeholder: true as const } : {}) };
 		// IMM-3201: an undone rename is the reverse rename; a redone one the rename again. Both journal as a rename does.
 		const rename = way === 'undo' ? (now.rename ? { from: now.rename.to, to: now.rename.from } : undefined) : to.rename;
 		if (rename) journalRename(rename);
@@ -329,7 +332,8 @@
 			again = true;
 			return;
 		}
-		const plan = planSave($state.snapshot(flow), saved, ids, restore);
+		// IMM-3201: back at a stepless workflow's placeholder, the server is to have no steps again.
+		const plan = planSave(current.placeholder ? { rows: [] } : $state.snapshot(flow), saved, ids, restore);
 		// IMM-3199: the inputs as the server would take them; sent whole when they differ from what it holds.
 		const list = toServerInputs($state.snapshot(inputs));
 		const inputsChanged = JSON.stringify(list) !== JSON.stringify(savedInputs);

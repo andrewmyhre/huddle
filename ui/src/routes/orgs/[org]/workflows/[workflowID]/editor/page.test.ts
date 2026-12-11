@@ -1556,6 +1556,39 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		expect(button('Undo').disabled).toBe(false);
 	});
 
+	it('undoing back to the start of a workflow that had no steps leaves it with none on the server; redo writes the step again (IMM-3201 review)', async () => {
+		const server = setup([], []);
+		render(Page);
+		await toolbar();
+		await retitle('First step', 'Plan');
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(2));
+		await saved();
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps).toEqual([]));
+		await saved();
+		// The placeholder is shown again, and not written.
+		expect(screen.getByRole('button', { name: 'Edit title: First step' })).toBeTruthy();
+		expect(server.state().steps).toEqual([]);
+
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
+		await saved();
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps).toHaveLength(2));
+		await saved();
+		await fireEvent.click(button('Undo'));
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps).toEqual([]));
+		await saved();
+	});
+
 	describe('an item added and then named is one undo entry (IMM-3201 review)', () => {
 		const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' } as const;
 		const withOutputs = () => setup([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [summary] } as Partial<WorkflowStep>), step('b', 'Build', 1)]);
