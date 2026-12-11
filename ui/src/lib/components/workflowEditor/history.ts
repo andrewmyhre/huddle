@@ -55,10 +55,11 @@ export function redoHistory<T>(h: History<T>, now: T): { state: T; history: Hist
 
 /**
  * IMM-3201: the history shortcut a key press is, if any: Ctrl or Cmd+Z undoes, Ctrl or Cmd+Shift+Z and Ctrl+Y redo.
- * Alt makes it another shortcut. Inside a text field it is none: there the browser's own text undo runs.
+ * Alt makes it another shortcut. Inside a text field it is none: there the browser's own text undo runs. In a select,
+ * or while an input method is composing text, it is none too.
  */
-export function historyKey(e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'target'>): 'undo' | 'redo' | null {
-	if (e.altKey || !(e.ctrlKey || e.metaKey) || isTextField(e.target)) return null;
+export function historyKey(e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'target'> & { isComposing?: boolean }): 'undo' | 'redo' | null {
+	if (e.isComposing || e.altKey || !(e.ctrlKey || e.metaKey) || isTextField(e.target) || e.target instanceof HTMLSelectElement) return null;
 	const key = e.key.toLowerCase();
 	if (key === 'z') return e.shiftKey ? 'redo' : 'undo';
 	if (key === 'y' && e.ctrlKey && !e.shiftKey) return 'redo';

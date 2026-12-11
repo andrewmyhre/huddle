@@ -308,7 +308,7 @@
 		show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), to.kept);
 	}
 
-	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs). */
+	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs) or a select. */
 	function historyKeys(e: KeyboardEvent) {
 		if (!api || e.defaultPrevented) return;
 		const way = historyKey(e);

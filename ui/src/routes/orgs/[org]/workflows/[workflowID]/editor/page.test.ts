@@ -1456,6 +1456,16 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		expect(screen.getByRole('textbox', { name: 'Step title' })).toBe(input);
 		expect(server.calls.length).toBe(writes);
 		expect(button('Redo').disabled).toBe(true);
+
+		// IMM-3201 review: nor in a select, or while an input method composes.
+		await fireEvent.keyDown(input, { key: 'Escape' });
+		const select = document.createElement('select');
+		document.body.append(select);
+		expect(await fireEvent.keyDown(select, { key: 'z', ctrlKey: true })).toBe(true);
+		select.remove();
+		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true, isComposing: true })).toBe(true);
+		expect(server.calls.length).toBe(writes);
+		expect(button('Redo').disabled).toBe(true);
 	});
 
 	it('read-only has no toolbar and takes no shortcut', async () => {

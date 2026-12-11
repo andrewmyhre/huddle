@@ -107,6 +107,12 @@ describe('historyKey (IMM-3201)', () => {
 		expect(key('z', { ctrlKey: true }, box)).toBe('undo');
 		expect(key('z', { ctrlKey: true }, document.createElement('button'))).toBe('undo');
 	});
+
+	it('in a select, or while an input method composes, it is none (IMM-3201 review)', () => {
+		expect(key('z', { ctrlKey: true }, document.createElement('select'))).toBeNull();
+		expect(historyKey({ key: 'z', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, target: document.body, isComposing: true })).toBeNull();
+		expect(historyKey({ key: 'z', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, target: document.body, isComposing: false })).toBe('undo');
+	});
 });
 
 describe('sameValue (IMM-3201)', () => {
