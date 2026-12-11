@@ -110,6 +110,15 @@ spec:
             # The hub is this pod: the harness NetworkPolicy reaches these labels on this port.
             - { name: HUDDLE_RUNTIME_KUBERNETES_HUB_NAMESPACE, value: {{ $ns }} }
             - { name: HUDDLE_RUNTIME_KUBERNETES_HUB_POD_LABELS, value: "app.kubernetes.io/name=huddle-go-api" }
+            {{- with .Values.environment }}
+            - { name: HUDDLE_RUNTIME_KUBERNETES_ENV, value: {{ . | quote }} }
+            {{- end }}
+            {{- with $a.agentMemoryRequest }}
+            - { name: HUDDLE_RUNTIME_KUBERNETES_MEMORY_REQUEST, value: {{ . | quote }} }
+            {{- end }}
+            {{- with $a.agentPreferredNodes }}
+            - { name: HUDDLE_RUNTIME_KUBERNETES_PREFERRED_NODES, value: {{ . | quote }} }
+            {{- end }}
             - { name: HUDDLE_RUNTIME_KUBERNETES_HUB_PORT, value: {{ $a.hubPort | quote }} }
             - { name: HUDDLE_HUB_LISTEN_ADDR, value: {{ printf ":%v" $a.hubPort | quote }} }
             - { name: HUDDLE_HUB_ADVERTISE_ADDR, value: {{ printf "huddle-go-api.%s.svc.cluster.local:%v" $ns $a.hubPort | quote }} }

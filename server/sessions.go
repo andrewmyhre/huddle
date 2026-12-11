@@ -3487,7 +3487,11 @@ func keepsPermissionMode(summary []byte) string {
 	if json.Unmarshal(summary, &s) != nil {
 		return ""
 	}
-	if s.EndReason == SessionEndRollout || s.EndReason == SessionEndRestart {
+	// infra_killed and out_of_memory (IMM-3202) end a session interrupted, the
+	// way a restart does, so the mode survives; an OOM that failed the session
+	// is not resumable, so keeping it there changes nothing.
+	switch s.EndReason {
+	case SessionEndRollout, SessionEndRestart, SessionEndInfraKilled, SessionEndOutOfMemory:
 		return s.EndReason
 	}
 	return ""

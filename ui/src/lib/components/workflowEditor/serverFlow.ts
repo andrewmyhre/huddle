@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { modeOf, steps as flowSteps, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode } from './flow';
+import { forEachSource, forEachWarning, modeOf, steps as flowSteps, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode } from './flow';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -27,6 +27,10 @@ import { modeOf, steps as flowSteps, type Flow, type GroupMode, type Outcome, ty
  * Hidden steps are keyed in `Ids.steps` as `join:<row id>` and `start:<row id>`
  * and named `Join: <group label>` and `Start: <group label>` (with a number when
  * a step already has that name).
+ *
+ * A for-each container is a `for_each` step in the row order (IMM-3191), with the Any links of any row. It calls a
+ * workflow (`call_workflow_id`, `input_map`) over `list_path`, `steps.<source step name as a slug>.output.<field>`,
+ * which names a list field of an earlier step; a rename of that step changes the path, and the next save writes it.
  *
  * The pure parts: `fromServer` (server state to a flow, or a read-only flow
  * when it is not one the editor builds) and `planSave` (a flow and the last
@@ -72,6 +76,39 @@ const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_fields ?? [];
 const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`;
 const answersOf = (s: WorkflowStep | undefined) => s?.answers ?? [];
+
+/**
+ * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
+ * string with full case mapping, where İ becomes i plus a combining dot and Σ depends on its neighbours; the simple
+ * mapping Go uses is the first code point of the character's own lowercase.
+ */
+const lowerRune = (c: string) => String.fromCodePoint(c.toLowerCase().codePointAt(0) ?? c.codePointAt(0)!);
+
+/** A step's name as the server reads it in a path (IMM-3191, server stepSlugOf): lowercase, other runs become _. */
+export const slugOf = (name: string) =>
+	Array.from(name, lowerRune)
+		.join('')
+		.replace(/[^a-z0-9]+/g, '_')
+		.replace(/^_+|_+$/g, '');
+
+/** The list path of a list field of a step (IMM-3191). */
+export const listPathOf = (stepName: string, field: string) => `steps.${slugOf(stepName.trim())}.output.${field}`;
+
+const LIST_PATH = /^steps\.([a-z0-9_]+)\.output\.([A-Za-z_][A-Za-z0-9_-]*)$/;
+
+/**
+ * The step and list field a for_each step's list path names (IMM-3191): a prompt step among `before`, the only step of
+ * `all` with that slug, and one of its list fields. Null for any other shape, which the new editor does not draw.
+ * A named outcome's field (answer_id) loads too, so the container can say why it cannot run and saving pauses.
+ */
+function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]): { step: WorkflowStep; field: OutputField } | null {
+	const m = LIST_PATH.exec(s.list_path ?? '');
+	if (!m) return null;
+	const named = all.filter((x) => slugOf(x.name) === m[1]);
+	if (named.length !== 1 || !before.includes(named[0]) || kindOf(named[0]) !== 'prompt') return null;
+	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && f.type === 'text_list');
+	return field ? { step: named[0], field } : null;
+}
 
 /**
  * Whether a step's fields fit the editor's outcomes (IMM-3197): with no answers, every field is shared (the implicit
@@ -171,6 +208,8 @@ export interface LoadedRow {
 	mode?: GroupMode;
 	join?: WorkflowStep;
 	start?: WorkflowStep;
+	/** A for-each row's list (IMM-3191, IMM-3190): the earlier step and the list field its list path names. */
+	source?: { step: WorkflowStep; field: OutputField };
 }
 
 /**
@@ -182,6 +221,8 @@ export interface LoadedRow {
  * - one step in a group of 2 or more is a sequential group: the members chained by Any, in that order;
  * - several targets at once are a parallel group: exactly the members of one group, each linked only to the same join
  *   step (in no group), followed by the join's targets. A join at position 0 splitting to such a group is its start.
+ * A for_each step in no group is a for-each row (IMM-3191) when its list path names a list field of a visible step in
+ * an earlier row, a group member included: a closed split's steps stay visible to the steps after its join.
  * A group of one, a group around steps that are not one row, a join no group owns, a split or join anywhere else, a
  * loop or a step left out is read-only.
  */
@@ -189,7 +230,9 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
 	const shown = (s: WorkflowStep) => kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null) && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
 	const hidden = (s: WorkflowStep) => kindOf(s) === 'join' && !s.group_id;
-	if (!ordered.every((s) => shown(s) || hidden(s))) return null;
+	// IMM-3190: a for_each step (IMM-3191) is a row of its own, in no group, with no answers or fields.
+	const forEach = (s: WorkflowStep) => kindOf(s) === 'for_each' && !s.group_id && answersOf(s).length === 0 && fieldsOf(s).length === 0;
+	if (!ordered.every((s) => shown(s) || hidden(s) || forEach(s))) return null;
 	const byId = new Map(ordered.map((s) => [s.id, s]));
 	const next = new Map<string, WorkflowStep[]>();
 	const ends = new Set<string>();
@@ -228,6 +271,14 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 	while (entries.length > 0) {
 		const head = entries[0];
 		if (entries.length === 1 && !head.group_id) {
+			if (kindOf(head) === 'for_each') {
+				// IMM-3190: a for-each reads a list field of a visible step in an earlier row, a group's included (IMM-3191).
+				const source = visit(head) ? listSource(head, rows.flatMap((r) => r.steps), ordered) : null;
+				if (!source) return null;
+				rows.push({ steps: [head], source });
+				entries = targets(head);
+				continue;
+			}
 			if (kindOf(head) !== 'prompt' || !visit(head)) return null;
 			rows.push({ steps: [head] });
 			entries = targets(head);
@@ -320,6 +371,20 @@ export function fromServer(
 	};
 	const rows = shown.map((r, i): Row => {
 		const id = `row-${i + 1}`;
+		if (r.source) {
+			// A for-each container (IMM-3191), keyed by its row id; the mapping is kept as the server has it.
+			const s = r.steps[0];
+			ids.steps.set(id, s.id);
+			const forEach = {
+				stepId: r.source.step.id,
+				fieldId: savedFieldId(r.source.step.id, r.source.field.name),
+				concurrency: s.concurrency || 1,
+				workflowId: s.call_workflow_id ?? null,
+				inputMap: { ...(s.input_map ?? {}) },
+				name: s.name
+			};
+			return { id, steps: [], forEach };
+		}
 		// IMM-3190: the row's server group and hidden joins, so a save keeps them.
 		if (r.group) ids.groups.set(id, r.group);
 		if (r.join) ids.steps.set(joinKey(id), r.join.id);
@@ -348,7 +413,8 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
  * deleted step's server row (which the next save then removes).
  */
 export function forgetGone(flow: Flow, ids: Ids): void {
-	const present = new Set(flowSteps(flow).map((s) => s.id));
+	// A for-each is keyed by its row id (IMM-3191).
+	const present = new Set([...flowSteps(flow).map((s) => s.id), ...flow.rows.flatMap((r) => (r.forEach ? [r.id] : []))]);
 	const rows = new Set(flow.rows.map((r) => r.id));
 	// A hidden join is kept while its row is (IMM-3190); a row that is gone takes its joins with it, so a new row
 	// reusing its id is not given them (the next save removes them).
@@ -364,7 +430,7 @@ export function forgetGone(flow: Flow, ids: Ids): void {
 /** The prefix of a server group in `Ids.groups` whose row is gone (IMM-3190): no row id starts with it. */
 const GONE = 'gone:';
 
-type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers'>>;
+type Body = Partial<Pick<StepFields, 'name' | 'kind' | 'prompt' | 'output_fields' | 'answers' | 'call_workflow_id' | 'input_map' | 'list_path' | 'concurrency'>>;
 
 /**
  * A step's patch. With `answers` in the body, `answerKeys` names the outcome each answer is, in order, so its id is
@@ -405,8 +471,6 @@ export type Op =
 	| { op: 'member'; stepId: string; rowId: string | null };
 
 export type Plan = { ops: Op[] } | { problem: string };
-
-export const GROUPS_NOT_SAVED = "For-each isn't saved yet";
 
 /** The server's cap on one output's links (IMM-3190), so on a parallel group's steps. */
 const MAX_BRANCHES = 10;
@@ -505,15 +569,49 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): Ou
 const sameAnswers = (want: AnswerInput[], have: WorkflowStep['answers']) =>
 	want.length === (have ?? []).length && want.every((a, i) => a.id === have![i].id && a.label === have![i].label);
 
+/** Whether two input mappings hold the same entries (IMM-3191). */
+const sameMap = (a: Record<string, string>, b: Record<string, string>) => {
+	const norm = (m: Record<string, string>) => JSON.stringify(Object.entries(m).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+	return norm(a) === norm(b);
+};
+
+/** One thing the server holds as a step, in row order (IMM-3191): a step, or a for-each container keyed by its row id. */
+type Unit = { id: string; title: string; step?: StepNode; row?: Row };
+
+/**
+ * What a for-each saves as (IMM-3191), or a problem in the person's words. `units` is the row order and `names` each
+ * field id's name as this plan saves it (filled for the steps before it).
+ */
+function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, string>): { list_path: string } | { problem: string } {
+	const source = forEachSource(flow, row);
+	if (!source) return { problem: `“${row.forEach!.name}” has lost its list. Remove it to save.` };
+	// IMM-3191: a named outcome's list is missing at run time whenever another outcome is chosen.
+	const warning = forEachWarning(flow, row);
+	if (warning) return { problem: `${warning} Remove “${row.forEach!.name}” to save.` };
+	const at = units.findIndex((u) => u.id === row.id);
+	if (units.findIndex((u) => u.id === source.step.id) > at) return { problem: `“${row.forEach!.name}” must come after “${source.step.title.trim()}”, whose list it runs over. Move it back to save.` };
+	const title = source.step.title.trim();
+	const slug = slugOf(title);
+	if (slug === '') return { problem: `Give “${title}” a name with a letter or a digit: a for-each reads its list by that name.` };
+	const same = units.find((u) => u.id !== source.step.id && slugOf(u.title.trim()) === slug);
+	if (same) return { problem: `“${title}” and “${same.title.trim()}” read the same in a for-each's list. Rename one to save.` };
+	const field = names.get(source.field.id);
+	if (!field) return { problem: 'Name the list a for-each runs over to save.' };
+	return { list_path: listPathOf(title, field) };
+}
+
 const sameFields = (a: OutputField[], b: OutputField[]) => {
 	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '']));
 	return norm(a) === norm(b);
 };
 
-/** A step the save writes, in server order: a row's step, or a parallel group's hidden join or start (IMM-3190). */
+/**
+ * A step the save writes, in server order: a row's step, a parallel group's hidden join or start (IMM-3190), or a
+ * for-each row's for_each step, keyed by its row id (IMM-3191).
+ */
 interface Item {
 	id: string;
-	kind: 'step' | 'join' | 'start';
+	kind: 'step' | 'join' | 'start' | 'forEach';
 	node?: StepNode;
 	row: Row;
 }
@@ -529,8 +627,7 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
  * a problem to show instead, when the flow cannot be saved as it is.
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
-	if (flow.rows.some((r) => r.forEach)) return { problem: GROUPS_NOT_SAVED };
-	const order = flowSteps(flow);
+	const order: Unit[] = flow.rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
 	const seen = new Map<string, string>();
 	for (const s of order) {
 		const name = s.title.trim();
@@ -578,9 +675,14 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		newGroups.push({ op: 'group', rowId: r.id, label });
 	}
 
-	// Every step the server holds, in order: a parallel group's members, then its join (and its start before them when it is the first row).
+	// Every step the server holds, in order: a parallel group's members, then its join (and its start before them when
+	// it is the first row); a for-each row is one for_each step at its place (IMM-3190).
 	const items: Item[] = [];
 	flow.rows.forEach((r, i) => {
+		if (r.forEach) {
+			items.push({ id: r.id, kind: 'forEach', row: r });
+			return;
+		}
 		if (isParallel(r) && i === 0) items.push({ id: startKey(r.id), kind: 'start', row: r });
 		for (const s of r.steps) items.push({ id: s.id, kind: 'step', node: s, row: r });
 		if (isParallel(r)) items.push({ id: joinKey(r.id), kind: 'join', row: r });
@@ -590,12 +692,15 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		return sid === undefined ? undefined : byServerId.get(sid);
 	};
 	// A hidden step keeps its name unless a step takes it; else Join: <group label> (or Start:), numbered when taken.
-	const hidden = items.filter((it) => it.kind !== 'step');
+	const hidden = items.filter((it) => it.kind === 'join' || it.kind === 'start');
 	const names = new Map<string, string>();
 	const taken = new Set(seen.keys());
+	// IMM-3190: nor one that reads as a for-each's source step in a list path (IMM-3191): the join's output would shadow it.
+	const sources = new Set(flow.rows.flatMap((r) => (r.forEach ? [forEachSource(flow, r)?.step.title.trim() ?? ''] : [])).filter((t) => t !== '').map(slugOf));
+	const clash = (name: string) => taken.has(name.toLowerCase()) || sources.has(slugOf(name));
 	for (const h of hidden) {
 		const before = serverOf(h.id);
-		if (before && !taken.has(before.name.toLowerCase())) {
+		if (before && !clash(before.name)) {
 			names.set(h.id, before.name);
 			taken.add(before.name.toLowerCase());
 		}
@@ -605,7 +710,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		const prefix = h.kind === 'join' ? 'Join: ' : 'Start: ';
 		const label = labelOf.get(h.row.id) ?? 'Group';
 		let name = hiddenName(prefix, label, 1);
-		for (let n = 2; taken.has(name.toLowerCase()); n++) name = hiddenName(prefix, label, n);
+		for (let n = 2; clash(name); n++) name = hiddenName(prefix, label, n);
 		names.set(h.id, name);
 		taken.add(name.toLowerCase());
 	}
@@ -617,10 +722,34 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	const creates: Op[] = [];
 	// Writes that wait for an earlier one (IMM-3197): a created step's answers, and fields naming a new answer.
 	const after: Patch[] = [];
+	// Each field's name as this plan saves it, for the list paths of the for-eaches after it (IMM-3191).
+	const fieldNames = new Map<string, string>();
 
 	for (const it of items) {
 		const serverId = ids.steps.get(it.id);
 		const before = serverId ? byServerId.get(serverId) : undefined;
+		if (it.kind === 'forEach') {
+			// A for_each step (IMM-3191): its list, how many at once, and the workflow it calls with its mapping.
+			const fe = it.row.forEach!;
+			const want = forEachOf(flow, it.row, order, fieldNames);
+			if ('problem' in want) return want;
+			const name = fe.name.trim();
+			if (!before) {
+				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency };
+				if (fe.workflowId) body.call_workflow_id = fe.workflowId;
+				if (Object.keys(fe.inputMap).length > 0) body.input_map = fe.inputMap;
+				creates.push({ op: 'create', stepId: it.id, body, fieldNames: [] });
+				continue;
+			}
+			const body: Body = {};
+			if (name !== before.name) body.name = name;
+			if (want.list_path !== (before.list_path ?? '')) body.list_path = want.list_path;
+			if (fe.concurrency !== (before.concurrency || 1)) body.concurrency = fe.concurrency;
+			if (fe.workflowId !== (before.call_workflow_id ?? null)) body.call_workflow_id = fe.workflowId;
+			if (!sameMap(fe.inputMap, before.input_map ?? {})) body.input_map = fe.inputMap;
+			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: it.id, body, fieldNames: [] });
+			continue;
+		}
 		if (!it.node) {
 			// A hidden join (IMM-3190): only a name, and the kind on create.
 			const name = names.get(it.id)!;
@@ -631,6 +760,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 		const s = it.node;
 		const out = outputOf(s, before, ids);
 		if ('problem' in out) return out;
+		for (const [k, v] of out.names) fieldNames.set(k, v);
 		const name = s.title.trim();
 		if (!before) {
 			const body: Body & { name: string } = {
@@ -703,8 +833,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids): Plan {
 	// Where each step's Any goes (IMM-3190): a row's exit (a plain step, a sequential group's last step, a parallel
 	// group's join) to the next row's entries (its step, its first step, or every step of a parallel group); inside a
 	// sequential group each step to the next; in a parallel group each step to the join, and a start to every step.
-	const entriesOf = (r: Row) => (isParallel(r) ? r.steps.map((s) => s.id) : [r.steps[0].id]);
-	const exitOf = (r: Row) => (isParallel(r) ? joinKey(r.id) : r.steps[r.steps.length - 1].id);
+	// A for-each row is its own for_each step, keyed by the row id (IMM-3190).
+	const entriesOf = (r: Row) => (r.forEach ? [r.id] : isParallel(r) ? r.steps.map((s) => s.id) : [r.steps[0].id]);
+	const exitOf = (r: Row) => (r.forEach ? r.id : isParallel(r) ? joinKey(r.id) : r.steps[r.steps.length - 1].id);
 	const want = new Map<string, string[]>();
 	flow.rows.forEach((r, i) => {
 		if (isParallel(r)) {

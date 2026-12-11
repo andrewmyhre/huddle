@@ -320,13 +320,16 @@ spec:
         (!has(object.spec.priorityClassName) || object.spec.priorityClassName == '') &&
         (!has(object.spec.nodeName) || object.spec.nodeName == '') &&
         (!has(object.spec.nodeSelector) || size(object.spec.nodeSelector) == 0) &&
-        !has(object.spec.affinity) &&
+        (!has(object.spec.affinity) || (
+          !has(object.spec.affinity.podAffinity) && !has(object.spec.affinity.podAntiAffinity) &&
+          (!has(object.spec.affinity.nodeAffinity) ||
+            !has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution)))) &&
         (!has(object.spec.runtimeClassName) || object.spec.runtimeClassName == '') &&
         (!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler') &&
         (!has(object.spec.tolerations) || object.spec.tolerations.all(t,
           has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] &&
           has(t.effect) && t.effect == 'NoExecute'))
-      message: a harness pod may not set its priority class, node, node selector, affinity, runtime class, scheduler or extra tolerations
+      message: a harness pod may not set its priority class, node, node selector, pod affinity, required node affinity (preferred node affinity is allowed, IMM-3205), runtime class, scheduler or extra tolerations
       reason: Forbidden
     # IMM-2461 (ADR 0002 D5): the pod's name is its launch's, so the one
     # Secret below is that launch's and no other.

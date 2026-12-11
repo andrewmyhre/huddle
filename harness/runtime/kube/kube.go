@@ -71,6 +71,17 @@ const (
 	// SessionLabel is runtime.Spec.SessionID, on the pod of a launch that
 	// has one (IMM-2129), so LiveHarnesses can list a session's pods.
 	SessionLabel = "huddle-go/session"
+	// TypeLabel and TypeAgent mark every harness pod as an agent (IMM-3203),
+	// for cluster-wide filtering. Only pods carry them (the login pod is
+	// TypeLogin); no selector in the driver uses them.
+	TypeLabel = "huddle-go/type"
+	TypeAgent = "agent"
+	// TypeLogin marks the pod of a claude-login launch instead (never
+	// TypeAgent, so deleting agents by label spares a sign-in).
+	TypeLogin = "login"
+	// EnvLabel is the install (dev, prod) that launched the pod, from
+	// Options.Env; absent when that is empty.
+	EnvLabel = "huddle-go/env"
 	// LaunchIDAnnotation is the launch id itself.
 	LaunchIDAnnotation = "huddle-go/launch-id"
 )
@@ -204,9 +215,25 @@ type Options struct {
 	// custom CIDR rule (IMM-2762) may never open; see egress.CIDRFloor. With
 	// none the driver refuses every custom CIDR rule.
 	EgressFloorCIDRs []string
+	// Env is the huddle-go/env label value on every harness pod (IMM-3203),
+	// for example dev or prod. It must be a valid label value. Empty leaves
+	// the label off.
+	Env string
 	// Resources are the container's requests and limits; a zero value
 	// takes the Default* sizes.
 	Resources corev1.ResourceRequirements
+	// MemoryRequest, when set (IMM-3205), is the memory request of every
+	// harness container: the default, and a floor under an image's own
+	// request (an image that asks for less gets this; one that asks for more
+	// keeps it). Capped at each container's memory limit, so a pod on the
+	// 2Gi default limit asks for 2Gi. A quantity;
+	// empty leaves Resources and the images as they are.
+	MemoryRequest string
+	// PreferredNodes are preferred (never required) node affinity terms for
+	// harness and login pods (IMM-3205), in the form ParsePreferredNodes
+	// reads, for example "node.example/class NotIn laptop". Empty sets no
+	// affinity.
+	PreferredNodes string
 	// PollInterval is how often a handle reads its pod's phase.
 	PollInterval time.Duration
 	// StartDeadline is how long a pod may stay short of Running before it
@@ -236,11 +263,16 @@ type Driver struct {
 	priv      []Endpoint
 	apiserver Endpoint
 	floor     egress.CIDRFloor
+	env       string
 	resources corev1.ResourceRequirements
-	poll      time.Duration
-	deadline  time.Duration
-	timeout   time.Duration
-	log       *zap.Logger
+	// memFloor is Options.MemoryRequest, zero when unset.
+	memFloor resource.Quantity
+	// affinity is Options.PreferredNodes, nil when unset.
+	affinity *corev1.Affinity
+	poll     time.Duration
+	deadline time.Duration
+	timeout  time.Duration
+	log      *zap.Logger
 	// policyUpdates is set by CheckPolicyAccess when the API may get and
 	// update NetworkPolicies here (IMM-2771); false until then.
 	policyUpdates atomic.Bool
@@ -291,6 +323,10 @@ func New(opts Options) (*Driver, error) {
 			return nil, fmt.Errorf("kube: apiserver endpoint %s port %d", opts.APIServer.CIDR, opts.APIServer.Port)
 		}
 	}
+	env := strings.TrimSpace(opts.Env)
+	if errs := validation.IsValidLabelValue(env); len(errs) > 0 {
+		return nil, fmt.Errorf("kube: env %q is not a label value: %s", env, strings.Join(errs, "; "))
+	}
 	floor, err := egress.NewCIDRFloor(opts.EgressFloorCIDRs)
 	if err != nil {
 		return nil, fmt.Errorf("kube: %w", err)
@@ -324,9 +360,21 @@ func New(opts Options) (*Driver, error) {
 	if log == nil {
 		log = zap.NewNop()
 	}
+	var memFloor resource.Quantity
+	if q := strings.TrimSpace(opts.MemoryRequest); q != "" {
+		memFloor, err = resource.ParseQuantity(q)
+		if err != nil || memFloor.Sign() <= 0 {
+			return nil, fmt.Errorf("kube: memory request %q is not a positive quantity", q)
+		}
+	}
+	affinity, err := ParsePreferredNodes(opts.PreferredNodes)
+	if err != nil {
+		return nil, fmt.Errorf("kube: %w", err)
+	}
 	return &Driver{
+		memFloor: memFloor, affinity: affinity,
 		client: opts.Client, ns: opts.Namespace, repo: repo, prefix: prefix, vols: opts.Volumes,
-		hub: opts.Hub, providers: opts.Providers, priv: opts.PrivateProviders, apiserver: opts.APIServer, floor: floor, resources: res, poll: poll,
+		hub: opts.Hub, providers: opts.Providers, priv: opts.PrivateProviders, apiserver: opts.APIServer, floor: floor, env: env, resources: res, poll: poll,
 		deadline: deadline, timeout: timeout, log: log,
 	}, nil
 }
@@ -336,6 +384,13 @@ func New(opts Options) (*Driver, error) {
 // empty. A memory limit set below the default request lowers the request to
 // match, so the pod is never asked for more than it may use.
 func (d *Driver) resourcesFor(r runtime.Resources) corev1.ResourceRequirements {
+	return d.resourcesWith(r, true)
+}
+
+// resourcesWith is resourcesFor with the configured memory request (IMM-3205)
+// applied or not: a login pod is a short sign-in and keeps the driver's own
+// request.
+func (d *Driver) resourcesWith(r runtime.Resources, floor bool) corev1.ResourceRequirements {
 	out := corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
 	for k, v := range d.resources.Requests {
 		out.Requests[k] = v.DeepCopy()
@@ -352,6 +407,20 @@ func (d *Driver) resourcesFor(r runtime.Resources) corev1.ResourceRequirements {
 	}
 	if r.MemoryRequest != "" {
 		out.Requests[corev1.ResourceMemory] = resource.MustParse(strings.TrimSpace(r.MemoryRequest))
+	}
+	// The configured request is the default and a floor under an image's own
+	// (IMM-3205), but never lifts a request above the limit: a pod on the
+	// driver's 2Gi default limit asks for 2Gi, one whose image raises the limit
+	// asks for the full floor.
+	if floor && !d.memFloor.IsZero() {
+		req, lim := out.Requests[corev1.ResourceMemory], out.Limits[corev1.ResourceMemory]
+		if req.Cmp(d.memFloor) < 0 {
+			req = d.memFloor.DeepCopy()
+			if !lim.IsZero() && req.Cmp(lim) > 0 {
+				req = lim.DeepCopy()
+			}
+			out.Requests[corev1.ResourceMemory] = req
+		}
 	}
 	if r.CPULimit != "" {
 		lim := resource.MustParse(strings.TrimSpace(r.CPULimit))
@@ -976,6 +1045,26 @@ func (d *Driver) labels(launchID, projectID string) map[string]string {
 	}
 }
 
+// podMeta is meta for a pod: it adds the type and env labels (IMM-3203).
+func (d *Driver) podMeta(launchID, projectID string) metav1.ObjectMeta {
+	m := d.meta(launchID, projectID)
+	d.markAgent(m.Labels)
+	return m
+}
+
+// markAgent adds huddle-go/type=agent, and huddle-go/env when configured.
+func (d *Driver) markAgent(l map[string]string) {
+	l[TypeLabel] = TypeAgent
+	d.markEnv(l)
+}
+
+// markEnv adds huddle-go/env when configured.
+func (d *Driver) markEnv(l map[string]string) {
+	if d.env != "" {
+		l[EnvLabel] = d.env
+	}
+}
+
 func (d *Driver) meta(launchID, projectID string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{
 		Name:        ObjectName(launchID),
@@ -1002,7 +1091,7 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 		files = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &fs}}
 		sessions = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &ss}}
 	}
-	meta := d.meta(launchID, spec.ProjectID)
+	meta := d.podMeta(launchID, spec.ProjectID)
 	if spec.SessionID != "" {
 		meta.Labels[SessionLabel] = spec.SessionID
 	}
@@ -1014,6 +1103,7 @@ func (d *Driver) Pod(launchID string, spec runtime.Spec, dial runtime.DialInfo) 
 	pod := &corev1.Pod{
 		ObjectMeta: meta,
 		Spec: corev1.PodSpec{
+			Affinity:                      d.affinity.DeepCopy(),
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			AutomountServiceAccountToken:  ptr(false),
 			EnableServiceLinks:            ptr(false),
@@ -1427,6 +1517,9 @@ func (d *Driver) LiveHarnessSessions(ctx context.Context) (map[string][]string, 
 type Status struct {
 	Phase  corev1.PodPhase
 	Reason string
+	// Infra is true when the cluster, not the agent, ended the pod
+	// (IMM-3202): evicted, OOMKilled, exit 137, or a node that was lost.
+	Infra bool
 }
 
 // Handle is one harness pod.
@@ -1544,7 +1637,32 @@ func statusOf(pod *corev1.Pod) Status {
 	if pod == nil {
 		return Status{Reason: "deleted"}
 	}
-	return Status{Phase: pod.Status.Phase, Reason: terminatedReason(pod)}
+	st := Status{Phase: pod.Status.Phase, Reason: terminatedReason(pod), Infra: infraKilled(pod)}
+	if r := pod.Status.Reason; st.Infra && r != "" && !strings.Contains(st.Reason, r) {
+		// An eviction's containers read "Error exit 137": name the eviction.
+		st.Reason = r + ": " + st.Reason
+	}
+	return st
+}
+
+// infraKilled reports whether a pod that has ended was ended by the cluster
+// (IMM-3202): the pod's own reason is Evicted, NodeLost or a node shutdown
+// (an eviction's containers usually read "Error exit 137", so the pod's
+// reason is the only place that names it), or the agent container was
+// OOMKilled or SIGKILLed (exit 137). A harness that exits on its own with any
+// other status is a crash, and an init container's death is a launch failure.
+// A stop Huddle asked for is told apart by the caller (ErrStopped).
+func infraKilled(pod *corev1.Pod) bool {
+	switch pod.Status.Reason {
+	case "Evicted", "NodeLost", "Shutdown", "NodeShutdown":
+		return true
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if t := cs.State.Terminated; t != nil {
+			return t.Reason == "OOMKilled" || t.ExitCode == 137
+		}
+	}
+	return false
 }
 
 // pendingReason says why a pod is not Running yet: an image that will not
@@ -1608,10 +1726,16 @@ var ErrStopped = errors.New("kube: harness stopped")
 func exitOf(st Status) (exit error, terminal bool) {
 	switch {
 	case st.Phase == "" && st.Reason == "deleted":
-		return errors.New("kube: harness pod deleted"), true
+		// Not one Stop asked for (the watch swaps that for ErrStopped): the
+		// pod was deleted under the harness, by an eviction API call or an
+		// operator (IMM-3202).
+		return fmt.Errorf("%w: kube: harness pod deleted", runtime.ErrInfraKilled), true
 	case st.Phase == corev1.PodSucceeded:
 		return nil, true
 	case st.Phase == corev1.PodFailed:
+		if st.Infra {
+			return fmt.Errorf("%w: kube: harness pod failed: %s", runtime.ErrInfraKilled, st.Reason), true
+		}
 		return fmt.Errorf("kube: harness pod failed: %s", st.Reason), true
 	}
 	return nil, false

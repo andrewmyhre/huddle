@@ -95,6 +95,18 @@ func IsOutOfMemory(err error) bool {
 	return strings.Contains(s, "OOMKilled") && !strings.Contains(s, "failed: init ")
 }
 
+// ErrInfraKilled marks a harness exit the cluster caused rather than the
+// agent or a person (IMM-3202): the pod was evicted, its container was
+// OOM-killed or SIGKILLed (exit 137) with no stop asked for, or the pod was
+// deleted or its node lost. The session's conversation is untouched, so the
+// session ends interrupted (resumable) instead of failed. The kube driver
+// wraps its exit status with it and keeps the message.
+var ErrInfraKilled = errors.New("the cluster stopped the harness")
+
+// IsInfraKilled reports whether err is a harness exit status that the
+// cluster caused (ErrInfraKilled).
+func IsInfraKilled(err error) bool { return errors.Is(err, ErrInfraKilled) }
+
 // ErrQuotaExceeded marks a launch the cluster refused for lack of quota
 // (IMM-2438): the namespace's ResourceQuota has no room for another harness
 // pod. It passes when a pod ends, so a caller waits and tries again rather

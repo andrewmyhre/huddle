@@ -522,3 +522,30 @@ func TestDeleteOwnedTouchesOnlyItsOwnObjects(t *testing.T) {
 		t.Fatalf("the pod's own uid left %v", present)
 	}
 }
+
+// TestLoginTypeLabels pins IMM-3203: the login pod is huddle-go/type=login
+// (never agent) with the env label when configured; its Secret and
+// NetworkPolicy carry no type label, so an agent selector never reaches a
+// sign-in.
+func TestLoginTypeLabels(t *testing.T) {
+	d, err := New(Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, Hub: hub(), Env: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := loginSpec(runtime.LoginActionLogin)
+	pl := d.Pod(launch, s, dial()).Labels
+	if pl[TypeLabel] != "login" || pl[EnvLabel] != "dev" {
+		t.Errorf("login pod labels = %v, want type=login env=dev", pl)
+	}
+	for name, l := range map[string]map[string]string{
+		"secret": d.Secret(launch, s, dial()).Labels, "policy": d.NetworkPolicy(launch, s).Labels,
+	} {
+		if v, ok := l[TypeLabel]; ok {
+			t.Errorf("login %s carries %s=%s", name, TypeLabel, v)
+		}
+	}
+	d0, _, _ := newDriver(t)
+	if v, ok := d0.Pod(launch, s, dial()).Labels[EnvLabel]; ok {
+		t.Errorf("env label %q on a login pod with no env configured", v)
+	}
+}

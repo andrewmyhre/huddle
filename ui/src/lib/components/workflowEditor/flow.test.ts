@@ -91,46 +91,44 @@ describe('for-each (IMM-3184)', () => {
 		return f;
 	};
 
-	it('adds an empty for-each right after the step with the list, once per output', async () => {
+	it('adds a for-each right after the step with the list, with no workflow yet and a unique name, once per output', async () => {
 		const { addForEach, forEachSource } = await import('./flow');
 		const f = addForEach(withList(), 'q', 'issues');
 		expect(shape(f)).toEqual([['q'], [], ['b'], ['c']]);
-		expect(f.rows[1].forEach).toEqual({ stepId: 'q', fieldId: 'issues', concurrency: 1 });
+		expect(f.rows[1].forEach).toEqual({ stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each Issues' });
 		expect(forEachSource(f, f.rows[1])?.field.label).toBe('Issues');
 		expect(addForEach(f, 'q', 'issues')).toBe(f);
+		// IMM-3191: the name is one no step holds.
+		const taken = updateStep(withList(), 'b', { title: 'for each issues' });
+		expect(addForEach(taken, 'q', 'issues').rows[1].forEach?.name).toBe('For each Issues 2');
 	});
 
-	it('takes a step dropped into its empty body, keeps its place when the last step leaves, and lets steps join beside', async () => {
+	it('takes no steps: a step dragged near it gets a row of its own, and the for-each keeps its place (IMM-3191)', async () => {
 		const { addForEach } = await import('./flow');
 		const f = addForEach(withList(), 'q', 'issues');
-		const fe = f.rows[1].id;
-		const into = moveStep(f, 'b', { kind: 'into', rowId: fe });
-		expect(shape(into)).toEqual([['q'], ['b'], ['c']]);
-		expect(into.rows[1].forEach).toBeTruthy();
-		const two = moveStep(into, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
-		expect(shape(two)).toEqual([['q'], ['b', 'c']]);
-		const out = moveStep(moveStep(two, 'b', { kind: 'row', before: null }), 'c', { kind: 'row', before: null });
-		expect(shape(out)).toEqual([['q'], [], ['b'], ['c']]);
-		expect(out.rows[1].forEach).toBeTruthy();
-		expect(shape(deleteStep(into, 'b'))).toEqual([['q'], [], ['c']]);
+		const moved = moveStep(f, 'c', { kind: 'row', before: f.rows[1].id });
+		expect(shape(moved)).toEqual([['q'], ['c'], [], ['b']]);
+		expect(moved.rows[2].forEach).toBeTruthy();
+		expect(shape(deleteStep(f, 'b'))).toEqual([['q'], [], ['c']]);
 	});
 
-	it('refuses to drop into a row that is not a for-each', () => {
-		const f = flowOf([['a'], ['b']]);
-		expect(moveStep(f, 'a', { kind: 'into', rowId: 'row-2' })).toBe(f);
+	it('removing a for-each takes the container away (IMM-3191)', async () => {
+		const { addForEach, removeForEach } = await import('./flow');
+		const f = addForEach(withList(), 'q', 'issues');
+		expect(shape(removeForEach(f, f.rows[1].id))).toEqual([['q'], ['b'], ['c']]);
+		expect(removeForEach(f, f.rows[1].id).rows.some((r) => r.forEach)).toBe(false);
 	});
 
-	it('removing a for-each keeps its steps where it was, in sequence', async () => {
-		const { addForEach, modeOf, removeForEach } = await import('./flow');
-		let f = addForEach(withList(), 'q', 'issues');
-		const fe = f.rows[1].id;
-		f = moveStep(f, 'b', { kind: 'into', rowId: fe });
-		f = moveStep(f, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
-		const plain = removeForEach(f, fe);
-		expect(shape(plain)).toEqual([['q'], ['b', 'c']]);
-		expect(plain.rows[1].forEach).toBeUndefined();
-		expect(modeOf(plain.rows[1])).toBe('sequential');
-		expect(shape(removeForEach(addForEach(withList(), 'q', 'issues'), 'row-4'))).toEqual([['q'], ['b'], ['c']]);
+	it('picks a workflow, giving a single input the item and leaving several unmapped (IMM-3191)', async () => {
+		const { addForEach, pickWorkflow, unmappedInputs } = await import('./flow');
+		const fe = addForEach(withList(), 'q', 'issues').rows[1].forEach!;
+		const one = pickWorkflow(fe, { id: 'w1', inputs: [{ name: 'issue' }] });
+		expect(one).toMatchObject({ workflowId: 'w1', inputMap: { issue: '{{item}}' } });
+		expect(unmappedInputs(one, { id: 'w1', inputs: [{ name: 'issue' }] })).toEqual([]);
+		const two = pickWorkflow(one, { id: 'w2', inputs: [{ name: 'a' }, { name: 'b' }] });
+		expect(two).toMatchObject({ workflowId: 'w2', inputMap: {} });
+		expect(unmappedInputs(two, { id: 'w2', inputs: [{ name: 'a' }, { name: 'b' }] })).toEqual(['a', 'b']);
+		expect(pickWorkflow(fe, { id: 'w3', inputs: [] }).inputMap).toEqual({});
 	});
 
 	it('loses its source when the output stops being a list or goes', async () => {
@@ -181,8 +179,8 @@ describe('outcomes (IMM-3196)', () => {
 		expect(tidyOutcomes(two)).toBe(two);
 	});
 
-	it('fans out over a list field in a named outcome, and lists every field of a step', async () => {
-		const { addForEach, fieldsOf, forEachSource, hasNamedOutcome } = await import('./flow');
+	it('fans out over no list field of a named outcome (IMM-3191), finds and warns about one loaded so, and lists every field of a step', async () => {
+		const { addForEach, fieldsOf, forEachSource, forEachWarning, hasNamedOutcome } = await import('./flow');
 		const f = flowOf([['q'], ['b']]);
 		f.rows[0].steps[0].outcomes = [
 			{ id: 'o1', label: 'Found', fields: [field('s', 'Summary')] },
@@ -191,8 +189,17 @@ describe('outcomes (IMM-3196)', () => {
 		expect(fieldsOf(f.rows[0].steps[0]).map((x) => x.id)).toEqual(['s', 'issues']);
 		expect(hasNamedOutcome(f.rows[0].steps[0])).toBe(true);
 		expect(hasNamedOutcome(f.rows[1].steps[0])).toBe(false);
-		const fe = addForEach(f, 'q', 'issues');
+		expect(addForEach(f, 'q', 'issues')).toBe(f);
+		// As loaded from the server, or made before the rule: found, with why it cannot run.
+		const fe: typeof f = { rows: [f.rows[0], { id: 'row-9', steps: [], forEach: { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each Issues' } }, f.rows[1]] };
 		expect(forEachSource(fe, fe.rows[1])?.field.label).toBe('Issues');
+		expect(forEachSource(fe, fe.rows[1])?.outcome.label).toBe('More');
+		expect(forEachWarning(fe, fe.rows[1])).toBe('“Issues” only exists when “More” is chosen.');
 		expect(forEachSource(updateStep(fe, 'q', { outcomes: [{ id: 'o1', label: 'Found', fields: [] }] }), fe.rows[1])).toBeNull();
+		// The implicit outcome's list: a for-each, with nothing to warn about.
+		const shared = updateStep(f, 'q', { outcomes: [{ id: 'o0', label: null, fields: [field('issues', 'Issues', 'list')] }] });
+		const ok = addForEach(shared, 'q', 'issues');
+		expect(ok.rows[1].forEach).toMatchObject({ stepId: 'q', fieldId: 'issues' });
+		expect(forEachWarning(ok, ok.rows[1])).toBeNull();
 	});
 });

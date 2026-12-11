@@ -250,7 +250,7 @@ func (d *Driver) reclaimLogin(ctx context.Context, name string) bool {
 func (d *Driver) loginMeta(launchID string, spec runtime.Spec) metav1.ObjectMeta {
 	sub := spec.Login.SubscriptionID
 	name := LoginObjectName(sub)
-	return metav1.ObjectMeta{
+	m := metav1.ObjectMeta{
 		Name:      name,
 		Namespace: d.ns,
 		Labels: map[string]string{
@@ -262,17 +262,24 @@ func (d *Driver) loginMeta(launchID string, spec runtime.Spec) metav1.ObjectMeta
 		},
 		Annotations: map[string]string{LaunchIDAnnotation: launchID},
 	}
+	return m
 }
 
 // loginPod builds a claude-login launch's pod.
 func (d *Driver) loginPod(launchID string, spec runtime.Spec, dial runtime.DialInfo) *corev1.Pod {
 	meta := d.loginMeta(launchID, spec)
+	// The pod alone is typed (IMM-3203): a login is not an agent, so a
+	// type=agent selector never reaches an in-flight sign-in, nor the
+	// login's Secret or NetworkPolicy.
+	meta.Labels[TypeLabel] = TypeLogin
+	d.markEnv(meta.Labels)
 	tmp := resource.MustParse(TmpSize)
 	scratch := resource.MustParse(LoginScratchSize)
 	deadline := int64(runtime.LoginTimeout.Seconds())
 	return &corev1.Pod{
 		ObjectMeta: meta,
 		Spec: corev1.PodSpec{
+			Affinity:                      d.affinity.DeepCopy(),
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			AutomountServiceAccountToken:  ptr(false),
 			EnableServiceLinks:            ptr(false),
@@ -302,7 +309,7 @@ func (d *Driver) loginPod(launchID string, spec runtime.Spec, dial runtime.DialI
 					{Name: "CLAUDE_SECURESTORAGE_CONFIG_DIR", Value: runtime.AuthMountPath},
 					{Name: "BROWSER", Value: "/bin/false"},
 				},
-				Resources: d.resourcesFor(runtime.Resources{}),
+				Resources: d.resourcesWith(runtime.Resources{}, false), // not the agent memory floor (IMM-3205)
 				SecurityContext: &corev1.SecurityContext{
 					RunAsNonRoot:             ptr(true),
 					RunAsUser:                ptr(UID),

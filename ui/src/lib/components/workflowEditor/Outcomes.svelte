@@ -217,8 +217,9 @@
 									{#each OUTPUT_TYPES as t (t.value)}
 										<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" onclick={() => retype(f.id, t.value)}>{t.label}</button>
 									{/each}
-									{#if f.type === 'list' && onforeach}
-										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run steps once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
+									<!-- IMM-3191: a named outcome's list is missing when another outcome is chosen, so no for-each over it. -->
+									{#if f.type === 'list' && o.label === null && onforeach}
+										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
 									{/if}
 									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => change(withoutField(f.id))}>
 										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>

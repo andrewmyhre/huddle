@@ -3,9 +3,9 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addOutcome, addStep, deleteStep, modeOf, moveStep, newField, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addStep, deleteStep, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, updateRow, updateStep, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, chainOf, forgetGone, fromServer, GROUPS_NOT_SAVED, hiddenName, joinKey, markSaved, planSave, SaveFailed, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, chainOf, forgetGone, fromServer, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -235,12 +235,14 @@ describe('planSave (IMM-3189)', () => {
 		expect(opsOf(flow, saved, ids)).toEqual([]);
 	});
 
-	it('pauses for for-each, and for two steps with one name', () => {
+	it('pauses for a for-each that lost its list, and for two steps with one name', () => {
 		const { flow, ids, saved } = loaded();
-		// IMM-3190: groups save now; a for-each still pauses.
-		const withForEach: Flow = { rows: [...flow.rows, { id: 'row-9', steps: [], forEach: { stepId: 'a', fieldId: 'x', concurrency: 1 } }] };
+		// IMM-3190: groups and for-each both save now (IMM-3191); a for-each whose list is gone still pauses.
+		const withForEach: Flow = {
+			rows: [...flow.rows, { id: 'row-9', steps: [], forEach: { stepId: 'a', fieldId: 'x', concurrency: 1, workflowId: null, inputMap: {}, name: 'For each' } }]
+		};
 		expect(planSave(withForEach, saved, ids)).toEqual({
-			problem: GROUPS_NOT_SAVED
+			problem: '“For each” has lost its list. Remove it to save.'
 		});
 		expect(planSave(updateStep(flow, 'b', { title: 'a' }), saved, ids)).toEqual({ problem: 'Two steps are called “a”. Rename one to save.' });
 	});
@@ -1375,5 +1377,159 @@ describe('groups as splits and joins (IMM-3190)', () => {
 			const later = workflowStepsServer([step('a', 0), { ...J, position: 1 }, step('b', 2), step('c', 3)], [link('l1', 'a', 'j'), link('l2', 'j', 'b'), link('l3', 'j', 'c')]);
 			expect(await warned(later)).toEqual(['join_without_split/Start']);
 		});
+	});
+});
+
+describe('for-each steps (IMM-3191)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
+	const source = (name = 'A') => step('a', 0, { name, output_fields: [items] });
+	const forEach = (extra: Partial<WorkflowStep> = {}) =>
+		step('fe', 1, { name: 'For each Items', kind: 'for_each', prompt: '', list_path: 'steps.a.output.items', concurrency: 2, call_workflow_id: W, input_map: { issue: '{{item}}', extra: 'x' }, ...extra });
+	const threeSteps = () => [source(), forEach(), step('c', 2)];
+	const threeLinks = [link('l1', 'a', 'fe'), link('l2', 'fe', 'c')];
+
+	it('loads a for_each over an earlier step’s list field as a container, keeping its mapping, with nothing to save', () => {
+		const { flow, ids, editable } = fromServer(threeSteps(), threeLinks);
+		expect(editable).toBe(true);
+		expect(flow.rows.map((r) => r.steps.map((s) => s.id))).toEqual([['a'], [], ['c']]);
+		expect(flow.rows[1].forEach).toEqual({ stepId: 'a', fieldId: 'saved-a-items', concurrency: 2, workflowId: W, inputMap: { issue: '{{item}}', extra: 'x' }, name: 'For each Items' });
+		expect(ids.steps.get(flow.rows[1].id)).toBe('fe');
+		expect(opsOf(flow, { steps: threeSteps(), links: threeLinks }, ids)).toEqual([]);
+	});
+
+	it.each([
+		['a list path naming a later step', [step('a', 0), forEach({ list_path: 'steps.c.output.items' }), step('c', 2, { output_fields: [items] })]],
+		['a field the step does not declare', [source(), forEach({ list_path: 'steps.a.output.other' }), step('c', 2)]],
+		['a field that is not a list', [step('a', 0, { output_fields: [{ ...items, type: 'text' }] }), forEach(), step('c', 2)]],
+		['a path outside output', [source(), forEach({ list_path: 'steps.a.answer' }), step('c', 2)]],
+		['no list path', [source(), forEach({ list_path: '' }), step('c', 2)]],
+		['two steps with that slug', [source(), forEach(), step('c', 2, { name: 'a!' })]],
+		['answers on a for_each', [source(), forEach({ answers: [{ id: 'x', label: 'Yes', condition: '' }] }), step('c', 2)]]
+	])('loads read-only for %s', (_, steps) => {
+		expect(fromServer(steps, threeLinks).editable).toBe(false);
+	});
+
+	it('creates a for_each after its source with the list path, concurrency, workflow and mapping, linked in the row order', async () => {
+		const server = workflowStepsServer([source(), step('c', 1)], [link('l1', 'a', 'c')], [], { workflows: [W] });
+		const { flow, ids, saved } = loaded(...(Object.values(server.state()) as [WorkflowStep[], WorkflowStepLink[]]));
+		let next = addForEach(flow, 'a', 'saved-a-items');
+		const row = next.rows[1];
+		next = updateRow(next, row.id, { forEach: { ...pickWorkflow(row.forEach!, { id: W, inputs: [{ name: 'issue' }] }), concurrency: 3 } });
+		const ops = opsOf(next, saved, ids);
+		expect(ops).toEqual([
+			{
+				op: 'create',
+				stepId: row.id,
+				body: { name: 'For each Items', kind: 'for_each', list_path: 'steps.a.output.items', concurrency: 3, call_workflow_id: W, input_map: { issue: '{{item}}' } },
+				fieldNames: []
+			},
+			{ op: 'move', stepId: row.id, position: 1 },
+			{ op: 'link', stepId: 'a', to: row.id },
+			{ op: 'link', stepId: row.id, to: 'c' }
+		]);
+		await applyPlan(ops, saved, ids, server.steps, server.links);
+		const held = server.state();
+		expect(held.steps.map((s) => [s.name, s.kind])).toEqual([
+			['A', 'prompt'],
+			['For each Items', 'for_each'],
+			['C', 'prompt']
+		]);
+		// Reloaded: the same container, editable, and nothing left to write.
+		const again = fromServer(held.steps, held.links);
+		expect(again.editable).toBe(true);
+		expect(again.flow.rows[1].forEach).toMatchObject({ stepId: 'a', concurrency: 3, workflowId: W, inputMap: { issue: '{{item}}' } });
+		expect(opsOf(again.flow, held, again.ids)).toEqual([]);
+	});
+
+	it('leaves out the workflow and mapping until one is picked', () => {
+		const { flow, ids, saved } = loaded([source(), step('c', 1)], [link('l1', 'a', 'c')]);
+		const next = addForEach(flow, 'a', 'saved-a-items');
+		expect(opsOf(next, saved, ids)[0]).toEqual({ op: 'create', stepId: next.rows[1].id, body: { name: 'For each Items', kind: 'for_each', list_path: 'steps.a.output.items', concurrency: 1 }, fieldNames: [] });
+	});
+
+	it('updates the list path when the source step is renamed, and keeps the server’s mapping', async () => {
+		const server = workflowStepsServer(threeSteps(), threeLinks, [], { workflows: [W] });
+		const { flow, ids, saved } = loaded(threeSteps(), threeLinks);
+		const ops = opsOf(updateStep(flow, 'a', { title: 'Find issues' }), saved, ids);
+		expect(ops).toEqual([
+			{ op: 'patch', stepId: 'a', body: { name: 'Find issues' }, fieldNames: [['saved-a-items', 'items']] },
+			{ op: 'patch', stepId: flow.rows[1].id, body: { list_path: 'steps.find_issues.output.items' }, fieldNames: [] }
+		]);
+		await applyPlan(ops, saved, ids, server.steps, server.links);
+		expect(server.state().steps[1]).toMatchObject({ list_path: 'steps.find_issues.output.items', input_map: { issue: '{{item}}', extra: 'x' }, call_workflow_id: W });
+	});
+
+	it('patches only what changed: concurrency, then the workflow and its mapping', () => {
+		const { flow, ids, saved } = loaded(threeSteps(), threeLinks);
+		const fe = flow.rows[1];
+		expect(opsOf(updateRow(flow, fe.id, { forEach: { ...fe.forEach!, concurrency: 4 } }), saved, ids)).toEqual([{ op: 'patch', stepId: fe.id, body: { concurrency: 4 }, fieldNames: [] }]);
+		const other = '00000000-0000-4000-8000-00000000bbbb';
+		expect(opsOf(updateRow(flow, fe.id, { forEach: pickWorkflow(fe.forEach!, { id: other, inputs: [{ name: 'a' }, { name: 'b' }] }) }), saved, ids)).toEqual([
+			{ op: 'patch', stepId: fe.id, body: { call_workflow_id: other, input_map: {} }, fieldNames: [] }
+		]);
+	});
+
+	it('removes a for_each taken away, linking around it', () => {
+		const { flow, ids, saved } = loaded(threeSteps(), threeLinks);
+		const next: Flow = { rows: flow.rows.filter((r) => !r.forEach) };
+		forgetGone(next, ids);
+		expect(opsOf(next, saved, ids)).toEqual([
+			{ op: 'remove', serverId: 'fe' },
+			{ op: 'link', stepId: 'a', to: 'c' }
+		]);
+	});
+
+	it('pauses when the list is gone, comes before its source, or the source has no name to read it by', () => {
+		const { flow, ids, saved } = loaded(threeSteps(), threeLinks);
+		const fe = flow.rows[1];
+		expect(planSave(updateStep(flow, 'a', { outcomes: [] }), saved, ids)).toEqual({ problem: '“For each Items” has lost its list. Remove it to save.' });
+		expect(planSave(moveStep(flow, 'a', { kind: 'row', before: null }), saved, ids)).toEqual({ problem: '“For each Items” must come after “A”, whose list it runs over. Move it back to save.' });
+		expect(planSave(updateStep(flow, 'a', { title: '!!' }), saved, ids)).toEqual({ problem: 'Give “!!” a name with a letter or a digit: a for-each reads its list by that name.' });
+		expect(planSave(updateStep(flow, 'c', { title: 'a.' }), saved, ids)).toEqual({ problem: '“A” and “a.” read the same in a for-each\'s list. Rename one to save.' });
+		expect(fe.forEach).toBeTruthy();
+	});
+});
+
+describe('for-each over a named outcome’s list (IMM-3191)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const items: OutputField = { name: 'items', label: 'Items', type: 'text_list', description: '' };
+	const answers = [
+		{ id: 'ans-found', label: 'Found', condition: '' },
+		{ id: 'ans-none', label: 'None', condition: '' }
+	];
+	const links = [link('l1', 'a', 'fe'), link('l2', 'fe', 'c')];
+	const forEach = step('fe', 1, { name: 'For each Items', kind: 'for_each', prompt: '', list_path: 'steps.a.output.items', concurrency: 1, call_workflow_id: W, input_map: { item: '{{item}}' } });
+
+	it('loads one from the server, and pauses saving with why', () => {
+		const steps = [step('a', 0, { answers, output_fields: [{ ...items, answer_id: 'ans-found' }] }), forEach, step('c', 2)];
+		const { flow, ids, saved } = loaded(steps, links);
+		expect(flow.rows[1].forEach).toMatchObject({ stepId: 'a', fieldId: 'saved-a-items' });
+		expect(planSave(flow, saved, ids)).toEqual({ problem: '“Items” only exists when “Found” is chosen. Remove “For each Items” to save.' });
+	});
+
+	it('pauses when the step of a for-each gets named outcomes, and has nothing to save before', () => {
+		const steps = [step('a', 0, { output_fields: [items] }), forEach, step('c', 2)];
+		const { flow, ids, saved } = loaded(steps, links);
+		const named = updateStep(flow, 'a', { outcomes: addOutcome(flow.rows[0].steps[0].outcomes, newOutcome('None')) });
+		expect(planSave(named, saved, ids)).toEqual({ problem: '“Items” only exists when “Done” is chosen. Remove “For each Items” to save.' });
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+	});
+});
+
+describe('slugOf matches the server’s stepSlugOf (IMM-3191)', () => {
+	// Expected values from Go: strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(s), "_"), "_").
+	it.each([
+		['Aİb', 'aib'],
+		['Straße', 'stra_e'],
+		['ǅ', ''],
+		['ǅx', 'x'],
+		['KELVIN', 'kelvin'],
+		['ΑΣ b', 'b'],
+		['Step 2 of 10', 'step_2_of_10'],
+		['__Plan it__', 'plan_it'],
+		['  -Plan-  ', 'plan']
+	])('%s reads as %s', (name, slug) => {
+		expect(slugOf(name)).toBe(slug);
 	});
 });

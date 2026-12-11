@@ -10,7 +10,6 @@ const snap: Snapshot = {
 		{ stepId: 'c', box: { left: 240, right: 440, top: 140, bottom: 240 } },
 		{ stepId: 'd', box: { left: 120, right: 320, top: 280, bottom: 380 } }
 	],
-	into: [],
 	rows: [
 		{ rowId: 'row-1', centre: 50 },
 		{ rowId: 'row-2', centre: 190 },
@@ -40,12 +39,6 @@ describe('drop zones (IMM-3184)', () => {
 	it('targets nothing far outside the graph', () => {
 		expect(targetAt(snap, 600, 190)).toBeNull();
 		expect(targetAt(snap, -100, 190)).toBeNull();
-	});
-
-	it('drops into an empty for-each body, with some reach around it', () => {
-		const s: Snapshot = { ...snap, into: [{ rowId: 'fe', box: { left: 120, right: 320, top: 400, bottom: 460 } }] };
-		expect(targetAt(s, 200, 430)).toEqual({ kind: 'into', rowId: 'fe' });
-		expect(targetAt(s, 200, 390)).toEqual({ kind: 'into', rowId: 'fe' });
 	});
 
 	it('is the same answer for the same point, whatever the preview shows (it reads only the snapshot)', () => {

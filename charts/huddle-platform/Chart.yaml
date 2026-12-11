@@ -2,5 +2,5 @@ apiVersion: v2
 name: huddle-platform
 description: The cluster-scoped half of huddle-go, applied by a cluster admin (IMM-3117). Namespaces, admission policies and bindings, ClusterRoles and bindings, the agents namespace's quota and LimitRange, the harness network policies and the files volume.
 type: application
-version: 0.3.0
-appVersion: "0.3.0"
+version: 0.4.0
+appVersion: "0.4.0"

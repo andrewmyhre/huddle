@@ -255,12 +255,13 @@ func TestSettingsChangedHint(t *testing.T) {
 	}
 }
 
-// TestKeepsPermissionModeReasons: only a recorded rollout or restart keeps the mode.
+// TestKeepsPermissionModeReasons: only a recorded rollout, restart, infra kill or OOM keeps the mode.
 func TestKeepsPermissionModeReasons(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
 		"": "", "{not json": "", "{}": "", `{"end_reason":"stopped"}`: "", `{"end_reason":"lost"}`: "",
 		`{"end_reason":"rollout"}`: SessionEndRollout, `{"end_reason":"restart"}`: SessionEndRestart,
+		`{"end_reason":"infra_killed"}`: SessionEndInfraKilled, `{"end_reason":"out_of_memory"}`: SessionEndOutOfMemory,
 	} {
 		if got := keepsPermissionMode([]byte(in)); got != want {
 			t.Errorf("keepsPermissionMode(%q) = %q, want %q", in, got, want)

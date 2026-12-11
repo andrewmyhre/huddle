@@ -1582,3 +1582,144 @@ func TestStatusOfFailedInitContainer(t *testing.T) {
 		t.Errorf("reason = %q, want %q", got, want)
 	}
 }
+
+// IMM-3202: a pod the cluster ended (evicted, OOMKilled, SIGKILLed, deleted
+// under the harness) exits with runtime.ErrInfraKilled; a harness that
+// crashed on its own, or an init container that died, does not.
+func TestExitOfInfraKill(t *testing.T) {
+	t.Parallel()
+	agent := func(reason string, code int32) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: "harness", State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: reason, ExitCode: code}}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		pod   *corev1.Pod
+		infra bool
+	}{
+		{"evicted", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", ContainerStatuses: agent("Error", 137)}}, true},
+		{"evicted, containers not terminated", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted"}}, true},
+		{"OOMKilled", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: agent("OOMKilled", 137)}}, true},
+		{"exit 137", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: agent("Error", 137)}}, true},
+		{"node lost", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "NodeLost"}}, true},
+		{"crash exit 1", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: agent("Error", 1)}}, false},
+		{"init container OOMKilled", &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed,
+			InitContainerStatuses: []corev1.ContainerStatus{{Name: HarnessCLIContainerName, State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "harness", State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}}}, false},
+	} {
+		exit, terminal := exitOf(statusOf(tc.pod))
+		if !terminal || runtime.IsInfraKilled(exit) != tc.infra {
+			t.Errorf("%s: exit %v terminal %v, want infra kill %v", tc.name, exit, terminal, tc.infra)
+		}
+	}
+	if exit, _ := exitOf(statusOf(nil)); !runtime.IsInfraKilled(exit) {
+		t.Errorf("pod deleted: exit %v, want an infra kill", exit)
+	}
+	if exit, _ := exitOf(statusOf(&corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded}})); exit != nil {
+		t.Errorf("clean exit = %v", exit)
+	}
+}
+
+// TestPodTypeAndEnvLabels pins IMM-3203: every pod is huddle-go/type=agent,
+// and huddle-go/env is there only when the driver was given one.
+func TestPodTypeAndEnvLabels(t *testing.T) {
+	d, _, _ := newDriver(t)
+	l := d.Pod(launch, spec(), dial()).Labels
+	if l[TypeLabel] != "agent" {
+		t.Errorf("type label = %q, want agent", l[TypeLabel])
+	}
+	if v, ok := l[EnvLabel]; ok {
+		t.Errorf("env label %q set with no env configured", v)
+	}
+	d2, err := New(Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, Hub: hub(), Env: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l = d2.Pod(launch, spec(), dial()).Labels
+	if l[TypeLabel] != "agent" || l[EnvLabel] != "prod" {
+		t.Errorf("labels = %v, want type=agent env=prod", l)
+	}
+	if _, err := New(Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, Hub: hub(), Env: "not a label"}); err == nil {
+		t.Error("an env that is not a label value was accepted")
+	}
+}
+
+// TestPodPlacementAndMemoryRequest pins IMM-3205: the configured preferred
+// node affinity and memory request reach the agent and login pods, nothing
+// is added when unset, and the request is a floor under an image's own.
+func TestPodPlacementAndMemoryRequest(t *testing.T) {
+	plain, _, _ := newDriver(t)
+	p := plain.Pod(launch, spec(), dial())
+	if p.Spec.Affinity != nil {
+		t.Errorf("affinity = %+v with none configured", p.Spec.Affinity)
+	}
+	if q := p.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]; q.Cmp(resource.MustParse(DefaultMemoryRequest)) != 0 {
+		t.Errorf("memory request = %s unconfigured, want %s", q.String(), DefaultMemoryRequest)
+	}
+
+	d, _ := newDriverWith(t, func(o *Options) {
+		o.MemoryRequest = "3Gi"
+		o.PreferredNodes = "node.immutablesoftware.dev/class NotIn laptop"
+	})
+	p = d.Pod(launch, spec(), dial())
+	terms := p.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution
+	if len(terms) != 1 || terms[0].Weight != 100 || p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		t.Fatalf("affinity = %+v, want one preferred term and no required one", p.Spec.Affinity)
+	}
+	if e := terms[0].Preference.MatchExpressions; len(e) != 1 || e[0].Key != "node.immutablesoftware.dev/class" ||
+		e[0].Operator != corev1.NodeSelectorOpNotIn || len(e[0].Values) != 1 || e[0].Values[0] != "laptop" {
+		t.Errorf("expression = %+v", e)
+	}
+	login := d.Pod(launch, loginSpec(runtime.LoginActionLogin), dial())
+	if login.Spec.Affinity == nil || len(login.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) != 1 {
+		t.Errorf("login pod affinity = %+v, want the same preferred term", login.Spec.Affinity)
+	}
+	// The login pod keeps the driver's own request, not the agent floor.
+	if q := login.Spec.Containers[0].Resources.Requests[corev1.ResourceMemory]; q.Cmp(resource.MustParse(DefaultMemoryRequest)) != 0 {
+		t.Errorf("login pod memory request = %s, want %s", q.String(), DefaultMemoryRequest)
+	}
+
+	// The configured request is the default and a floor under an image's own.
+	for name, c := range map[string]struct {
+		res  runtime.Resources
+		want string
+	}{
+		"default (2Gi limit)":     {runtime.Resources{}, "2Gi"},
+		"raised limit":            {runtime.Resources{MemoryLimit: "6Gi"}, "3Gi"},
+		"image below the floor":   {runtime.Resources{MemoryRequest: "1Gi", MemoryLimit: "6Gi"}, "3Gi"},
+		"image above the floor":   {runtime.Resources{MemoryRequest: "4Gi", MemoryLimit: "8Gi"}, "4Gi"},
+		"limit below the floor":   {runtime.Resources{MemoryLimit: "2Gi", MemoryRequest: "1Gi"}, "2Gi"},
+		"small limit, no request": {runtime.Resources{MemoryLimit: "256Mi"}, "256Mi"},
+	} {
+		got := d.resourcesFor(c.res).Requests[corev1.ResourceMemory]
+		if got.Cmp(resource.MustParse(c.want)) != 0 {
+			t.Errorf("%s: memory request = %s, want %s", name, got.String(), c.want)
+		}
+	}
+}
+
+// TestNewRefusesBadPlacement: a malformed affinity term, or a bad quantity refuses New, so the API will not start.
+func TestNewRefusesBadPlacement(t *testing.T) {
+	for name, mut := range map[string]func(*Options){
+		"unknown operator":   func(o *Options) { o.PreferredNodes = "class Sideways laptop" },
+		"In without values":  func(o *Options) { o.PreferredNodes = "class In" },
+		"Exists with values": func(o *Options) { o.PreferredNodes = "class Exists laptop" },
+		"bad key":            func(o *Options) { o.PreferredNodes = "not a key NotIn laptop" },
+		"bad value":          func(o *Options) { o.PreferredNodes = "class NotIn lap top!" },
+		"one word":           func(o *Options) { o.PreferredNodes = "class" },
+		"bad quantity":       func(o *Options) { o.MemoryRequest = "lots" },
+		"zero quantity":      func(o *Options) { o.MemoryRequest = "0" },
+	} {
+		o := Options{Client: fake.NewClientset(), Namespace: ns, ImageRepo: repo, Hub: hub()}
+		mut(&o)
+		if _, err := New(o); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	a, err := ParsePreferredNodes("a NotIn x,y; b Exists ;")
+	if err != nil || len(a.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) != 2 {
+		t.Errorf("two terms = %+v, %v", a, err)
+	}
+}
