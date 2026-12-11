@@ -63,6 +63,118 @@ Updating a pinned action means looking up the new tag's SHA
 (`git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>`) and
 changing both the SHA and the comment.
 
+## CI images and their mirrors (IMM-3210)
+
+Docker Hub outages (HTTP 500 from `registry-1.docker.io`, then `auth.docker.io`
+timeouts) failed the database jobs of PR #173 three times on 2026-12-11. Owner
+decision (2026-12-11): the PR checks pull their Docker Hub images from **GHCR**,
+and Woodpecker from **the cluster registry**.
+
+**The list.** `ci/mirror-images.txt` holds every Docker Hub image CI pulls, one
+per line:
+
+```
+<Docker Hub source>:<tag>  <source digest>  <mirror repository>
+docker.io/library/postgres:18.6-alpine sha256:9ba5... ghcr.io/andrewmyhre/ci-mirror/postgres
+```
+
+The mirror is `<mirror repository>:<tag>`, copied from `<source>@<digest>` (not
+the moving tag) with `crane copy`, which keeps the manifest bytes, so the
+mirror's digest is the source digest. CI names it as
+`<mirror repository>:<tag>@<digest>`.
+
+| Mirror prefix | Used by | Images | Filled by |
+|---|---|---|---|
+| `ghcr.io/andrewmyhre/ci-mirror/` (public packages, anonymous pull) | `pr.yml`, `scripts/ci-actions-services.sh`, the kind node image of `chart-install` | postgres, redis, kindest-node | `.github/workflows/ci-mirror.yml` |
+| `registry.registry.svc.cluster.local:5000/ci-mirror/` (plain HTTP) | `.woodpecker.yml` step images | golang, node, buildkit, plugin-git | Woodpecker step `mirror-ci-images` |
+
+Until the mirrors exist, CI still pulls from Docker Hub: the references switch
+in a second change (branch `feat/imm-3210-switch`), merged after the first
+`ci-mirror` run and the one-time steps below.
+
+GitHub-hosted runners cannot reach the cluster registry (LAN only, plain
+HTTP), hence two mirrors. The cluster name is the one the nodes' containerd
+already maps to the registry NodePort over HTTP (the homelab `k8s_node` role's
+`registry_aliases`), so the kubelet pulls it with no credential and the public
+repo names no LAN address.
+
+**Both mirrors** run `scripts/ci-mirror-images.sh <mirror prefix>`, which copies
+the lines under that prefix, reads each mirror's digest back and fails on a
+mismatch. A failed copy or digest read is reported and the script goes on to
+the next image, then exits non-zero once the whole list has been tried. It
+also prints a note when a Docker Hub tag has moved past the pinned
+digest; it never follows a tag.
+
+- `ci-mirror.yml` (GitHub): `workflow_dispatch`, weekly (Monday 05:23 UTC) and a
+  push to `main` that changes the list, the script or the workflow. Never on a
+  pull request. Its one job has `contents: read` and `packages: write` (the
+  built-in token, no secret), runs only in `andrewmyhre`'s repository, installs
+  crane with `go install` (checksummed by the Go module mirror) and logs in to
+  GHCR with the job token. `TestCIMirrorWorkflowSecurity` pins this and
+  `TestCIWorkflowSet` pins that pr.yml and ci-mirror.yml are the only workflows.
+- `mirror-ci-images` (Woodpecker): runs on a push to `main` that changes the
+  list or the script (`path:` filter), beside the other steps
+  (`depends_on: []`); nothing waits for it, so it does not change what
+  `publish-charts` publishes. It has `failure: ignore`: a failed mirror (Docker
+  Hub down, say) shows as failed but blocks nothing, so the later stages,
+  `build-harness-cli` and `publish-charts` included, still run. It
+  builds crane into `ci-cache` once, as `publish-charts` does helm, and pushes
+  with `--insecure` (plain HTTP, no credential). It cannot run on a manual
+  event, because the manual pipeline is the prod gate (`bump-prod-pins`).
+  **Bootstrap:** its own image is `docker.io/library/golang:1.26@<digest>`
+  straight from Docker Hub, never the mirror it fills, so the first run on an
+  empty registry works; the node keeps that image cached after the first pull.
+
+`ci_mirror_test.go` checks the list's format and that no CI file
+(`.woodpecker.yml`, `.github/workflows/*`, `scripts/ci-*.sh`, by `image:`,
+`node_image:` and `docker run`) pulls a Docker Hub image the list does not
+mirror, or a mirror reference that is not `<mirror>:<tag>@<digest>` of a line.
+
+**Adding or bumping an image** is two merges, because a reference to a mirror
+that does not exist yet fails CI:
+
+1. Add the line (for a bump, a second line with the new tag and digest; keep
+   the old one). Find the digest with `crane digest docker.io/<path>:<tag>`
+   (or the `Docker-Content-Digest` header of the registry API). Merge to main:
+   `ci-mirror.yml` and `mirror-ci-images` copy it. For a GHCR image, run
+   `ci-mirror` by hand if the push run was skipped.
+2. Switch the reference in pr.yml, the script or .woodpecker.yml to
+   `<mirror>:<tag>@<digest>` and drop the old line.
+
+**One-time steps (owner)**
+
+1. **GHCR package visibility.** A package pushed by a workflow in a personal
+   account starts private, and there is no API to change a package's
+   visibility, so after the first `ci-mirror` run: github.com, your profile,
+   Packages, each of `ci-mirror/postgres`, `ci-mirror/redis` and
+   `ci-mirror/kindest-node`, Package settings, Change visibility, Public. Then
+   check an anonymous pull: `docker logout ghcr.io; docker pull
+   ghcr.io/andrewmyhre/ci-mirror/redis:8.10-alpine`. A package created by
+   this repository's workflow is linked to it with write access; if a later
+   run gets `403`, add the repository under Package settings, Manage Actions
+   access, with the Write role. Do the same for any image added later.
+2. **Seed the cluster registry.** `mirror-ci-images` runs when a push to main
+   changes the list or the script, so the merge that adds the list seeds it.
+   A failed run is ignored by the pipeline, so check its log. If it failed or
+   the registry was wiped, push any change to the list (a comment is
+   enough). By hand from a host that reaches the registry, the same works
+   with `sh scripts/ci-mirror-images.sh
+   registry.registry.svc.cluster.local:5000/ci-mirror/ --insecure` (crane
+   on PATH). Check with
+   `curl http://registry.registry.svc.cluster.local:5000/v2/ci-mirror/golang/tags/list`.
+3. **The Woodpecker clone image stays on Docker Hub.** Woodpecker passes the
+   repository's credentials only to trusted clone plugins
+   (`WOODPECKER_PLUGINS_TRUSTED_CLONE`, whose default names Docker Hub's
+   `plugin-git`; unverified on this server), so the clone keeps
+   `docker.io/woodpeckerci/plugin-git:2.12.1` until the server setting names the
+   mirror too (homelab Woodpecker values). The mirror is filled now so that
+   switch is a one-line change.
+
+Not mirrored yet: the Dockerfile base images under `deploy/` (`golang`, `node`,
+`busybox`, `nginx-unprivileged`), which the shared buildkitd pulls during the
+`build-*` steps, and the `deploy/test-services` images, which the cluster
+pulls when they are deployed.
+
 ## Publish-time checklist (owner)
 
 Do these before, or at the moment of, making the repo public. Items 1 to 4 are

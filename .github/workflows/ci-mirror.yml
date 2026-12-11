@@ -1,0 +1,59 @@
+# IMM-3210: copies the Docker Hub images the PR checks pull to public GHCR
+# packages under ghcr.io/andrewmyhre/ci-mirror/, so a Docker Hub outage cannot
+# fail the PR checks (.github/workflows/pr.yml). The images and digests are in
+# ci/mirror-images.txt; scripts/ci-mirror-images.sh does the copy and checks
+# each digest. docs/ci-fork-prs.md, "CI images and their mirrors", says how to
+# add or bump an image and the one-time step that makes a new package public.
+#
+# This is the only workflow with a write token, so it never runs on a pull
+# request: manual, weekly and on a push to main that changes the list.
+# TestCIMirrorWorkflowSecurity (ci_mirror_test.go) pins that, the minimal
+# permissions, the SHA-pinned actions and the owner gate (a fork never runs it).
+name: ci-mirror
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - ci/mirror-images.txt
+      - scripts/ci-mirror-images.sh
+      - .github/workflows/ci-mirror.yml
+
+permissions: {}
+
+concurrency:
+  group: ci-mirror
+  cancel-in-progress: false
+
+jobs:
+
+  ghcr:
+    name: ghcr
+    if: github.repository_owner == 'andrewmyhre'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install crane
+        run: |
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GHCR_USER" --password-stdin
+      - name: Mirror
+        run: sh scripts/ci-mirror-images.sh ghcr.io/andrewmyhre/ci-mirror/
