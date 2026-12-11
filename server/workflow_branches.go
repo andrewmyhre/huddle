@@ -911,7 +911,7 @@ func (w *runWalk) releaseFirst(ctx context.Context, b *runBranch, winner *runBra
 	}
 	if late {
 		out := w.joinOutput(ctx, sp.children, winner)
-		if _, err := w.e.q.SetWorkflowJoinOutput(context.WithoutCancel(ctx), sqlc.SetWorkflowJoinOutputParams{ID: x.ID, Output: out}); err != nil {
+		if _, err := w.e.q.SetWorkflowJoinOutput(context.WithoutCancel(ctx), sqlc.SetWorkflowJoinOutputParams{ID: x.ID, RunID: w.run.ID, Output: out}); err != nil {
 			w.e.log.Warn("workflow run: store a first join's output again failed", zap.String("run", uuidString(w.run.ID)), zap.Error(err))
 		} else {
 			x.Output = out

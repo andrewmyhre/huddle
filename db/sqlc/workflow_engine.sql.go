@@ -770,18 +770,20 @@ func (q *Queries) MarkWorkflowRunWaiting(ctx context.Context, id pgtype.UUID) (i
 
 const setWorkflowJoinOutput = `-- name: SetWorkflowJoinOutput :execrows
 UPDATE workflow_run_steps SET output = $1::jsonb
-WHERE id = $2 AND step_kind = 'join'
+WHERE id = $2 AND run_id = $3 AND step_kind = 'join' AND status = 'finished'
 `
 
 type SetWorkflowJoinOutputParams struct {
 	Output []byte
 	ID     pgtype.UUID
+	RunID  pgtype.UUID
 }
 
 // IMM-3193: rewrites a first join's output when a branch it cancelled had
 // ended on its own as the cancel came, so the join lists what the row says.
+// Only the run's own finished join row, as insertSettled stored it.
 func (q *Queries) SetWorkflowJoinOutput(ctx context.Context, arg SetWorkflowJoinOutputParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setWorkflowJoinOutput, arg.Output, arg.ID)
+	result, err := q.db.Exec(ctx, setWorkflowJoinOutput, arg.Output, arg.ID, arg.RunID)
 	if err != nil {
 		return 0, err
 	}

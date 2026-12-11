@@ -207,13 +207,13 @@ func (m *memEngineStore) ListChildWorkflowRunsOfStep(_ context.Context, exec pgt
 	return out, nil
 }
 
-// SetWorkflowJoinOutput rewrites a join's output (IMM-3193).
+// SetWorkflowJoinOutput rewrites a finished join's output in its own run (IMM-3193).
 func (m *memEngineStore) SetWorkflowJoinOutput(_ context.Context, a sqlc.SetWorkflowJoinOutputParams) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for run := range m.steps {
 		for i := range m.steps[run] {
-			if s := &m.steps[run][i]; s.ID == a.ID && s.StepKind == kindJoin {
+			if s := &m.steps[run][i]; run == a.RunID && s.ID == a.ID && s.StepKind == kindJoin && s.Status == RunFinished {
 				s.Output = a.Output
 				return 1, nil
 			}
