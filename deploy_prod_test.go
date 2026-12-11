@@ -105,10 +105,9 @@ var devOnly = []string{"dev-deployer-guard-policy.yaml", "image-digests.yaml"}
 var prodFileValueOverrides = map[string]map[string]string{}
 
 // prodEnvOverrides names the container env vars whose prod value rightly
-// differs from dev's, by variable name, so no other value is touched. Empty apart from IMM-3203 below
-// since 2026-11-19, when egress discovery was turned on in prod to match dev
-// (IMM-2462; the owner applies prod's ClusterRole, ~/huddle-owner script 11).
-// IMM-3203: the huddle-go/env pod label names the install, dev or prod.
+// differs from dev's, by variable name, so no other value is touched. Egress discovery no longer differs (turned on
+// in prod 2026-11-19, IMM-2462). The one override is the huddle-go/env pod
+// label, which names the install (IMM-3203).
 var prodEnvOverrides = map[string]map[string]string{
 	"api.yaml": {"HUDDLE_RUNTIME_KUBERNETES_ENV": "prod"},
 }
