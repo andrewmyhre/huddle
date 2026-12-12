@@ -43,10 +43,10 @@ describe('an output’s condition in the outputs (IMM-3244)', () => {
 		expect(document.activeElement).toBe(box);
 		expect(box.value).toBe('When it is fine');
 		await fireEvent.input(box, { target: { value: '  When it looks good\nto ship  ' } });
-		// Enter adds a line; Ctrl+Enter saves, trimmed as the server stores it.
-		await fireEvent.keyDown(box, { key: 'Enter' });
+		// IMM-3275: Shift+Enter adds a line; Enter saves, trimmed as the server stores it.
+		await fireEvent.keyDown(box, { key: 'Enter', shiftKey: true });
 		expect(onchange).not.toHaveBeenCalled();
-		await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+		await fireEvent.keyDown(box, { key: 'Enter' });
 		expect(last(onchange)[0]).toEqual(named('o1', 'Approved', 'When it looks good\nto ship'));
 		expect(last(onchange)[1]).toEqual(named('o2', 'Rejected', ''));
 

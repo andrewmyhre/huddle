@@ -1,5 +1,5 @@
 import type { CardRun } from './runGraph';
-import { allRows, canRoute, canRouteAny, hasNamedOutcome, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Scope, type StepNode, type Then } from './flow';
+import { allRows, canRoute, canRouteAny, hasNamedOutcome, isGate, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Row, type Scope, type StepNode, type Then } from './flow';
 
 /**
  * IMM-3238: the branches the editor draws, one per outcome, answer or step's own (Any) route whose target is not the
@@ -19,7 +19,7 @@ export interface Branch {
 	stepId: string;
 	/** Null for the step's own (Any) route. */
 	outcomeId: string | null;
-	/** The outcome or answer name it is labelled with; "Any" for the own route beside named outcomes, else empty. */
+	/** The outcome or answer name it is labelled with; "Other" for the own route beside named outcomes, else empty. */
 	label: string;
 	kind: BranchKind;
 	/** The target entry (a step id, or a for-each's row id); null for End. */
@@ -47,6 +47,21 @@ export function thenKind(t: Then | undefined): BranchKind | 'next' {
 }
 
 /**
+ * IMM-3278: whether a row can go on to the next item of its scope by Next, so the line into that item is drawn. A
+ * for-each, a Repeat (its until leaves to Next) and a group always do (a sequential group's last step has no Any route
+ * of its own: planSave links it to the next row). A plain row's step does when its own (Any) route is Next, since the
+ * engine offers Any as an answer and takes a missing or unknown one as Any (chooseAnswer), or when any named output
+ * goes Next. A gate has no Any: only its answers count. So a step whose every route leads to End or elsewhere draws
+ * no line suggesting it goes on.
+ */
+export function fallsThrough(row: Row): boolean {
+	if (row.forEach || row.repeat || row.steps.length !== 1) return true;
+	const step = row.steps[0];
+	if (!isGate(step) && thenKind(step.then) === 'next') return true;
+	return step.outcomes.some((o) => o.label !== null && thenKind(o.then) === 'next');
+}
+
+/**
  * IMM-3238: every drawn branch of the flow, in flow order, lanes assigned. Only routes the editor can set count (canRoute,
  * canRouteAny): a step in a parallel group or a Repeat has none, so nothing is drawn that the model would not save.
  */
@@ -69,7 +84,7 @@ export function branches(flow: Flow): Branch[] {
 				out.push({ key: routeKey(step.id, outcomeId), stepId: step.id, outcomeId, label, kind, target, targetRow: target === null ? null : rows[to].id, scope, from, to, side: kind === 'back' ? 'left' : 'right', lane: 0 });
 			};
 			if (canRoute(flow, step.id)) for (const o of step.outcomes) if (o.label !== null) add(o.id, o.label.trim() || 'Unnamed', o.then);
-			if (canRouteAny(flow, step.id)) add(null, hasNamedOutcome(step) ? 'Any' : '', step.then);
+			if (canRouteAny(flow, step.id)) add(null, hasNamedOutcome(step) ? 'Other' : '', step.then);
 		}
 	}
 	return assignLanes(out);

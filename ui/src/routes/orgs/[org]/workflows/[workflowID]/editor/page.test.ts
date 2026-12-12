@@ -3862,7 +3862,7 @@ describe('workflow editor page: a step’s own route, its Any (IMM-3237 review)'
 		await node('Output Done, goes to the next step');
 		await node('Output Again, ends the run');
 		await node('Other output of Review, goes back to Plan');
-		expect(screen.getByTestId('other-output').textContent).toContain('other');
+		expect(screen.getByTestId('other-output').textContent).toContain('Other');
 	});
 
 	it('keeps a step’s own loop back shown and saved when it is given an outcome', async () => {

@@ -36,12 +36,32 @@ describe('section bands (IMM-3259)', () => {
 		expect(document.body.innerHTML).not.toContain('rgb(');
 	});
 
-	it('draws no band for an unnamed default, and offers to name it', async () => {
+	it('draws no label or band with no sections, and still offers to add one', async () => {
 		const o = ops();
 		setup({ sections: [], sectionOps: o });
 		expect(screen.queryAllByTestId('section-band')).toHaveLength(0);
-		await fireEvent.click(screen.getByRole('button', { name: 'Name this section' }));
-		expect(o.add).toHaveBeenCalledWith('row-a');
+		expect(screen.queryAllByTestId('section-label')).toHaveLength(0);
+		expect(screen.queryByRole('button', { name: 'Name this section' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a section with a new step' }));
+		expect(o.addAtEnd).toHaveBeenCalled();
+	});
+
+	it('draws the rows above the first section as an initial section with an editable label that stays', async () => {
+		const o = ops();
+		const one: SectionDraft[] = [{ key: 's2', name: 'Consolidate', color: 'amber', first: 'c' }];
+		setup({ sections: one, sectionOps: o });
+		expect(screen.getAllByTestId('section-band')).toHaveLength(2);
+		expect(screen.getAllByTestId('section-label').map((l) => l.textContent?.trim())).toEqual(['Section 1', 'Consolidate']);
+		// Renaming it asks for the initial section by its key; it has no delete.
+		await fireEvent.click(screen.getByText('Section 1'));
+		const box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Intro' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(o.rename).toHaveBeenCalledWith('__initial', 'Intro');
+		await fireEvent.click(screen.getByRole('button', { name: /^Colour of section Section 1/ }));
+		expect(screen.queryByRole('button', { name: 'Delete section' })).toBeNull();
+		await fireEvent.click(screen.getByRole('radio', { name: 'Green' }));
+		expect(o.recolor).toHaveBeenCalledWith('__initial', 'green');
 	});
 
 	it('shows the bands but no editing when read-only', () => {
@@ -134,7 +154,6 @@ describe('section bands (IMM-3259)', () => {
 		expect(labelSource).toMatch(/\.swatch::before,\s*\.chip::before \{[^}]*width: var\(--touch, 44px\);\s*height: var\(--touch, 44px\);/);
 		expect(labelSource).toMatch(/\.swatch,\s*\.chip \{\s*position: relative;/);
 		expect(labelSource).toMatch(/@media \(pointer: coarse\) \{\s*\.name\.editable,\s*\.remove \{\s*min-height: var\(--touch, 44px\);/);
-		expect(graphSource).toMatch(/@media \(pointer: coarse\) \{\s*\.name-section \{\s*min-height: var\(--touch, 44px\);\s*min-width: var\(--touch, 44px\);/);
 		// "+ Section" is a .add button: 44px in all pointers.
 		expect(graphSource).toMatch(/\t\.add \{[^}]*min-width: var\(--touch, 44px\);\s*min-height: var\(--touch, 44px\);/);
 		const style = labelSource.slice(labelSource.indexOf('<style>'));

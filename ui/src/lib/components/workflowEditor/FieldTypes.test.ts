@@ -179,10 +179,10 @@ describe('field descriptions (IMM-3245)', () => {
 		let box = screen.getByRole('textbox', { name: 'Description of Risk' });
 		expect(document.activeElement).toBe(box);
 		await fireEvent.input(box, { target: { value: 'How risky it is\nfrom 1 to 5  ' } });
-		// Enter adds a line; Ctrl+Enter saves.
-		await fireEvent.keyDown(box, { key: 'Enter' });
+		// IMM-3275: Shift+Enter adds a line; Enter saves.
+		await fireEvent.keyDown(box, { key: 'Enter', shiftKey: true });
 		expect(onchange).not.toHaveBeenCalled();
-		await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+		await fireEvent.keyDown(box, { key: 'Enter' });
 		expect(fieldsOf(last(onchange))).toEqual([field('a', 'Risk', 'text', { description: 'How risky it is\nfrom 1 to 5' })]);
 		expect(screen.queryByRole('button', { name: 'Describe Risk' })).toBeNull();
 		// A press on it edits it; Escape keeps it.

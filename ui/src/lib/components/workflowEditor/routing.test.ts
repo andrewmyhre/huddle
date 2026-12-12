@@ -154,7 +154,7 @@ describe('fromServer: per-answer links as targets (IMM-3237)', () => {
 			['Approve', 'next'],
 			['Request changes', { loop: 'b' }]
 		]);
-		expect(thenChoices(flow, 'g').map((c) => c.label)).toEqual(['Next', 'End', 'Back to B', 'Back to Sign off']);
+		expect(thenChoices(flow, 'g').map((c) => c.label)).toEqual(['Next', 'Item done', 'Back to B', 'Back to Sign off']);
 		expect(planSave(flow, { steps: all, links }, ids)).toEqual({ ops: [] });
 	});
 

@@ -3,8 +3,7 @@
 	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, typeMark, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
 	import { conditionProblem, MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
 	import { autosize } from './autosize';
-	import { routeKey, thenKind } from './branches';
-	import { BRANCHES, type BranchView } from './branchView.svelte';
+	import { routeKey } from './branches';
 	import OutputNode from './OutputNode.svelte';
 	import { NAMING, type Naming, type Unnamed } from './history';
 
@@ -31,8 +30,9 @@
 	 * the bottom edge, where its connector starts and whose menu picks its target; `stepId` keys its
 	 * route, so FlowGraph draws its branch from the node. The word is Output in the editor (Answer for a gate's), though
 	 * the model still calls them outcomes. With `own`, the step's own (Any) route is a node too: the implicit output's,
-	 * unlabelled, or beside named outputs a subtle "other" node, shown only while it has a target of its own (or once
-	 * "+ Other" asks for it, or in run mode while the last run took it).
+	 * unlabelled, or beside named outputs a subtle "Other" node (IMM-3273): the built-in catch-all for when the agent picks
+	 * none of the named outputs, always there when the step can route its own output, going to Next unless set, and
+	 * not removable.
 	 *
 	 * IMM-3234: with `variables`, each field's toolbar has Make variable, a toggle that promotes the field to a workflow
 	 * variable later steps read as `{{name}}`. A promoted field shows its `{{name}}` beside its type. The toggle is
@@ -43,7 +43,7 @@
 	 * objects have ("3 fields"); pressing it expands them in place under the field, where each is named in place, given a
 	 * type from a small menu and removed, and "+ field" adds one up to the server's 20. A field's description is what
 	 * the agent reads: Describe in its toolbar, or a press on the description shown under it, edits it in place (Enter
-	 * adds a line, Ctrl or Cmd+Enter or leaving saves, Escape cancels), as an input's description is edited.
+	 * or leaving saves, Shift+Enter adds a line, Escape cancels), as an input's description is edited.
 	 *
 	 * IMM-3244: on a prompt step (`mode` outcomes) a named output's condition, the text telling the agent when to pick it,
 	 * shows as a small "if ..." line under its label. A press on it edits it in place, as a description is (emptied, it is
@@ -108,6 +108,7 @@
 	let varRefused: { id: string; text: string } | null = $state(null);
 
 	/** IMM-3230: what an outcome is called here. */
+	const OTHER_HINT = 'Other: when the agent picks none of the named outputs';
 	const noun = $derived(mode === 'answers' ? 'answer' : 'output');
 	/** IMM-3244: whether named outputs show and edit their conditions (a prompt step's only). */
 	const conditions = $derived(mode === 'outcomes');
@@ -115,13 +116,8 @@
 	/** IMM-3250: output nodes, none for a gate's shared fields. */
 	const nodes = $derived(mode !== 'fields');
 	const named = $derived(outcomes.some((o) => o.label !== null));
-	/** IMM-3250: "+ Other" asked for the step's own route beside named outputs, so its node shows while it goes to Next. */
-	let otherAsked = $state(false);
-	const view = getContext<BranchView | undefined>(BRANCHES);
-	/** IMM-3250: in run mode, also while the last run took the own route to Next, so its highlight has a node. */
-	const otherTaken = $derived(stepId !== undefined && !!view?.taken.has(routeKey(stepId, null)));
-	const showOther = $derived(own && named && (thenKind(ownThen) !== 'next' || otherAsked || otherTaken));
-	const canAskOther = $derived(own && named && !showOther && !readonly && !!onthen && (ownThens?.length ?? 0) > 1);
+	/** IMM-3273: "Other" is built in: shown whenever the step has a named output and may route its own (no choices means it may not). */
+	const showOther = $derived(own && named && (ownThens === undefined || ownThens.length > 0));
 	const title = $derived(stepTitle || UNTITLED);
 	/** IMM-3250: a named output's choices: its own when the step may route them, else (unknown) none said. */
 	const choicesOf = (o: Outcome) => (o.label === null ? (own ? ownThens : undefined) : thens);
@@ -189,11 +185,6 @@
 		return () => ro.disconnect();
 	});
 
-	async function askOther() {
-		otherAsked = true;
-		await tick();
-		root?.querySelector<HTMLElement>('[data-testid="other-output"] button')?.focus();
-	}
 	/** IMM-3230: a gate keeps at least one answer, so its last has no remove. */
 	const removable = $derived(mode !== 'answers' || !keepOne || outcomes.filter((o) => o.label !== null).length > 1);
 	/** IMM-3230: the reason the field name being edited is refused, shown under it. */
@@ -438,9 +429,9 @@
 		}
 	}
 
-	/** IMM-3245: in a description Enter adds a line, as in an input's; Ctrl or Cmd with Enter saves, as leaving does. */
+	/** IMM-3275: in a description Enter saves, as leaving does (Ctrl or Cmd with it too); Shift+Enter adds a line. */
 	function descriptionKey(e: KeyboardEvent) {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
 			commit();
 		} else if (e.key === 'Escape') {
@@ -755,10 +746,10 @@
 		{#if nodes && showOther}
 			<!-- IMM-3250: the step's own (Any) route beside named outputs: any other answer, a missing one, or none. One more
 			     column at the end of the row. -->
-			<div class="outcome other" role="group" aria-label="Other output of {title}" data-testid="other-output">
-				<p class="other-label">other</p>
+			<div class="outcome other" role="group" aria-label="Other output of {title}" title={OTHER_HINT} data-testid="other-output">
+				<p class="other-label">Other</p>
 				<div class="node-row" data-testid="output-port">
-					<OutputNode name="Other output of {title}" value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} repeat={repeatOf(null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+					<OutputNode name="Other output of {title}" description={OTHER_HINT} value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} repeat={repeatOf(null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 				</div>
 			</div>
 		{/if}
@@ -770,9 +761,6 @@
 	{#if !readonly && mode !== 'fields'}
 		<div class="ghost-outcome-wrap">
 			<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Add an {noun} to {stepTitle}" onclick={addOutcome}>+ {Noun}</button>
-			{#if canAskOther}
-				<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Route other answers of {title}" title="Where any other answer goes: a missing one, or one not listed" onclick={askOther}>+ Other</button>
-			{/if}
 		</div>
 	{/if}
 </section>
@@ -1352,7 +1340,7 @@
 		background: transparent;
 	}
 
-	/* IMM-3250: + Output (and + Other) hang from the section's bottom edge on the right, clear of the centred node. */
+	/* IMM-3250: + Output hangs from the section's bottom edge on the right, clear of the centred node. */
 	.ghost-outcome-wrap {
 		position: absolute;
 		top: 100%;

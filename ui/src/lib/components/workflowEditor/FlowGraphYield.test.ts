@@ -168,3 +168,41 @@ describe('the call form’s yield (IMM-3228, ADR 0006 3.6)', () => {
 		expect(screen.queryByTestId('call-form-note')).toBeNull();
 	});
 });
+
+describe('the Yield menu item (IMM-3269)', () => {
+	afterEach(cleanup);
+
+	it('is in a body step\'s More actions menu, flips the yield, and is absent at the top level', async () => {
+		const p = setup(flow({ plan: true }));
+		const cards = screen.getAllByTestId('step-card');
+		// The top-level step A has no Yield, in its menu or its toolbar.
+		await fireEvent.click(within(cards[0]).getByRole('button', { name: /More actions/ }));
+		expect(within(cards[0]).queryByTestId('yield-item')).toBeNull();
+		// Plan yields: its menu offers to stop, and clicking sends the flip.
+		const plan = cards.find((c) => within(c).queryByRole('button', { name: 'Yield Plan' }))!;
+		await fireEvent.click(within(plan).getByRole('button', { name: /More actions/ }));
+		const item = within(plan).getByRole('menuitemcheckbox', { name: 'Stop yielding' });
+		expect(item.getAttribute('aria-checked')).toBe('true');
+		await fireEvent.click(item);
+		expect(p.onyield).toHaveBeenLastCalledWith('plan', false);
+		// Check does not yield: its menu offers to yield.
+		const gate = cards.find((c) => within(c).queryByRole('button', { name: 'Yield Check' }))!;
+		await fireEvent.click(within(gate).getByRole('button', { name: /More actions/ }));
+		await fireEvent.click(within(gate).getByRole('menuitemcheckbox', { name: 'Yield' }));
+		expect(p.onyield).toHaveBeenLastCalledWith('gate', true);
+	});
+
+	it('is disabled, saying why, on a step that promotes a variable', async () => {
+		const promoted = flow();
+		const plan = (promoted.rows[1].forEach!.body![0].steps[0]) as StepNode;
+		plan.outcomes = [{ id: 'o1', label: 'Done', fields: [{ id: 'f1', name: 'v', variable: true }] }] as StepNode['outcomes'];
+		const p = setup(promoted);
+		const card = screen.getAllByTestId('step-card').find((c) => within(c).queryByRole('button', { name: 'Yield Plan' }))!;
+		await fireEvent.click(within(card).getByRole('button', { name: /More actions/ }));
+		const item = within(card).getByRole('menuitemcheckbox', { name: 'Yield' });
+		expect(item.getAttribute('aria-disabled')).toBe('true');
+		expect(item.getAttribute('title')).toMatch(/promotes a variable/);
+		await fireEvent.click(item);
+		expect(p.onyield).not.toHaveBeenCalled();
+	});
+});

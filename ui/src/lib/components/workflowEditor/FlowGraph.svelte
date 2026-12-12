@@ -39,9 +39,10 @@
 	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import SectionLabel from './SectionLabel.svelte';
-	import { bandAt, bandsOf, MAX_SECTIONS, type SectionDraft, type SectionOps } from './sections';
-	import { branches as branchesOf, parseRoute, takenRoutes, type Branch } from './branches';
+	import { bandAt, bandsOf, INITIAL_KEY, MAX_SECTIONS, shownBands, type SectionDraft, type SectionOps } from './sections';
+	import { branches as branchesOf, fallsThrough, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
+	import { edgeSpeed, scrollParent, visibleSpan } from './autoscroll';
 	import { connectKey, connectThen, goesTo, type ConnectResult, type ConnectTarget } from './connect';
 	import { rowKey, sectionKey, stepKey } from './search';
 	import {
@@ -77,6 +78,7 @@
 		type Row,
 		type RowChange,
 		type Scope,
+		scopeOfStep,
 		type StepChange,
 		type StepNode,
 		type WaitFor
@@ -270,6 +272,8 @@
 
 	const LANE = 10;
 	const ROOM = 12;
+	/** IMM-3276: how far above a for-each exit pip a lane's last run is, clear of the frame border the pip sits on. */
+	const EXIT_ABOVE = 8;
 	/** IMM-3250: how far below a card (or a row, from the middle of a group) its first exit runs is 2 of these, clear of
 	 * the next-step merge one step down. */
 	const EXIT = 6;
@@ -307,7 +311,16 @@
 		}
 		return out;
 	});
-	const lanePad = (n: number | undefined, label = 0) => (n ? `${ROOM + n * LANE + label}px` : undefined);
+	const lanePadPx = (n: number | undefined, label = 0) => (n ? ROOM + n * LANE + label : 0);
+	const lanePad = (n: number | undefined, label = 0) => (n ? `${lanePadPx(n, label)}px` : undefined);
+	/**
+	 * IMM-3276: how far a body's content is off its for-each frame's centre (px, positive: to the right), because `.body`
+	 * pads each side by its lanes' room. The for-each's exit pip is moved back by it, onto the frame's centre line.
+	 */
+	const bodyShift = (scope: string) => {
+		const l = bodyLanes.get(scope);
+		return (lanePadPx(l?.left, l?.leftLabel) - lanePadPx(l?.right, l?.rightLabel)) / 2;
+	};
 	/** IMM-3251: a label's width, estimated (a text-s character is under LABEL_CHAR px), so its scope's lanes clear it. */
 	const LABEL_CHAR = 7.5;
 	/** IMM-3251: the room between a row's edge and its labels, and between a label and the lanes past it. */
@@ -462,18 +475,21 @@
 			const frameEl = b.scope === null ? undefined : rowEls.find((el) => el.dataset.rowId === b.scope);
 			const frame = frameEl ? rel(frameEl) : undefined;
 			// IMM-3251: into End's side at its middle (a scope's Ends meet there on their shared lane), else into the row.
-			const ty = b.kind === 'end' ? (t.top + t.bottom) / 2 : Math.min(Math.min(t.top + 20, (t.top + t.bottom) / 2) + (entry.get(b.key) ?? 0) * ENTRY, t.bottom - 4);
+			// IMM-3276: a body's exit pip sits on its frame's border, so a lane does not run along the border to it: its last run
+			// is above the pip (EXIT_ABOVE), then it drops into the pip's top, with an arrowhead.
+			const exit = b.kind === 'end' && b.scope !== null;
+			const ty = exit ? Math.max(y, t.top - EXIT_ABOVE) : b.kind === 'end' ? (t.top + t.bottom) / 2 : Math.min(Math.min(t.top + 20, (t.top + t.bottom) / 2) + (entry.get(b.key) ?? 0) * ENTRY, t.bottom - 4);
 			const label = reach.get(sideKey(b));
 			if (right) {
 				const lane = Math.max(...boxes.map((x) => x.right), label === undefined ? -Infinity : label + LABEL_GAP) + ROOM + b.lane * LANE;
 				if (base.width > 0 && lane > base.width - 2) fits = false;
 				if (frame && lane > frame.right - 2) fits = false;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: within ? r.right - LABEL_GAP : r.right + LABEL_GAP, ly: y - 3, anchor: within ? 'end' : 'start' });
+				out.push({ b, line: exit ? `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${mid(t)}V${t.top}` : `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: exit ? `M${mid(t)} ${t.top}l-4 -7h8z` : `M${t.right} ${ty}l7 -4v8z`, lx: within ? r.right - LABEL_GAP : r.right + LABEL_GAP, ly: y - 3, anchor: within ? 'end' : 'start' });
 			} else {
 				const lane = Math.min(...boxes.map((x) => x.left), label === undefined ? Infinity : label - LABEL_GAP) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
 				if (frame && lane < frame.left + 2) fits = false;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: within ? r.left + LABEL_GAP : r.left - LABEL_GAP, ly: y - 3, anchor: within ? 'start' : 'end' });
+				out.push({ b, line: exit ? `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${mid(t)}V${t.top}` : `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: exit ? `M${mid(t)} ${t.top}l-4 -7h8z` : `M${t.left} ${ty}l-7 -4v8z`, lx: within ? r.left + LABEL_GAP : r.left - LABEL_GAP, ly: y - 3, anchor: within ? 'start' : 'end' });
 			}
 		}
 		cramped = !fits;
@@ -539,6 +555,7 @@
 		if (list) ro.observe(list);
 		watchRows();
 		return () => {
+			cancelAutoScroll();
 			ro?.disconnect();
 			ro = undefined;
 			watched.clear();
@@ -573,7 +590,9 @@
 
 	/** IMM-3259: the sections placed on the rows shown, and each band's top and height as measured (from its boundary line). */
 	const bands = $derived(bandsOf(shown, sections));
-	const bandStarts = $derived(new Set(bands.map((b) => b.rowId)));
+	/** IMM-3268: the bands as drawn: with any section, the rows above the first are an initial section with a label. */
+	const labelled = $derived(shownBands(shown, sections));
+	const bandStarts = $derived(new Set(labelled.map((b) => b.rowId)));
 	let bandBoxes = $state<Record<string, { top: number; height: number }>>({});
 
 	/**
@@ -585,7 +604,7 @@
 		if (!wrap) return;
 		const base = wrap.getBoundingClientRect().top;
 		const els = [...wrap.querySelectorAll<HTMLElement>('[data-row-id]')];
-		const starts = bands.map((b) => {
+		const starts = labelled.map((b) => {
 			const el = els.find((e) => e.dataset.rowId === b.rowId);
 			if (!el) return 0;
 			const prev = el.previousElementSibling?.getBoundingClientRect();
@@ -594,13 +613,13 @@
 		});
 		const end = wrap.getBoundingClientRect().height;
 		const next: Record<string, { top: number; height: number }> = {};
-		bands.forEach((b, i) => (next[b.section.key] = { top: starts[i], height: Math.max(0, (starts[i + 1] ?? end) - starts[i]) }));
+		labelled.forEach((b, i) => (next[b.section.key] = { top: starts[i], height: Math.max(0, (starts[i + 1] ?? end) - starts[i]) }));
 		if (JSON.stringify(next) !== JSON.stringify(bandBoxes)) bandBoxes = next;
 	}
 
 	$effect(() => {
 		void shown;
-		void bands;
+		void labelled;
 		void phone;
 		let live = true;
 		tick().then(() => {
@@ -857,6 +876,7 @@
 	}
 
 	function stopConnect() {
+		cancelAutoScroll();
 		pointerId = null;
 		connectPress = null;
 		connecting = null;
@@ -904,10 +924,49 @@
 		connecting.to = { x: e.clientX - base.left, y: e.clientY - base.top };
 		connecting.px = e.clientX;
 		connecting.py = e.clientY;
-		const t = connectTargetOf(under(e));
+		overTarget(connectTargetOf(under(e)));
+		wantAutoScroll();
+		return true;
+	}
+
+	/** IMM-3251: the target under the pointer, as the connect state holds it. */
+	function overTarget(t: ConnectTarget | null) {
+		if (!connecting) return;
 		const key = t ? connectKey(t) : null;
 		if (key !== (connecting.over?.key ?? null)) connecting.over = t ? { key: key!, result: resultOf(connecting, t) } : null;
-		return true;
+	}
+
+	/**
+	 * IMM-3272: while a connector is dragged, the pointer near the top or bottom of the graph's scroll box scrolls it, a
+	 * frame at a time, faster nearer the edge. The pointer does not move while it scrolls, so each frame also works out
+	 * the line's end and the target under the pointer again.
+	 */
+	let scrollFrame = 0;
+
+	function cancelAutoScroll() {
+		if (scrollFrame) cancelAnimationFrame(scrollFrame);
+		scrollFrame = 0;
+	}
+
+	function scrollSpeed(): number {
+		if (connecting?.mode !== 'drag' || !wrap) return 0;
+		const { top, bottom } = visibleSpan(scrollParent(wrap));
+		return edgeSpeed(connecting.py, top, bottom);
+	}
+
+	function wantAutoScroll() {
+		if (!scrollFrame && scrollSpeed() !== 0) scrollFrame = requestAnimationFrame(autoScrollStep);
+	}
+
+	function autoScrollStep() {
+		scrollFrame = 0;
+		const speed = scrollSpeed();
+		if (speed === 0 || !connecting || !wrap) return;
+		scrollParent(wrap).scrollTop += speed;
+		const base = wrap.getBoundingClientRect();
+		connecting.to = { x: connecting.px - base.left, y: connecting.py - base.top };
+		if (typeof document.elementFromPoint === 'function') overTarget(connectTargetOf(document.elementFromPoint(connecting.px, connecting.py)));
+		scrollFrame = requestAnimationFrame(autoScrollStep);
 	}
 
 	/** IMM-3251: the pointer let go (or cancelled) while an output node is pressed or dragged; true when it was one. */
@@ -934,7 +993,7 @@
 		if (!c) return;
 		const t = connectTargetOf(el);
 		if (!t) {
-			c.problem = 'Tap a highlighted step or End, or Cancel.';
+			c.problem = `Tap a highlighted step or ${scopeOfStep(flow, c.stepId) === null ? 'End' : 'Item done'}, or Cancel.`;
 			return;
 		}
 		const r = connectThen(flow, c.stepId, t);
@@ -986,10 +1045,10 @@
 	{/if}
 {/snippet}
 
-{#snippet adds(scope: Scope, name?: string, after?: string)}
+{#snippet adds(scope: Scope, name: string | undefined, after: Row | undefined)}
 	<!-- IMM-3224: the add button of a scope; in a body it names it, so each reads apart. IMM-3252: one '+', adding a
 	     regular step; its type selector makes it a gate or a Workflow step. -->
-	<li class="add-item" style:--room-above={roomAbove(after)} data-scope-box={scope ?? ''}>
+	<li class="add-item" class:no-entry={!!after && !fallsThrough(after)} style:--room-above={roomAbove(after?.id)} data-scope-box={scope ?? ''}>
 		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : 'Add a step'} title="Add a step" onclick={() => onadd(scope)}>
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
 		</button>
@@ -1000,11 +1059,16 @@
 	</li>
 {/snippet}
 
-{#snippet endNode(scope: Scope, after?: string)}
+{#snippet endNode(scope: Scope, after: Row | undefined)}
 	<!-- IMM-3251: where the scope's run (in a body, the item) ends, drawn like Start; outputs that end connect to it. -->
 	{@const key = connectKey({ end: scope })}
-	<li class="end-item" data-testid="flow-end" data-scope-box={scope ?? ''} style:--room-above={readonly ? roomAbove(after) : undefined}>
-		<div class="start end" data-end={scope ?? ''} class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}>End</div>
+	<li class="end-item" class:exit={scope !== null} class:no-entry={!!after && !fallsThrough(after)} data-testid="flow-end" data-scope-box={scope ?? ''} style:--room-above={readonly ? roomAbove(after?.id) : undefined} style:--exit-shift={scope === null ? undefined : `${bodyShift(scope)}px`}>
+		{#if scope === null}
+			<div class="start end" data-end="" class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}>End</div>
+		{:else}
+			<!-- IMM-3276: a body's end is the for-each's exit, a pip centred on the frame's bottom border, on the line that goes on below. -->
+			<div class="start end exit" role="img" aria-label="Item done: on to the next item, then after the loop" title="Item done: on to the next item, then after the loop" data-end={scope} class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}></div>
+		{/if}
 	</li>
 {/snippet}
 
@@ -1029,6 +1093,7 @@
 			class:repeat={!!rp}
 			class:parallel={group && mode === 'parallel'}
 			class:sequential={(group && mode === 'sequential') || !!rp}
+			class:no-entry={i > 0 && !fallsThrough(rows[i - 1])}
 			data-row-id={row.id}
 			data-scope={scope ?? undefined}
 			style:--room-above={scope === null && bandStarts.has(row.id) ? `max(3.5rem, ${roomAbove(rows[i - 1]?.id) ?? '0px'})` : roomAbove(rows[i - 1]?.id)}
@@ -1137,8 +1202,8 @@
 								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} onunyield={!readonly && onunyieldcall ? () => onunyieldcall(row.id) : undefined} run={call ? { index: call.index, status: call.status, href: call.runID ? run?.runHref?.(call.runID) : undefined } : undefined} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
 							</li>
 						{/if}
-						{#if !readonly}{@render adds(row.id, fe.name, body.at(-1)?.id)}{/if}
-						{@render endNode(row.id, body.at(-1)?.id)}
+						{#if !readonly}{@render adds(row.id, fe.name, body.at(-1))}{/if}
+						{@render endNode(row.id, body.at(-1))}
 					</ol>
 				</div>
 			{/if}
@@ -1225,12 +1290,12 @@
 <div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined} data-run-shown={run ? '' : undefined}>
 	<!-- IMM-3259: the sections: a full-width band behind the rows from its boundary line to the next one, and its name over them. -->
 	<div class="bands" aria-hidden="true">
-		{#each bands as b (b.section.key)}
+		{#each labelled as b (b.section.key)}
 			<div class="band" data-testid="section-band" data-color={b.section.color} style:--tone="var(--tone-{b.section.color})" style:top="{bandBoxes[b.section.key]?.top ?? 0}px" style:height="{bandBoxes[b.section.key]?.height ?? 0}px"></div>
 		{/each}
 	</div>
 	<div class="band-labels">
-		{#each bands as b (b.section.key)}
+		{#each labelled as b (b.section.key)}
 			<div class="band-label" style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px" data-search={searchMark(sectionKey(b.section.key), false)} data-search-key={search ? sectionKey(b.section.key) : undefined}>
 				<SectionLabel
 					section={b.section}
@@ -1238,23 +1303,19 @@
 					autofocus={sectionFocus === b.section.key}
 					onrename={(name) => sectionOps?.rename(b.section.key, name)}
 					onrecolor={(color) => sectionOps?.recolor(b.section.key, color)}
+					removable={b.section.key !== INITIAL_KEY}
 					onremove={() => sectionOps?.remove(b.section.key)}
 				/>
 			</div>
 		{/each}
-		{#if sectionOps && !readonly && !run && sections.length === 0 && shown.rows.length > 0}
-			<div class="band-label name-this">
-				<button type="button" class="name-section" onclick={() => sectionOps.add(shown.rows[0].id)}>Name this section</button>
-			</div>
-		{/if}
 	</div>
 	<ol class="flow" class:dragging={drag !== null} class:connecting={connecting !== null} aria-label="Workflow steps" bind:this={list}>
 		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
 			<div class="start">Start</div>
 		</li>
 		{@render rowItems(shown.rows, null, 0)}
-		{#if !readonly}{@render adds(null, undefined, shown.rows.at(-1)?.id)}{/if}
-		{@render endNode(null, shown.rows.at(-1)?.id)}
+		{#if !readonly}{@render adds(null, undefined, shown.rows.at(-1))}{/if}
+		{@render endNode(null, shown.rows.at(-1))}
 	</ol>
 	{#if drawn.length > 0}
 		<!-- IMM-3238: the branches; decorative, since each output node says the same to a keyboard and a screen reader (IMM-3250). -->
@@ -1360,42 +1421,13 @@
 		pointer-events: none;
 	}
 
-	.band-label :global(.label),
-	.name-section {
+	.band-label :global(.label) {
 		pointer-events: auto;
-	}
-
-	.band-label.name-this {
-		top: 0.5rem;
-	}
-
-	.name-section {
-		padding: 0.1rem 0.3125rem;
-		border: 1px dashed var(--border);
-		border-radius: var(--radius-xs);
-		background: none;
-		color: var(--ink-dim);
-		font: inherit;
-		font-size: var(--text-s);
-		cursor: pointer;
-		opacity: 0.8;
-	}
-
-	.name-section:hover,
-	.name-section:focus-visible {
-		opacity: 1;
 	}
 
 	.add.add-section {
 		padding: 0 0.6875rem;
 		font-size: var(--text-s);
-	}
-
-	@media (pointer: coarse) {
-		.name-section {
-			min-height: var(--touch, 44px);
-			min-width: var(--touch, 44px);
-		}
 	}
 
 	.branches {
@@ -2084,6 +2116,12 @@
 		white-space: nowrap;
 	}
 
+	/* IMM-3276: a for-each's exit pip sits where this rule would, centred on the bottom border, so the rule hangs just
+	   below the frame, beside the line that goes on (clear of the pip and of the lanes inside the frame). */
+	.row.foreach > .join-label {
+		transform: translate(0.5rem, calc(100% + 0.25rem));
+	}
+
 	/* Parallel: every step hangs from the top edge (fork) and drops to the bottom edge (join). */
 	.row.parallel {
 		align-items: stretch;
@@ -2192,6 +2230,15 @@
 		top: -7.5px;
 	}
 
+	/* IMM-3278: the item above never goes on by Next (its outputs all lead elsewhere): no line into this one. */
+	.row.no-entry::before,
+	.row.no-entry::after,
+	.add-item.no-entry::before,
+	.end-item.no-entry::before,
+	.end-item.no-entry::after {
+		content: none;
+	}
+
 	.start {
 		box-sizing: border-box;
 		min-width: 6rem;
@@ -2207,6 +2254,57 @@
 	/* IMM-3251: End, drawn like Start in a quieter tone. */
 	.start.end {
 		--wf-start: var(--wf-end, var(--ink-dim));
+	}
+
+	/*
+	 * IMM-3276: a for-each's exit: a small pip centred on the frame's bottom border, where the flow goes on below the loop.
+	 * The end item is laid out there, not transformed, so its line (::before) runs all the way to the pip. The frame's
+	 * padding-bottom (--group-pad + 0.75rem) lies between the body's end and the border's inner edge, and the border's
+	 * centre is half its width (0.75px) further; the pip's centre must be on that, so the item's bottom is half the pip
+	 * (--exit-size / 2) past it. A negative margin-bottom of all three pulls the item's bottom there, and the frame, which
+	 * is as tall as its body plus that padding, ends on it.
+	 */
+	.end-item.exit {
+		--exit-size: 0.875rem;
+		margin-bottom: calc(-1 * (var(--group-pad) + 0.75rem + 0.75px + var(--exit-size) / 2));
+	}
+
+	/* Its line ends at the pip's top, which is the item's top, with no arrowhead: the flow goes on, this is a pass-through.
+	   The body is padded by its lanes' room, so the pip moves back by half the difference to the frame's centre
+	   (--exit-shift), and this elbow joins the line from the body's centre (::before) to it along the pip's top. */
+	.end-item.exit:not(.no-entry)::after {
+		content: '';
+		top: -1px;
+		left: min(50%, calc(50% - var(--exit-shift, 0px)));
+		width: max(var(--exit-shift, 0px), calc(-1 * var(--exit-shift, 0px)));
+		height: 0;
+		border: 0;
+		border-top: 2px solid var(--line);
+		transform: none;
+	}
+
+	.start.end.exit {
+		position: relative;
+		min-width: 0;
+		width: var(--exit-size);
+		height: var(--exit-size);
+		padding: 0;
+		border-radius: 50%;
+		background: var(--page);
+		transform: translateX(calc(-1 * var(--exit-shift, 0px)));
+	}
+
+	/* A hit area of at least 24px for connecting to it and tapping it, 44px for a finger; its look is the pip's. */
+	.start.end.exit::before {
+		content: '';
+		position: absolute;
+		inset: calc(-0.5rem - 1.5px);
+	}
+
+	@media (pointer: coarse) {
+		.start.end.exit::before {
+			inset: calc((44px - var(--exit-size) + 3px) / -2);
+		}
 	}
 
 	/* IMM-3251 (run mode): the latest run ended here. */

@@ -58,10 +58,12 @@ describe('overviewOf (IMM-3260)', () => {
 		expect(o.bands[0].y + o.bands[0].h).toBeCloseTo(o.bands[1].y);
 		expect(o.bands[1].y + o.bands[1].h).toBeCloseTo(o.height);
 		expect(o.width).toBe(OVERVIEW_WIDTH);
+		// A first section below the top leaves the rows above it as the initial section, drawn like the graph's.
 		const late = overviewOf(flow, [sections[1]]);
-		expect(late.bands).toHaveLength(1);
+		expect(late.bands.map((b) => b.key)).toEqual(['__initial', 's2']);
 		expect(late.bands[0].y).toBe(0);
-		expect(late.bands[0].h).toBeCloseTo(late.height);
+		expect(late.bands[1].y + late.bands[1].h).toBeCloseTo(late.height);
+		expect(overviewOf(flow, []).bands).toEqual([]);
 	});
 
 	it('marks gates and draws an empty flow as nothing', () => {

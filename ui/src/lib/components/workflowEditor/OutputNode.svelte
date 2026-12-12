@@ -31,6 +31,7 @@
 		readonly = false,
 		route,
 		subtle = false,
+		description,
 		repeat,
 		onthen
 	}: {
@@ -45,6 +46,8 @@
 		route?: string;
 		/** The step's own route beside named outputs, drawn quieter. */
 		subtle?: boolean;
+		/** IMM-3273: what it is for, as an accessible description. */
+		description?: string;
 		/** IMM-3250: on a Repeat's last step, the route the Repeat gives it: back to its first step (id and words), or out. */
 		repeat?: { back: string; name: string } | 'leave';
 		onthen?: (then: Then) => void;
@@ -57,8 +60,8 @@
 	const editable = $derived(!repeat && !readonly && !!onthen && !!choices && choices.length > 1);
 	const choice = $derived(choices?.find((c) => c.value === current));
 	/** Where it goes, in words: the target's name, "the next step", or End. */
-	const target = $derived(repeat === 'leave' ? 'leaves the Repeat' : repeat ? repeat.name : kind === 'next' ? 'the next step' : kind === 'end' ? 'End' : (choice?.name ?? choice?.label ?? ''));
-	const goes = $derived(repeat === 'leave' ? 'leaves the Repeat' : repeat ? `goes back to ${repeat.name}` : choices === undefined ? '' : kind === 'next' ? 'goes to the next step' : kind === 'end' ? 'ends the run' : kind === 'back' ? `goes back to ${target}` : `goes to ${target}`);
+	const target = $derived(repeat === 'leave' ? 'leaves the Repeat' : repeat ? repeat.name : kind === 'next' ? 'the next step' : kind === 'end' ? (choice?.body ? 'Item done' : 'End') : (choice?.name ?? choice?.label ?? ''));
+	const goes = $derived(repeat === 'leave' ? 'leaves the Repeat' : repeat ? `goes back to ${repeat.name}` : choices === undefined ? '' : kind === 'next' ? 'goes to the next step' : kind === 'end' ? (choice?.body ? 'finishes the item' : 'ends the run') : kind === 'back' ? `goes back to ${target}` : `goes to ${target}`);
 	const aria = $derived((goes ? `${name}, ${goes}` : name) + (taken ? ', taken in the last run' : ''));
 	/** The target as text beside the node where no lanes say it: a jump, a loop or End (Next is the connector below). */
 	const textTarget = $derived(!!view?.textTargets && (choices !== undefined || !!repeat) && kind !== 'next');
@@ -154,6 +157,7 @@
 <svelte:window onpointerdown={outside} />
 
 <span class="port" class:subtle bind:this={root}>
+	{#if description}<span id="{uid}-desc" hidden>{description}</span>{/if}
 	<button
 		bind:this={button}
 		type="button"
@@ -164,6 +168,7 @@
 		data-taken={taken ? '' : undefined}
 		data-connecting={route !== undefined && view?.connecting === route ? '' : undefined}
 		aria-label={aria}
+		aria-describedby={description ? `${uid}-desc` : undefined}
 		aria-haspopup={editable ? 'menu' : undefined}
 		aria-expanded={editable ? open : undefined}
 		aria-controls={editable && open ? `${uid}-menu` : undefined}
