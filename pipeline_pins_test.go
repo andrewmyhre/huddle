@@ -31,7 +31,7 @@ func TestBumpProdPinsStep(t *testing.T) {
 	}
 	cmds := strings.Join(s.Commands, "\n")
 	for _, want := range []string{
-		"git clone --quiet --branch deploy --single-branch git@github.com:andrewmyhre/huddle.git",
+		"git clone --quiet --branch deploy --single-branch git@github.com:immutable-software/huddle.git",
 		"sh scripts/bump-prod-pins.sh",
 		"git push origin HEAD:deploy",
 		"StrictHostKeyChecking=yes",
