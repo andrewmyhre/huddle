@@ -3,8 +3,9 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, NO_SETTINGS, settingsOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type StepSettings, type Then, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, NO_SETTINGS, settingsOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type SubFieldType, type StepNode, type StepSettings, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
+import { declarationProblem } from './fieldRules';
 import { inputMapProblem } from './inputMap';
 import { hasSettings, settingsProblem, trimSettings } from './settings';
 import { RESERVED_VARIABLES } from './variables';
@@ -78,16 +79,23 @@ export interface Ids {
 	groups: Map<string, string>;
 }
 
+// IMM-3245: every server type, yes_no and object_list included.
 const FROM_SERVER: Partial<Record<OutputField['type'], OutputType>> = {
 	text: 'text',
 	number: 'number',
-	text_list: 'list'
+	yes_no: 'yes_no',
+	text_list: 'list',
+	object_list: 'object_list'
 };
 const TO_SERVER: Record<OutputType, OutputField['type']> = {
 	text: 'text',
 	number: 'number',
-	list: 'text_list'
+	yes_no: 'yes_no',
+	list: 'text_list',
+	object_list: 'object_list'
 };
+/** IMM-3245: a server type a for-each may run over (the server's not_a_list check). */
+const isServerList = (t: OutputField['type']) => t === 'text_list' || t === 'object_list';
 
 const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_fields ?? [];
@@ -136,14 +144,14 @@ function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]
 	if (VARIABLE_NAME.test(bare) && !RESERVED_VARIABLES.includes(bare)) {
 		const owners = all.filter((x) => fieldsOf(x).some((f) => f.variable && f.name === bare));
 		if (owners.length !== 1 || !before.includes(owners[0]) || kindOf(owners[0]) !== 'prompt') return null;
-		const field = fieldsOf(owners[0]).find((f) => f.name === bare && f.type === 'text_list');
+		const field = fieldsOf(owners[0]).find((f) => f.name === bare && isServerList(f.type));
 		return field ? { step: owners[0], field, byVariable: true } : null;
 	}
 	const m = LIST_PATH.exec(s.list_path ?? '');
 	if (!m) return null;
 	const named = all.filter((x) => slugOf(x.name) === m[1]);
 	if (named.length !== 1 || !before.includes(named[0]) || kindOf(named[0]) !== 'prompt') return null;
-	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && f.type === 'text_list');
+	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && isServerList(f.type));
 	return field ? { step: named[0], field } : null;
 }
 
@@ -691,7 +699,15 @@ export function fromServer(
 					const id = savedFieldId(s.id, f.name);
 					ids.fields.set(id, f.name);
 					// IMM-3234: a variable keeps its name pinned, so a rename or an undo saves the name it shows.
-					return { id, label: f.label, type: FROM_SERVER[f.type]!, ...(f.variable ? { variable: true, name: f.name } : {}) };
+					// IMM-3245: its description and, for a list of objects, its objects' fields, each with its saved name.
+					return {
+						id,
+						label: f.label,
+						type: FROM_SERVER[f.type]!,
+						...(f.variable ? { variable: true, name: f.name } : {}),
+						...(f.description ? { description: f.description } : {}),
+						...(f.type === 'object_list' ? { fields: (f.fields ?? []).map((x) => ({ id: `${id}-${x.name}`, label: x.label, type: FROM_SERVER[x.type] as SubFieldType, name: x.name, ...(x.description ? { description: x.description } : {}) })) } : {})
+					};
 				});
 		// IMM-3230: answers as named outcomes with no fields (IMM-3225: a Workflow step's too, the callee answers it branches on).
 		const answerOutcomes = () =>
@@ -1099,19 +1115,21 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 		const name = d.name ?? stored;
 		const kept = stored === undefined ? undefined : savedFields.find((f) => f.name === stored);
 		const answer = o.label === null ? undefined : answerId(o);
-		// A saved field keeps its description; its answer is the outcome it sits in now.
+		// A saved field keeps its description unless it was edited (IMM-3245); its answer is the outcome it sits in now.
 		return {
 			key,
 			name: name ?? '',
 			saved: name !== undefined,
 			label: d.label,
 			type: TO_SERVER[d.type],
-			description: kept?.description ?? '',
-			fields: [],
+			description: d.description ?? kept?.description ?? '',
+			// IMM-3245: a list of objects' fields, a saved one under its saved name.
+			fields: (d.fields ?? []).map((x, j) => ({ key: j, name: x.name ?? '', saved: x.name !== undefined, label: x.label, type: TO_SERVER[x.type], description: x.description ?? '' })),
 			...(answer ? { answer_id: answer } : {})
 		};
 	});
-	const problem = outputsProblem(rows);
+	// IMM-3245: the server's own checks on a declaration, in its words (cleanOutputFields), then the classic editor's.
+	const problem = declarationProblem(rows) ?? outputsProblem(rows);
 	if (problem) return { problem };
 	const names = previewNames(rows);
 	const pending: [number, string][] = [];
@@ -1231,7 +1249,9 @@ function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { ou
 }
 
 const sameFields = (a: OutputField[], b: OutputField[]) => {
-	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '', f.variable === true]));
+	// IMM-3245: a list of objects' fields count too.
+	const sub = (f: OutputField) => (f.type === 'object_list' ? (f.fields ?? []).map((x) => [x.name, x.label, x.type, x.description ?? '']) : []);
+	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '', f.variable === true, sub(f)]));
 	return norm(a) === norm(b);
 };
 

@@ -101,13 +101,16 @@ describe('fromServer (IMM-3189)', () => {
 			expect(planSave(loaded.flow, { steps: abc, links: [...links] }, loaded.ids)).toEqual({ ops: [] });
 	});
 
-	it('shows other kinds and other output types read-only', () => {
+	it('shows other kinds and unknown output types read-only; IMM-3245: yes/no fields load editable', () => {
 		expect(chainOf([step('a', 0, { kind: 'join' })], [])).toBeNull();
 		const yesNo = step('a', 0, {
 			output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no', description: '' }]
 		});
-		expect(chainOf([yesNo], [])).toBeNull();
-		expect(fromServer([yesNo], []).flow.rows[0].steps[0].outcomes).toEqual([]);
+		expect(fromServer([yesNo], []).editable).toBe(true);
+		expect(fromServer([yesNo], []).flow.rows[0].steps[0].outcomes[0].fields).toEqual([{ id: 'saved-a-ok', label: 'OK', type: 'yes_no' }]);
+		const unknown = step('a', 0, { output_fields: [{ name: 'ok', label: 'OK', type: 'mystery' as never, description: '' }] });
+		expect(chainOf([unknown], [])).toBeNull();
+		expect(fromServer([unknown], []).flow.rows[0].steps[0].outcomes).toEqual([]);
 	});
 
 	it('shows a workflow with a step in a visual group read-only', () => {

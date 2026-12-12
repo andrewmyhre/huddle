@@ -7,11 +7,25 @@
 /**
  * One output node of a step: a name and a type. A step's output nodes together
  * are the structured output handed to its agent (the server's OutputField,
- * IMM-3176: text, number, and list as a list of text).
+ * IMM-3176: text, number, yes/no, list as a list of text, and IMM-3245 a list of objects).
  */
 import type { CalleeInput } from './inputMap';
 
-export type OutputType = 'text' | 'number' | 'list';
+export type OutputType = 'text' | 'number' | 'yes_no' | 'list' | 'object_list';
+
+/** IMM-3245: what a field of a list of objects may be: one level, so no list of objects (server validFieldType). */
+export type SubFieldType = Exclude<OutputType, 'object_list'>;
+
+/** IMM-3245: one field of each object of a list of objects (the server's OutputSubField). */
+export interface SubFieldDraft {
+	id: string;
+	label: string;
+	type: SubFieldType;
+	/** What the agent reads about it ('' or unset for none). */
+	description?: string;
+	/** The name it was saved under, kept when its label changes so references do not break. Unset until saved. */
+	name?: string;
+}
 
 export interface OutputFieldDraft {
 	id: string;
@@ -27,13 +41,32 @@ export interface OutputFieldDraft {
 	 * variable's name follows its label and undo brings an old name back. Unset: the saved name, else one from the label.
 	 */
 	name?: string;
+	/**
+	 * IMM-3245: what the agent reads about the field (the server's `description`, at most 500 characters). Unset keeps
+	 * the saved field's; '' clears it.
+	 */
+	description?: string;
+	/** IMM-3245: a list of objects' fields for each object. Kept through a change of type, so changing back restores them. */
+	fields?: SubFieldDraft[];
 }
 
-export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string }[] = [
+/**
+ * The field types, with the glyph a field shows (IMM-3245: Yes/no `y/n` and List of objects `[{ }]`). `short` is the
+ * toolbar's word when the label is too long for it.
+ */
+export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string; short?: string }[] = [
 	{ value: 'text', label: 'Text', mark: 'Aa' },
 	{ value: 'number', label: 'Number', mark: '#' },
-	{ value: 'list', label: 'List', mark: '[ ]' }
+	{ value: 'yes_no', label: 'Yes/no', mark: 'y/n' },
+	{ value: 'list', label: 'List', mark: '[ ]' },
+	{ value: 'object_list', label: 'List of objects', mark: '[{ }]', short: 'Objects' }
 ];
+
+/** IMM-3245: the types a field of a list of objects may take. */
+export const SUB_FIELD_TYPES = OUTPUT_TYPES.filter((t): t is (typeof OUTPUT_TYPES)[number] & { value: SubFieldType } => t.value !== 'object_list');
+
+/** IMM-3245: a list of each type a for-each may run over (the server's text_list and object_list). */
+export const isListField = (t: OutputType): boolean => t === 'list' || t === 'object_list';
 
 /**
  * One way a step can end, with the fields it hands on then (IMM-3196). The agent picks exactly one outcome per run.
@@ -655,6 +688,11 @@ export function newField(): OutputFieldDraft {
 	return { id: `field-${++fieldSeq}`, label: '', type: 'text' };
 }
 
+/** IMM-3245: a new field of a list of objects, text, named '' until it is named. */
+export function newSubField(): SubFieldDraft {
+	return { id: `sub-${++fieldSeq}`, label: '', type: 'text' };
+}
+
 let outcomeSeq = 0;
 /** A new outcome: no fields yet, and named '' until it is named (IMM-3196). */
 export function newOutcome(label: string | null = ''): Outcome {
@@ -708,7 +746,7 @@ export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: Ou
 	// A list field in any of the step's outcomes (IMM-3196).
 	const outcome = step?.outcomes.find((o) => o.fields.some((f) => f.id === row.forEach!.fieldId));
 	const field = outcome?.fields.find((f) => f.id === row.forEach!.fieldId);
-	return step && outcome && field && field.type === 'list' ? { step, field, outcome } : null;
+	return step && outcome && field && isListField(field.type) ? { step, field, outcome } : null;
 }
 
 /**
@@ -723,7 +761,7 @@ export function forEachWarning(flow: Flow, row: Row): string | null {
 
 /** Whether a for-each may run over a step's field (IMM-3191): a list of the implicit outcome, there whatever happens. */
 export const canForEach = (step: StepNode, fieldId: string): boolean =>
-	step.outcomes.some((o) => o.label === null && o.fields.some((f) => f.id === fieldId && f.type === 'list'));
+	step.outcomes.some((o) => o.label === null && o.fields.some((f) => f.id === fieldId && isListField(f.type)));
 
 /** Every name a step or a for-each of the flow holds, lower-cased: the server's step names are unique ignoring case. */
 const takenNames = (flow: Flow) => new Set([...steps(flow).map((s) => s.title.trim()), ...allRows(flow.rows).flatMap((r) => (r.forEach ? [r.forEach.name] : []))].map((n) => n.toLowerCase()));

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
-	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
+	import { MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
+	import { autosize } from './autosize';
 	import { routeKey, thenKind } from './branches';
 	import { BRANCHES, type BranchView } from './branchView.svelte';
 	import OutputNode from './OutputNode.svelte';
@@ -36,6 +38,12 @@
 	 * variable later steps read as `{{name}}`. A promoted field shows its `{{name}}` beside its type. The toggle is
 	 * disabled on a yielding step, saying why; a name the server would refuse (an input's, another step's variable,
 	 * a reserved one) is refused in place, in its words.
+	 *
+	 * IMM-3245: the types are Text, Number, Yes/no, List and List of objects. A list of objects shows how many fields its
+	 * objects have ("3 fields"); pressing it expands them in place under the field, where each is named in place, given a
+	 * type from a small menu and removed, and "+ field" adds one up to the server's 20. A field's description is what
+	 * the agent reads: Describe in its toolbar, or a press on the description shown under it, edits it in place (Enter
+	 * adds a line, Ctrl or Cmd+Enter or leaving saves, Escape cancels), as an input's description is edited.
 	 */
 	let {
 		stepTitle,
@@ -183,7 +191,8 @@
 	/** IMM-3230: the reason the field name being edited is refused, shown under it. */
 	let refused = $state('');
 
-	type Editing = { kind: 'field' | 'outcome'; id: string };
+	/** IMM-3245: also a field's description, or one of a list of objects' fields (`sub`) or its description (`subdesc`), by id. */
+	type Editing = { kind: 'field' | 'outcome' | 'description' | 'sub' | 'subdesc'; id: string };
 	let editing: Editing | null = $state(null);
 	/**
 	 * The field or outcome last pressed: its toolbar stays open until a press lands outside the outputs (IMM-3187). A
@@ -199,7 +208,11 @@
 	 */
 	let clash = $state('');
 	const uid = $props.id();
-	let input: HTMLInputElement | undefined = $state();
+	let input: HTMLInputElement | HTMLTextAreaElement | undefined = $state();
+	/** IMM-3245: the lists of objects whose fields are shown, by field id. */
+	let open: string[] = $state([]);
+	/** IMM-3245: a list of objects whose 21st field was refused, with the server's words shown under its fields. */
+	let subRefused: string | null = $state(null);
 
 	/**
 	 * Pressing a toolbar button or a ghost keeps focus where it is (IMM-3187). Otherwise the press blurs the name being
@@ -240,8 +253,27 @@
 	const withoutField = (id: string, from = outcomes) => mapFields((fs) => fs.filter((f) => f.id !== id), from);
 	const withoutOutcome = (id: string, from = outcomes) => from.filter((o) => o.id !== id);
 	const findField = (id: string, from = outcomes) => from.flatMap((o) => o.fields).find((f) => f.id === id);
-	/** IMM-3201: a field or outcome added and not yet named: changes to it are part of its add. */
-	const blank = (id: string, from = outcomes) => findField(id, from)?.label === '' || from.find((o) => o.id === id)?.label === '';
+	/** IMM-3245: a list of objects' field by id, and the field holding it. */
+	const findSub = (id: string, from = outcomes): { field: OutputFieldDraft; sub: SubFieldDraft } | undefined => {
+		for (const f of from.flatMap((o) => o.fields)) {
+			const sub = f.fields?.find((x) => x.id === id);
+			if (sub) return { field: f, sub };
+		}
+		return undefined;
+	};
+	/** IMM-3245: the outcomes with one list of objects' fields changed. */
+	const mapSubs = (fieldId: string, fn: (subs: SubFieldDraft[]) => SubFieldDraft[], from = outcomes) => mapFields((fs) => fs.map((f) => (f.id === fieldId ? { ...f, fields: fn(f.fields ?? []) } : f)), from);
+	/** IMM-3245: the outcomes with one list of objects' field changed. */
+	const updateSub = (id: string, patch: Partial<SubFieldDraft>, from = outcomes) => {
+		const at = findSub(id, from);
+		return at ? mapSubs(at.field.id, (ss) => ss.map((x) => (x.id === id ? { ...x, ...patch } : x)), from) : from;
+	};
+	const withoutSub = (id: string, from = outcomes) => {
+		const at = findSub(id, from);
+		return at ? mapSubs(at.field.id, (ss) => ss.filter((x) => x.id !== id), from) : from;
+	};
+	/** IMM-3201: a field or outcome added and not yet named: changes to it are part of its add. IMM-3245: or a list of objects' field. */
+	const blank = (id: string, from = outcomes) => findField(id, from)?.label === '' || from.find((o) => o.id === id)?.label === '' || findSub(id, from)?.sub.label === '';
 
 	/**
 	 * IMM-3201: while an added field or outcome is named, the page may ask for its name to be finished before another
@@ -266,7 +298,9 @@
 		editing = { kind, id };
 		await tick();
 		input?.focus();
-		input?.select();
+		// IMM-3245: a description is added to, so the caret goes to its end; a name is replaced, so it is selected.
+		if (kind === 'description' || kind === 'subdesc') input?.setSelectionRange(input.value.length, input.value.length);
+		else input?.select();
 	}
 
 	/** Add a field to an outcome (null: the last) and start naming it. */
@@ -305,6 +339,25 @@
 	function commit(leaving = false): Outcome[] {
 		if (editing === null) return outcomes;
 		const { kind, id } = editing;
+		// IMM-3245: a description keeps its lines, less trailing space; the server's 500 characters is the box's cap.
+		if (kind === 'description' || kind === 'subdesc') {
+			editing = null;
+			const description = draft.replace(/\s+$/, '').slice(0, MAX_FIELD_DESCRIPTION);
+			const cur = kind === 'description' ? findField(id) : findSub(id)?.sub;
+			if (!cur || description === (cur.description ?? '')) return outcomes;
+			return change(kind === 'description' ? mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, description } : x))) : updateSub(id, { description }));
+		}
+		// IMM-3245: a list of objects' field: unique in its object, a blank new one dropped, a named one kept when emptied.
+		if (kind === 'sub') {
+			const at = findSub(id);
+			const label = draft.trim();
+			clash = at && label !== '' && at.field.fields!.some((x) => x.id !== id && same(x.label, label)) ? `Another field of ${nameOf(at.field)} is called that` : '';
+			if (clash) return leaving ? cancel() : outcomes;
+			editing = null;
+			if (!at) return outcomes;
+			if (label === '') return at.sub.label === '' ? change(withoutSub(id), 'drop') : outcomes;
+			return label !== at.sub.label ? change(updateSub(id, { label })) : outcomes;
+		}
 		const label = draft.trim();
 		clash = taken(kind, id, label);
 		// IMM-3230: a name the step may not use (a gate's comment) is refused as a clash is, with its reason shown.
@@ -333,6 +386,7 @@
 		clash = '';
 		refused = '';
 		if (kind === 'field' && findField(id)?.label === '') return change(withoutField(id), 'drop');
+		if (kind === 'sub' && findSub(id)?.sub.label === '') return change(withoutSub(id), 'drop');
 		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') return change(withoutOutcome(id), 'drop');
 		return outcomes;
 	}
@@ -358,6 +412,64 @@
 			e.preventDefault();
 			cancel();
 		}
+	}
+
+	/** IMM-3245: in a description Enter adds a line, as in an input's; Ctrl or Cmd with Enter saves, as leaving does. */
+	function descriptionKey(e: KeyboardEvent) {
+		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+			e.preventDefault();
+			commit();
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
+			cancel();
+		}
+	}
+
+	const isOpen = (id: string) => open.includes(id);
+	/** IMM-3245: shows or hides a list of objects' fields; a name in progress is finished first. */
+	function toggleOpen(id: string) {
+		if (editing) commit(true);
+		subRefused = null;
+		open = isOpen(id) ? open.filter((x) => x !== id) : [...open, id];
+	}
+	/** IMM-3245: "3 fields", what a list of objects' summary reads. */
+	const countWords = (n: number) => (n === 0 ? 'no fields' : n === 1 ? '1 field' : `${n} fields`);
+	const subName = (s: SubFieldDraft) => s.label || 'Unnamed field';
+	/** IMM-3245: the server's words as a sentence. */
+	const sentence = (words: string) => `${words[0].toUpperCase()}${words.slice(1)}.`;
+
+	/** IMM-3245: adds a field to a list of objects' objects and starts naming it; past the server's 20 it is refused, saying why. */
+	export async function addSub(fieldId: string) {
+		const base = commit(true);
+		const f = findField(fieldId, base);
+		if (!f) return;
+		if ((f.fields ?? []).length >= MAX_OUTPUT_FIELDS) {
+			subRefused = fieldId;
+			return;
+		}
+		subRefused = null;
+		if (!isOpen(fieldId)) open = [...open, fieldId];
+		const s = newSubField();
+		change(mapSubs(fieldId, (ss) => [...ss, s], base), 'add');
+		await tick();
+		await edit('sub', s.id, '');
+	}
+
+	/** IMM-3245: removes a list of objects' field; the one being named is cancelled first, another name finished first. */
+	function removeSub(id: string) {
+		subRefused = null;
+		const base = isEditing('sub', id) ? cancel() : commit(true);
+		if (!findSub(id, base)) return;
+		change(withoutSub(id, base), blank(id, base) ? 'drop' : undefined);
+	}
+
+	/** IMM-3245: a list of objects' field's type; retyping the one being named is part of its add. */
+	function retypeSub(id: string, type: SubFieldType) {
+		const base = editing && editing.id !== id ? commit(true) : outcomes;
+		const at = findSub(id, base);
+		if (!at || at.sub.type === type) return;
+		change(updateSub(id, { type }, base), blank(id, base) ? 'add' : undefined);
 	}
 
 	// A step that just got its first output (a field, or a new outcome, IMM-3196): start naming it.
@@ -397,6 +509,8 @@
 		// IMM-3201: retyping the field being named is part of its add; retyping another finishes that name first.
 		const base = editing && editing.id !== id ? commit(true) : outcomes;
 		if (findField(id, base) === undefined) return;
+		// IMM-3245: a field made a list of objects shows its objects' fields, so the first one can be added at once.
+		if (type === 'object_list' && !isOpen(id)) open = [...open, id];
 		change(
 			mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f)), base),
 			blank(id, base) ? 'add' : undefined
@@ -447,6 +561,10 @@
 								{/if}
 								<span class="sep" aria-hidden="true">·</span>
 								<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
+								{#if f.type === 'object_list'}
+									<!-- IMM-3245: how many fields its objects have; a press shows them in place, under the field. -->
+									<button type="button" class="subs-toggle" class:unset={(f.fields ?? []).length === 0} onpointerdown={keepFocus} aria-expanded={isOpen(f.id)} aria-controls="{uid}-more-{f.id}" aria-label="Fields of each {nameOf(f)} item: {countWords((f.fields ?? []).length)}" onclick={() => toggleOpen(f.id)}>{countWords((f.fields ?? []).length)}</button>
+								{/if}
 								{#if f.variable && variables}
 									<!-- IMM-3234: a promoted field reads as the variable later steps use. -->
 									{@const vname = variables.name(f.id)}
@@ -456,10 +574,10 @@
 								{#if !readonly}
 									<div class="tools" role="toolbar" aria-label="Field {nameOf(f)}">
 										{#each OUTPUT_TYPES as t (t.value)}
-											<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" onclick={() => retype(f.id, t.value)}>{t.label}</button>
+											<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" title={t.label} onclick={() => retype(f.id, t.value)}>{t.short ?? t.label}</button>
 										{/each}
 										<!-- IMM-3191: a named outcome's list is missing when another outcome is chosen, so no for-each over it. -->
-										{#if f.type === 'list' && o.label === null && onforeach}
+										{#if isListField(f.type) && o.label === null && onforeach}
 											<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
 										{/if}
 										{#if variables}
@@ -475,12 +593,82 @@
 												title={off ? variables.blocked : f.variable ? 'A variable: later steps read it by its name. Press to stop.' : 'Make a variable: later steps read it as {{name}}'}
 												onclick={() => !off && toggleVariable(f.id)}>Make variable</button>
 										{/if}
+										{#if !f.description}
+											<!-- IMM-3245: what the agent reads about the field, edited in place under it. -->
+											<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Describe {nameOf(f)}" title="What the agent should put in this field" onclick={() => edit('description', f.id, '')}>Describe</button>
+										{/if}
 										<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => remove('field', f.id)}>
 											<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 										</button>
 									</div>
 								{/if}
 							</li>
+							{#if f.description || isEditing('description', f.id) || (f.type === 'object_list' && isOpen(f.id))}
+								<!-- IMM-3245: under the field, its description and a list of objects' fields, when shown. -->
+								<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+								<li class="more" id="{uid}-more-{f.id}" data-testid="field-more" aria-label="More of {nameOf(f)}" onpointerdown={() => (selected = null)}>
+									{#if isEditing('description', f.id)}
+										<textarea bind:this={input} bind:value={draft} class="description input" rows="1" maxlength={MAX_FIELD_DESCRIPTION} aria-label="Description of {nameOf(f)}" placeholder="What the agent should put here" use:autosize onkeydown={descriptionKey} onblur={() => commit(true)}></textarea>
+									{:else if f.description}
+										{#if readonly}
+											<p class="description text">{f.description}</p>
+										{:else}
+											<button type="button" class="description editable" aria-label="Edit description of {nameOf(f)}" onclick={() => edit('description', f.id, f.description ?? '')}>{f.description}</button>
+										{/if}
+									{/if}
+									{#if f.type === 'object_list' && isOpen(f.id)}
+										{@const subs = f.fields ?? []}
+										<div class="subs" role="group" aria-label="Fields of each {nameOf(f)} item" data-testid="sub-fields">
+											{#if subs.length === 0}<p class="subs-empty">{sentence(OBJECT_EMPTY)}</p>{/if}
+											<ul class="sub-list">
+												{#each subs as x (x.id)}
+													<li class="sub" data-testid="sub-field" data-type={x.type}>
+														<div class="sub-row">
+															{#if readonly}
+																<span class="sub-name text" class:unset={!x.label}>{subName(x)}</span>
+															{:else if isEditing('sub', x.id)}
+																<input bind:this={input} bind:value={draft} class="sub-name input" maxlength={MAX_FIELD_LABEL} aria-label="Name of a field of each {nameOf(f)} item" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+																<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
+															{:else}
+																<button type="button" class="sub-name editable" class:unset={!x.label} aria-label="Edit field of each {nameOf(f)} item: {subName(x)}" title={subName(x)} onclick={() => edit('sub', x.id, x.label)}>{subName(x)}</button>
+															{/if}
+															<select class="sub-type" aria-label="Type of {subName(x)}" disabled={readonly} onchange={(e) => retypeSub(x.id, e.currentTarget.value as SubFieldType)}>
+																{#each SUB_FIELD_TYPES as t (t.value)}
+																	<option value={t.value} selected={x.type === t.value}>{t.mark} {t.label}</option>
+																{/each}
+															</select>
+															{#if !readonly}
+																{#if !x.description && !isEditing('subdesc', x.id)}
+																	<button type="button" class="sub-tool" onpointerdown={keepFocus} aria-label="Describe {subName(x)}" title="What the agent should put in this field" onclick={() => edit('subdesc', x.id, '')}>
+																		<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+																	</button>
+																{/if}
+																<button type="button" class="sub-tool remove" onpointerdown={keepFocus} aria-label="Remove {subName(x)} from each {nameOf(f)} item" onclick={() => removeSub(x.id)}>
+																	<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+																</button>
+															{/if}
+														</div>
+														{#if isEditing('subdesc', x.id)}
+															<textarea bind:this={input} bind:value={draft} class="description input" rows="1" maxlength={MAX_FIELD_DESCRIPTION} aria-label="Description of {subName(x)}" placeholder="What the agent should put here" use:autosize onkeydown={descriptionKey} onblur={() => commit(true)}></textarea>
+														{:else if x.description}
+															{#if readonly}
+																<p class="description text">{x.description}</p>
+															{:else}
+																<button type="button" class="description editable" aria-label="Edit description of {subName(x)}" onclick={() => edit('subdesc', x.id, x.description ?? '')}>{x.description}</button>
+															{/if}
+														{/if}
+													</li>
+												{/each}
+											</ul>
+											{#if !readonly}
+												{@const full = subs.length >= MAX_OUTPUT_FIELDS}
+												<button type="button" class="sub-add" onpointerdown={keepFocus} aria-disabled={full || undefined} aria-label="Add a field to each {nameOf(f)} item" title={full ? sentence(OBJECT_FULL) : undefined} onclick={() => addSub(f.id)}>+ field</button>
+												{#if subRefused === f.id}<p class="refused" role="alert">{sentence(OBJECT_FULL)}</p>{/if}
+											{/if}
+										</div>
+									{/if}
+								</li>
+							{/if}
 						{/each}
 					</ul>
 				{/if}
@@ -806,6 +994,201 @@
 		.tool.variable {
 			min-width: var(--touch, 44px);
 			min-height: var(--touch, 44px);
+		}
+
+		/* IMM-3245: every toolbar button is a full touch target, so the toolbar wraps, centred under its field, within
+		   the screen (seven or more buttons on a 390px phone). */
+		.tool {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
+
+		.tools {
+			left: 50%;
+			flex-wrap: wrap;
+			justify-content: center;
+			width: max-content;
+			max-width: min(20rem, calc(100vw - 2rem));
+			transform: translateX(-50%);
+			white-space: normal;
+		}
+	}
+
+	/* IMM-3245: a list of objects' "3 fields", a quiet button after its type glyph. */
+	.subs-toggle {
+		margin: 0;
+		padding: 0 0.25rem;
+		border: 1px solid transparent;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink-dim);
+		font: inherit;
+		font-size: 0.85em;
+		text-decoration: underline dotted;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.subs-toggle.unset {
+		color: var(--red);
+	}
+
+	.subs-toggle:hover,
+	.subs-toggle:focus-visible,
+	.subs-toggle[aria-expanded='true'] {
+		border-color: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		outline: none;
+	}
+
+	/* IMM-3245: a field's description and a list of objects' fields, under it across its column. */
+	.more {
+		box-sizing: border-box;
+		justify-self: stretch;
+		min-width: 0;
+		padding: 0 0.25rem 0.125rem;
+		text-align: left;
+	}
+
+	/* IMM-3245: a column showing a list of objects' fields is wide enough for them; the row wraps around it. */
+	.outcome:has(.subs) {
+		min-width: min(15rem, 100%);
+	}
+
+	.description {
+		display: block;
+		box-sizing: border-box;
+		width: 100%;
+		color: var(--ink-dim);
+		font-size: 0.85em;
+		white-space: pre-wrap;
+	}
+
+	.description.text {
+		margin: 0;
+	}
+
+	.description.input {
+		resize: none;
+		color: var(--ink);
+	}
+
+	.subs {
+		display: grid;
+		gap: 0.125rem;
+		margin-top: 0.125rem;
+		padding: 0.25rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+	}
+
+	.subs-empty {
+		margin: 0;
+		color: var(--ink-dim);
+		font-size: 0.85em;
+	}
+
+	.sub-list {
+		display: grid;
+		gap: 0.125rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.sub-row {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+
+	.sub-name {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+
+	.sub-name:not(.input) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.sub-type {
+		flex: 0 1 auto;
+		min-width: 0;
+		max-width: 8.5rem;
+		height: 1.5rem;
+		padding: 0 0.125rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		color: var(--ink);
+		font: inherit;
+		font-size: 0.85em;
+	}
+
+	.sub-tool {
+		display: grid;
+		flex-shrink: 0;
+		place-items: center;
+		width: 1.5rem;
+		height: 1.5rem;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink-dim);
+		cursor: pointer;
+	}
+
+	.sub-tool:hover,
+	.sub-tool:focus-visible {
+		background: var(--hover);
+		color: var(--ink);
+	}
+
+	.sub-tool.remove:hover,
+	.sub-tool.remove:focus-visible {
+		color: var(--red);
+	}
+
+	.sub-add {
+		justify-self: start;
+		padding: 0.05rem 0.25rem;
+		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--wf-output, var(--tone-amber));
+		font: inherit;
+		font-size: 0.85em;
+		font-weight: var(--font-semibold);
+		cursor: pointer;
+	}
+
+	.sub-add[aria-disabled='true'] {
+		color: var(--ink-dim);
+		cursor: not-allowed;
+	}
+
+	/* IMM-3245: the new controls are full touch targets on a touch screen. */
+	@media (pointer: coarse) {
+		.subs-toggle,
+		.sub-type,
+		.sub-tool,
+		.sub-add,
+		.description.editable {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
+
+		.sub-tool {
+			width: var(--touch, 44px);
+			height: var(--touch, 44px);
+		}
+
+		.sub-type {
+			height: var(--touch, 44px);
 		}
 	}
 
