@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import FlowGraph from './FlowGraph.svelte';
+import graphSource from './FlowGraph.svelte?raw';
+import labelSource from './SectionLabel.svelte?raw';
 import type { Flow } from './flow';
 import { sectionKey } from './search';
 import type { SectionDraft, SectionOps } from './sections';
@@ -92,6 +94,51 @@ describe('section bands (IMM-3259)', () => {
 		await fireEvent.keyDown(screen.getAllByRole('radio')[0], { key: 'Escape' });
 		expect(screen.queryByRole('radiogroup')).toBeNull();
 		expect(document.activeElement).toBe(open);
+	});
+
+	it('keeps a blank rename open with "Name is required", and strips NUL from a name', async () => {
+		const o = ops();
+		setup({ sectionOps: o });
+		await fireEvent.click(screen.getByText('Gather data'));
+		const box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: '   ' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(screen.getByRole('alert').textContent).toBe('Name is required');
+		expect(screen.getByRole('textbox', { name: 'Section name' })).toBeTruthy();
+		expect(o.rename).not.toHaveBeenCalled();
+		await fireEvent.input(box, { target: { value: 'Ga\0ther' } });
+		expect(screen.queryByRole('alert')).toBeNull();
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(o.rename).toHaveBeenCalledWith('s1', 'Gather');
+		await fireEvent.click(screen.getByText('Consolidate'));
+		await fireEvent.input(screen.getByRole('textbox', { name: 'Section name' }), { target: { value: '\0' } });
+		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		expect(screen.getByRole('alert').textContent).toBe('Name is required');
+		expect(o.rename).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps Delete outside the colour radiogroup, with one tab stop among the chips, and closes when focus leaves', async () => {
+		setup({ sectionOps: ops() });
+		await fireEvent.click(screen.getByRole('button', { name: 'Colour of section Gather data: Teal' }));
+		const group = await screen.findByRole('radiogroup', { name: 'Colour of section Gather data' });
+		const radios = within(group).getAllByRole('radio');
+		expect(within(group).queryByRole('button', { name: 'Delete section' })).toBeNull();
+		expect(radios.map((r) => r.tabIndex)).toEqual([-1, -1, -1, -1, -1, -1, -1, 0, -1]);
+		await fireEvent.keyDown(radios[7], { key: 'ArrowLeft' });
+		expect(radios.map((r) => r.tabIndex)).toEqual([-1, -1, -1, -1, -1, -1, 0, -1, -1]);
+		await fireEvent.focusOut(radios[6], { relatedTarget: document.body });
+		expect(screen.queryByRole('radiogroup')).toBeNull();
+	});
+
+	it('gives the swatches, chips and name controls a 44px hit area, and uses no literal colours', () => {
+		expect(labelSource).toMatch(/\.swatch::before,\s*\.chip::before \{[^}]*width: var\(--touch, 44px\);\s*height: var\(--touch, 44px\);/);
+		expect(labelSource).toMatch(/\.swatch,\s*\.chip \{\s*position: relative;/);
+		expect(labelSource).toMatch(/@media \(pointer: coarse\) \{\s*\.name\.editable,\s*\.remove \{\s*min-height: var\(--touch, 44px\);/);
+		expect(graphSource).toMatch(/@media \(pointer: coarse\) \{\s*\.name-section \{\s*min-height: var\(--touch, 44px\);\s*min-width: var\(--touch, 44px\);/);
+		// "+ Section" is a .add button: 44px in all pointers.
+		expect(graphSource).toMatch(/\t\.add \{[^}]*min-width: var\(--touch, 44px\);\s*min-height: var\(--touch, 44px\);/);
+		const style = labelSource.slice(labelSource.indexOf('<style>'));
+		expect(style).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
 	});
 
 	it('deletes a section from the palette', async () => {

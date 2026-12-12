@@ -160,7 +160,11 @@ export function settleSections(sections: SectionDraft[], before: Flow, after: Fl
 /** The sections as the editor draws them, from the workflow read: each starts at the editor key of its server step. */
 export function fromServerSections(list: WorkflowSection[] | null | undefined, ids: Map<string, string>): SectionDraft[] {
 	const editorOf = new Map<string, string>();
-	for (const [editor, server] of ids) if (!editorOf.has(server) || editor.includes(':') === false) editorOf.set(server, editor);
+	// A server step can have more than one editor key (its own id, and the hidden start or join key of a group it opens:
+	// `startKey`/`joinKey`, which contain a colon). A section starts at the step itself, so a plain key wins; a colon key
+	// is used only when the step has no plain one.
+	const hidden = (editor: string) => editor.includes(':');
+	for (const [editor, server] of ids) if (!editorOf.has(server) || (hidden(editorOf.get(server)!) && !hidden(editor))) editorOf.set(server, editor);
 	return (list ?? []).map((s) => ({ key: s.id, id: s.id, name: s.name, color: s.color, first: editorOf.get(s.first_step_id) ?? s.first_step_id }));
 }
 

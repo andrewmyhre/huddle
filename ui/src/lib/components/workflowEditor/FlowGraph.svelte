@@ -1391,6 +1391,13 @@
 		font-size: var(--text-s);
 	}
 
+	@media (pointer: coarse) {
+		.name-section {
+			min-height: var(--touch, 44px);
+			min-width: var(--touch, 44px);
+		}
+	}
+
 	.branches {
 		position: absolute;
 		inset: 0;

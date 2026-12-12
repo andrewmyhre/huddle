@@ -743,6 +743,8 @@
 		const secs = $state.snapshot(sections);
 		const touched = sectionsTouched;
 		const want = toServerSections(target, secs, ids.steps, savedIds());
+		// A whole-list PATCH would drop a section whose step has no server id yet: wait for the steps.
+		if (!want.complete) throw new SaveFailed('The sections wait for their steps to be saved.');
 		if (touched && !sameSections(want.list, savedSections)) {
 			// Edits that land during the write set it again and save once more.
 			sectionsTouched = false;

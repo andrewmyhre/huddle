@@ -73,6 +73,16 @@ describe('sections model (IMM-3259)', () => {
 		expect(fromServerSections(null, ids)).toEqual([]);
 	});
 
+	it('starts a section at the step\'s own key when a server step has a plain and a hidden editor key, in either order', () => {
+		const list = [{ id: 'S1', name: 'Gather', color: 'teal', first_step_id: 'P' }];
+		const hiddenFirst = new Map([[startKey('row-p'), 'P'], ['p', 'P']]);
+		const plainFirst = new Map([['p', 'P'], [startKey('row-p'), 'P']]);
+		expect(fromServerSections(list, hiddenFirst)[0].first).toBe('p');
+		expect(fromServerSections(list, plainFirst)[0].first).toBe('p');
+		// Only a hidden key: that one.
+		expect(fromServerSections(list, new Map([[startKey('row-p'), 'P']]))[0].first).toBe(startKey('row-p'));
+	});
+
 	it('is found by the search, by name, before its first row', () => {
 		const f = flow('a', 'b');
 		f.rows[0].steps[0].title = 'Fetch';

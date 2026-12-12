@@ -31,12 +31,17 @@
 	let root: HTMLElement | undefined = $state();
 	let field: HTMLInputElement | undefined = $state();
 	let swatchButton: HTMLButtonElement | undefined = $state();
+	/** The chip that is the palette's one tab stop (roving tabindex); arrows move it. */
+	let active = $state('');
+	let problem = $state('');
 
+	const errorId = `section-name-problem-${Math.random().toString(36).slice(2)}`;
 	const label = (c: string) => c.charAt(0).toUpperCase() + c.slice(1);
 
 	async function edit() {
 		if (!editable) return;
 		draft = section.name;
+		problem = '';
 		editing = true;
 		await tick();
 		field?.focus();
@@ -45,9 +50,15 @@
 
 	function commit() {
 		if (!editing) return;
+		// The server refuses NUL in a name; a blank name keeps the field open, with why.
+		const name = draft.replaceAll('\0', '').trim();
+		if (name === '') {
+			problem = 'Name is required';
+			return;
+		}
 		editing = false;
-		const name = draft.trim();
-		if (name !== '' && name !== section.name) onrename(name);
+		problem = '';
+		if (name !== section.name) onrename(name);
 	}
 
 	// Once, when the section first shows as just added (not again when its name changes).
@@ -62,6 +73,7 @@
 	async function toggle() {
 		open = !open;
 		if (open) {
+			active = section.color;
 			await tick();
 			(root?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? root?.querySelector<HTMLElement>('[role="radio"]'))?.focus();
 		}
@@ -86,12 +98,20 @@
 		const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : null;
 		if (to === null) return;
 		e.preventDefault();
-		buttons[(to + buttons.length) % buttons.length].focus();
+		const next = buttons[(to + buttons.length) % buttons.length];
+		active = next.dataset.color ?? active;
+		next.focus();
 	}
 
 	function pick(color: string) {
 		if (color !== section.color) onrecolor(color);
 		close(true);
+	}
+
+	/** Focus leaving the label (tabbing on) closes the palette. */
+	function leave(e: FocusEvent) {
+		const to = e.relatedTarget as Node | null;
+		if (open && to && root && !root.contains(to)) open = false;
 	}
 
 	/** A press outside the label closes the palette. */
@@ -102,11 +122,11 @@
 
 <svelte:window onpointerdown={away} />
 
-<div class="label" bind:this={root} style:--tone="var(--tone-{section.color})" data-testid="section-label" data-section={section.key}>
+<div class="label" bind:this={root} onfocusout={leave} style:--tone="var(--tone-{section.color})" data-testid="section-label" data-section={section.key}>
 	{#if editable}
 		<button type="button" class="swatch" bind:this={swatchButton} aria-label="Colour of section {section.name}: {label(section.color)}" aria-haspopup="true" aria-expanded={open} onclick={toggle}></button>
 		{#if editing}
-			<input class="name-field" bind:this={field} bind:value={draft} maxlength={MAX_SECTION_NAME} aria-label="Section name" onblur={commit} onkeydown={(e) => {
+			<input class="name-field" bind:this={field} bind:value={draft} maxlength={MAX_SECTION_NAME} aria-label="Section name" aria-invalid={problem !== ''} aria-describedby={problem ? errorId : undefined} oninput={() => (problem = '')} onblur={commit} onkeydown={(e) => {
 				if (e.key === 'Enter') {
 					e.preventDefault();
 					commit();
@@ -114,8 +134,10 @@
 					e.preventDefault();
 					e.stopPropagation();
 					editing = false;
+					problem = '';
 				}
 			}} />
+			{#if problem}<span class="problem" id={errorId} role="alert">{problem}</span>{/if}
 		{:else}
 			<button type="button" class="name editable" title="Rename this section" onclick={edit}>{section.name}</button>
 		{/if}
@@ -123,11 +145,13 @@
 		<span class="name">{section.name}</span>
 	{/if}
 	{#if open}
-		<div class="palette" role="radiogroup" aria-label="Colour of section {section.name}" tabindex="-1" onkeydown={swatchKey}>
-			{#each SECTION_COLORS as color (color)}
-				<button type="button" class="chip" role="radio" aria-checked={section.color === color} aria-label={label(color)} title={label(color)} style:--tone="var(--tone-{color})" onclick={() => pick(color)}></button>
-			{/each}
-			<button type="button" class="remove" onclick={() => { close(false); onremove(); }}>Delete section</button>
+		<div class="palette">
+			<div class="chips" role="radiogroup" aria-label="Colour of section {section.name}" tabindex="-1" onkeydown={swatchKey}>
+				{#each SECTION_COLORS as color (color)}
+					<button type="button" class="chip" role="radio" tabindex={active === color ? 0 : -1} data-color={color} aria-checked={section.color === color} aria-label={label(color)} title={label(color)} style:--tone="var(--tone-{color})" onclick={() => pick(color)} onfocus={() => (active = color)}></button>
+				{/each}
+			</div>
+			<button type="button" class="remove" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); } }} onclick={() => { close(false); onremove(); }}>Delete section</button>
 		</div>
 	{/if}
 </div>
@@ -194,13 +218,31 @@
 		cursor: pointer;
 	}
 
+	/* IMM-3259: a 44px hit area round the small dot, so a pointer need not land on it. */
+	.swatch,
+	.chip {
+		position: relative;
+	}
+
+	.swatch::before,
+	.chip::before {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		width: var(--touch, 44px);
+		height: var(--touch, 44px);
+		border-radius: 999px;
+		content: '';
+		transform: translate(-50%, -50%);
+	}
+
 	.palette {
 		position: absolute;
 		top: 100%;
 		left: 0;
 		z-index: 5;
 		display: flex;
-		flex-wrap: wrap;
+		flex-direction: column;
 		gap: 0.5rem;
 		width: max-content;
 		max-width: min(16rem, 80vw);
@@ -211,6 +253,19 @@
 		background: var(--page);
 		box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 18%, transparent);
 		font-variant: normal;
+	}
+
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+	}
+
+	.problem {
+		color: var(--red);
+		font-size: var(--text-s);
+		font-variant: normal;
+		white-space: nowrap;
 	}
 
 	.chip {
@@ -225,7 +280,6 @@
 	}
 
 	.remove {
-		flex-basis: 100%;
 		padding: 0.25rem 0.5rem;
 		border: 1px solid var(--border);
 		border-radius: 6px;
@@ -237,10 +291,9 @@
 	}
 
 	@media (pointer: coarse) {
-		.swatch,
-		.chip {
-			min-width: 1.5rem;
-			min-height: 1.5rem;
+		.name.editable,
+		.remove {
+			min-height: var(--touch, 44px);
 		}
 	}
 </style>

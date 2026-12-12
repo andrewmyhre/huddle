@@ -256,6 +256,82 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		expect(bandNames()).toEqual(['Two']);
 	});
 
+	/** Holds the page's read of the workflow (after its step writes) until `release`, so a test can edit while a save awaits. */
+	function holdReads(server: ReturnType<typeof setup>) {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const get = server.workflow.get.bind(server.workflow);
+		// Armed by `hold()`, once the page has loaded.
+		let held = false;
+		const spy = vi.spyOn(server.workflow, 'get').mockImplementation(async (...args: Parameters<typeof get>) => {
+			if (held) await gate;
+			return get(...args);
+		});
+		return { release, spy, hold: () => { held = true; spy.mockClear(); } };
+	}
+
+	it('keeps the server\'s move and the person\'s rename when a first step is deleted and a section renamed in one save, an edit landing while it awaits', async () => {
+		const server = setup();
+		const { release, spy, hold } = holdReads(server);
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		hold();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Plan' }));
+		await waitFor(() => expect(spy).toHaveBeenCalled());
+		// The save is awaiting the read-back: rename the section that moves, then another.
+		await fireEvent.click(screen.getByText('Gather data'));
+		let box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Collect' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.click(screen.getByText('Consolidate'));
+		box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Wrap up' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		release();
+		await waitFor(() => expect(stored(server)).toEqual([['Collect', 'teal', 'b'], ['Wrap up', 'amber', 'c']]));
+		await saved();
+		expect(server.state().steps.map((x) => x.id)).toEqual(['b', 'c', 'd']);
+		expect(bandNames()).toEqual(['Collect', 'Wrap up']);
+		// Every write to the sections kept the server's move (b), never a section at the deleted step.
+		for (const [, body] of writes(server, 'workflow')) expect((body as { sections: { first_step_id: string }[] }).sections.map((x) => x.first_step_id)).not.toContain('a');
+	});
+
+	it('respects the server\'s drop of a section when a rename is saved in the same go', async () => {
+		const server = setup({ ...flow, sections: [{ id: 'S1', name: 'One', color: 'blue', first_step_id: 'b' }, { id: 'S2', name: 'Two', color: 'red', first_step_id: 'c' }] } as unknown as Workflow);
+		const { release, spy, hold } = holdReads(server);
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		hold();
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Gather' }));
+		await waitFor(() => expect(spy).toHaveBeenCalled());
+		await fireEvent.click(screen.getByText('Two'));
+		const box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Second' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		release();
+		await waitFor(() => expect(stored(server)).toEqual([['Second', 'red', 'c']]));
+		await saved();
+		expect(server.state().steps).toHaveLength(3);
+		expect(bandNames()).toEqual(['Second']);
+	});
+
+	it('undoes a step delete after a save in which the server moved a section, putting it back at the restored step', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Plan' }));
+		await waitFor(() => expect(server.state().steps.map((x) => x.id)).toEqual(['b', 'c', 'd']));
+		await saved();
+		expect(stored(server)[0]).toEqual(['Gather data', 'teal', 'b']);
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(4));
+		await saved();
+		const plan = server.state().steps.find((x) => x.name === 'Plan')!;
+		expect(stored(server)).toEqual([['Gather data', 'teal', plan.id], ['Consolidate', 'amber', 'c']]);
+		expect(bandNames()).toEqual(['Gather data', 'Consolidate']);
+		expect(tools().getByRole('button', { name: 'Undo' }).hasAttribute('disabled')).toBe(true);
+	});
+
 	it('shows the bands read-only with no editing (a workflow the editor cannot build)', async () => {
 		// Plan splits to Ship and Check, in no group: read-only.
 		const server = workflowStepsServer([step('a', 'Plan', 0), step('b', 'Ship', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')], [], {
