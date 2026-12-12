@@ -699,7 +699,7 @@
 	}
 
 	.input-name.var-name {
-		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
+		color: var(--wf-variable);
 	}
 
 	.var-source {
@@ -719,7 +719,7 @@
 
 	.var-source:hover,
 	.var-source:focus-visible {
-		border-color: color-mix(in srgb, var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue))) 60%, transparent);
+		border-color: color-mix(in srgb, var(--wf-variable) 60%, transparent);
 		color: var(--ink);
 		outline: none;
 	}

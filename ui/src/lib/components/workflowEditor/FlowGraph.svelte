@@ -900,8 +900,6 @@
 		--wf-gate: var(--tone-orange);
 		/* IMM-3224: a Workflow step, a step that runs another workflow. */
 		--wf-workflow: var(--tone-blue);
-		/* IMM-3234: a workflow variable: indigo, between a group's purple and a step's blue, so it reads apart from both. */
-		--wf-variable: color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue));
 		--line: var(--border);
 		--node-min: 11rem;
 		--node-max: 24rem;

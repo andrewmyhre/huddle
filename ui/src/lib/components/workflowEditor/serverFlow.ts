@@ -7,6 +7,7 @@ import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkfl
 import { templateProblem } from './prompts';
 import { inputMapProblem } from './inputMap';
 import { RESERVED_VARIABLES } from './variables';
+import type { WorkflowDeclaredInputIn } from '$lib/api/workflows';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -258,6 +259,51 @@ export function storedRenames(workflowId: string, storage?: Pick<Storage, 'getIt
 				else area()?.setItem(key, JSON.stringify(renames));
 			} catch {
 				// Full or blocked: a reload part way leaves the prompts as the server has them.
+			}
+		}
+	};
+}
+
+/**
+ * IMM-3234: a save that writes the inputs in two parts around the step writes (an input taking a name a saved step
+ * still promotes waits for the steps) records the whole list the second part sends before the first, and clears it
+ * once the server holds that list. A load that finds it puts it back (resumeInputs), so the second part is finished.
+ */
+export interface InputsJournal {
+	read(): WorkflowDeclaredInputIn[] | null;
+	/** The inputs list still to send; null removes the entry. */
+	write(list: WorkflowDeclaredInputIn[] | null): void;
+}
+
+const isInputs = (v: unknown): v is WorkflowDeclaredInputIn[] =>
+	Array.isArray(v) &&
+	v.every((i) => typeof i === 'object' && i !== null && typeof i.name === 'string' && typeof i.label === 'string' && (i.required === undefined || typeof i.required === 'boolean') && (i.description === undefined || typeof i.description === 'string'));
+
+/** The deferred inputs journal of one workflow in this browser's storage (IMM-3234), as forgiving as the others. */
+export function storedInputs(workflowId: string, storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): InputsJournal {
+	const area = () => {
+		try {
+			return storage ?? globalThis.localStorage ?? null;
+		} catch {
+			return null;
+		}
+	};
+	const key = `huddle.workflowEditor.inputsJournal.${workflowId}`;
+	return {
+		read() {
+			try {
+				const v: unknown = JSON.parse(area()?.getItem(key) ?? 'null');
+				return isInputs(v) ? v.map((i) => ({ name: i.name, label: i.label, required: i.required, description: i.description })) : null;
+			} catch {
+				return null;
+			}
+		},
+		write(list) {
+			try {
+				if (list === null) area()?.removeItem(key);
+				else area()?.setItem(key, JSON.stringify(list));
+			} catch {
+				// Full or blocked: a reload part way leaves the inputs as the server has them.
 			}
 		}
 	};

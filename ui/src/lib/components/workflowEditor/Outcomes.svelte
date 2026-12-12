@@ -622,15 +622,15 @@
 
 	/* IMM-3234: a promoted field's {{name}}, and its toggle, in the variable colour. */
 	.var-mark {
-		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
+		color: var(--wf-variable);
 		font-family: var(--font-mono);
 		font-size: 0.85em;
 		white-space: nowrap;
 	}
 
 	.tool.variable[aria-pressed='true'] {
-		background: color-mix(in srgb, var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue))) 18%, transparent);
-		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
+		background: color-mix(in srgb, var(--wf-variable) 18%, transparent);
+		color: var(--wf-variable);
 	}
 
 	.tool.variable[aria-disabled='true'] {

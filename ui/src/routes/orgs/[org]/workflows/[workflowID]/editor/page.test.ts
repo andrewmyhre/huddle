@@ -4086,6 +4086,143 @@ describe('workflow editor page: workflow variables (IMM-3234)', () => {
 		]);
 	});
 
+	const inputsKey = `huddle.workflowEditor.inputsJournal.${flow.id}`;
+	const renameKey = `huddle.workflowEditor.renameJournal.${flow.id}`;
+	const gistInput = { name: 'gist', label: 'Gist', required: true, description: 'The short take' };
+	const inputsOn = (server: ReturnType<typeof setup>) => server.state().workflow?.inputs ?? [];
+	/** Every step write fails, unrecorded, while the returned switch is on (it starts on). */
+	function stepsDown(server: ReturnType<typeof setup>) {
+		const down = { on: true };
+		stepsMock.mockReturnValue({
+			...server.steps,
+			patch: async (id: string, body: Parameters<typeof server.steps.patch>[1]) => {
+				if (down.on) throw new ApiError(500, 'PATCH');
+				return server.steps.patch(id, body);
+			}
+		} as typeof server.steps);
+		return down;
+	}
+	/** Summary (promoted) and Gist on Plan, then Ship, with inputs issue and gist, on the fake server. */
+	function swapSetup() {
+		const gist = { name: 'gist', label: 'Gist', type: 'text', description: '' } as const;
+		const server = workflowStepsServer(
+			[step('a', 'Plan', 0, { output_fields: [{ ...summary, variable: true }, gist] }), step('b', 'Ship', 1)],
+			[link('l1', 'a', 'b')],
+			[],
+			{ workflow: { ...declared, inputs: [issue, gistInput] } as unknown as Workflow }
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return { server: server as ReturnType<typeof setup>, gist };
+	}
+	async function renameInput(from: string, to: string) {
+		const side = await panel();
+		await fireEvent.click(within(side).getByRole('button', { name: `Edit input name: ${from}` }));
+		await typeName(within(side).getByRole('textbox', { name: 'Input name' }), to);
+	}
+	const errored = () => waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+
+	it('renaming an input onto a variable being un-promoted keeps it under its old name until the step lands; a retry finishes it', async () => {
+		const server = setup({ promoted: true, inputs: [issue, gistInput] as Workflow['inputs'] });
+		const down = stepsDown(server);
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		await errored();
+		await renameInput('gist', 'summary');
+		// The first inputs write lands, keeping the input as gist; the step write after it fails.
+		await waitFor(() => expect(inputsOn(server)).toEqual([issue, { ...gistInput, label: 'Summary' }]));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('The server refused that'));
+		expect(server.calls).toEqual([['workflow', { inputs: [issue, { ...gistInput, label: 'Summary' }] }]]);
+		expect(JSON.parse(localStorage.getItem(renameKey)!)).toEqual([{ from: 'gist', to: 'summary' }]);
+
+		down.on = false;
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await saved();
+		const summaryInput = { ...gistInput, name: 'summary', label: 'Summary' };
+		expect(inputsOn(server)).toEqual([issue, summaryInput]);
+		expect(promotedOn(server)).toBe(false);
+		expect(server.calls.slice(1)).toEqual([
+			['patch', 'a', { output_fields: [summary] }],
+			['workflow', { inputs: [issue, summaryInput] }]
+		]);
+		expect(localStorage.getItem(inputsKey)).toBeNull();
+		expect(localStorage.getItem(renameKey)).toBeNull();
+
+		// A save with no edit writes nothing, before and after a reload.
+		const writes = server.calls.length;
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		unmount();
+		render(Page);
+		await panel();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('a swap whose second inputs write dies is finished by the reload from the inputs journal', async () => {
+		const { server, gist } = swapSetup();
+		// The second workflow PATCH fails: the page is left after the first inputs write and the step write.
+		let patches = 0;
+		registryMock.mockReturnValue({
+			...server.workflow,
+			patch: async (...args: Parameters<typeof server.workflow.patch>) => {
+				if (++patches === 2) throw new ApiError(500, 'PATCH');
+				return server.workflow.patch(...args);
+			}
+		} as typeof server.workflow);
+		// The three edits save together, after the first step write (held) fails.
+		const release = holdFirstPatch(server);
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		await renameInput('gist', 'summary');
+		await fireEvent.click(screen.getByRole('button', { name: 'Make Gist a variable' }));
+		release();
+		await waitFor(() => expect(patches).toBe(2));
+		await errored();
+		const summaryInput = { ...gistInput, name: 'summary', label: 'Summary' };
+		expect(inputsOn(server)).toEqual([issue]);
+		expect(server.state().steps[0].output_fields).toEqual([summary, { ...gist, variable: true }]);
+		expect(JSON.parse(localStorage.getItem(inputsKey)!)).toEqual([issue, summaryInput]);
+		unmount();
+
+		registryMock.mockReturnValue(server.workflow);
+		server.calls.length = 0;
+		render(Page);
+		await waitFor(() => expect(inputsOn(server)).toEqual([issue, summaryInput]));
+		await saved();
+		expect(server.calls).toEqual([['workflow', { inputs: [issue, summaryInput] }]]);
+		expect(within(await panel()).getByRole('button', { name: 'Edit input name: summary' })).toBeTruthy();
+		expect(localStorage.getItem(inputsKey)).toBeNull();
+		expect(localStorage.getItem(renameKey)).toBeNull();
+	});
+
+	it('a swap left before its step write lands is put back under the old name on reload', async () => {
+		const { server } = swapSetup();
+		stepsDown(server);
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		await errored();
+		await renameInput('gist', 'summary');
+		await fireEvent.click(screen.getByRole('button', { name: 'Make Gist a variable' }));
+		// The plan promotes gist, so the input can't stay as gist: the first write drops it, the journal keeps it.
+		await waitFor(() => expect(inputsOn(server)).toEqual([issue]));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('The server refused that'));
+		unmount();
+
+		stepsMock.mockReturnValue(server.steps);
+		server.calls.length = 0;
+		render(Page);
+		// summary is still promoted on the server; gist is free, so the input goes back as gist with what it had.
+		const back = { ...gistInput, label: 'Summary' };
+		await waitFor(() => expect(inputsOn(server)).toEqual([issue, back]));
+		await saved();
+		expect(server.calls).toEqual([['workflow', { inputs: [issue, back] }]]);
+		expect(localStorage.getItem(inputsKey)).toBeNull();
+	});
+
 	it('finds the variable’s step from its row in the panel', async () => {
 		setup({ promoted: true });
 		render(Page);

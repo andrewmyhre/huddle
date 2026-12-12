@@ -177,8 +177,8 @@
 	.chip.variable {
 		text-decoration: underline dotted;
 		text-underline-offset: 0.2em;
-		background: color-mix(in srgb, var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue))) 14%, transparent);
-		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
+		background: color-mix(in srgb, var(--wf-variable) 14%, transparent);
+		color: var(--wf-variable);
 	}
 
 	.chip.bad {
