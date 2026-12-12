@@ -12,7 +12,7 @@
 	import { settingsSummary } from './settings';
 	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type CardKind, type Outcome, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, YIELD_HINT, UNTITLED, type CardKind, type Outcome, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
 	import { fieldNames, PROMOTE_YIELD_HINT, renamedName, YIELD_PROMOTE_HINT } from './variables';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
@@ -603,6 +603,11 @@
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an output</button>
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={openSettings}>Settings</button>
 					{/if}
+					{#if onyield}
+						<!-- IMM-3269: the Yield switch by name in the menu too, for the step in a for-each body; blocked while it promotes a variable. -->
+						{@const yieldBlocked = !step.yield && promotes(step) ? YIELD_PROMOTE_HINT : ''}
+						<button type="button" class="menu-item" role="menuitemcheckbox" aria-checked={step.yield === true} aria-disabled={yieldBlocked !== '' || undefined} title={yieldBlocked || YIELD_HINT} data-testid="yield-item" onpointerdown={keepFocus} onclick={() => { if (yieldBlocked === '') { menuOpen = false; onyield(!step.yield); } }}>{step.yield ? 'Stop yielding' : 'Yield'}</button>
+					{/if}
 					{#if onrepeat}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
 					{/if}
@@ -1092,6 +1097,11 @@
 		text-align: left;
 		white-space: nowrap;
 		cursor: pointer;
+	}
+
+	.menu-item[aria-disabled='true'] {
+		cursor: not-allowed;
+		opacity: 0.45;
 	}
 
 	.menu-item:hover,
