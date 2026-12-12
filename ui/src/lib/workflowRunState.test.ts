@@ -104,6 +104,14 @@ describe('deriveRunGraph', () => {
 		const g = deriveRunGraph({ status: 'finished', snapshot: snap, steps: [ex(A, 'finished', { answer: 'ok', answer_id: ok })] } as any);
 		expect(g.endedThrough).toEqual([`${A}:${ok}`]);
 	});
+
+	it('ignores a for-each body in the snapshot for now (IMM-3219; IMM-3229 draws it)', () => {
+		const body = { steps: [{ id: 'inner', name: 'Inner', answers: [] }], links: [{ from_step_id: 'inner' }] };
+		const snap = { steps: [...snapshot.steps.slice(0, 2), { ...snapshot.steps[2], kind: 'for_each', body }], links: snapshot.links };
+		const g = deriveRunGraph({ status: 'pending', snapshot: snap, steps: [] } as any);
+		expect(Object.keys(g.steps)).toEqual([A, B, C]);
+		expect(g.links).toEqual(['open', 'open', 'open']);
+	});
 });
 
 describe('parallel branches (IMM-3169)', () => {

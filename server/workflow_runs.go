@@ -118,6 +118,18 @@ type RunSnapshotStep struct {
 	ShowOutputs []string `json:"show_outputs,omitempty" required:"false" doc:"An approval step's shown outputs: bare paths to earlier outputs."`
 	CanvasX     *float64 `json:"canvas_x,omitempty" required:"false" doc:"The step card's x on the editor's canvas when the run started; absent when unplaced or in an older run."`
 	CanvasY     *float64 `json:"canvas_y,omitempty" required:"false" doc:"The step card's y; absent exactly when canvas_x is."`
+	// Body is a for_each step's inline body (IMM-3219, ADR 0006 section 3.3):
+	// its steps and links, nested bodies inside their own for_each. Absent when
+	// the step has no body, and in a run stored before bodies.
+	Body *RunSnapshotBody `json:"body,omitempty" required:"false" doc:"A for_each step's inline body: its steps and links, run once per item. Absent when the step has none, and in a run stored before bodies."`
+}
+
+// RunSnapshotBody is one for-each body as the run walks it (IMM-3219): the
+// steps and links of that scope only, in the shape of a snapshot's own steps
+// and links, so a body's child run (IMM-3220) takes them as its snapshot.
+type RunSnapshotBody struct {
+	Steps []RunSnapshotStep `json:"steps" doc:"The body's steps in the workflow's order; the first is where an item starts."`
+	Links []RunSnapshotLink `json:"links" doc:"The body's links, ordered as the snapshot's links are."`
 }
 
 // RunSnapshotLink is a link as it was when the run started. AnswerID absent is
@@ -135,8 +147,8 @@ type WorkflowRunSnapshot struct {
 	Description string                   `json:"description"`
 	Inputs      []WorkflowDeclaredInput  `json:"inputs"`
 	Outputs     []WorkflowDeclaredOutput `json:"outputs,omitempty" required:"false" doc:"The outputs the workflow declared when the run started; the run's output holds their values. Absent when none, and in a run stored before outputs."`
-	Steps       []RunSnapshotStep        `json:"steps" doc:"In the workflow's order; the first is where the run starts."`
-	Links       []RunSnapshotLink        `json:"links" doc:"Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id."`
+	Steps       []RunSnapshotStep        `json:"steps" doc:"The top-level steps in the workflow's order; the first is where the run starts. A for_each's body steps are in its body."`
+	Links       []RunSnapshotLink        `json:"links" doc:"Every top-level link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. A body's links are in its body."`
 	// Called is every workflow the run can call, keyed by workflow id, each
 	// once however many steps call it, taken in the same transaction as the run
 	// (D6): through sub_workflow and for_each steps, and through theirs in turn.
@@ -319,19 +331,38 @@ func runDetailOut(r runRow) WorkflowRunDetail {
 	return WorkflowRunDetail{WorkflowRun: run, Snapshot: snap, Steps: steps, Children: children, Output: json.RawMessage(r.Run.Output)}
 }
 
-// snapshotOf reads a workflow's steps and links into the run's snapshot.
+// snapshotOf reads a workflow's steps and links into the run's snapshot. The
+// top level's steps and links are the snapshot's own; a for-each's body steps
+// and links go in its body, nested bodies in theirs (IMM-3219), each scope in
+// the workflow's order.
 func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 	snap := WorkflowRunSnapshot{
 		WorkflowID: uuidString(w.ID), Name: w.Name, Description: w.Description, Inputs: inputsOf(w.Inputs), Outputs: outputsOfOrNil(w.Outputs),
-		Steps: make([]RunSnapshotStep, 0, len(g.Steps)), Links: make([]RunSnapshotLink, 0, len(g.Links)),
 	}
+	known := make(map[pgtype.UUID]bool, len(g.Steps))
+	for _, s := range g.Steps {
+		known[s.ID] = true
+	}
+	// scope is each step's parent (the zero UUID for the top level); a parent
+	// that is not in the workflow (never, by the foreign key) reads as the top.
+	scope := make(map[pgtype.UUID]pgtype.UUID, len(g.Steps))
+	type scoped struct {
+		id   pgtype.UUID
+		step RunSnapshotStep
+	}
+	stepsIn := map[pgtype.UUID][]scoped{}
 	place := map[pgtype.UUID]int{}
 	for _, s := range g.Steps {
 		out := workflowStepOut(s)
 		place[s.ID] = int(s.Position)
+		var parent pgtype.UUID
 		if s.ParentStepID.Valid {
 			snap.HasBody = true
+			if known[s.ParentStepID] {
+				parent = s.ParentStepID
+			}
 		}
+		scope[s.ID] = parent
 		rs := RunSnapshotStep{
 			ID: out.ID, Name: out.Name, Prompt: out.Prompt, Skill: out.Skill, Profile: out.Profile, MemoryLimit: out.MemoryLimit, MemoryRequest: out.MemoryRequest, CPULimit: out.CPULimit, Position: out.Position, Answers: out.Answers,
 			Kind: out.Kind, ListPath: out.ListPath, CanvasX: out.CanvasX, CanvasY: out.CanvasY,
@@ -354,7 +385,7 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		if rs.Kind == kindJoin && out.JoinRule != joinAllSucceed {
 			rs.JoinRule = out.JoinRule
 		}
-		snap.Steps = append(snap.Steps, rs)
+		stepsIn[parent] = append(stepsIn[parent], scoped{id: s.ID, step: rs})
 	}
 	// The links of an output are ordered by the target's position, then by link
 	// id (ADR 0005 section 4.2), so the engine numbers branches the same way
@@ -373,20 +404,56 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		}
 		return uuidString(links[i].ID) < uuidString(links[j].ID)
 	})
+	// A link is in its from step's scope (links never cross scopes, IMM-3217).
+	linksIn := map[pgtype.UUID][]RunSnapshotLink{}
 	for _, l := range links {
-		snap.Links = append(snap.Links, RunSnapshotLink{FromStepID: uuidString(l.FromStepID), AnswerID: runUUID(l.AnswerID), ToStepID: runUUID(l.ToStepID)})
+		at := scope[l.FromStepID]
+		linksIn[at] = append(linksIn[at], RunSnapshotLink{FromStepID: uuidString(l.FromStepID), AnswerID: runUUID(l.AnswerID), ToStepID: runUUID(l.ToStepID)})
 	}
+	// Each scope is built once, from the top down, so a parent cycle (refused
+	// on write) cannot loop here.
+	built := map[pgtype.UUID]bool{}
+	var build func(parent pgtype.UUID) ([]RunSnapshotStep, []RunSnapshotLink)
+	build = func(parent pgtype.UUID) ([]RunSnapshotStep, []RunSnapshotLink) {
+		built[parent] = true
+		steps := make([]RunSnapshotStep, 0, len(stepsIn[parent]))
+		for _, sc := range stepsIn[parent] {
+			st := sc.step
+			if len(stepsIn[sc.id]) > 0 && !built[sc.id] {
+				bs, bl := build(sc.id)
+				st.Body = &RunSnapshotBody{Steps: bs, Links: bl}
+			}
+			steps = append(steps, st)
+		}
+		out := linksIn[parent]
+		if out == nil {
+			out = []RunSnapshotLink{}
+		}
+		return steps, out
+	}
+	snap.Steps, snap.Links = build(pgtype.UUID{})
 	return snap
+}
+
+// eachSnapshotStep calls f on every step of steps and, depth first, of their
+// bodies (IMM-3219), with the for-each a body step is in ("" at the top level).
+func eachSnapshotStep(steps []RunSnapshotStep, parent string, f func(st *RunSnapshotStep, parent string)) {
+	for i := range steps {
+		f(&steps[i], parent)
+		if b := steps[i].Body; b != nil {
+			eachSnapshotStep(b.Steps, steps[i].ID, f)
+		}
+	}
 }
 
 // withCalleeNames fills in the called workflows' names on the steps that call
 // them, from the snapshot's called map.
 func withCalleeNames(s *WorkflowRunSnapshot, called map[string]WorkflowRunSnapshot) {
-	for i := range s.Steps {
-		if c, ok := called[s.Steps[i].CallWorkflowID]; ok {
-			s.Steps[i].CallWorkflowName = c.Name
+	eachSnapshotStep(s.Steps, "", func(st *RunSnapshotStep, _ string) {
+		if c, ok := called[st.CallWorkflowID]; ok {
+			st.CallWorkflowName = c.Name
 		}
-	}
+	})
 }
 
 // snapshotWarnings is the graph check over a snapshot (the same check the
@@ -398,9 +465,18 @@ func snapshotWarnings(s WorkflowRunSnapshot) []GraphWarning {
 // snapshotWarningsIn is the check over one workflow of a run's set, its calls
 // resolved through called.
 func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnapshot) []GraphWarning {
+	// The check sees every scope's steps and links, flattened with each body
+	// step's parent, as the links list does (IMM-3219).
 	steps := make([]graphStep, 0, len(s.Steps))
-	for _, st := range s.Steps {
-		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: graphFields(st.Kind, st.OutputFields), Prompt: st.Prompt, ShowOutputs: st.ShowOutputs}
+	links := make([]graphLink, 0, len(s.Links))
+	addLinks := func(ls []RunSnapshotLink) {
+		for _, l := range ls {
+			links = append(links, graphLink{From: l.FromStepID, Answer: l.AnswerID, To: l.ToStepID})
+		}
+	}
+	addLinks(s.Links)
+	eachSnapshotStep(s.Steps, "", func(st *RunSnapshotStep, parent string) {
+		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: graphFields(st.Kind, st.OutputFields), Prompt: st.Prompt, ShowOutputs: st.ShowOutputs, Parent: parent}
 		if c, ok := called[st.CallWorkflowID]; ok && st.CallWorkflowID != "" {
 			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs, Outputs: c.Outputs}
 		}
@@ -408,11 +484,10 @@ func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnap
 			gs.Answers = append(gs.Answers, graphAnswer{ID: a.ID, Label: a.Label})
 		}
 		steps = append(steps, gs)
-	}
-	links := make([]graphLink, 0, len(s.Links))
-	for _, l := range s.Links {
-		links = append(links, graphLink{From: l.FromStepID, Answer: l.AnswerID, To: l.ToStepID})
-	}
+		if st.Body != nil {
+			addLinks(st.Body.Links)
+		}
+	})
 	return validateGraph(steps, links)
 }
 
@@ -560,12 +635,14 @@ func (s pgWorkflowRunStore) Snapshot(ctx context.Context, project, workflow pgty
 	// Every workflow the run can call, each once, from the same transaction: a
 	// workflow that calls itself, or two that call each other, are read once.
 	var queue []string
+	// It visits body steps at any depth (IMM-3219), so a Workflow step or a
+	// for-each callee inside a body has its callee read too.
 	push := func(s WorkflowRunSnapshot) {
-		for _, st := range s.Steps {
+		eachSnapshotStep(s.Steps, "", func(st *RunSnapshotStep, _ string) {
 			if st.CallWorkflowID != "" {
 				queue = append(queue, st.CallWorkflowID)
 			}
-		}
+		})
 	}
 	push(snap)
 	for len(queue) > 0 {

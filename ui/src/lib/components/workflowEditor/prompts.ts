@@ -1,7 +1,7 @@
-import { availableValues, type ValueOption } from '$lib/workflowValues';
+import { availableValues, itemValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { fieldsOf, modeOf, UNTITLED, type Flow, type OutputType } from './flow';
+import { fieldsOf, forEachSource, modeOf, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, type Flow, type OutputType, type Row, type Scope } from './flow';
 import { slugOf } from './serverFlow';
 
 /**
@@ -100,6 +100,8 @@ export function classify(token: string, scope: PromptScope): PlaceholderKind {
 		const known = scope.values.some((v) => v.source === 'step' && (token === v.path || token.startsWith(`${v.path}.`)));
 		return known ? 'step' : 'unknown';
 	}
+	// IMM-3224: in a for-each body, the item's values (ADR 0006 3.4).
+	if (scope.values.some((v) => v.source === 'item' && (token === v.path || token.startsWith(`${v.path}.`)))) return 'step';
 	if (isInputName(token)) return 'new';
 	return 'invalid';
 }
@@ -130,10 +132,11 @@ export function replaceToken(text: string, from: string, to: string): string {
 /**
  * IMM-3200: the inputs once a committed prompt is taken in: each valid name it writes that no input declares is added
  * (a `steps.` path is never a valid name), in the order the prompt first writes it, required, its label from its name, while there is
- * room under the 20-input cap. The same list when nothing is added.
+ * room under the 20-input cap. The same list when nothing is added. IMM-3224: in a for-each body (`inBody`), `item`
+ * and `item_index` are the item's values, not inputs.
  */
-export function withPromptInputs(inputs: InputDraft[], prompt: string): InputDraft[] {
-	const have = new Set(inputs.map((i) => i.name));
+export function withPromptInputs(inputs: InputDraft[], prompt: string, inBody = false): InputDraft[] {
+	const have = new Set([...inputs.map((i) => i.name), ...(inBody ? ['item', 'item_index'] : [])]);
 	const add: InputDraft[] = [];
 	for (const p of parsePrompt(prompt)) {
 		if (!('raw' in p) || !isInputName(p.token) || have.has(p.token)) continue;
@@ -152,48 +155,73 @@ const SERVER_TYPE = { text: 'text', number: 'number', list: 'text_list' } as con
  * sequential group or a repeat the steps to its left), each with its answer and its outcomes' fields. A step whose
  * name another step shares is left out there, as its path would be ambiguous. `savedName` gives a field's stored name
  * when it has one; else the name it will be saved under. A for-each row has no steps of its own but is a real
- * `for_each` step on the server, under its name as saved, with its counts (IMM-3200).
+ * `for_each` step on the server, under its name as saved, with its counts (IMM-3200). IMM-3224 (ADR 0006 3.4): a step
+ * in a for-each body sees the earlier steps of its own body, then those before the for-each in each scope around it,
+ * and the item's values (`item`, `item.<path>`, `item_index`); never a later step, nor a step of another body.
  */
 export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], savedName: (fieldId: string) => string | undefined = () => undefined): ValueOption[] {
 	const all: { id: string; name: string; slug: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType] }[] }[] = [];
 	const before: string[] = [];
-	let found = false;
-	for (const r of flow.rows) {
-		if (r.forEach) {
-			const name = r.forEach.name.trim();
-			all.push({ id: r.id, name, slug: slugOf(name), kind: 'for_each', output_fields: [] });
-			if (!found) before.push(r.id);
-			continue;
+	/** A field's name as a path segment, by field id. */
+	const fieldNames = new Map<string, string>();
+	// One scope's rows, up to the step (holder null) or up to the for-each row holding the scope inside (IMM-3224).
+	const walk = (rows: Row[], holder: string | null) => {
+		let found = false;
+		for (const r of rows) {
+			if (r.forEach) {
+				const name = r.forEach.name.trim();
+				all.push({ id: r.id, name, slug: slugOf(name), kind: 'for_each', output_fields: [] });
+				if (r.id === holder) found = true;
+				if (!found) before.push(r.id);
+				continue;
+			}
+			const at = holder === null ? r.steps.findIndex((s) => s.id === stepId) : -1;
+			if (at >= 0) {
+				// Beside it in a parallel group runs at the same time: not before.
+				if (r.repeat !== undefined || modeOf(r) === 'sequential') before.push(...r.steps.slice(0, at).map((s) => s.id));
+				found = true;
+			} else if (!found) before.push(...r.steps.map((s) => s.id));
+			for (const s of r.steps) {
+				// IMM-3230: a gate's shared fields too.
+				const fields = fieldsOf(s);
+				const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
+				const title = s.title.trim() || UNTITLED;
+				all.push({
+					id: s.id,
+					name: title,
+					// The engine's slug (Go's Unicode lowercasing), not the classic editor's ASCII one (IMM-3200).
+					slug: slugOf(title),
+					output_fields: fields.flatMap((f, i) => {
+						const name = savedName(f.id) ?? names[i];
+						if (name) fieldNames.set(f.id, name);
+						return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type] }] : [];
+					})
+				});
+			}
 		}
-		const at = r.steps.findIndex((s) => s.id === stepId);
-		if (at >= 0) {
-			// Beside it in a parallel group runs at the same time: not before.
-			if (r.repeat !== undefined || modeOf(r) === 'sequential') before.push(...r.steps.slice(0, at).map((s) => s.id));
-			found = true;
-		} else if (!found) before.push(...r.steps.map((s) => s.id));
-		for (const s of r.steps) {
-			// IMM-3230: a gate's shared fields too.
-			const fields = fieldsOf(s);
-			const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
-			const title = s.title.trim() || UNTITLED;
-			all.push({
-				id: s.id,
-				name: title,
-				// The engine's slug (Go's Unicode lowercasing), not the classic editor's ASCII one (IMM-3200).
-				slug: slugOf(title),
-				output_fields: fields.flatMap((f, i) => {
-					const name = savedName(f.id) ?? names[i];
-					return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type] }] : [];
-				})
-			});
-		}
+	};
+	// IMM-3224: its own scope first, then each scope around it out to the top level.
+	const scope: Scope = scopeOfStep(flow, stepId) ?? null;
+	walk(rowsIn(flow.rows, scope) ?? flow.rows, null);
+	for (let s: Scope = scope; s !== null; ) {
+		const outer: Scope = scopeOfRow(flow, s) ?? null;
+		walk(rowsIn(flow.rows, outer) ?? [], s);
+		s = outer;
 	}
-	return availableValues({
+	const options = availableValues({
 		steps: all,
 		links: before.map((id) => ({ from_step_id: id, to_step_id: stepId })),
 		inputs: inputs.filter((i) => i.name !== '').map((i) => ({ name: i.name, label: i.label.trim() || labelFromName(i.name), required: i.required, description: i.description })),
 		selfID: stepId
 	});
+	if (scope === null) return options;
+	// IMM-3224: the innermost for-each's item, after the inputs; an inner item hides an outer one.
+	const row = rowsIn(flow.rows, scopeOfRow(flow, scope) ?? null)?.find((r) => r.id === scope);
+	const source = row && forEachSource(flow, row);
+	const field = source && fieldNames.get(source.field.id);
+	const listPath = source && field ? `steps.${slugOf(source.step.title.trim() || UNTITLED)}.output.${field}` : '';
+	const isInput = (o: ValueOption) => o.source === 'input';
+	return [...options.filter(isInput), ...itemValues(options, listPath), ...options.filter((o) => !isInput(o))];
 }
 
 /**

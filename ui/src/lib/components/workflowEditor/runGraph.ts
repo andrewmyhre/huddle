@@ -1,7 +1,7 @@
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 import { deriveRunGraph, stateLabel, type ItemsView, type StepRunState, type StepRunView } from '$lib/workflowRunState';
-import { joinKey, startKey } from './serverFlow';
-import type { Flow } from './flow';
+import { asCallForm, joinKey, startKey } from './serverFlow';
+import { allRows, type Flow } from './flow';
 
 /**
  * IMM-3213: a run's state drawn on the editor's own cards. The run's snapshot is the saved workflow (the run starts
@@ -43,14 +43,17 @@ export interface RunGraph {
 /** IMM-3213: the server ids the editor's flow stands for, by editor id (steps, for-each rows, hidden join and start steps). */
 function editorIds(flow: Flow, serverOf: (id: string) => string | undefined): Map<string, string | undefined> {
 	const out = new Map<string, string | undefined>();
-	flow.rows.forEach((row, i) => {
+	// IMM-3224: rows at every depth, so an unsaved body step counts toward `changed`. IMM-3225: a call form's body (its
+	// one Workflow step, `callKey`) is no server step: it is the for-each's own call, so it is read as the server holds it.
+	const folded = asCallForm(flow);
+	allRows(folded.rows).forEach((row) => {
 		if (row.forEach) out.set(row.id, serverOf(row.id));
 		for (const s of row.steps) out.set(s.id, serverOf(s.id));
 		const parallel = !row.forEach && !row.repeat && row.steps.length > 1 && (row.mode ?? 'parallel') === 'parallel';
 		if (parallel) {
 			out.set(joinKey(row.id), serverOf(joinKey(row.id)));
 			// Only a first row's group has a hidden start (serverFlow itemsOf).
-			if (i === 0) out.set(startKey(row.id), serverOf(startKey(row.id)));
+			if (row === folded.rows[0]) out.set(startKey(row.id), serverOf(startKey(row.id)));
 		}
 	});
 	return out;

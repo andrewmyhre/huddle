@@ -9565,6 +9565,36 @@
         ],
         "type": "object"
       },
+      "RunSnapshotBody": {
+        "additionalProperties": false,
+        "properties": {
+          "links": {
+            "description": "The body's links, ordered as the snapshot's links are.",
+            "items": {
+              "$ref": "#/components/schemas/RunSnapshotLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "steps": {
+            "description": "The body's steps in the workflow's order; the first is where an item starts.",
+            "items": {
+              "$ref": "#/components/schemas/RunSnapshotStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "steps",
+          "links"
+        ],
+        "type": "object"
+      },
       "RunSnapshotLink": {
         "additionalProperties": false,
         "properties": {
@@ -9597,6 +9627,10 @@
               "array",
               "null"
             ]
+          },
+          "body": {
+            "$ref": "#/components/schemas/RunSnapshotBody",
+            "description": "A for_each step's inline body: its steps and links, run once per item. Absent when the step has none, and in a run stored before bodies."
           },
           "call_workflow_id": {
             "description": "The workflow a sub_workflow or for_each step runs; a key of the run's called map.",
@@ -12219,7 +12253,7 @@
             ]
           },
           "links": {
-            "description": "Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id.",
+            "description": "Every top-level link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. A body's links are in its body.",
             "items": {
               "$ref": "#/components/schemas/RunSnapshotLink"
             },
@@ -12242,7 +12276,7 @@
             ]
           },
           "steps": {
-            "description": "In the workflow's order; the first is where the run starts.",
+            "description": "The top-level steps in the workflow's order; the first is where the run starts. A for_each's body steps are in its body.",
             "items": {
               "$ref": "#/components/schemas/RunSnapshotStep"
             },
