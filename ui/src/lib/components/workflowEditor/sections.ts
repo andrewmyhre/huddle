@@ -88,7 +88,7 @@ const namesOf = (sections: SectionDraft[]) => new Set(sections.map((s) => s.name
 export function shownBands(flow: Flow, sections: SectionDraft[]): Band[] {
 	const bands = bandsOf(flow, sections);
 	if (bands.length === 0 || bands[0].index === 0) return bands;
-	const section: SectionDraft = { key: INITIAL_KEY, name: lowestFree(namesOf(sections)), color: 'gray', first: entryKey(flow.rows[0], 0) };
+	const section: SectionDraft = { key: INITIAL_KEY, name: lowestFree(namesOf(sections)), color: SECTION_COLORS[0], first: entryKey(flow.rows[0], 0) };
 	return [{ section, rowId: flow.rows[0].id, index: 0 }, ...bands];
 }
 
