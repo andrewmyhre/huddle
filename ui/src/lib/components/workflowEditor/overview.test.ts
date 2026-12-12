@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import Navigator, { TAB_KEY } from './Navigator.svelte';
-import { overviewOf, scrollFor, viewportRect, OVERVIEW_WIDTH, type Viewport } from './overview';
+import { overviewOf, scrollFor, viewportRect, OVERVIEW_WIDTH, connectionsOf, elbow, measureGraph, measuredOverview, uniformScale, type Viewport, type Measured } from './overview';
 import type { Flow, Row, StepNode } from './flow';
 import type { SectionDraft } from './sections';
 
@@ -189,5 +189,76 @@ describe('Navigator Overview tab (IMM-3260)', () => {
 		const run = { cards: { a: { state: 'finished' }, p: { state: 'failed' } }, rows: {}, changed: false, ended: false, follow: [] } as never;
 		render(Navigator, { flow, sections, scroller: scroller(), run });
 		expect([...mm().querySelectorAll('rect[data-run-state]')].map((r) => r.getAttribute('data-run-state'))).toEqual(['finished', 'failed']);
+	});
+});
+
+describe('IMM-3267 true proportions and connections', () => {
+	afterEach(() => {
+		cleanup();
+		document.body.innerHTML = '';
+	});
+
+	it('scales uniformly: by width, or by the smaller of width and height', () => {
+		expect(uniformScale({ width: 400, height: 1000 }, 200)).toBe(0.5);
+		expect(uniformScale({ width: 400, height: 1000 }, 200, 100)).toBe(0.1);
+		expect(uniformScale({ width: 0, height: 10 }, 200)).toBe(0);
+	});
+
+	it('draws a straight line in line and an elbow otherwise', () => {
+		expect(elbow([5, 0], [5, 10])).toEqual([[5, 0], [5, 10]]);
+		expect(elbow([0, 0], [10, 10])).toEqual([[0, 0], [0, 5], [10, 5], [10, 10]]);
+	});
+
+	it('connects rows, splits and joins a parallel group, and the for-each body', () => {
+		const f: Flow = { rows: [single('a'), { id: 'par', steps: [step('p'), step('q')], mode: 'parallel' }, { id: 'fe', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'e', body: [single('x')] } }] };
+		const rows = new Map([['row-a', { x: 0, y: 0, w: 10, h: 5 }], ['par', { x: 0, y: 10, w: 10, h: 5 }], ['fe', { x: 0, y: 20, w: 10, h: 9 }], ['row-x', { x: 1, y: 22, w: 8, h: 5 }]]);
+		const steps = new Map([['a', rows.get('row-a')!], ['p', { x: 0, y: 10, w: 4, h: 5 }], ['q', { x: 6, y: 10, w: 4, h: 5 }], ['x', rows.get('row-x')!]]);
+		const lines = connectionsOf(f, rows, steps, 2);
+		const count = (k: string) => lines.filter((l) => l.kind === k).length;
+		expect(count('main')).toBe(2);
+		expect(count('split')).toBe(2);
+		expect(count('join')).toBe(2);
+		expect(count('foreach')).toBe(2);
+	});
+
+	it('leaves out the line into a row when the row before never falls through, and draws a routed End', () => {
+		const f: Flow = { rows: [{ id: 'row-a', steps: [step('a', { then: 'end' })] }, single('b')] };
+		const rows = new Map([['row-a', { x: 0, y: 0, w: 10, h: 5 }], ['row-b', { x: 0, y: 10, w: 10, h: 5 }]]);
+		const steps = new Map([['a', rows.get('row-a')!], ['b', rows.get('row-b')!]]);
+		const lines = connectionsOf(f, rows, steps, 2);
+		expect(lines.filter((l) => l.kind === 'main')).toHaveLength(0);
+		expect(lines.filter((l) => l.kind === 'route')).toHaveLength(1);
+	});
+
+	it('falls back to the model layout without measurement (jsdom)', () => {
+		const root = document.createElement('div');
+		document.body.append(root);
+		expect(measureGraph(root)).toBeNull();
+		const o = overviewOf(flow, sections);
+		expect(o.measured).toBe(false);
+		expect(o.width).toBe(OVERVIEW_WIDTH);
+	});
+
+	it('measures rows and cards relative to the scroll content and maps the viewport exactly', () => {
+		const root = document.createElement('div');
+		const rect = (x: number, y: number, w: number, h: number) => () => ({ left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, x, y, toJSON() {} }) as DOMRect;
+		root.getBoundingClientRect = rect(100, 50, 300, 200);
+		Object.defineProperty(root, 'scrollWidth', { value: 320 });
+		Object.defineProperty(root, 'scrollHeight', { value: 2000 });
+		root.scrollTop = 0;
+		Object.defineProperty(root, 'scrollTop', { value: 400, writable: true });
+		root.innerHTML = '<ul><li data-row-id="row-a"><div data-step-id="a"></div></li></ul>';
+		(root.querySelector('[data-row-id]') as HTMLElement).getBoundingClientRect = rect(110, 100, 280, 60);
+		(root.querySelector('[data-step-id]') as HTMLElement).getBoundingClientRect = rect(120, 110, 200, 40);
+		document.body.append(root);
+		const m = measureGraph(root)!;
+		expect(m.rows['row-a']).toEqual({ x: 10, y: 450, w: 280, h: 60 });
+		expect(m.steps.a).toEqual({ x: 20, y: 460, w: 200, h: 40 });
+		const o = measuredOverview({ rows: [single('a')] }, [], m as Measured);
+		expect(o.measured).toBe(true);
+		expect(o.blocks.find((b) => b.stepId === 'a')).toMatchObject({ x: 20, y: 460, w: 200, h: 40 });
+		const v = viewportRect({ scrollTop: 400, scrollLeft: 0, clientWidth: 300, clientHeight: 200, scrollWidth: 320, scrollHeight: 2000 }, o);
+		expect(v.y).toBeCloseTo(400);
+		expect(v.h).toBeCloseTo(200);
 	});
 });
