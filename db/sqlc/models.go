@@ -889,6 +889,16 @@ type WorkflowRunStep struct {
 	Scope      []byte
 }
 
+type WorkflowSection struct {
+	ID          pgtype.UUID
+	WorkflowID  pgtype.UUID
+	Name        string
+	Color       string
+	FirstStepID pgtype.UUID
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
 type WorkflowStep struct {
 	ID             pgtype.UUID
 	WorkflowID     pgtype.UUID
