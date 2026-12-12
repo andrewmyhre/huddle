@@ -12036,6 +12036,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "item": {
+            "description": "The item a for-each body's child runs for: a string as it is, any other value as compact JSON, cut to 500 characters. Absent on a called workflow's child.",
+            "type": "string"
+          },
           "item_index": {
             "description": "0 for a sub-workflow step.",
             "format": "int64",

@@ -10328,6 +10328,8 @@ export interface components {
             finished_at?: string;
             /** Format: uuid */
             id: string;
+            /** @description The item a for-each body's child runs for: a string as it is, any other value as compact JSON, cut to 500 characters. Absent on a called workflow's child. */
+            item?: string;
             /**
              * Format: int64
              * @description 0 for a sub-workflow step.
