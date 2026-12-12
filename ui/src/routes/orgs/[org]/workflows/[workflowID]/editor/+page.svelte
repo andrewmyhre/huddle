@@ -1413,7 +1413,7 @@
 	}
 
 	.crumb {
-		margin: 0 -var(--space-s);
+		margin: 0 calc(-1 * var(--space-s));
 		color: var(--ink-dim);
 	}
 

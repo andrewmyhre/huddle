@@ -251,7 +251,7 @@
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		background: var(--page);
-		box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 9%, transparent);
+		box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 18%, transparent);
 		font-variant: normal;
 	}
 
