@@ -63,10 +63,16 @@ describe('fromServer: for-each bodies (IMM-3225)', () => {
 	});
 
 	it('starts a body at its lowest-positioned step, whatever the top level does', () => {
-		// The body's links say C then B; its start is B, the lowest position, so it does not load.
+		// The body's links say C then B; its start is B, the lowest position. IMM-3237: so B ends the item, and C loops back to it.
 		const { steps } = oneBody();
 		const links = [link('l1', 'a', 'fe'), link('l2', 'fe', 'z'), link('l3', 'c', 'b')];
-		expect(fromServer(steps, links).reasons).toEqual(["The body of “For each fe” has parts the new editor can't show yet."]);
+		const { flow, reasons } = fromServer(steps, links);
+		expect(reasons).toEqual([]);
+		const body = bodyOf(flow.rows[1].forEach!);
+		expect(body.map((r) => [r.steps[0].id, r.steps[0].then])).toEqual([
+			['b', 'end'],
+			['c', { loop: 'b' }]
+		]);
 	});
 
 	it('loads nested bodies, a nested for-each over its body’s list or an outer one', () => {
@@ -302,11 +308,11 @@ describe('bodies the editor can’t show (IMM-3225)', () => {
 	it.each([
 		['a body step with an output the editor can’t show', (s: WorkflowStep[]) => s.map((x) => (x.id === 'b' ? { ...x, output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no' as const, description: '' }] } : x)), [], [`The body of “${fe}” has parts the new editor can't show yet.`]],
 		['a link out of the body', (s: WorkflowStep[]) => s, [link('x', 'c', 'z')], [`The body of “${fe}” has parts the new editor can't show yet.`]],
-		['a body step left out of the chain', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('fe'))], [], [`The body of “${fe}” has parts the new editor can't show yet.`]],
+		['a split in the body', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('fe'))], [link('x', 'b', 'd')], [`The body of “${fe}” has parts the new editor can't show yet.`]],
 		['a body and a call together', (s: WorkflowStep[]) => s.map((x) => (x.id === 'fe' ? { ...x, call_workflow_id: W } : x)), [], [`“${fe}” has both a body and a workflow it calls: a for-each has one or the other.`]],
 		['a step under a prompt step', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('z'))], [], ["Some steps are in a for-each body the new editor can't find."]],
 		['a step under a missing parent', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('nope'))], [], ["Some steps are in a for-each body the new editor can't find."]],
-		['a top level it can’t show', (s: WorkflowStep[]) => s, [link('x', 'z', 'a')], [TOP_REASON]],
+		['a top level it can’t show', (s: WorkflowStep[]) => s, [link('x', 'a', 'z')], [TOP_REASON]],
 		['a link from a step it does not have', (s: WorkflowStep[]) => s, [link('x', 'ghost', 'a')], [TOP_REASON]]
 	])('is read-only for %s, naming the reason and dropping no step', (_, edit, extra, want) => {
 		const { steps, links } = oneBody();

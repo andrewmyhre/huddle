@@ -123,15 +123,18 @@ describe('loading gates (IMM-3230)', () => {
 		expect(row.steps.map((s) => s.title)).toEqual(['Build', 'Sign off']);
 	});
 
-	it('loads read-only a classic gate whose answers each link: Approve on, Request changes back to an earlier step', () => {
-		// IMM-3230: a Repeat goes round on the last step's Any link and keeps no other answer link, so loading this as one
-		// would rewrite its links on a save with no edit (and an answer added later would go round, not end the run).
-		const classic = fromServer(
-			[build(), gate(), step('ship', 2, { name: 'Ship' })],
-			[link('l1', 'build', 'g'), link('l2', 'g', 'ship', APPROVE), link('l3', 'g', 'build', CHANGES)]
-		);
-		expect(classic.editable).toBe(false);
+	it('loads a classic gate whose answers each link as targets: Approve on, Request changes back to an earlier step (IMM-3237)', () => {
+		// IMM-3230: no Repeat (that goes round on the last step's Any link). IMM-3237: a per-answer loop on the gate.
+		const all = [build(), gate(), step('ship', 2, { name: 'Ship' })];
+		const links = [link('l1', 'build', 'g'), link('l2', 'g', 'ship', APPROVE), link('l3', 'g', 'build', CHANGES)];
+		const classic = fromServer(all, links);
+		expect(classic.editable).toBe(true);
 		expect(steps(classic.flow).map((s) => s.title)).toEqual(['Build', 'Sign off', 'Ship']);
+		const g = steps(classic.flow)[1];
+		// Its Any is unlinked with Ship after it, so it ends; Approve goes to Ship, the next row.
+		expect(g.then).toBe('end');
+		expect(g.outcomes.map((o) => o.then)).toEqual([undefined, { loop: 'build' }]);
+		expect(planSave(classic.flow, { steps: all, links }, classic.ids)).toEqual({ ops: [] });
 	});
 
 	it('still loads read-only a gate field that names an answer (the server refuses one; a hand-edited row is not the editor’s)', () => {

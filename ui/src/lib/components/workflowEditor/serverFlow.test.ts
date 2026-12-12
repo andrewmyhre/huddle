@@ -3,7 +3,7 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addForEach, addOutcome, addRepeat, addStep, addWorkflowStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addRepeat, addStep, addWorkflowStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, steps, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { applyPlan, asCallForm, callKey, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
@@ -77,15 +77,28 @@ describe('fromServer (IMM-3189)', () => {
 
 	it.each([
 		['a split', [...chain, link('l3', 'a', 'c')]],
-		['a loop', [...chain, link('l3', 'c', 'a')]],
 		['a join', [link('l1', 'a', 'c'), link('l2', 'b', 'c')]],
-		['a gap', [link('l1', 'a', 'b')]],
-		['an End link midway', [link('l1', 'a', null), link('l2', 'b', 'c')]],
 		['an answer link', [...chain, link('l3', 'c', 'a', 'ans')]]
 	])('shows %s read-only, steps in position order', (_, links) => {
 		const { flow, editable } = fromServer(abc, links);
 		expect(editable).toBe(false);
 		expect(flow.rows.map((r) => r.steps[0].id)).toEqual(['a', 'b', 'c']);
+	});
+
+	it('loads a loop, a gap and an End link midway as the targets of the steps’ own outputs (IMM-3237)', () => {
+		// C's Any back to A is a loop of C's own output.
+		const loop = fromServer(abc, [...chain, link('l3', 'c', 'a')]);
+		expect(loop.editable).toBe(true);
+		expect(steps(loop.flow).map((s) => s.then)).toEqual([undefined, undefined, { loop: 'a' }]);
+		// B's Any unlinked with C after it: B ends the run, and C (reached by nothing) is the next row.
+		const gap = fromServer(abc, [link('l1', 'a', 'b')]);
+		expect(gap.editable).toBe(true);
+		expect(steps(gap.flow).map((s) => s.then)).toEqual([undefined, 'end', undefined]);
+		// An End link midway means the same, and stays on a save.
+		const midway = fromServer(abc, [link('l1', 'a', null), link('l2', 'b', 'c')]);
+		expect(steps(midway.flow).map((s) => s.then)).toEqual(['end', undefined, undefined]);
+		for (const [links, loaded] of [[[...chain, link('l3', 'c', 'a')], loop], [[link('l1', 'a', 'b')], gap], [[link('l1', 'a', null), link('l2', 'b', 'c')], midway]] as const)
+			expect(planSave(loaded.flow, { steps: abc, links: [...links] }, loaded.ids)).toEqual({ ops: [] });
 	});
 
 	it('shows other kinds and other output types read-only', () => {
@@ -507,10 +520,12 @@ describe('outcomes as answers with their fields (IMM-3197)', () => {
 			expect(chainOf([step('a', 0, { answers: answers(['x', 'Yes']), output_fields: [field('reason', 'Reason', 'gone')] })], [])).toBeNull();
 		});
 
-		it('shows a step whose answers have links of their own read-only', () => {
+		it('loads a step whose answers have links of their own as their targets (IMM-3237)', () => {
 			const steps = [decided(), step('b', 1)];
 			expect(fromServer(steps, [link('l1', 'a', 'b')]).editable).toBe(true);
-			expect(fromServer(steps, [link('l1', 'a', 'b'), link('l2', 'a', null, NO)]).editable).toBe(false);
+			const routed = fromServer(steps, [link('l1', 'a', 'b'), link('l2', 'a', null, NO)]);
+			expect(routed.editable).toBe(true);
+			expect(routed.flow.rows[0].steps[0].outcomes.find((o) => routed.ids.answers.get(o.id) === NO)?.then).toBe('end');
 		});
 	});
 
@@ -1938,7 +1953,8 @@ describe('Repeat containers (IMM-3194)', () => {
 		const next = moveStep(back.flow, 'b', { kind: 'row', before: 'row-3' });
 		expect(next.rows[1].repeat).toBeUndefined();
 		await roundTrip(next, back.saved, back.ids, server);
-		expect(held(server).links).toEqual(['A > B', 'B > C']);
+		// IMM-3237: Done's own link to C says what its next does now, so it stays: a save never rewrites a link that holds.
+		expect(held(server).links).toEqual(['A > B', 'B > C', 'B [Done] > C']);
 		expect(server.state().steps[1].answers!.map((a) => a.label)).toEqual(['Done', 'Try again']);
 	});
 
@@ -1952,24 +1968,32 @@ describe('Repeat containers (IMM-3194)', () => {
 		expect(planSave(picked, saved, ids)).toEqual({ problem: 'Pick the outcome of “C” its Repeat stops on to save.' });
 	});
 
-	it('loads any other backward link, or an answer link outside a Repeat, read-only', () => {
+	it('loads other backward links, and answer links outside a Repeat, as targets (IMM-3237)', () => {
 		const done = (id: string) => ({ answers: [{ id, label: 'Done', condition: '' }, { id: `${id}x`, label: 'Again', condition: '' }] });
 		const a = step('a', 0);
 		const b = step('b', 1, done('ab'));
 		const c = step('c', 2);
 		// A loop with no until answer.
 		expect(fromServer([a, step('b', 1), c], [link('l1', 'a', 'b'), link('l2', 'b', 'a'), link('l3', 'b', 'c')]).editable).toBe(false);
-		expect(fromServer([a, step('b', 1)], [link('l1', 'a', 'b'), link('l2', 'b', 'a')]).editable).toBe(false);
-		// A loop through an answer, with Any going on.
-		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'b', 'a', 'ab')]).editable).toBe(false);
+		// IMM-3237: B's Any back to A is a loop of B's own output.
+		expect(steps(fromServer([a, step('b', 1)], [link('l1', 'a', 'b'), link('l2', 'b', 'a')]).flow)[1].then).toEqual({ loop: 'a' });
+		// IMM-3237: a loop through an answer, with Any going on, is a per-answer loop, not a Repeat.
+		const back = fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'b', 'a', 'ab')]);
+		expect(shape(back.flow)).toEqual(['A', 'B', 'C']);
+		expect(back.flow.rows[1].steps[0].outcomes.map((o) => o.then)).toEqual([{ loop: 'a' }, undefined]);
 		// B's Any back to A with B's Done onward is a Repeat of A and B.
 		expect(shape(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'a'), link('l3', 'b', 'c', 'ab')]).flow)).toEqual([{ repeat: ['A', 'B'], until: 'Done' }, 'C']);
-		// Two answers with links of their own.
-		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'c', 'ab'), link('l4', 'b', null, 'abx')]).editable).toBe(false);
+		// IMM-3237: two answers with links of their own are no Repeat: B loops on itself by Any, Done goes on, Again ends.
+		const two = fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'c', 'ab'), link('l4', 'b', null, 'abx')]);
+		expect(shape(two.flow)).toEqual(['A', 'B', 'C']);
+		expect(two.flow.rows[1].steps[0].then).toEqual({ loop: 'b' });
+		expect(two.flow.rows[1].steps[0].outcomes.map((o) => o.then)).toEqual([undefined, 'end']);
 		// An until link back into the loop.
 		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'b', 'ab')]).editable).toBe(false);
-		// An answer link with no loop.
-		expect(fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'b', 'c', 'ab')]).editable).toBe(false);
+		// IMM-3237: an answer link with no loop, saying what next does.
+		const same = fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'b', 'c', 'ab')]);
+		expect(same.editable).toBe(true);
+		expect(same.flow.rows[1].steps[0].outcomes.map((o) => o.then)).toEqual([undefined, undefined]);
 		// The shape it builds loads as a Repeat.
 		const ok = fromServer([a, b, c], [link('l1', 'a', 'b'), link('l2', 'b', 'b'), link('l3', 'b', 'c', 'ab')]);
 		expect(ok.editable).toBe(true);
