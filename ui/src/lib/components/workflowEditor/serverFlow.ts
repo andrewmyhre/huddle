@@ -76,6 +76,11 @@ export interface Ids {
 	answers: Map<string, string>;
 	/** Group row id to its server step group id (IMM-3190). */
 	groups: Map<string, string>;
+	/**
+	 * IMM-3252: editor step id to the server step its type switch replaces, from the replacement's create until the old
+	 * step's remove lands, so a retry after a failure in between still removes the old step after the links moved.
+	 */
+	retired?: Map<string, string>;
 }
 
 const FROM_SERVER: Partial<Record<OutputField['type'], OutputType>> = {
@@ -90,6 +95,8 @@ const TO_SERVER: Record<OutputType, OutputField['type']> = {
 };
 
 const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
+/** IMM-3252: the server kind a step card saves as. */
+const serverKindOf = (s: StepNode) => (isGate(s) ? 'approval' : isWorkflowStep(s) ? 'sub_workflow' : 'prompt');
 const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_fields ?? [];
 const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`;
 const answersOf = (s: WorkflowStep | undefined) => s?.answers ?? [];
@@ -1012,10 +1019,17 @@ type Patch = {
  */
 export type Op =
 	| { op: 'remove'; serverId: string }
+	/**
+	 * IMM-3252: a step a type switch replaces, before its replacement is made: a name no step will take, freeing its own,
+	 * and its fields unpromoted, freeing its variables. It is removed once the links have moved to the replacement.
+	 */
+	| { op: 'retire'; serverId: string; body: Body }
 	| {
 			op: 'create';
 			stepId: string;
 			body: Body & { name: string };
+			/** IMM-3252: the server step this one replaces (a type switch), removed later in the plan. */
+			replaces?: string;
 			fieldNames: [string, string][];
 			/** IMM-3230: an approval gate is created with its answers: the outcome each is, in order. */
 			answerKeys?: string[];
@@ -1071,7 +1085,7 @@ interface Output {
  * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. Conditions are never
  * sent, so the server keeps those set in the classic editor.
  */
-function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'output'): Output | { problem: string } {
+function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'output', described?: WorkflowStep): Output | { problem: string } {
 	const Noun = noun[0].toUpperCase() + noun.slice(1);
 	const stored = new Set(answersOf(saved).map((a) => a.id));
 	const answerId = (o: Outcome) => {
@@ -1092,7 +1106,8 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	}
 	const named = outcomes.filter((o) => o.label !== null);
 	const drafts = outcomes.flatMap((o) => o.fields.map((d) => ({ d, o })));
-	const savedFields = fieldsOf(saved);
+	// IMM-3252: a step replaced by a type switch keeps its fields' descriptions from the step it replaces.
+	const savedFields = fieldsOf(saved ?? described);
 	const rows: FieldRow[] = drafts.map(({ d, o }, key) => {
 		// IMM-3234: a pinned name (a variable's) wins; the description stays the saved field's.
 		const stored = ids.fields.get(d.id);
@@ -1208,7 +1223,7 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
  * one), its shared fields (none called comment: the output has the person's comment already) and its shown outputs
  * (at most 10 earlier-output paths), as the server checks them (server/workflow_gates.go).
  */
-function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { out: Output; show: string[] } | { problem: string } {
+function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, described?: WorkflowStep): { out: Output; show: string[] } | { problem: string } {
 	const title = step.title.trim() || UNTITLED;
 	if (!step.outcomes.some((o) => o.label !== null)) return { problem: `Give “${title}” at least one answer, such as Approve, to save.` };
 	// IMM-3230: the server parses a gate's message as a template on every create and patch (server checkMessage).
@@ -1217,7 +1232,7 @@ function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { ou
 	// IMM-3230: its fields as one implicit outcome ahead of its answers, so outputOf writes them shared (no answer_id).
 	const shared: Outcome = { id: `gate-fields:${step.id}`, label: null, fields: step.gateFields ?? [] };
 	const answers = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] }));
-	const out = outputOf({ ...step, outcomes: [shared, ...answers] }, saved, ids, 'answer');
+	const out = outputOf({ ...step, outcomes: [shared, ...answers] }, saved, ids, 'answer', described);
 	if ('problem' in out) return out;
 	if (out.fields.some((f) => f.name === GATE_COMMENT)) return { problem: `“${title}” already keeps the person's comment: name its field something other than Comment to save.` };
 	const show: string[] = [];
@@ -1378,6 +1393,14 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		const sid = ids.steps.get(id);
 		return sid === undefined ? undefined : byServerId.get(sid);
 	};
+	// IMM-3252: steps whose type was switched, by editor id, with the server step each replaces: the server fixes a step's
+	// kind at create, so the step is made afresh (under the same editor id) and the old one goes once nothing needs it.
+	const switching = new Map<string, WorkflowStep>();
+	for (const it of items) {
+		const record = it.kind === 'step' && it.node ? serverOf(it.id) : undefined;
+		if (record && kindOf(record) !== serverKindOf(it.node!)) switching.set(it.id, record);
+	}
+	const switched = new Set([...switching.values()].map((r) => r.id));
 	// A hidden step keeps its name unless a step takes it; else Join: <group label> (or Start:), numbered when taken.
 	const hidden = items.filter((it) => it.kind === 'join' || it.kind === 'start');
 	const names = new Map<string, string>();
@@ -1404,7 +1427,23 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	}
 	for (const name of names.values()) seen.set(name.toLowerCase(), name);
 
-	const kept = new Set(items.map((it) => ids.steps.get(it.id)).filter((id): id is string => id !== undefined && byServerId.has(id)));
+	// IMM-3252: a replaced step first gives up the name its replacement takes (for a name no step holds or will hold, and
+	// that reads as no step in a path) and the variables it promotes, so the replacement is made whole in one create.
+	const retires: Op[] = [];
+	const held = new Set([...taken, ...saved.steps.map((s) => s.name.toLowerCase())]);
+	for (const record of switching.values()) {
+		const body: Body = {};
+		if (seen.has(record.name.toLowerCase())) {
+			let name = hiddenName('Replaced: ', record.name, 1);
+			for (let n = 2; held.has(name.toLowerCase()) || slugs.has(slugOf(name)); n++) name = hiddenName('Replaced: ', record.name, n);
+			held.add(name.toLowerCase());
+			body.name = name;
+		}
+		if (fieldsOf(record).some((f) => f.variable)) body.output_fields = fieldsOf(record).map(({ variable: _variable, ...f }) => f);
+		if (Object.keys(body).length > 0) retires.push({ op: 'retire', serverId: record.id, body });
+	}
+
+	const kept = new Set(items.map((it) => ids.steps.get(it.id)).filter((id): id is string => id !== undefined && byServerId.has(id) && !switched.has(id)));
 	const keptId = (id: string) => {
 		const sid = ids.steps.get(id);
 		return sid !== undefined && kept.has(sid) ? sid : undefined;
@@ -1428,7 +1467,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		}
 		return false;
 	};
-	const removes: Op[] = saved.steps.filter((s) => !kept.has(s.id) && !removedAbove(s)).map((s) => ({ op: 'remove', serverId: s.id }));
+	// IMM-3252: a step a type switch replaces (in this plan, or in one that failed after its replacement was made) is
+	// removed last, once every link that led to it leads to its replacement: no link is lost on the way.
+	const retiring = new Set([...switched, ...[...(ids.retired?.values() ?? [])].filter((sid) => byServerId.has(sid) && !kept.has(sid))]);
+	const removes: Op[] = saved.steps.filter((s) => !kept.has(s.id) && !removedAbove(s) && !retiring.has(s.id)).map((s) => ({ op: 'remove', serverId: s.id }));
+	const lastRemoves: Op[] = saved.steps.filter((s) => retiring.has(s.id) && !removedAbove(s)).map((s) => ({ op: 'remove', serverId: s.id }));
 
 	// IMM-3226: scopes. A kept step under a removed for-each goes to the top level before the remove (a rescue); a kept
 	// step whose for-each differs moves after the creates. Each leaves its group in the same PATCH when it has one.
@@ -1514,7 +1557,10 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 
 	for (const it of items) {
 		const serverId = ids.steps.get(it.id);
-		const before = serverId ? byServerId.get(serverId) : undefined;
+		// IMM-3252: a switched step is made afresh; the step it replaces lends it what fits (conditions, descriptions).
+		const replaced = switching.get(it.id);
+		const before = serverId && !replaced ? byServerId.get(serverId) : undefined;
+		const replacing = replaced ? { replaces: replaced.id } : {};
 		if (it.kind === 'forEach') {
 			// A for_each step (IMM-3191): its list, how many at once, and the workflow it calls with its mapping.
 			const fe = it.row.forEach!;
@@ -1580,7 +1626,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			// IMM-3226: a Workflow step (sub_workflow): its call, its mapping, and the callee answers it branches on (named
 			// outcomes with no fields). No prompt: the server refuses one. The call may be null (none picked yet): saved so,
 			// it blocks a run until one is.
-			const out = outputOf({ ...s, outcomes: s.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] })) }, before, ids);
+			const out = outputOf({ ...s, outcomes: s.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] })) }, before, ids, 'output', replaced);
 			if ('problem' in out) return out;
 			const name = s.title.trim();
 			const callee = s.callWorkflowId ?? null;
@@ -1590,7 +1636,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (badMap) return { problem: badMap };
 			if (!before) {
 				const record = restore?.get(s.id);
-				const back = record && kindOf(record) === 'sub_workflow' ? record : undefined;
+				const back = record && kindOf(record) === 'sub_workflow' ? record : replaced;
 				const body: Body & { name: string } = {
 					name,
 					kind: 'sub_workflow',
@@ -1598,7 +1644,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 					...(Object.keys(map).length > 0 ? { input_map: map } : {}),
 					...(out.answers.length > 0 ? { answers: back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers } : {})
 				};
-				const made: Op = { op: 'create', stepId: s.id, body, fieldNames: [], ...(out.answers.length > 0 ? { answerKeys: out.answerKeys } : {}) };
+				const made: Op = { op: 'create', stepId: s.id, body, fieldNames: [], ...(out.answers.length > 0 ? { answerKeys: out.answerKeys } : {}), ...replacing };
 				if (isCallStep(s.id)) {
 					// IMM-3222 (ADR 0006 3.6): the call step is made at the top level, so it yields from its move into the body,
 					// and the for-each keeps collecting the callee's output.
@@ -1619,7 +1665,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		}
 		if (isGate(s)) {
 			// IMM-3230: an approval gate, written whole on create (the server needs its answers then) and patched where it differs.
-			const gate = gateOf(s, before, ids);
+			const gate = gateOf(s, before, ids, replaced);
 			if ('problem' in gate) return gate;
 			const out = gate.out;
 			for (const [k, v] of out.names) fieldNames.set(k, v);
@@ -1627,7 +1673,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (!before) {
 				// IMM-3201: a deleted gate brought back by undo takes back its answers' conditions.
 				const record = restore?.get(s.id);
-				const back = record && kindOf(record) === 'approval' ? record : undefined;
+				const back = record && kindOf(record) === 'approval' ? record : replaced;
 				const body: Body & { name: string } = {
 					name,
 					kind: 'approval',
@@ -1637,7 +1683,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 					...(gate.show.length > 0 ? { show_outputs: gate.show } : {}),
 					...(wantYield(it) ? { yield: true } : {})
 				};
-				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, answerKeys: out.answerKeys, ...parentOfItem(it) });
+				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, answerKeys: out.answerKeys, ...parentOfItem(it), ...replacing });
 				continue;
 			}
 			const body: Body = {};
@@ -1653,7 +1699,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: out.names, ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
 			continue;
 		}
-		const out = outputOf(s, before, ids);
+		const out = outputOf(s, before, ids, 'output', replaced);
 		if ('problem' in out) return out;
 		for (const [k, v] of out.names) fieldNames.set(k, v);
 		const name = s.title.trim();
@@ -1677,11 +1723,12 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			// A step is created with no answer ids (IMM-3195): with named outcomes, its answers and then its fields follow.
 			if (out.answers.length === 0) {
 				if (out.fields.length > 0) body.output_fields = out.fields;
-				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, ...parentOfItem(it) });
+				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, ...parentOfItem(it), ...replacing });
 				continue;
 			}
-			creates.push({ op: 'create', stepId: s.id, body, fieldNames: [], ...parentOfItem(it) });
-			const answers = back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers;
+			creates.push({ op: 'create', stepId: s.id, body, fieldNames: [], ...parentOfItem(it), ...replacing });
+			const conditions = back ?? replaced;
+			const answers = conditions ? withConditions(out.answers, out.answerKeys, conditions, ids) : out.answers;
 			after.push({ op: 'patch', stepId: s.id, body: { answers }, fieldNames: [], answerKeys: out.answerKeys });
 			if (out.fields.length > 0) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
 			continue;
@@ -1787,6 +1834,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	// IMM-3226: a link cut before a move is gone by now.
 	const live = (l: WorkflowStepLink) => !cutIds.has(l.id) && kept.has(l.from_step_id) && (l.to_step_id === null || kept.has(l.to_step_id));
 	const anyLinks = saved.links.filter((l) => l.answer_id === null && live(l));
+	const anyLinks0 = saved.links.filter((l) => l.answer_id === null && !cutIds.has(l.id) && l.to_step_id !== null);
 	const links: Op[] = [];
 	for (const it of items) {
 		const serverId = keptId(it.id);
@@ -1809,6 +1857,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			continue;
 		}
 		for (const l of extra) links.push({ op: 'unlink', linkId: l.id });
+		// IMM-3252: a link to a step being replaced goes before its replacement's is added, so a split never holds both
+		// (an output holds at most 10 links); the old step still exists until then, so nothing dangles.
+		if (serverId) for (const l of anyLinks0.filter((l) => l.from_step_id === serverId && retiring.has(l.to_step_id!))) links.push({ op: 'unlink', linkId: l.id });
 		for (const id of missing) links.push({ op: 'link', stepId: it.id, to: id, add: true });
 	}
 
@@ -1859,8 +1910,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		links.push(...writes);
 	}
 
+	// IMM-3252: with a step being replaced, its remove comes after the links, and the moves after that: they place steps
+	// as the server holds them once the old step is gone.
+	const tail = lastRemoves.length > 0 ? [...links, ...lastRemoves, ...moves] : [...moves, ...links];
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...newGroups, ...members, ...moves, ...links]
+		ops: [...cuts, ...rescues, ...removes, ...retires, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...newGroups, ...members, ...tail]
 	};
 }
 
@@ -2057,6 +2111,7 @@ export async function applyPlan(
 		for (const g of gone) journal?.clear(g);
 		saved.links = saved.links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
 		for (const [k, v] of ids.steps) if (gone.has(v)) ids.steps.delete(k);
+		for (const [k, v] of ids.retired ?? []) if (gone.has(v)) ids.retired!.delete(k);
 	};
 	for (const o of ops) {
 		try {
@@ -2069,11 +2124,18 @@ export async function applyPlan(
 					}
 					dropBody(o.serverId, true);
 					break;
+				case 'retire': {
+					const step = await stepsApi.patch(o.serverId, o.body);
+					replace(step);
+					break;
+				}
 				case 'create': {
 					// IMM-3226: in a body, under its for-each's server id (made earlier in the plan when it is new).
 					const step = await stepsApi.create(o.parent === undefined ? o.body : { ...o.body, parent_step_id: serverId(o.parent) });
 					saved.steps = [...saved.steps, step];
 					ids.steps.set(o.stepId, step.id);
+					// IMM-3252: the editor id is the replacement's now; the step it replaces is remembered until it is removed.
+					if (o.replaces) (ids.retired ??= new Map()).set(o.stepId, o.replaces);
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
 					// IMM-3230: a gate's answers, made with it.
 					answerIdsOf(o, step, ids);

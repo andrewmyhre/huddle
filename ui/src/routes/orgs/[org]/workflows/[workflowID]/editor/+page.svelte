@@ -30,7 +30,7 @@
 	import { addRename, firstInputs, fromServerInputs, pendingRenames, resumeInputs, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addRepeat, addStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, switchKind, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { fromServerOutputs, outputProblems, outputsKey, outputSources, renameOutputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
 	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
@@ -1078,8 +1078,7 @@
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
 					onmoverow={(id, target) => graphEdit(() => moveRow(flow, id, target))}
 					onadd={(scope) => graphEdit(() => addStep(flow, scope))}
-					onaddapproval={(scope) => graphEdit(() => addApproval(flow, scope))}
-					onaddworkflow={(scope) => graphEdit(() => addWorkflowStep(flow, scope))}
+					onkind={(id, kind) => graphEdit(() => switchKind(flow, id, kind))}
 					onrowchange={(id, change) => graphEdit(() => updateRow(flow, id, change))}
 					onforeach={(stepId, fieldId) => graphEdit(() => addForEach(flow, stepId, fieldId))}
 					onremoveforeach={(id) => graphEdit(() => removeForEach(flow, id))}

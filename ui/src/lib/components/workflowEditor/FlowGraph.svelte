@@ -1,7 +1,7 @@
 <script lang="ts" module>
 	import type { Snippet } from 'svelte';
 	import type { CardRun, RunGraph } from './runGraph';
-	import type { StepNode as Step } from './flow';
+	import type { CardKind, StepNode as Step } from './flow';
 
 	/**
 	 * IMM-3213: a run shown on the graph: each card's and container's state, the time now, a step's hover menu, and the
@@ -141,8 +141,7 @@
 		onmove,
 		onmoverow,
 		onadd,
-		onaddapproval,
-		onaddworkflow,
+		onkind,
 		onrowchange,
 		onforeach,
 		onremoveforeach,
@@ -164,12 +163,13 @@
 		onmove: (id: string, target: DropTarget) => void;
 		/** IMM-3224: move a whole row (a container) to a row target; containers have no grip when unset. */
 		onmoverow?: (rowId: string, target: DropTarget) => void;
-		/** Add a step at the end of a scope (IMM-3224: null the top level, else a for-each body by its row id). */
+		/**
+		 * Add a step at the end of a scope (IMM-3224: null the top level, else a for-each body by its row id). IMM-3252: the
+		 * one '+'; it adds a regular step, which its type selector (`onkind`) makes a gate or a Workflow step.
+		 */
 		onadd: (scope: Scope) => void;
-		/** IMM-3230: add an approval gate at the end of a scope; no button when unset. */
-		onaddapproval?: (scope: Scope) => void;
-		/** IMM-3224: add a Workflow step at the end of a scope; no button when unset. */
-		onaddworkflow?: (scope: Scope) => void;
+		/** IMM-3252: switch a step to another kind from its type selector; no selector when unset. */
+		onkind?: (id: string, kind: CardKind) => void;
 		onrowchange: (rowId: string, change: RowChange) => void;
 		/** Fan out over a step's list output. */
 		onforeach: (stepId: string, fieldId: string) => void;
@@ -886,17 +886,12 @@
 {/snippet}
 
 {#snippet adds(scope: Scope, name?: string, after?: string)}
-	<!-- IMM-3224: the add buttons of a scope; in a body they name it, so each reads apart. -->
+	<!-- IMM-3224: the add button of a scope; in a body it names it, so each reads apart. IMM-3252: one '+', adding a
+	     regular step; its type selector makes it a gate or a Workflow step. -->
 	<li class="add-item" style:--room-above={roomAbove(after)} data-scope-box={scope ?? ''}>
-		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : undefined} onclick={() => onadd(scope)}>+ Add step</button>
-		{#if onaddapproval}
-			<!-- IMM-3230: a step that waits for a person's answer. -->
-			<button type="button" class="add gate" aria-label={name ? `Add an approval to ${name}` : undefined} title="Add a step that waits for a person to answer" onclick={() => onaddapproval(scope)}>+ Approval</button>
-		{/if}
-		<!-- IMM-3224: a step that runs another workflow; IMM-3226: at the top level too, now that a save writes it. -->
-		{#if onaddworkflow}
-			<button type="button" class="add workflow" aria-label={name ? `Add a Workflow step to ${name}` : undefined} title="Add a step that runs another workflow" onclick={() => onaddworkflow(scope)}>+ Workflow step</button>
-		{/if}
+		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : 'Add a step'} title="Add a step" onclick={() => onadd(scope)}>
+			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
+		</button>
 	</li>
 {/snippet}
 
@@ -1109,9 +1104,9 @@
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
-								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onkind={onkind && !readonly ? (k) => onkind(step.id, k) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} onkind={onkind && !readonly && !run ? (k) => onkind(step.id, k) : undefined} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}
@@ -1531,12 +1526,6 @@
 		pointer-events: none;
 	}
 
-	/* IMM-3224: adding a Workflow step, in its colour. */
-	.add.workflow {
-		border-color: color-mix(in srgb, var(--wf-workflow) 55%, transparent);
-		color: var(--wf-workflow);
-	}
-
 	/* IMM-3224: on a phone a body takes less room on each side, so nested cards keep theirs. */
 	@media (max-width: 40rem) {
 		.flow {
@@ -1551,12 +1540,6 @@
 		.add-item {
 			flex-wrap: wrap;
 		}
-	}
-
-	/* IMM-3230: adding an approval gate, in the gate colour. */
-	.add.gate {
-		border-color: color-mix(in srgb, var(--wf-gate) 55%, transparent);
-		color: var(--wf-gate);
 	}
 
 	.row {
@@ -2026,9 +2009,13 @@
 		white-space: pre-wrap;
 	}
 
+	/* IMM-3252: a round '+', a 44px touch target at least. */
 	.add {
+		display: grid;
+		place-items: center;
+		min-width: var(--touch, 44px);
 		min-height: var(--touch, 44px);
-		padding: 0.25rem 1rem;
+		padding: 0;
 		border: 1.5px dashed color-mix(in srgb, var(--wf-step) 55%, transparent);
 		border-radius: 999px;
 		background: var(--page);
