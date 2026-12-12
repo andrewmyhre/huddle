@@ -277,7 +277,9 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		render(Page);
 		const note = await screen.findByRole('note');
 		expect(note.textContent).toContain("The workflow's step groups couldn't be read, so it's shown read-only");
-		expect(within(note).getByRole('link', { name: 'open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		// IMM-3247: no way to the classic editor (being retired), and Export YAML instead.
+		expect(within(note).queryByRole('link')).toBeNull();
+		expect(within(note).getByRole('button', { name: 'Export YAML' })).toBeTruthy();
 		expect(stepTitles()).toHaveLength(2);
 		expect(screen.queryByRole('textbox')).toBeNull();
 		await fireEvent.blur(window);
@@ -285,13 +287,15 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.patch).not.toHaveBeenCalled();
 	});
 
-	it('shows a graph it cannot draw read-only, pointing to the classic editor, with nothing to edit', async () => {
+	it('shows a graph it cannot draw read-only, naming why, with nothing to edit', async () => {
 		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
 		const api = graph([step('a', 'Plan', 0, { output_fields: fields }), step('b', 'Build', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);
 		render(Page);
 		const note = await screen.findByRole('note');
-		expect(note.textContent).toContain("This workflow has parts the new editor can't show yet.");
-		expect(within(note).getByRole('link', { name: 'Open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		// IMM-3247: the reason in plain words, and Export YAML where the classic editor's link was.
+		expect(note.textContent).toContain("“Build”, “Check” start at once without being exactly one parallel group, which the new editor can't show yet. It's shown read-only.");
+		expect(within(note).queryByRole('link')).toBeNull();
+		expect(within(note).getByRole('button', { name: 'Export YAML' })).toBeTruthy();
 		expect(stepTitles()).toHaveLength(3);
 		expect(stepTitles()[0]).toContain('Plan');
 		expect(stepTitles()[0]).toContain('Summary');
@@ -566,11 +570,11 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect((warnings ?? []).map((w) => [w.kind, w.step_id])).toEqual([['no_exit', steps[0].id], ['no_exit', review.id]]);
 	});
 
-	it('shows a workflow with a grouped step read-only', async () => {
+	it('loads a workflow whose step is alone in a group editable (IMM-3247)', async () => {
 		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
 		render(Page);
-		expect((await screen.findByRole('note')).textContent).toContain("can't show yet");
-		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
+		expect(await screen.findByRole('button', { name: 'Edit title: Build' })).toBeTruthy();
+		expect(screen.queryByRole('note')).toBeNull();
 	});
 
 	it('asks before leaving with edits not yet saved, and not once they are', async () => {
@@ -4703,6 +4707,29 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		expect(click).not.toHaveBeenCalled();
 	});
 
+	it('exports a read-only workflow from the notice, saving nothing first (IMM-3247)', async () => {
+		// Plan splits to Ship and Check, in no group: read-only.
+		const server = workflowStepsServer([step('a', 'Plan', 0), step('b', 'Ship', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:export'), revokeObjectURL: vi.fn() }));
+		const downloads: string[] = [];
+		vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+			downloads.push(this.download);
+		});
+		render(Page);
+		const note = await screen.findByTestId('readonly-notice');
+		expect(note.textContent).toContain("“Ship”, “Check” start at once without being exactly one parallel group");
+		// The editing toolbar is not shown; Export YAML is, in the notice.
+		expect(screen.queryByTestId('editor-toolbar')).toBeNull();
+		await fireEvent.click(within(note).getByRole('button', { name: 'Export YAML' }));
+		await waitFor(() => expect(downloads).toEqual(['issue_flow.yaml']));
+		expect(server.calls.map((c) => c[0])).toEqual(['export']);
+		expect(screen.queryByTestId('export-error')).toBeNull();
+	});
+
 	it('links back to the organization’s workflows', async () => {
 		setup();
 		render(Page);
@@ -4710,5 +4737,99 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		const back = screen.getByRole('link', { name: 'Back to workflows' });
 		expect(back.getAttribute('href')).toBe('/orgs/acme/workflows');
 		expect(back.closest('header')?.querySelector('h1')?.textContent).toBe('Issue flow');
+	});
+});
+
+describe('workflow editor page: yes/no and list-of-objects fields (IMM-3245)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+		localStorage.clear();
+	});
+
+	const done = { name: 'done', label: 'Done', type: 'yes_no' as const, description: '' };
+	const issues = { name: 'issues', label: 'Issues', type: 'object_list' as const, description: 'Every open issue', fields: [{ name: 'id', label: 'Id', type: 'number' as const, description: '' }] };
+	function setup() {
+		const server = workflowStepsServer([step('a', 'Find', 0, { output_fields: [done, issues] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const held = (server: ReturnType<typeof setup>) => server.state().steps[0].output_fields!;
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('loads a workflow with them editable (once read-only), and a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' });
+		expect(screen.queryByRole('note')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Edit field: Issues, List of objects' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Edit description of Issues' }).textContent).toBe('Every open issue');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('adds a field of the objects and a description, saved with undo and redo, and reloads them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fields of each Issues item: 1 field' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Issues item' }));
+		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Issues item' });
+		await fireEvent.input(name, { target: { value: 'Urgent' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Type of Urgent' }), { target: { value: 'yes_no' } });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)[1].fields).toEqual([issues.fields[0], { name: 'urgent', label: 'Urgent', type: 'yes_no', description: '' }]));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: 'Describe Done' }));
+		const box = screen.getByRole('textbox', { name: 'Description of Done' });
+		await fireEvent.input(box, { target: { value: 'Whether every issue is closed' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)[0].description).toBe('Whether every issue is closed'));
+		await saved();
+
+		// Undo the description, then the type, then the add (its name with it: one entry); redo them all.
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[0].description).toBe(''));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[1].fields!.map((f) => f.type)).toEqual(['number', 'text']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[1].fields).toEqual(issues.fields));
+		for (let i = 0; i < 3; i++) await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(held(server)[0].description).toBe('Whether every issue is closed'));
+		await waitFor(() => expect(held(server)[1].fields!.map((f) => [f.name, f.type])).toEqual([['id', 'number'], ['urgent', 'yes_no']]));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fields of each Issues item: 2 fields' }));
+		expect((screen.getByRole('combobox', { name: 'Type of Id' }) as HTMLSelectElement).value).toBe('number');
+		expect((screen.getByRole('combobox', { name: 'Type of Urgent' }) as HTMLSelectElement).value).toBe('yes_no');
+		expect(screen.getByRole('button', { name: 'Edit description of Done' }).textContent).toBe('Whether every issue is closed');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('pauses saving on a list of objects with no field, in the server’s words, and saves once it has one', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' }));
+		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Field name' }), { key: 'Escape' });
+		await fireEvent.click(within(screen.getByRole('toolbar', { name: 'Field Done' })).getByRole('button', { name: 'List of objects field' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Output field “Done”: a list of objects needs at least one field for the objects.'));
+		expect(server.calls).toEqual([]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Done item' }));
+		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Done item' });
+		await fireEvent.input(name, { target: { value: 'Step' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)[0]).toEqual({ name: 'done', label: 'Done', type: 'object_list', description: '', fields: [{ name: 'step', label: 'Step', type: 'text', description: '' }] }));
 	});
 });

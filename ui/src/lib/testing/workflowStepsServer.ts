@@ -249,14 +249,14 @@ export function workflowStepsServer(
 		let fields: OutputField[] = cur.output_fields ?? [];
 		if (body.output_fields) {
 			// As the server does: the list as sent is checked, before an answer removed takes its fields.
-			if (body.output_fields.length > 20) throw refuse('a step declares at most 20 output fields');
-			if (new Set(body.output_fields.map((f) => f.name)).size !== body.output_fields.length) throw refuse('output field names must be unique');
+			// IMM-3245: the server's cleanOutputFields, in its words: types, sub-fields, names, labels and limits.
+			const clean = cleanOutputFields(body.output_fields, refuse);
 			const known = new Set([...before, ...after]);
 			for (const f of body.output_fields) {
 				if (f.answer_id && !UUID.test(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not a uuid`);
 				if (f.answer_id && !known.has(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not one of the step's answers`);
 			}
-			fields = body.output_fields;
+			fields = clean;
 		}
 		fields = fields.filter((f) => !f.answer_id || after.includes(f.answer_id));
 		const next = { ...cur, answers, output_fields: fields } as WorkflowStep;
@@ -904,6 +904,56 @@ function cleanListPath(raw: string, refuse: (d: string) => ApiError): string {
 	if (isVariableName(p)) return p;
 	if (!p.startsWith('steps.') || !expressionOk(p)) throw refuse('list_path: the list path must look like steps.<step>.output.<field>, without braces');
 	return p;
+}
+
+/**
+ * IMM-3245: the server's cleanOutputFields (server/workflow_output_fields.go), each refusal in its words: at most 20
+ * fields; each a name `[a-z][a-z0-9_]*` of at most 40, a label of 1 to 100 characters and a description of at most 500
+ * once trimmed, no NUL, a name not declared twice; a type of text, number, yes_no, text_list or object_list; only an
+ * object_list has fields, at least 1 and at most 20, each with the same head rules, unique in the object, of type text,
+ * number, yes_no or text_list (no list of objects inside one). Returns the fields trimmed, as the server stores them.
+ */
+function cleanOutputFields(fields: OutputField[], refuse: (detail: string) => ApiError): OutputField[] {
+	const NAME = /^[a-z][a-z0-9_]*$/;
+	const len = (s: string) => Array.from(s).length;
+	const head = (where: string, f: { name: string; label: string; description?: string }) => {
+		const name = f.name.trim();
+		const label = f.label.trim();
+		const description = (f.description ?? '').trim();
+		if (name.length > 40 || !NAME.test(name)) throw refuse(`${where}: name "${name}" must be a lowercase letter, then lowercase letters, digits or underscores, at most 40 characters`);
+		if (label === '' || len(label) > 100) throw refuse(`${where}: the label must be 1 to 100 characters`);
+		if (len(description) > 500) throw refuse(`${where}: the description must be at most 500 characters`);
+		if (label.includes('\u0000') || description.includes('\u0000')) throw refuse(`${where}: must not contain a NUL character`);
+		return { name, label, description };
+	};
+	if (fields.length > 20) throw refuse('a step declares at most 20 output fields');
+	const seen = new Set<string>();
+	return fields.map((f, i) => {
+		const h = head(`output_fields[${i}]`, f);
+		const where = `output field "${h.name}"`;
+		if (seen.has(h.name)) throw refuse(`${where} is declared twice`);
+		seen.add(h.name);
+		if (!['text', 'number', 'yes_no', 'text_list', 'object_list'].includes(f.type)) throw refuse(`${where}: type must be one of text, number, yes_no, text_list, object_list`);
+		const { fields: subs, ...rest } = f;
+		const out: OutputField = { ...rest, ...h };
+		if (f.type !== 'object_list') {
+			if ((subs ?? []).length > 0) throw refuse(`${where}: only an object_list field has fields`);
+			return out;
+		}
+		if ((subs ?? []).length === 0) throw refuse(`${where}: a list of objects needs at least one field for the objects`);
+		if (subs!.length > 20) throw refuse(`${where}: an object has at most 20 fields`);
+		const subSeen = new Set<string>();
+		out.fields = subs!.map((x, j) => {
+			const sh = head(`${where} field ${j}`, x);
+			const sw = `${where} field "${sh.name}"`;
+			if (subSeen.has(sh.name)) throw refuse(`${sw} is declared twice`);
+			subSeen.add(sh.name);
+			if ((x.type as string) === 'object_list') throw refuse(`${sw}: a list of objects cannot hold another list of objects; declare it with fields of text, number, yes_no or text_list`);
+			if (!['text', 'number', 'yes_no', 'text_list'].includes(x.type)) throw refuse(`${sw}: type must be one of text, number, yes_no, text_list`);
+			return { name: sh.name, label: sh.label, type: x.type, description: sh.description };
+		});
+		return out;
+	});
 }
 
 /** The server's checkKindFields: a field the step's kind does not have is a 422. */

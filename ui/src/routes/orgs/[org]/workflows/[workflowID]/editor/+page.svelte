@@ -874,7 +874,8 @@
 		exporting = true;
 		exportError = '';
 		try {
-			const why = await flushForRun();
+			// IMM-3247: a read-only view has no edits to save first, and no way to save them.
+			const why = view.editable ? await flushForRun() : null;
 			if (mine !== loads) return;
 			if (why) {
 				exportError = `Not exported: this workflow's edits are not saved. ${why}`;
@@ -1049,10 +1050,11 @@
 		{#if exportError}<p class="leave-error" role="alert" data-testid="export-error">{exportError}</p>{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
-		<p class="notice" role="note">
-			{#if view.groupsFailed}The workflow's step groups couldn't be read, so it's shown read-only: without them a save can't tell its groups apart. Reload to try again, or
-				<a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">open it in the classic editor.</a>
-			{:else}{view.reasons?.length ? view.reasons.join(' ') : "This workflow has parts the new editor can't show yet."} <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
+		<!-- IMM-3247: why it is read-only in plain words, and Export YAML (the classic editor is being retired, IMM-3231). -->
+		<p class="notice" role="note" data-testid="readonly-notice">
+			{#if view.groupsFailed}The workflow's step groups couldn't be read, so it's shown read-only: without them a save can't tell its groups apart. Reload to try again.
+			{:else}{view.reasons?.length ? view.reasons.join(' ') : "This workflow has parts the new editor can't show yet."} It's shown read-only.{/if}
+			<button type="button" class="notice-export" aria-disabled={exporting ? 'true' : undefined} onclick={() => !exporting && exportYaml()} data-testid="readonly-export">{exporting ? 'Exporting…' : 'Export YAML'}</button>
 		</p>
 	{/if}
 	{#if view.kind === 'ready' && view.editable}
@@ -1198,6 +1200,28 @@
 		padding: 0.5rem 1rem;
 		border-bottom: 1px solid var(--divider);
 		background: var(--page);
+	}
+
+	/* IMM-3247: Export YAML for a read-only workflow, after the reason. */
+	.notice-export {
+		min-height: 1.75rem;
+		margin-left: 0.5rem;
+		padding: 0.125rem 0.5rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+		color: var(--ink);
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.notice-export:hover,
+	.notice-export:focus-visible {
+		background: var(--hover);
+	}
+
+	.notice-export[aria-disabled='true'] {
+		cursor: progress;
 	}
 
 	/* The graph at full width, the floating panel over its top-right corner (IMM-3209). */

@@ -372,7 +372,8 @@ const promote = (flow: Flow, stepId: string, on = true): Flow => {
 	return updateStep(flow, stepId, {
 		outcomes: s.outcomes.map((o) => ({
 			...o,
-			fields: o.fields.map((f) => (on ? { ...f, variable: true, name: f.name ?? 'summary' } : { id: f.id, label: f.label, type: f.type }))
+			// IMM-3245: the description is the draft's own now, so it goes along.
+			fields: o.fields.map((f) => (on ? { ...f, variable: true, name: f.name ?? 'summary' } : { id: f.id, label: f.label, type: f.type, ...(f.description ? { description: f.description } : {}) }))
 		}))
 	});
 };

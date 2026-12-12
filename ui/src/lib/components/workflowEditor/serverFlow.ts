@@ -3,8 +3,9 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, NO_SETTINGS, settingsOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type StepSettings, type Then, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, NO_SETTINGS, settingsOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type SubFieldType, type StepNode, type StepSettings, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
+import { declarationProblem } from './fieldRules';
 import { inputMapProblem } from './inputMap';
 import { hasSettings, settingsProblem, trimSettings } from './settings';
 import { RESERVED_VARIABLES } from './variables';
@@ -81,18 +82,27 @@ export interface Ids {
 	 * step's remove lands, so a retry after a failure in between still removes the old step after the links moved.
 	 */
 	retired?: Map<string, string>;
+	/** IMM-3247: the plain rows loaded from a group of one, whose group a save keeps (absent: none). */
+	solo?: Set<string>;
 }
 
+// IMM-3245: every server type, yes_no and object_list included.
 const FROM_SERVER: Partial<Record<OutputField['type'], OutputType>> = {
 	text: 'text',
 	number: 'number',
-	text_list: 'list'
+	yes_no: 'yes_no',
+	text_list: 'list',
+	object_list: 'object_list'
 };
 const TO_SERVER: Record<OutputType, OutputField['type']> = {
 	text: 'text',
 	number: 'number',
-	list: 'text_list'
+	yes_no: 'yes_no',
+	list: 'text_list',
+	object_list: 'object_list'
 };
+/** IMM-3245: a server type a for-each may run over (the server's not_a_list check). */
+const isServerList = (t: OutputField['type']) => t === 'text_list' || t === 'object_list';
 
 const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 /** IMM-3252: the server kind a step card saves as. */
@@ -143,14 +153,14 @@ function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]
 	if (VARIABLE_NAME.test(bare) && !RESERVED_VARIABLES.includes(bare)) {
 		const owners = all.filter((x) => fieldsOf(x).some((f) => f.variable && f.name === bare));
 		if (owners.length !== 1 || !before.includes(owners[0]) || kindOf(owners[0]) !== 'prompt') return null;
-		const field = fieldsOf(owners[0]).find((f) => f.name === bare && f.type === 'text_list');
+		const field = fieldsOf(owners[0]).find((f) => f.name === bare && isServerList(f.type));
 		return field ? { step: owners[0], field, byVariable: true } : null;
 	}
 	const m = LIST_PATH.exec(s.list_path ?? '');
 	if (!m) return null;
 	const named = all.filter((x) => slugOf(x.name) === m[1]);
 	if (named.length !== 1 || !before.includes(named[0]) || kindOf(named[0]) !== 'prompt') return null;
-	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && f.type === 'text_list');
+	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && isServerList(f.type));
 	return field ? { step: named[0], field } : null;
 }
 
@@ -348,6 +358,11 @@ export interface LoadedRow {
 	/** A Repeat's until (IMM-3194): the last step's answer whose own link leaves the loop. */
 	until?: string;
 	/**
+	 * IMM-3247: a plain row whose step is the only member of a server group (a group of one): loaded as a plain step, the
+	 * group kept by a save until the row's grouping is edited.
+	 */
+	solo?: string;
+	/**
 	 * IMM-3237: a plain row's Any when it does not go to the next row: End (unlinked or an End link, with rows after it)
 	 * or back to an earlier row's entry (a server step id).
 	 */
@@ -390,6 +405,13 @@ export type LoadedRoute = 'next' | 'end' | { step: string } | { loop: string };
  *   answer is read-only, with a reason in `notes`, as is an answer link from a parallel group's step or a Repeat's
  *   (but its until). An answer with no links of its own follows its step's `exit`.
  * Repeat comes first: a chain whose last step's Any goes back to its first, with exactly one answer leaving, is a Repeat.
+ *
+ * IMM-3247: every read-only shape pushes a reason naming it to `notes`. Two shapes once read-only now load:
+ * - a group of one whose step is entered like a plain row's is a plain row (`solo`), its group kept by a save;
+ * - the rows are always put in position order (as they must be for a save to move nothing), and each plain row's Any
+ *   that no longer goes to the next row becomes its own target (End, forward or back); one that does, but whose next
+ *   row is not the one the walk found after it (a merge after a gap), keeps that target too, so a move keeps the link.
+ *   Any other row must still lead to the row after it.
  */
 export function rowsOf(
 	steps: WorkflowStep[],
@@ -408,17 +430,34 @@ export function rowsOf(
 	const hidden = (s: WorkflowStep) => kindOf(s) === 'join' && !s.group_id;
 	// IMM-3190: a for_each step (IMM-3191) is a row of its own, in no group, with no answers or fields.
 	const forEach = (s: WorkflowStep) => kindOf(s) === 'for_each' && !s.group_id && answersOf(s).length === 0 && fieldsOf(s).length === 0;
-	if (!ordered.every((s) => shown(s) || hidden(s) || forEach(s))) return null;
+	// IMM-3247: each read-only shape says why, in `notes`.
+	const fail = (note: string): null => {
+		notes?.push(note);
+		return null;
+	};
+	const cant = "which the new editor can't show yet.";
+	const unshown = ordered.find((s) => !(shown(s) || hidden(s) || forEach(s)));
+	if (unshown) {
+		const s = unshown;
+		const k = kindOf(s);
+		if (k === 'join') return fail(`“${s.name}” is a join inside a group, ${cant}`);
+		if (k === 'for_each') return fail(`“${s.name}” is a for-each in a group or with outputs of its own, ${cant}`);
+		if (!isCardKind(s)) return fail(`“${s.name}” is a kind of step the new editor can't show yet.`);
+		if (fits(s)) return fail(`“${s.name}” has an output of a type the new editor can't show yet.`);
+		return fail(`“${s.name}” has outputs that don't belong to its answers the way the new editor's outcomes need, ${cant}`);
+	}
 	const byId = new Map(ordered.map((s) => [s.id, s]));
 	const next = new Map<string, WorkflowStep[]>();
 	const ends = new Set<string>();
 	// IMM-3194: answer links, by step then answer (null: End). Only a Repeat's until may have them.
 	const own = new Map<string, Map<string, (WorkflowStep | null)[]>>();
+	const otherScope = (id: string) => fail(`“${byId.get(id)!.name}” links to a step in another part of the workflow (into or out of a for-each body), ${cant}`);
 	for (const l of links) {
-		if (!byId.has(l.from_step_id)) return null;
+		// IMM-3247: fromServer gives each scope only the links from its own steps, so this is for other callers.
+		if (!byId.has(l.from_step_id)) return fail(`A link starts at a step outside this part of the workflow, ${cant}`);
 		if (l.answer_id) {
 			const to = l.to_step_id === null ? null : byId.get(l.to_step_id);
-			if (to === undefined) return null;
+			if (to === undefined) return otherScope(l.from_step_id);
 			const m = own.get(l.from_step_id) ?? new Map<string, (WorkflowStep | null)[]>();
 			m.set(l.answer_id, [...(m.get(l.answer_id) ?? []), to]);
 			own.set(l.from_step_id, m);
@@ -429,11 +468,11 @@ export function rowsOf(
 			continue;
 		}
 		const to = byId.get(l.to_step_id);
-		if (!to) return null;
+		if (!to) return otherScope(l.from_step_id);
 		next.set(l.from_step_id, [...(next.get(l.from_step_id) ?? []), to]);
 	}
 	// An End link means the same as none, and never shares an output with a step link.
-	for (const id of ends) if (next.has(id)) return null;
+	for (const id of ends) if (next.has(id)) return fail(`“${byId.get(id)!.name}” both ends the run and goes on to a step, ${cant}`);
 	const targets = (s: WorkflowStep) => [...(next.get(s.id) ?? [])].sort((a, b) => a.position - b.position);
 	const members = (g: string) => ordered.filter((s) => s.group_id === g);
 	const seen = new Set<string>();
@@ -472,110 +511,162 @@ export function rowsOf(
 	const rows: LoadedRow[] = [];
 	const first = ordered[0];
 	if (!first) return rows;
+	// IMM-3247: where the walk went after each row (none: the run ends there), so the rows can be put in position order.
+	const after = new Map<LoadedRow, WorkflowStep[]>();
+	const again = (s: WorkflowStep) => fail(`“${s.name}” is reached a second time by a loop or a merge, ${cant}`);
+	const together = (es: WorkflowStep[]) => fail(`${es.map((e) => `“${e.name}”`).join(', ')} start at once without being exactly one parallel group, ${cant}`);
 	let start: WorkflowStep | undefined;
 	let entries = [first];
 	if (kindOf(first) === 'join') {
 		// IMM-3193: the editor never gives a start a rule (see the top of this file).
-		if ((first.join_rule ?? 'all_succeed') !== 'all_succeed') return null;
+		if ((first.join_rule ?? 'all_succeed') !== 'all_succeed') return fail(`“${first.name}” starts as a join with a rule of its own, ${cant}`);
 		start = first;
 		visit(first);
 		entries = targets(first);
-		if (entries.length < 2) return null;
+		if (entries.length < 2) return fail(`“${first.name}” starts as a join that splits to fewer than two steps, ${cant}`);
 	}
 	for (;;) {
 	while (entries.length > 0) {
 		const head = entries[0];
-		if (entries.length === 1 && !head.group_id) {
+		// IMM-3247: a row (not a plain one: its loop is its exit, below) going on to a row entry already placed: a merge
+		// or a loop, which only the rows in position order can tell apart (below).
+		if (entries.length === 1 && seen.has(head.id) && rows.some((r) => entryOf(r) === head)) break;
+		// IMM-3247: a group of one entered alone is a plain row.
+		const solo = head.group_id && entries.length === 1 && members(head.group_id).length === 1 ? head.group_id : undefined;
+		if (entries.length === 1 && (!head.group_id || solo)) {
 			if (kindOf(head) === 'for_each') {
 				// IMM-3190: a for-each reads a list field of a visible step in an earlier row, a group's included (IMM-3191).
 				// IMM-3225: in a body, or of an outer scope before the for-each holding it (`outer`); a step's slug is unique in `all`.
-				const source = visit(head) ? listSource(head, [...outer, ...rows.flatMap((r) => r.steps)], all) : null;
-				if (!source) return null;
-				rows.push({ steps: [head], source });
+				if (!visit(head)) return again(head);
+				const source = listSource(head, [...outer, ...rows.flatMap((r) => r.steps)], all);
+				if (!source) return fail(`“${head.name}” runs over a list the new editor can't find in an earlier step.`);
+				const row: LoadedRow = { steps: [head], source };
+				rows.push(row);
 				entries = targets(head);
+				after.set(row, entries);
 				continue;
 			}
-			if (!isCardKind(head)) return null;
-			const loop = seen.has(head.id) ? null : repeatAt(head);
+			// Only a join is left here (other kinds are refused above): one no parallel group owns.
+			if (!isCardKind(head)) return fail(`“${head.name}” joins branches that no parallel group splits, ${cant}`);
+			// IMM-3247: a Repeat is never a group of one: a save would ungroup it.
+			const loop = seen.has(head.id) || solo ? null : repeatAt(head);
 			if (loop) {
 				// IMM-3194: a Repeat, followed by its until's targets.
-				if (!loop.chain.every(visit)) return null;
+				const twice = loop.chain.find((s) => !visit(s));
+				if (twice) return again(twice);
 				until.add(loop.chain[loop.chain.length - 1].id);
-				rows.push({ steps: loop.chain, until: loop.answer });
+				const row: LoadedRow = { steps: loop.chain, until: loop.answer };
+				rows.push(row);
 				entries = loop.next;
+				after.set(row, entries);
 				continue;
 			}
-			if (!visit(head)) return null;
-			const row: LoadedRow = { steps: [head] };
+			if (!visit(head)) return again(head);
+			const row: LoadedRow = { steps: [head], ...(solo ? { solo } : {}) };
 			rows.push(row);
 			entries = targets(head);
+			after.set(row, entries);
 			// IMM-3237: Any back to an earlier row's entry (or the step itself) is a loop of the step's own output.
 			if (entries.length === 1 && seen.has(entries[0].id)) {
-				if (!rows.some((r) => entryOf(r) === entries[0])) return null;
+				if (!rows.some((r) => entryOf(r) === entries[0])) return fail(`“${head.name}” goes back to a step inside a group or a Repeat, ${cant}`);
 				row.exit = { loop: entries[0].id };
 				entries = [];
 			}
 			continue;
 		}
 		const g = head.group_id;
-		if (!g || rows.some((r) => r.group === g)) return null;
+		if (!g) return together(entries);
+		if (rows.some((r) => r.group === g)) return fail(`The group holding “${head.name}” is reached a second time, ${cant}`);
 		const group = members(g);
-		if (group.length < 2) return null;
+		if (group.length < 2) return together(entries);
 		if (entries.length === 1) {
 			// Sequential: the members one after another, each linked only to the next.
 			const chain: WorkflowStep[] = [];
 			for (let at: WorkflowStep | undefined = head; ; ) {
-				if (!at || at.group_id !== g || !visit(at)) return null;
+				if (!at || at.group_id !== g || !visit(at))
+					return fail(`The steps of the group holding “${head.name}” don't run one after another from its first step (a link goes into the middle of the group, or leaves it early), ${cant}`);
 				chain.push(at);
 				if (chain.length === group.length) break;
 				const t = targets(at);
 				at = t.length === 1 ? t[0] : undefined;
 			}
-			rows.push({ steps: chain, group: g, mode: 'sequential' });
+			const row: LoadedRow = { steps: chain, group: g, mode: 'sequential' };
+			rows.push(row);
 			entries = targets(chain[chain.length - 1]);
+			after.set(row, entries);
 			continue;
 		}
 		// Parallel: the split reaches exactly the group's members, and each goes only to one shared join.
-		if (entries.length !== group.length || entries.some((e) => e.group_id !== g)) return null;
+		if (entries.length !== group.length || entries.some((e) => e.group_id !== g)) return together(entries);
 		let join: WorkflowStep | undefined;
+		const noJoin = () => fail(`The parallel group holding “${head.name}” doesn't end in one join of its own, ${cant}`);
 		for (const m of group) {
 			const t = targets(m);
-			if (!visit(m) || t.length !== 1 || kindOf(t[0]) !== 'join' || (join && t[0] !== join)) return null;
+			if (!visit(m) || t.length !== 1 || kindOf(t[0]) !== 'join' || (join && t[0] !== join)) return noJoin();
 			join = t[0];
 		}
-		if (!join || !visit(join)) return null;
-		rows.push({ steps: group, group: g, mode: 'parallel', join, ...(start && rows.length === 0 ? { start } : {}) });
+		if (!join || !visit(join)) return noJoin();
+		const row: LoadedRow = { steps: group, group: g, mode: 'parallel', join, ...(start && rows.length === 0 ? { start } : {}) };
+		rows.push(row);
 		entries = targets(join);
+		after.set(row, entries);
 	}
-	// IMM-3237: steps left once the walk ends go on at the lowest-positioned one; the row before ends the run instead.
-	// It must come after every step placed so far, so the rows keep the server's order and a save moves nothing.
+	// IMM-3237: steps left once the walk ends go on at the lowest-positioned one. IMM-3247: the rows are then put in
+	// position order below, so a save moves nothing, and the rows' exits are worked out again there.
 	const rest = ordered.find((s) => !seen.has(s.id));
 	if (!rest) break;
-	const last = rows[rows.length - 1];
-	if (!last || !plain(last) || ordered.some((s) => seen.has(s.id) && s.position > rest.position)) return null;
-	last.exit ??= 'end';
 	entries = [rest];
 	}
-	if (seen.size !== ordered.length) return null;
+	// IMM-3247: unreachable (the walk goes on until every step is seen), kept as a guard.
+	if (seen.size !== ordered.length) return fail(`Some steps can't be reached from the first step, ${cant}`);
+	const entriesIn = (r: LoadedRow) => (r.mode === 'parallel' ? r.steps : [r.steps[0]]);
+	// IMM-3247: rows in position order, each row's steps (and a parallel group's start and join) together.
+	const firstOf = (r: LoadedRow) => (r.start ?? r.steps[0]).position;
+	const walked = [...rows];
+	rows.sort((a, b) => firstOf(a) - firstOf(b));
+	const flat = rows.flatMap((r) => [...(r.start ? [r.start] : []), ...r.steps, ...(r.join ? [r.join] : [])]);
+	if (flat.some((s, i) => s !== ordered[i])) return fail(`The steps are stored in an order the new editor can't show without moving them, ${cant}`);
+	for (let i = 0; i < rows.length; i++) {
+		const r = rows[i];
+		const to = after.get(r) ?? [];
+		const nat = i + 1 < rows.length ? entriesIn(rows[i + 1]) : [];
+		delete r.exit;
+		if (to.length === nat.length && nat.every((n) => to.includes(n))) {
+			// A plain row whose next row is not the one the walk found after it keeps its target, so a move keeps the link.
+			if (plain(r) && to.length === 1 && walked[walked.indexOf(r) + 1] !== rows[i + 1]) r.exit = { step: to[0].id };
+			continue;
+		}
+		// Only a plain row's step has a target of its own for its Any (flow.ts Then).
+		const target = to.length === 1 ? rows.findIndex((x) => entryOf(x) === to[0]) : -1;
+		if (!plain(r) || (to.length > 0 && target < 0)) {
+			const last = r.steps[r.steps.length - 1];
+			if (target >= 0 && target <= i) return fail(`“${last.name}” goes back to “${to[0].name}”, which only a single step can do in the new editor.`);
+			return fail(`“${last.name}” leads somewhere other than the step stored after it, which only a single step can do in the new editor.`);
+		}
+		r.exit = to.length === 0 ? 'end' : target > i ? { step: to[0].id } : { loop: to[0].id };
+	}
 	// IMM-3237: every answer's own links (see above).
 	const place = new Map<string, [number, number]>();
 	rows.forEach((r, i) => r.steps.forEach((s, k) => place.set(s.id, [i, k])));
-	const entriesIn = (r: LoadedRow) => (r.mode === 'parallel' ? r.steps : [r.steps[0]]);
 	const natural = (row: number, k: number) => (k + 1 < rows[row].steps.length ? [rows[row].steps[k + 1]] : row + 1 < rows.length ? entriesIn(rows[row + 1]) : []);
 	for (const [id, answers] of own) {
 		const at = place.get(id);
-		if (!at) return null;
+		// IMM-3247: a step no row shows is a parallel group's join or start (a for-each has no answers).
+		if (!at) return fail(`“${byId.get(id)!.name}” is a join with answer links of its own, ${cant}`);
 		const r = rows[at[0]];
 		if (r.until) {
 			if (until.has(id)) continue;
-			return null;
+			return fail(`“${byId.get(id)!.name}” is in a Repeat and sends an answer somewhere of its own, ${cant} Only the answer a Repeat stops on can.`);
 		}
 		const s = r.steps[at[1]];
-		if (r.source || r.mode === 'parallel') return null;
+		// IMM-3247: still read-only. A parallel group's steps take no targets in the editor (flow.ts routable) and planSave
+		// writes them no answer links: an answer leaving a branch early has no place in a group's columns yet.
+		if (r.source || r.mode === 'parallel') return fail(`“${s.name}” is in a parallel group and sends an answer somewhere of its own, ${cant}`);
 		const routes: Record<string, LoadedRoute> = {};
 		for (const [answer, to] of answers) {
 			const label = answersOf(s).find((a) => a.id === answer)?.label;
-			if (label === undefined || (to.includes(null) && to.length > 1)) return null;
+			if (label === undefined) return fail(`“${s.name}” has a link for an answer it doesn't have, ${cant}`);
+			if (to.includes(null) && to.length > 1) return fail(`“${s.name}” both ends the run and goes on to a step on its answer “${label}”, ${cant}`);
 			const nat = natural(at[0], at[1]);
 			if (to.length === 1 && to[0] === null) routes[answer] = 'end';
 			else if (to.length === nat.length && nat.every((n) => to.includes(n))) routes[answer] = 'next';
@@ -626,8 +717,9 @@ interface LoadedScope {
  * IMM-3225 (ADR 0006): each scope loads through rowsOf on its own: the top level, then each for-each's body from the
  * steps whose `parent_step_id` names it, at any depth. A call-form for-each (`call_workflow_id`, no body steps) loads as
  * a body holding one yielding Workflow step, `callKey(row id)`; one with neither has an empty body. `reasons` says why
- * a read-only flow is read-only, one entry per scope that does not load (naming its for-each), a for-each with both a
- * body and a call, or a step in a body no for-each has. Top-level rows are numbered first, then each body's.
+ * a read-only flow is read-only, one entry per scope that does not load (a body's reason starts In the body of “X”:,
+ * naming its for-each), a for-each with both a body and a call, or a step in a body no for-each has. Top-level rows
+ * are numbered first, then each body's.
  */
 export function fromServer(
 	steps: WorkflowStep[],
@@ -644,7 +736,7 @@ export function fromServer(
 	for (const l of links) {
 		const from = byId.get(l.from_step_id);
 		if (!from) {
-			reason(TOP_REASON);
+			reason("A link starts at a step this workflow doesn't have, which the new editor can't show.");
 			continue;
 		}
 		linksOf.set(parentOf(from), [...(linksOf.get(parentOf(from)) ?? []), l]);
@@ -656,7 +748,7 @@ export function fromServer(
 		// IMM-3237: a scope that does not load for a reason rowsOf can name (an answer split) says so.
 		const notes: string[] = [];
 		const rows = rowsOf(mine, linksOf.get(parent?.id ?? null) ?? [], journal, outer, steps, notes);
-		if (!rows) reason(notes[0] ?? (parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON));
+		if (!rows) reason(notes[0] === undefined ? (parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON) : parent ? `In the body of “${parent.name}”: ${notes[0]}` : notes[0]);
 		// Each for-each's body, with the steps shown before the for-each; in a scope that does not load, for its reasons only.
 		const forEaches: [WorkflowStep, WorkflowStep[]][] = rows
 			? rows.flatMap((r, i) => (r.source ? [[r.steps[0], [...outer, ...rows.slice(0, i).flatMap((x) => x.steps)]] as [WorkflowStep, WorkflowStep[]]] : []))
@@ -682,7 +774,7 @@ export function fromServer(
 	// IMM-3226: saved bodies and Workflow steps are editable: planSave writes them.
 	const drawn = top !== null && reasons.length === 0;
 	const editable = drawn;
-	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
+	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map(), solo: new Set() };
 	const resumed: string[] = [];
 	// IMM-3222 (ADR 0006 3.5): a body step's yield flag, as the server holds it; IMM-3228 toggles it.
 	const node = (s: WorkflowStep): StepNode => {
@@ -698,7 +790,22 @@ export function fromServer(
 					const id = savedFieldId(s.id, f.name);
 					ids.fields.set(id, f.name);
 					// IMM-3234: a variable keeps its name pinned, so a rename or an undo saves the name it shows.
-					return { id, label: f.label, type: FROM_SERVER[f.type]!, ...(f.variable ? { variable: true, name: f.name } : {}) };
+					// IMM-3245: its description and, for a list of objects, its objects' fields, each with its saved name.
+					return {
+						id,
+						label: f.label,
+						type: FROM_SERVER[f.type]!,
+						...(f.variable ? { variable: true, name: f.name } : {}),
+						...(f.description ? { description: f.description } : {}),
+						...(f.type === 'object_list'
+							? {
+									fields: (f.fields ?? []).map((x) => {
+										ids.fields.set(`${id}-${x.name}`, x.name);
+										return { id: `${id}-${x.name}`, label: x.label, type: FROM_SERVER[x.type] as SubFieldType, name: x.name, ...(x.description ? { description: x.description } : {}) };
+									})
+								}
+							: {})
+					};
 				});
 		// IMM-3230: answers as named outcomes with no fields (IMM-3225: a Workflow step's too, the callee answers it branches on).
 		const answerOutcomes = () =>
@@ -798,6 +905,11 @@ export function fromServer(
 		}
 		// IMM-3190: the row's server group and hidden joins, so a save keeps them.
 		if (r.group) ids.groups.set(id, r.group);
+		// IMM-3247: a group of one's server group, kept by planSave while the row is still one plain step.
+		if (r.solo) {
+			ids.groups.set(id, r.solo);
+			ids.solo!.add(id);
+		}
 		if (r.join) ids.steps.set(joinKey(id), r.join.id);
 		if (r.start) ids.steps.set(startKey(id), r.start.id);
 		// IMM-3194: a Repeat's until is its last step's answer, as the named outcome node() makes of it.
@@ -1085,7 +1197,7 @@ interface Output {
  * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. Conditions are never
  * sent, so the server keeps those set in the classic editor.
  */
-function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'output', described?: WorkflowStep): Output | { problem: string } {
+function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'output'): Output | { problem: string } {
 	const Noun = noun[0].toUpperCase() + noun.slice(1);
 	const stored = new Set(answersOf(saved).map((a) => a.id));
 	const answerId = (o: Outcome) => {
@@ -1106,37 +1218,46 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	}
 	const named = outcomes.filter((o) => o.label !== null);
 	const drafts = outcomes.flatMap((o) => o.fields.map((d) => ({ d, o })));
-	// IMM-3252: a step replaced by a type switch keeps its fields' descriptions from the step it replaces.
-	const savedFields = fieldsOf(saved ?? described);
 	const rows: FieldRow[] = drafts.map(({ d, o }, key) => {
-		// IMM-3234: a pinned name (a variable's) wins; the description stays the saved field's.
+		// IMM-3234: a pinned name (a variable's) wins.
 		const stored = ids.fields.get(d.id);
 		const name = d.name ?? stored;
-		const kept = stored === undefined ? undefined : savedFields.find((f) => f.name === stored);
 		const answer = o.label === null ? undefined : answerId(o);
-		// A saved field keeps its description; its answer is the outcome it sits in now.
+		// IMM-3245: its description is the draft's (loaded with it, so unset is none: an undo back to none clears it); its
+		// answer is the outcome it sits in now.
 		return {
 			key,
 			name: name ?? '',
 			saved: name !== undefined,
 			label: d.label,
 			type: TO_SERVER[d.type],
-			description: kept?.description ?? '',
-			fields: [],
+			description: d.description ?? '',
+			// IMM-3245: a list of objects' fields, a saved one under its saved name (as loaded, or as a save named it).
+			fields: (d.fields ?? []).map((x, j) => {
+				const sub = x.name ?? ids.fields.get(x.id);
+				return { key: j, name: sub ?? '', saved: sub !== undefined, label: x.label, type: TO_SERVER[x.type], description: x.description ?? '' };
+			}),
 			...(answer ? { answer_id: answer } : {})
 		};
 	});
-	const problem = outputsProblem(rows);
+	// IMM-3245: the server's own checks on a declaration, in its words (cleanOutputFields), then the classic editor's.
+	const problem = declarationProblem(rows) ?? outputsProblem(rows);
 	if (problem) return { problem };
 	const names = previewNames(rows);
 	const pending: [number, string][] = [];
 	const fields = toFields(rows);
+	const subNames: [string, string][] = [];
 	let at = 0;
 	drafts.forEach(({ d, o }, i) => {
 		if (!names[i]) return;
 		if (o.label !== null && !answerId(o)) pending.push([at, o.id]);
 		// IMM-3234: a promoted field saves as a variable.
 		if (d.variable) fields[at].variable = true;
+		// IMM-3245: each written field of a list of objects, by id, to the name it is written under, kept once saved.
+		if (d.type === 'object_list') {
+			const written = (d.fields ?? []).filter((x) => x.name !== undefined || ids.fields.has(x.id) || x.label.trim() !== '');
+			written.forEach((x, j) => fields[at].fields?.[j] && subNames.push([x.id, fields[at].fields![j].name]));
+		}
 		at++;
 	});
 	return {
@@ -1148,7 +1269,7 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 		answerKeys: named.map((o) => o.id),
 		fields,
 		labels: drafts.flatMap(({ o }, i) => (names[i] ? [o.label === null ? null : o.label.trim()] : [])),
-		names: drafts.flatMap(({ d }, i): [string, string][] => (names[i] ? [[d.id, names[i]]] : [])),
+		names: [...drafts.flatMap(({ d }, i): [string, string][] => (names[i] ? [[d.id, names[i]]] : [])), ...subNames],
 		pending
 	};
 }
@@ -1223,7 +1344,7 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
  * one), its shared fields (none called comment: the output has the person's comment already) and its shown outputs
  * (at most 10 earlier-output paths), as the server checks them (server/workflow_gates.go).
  */
-function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, described?: WorkflowStep): { out: Output; show: string[] } | { problem: string } {
+function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { out: Output; show: string[] } | { problem: string } {
 	const title = step.title.trim() || UNTITLED;
 	if (!step.outcomes.some((o) => o.label !== null)) return { problem: `Give “${title}” at least one answer, such as Approve, to save.` };
 	// IMM-3230: the server parses a gate's message as a template on every create and patch (server checkMessage).
@@ -1232,7 +1353,7 @@ function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, descr
 	// IMM-3230: its fields as one implicit outcome ahead of its answers, so outputOf writes them shared (no answer_id).
 	const shared: Outcome = { id: `gate-fields:${step.id}`, label: null, fields: step.gateFields ?? [] };
 	const answers = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] }));
-	const out = outputOf({ ...step, outcomes: [shared, ...answers] }, saved, ids, 'answer', described);
+	const out = outputOf({ ...step, outcomes: [shared, ...answers] }, saved, ids, 'answer');
 	if ('problem' in out) return out;
 	if (out.fields.some((f) => f.name === GATE_COMMENT)) return { problem: `“${title}” already keeps the person's comment: name its field something other than Comment to save.` };
 	const show: string[] = [];
@@ -1246,7 +1367,9 @@ function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, descr
 }
 
 const sameFields = (a: OutputField[], b: OutputField[]) => {
-	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '', f.variable === true]));
+	// IMM-3245: a list of objects' fields count too.
+	const sub = (f: OutputField) => (f.type === 'object_list' ? (f.fields ?? []).map((x) => [x.name, x.label, x.type, x.description ?? '']) : []);
+	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '', f.variable === true, sub(f)]));
 	return norm(a) === norm(b);
 };
 
@@ -1349,7 +1472,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const savedGroups = saved.groups ?? [];
 	const groupIds = new Set([...savedGroups.map((g) => g.id), ...saved.steps.flatMap((s) => (s.group_id ? [s.group_id] : []))]);
 	const rowGroup = new Map<string, string>();
-	for (const r of everyRow.filter(isGroup)) {
+	// IMM-3247: a plain row loaded from a group of one keeps that group; a save drops it only once the row is a Repeat
+	// or the step has left it (forgetGone parks a gone row's group, so it is removed). A group row cut to one step is
+	// not one of these: its group goes, as before.
+	const solo = (r: Row) => !r.repeat && !r.forEach && r.steps.length === 1 && ids.solo?.has(r.id) === true && ids.groups.has(r.id);
+	for (const r of everyRow.filter((r) => isGroup(r) || solo(r))) {
 		const g = ids.groups.get(r.id);
 		if (g && groupIds.has(g) && ![...rowGroup.values()].includes(g)) rowGroup.set(r.id, g);
 	}
@@ -1626,7 +1753,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			// IMM-3226: a Workflow step (sub_workflow): its call, its mapping, and the callee answers it branches on (named
 			// outcomes with no fields). No prompt: the server refuses one. The call may be null (none picked yet): saved so,
 			// it blocks a run until one is.
-			const out = outputOf({ ...s, outcomes: s.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] })) }, before, ids, 'output', replaced);
+			const out = outputOf({ ...s, outcomes: s.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] })) }, before, ids);
 			if ('problem' in out) return out;
 			const name = s.title.trim();
 			const callee = s.callWorkflowId ?? null;
@@ -1665,7 +1792,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		}
 		if (isGate(s)) {
 			// IMM-3230: an approval gate, written whole on create (the server needs its answers then) and patched where it differs.
-			const gate = gateOf(s, before, ids, replaced);
+			const gate = gateOf(s, before, ids);
 			if ('problem' in gate) return gate;
 			const out = gate.out;
 			for (const [k, v] of out.names) fieldNames.set(k, v);
@@ -1699,7 +1826,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: out.names, ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
 			continue;
 		}
-		const out = outputOf(s, before, ids, 'output', replaced);
+		const out = outputOf(s, before, ids);
 		if ('problem' in out) return out;
 		for (const [k, v] of out.names) fieldNames.set(k, v);
 		const name = s.title.trim();
@@ -1779,7 +1906,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	for (const it of items) {
 		const sid = keptId(it.id);
 		const had = sid ? (groupNow.get(sid) ?? null) : null;
-		const rowId = it.kind === 'step' && isGroup(it.row) ? it.row.id : null;
+		const rowId = it.kind === 'step' && (isGroup(it.row) || rowGroup.has(it.row.id)) ? it.row.id : null;
 		const same = rowId === null ? had === null : rowGroup.get(rowId) !== undefined && had === rowGroup.get(rowId);
 		if (!same) members.push({ op: 'member', stepId: it.id, rowId });
 	}
