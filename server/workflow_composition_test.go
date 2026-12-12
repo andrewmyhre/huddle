@@ -362,7 +362,7 @@ func TestCleanInputMapAndListPath(t *testing.T) {
 	if p, err := cleanListPath(""); err != nil || p != "" {
 		t.Errorf("an empty list path is a draft: %q, %v", p, err)
 	}
-	for _, bad := range []string{"nope", "{{steps.a.b}}", strings.Repeat("s", 501)} {
+	for _, bad := range []string{"Nope", "no pe", "{{steps.a.b}}", strings.Repeat("s", 501)} {
 		if _, err := cleanListPath(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}
