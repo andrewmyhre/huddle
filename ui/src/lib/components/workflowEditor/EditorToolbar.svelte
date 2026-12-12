@@ -17,6 +17,8 @@
 	 * tooltip), Run or Stop (IMM-3212) and the save status, with Retry after a failed save. At the top of the editor's floating panel (IMM-3209).
 	 * A labelled group, not an ARIA toolbar: its few buttons each take Tab, with no arrow-key roving (IMM-3201 review).
 	 * Only the status text is a live region; Retry sits beside it.
+	 * IMM-3246: Export YAML after Run downloads the workflow's file, the save queue flushed first (`onexport`); held while
+	 * it runs (`exporting`).
 	 */
 	let {
 		canUndo,
@@ -27,6 +29,8 @@
 		onretry,
 		run,
 		keepFocus = false,
+		onexport,
+		exporting = false,
 		mac = isMacPlatform()
 	}: {
 		canUndo: boolean;
@@ -42,6 +46,9 @@
 		 * commit or cancel the name first and Undo takes the add back whole.
 		 */
 		keepFocus?: boolean;
+		/** IMM-3246: absent, no Export button. */
+		onexport?: () => void;
+		exporting?: boolean;
 		mac?: boolean;
 	} = $props();
 
@@ -82,6 +89,13 @@
 			{/if}
 		</button>
 		{#if !stop && run.blocked !== undefined}<span id="{uid}-run-blocked" class="visually-hidden">{run.blocked}</span>{/if}
+	{/if}
+	{#if onexport}
+		<!-- IMM-3246: held with aria-disabled while exporting, so it keeps focus. -->
+		<button type="button" class="tool export" aria-label="Export YAML" title={exporting ? 'Exporting…' : 'Export YAML'} aria-disabled={exporting ? 'true' : undefined} onclick={() => !exporting && onexport()} data-testid="editor-export">
+			<!-- IMM-3246: a 16 by 16 download glyph: an arrow down into a tray. -->
+			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2.5v7.5M4.75 7L8 10.25 11.25 7M2.75 11.5v1.75h10.5V11.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>
+		</button>
 	{/if}
 	<p class="save-status" class:error={status.kind === 'error'} class:paused={status.kind === 'paused'} role="status" data-testid="save-status">
 		{#if status.kind === 'saving'}Saving…{:else if status.kind === 'saved'}Saved{:else if status.kind === 'paused' || status.kind === 'error'}{status.message}{/if}
@@ -140,5 +154,13 @@
 	.retry {
 		flex: none;
 		margin-left: 0.25rem;
+	}
+
+	/* IMM-3246: a 44px touch target under a coarse pointer. */
+	@media (pointer: coarse) {
+		.export {
+			width: var(--touch, 44px);
+			height: var(--touch, 44px);
+		}
 	}
 </style>

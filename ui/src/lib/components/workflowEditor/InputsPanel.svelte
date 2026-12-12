@@ -1,4 +1,8 @@
 <script lang="ts" module>
+	import type { GraphWarning } from '$lib/api/workflowLinks';
+	import type { ValueOption } from '$lib/workflowValues';
+	import type { OutputDraft } from './outputs';
+
 	/** IMM-3234: one workflow variable as the panel lists it. */
 	export interface VariableRow {
 		name: string;
@@ -13,6 +17,15 @@
 		description: string;
 		/** The for-each whose body holds the step, or null at the top level. */
 		forEach: string | null;
+	}
+
+	/** IMM-3246: the workflow's declared outputs, listed under the variables (OutputsList). */
+	export interface OutputsHelp {
+		list: OutputDraft[];
+		sources: ValueOption[];
+		problems: (string | null)[];
+		warnings?: GraphWarning[];
+		onchange: (outputs: OutputDraft[]) => void;
 	}
 
 	/** Where the panel's collapsed state is kept, per browser (IMM-3199). IMM-3209: a phone's is not kept, so it never sets the desktop's. */
@@ -52,6 +65,7 @@
 	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
 	import { isInputName, slugName } from './prompts';
 	import { inputClashWords } from './variables';
+	import OutputsList from './OutputsList.svelte';
 
 
 	/**
@@ -73,6 +87,8 @@
 	 * card): its name in the inputs' monospace, the step and field it comes from (a press finds the step on the graph),
 	 * the field's description and, for a body step, the for-each it belongs to; all read-only. Collapsed, the names
 	 * only, as the inputs; none in a phone's pill. An input may not take a variable's name (the server's words).
+	 *
+	 * IMM-3246: under the variables, the workflow's declared outputs (OutputsList), collapsed and expanded as the inputs.
 	 */
 	let {
 		inputs,
@@ -84,7 +100,8 @@
 		placeholders = new Set(),
 		note = '',
 		variables = [],
-		onlocate
+		onlocate,
+		outputs
 	}: {
 		inputs: InputDraft[];
 		/** The input names some step's prompt mentions. */
@@ -107,6 +124,8 @@
 		variables?: VariableRow[];
 		/** IMM-3234: a variable's step pressed: show it on the graph. */
 		onlocate?: (stepId: string) => void;
+		/** IMM-3246: the outputs, under the variables; absent, no outputs section. */
+		outputs?: OutputsHelp;
 	} = $props();
 
 	type Part = 'name' | 'description';
@@ -386,6 +405,10 @@
 				</ul>
 			{/if}
 		</section>
+	{/if}
+	{#if outputs && !pill && (outputs.list.length > 0 || !collapsed)}
+		<!-- IMM-3246: the workflow's declared outputs, under the variables. -->
+		<OutputsList outputs={outputs.list} sources={outputs.sources} problems={outputs.problems} warnings={outputs.warnings} {collapsed} {readonly} onchange={outputs.onchange} />
 	{/if}
 </aside>
 

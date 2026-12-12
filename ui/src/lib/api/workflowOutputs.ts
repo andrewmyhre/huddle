@@ -31,3 +31,48 @@ export function outputName(label: string, taken: Set<string>): string {
 		if (!taken.has(n)) return n;
 	}
 }
+
+/**
+ * IMM-3246: the rules both Outputs forms share (the classic page's `WorkflowOutputs` and the new editor's panel) until
+ * the classic page is deleted: the server's limits (server/workflow_outputs.go cleanWorkflowOutputs), why one output
+ * may not be saved, and the PATCH body.
+ */
+export const MAX_WORKFLOW_OUTPUTS = 20;
+export const MAX_OUTPUT_NAME = 40;
+export const MAX_OUTPUT_LABEL = 100;
+export const MAX_OUTPUT_DESCRIPTION = 500;
+const OUTPUT_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
+/** Whether a name is one an output may take (the server's rule). */
+export const isOutputName = (name: string): boolean => OUTPUT_NAME.test(name);
+
+/** IMM-3246: one output as a form holds it: the name it will be saved under, its label and its source path. */
+export interface OutputCheck {
+	name: string;
+	label: string;
+	from: string;
+}
+
+/**
+ * IMM-3246: what stops an output being saved, in words; null when it is fine. `others` are the names the other outputs
+ * will be saved under. `known` says whether its source is still one the form offers; left out, any source is.
+ */
+export function outputProblem(o: OutputCheck, others: string[], known?: (from: string) => boolean): string | null {
+	if (o.from === '') return 'Choose where this output is taken from.';
+	if (known && !known(o.from)) return 'Its source no longer exists: choose another.';
+	if (o.label.trim() === '') return 'Give it a label.';
+	if (!isOutputName(o.name)) return 'The name must be a lowercase letter, then lowercase letters, digits or underscores (at most 40).';
+	if (others.includes(o.name)) return `Another output is already called ${o.name}.`;
+	return null;
+}
+
+/**
+ * IMM-3246: the PATCH's `outputs`, the whole list in order. `typeOf` gives the type the form shows for a source, sent so
+ * an out-of-date form is refused (docs/workflows.md, *Workflow outputs*); none is sent when it gives nothing.
+ */
+export function outputsBody(list: (OutputCheck & { description: string })[], typeOf: (from: string) => string | undefined): { name: string; label: string; description: string; from: string; type?: string }[] {
+	return list.map((o) => {
+		const type = typeOf(o.from);
+		return { name: o.name, label: o.label.trim(), description: o.description.trim(), from: o.from, ...(type ? { type } : {}) };
+	});
+}
