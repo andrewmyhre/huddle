@@ -82,6 +82,8 @@ const TOPS = { s1: 10, g1: 100, s2: 400, fe: 500, g2: 560, rp: 700 };
 describe('Navigator (IMM-3257)', () => {
 	beforeEach(() => {
 		localStorage.clear();
+		// IMM-3260: Overview is the tab shown when none is kept; these read the Outline.
+		localStorage.setItem(TAB_KEY, 'outline');
 		vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'] });
 	});
 	afterEach(() => {
@@ -98,10 +100,13 @@ describe('Navigator (IMM-3257)', () => {
 	const items = () => within(screen.getByTestId('outline')).getAllByRole('treeitem');
 	const names = () => items().map((i) => i.querySelector('.name')!.textContent);
 
-	it('shows the Outline tab, selected, and no Overview tab yet', () => {
+	it('offers Overview then Outline, with the kept tab selected', () => {
 		setup();
 		const tabs = screen.getAllByRole('tab');
-		expect(tabs.map((t) => [t.textContent, t.getAttribute('aria-selected')])).toEqual([['Outline', 'true']]);
+		expect(tabs.map((t) => [t.textContent, t.getAttribute('aria-selected')])).toEqual([
+			['Overview', 'false'],
+			['Outline', 'true']
+		]);
 		expect(screen.getByRole('tabpanel')).toBeTruthy();
 	});
 
@@ -180,7 +185,7 @@ describe('Navigator (IMM-3257)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Collapse navigator' }));
 		expect(screen.queryByTestId('outline')).toBeNull();
 		expect(localStorage.getItem(NAV_COLLAPSED_KEY)).toBe('1');
-		expect(localStorage.getItem(TAB_KEY)).toBeNull();
+		expect(localStorage.getItem(TAB_KEY)).toBe('outline');
 		await fireEvent.click(screen.getByRole('tab', { name: 'Outline' }));
 		expect(localStorage.getItem(TAB_KEY)).toBe('outline');
 		cleanup();

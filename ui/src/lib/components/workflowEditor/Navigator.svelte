@@ -3,11 +3,11 @@
 	export const TAB_KEY = 'huddle.workflowEditor.navTab';
 	export const NAV_COLLAPSED_KEY = 'huddle.workflowEditor.navCollapsed';
 
-	/**
-	 * IMM-3257: the navigator's tabs. IMM-3260 adds Overview (the minimap): one entry here (`{ id: 'overview', label:
-	 * 'Overview' }`) and one branch in the body below. Until then the Overview tab is not offered.
-	 */
-	export const TABS = [{ id: 'outline', label: 'Outline' }] as const;
+	/** IMM-3257: the navigator's tabs; IMM-3260: Overview (the minimap) first, and the tab shown when none is kept. */
+	export const TABS = [
+		{ id: 'overview', label: 'Overview' },
+		{ id: 'outline', label: 'Outline' }
+	] as const;
 	export type NavTab = (typeof TABS)[number]['id'];
 
 	function storage(): Pick<Storage, 'getItem' | 'setItem'> | null {
@@ -26,6 +26,8 @@
 
 <script lang="ts">
 	import OutlineTab from './OutlineTab.svelte';
+	import OverviewTab from './OverviewTab.svelte';
+	import type { RunGraph } from './runGraph';
 	import type { Flow } from './flow';
 	import type { SectionDraft } from './sections';
 
@@ -33,7 +35,7 @@
 	 * IMM-3257 (owner 2026-12-12): the editor's navigator, below the floating Inputs panel, desktop only (the page leaves it
 	 * out when narrow). `scroller` is the graph's scrolling box.
 	 */
-	let { flow, sections, scroller }: { flow: Flow; sections: SectionDraft[]; scroller: HTMLElement | undefined } = $props();
+	let { flow, sections, scroller, run }: { flow: Flow; sections: SectionDraft[]; scroller: HTMLElement | undefined; run?: RunGraph | null } = $props();
 
 	let tab = $state<NavTab>(readTab());
 	let collapsed = $state(storage()?.getItem(NAV_COLLAPSED_KEY) === '1');
@@ -76,7 +78,9 @@
 	</div>
 	{#if !collapsed}
 		<div class="body" id="nav-body" role="tabpanel" aria-labelledby="nav-tab-{tab}">
-			{#if tab === 'outline'}
+			{#if tab === 'overview'}
+				<OverviewTab {flow} {sections} {scroller} {run} />
+			{:else if tab === 'outline'}
 				<OutlineTab {flow} {sections} {scroller} />
 			{/if}
 		</div>
