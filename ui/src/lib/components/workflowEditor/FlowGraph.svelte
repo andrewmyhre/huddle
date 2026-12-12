@@ -378,7 +378,7 @@
 				{@const callForm = body.length === 0 && fe.workflowId !== null}
 				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
 				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow">
-					<ol class="flow nested" aria-label="Steps run for each item of {listName}">
+					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
 						<li class="start-item" data-testid="flow-node" data-kind="start">
 							<div class="start">Start</div>
 						</li>
