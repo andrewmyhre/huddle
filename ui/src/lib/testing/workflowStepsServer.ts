@@ -9,7 +9,7 @@ import type { WorkflowRunDetail, WorkflowRunsRegistry } from '$lib/api/workflowR
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
 const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
 
-type Body = Partial<StepFields> & { position?: number; group_id?: string | null };
+type Body = Partial<StepFields> & { position?: number; group_id?: string | null; replace_body?: boolean; expect_body?: string[] };
 
 /**
  * A fake steps and links API holding one workflow's graph (IMM-3197), with the server's rules for answers and their
@@ -81,6 +81,10 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * (`variable: true`) is not item, item_index or steps, not the name of an input, and not promoted by another step
  * (bodies included); a yielding step promotes nothing, on create and patch alike. A workflow PATCH adding an input with
  * a variable's name is a 422. A gate's shown output and a for-each's list path may be a variable's bare name.
+ * IMM-3239: `replace_body` on a for_each's patch with a non-null `call_workflow_id` deletes its body (at any depth, with
+ * their links) and then makes the rest of the change, all or nothing; the server's 422s without a callee or on another
+ * kind. A position is then a place in the list without the body. It needs `expect_body` (422 without), and is a 409
+ * with nothing changed when the for_each's direct body steps are not exactly those ids (in any order).
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -141,6 +145,25 @@ export function workflowStepsServer(
 			throw refuse("a group's members must be in one scope (the top level or one for_each body): move the step out of its group, or the group's other steps with it");
 	}
 	const renumber = (order: WorkflowStep[]) => order.forEach((s, i) => (s.position = i));
+	/**
+	 * IMM-3225: a step's body goes, at any depth (ON DELETE CASCADE on parent_step_id), with their links, and the step
+	 * itself when `withRoot` (a remove; IMM-3239: not for a replace_body).
+	 */
+	function dropUnder(id: string, withRoot: boolean) {
+		const gone = new Set([id]);
+		for (let grew = true; grew; ) {
+			grew = false;
+			for (const s of steps.values())
+				if (!gone.has(s.id) && parentOf(s) !== null && gone.has(parentOf(s)!)) {
+					gone.add(s.id);
+					grew = true;
+				}
+		}
+		if (!withRoot) gone.delete(id);
+		for (const g of gone) steps.delete(g);
+		links = links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
+		renumber(ordered());
+	}
 
 	/** IMM-3234: the server's checkStepVariables, for step `id` about to have `fields` and `yields`. */
 	function checkVariables(id: string, fields: OutputField[], yields: boolean) {
@@ -241,6 +264,57 @@ export function workflowStepsServer(
 		return next;
 	}
 
+	/** A step PATCH's change, once it is in `calls`. */
+	function patchStep(id: string, body: Body): WorkflowStep {
+		const cur = steps.get(id);
+		if (!cur) throw new ApiError(404, 'PATCH');
+		if (body.kind !== undefined && body.kind !== (cur.kind ?? 'prompt')) throw refuse(`a step's kind cannot change (it is ${cur.kind})`);
+		if (body.replace_body) {
+			// IMM-3239: the body goes first, in the same write, and comes back if the rest is refused.
+			if ((cur.kind ?? 'prompt') !== 'for_each') throw refuse('replace_body is for a for_each step: only a for_each has a body');
+			if (!body.call_workflow_id) throw refuse("replace_body needs call_workflow_id: it replaces the for_each's body with a call");
+			if (!body.expect_body) throw refuse("replace_body needs expect_body: the ids of the for_each's body steps you mean to delete ([] for none)");
+			const want = new Set(body.expect_body);
+			const have = [...steps.values()].filter((s) => s.parent_step_id === id);
+			if (have.length !== want.size || have.some((s) => !want.has(s.id)))
+				throw clash("the for_each's body changed since you loaded it (another step was added to it or removed from it): nothing was changed; reload the workflow and try again");
+			const had = new Map([...steps].map(([k, v]) => [k, clone(v)]));
+			const hadLinks = links.map(clone);
+			dropUnder(id, false);
+			try {
+				return patchStep(id, { ...body, replace_body: undefined, expect_body: undefined });
+			} catch (e) {
+				steps.clear();
+				for (const [k, v] of had) steps.set(k, v);
+				links = hadLinks;
+				throw e;
+			}
+		}
+		if (body.position !== undefined && (body.position < 0 || body.position >= steps.size)) throw refuse('position is out of range');
+		if (body.group_id && !groups.some((g) => g.id === body.group_id)) throw refuse('group_id is not a group of this workflow');
+		const step = settle(cur, body);
+		if (body.group_id !== undefined) step.group_id = body.group_id;
+		// IMM-3225: the scope rules for the step as it will be, then a move drops the links that now cross scopes.
+		const parent = body.parent_step_id !== undefined ? body.parent_step_id || null : parentOf(cur);
+		// IMM-3222: omitted keeps, null is refused; checked against the parent the step will have.
+		if ((body.yield as boolean | null | undefined) === null) throw refuse('yield may be left out but not null');
+		const yields = body.yield ?? cur.yield ?? false;
+		checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null, yields);
+		checkVariables(id, step.output_fields ?? [], yields);
+		step.parent_step_id = parent;
+		step.yield = yields;
+		steps.set(id, step);
+		if (parent !== parentOf(cur))
+			links = links.filter((l) => (l.from_step_id !== id && l.to_step_id !== id) || l.to_step_id === null || parentOf(steps.get(l.from_step_id)!) === parentOf(steps.get(l.to_step_id)!));
+		// IMM-3194: removing an answer removes the links that name it (ON DELETE CASCADE, 000082).
+		links = links.filter((l) => l.from_step_id !== id || !l.answer_id || (step.answers ?? []).some((a) => a.id === l.answer_id));
+		if (body.position !== undefined) {
+			const rest = ordered().filter((s) => s.id !== id);
+			renumber([...rest.slice(0, body.position), step, ...rest.slice(body.position)]);
+		}
+		return clone(step);
+	}
+
 	const stepsApi: WorkflowStepsRegistry = {
 		async list() {
 			return clone(ordered());
@@ -280,49 +354,12 @@ export function workflowStepsServer(
 		},
 		async patch(id, body: Body) {
 			write(['patch', id, body]);
-			const cur = steps.get(id);
-			if (!cur) throw new ApiError(404, 'PATCH');
-			if (body.kind !== undefined && body.kind !== (cur.kind ?? 'prompt')) throw refuse(`a step's kind cannot change (it is ${cur.kind})`);
-			if (body.position !== undefined && (body.position < 0 || body.position >= steps.size)) throw refuse('position is out of range');
-			if (body.group_id && !groups.some((g) => g.id === body.group_id)) throw refuse('group_id is not a group of this workflow');
-			const step = settle(cur, body);
-			if (body.group_id !== undefined) step.group_id = body.group_id;
-			// IMM-3225: the scope rules for the step as it will be, then a move drops the links that now cross scopes.
-			const parent = body.parent_step_id !== undefined ? body.parent_step_id || null : parentOf(cur);
-			// IMM-3222: omitted keeps, null is refused; checked against the parent the step will have.
-			if ((body.yield as boolean | null | undefined) === null) throw refuse('yield may be left out but not null');
-			const yields = body.yield ?? cur.yield ?? false;
-			checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null, yields);
-			checkVariables(id, step.output_fields ?? [], yields);
-			step.parent_step_id = parent;
-			step.yield = yields;
-			steps.set(id, step);
-			if (parent !== parentOf(cur))
-				links = links.filter((l) => (l.from_step_id !== id && l.to_step_id !== id) || l.to_step_id === null || parentOf(steps.get(l.from_step_id)!) === parentOf(steps.get(l.to_step_id)!));
-			// IMM-3194: removing an answer removes the links that name it (ON DELETE CASCADE, 000082).
-			links = links.filter((l) => l.from_step_id !== id || !l.answer_id || (step.answers ?? []).some((a) => a.id === l.answer_id));
-			if (body.position !== undefined) {
-				const rest = ordered().filter((s) => s.id !== id);
-				renumber([...rest.slice(0, body.position), step, ...rest.slice(body.position)]);
-			}
-			return clone(step);
+			return patchStep(id, body);
 		},
 		async remove(id) {
 			write(['remove', id]);
 			if (!steps.has(id)) throw new ApiError(404, 'DELETE');
-			// IMM-3225: its body goes with it, at any depth (ON DELETE CASCADE on parent_step_id).
-			const gone = new Set([id]);
-			for (let grew = true; grew; ) {
-				grew = false;
-				for (const s of steps.values())
-					if (!gone.has(s.id) && parentOf(s) !== null && gone.has(parentOf(s)!)) {
-						gone.add(s.id);
-						grew = true;
-					}
-			}
-			for (const g of gone) steps.delete(g);
-			links = links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
-			renumber(ordered());
+			dropUnder(id, true);
 		},
 		async setLayout() {
 			throw new Error('not in this fake');

@@ -2081,12 +2081,15 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			expect(call).toMatchObject({ name: 'Workflow step', parent_step_id: 'fe', call_workflow_id: W, input_map: { item: '{{item}}' } });
 			expect(server.state().steps.find((s) => s.name === 'New step')).toMatchObject({ parent_step_id: 'fe' });
 			expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: null, input_map: {} });
-			// Undo: the body steps go, then the for-each calls the workflow again.
+			// Undo: IMM-3239: one write gives the for-each its call back and deletes the body steps with it.
 			server.calls.length = 0;
+			// It expects the body it loaded: the call step and the new step.
+			const body = server.state().steps.filter((s) => s.parent_step_id === 'fe').map((s) => s.id);
 			await fireEvent.click(button('Undo'));
 			await waitFor(() => expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { item: '{{item}}' } }));
 			await saved();
-			expect(server.calls.map((c) => c[0])).toEqual(['remove', 'remove', 'patch']);
+			expect(body).toHaveLength(2);
+			expect(server.calls).toEqual([['patch', 'fe', { call_workflow_id: W, input_map: { item: '{{item}}' }, replace_body: true, expect_body: body }]]);
 			expect(server.state().steps.map((s) => s.id)).toEqual(['find', 'fe']);
 			// IMM-3225: the loaded call form is the body's one Workflow step again, drawn as the call card.
 			expect(within(screen.getByTestId('foreach-body-flow')).getByTestId('call-card')).toBeTruthy();
