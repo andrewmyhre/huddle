@@ -2,7 +2,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { workflowErrorText, workflowsRegistry, type WorkflowDeclaredOutput, type WorkflowDeclaredOutputIn } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
-	import { outputName, TYPE_WORDS } from '$lib/api/workflowOutputs';
+	import { outputName, outputProblem, outputsBody, TYPE_WORDS } from '$lib/api/workflowOutputs';
 	import { availableValues, outputValues, type ValueOption } from '$lib/workflowValues';
 	import ValuePicker from './ValuePicker.svelte';
 
@@ -67,22 +67,16 @@
 		saved = false;
 		rows = rows.filter((r) => r.key !== key);
 	}
-	const NAME = /^[a-z][a-z0-9_]{0,39}$/;
 	/** The name a row will be saved under: the one typed, else one made from its label that no other row has. */
 	const nameOf = (r: Row, i: number) => {
 		if (r.touched) return r.name;
 		const taken = new Set(rows.filter((x, j) => j !== i).map((x) => (x.touched ? x.name : '')));
 		return outputName(r.label.trim() || 'output', taken);
 	};
-	/** What stops a row being saved, in words; null when it is fine. */
+	/** What stops a row being saved, in words; null when it is fine (IMM-3246: the rules shared with the new editor). */
 	function problem(r: Row, i: number): string | null {
-		if (r.from === '') return 'Choose where this output is taken from.';
-		if (sources.length > 0 && !sourceOf(r.from)) return 'Its source no longer exists: choose another.';
-		if (r.label.trim() === '') return 'Give it a label.';
-		const n = nameOf(r, i);
-		if (!NAME.test(n)) return 'The name must be a lowercase letter, then lowercase letters, digits or underscores (at most 40).';
-		if (rows.some((x, j) => j !== i && nameOf(x, j) === n)) return `Another output is already called ${n}.`;
-		return null;
+		const others = rows.flatMap((x, j) => (j === i ? [] : [nameOf(x, j)]));
+		return outputProblem({ name: nameOf(r, i), label: r.label, from: r.from }, others, sources.length > 0 ? (from) => sourceOf(from) !== undefined : undefined);
 	}
 	const blocked = $derived(rows.some((r, i) => problem(r, i) !== null));
 	function choose(r: Row, from: string) {
@@ -96,13 +90,11 @@
 		error = null;
 		saved = false;
 		try {
-			const body: WorkflowDeclaredOutputIn[] = rows.map((r, i) => ({
-				name: nameOf(r, i),
-				label: r.label.trim(),
-				description: r.description.trim(),
-				from: r.from,
-				...(r.type ? { type: r.type } : {})
-			}));
+			const types = new Map(rows.map((r) => [r.from, r.type]));
+			const body: WorkflowDeclaredOutputIn[] = outputsBody(
+				rows.map((r, i) => ({ name: nameOf(r, i), label: r.label, description: r.description, from: r.from })),
+				(from) => types.get(from) || undefined
+			);
 			const w = await workflowsRegistry(orgID).patch(workflowID, { outputs: body });
 			rows = toRows(w.outputs ?? []);
 			saved = true;

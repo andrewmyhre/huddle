@@ -4333,3 +4333,219 @@ describe('workflow editor page: a prompt step’s settings (IMM-3243)', () => {
 		await waitFor(() => expect(server.state().steps[0]).toMatchObject({ skill: 'review', profile: 'coder' }));
 	});
 });
+
+describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246)', () => {
+	const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' };
+	const declared = { ...flow, outputs: [{ name: 'summary', label: 'Summary', description: '', from: 'steps.plan.output.summary', type: 'text' }] } as unknown as Workflow;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	/** Plan (a summary field) then Ship, on the fake server, with the given workflow. */
+	function setup(workflow: Workflow = declared) {
+		const server = workflowStepsServer([step('a', 'Plan', 0, { output_fields: [summary] as WorkflowStep['output_fields'] }), step('b', 'Ship', 1)], [link('l1', 'a', 'b')], [], { workflow });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return server;
+	}
+
+	const outputsList = () => screen.findByTestId('outputs-list');
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+	const stored = (server: ReturnType<typeof setup>) => server.state().workflow?.outputs ?? [];
+
+	async function rename(list: HTMLElement, from: string, to: string) {
+		await fireEvent.click(within(list).getByRole('button', { name: `Edit output name: ${from}` }));
+		const box = within(list).getByRole('textbox', { name: 'Output name' });
+		await fireEvent.input(box, { target: { value: to } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+	}
+
+	it('lists the outputs under the inputs and variables', async () => {
+		setup();
+		render(Page);
+		const list = await outputsList();
+		expect(screen.getByRole('complementary', { name: 'Inputs' }).contains(list)).toBe(true);
+		const row = within(list).getByTestId('output-row');
+		expect(within(row).getByRole('button', { name: 'Edit output name: summary' })).toBeTruthy();
+		expect((within(row).getByRole('combobox', { name: 'Source of output summary' }) as HTMLSelectElement).value).toBe('steps.plan.output.summary');
+	});
+
+	it('adds an output: it waits for a source, saves through the workflow PATCH once chosen, and a reload shows it', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const list = await outputsList();
+		await fireEvent.click(within(list).getByRole('button', { name: 'Add an output' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toBe('The outputs wait for output: Choose where this output is taken from.'));
+		expect(server.calls).toEqual([]);
+		// The add starts naming it.
+		const box = within(list).getByRole('textbox', { name: 'Output name' });
+		await fireEvent.input(box, { target: { value: 'shipped' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.change(within(list).getByRole('combobox', { name: 'Source of output shipped' }), { target: { value: 'steps.ship.answer' } });
+		await saved();
+		expect(server.calls).toEqual([
+			[
+				'workflow',
+				{
+					outputs: [
+						{ name: 'summary', label: 'Summary', description: '', from: 'steps.plan.output.summary', type: 'text' },
+						{ name: 'shipped', label: 'Shipped', description: '', from: 'steps.ship.answer', type: 'text' }
+					]
+				}
+			]
+		]);
+		expect(stored(server).map((o) => [o.name, o.from, o.type])).toEqual([
+			['summary', 'steps.plan.output.summary', 'text'],
+			['shipped', 'steps.ship.answer', 'text']
+		]);
+		unmount();
+		render(Page);
+		const again = await outputsList();
+		expect(within(again).getAllByTestId('output-row').map((r) => r.querySelector('.name')?.textContent)).toEqual(['summary', 'shipped']);
+	});
+
+	it('edits a description and removes an output; undo and redo step through them and each saves', async () => {
+		const server = setup();
+		render(Page);
+		const list = await outputsList();
+		await fireEvent.click(within(list).getByRole('button', { name: 'Edit description of output summary' }));
+		const box = within(list).getByRole('textbox', { name: 'Output description' });
+		await fireEvent.input(box, { target: { value: 'What the plan says' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(stored(server)[0]?.description).toBe('What the plan says'));
+		await saved();
+
+		await fireEvent.click(within(list).getByRole('button', { name: 'Remove output summary' }));
+		await waitFor(() => expect(stored(server)).toEqual([]));
+		expect(within(list).getByText(/No outputs/)).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(stored(server).map((o) => o.description)).toEqual(['What the plan says']));
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(stored(server)[0]?.description).toBe(''));
+		expect(within(list).getByRole('button', { name: 'Edit description of output summary' }).textContent).toBe('Add a description');
+		await fireEvent.click(screen.getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(stored(server)[0]?.description).toBe('What the plan says'));
+		await saved();
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow', 'workflow', 'workflow', 'workflow', 'workflow']);
+	});
+
+	it('a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		await outputsList();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+		expect(screen.getByTestId('save-status').textContent).toBe('');
+	});
+
+	it('shows the server’s refusal in its words and keeps the edit to retry', async () => {
+		const server = setup();
+		render(Page);
+		const list = await outputsList();
+		server.failNext(new ApiError(422, 'PATCH', { detail: 'outputs[0]: type mismatch: "steps.plan.output.summary" is a number, not "text"' } as ConstructorParameters<typeof ApiError>[2]), 'workflow');
+		await rename(list, 'summary', 'plan_summary');
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('The outputs were not saved. That workflow was not saved: outputs[0]: type mismatch'));
+		expect(stored(server)[0].name).toBe('summary');
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await saved();
+		expect(stored(server).map((o) => [o.name, o.label])).toEqual([['plan_summary', 'Plan summary']]);
+	});
+
+	it('shows the server’s missing_output_source warning for an output whose step is gone, and holds the outputs until it is fixed', async () => {
+		const server = setup({ ...flow, outputs: [{ name: 'old', label: 'Old', description: '', from: 'steps.gone.answer', type: 'text' }] } as unknown as Workflow);
+		render(Page);
+		const list = await outputsList();
+		expect(within(list).getByTestId('output-warning').textContent).toBe('the workflow output "old" is taken from "steps.gone.answer", which is gone (the workflow has no step "gone"): choose its source again');
+		expect(within(list).getByTestId('output-problem').textContent).toBe('Its source no longer exists: choose another.');
+		await fireEvent.click(within(list).getByRole('button', { name: 'Edit description of output old' }));
+		const box = within(list).getByRole('textbox', { name: 'Output description' });
+		await fireEvent.input(box, { target: { value: 'x' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toBe('The outputs wait for old: Its source no longer exists: choose another.'));
+		expect(server.calls).toEqual([]);
+		await fireEvent.change(within(list).getByRole('combobox', { name: 'Source of output old' }), { target: { value: 'steps.plan.answer' } });
+		await saved();
+		expect(stored(server)).toEqual([{ name: 'old', label: 'Old', description: 'x', from: 'steps.plan.answer', type: 'text' }]);
+		expect(within(list).queryByTestId('output-warning')).toBeNull();
+	});
+
+	it('never offers a for-each body step as a source (IMM-3240)', async () => {
+		const items = { name: 'ids', label: 'Ids', type: 'text_list', description: '' };
+		const server = workflowStepsServer(
+			[step('a', 'Plan', 0, { output_fields: [items] as WorkflowStep['output_fields'] }), step('fe', 'Each', 1, { kind: 'for_each', list_path: 'steps.plan.output.ids' } as Partial<WorkflowStep>), step('x', 'Fix', 2, { parent_step_id: 'fe' } as Partial<WorkflowStep>)],
+			[link('l1', 'a', 'fe')],
+			[],
+			{ workflow: { ...flow, outputs: [] } as unknown as Workflow }
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		render(Page);
+		const list = await outputsList();
+		await fireEvent.click(within(list).getByRole('button', { name: 'Add an output' }));
+		await fireEvent.keyDown(within(list).getByRole('textbox', { name: 'Output name' }), { key: 'Enter' });
+		const picker = within(list).getByRole('combobox', { name: 'Source of output output' }) as HTMLSelectElement;
+		const values = [...picker.querySelectorAll('option')].map((o) => o.value).filter((v) => v !== '');
+		expect(values).toContain('steps.each.output.count');
+		expect(values.some((v) => v.startsWith('steps.fix.'))).toBe(false);
+		// The fake server refuses one as the server does: outputs read the top scope.
+		await expect(server.workflow.patch(flow.id, { outputs: [{ name: 'p', label: 'P', from: 'steps.fix.answer' }] })).rejects.toMatchObject({ status: 422 });
+	});
+
+	it('Export YAML saves the edits first, then downloads the file under the server’s filename', async () => {
+		const server = setup();
+		const create = vi.fn(() => 'blob:export');
+		vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: create, revokeObjectURL: vi.fn() }));
+		const downloads: string[] = [];
+		vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+			downloads.push(this.download);
+		});
+		render(Page);
+		const list = await outputsList();
+		// Held on a problem so the edit is still waiting when Export is pressed.
+		server.failNext(new ApiError(500, 'PATCH'), 'workflow');
+		await rename(list, 'summary', 'plan_summary');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Export YAML' }));
+		await waitFor(() => expect(downloads).toEqual(['issue_flow.yaml']));
+		expect(server.calls.map((c) => c[0])).toEqual(['workflow', 'workflow', 'export']);
+		const file = (create.mock.calls as unknown as [Blob][])[0][0];
+		expect(JSON.parse(await file.text()).outputs.map((o: { name: string }) => o.name)).toEqual(['plan_summary']);
+		expect(screen.queryByTestId('export-error')).toBeNull();
+	});
+
+	it('Export YAML does not export while the edits can’t be saved, and says why', async () => {
+		const server = setup();
+		const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+		render(Page);
+		const list = await outputsList();
+		await fireEvent.click(within(list).getByRole('button', { name: 'Add an output' }));
+		await fireEvent.keyDown(within(list).getByRole('textbox', { name: 'Output name' }), { key: 'Enter' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Export YAML' }));
+		await waitFor(() => expect(screen.getByTestId('export-error').textContent).toBe("Not exported: this workflow's edits are not saved. The outputs wait for output: Choose where this output is taken from."));
+		expect(server.calls.map((c) => c[0])).not.toContain('export');
+		expect(click).not.toHaveBeenCalled();
+	});
+
+	it('links back to the organization’s workflows', async () => {
+		setup();
+		render(Page);
+		await outputsList();
+		const back = screen.getByRole('link', { name: 'Back to workflows' });
+		expect(back.getAttribute('href')).toBe('/orgs/acme/workflows');
+		expect(back.closest('header')?.querySelector('h1')?.textContent).toBe('Issue flow');
+	});
+});

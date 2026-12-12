@@ -4,7 +4,7 @@ import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/res
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
-import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowsRegistry } from '$lib/api/workflows';
+import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowDeclaredOutput, WorkflowDeclaredOutputIn, WorkflowsRegistry } from '$lib/api/workflows';
 import type { WorkflowRunDetail, WorkflowRunsRegistry } from '$lib/api/workflowRuns';
 
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
@@ -93,12 +93,21 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * more than the step's memory limit or, with none, that bound. `opts.resourceBounds` is the install's `image` and
  * `ceiling`; both default to unset, a bare install: memory limit at most 2Gi, request at most 512Mi, cpu at most 2.
  * Only a prompt step has any. A step with both a skill and a profile saves, as on the server: it is its run that fails.
+ * IMM-3246: a workflow PATCH's `outputs` as server/workflow_outputs.go cleanWorkflowOutputs checks them, in its words,
+ * each a 422 with nothing changed: the whole new list (omitted keeps, null is a 422, [] clears), at most 20, a name of
+ * an input's form, unique, a label of 1 to 100 characters once trimmed, a description of at most 500, no NUL, and a
+ * source that exists among the top-level steps (IMM-3240: never a body step), as outputSource reads it: a step's answer
+ * (text), a prompt or approval step's declared field, a for-each's counts (number), or an output the called workflow
+ * declares (`opts.calleeOutputs`, by workflow id); a sent type must be the source's. The stored type is the source's.
+ * The links list carries `missing_output_source` for a stored output whose source is gone or has changed type.
+ * `exportYaml` answers as the export route does: the stored workflow under `<slug>.yaml` (stepSlugOf, `workflow` when
+ * empty), a 404 for another workflow; the file is JSON, which is YAML, and exports are in `calls` as ['export', id].
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
 	initialLinks: WorkflowStepLink[] = [],
 	initialGroups: WorkflowGroup[] = [],
-	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean; resourceBounds?: { image?: ResourceLimits; ceiling?: ResourceLimits } } = {}
+	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean; resourceBounds?: { image?: ResourceLimits; ceiling?: ResourceLimits }; calleeOutputs?: Record<string, WorkflowDeclaredOutput[]> } = {}
 ) {
 	let workflow = opts.workflow ? clone(opts.workflow) : null;
 	/** IMM-3242: whether the caller holds PermissionRules: Create, which a start in accept_edits or auto needs. */
@@ -453,7 +462,7 @@ export function workflowStepsServer(
 
 	const linksApi = {
 		async list() {
-			const warnings = [...reachWarnings(), ...joinWithoutSplit()];
+			const warnings = [...reachWarnings(), ...joinWithoutSplit(), ...outputWarnings()];
 			return { links: clone(links), validation: { ok: warnings.length === 0, warnings } };
 		},
 		async set(from: string, answer: string | null, to: string | null, add = false) {
@@ -532,16 +541,86 @@ export function workflowStepsServer(
 		});
 	}
 
+	/** IMM-3246: the server's outputSource, over the top-level steps only (IMM-3240). */
+	function outputSource(from: string): { type: string; problem: string } {
+		const fail = (problem: string) => ({ type: '', problem });
+		const m = /^steps\.([a-z0-9_]+)\.(.+)$/.exec(from);
+		if (from.length > 500) return fail('from is too long');
+		if (!m) return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
+		const found = ordered().filter((s) => parentOf(s) === null && slugOfName(s.name) === m[1]);
+		if (found.length === 0) return fail(`the workflow has no step "${m[1]}"`);
+		if (found.length > 1) return fail(`more than one step is called "${found[0].name}", so it cannot be chosen: rename one`);
+		const s = found[0];
+		const path = m[2].split('.');
+		if (path.length === 1 && path[0] === 'answer') return { type: 'text', problem: '' };
+		if (path.length !== 2 || path[0] !== 'output') return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
+		const field = path[1];
+		switch (s.kind) {
+			case 'sub_workflow': {
+				if (!s.call_workflow_id) return fail(`step "${s.name}" has no workflow to call`);
+				const o = (opts.calleeOutputs?.[s.call_workflow_id] ?? []).find((x) => x.name === field);
+				return o ? { type: o.type, problem: '' } : fail(`the workflow step "${s.name}" calls does not declare an output "${field}"`);
+			}
+			case 'for_each':
+				return ['count', 'finished', 'failed', 'skipped'].includes(field) ? { type: 'number', problem: '' } : fail('a for-each step offers the counts count, finished, failed and skipped');
+			case 'join':
+				return fail('a join has no fields to choose');
+			default: {
+				const fields = s.output_fields ?? [];
+				if (fields.length === 0) return fail(`step "${s.name}" does not declare output fields: declare "${field}" on it first`);
+				const f = fields.find((x) => x.name === field);
+				return f ? { type: f.type, problem: '' } : fail(`step "${s.name}" does not declare a field "${field}"`);
+			}
+		}
+	}
+
+	/** IMM-3246: the server's cleanWorkflowOutputs. */
+	function cleanOutputs(list: WorkflowDeclaredOutputIn[]): WorkflowDeclaredOutput[] {
+		if (list.length > 20) throw refuse('a workflow declares at most 20 outputs');
+		const seen = new Set<string>();
+		return list.map((x, i) => {
+			const where = `outputs[${i}]: `;
+			const label = x.label.trim();
+			const description = (x.description ?? '').trim();
+			if ([x.name, x.label, x.description ?? '', x.from].some((v) => v.includes('\u0000'))) throw refuse(where + 'must not contain a NUL character');
+			if (x.name.length > 40 || !INPUT_NAME.test(x.name)) throw refuse(where + 'name must be a lowercase letter then lowercase letters, digits or underscores, at most 40 characters');
+			if (seen.has(x.name)) throw refuse(where + `name "${x.name}" is declared twice`);
+			if (Array.from(label).length < 1 || Array.from(label).length > 100) throw refuse(where + 'label must be 1 to 100 characters');
+			if (Array.from(description).length > 500) throw refuse(where + 'description must be at most 500 characters');
+			seen.add(x.name);
+			const { type, problem } = outputSource(x.from);
+			if (problem) throw refuse(where + problem);
+			if (x.type && x.type !== type) throw refuse(where + `type mismatch: "${x.from}" is ${TYPE_NAME[type] ?? type}, not "${x.type}"`);
+			return { name: x.name, label, description, from: x.from, type } as WorkflowDeclaredOutput;
+		});
+	}
+
+	/** IMM-3246: the server's outputWarnings, for the stored outputs. */
+	function outputWarnings() {
+		return (workflow?.outputs ?? []).flatMap((o) => {
+			const { type, problem } = outputSource(o.from);
+			if (problem) return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" is taken from "${o.from}", which is gone (${problem}): choose its source again` }];
+			if (type !== o.type)
+				return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" was ${TYPE_NAME[o.type] ?? o.type} and its source "${o.from}" is now ${TYPE_NAME[type] ?? type}: save the outputs again` }];
+			return [];
+		});
+	}
+
 	const workflowApi = {
 		async get(id: string) {
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
 			return clone(workflow);
 		},
-		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null }) {
+		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null; outputs?: WorkflowDeclaredOutputIn[] | null }) {
 			write(['workflow', body]);
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'PATCH');
 			if (body.inputs === null) throw refuse('inputs may be left out but not null');
-			const next = { ...workflow, ...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}) };
+			if (body.outputs === null) throw refuse('outputs may be left out but not null');
+			const next = {
+				...workflow,
+				...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}),
+				...(body.outputs !== undefined ? { outputs: cleanOutputs(body.outputs) } : {})
+			};
 			// IMM-3234: the server's checkInputVariables, under the workflow's lock.
 			for (const i of next.inputs ?? []) {
 				const owner = [...steps.values()].find((s) => (s.output_fields ?? []).some((f) => f.variable && f.name === i.name));
@@ -549,6 +628,15 @@ export function workflowStepsServer(
 			}
 			workflow = next;
 			return clone(next);
+		},
+		/** IMM-3246: as GET .../export: the stored workflow, its steps and links, under the server's filename. */
+		async exportYaml(id: string) {
+			calls.push(['export', id]);
+			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
+			let slug = slugOfName(workflow.name);
+			if (slug.length > 100) slug = slug.slice(0, 100).replace(/^_+|_+$/g, '');
+			const doc = { version: 1, name: workflow.name, description: workflow.description ?? '', inputs: workflow.inputs ?? [], outputs: workflow.outputs ?? [], steps: ordered(), links };
+			return { filename: `${slug || 'workflow'}.yaml`, file: new Blob([JSON.stringify(doc, null, 2)], { type: 'application/yaml' }) };
 		}
 	} as unknown as WorkflowsRegistry;
 
@@ -702,6 +790,10 @@ export function workflowStepsServer(
 }
 
 const INPUT_NAME = /^[a-z][a-z0-9_]*$/;
+/** IMM-3246: the server's stepSlugOf: lowercase, each run of other characters is "_", trimmed. */
+const slugOfName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+/** IMM-3246: the server's typeName, for a type mismatch. */
+const TYPE_NAME: Record<string, string> = { text: 'text', number: 'a number', yes_no: 'yes or no (true or false)', text_list: 'a list of text', object_list: 'a list of objects' };
 const PATH_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const PATH_INDEX = /^[0-9]+$/;
 const STEP_SLUG = /^[a-z0-9_]+$/;
