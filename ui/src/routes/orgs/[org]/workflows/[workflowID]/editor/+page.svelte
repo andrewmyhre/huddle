@@ -7,12 +7,13 @@
 	import { stepNameLoaders, type StepNameList } from '$lib/workflowStepNames';
 	import { NO_NAMES, STEP_OPTIONS, type NameState, type StepOptions } from '$lib/components/workflowEditor/settings';
 	import { isUUID } from '$lib/activity';
-	import { saveFile, workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowDeclaredOutput, type WorkflowDeclaredOutputIn, type WorkflowsRegistry } from '$lib/api/workflows';
+	import { saveFile, workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowDeclaredOutput, type WorkflowDeclaredOutputIn, type WorkflowSection, type WorkflowSectionIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
 	import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 	import { workflowLinksRegistry, type GraphWarning, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
+	import { addSection, fromServerSections, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
 	import RunDialog from '$lib/components/workflowEditor/RunDialog.svelte';
@@ -94,7 +95,7 @@
 	 * state at load of a workflow with no steps, whose first step is a placeholder the server does not have; back at
 	 * it, the save deletes the steps rather than writing the placeholder.
 	 */
-	type Entry = { flow: Flow; inputs: InputDraft[]; outputs: OutputDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename; placeholder?: true };
+	type Entry = { flow: Flow; inputs: InputDraft[]; outputs: OutputDraft[]; sections: SectionDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename; placeholder?: true };
 
 	let view = $state<View>({ kind: 'loading' });
 	/** The graph being edited. */
@@ -107,6 +108,15 @@
 	let outputs = $state<OutputDraft[]>([]);
 	let savedOutputs = '';
 	let outputWarnings = $state<GraphWarning[]>([]);
+	/**
+	 * IMM-3259: the workflow's sections being edited, what the server holds, whether the person edited them since the last
+	 * write (else a step delete or move that made the server move or drop one is taken from the server), and the section
+	 * just added, whose name opens for editing.
+	 */
+	let sections = $state<SectionDraft[]>([]);
+	let savedSections: WorkflowSection[] = [];
+	let sectionsTouched = false;
+	let sectionFocus = $state<string | null>(null);
 	/** IMM-3246: the outputs of the workflows top-level Workflow steps call, by id, once read. */
 	let calleeOutputs = $state<Map<string, WorkflowDeclaredOutput[]> | undefined>(undefined);
 	/** IMM-3246: Export YAML running, and why the last one failed. */
@@ -146,6 +156,10 @@
 		deferred: InputsJournal;
 		/** IMM-3246: the whole outputs list, saved with the workflow PATCH. */
 		outputs: (list: WorkflowDeclaredOutputIn[]) => Promise<unknown>;
+		/** IMM-3259: the whole sections list, saved with the workflow PATCH; the answer is the workflow as stored. */
+		sections: (list: WorkflowSectionIn[]) => Promise<Workflow>;
+		/** IMM-3259: the workflow as stored, read after the steps are written (the server moves or drops a section whose step went). */
+		workflow: () => Promise<Workflow>;
 	} | null = null;
 	let dirty = false;
 	let running = false;
@@ -219,6 +233,10 @@
 		undoStack = emptyHistory();
 		current = { kept: new Map() };
 		unnamed = null;
+		sections = [];
+		savedSections = [];
+		sectionsTouched = false;
+		sectionFocus = null;
 		restore = new Map();
 		workflowList = null;
 		leaveError = '';
@@ -276,6 +294,8 @@
 			savedInputs = toServerInputs(inputs);
 			outputs = fromServerOutputs(workflow.outputs);
 			savedOutputs = outputsKey(outputs);
+			sections = fromServerSections(workflow.sections, ids.steps);
+			savedSections = workflow.sections ?? [];
 			outputWarnings = (graph.validation?.warnings ?? []).filter((w) => w.kind === 'missing_output_source');
 			const renameJournal = storedRenames(workflowID);
 			// IMM-3234: a save that died between its two inputs writes left the second list journalled: it is put back
@@ -300,7 +320,7 @@
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }) };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }), sections: (list) => workflows.patch(workflowID, { sections: list }), workflow: () => workflows.get(workflowID) };
 			// IMM-3225: why it is read-only, per scope (a for-each's body is named).
 			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}) };
 			if (api && (loaded.resumed.length > 0 || renames.length > 0 || deferred)) {
@@ -338,30 +358,32 @@
 	 * that names it is kept as one entry from the state before the add, and dropping it again (`unnamed` drop) keeps nothing.
 	 * IMM-3201: a caller other than the naming itself calls finishNaming() before computing `next` from the flow.
 	 */
-	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed, nextOutputs: OutputDraft[] = outputs) {
+	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed, nextOutputs: OutputDraft[] = outputs, nextSections: SectionDraft[] = sections) {
 		// IMM-3213: run mode takes no edit.
 		if (!api || runMode) return;
 		// IMM-3237: a target whose step has gone or moved out of reach falls back to next in the same edit (one undo entry).
 		next = fixTargets(next);
 		// IMM-3249: a top-level step or for-each renamed takes the outputs' sources with it, in the same edit (one undo entry).
 		nextOutputs = renameOutputSources(nextOutputs, flow, next);
-		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs) && sameValue(nextOutputs, outputs)) return;
+		// IMM-3259: a section whose step was deleted or moved into a body goes where the server would put it, in the same edit.
+		nextSections = settleSections(nextSections, flow, next);
+		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs) && sameValue(nextOutputs, outputs) && sameValue(nextSections, sections)) return;
 		if (draft === 'drop' && unnamed) {
 			unnamed = null;
-			show(next, nextInputs, undefined, nextOutputs);
+			show(next, nextInputs, undefined, nextOutputs, nextSections);
 			return;
 		}
-		const before: Entry = unnamed ?? { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), outputs: $state.snapshot(outputs), ...current };
+		const before: Entry = unnamed ?? { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), outputs: $state.snapshot(outputs), sections: $state.snapshot(sections), ...current };
 		if (draft === 'add') {
 			unnamed = before;
-			show(next, nextInputs, undefined, nextOutputs);
+			show(next, nextInputs, undefined, nextOutputs, nextSections);
 			return;
 		}
 		unnamed = null;
 		for (const [k, r] of goneRecords(next, saved, ids)) before.kept.set(k, r);
 		undoStack = pushHistory(undoStack, before);
 		current = { kept: new Map(), ...(rename ? { rename } : {}) };
-		show(next, nextInputs, undefined, nextOutputs);
+		show(next, nextInputs, undefined, nextOutputs, nextSections);
 	}
 
 	/**
@@ -462,6 +484,36 @@
 		edit(flow, inputs, undefined, undefined, next);
 	}
 
+	/** IMM-3259: an edit to the sections (and the flow, when it adds a step): one undo entry, saved by the queue. */
+	function editSections(next: SectionDraft[], nextFlow: Flow = flow) {
+		if (!api || runMode) return;
+		finishNaming();
+		sectionsTouched = true;
+		edit(nextFlow, inputs, undefined, undefined, outputs, next);
+	}
+
+	/** IMM-3259: what the graph does to the sections. */
+	const sectionOps: SectionOps = {
+		add(rowId) {
+			const next = addSection(flow, sections, rowId);
+			if (next === sections) return;
+			sectionFocus = next.at(-1)?.key ?? null;
+			editSections(next);
+		},
+		addAtEnd() {
+			finishNaming();
+			const grown = addStep(flow);
+			const row = grown.rows.at(-1);
+			const next = row ? addSection(grown, sections, row.id) : sections;
+			sectionFocus = next === sections ? null : (next.at(-1)?.key ?? null);
+			editSections(next, grown);
+		},
+		rename: (key, name) => editSections(updateSection(sections, key, { name })),
+		recolor: (key, color) => editSections(updateSection(sections, key, { color })),
+		move: (key, rowId) => editSections(moveSection(flow, sections, key, rowId)),
+		remove: (key) => editSections(removeSection(sections, key))
+	};
+
 	/** IMM-3199: a rename whose prompt rewrite is still to reach the server. */
 	function journalRename(rename: Rename) {
 		renames = addRename(renames, rename);
@@ -473,11 +525,12 @@
 	 * deleted steps undo or redo brings back; a step the flow does not have loses its record, so a new step that
 	 * reuses its editor id is created afresh.
 	 */
-	function show(next: Flow, nextInputs: InputDraft[], revive?: Map<string, WorkflowStep>, nextOutputs: OutputDraft[] = outputs) {
+	function show(next: Flow, nextInputs: InputDraft[], revive?: Map<string, WorkflowStep>, nextOutputs: OutputDraft[] = outputs, nextSections: SectionDraft[] = sections) {
 		leaveError = '';
 		flow = next;
 		inputs = nextInputs;
 		outputs = nextOutputs;
+		sections = nextSections;
 		forgetGone(next, ids);
 		// IMM-3224: every step and for-each at any depth, as forgetGone, so a body step's record survives undo.
 		const present = new Set([...flowSteps(next).map((s) => s.id), ...allRows(next.rows).flatMap((r) => (r.forEach ? [r.id] : []))]);
@@ -495,10 +548,11 @@
 			if (way === 'redo') return;
 			const to = unnamed;
 			unnamed = null;
-			show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), undefined, $state.snapshot(to.outputs));
+			sectionsTouched = true;
+			show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), undefined, $state.snapshot(to.outputs), $state.snapshot(to.sections));
 			return;
 		}
-		const now: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), outputs: $state.snapshot(outputs), ...current };
+		const now: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), outputs: $state.snapshot(outputs), sections: $state.snapshot(sections), ...current };
 		const moved = way === 'undo' ? undoHistory(undoStack, now) : redoHistory(undoStack, now);
 		if (!moved) return;
 		const to = moved.state;
@@ -509,7 +563,9 @@
 		// IMM-3201: an undone rename is the reverse rename; a redone one the rename again. Both journal as a rename does.
 		const rename = way === 'undo' ? (now.rename ? { from: now.rename.to, to: now.rename.from } : undefined) : to.rename;
 		if (rename) journalRename(rename);
-		show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), to.kept, $state.snapshot(to.outputs));
+		// IMM-3259: undo or redo brings the sections of that state back, to be written whole.
+		sectionsTouched = true;
+		show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), to.kept, $state.snapshot(to.outputs), $state.snapshot(to.sections));
 	}
 
 	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs) or a select. */
@@ -558,9 +614,14 @@
 			status = { kind: 'paused', message: outputsHeld };
 			return;
 		}
+		// IMM-3259: the sections as the server would take them; written whole, after the steps, only when the person edited
+		// them and they differ from what it holds (a save with no edit to them writes nothing).
+		const secs = $state.snapshot(sections);
+		const sectionsChanged = sectionsTouched && !sameSections(toServerSections(target, secs, ids.steps, savedIds()).list, savedSections);
 		const sent = renames;
 		dirty = false;
-		if (ops.length === 0 && !inputsChanged && !outputsChanged) {
+		if (ops.length === 0 && !inputsChanged && !outputsChanged && !sectionsChanged) {
+			sectionsTouched = false;
 			finished(sent);
 			if (status.kind !== 'idle') status = { kind: 'saved' };
 			return;
@@ -606,6 +667,8 @@
 				// The server checked every source as it saved them: the warnings read at load no longer apply.
 				outputWarnings = [];
 			}
+			// IMM-3259: after the steps, and not while they wait.
+			if (paused === null && (ops.length > 0 || sectionsChanged)) await saveSections(api, target, ops.length > 0);
 			if (paused !== null) {
 				dirty = true;
 				status = { kind: 'paused', message: paused };
@@ -629,6 +692,47 @@
 		if (again) {
 			again = false;
 			save();
+		}
+	}
+
+	/** IMM-3259: the ids of the sections the server holds. */
+	const savedIds = () => new Set(savedSections.map((x) => x.id));
+
+	/**
+	 * IMM-3259: the sections, once the steps are written. The server moves or drops a section whose first step was deleted
+	 * or moved into a body, so the workflow is read back after step writes (`reload`): the sections shown are its answer,
+	 * unless the person edited them, whose whole list is then written, and its answer gives the new sections their ids.
+	 */
+	async function saveSections(a: NonNullable<typeof api>, target: Flow, reload: boolean) {
+		if (reload) {
+			try {
+				savedSections = (await a.workflow()).sections ?? [];
+			} catch (e) {
+				throw new SaveFailed(`The sections were not read back. ${workflowErrorText(e, 'read')}`);
+			}
+		}
+		const secs = $state.snapshot(sections);
+		const touched = sectionsTouched;
+		const want = toServerSections(target, secs, ids.steps, savedIds());
+		if (touched && !sameSections(want.list, savedSections)) {
+			// Edits that land during the write set it again and save once more.
+			sectionsTouched = false;
+			try {
+				savedSections = (await a.sections(want.list)).sections ?? [];
+			} catch (e) {
+				sectionsTouched = true;
+				throw new SaveFailed(`The sections were not saved. ${workflowErrorText(e, 'change')}`);
+			}
+			// The new sections now have ids.
+			sections = sections.map((d) => {
+				const at = want.keys.indexOf(d.key);
+				const stored = at < 0 ? undefined : savedSections.find((x) => x.first_step_id === want.list[at].first_step_id);
+				return stored && d.id === undefined ? { ...d, id: stored.id } : d;
+			});
+		} else if (touched) {
+			sectionsTouched = false;
+		} else if (reload && !dirty) {
+			sections = fromServerSections(savedSections, ids.steps);
 		}
 	}
 
@@ -1072,6 +1176,9 @@
 			{:else}
 				<FlowGraph
 					{flow}
+					{sections}
+					sectionOps={view.editable && !runMode ? sectionOps : undefined}
+					{sectionFocus}
 					readonly={!view.editable || runMode}
 					run={graphRun}
 					phone={narrow.current}

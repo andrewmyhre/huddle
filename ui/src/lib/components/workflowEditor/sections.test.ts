@@ -1,0 +1,74 @@
+import { describe, it, expect } from 'vitest';
+import type { Flow } from './flow';
+import { startKey } from './serverFlow';
+import { addProblem, addSection, bandAt, bandsOf, fromServerSections, MAX_SECTIONS, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft } from './sections';
+
+const step = (id: string) => ({ id, title: id, prompt: '', outcomes: [] });
+const flow = (...ids: string[]): Flow => ({ rows: ids.map((id) => ({ id: `row-${id}`, steps: [step(id)] })) });
+const sec = (key: string, first: string, extra: Partial<SectionDraft> = {}): SectionDraft => ({ key, name: key, color: 'blue', first, ...extra });
+
+describe('sections model (IMM-3259)', () => {
+	it('places each section at the row of its step, in row order, one per row', () => {
+		const f = flow('a', 'b', 'c');
+		const bands = bandsOf(f, [sec('two', 'c'), sec('one', 'a'), sec('dup', 'a'), sec('gone', 'zzz')]);
+		expect(bands.map((b) => [b.section.key, b.rowId, b.index])).toEqual([['one', 'row-a', 0], ['two', 'row-c', 2]]);
+		expect(bandAt(bands, 1)?.section.key).toBe('one');
+		expect(bandAt(bandsOf(f, [sec('x', 'b')]), 0)).toBeNull();
+	});
+
+	it('adds a section with the next default name and the next palette colour, or none where one starts', () => {
+		const f = flow('a', 'b', 'c');
+		const first = addSection(f, [], 'row-b');
+		expect(first.map((s) => [s.name, s.color, s.first])).toEqual([['Section 2', 'blue', 'b']]);
+		const second = addSection(f, first, 'row-c');
+		expect(second.map((s) => [s.name, s.color])).toEqual([['Section 2', 'blue'], ['Section 3', 'green']]);
+		expect(addSection(f, second, 'row-c')).toBe(second);
+		expect(addProblem(f, second, 'row-c')).toBe('A section already starts here.');
+		// The first row's section names the default, so it is the first.
+		expect(addSection(f, [], 'row-a')[0].name).toBe('Section 1');
+		const many = Array.from({ length: MAX_SECTIONS }, (_, i) => sec(`s${i}`, 'a'));
+		expect(addProblem(f, many, 'row-b')).toContain('at most 50');
+	});
+
+	it('renames, recolours, moves and removes; a blank name or a colour outside the palette is not taken', () => {
+		const f = flow('a', 'b', 'c');
+		const list = [sec('one', 'a'), sec('two', 'c')];
+		expect(updateSection(list, 'one', { name: '  Gather data ' })[0].name).toBe('Gather data');
+		expect(updateSection(list, 'one', { name: '   ' })).toBe(list);
+		expect(updateSection(list, 'one', { name: 'x'.repeat(61) })).toBe(list);
+		expect(updateSection(list, 'one', { color: 'teal' })[0].color).toBe('teal');
+		expect(updateSection(list, 'one', { color: 'chartreuse' })).toBe(list);
+		expect(moveSection(f, list, 'two', 'row-b')[1].first).toBe('b');
+		expect(moveSection(f, list, 'two', 'row-a')).toBe(list);
+		expect(removeSection(list, 'one').map((s) => s.key)).toEqual(['two']);
+	});
+
+	it('follows the server rule when a first step leaves the top level: next row, else dropped', () => {
+		const list = [sec('one', 'a'), sec('two', 'b')];
+		// The first step goes: it moves to the next row, unless that already starts a section, which drops it.
+		expect(settleSections(list, flow('a', 'b', 'c'), flow('b', 'c')).map((s) => [s.key, s.first])).toEqual([['two', 'b']]);
+		expect(settleSections([sec('one', 'a')], flow('a', 'b', 'c'), flow('b', 'c')).map((s) => [s.key, s.first])).toEqual([['one', 'b']]);
+		// The last step goes: nothing follows, so the section is dropped.
+		expect(settleSections([sec('one', 'c')], flow('a', 'b', 'c'), flow('a', 'b'))).toEqual([]);
+		// Nothing left the top level: unchanged.
+		const same = flow('a', 'b');
+		expect(settleSections(list, same, { rows: [...same.rows].reverse() })).toBe(list);
+	});
+
+	it('maps to the server by step id in row order, sends ids only for known sections, and waits for steps not saved yet', () => {
+		const f = flow('a', 'b', 'c');
+		const ids = new Map([['a', 'A'], ['b', 'B']]);
+		const out = toServerSections(f, [sec('two', 'c'), sec('one', 'a', { id: 'S1' }), sec('old', 'b', { id: 'S9' })], ids, new Set(['S1']));
+		expect(out.list).toEqual([{ id: 'S1', name: 'one', color: 'blue', first_step_id: 'A' }, { name: 'old', color: 'blue', first_step_id: 'B' }]);
+		expect(out.keys).toEqual(['one', 'old']);
+		expect(out.complete).toBe(false);
+		expect(sameSections(out.list.slice(0, 1), [{ id: 'S1', name: 'one', color: 'blue', first_step_id: 'A' }])).toBe(true);
+		expect(sameSections(out.list, [])).toBe(false);
+	});
+
+	it('reads the sections back by editor key, a hidden start included', () => {
+		const ids = new Map([['a', 'A'], [startKey('row-p'), 'P']]);
+		expect(fromServerSections([{ id: 'S1', name: 'Gather', color: 'teal', first_step_id: 'A' }, { id: 'S2', name: 'Fan out', color: 'pink', first_step_id: 'P' }], ids).map((s) => [s.key, s.first])).toEqual([['S1', 'a'], ['S2', startKey('row-p')]]);
+		expect(fromServerSections(null, ids)).toEqual([]);
+	});
+});

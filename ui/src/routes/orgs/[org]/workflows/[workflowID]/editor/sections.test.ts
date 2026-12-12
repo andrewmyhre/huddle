@@ -1,0 +1,296 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import Page from './+page.svelte';
+import { getMe, listOrganizations, listProjects, type Me } from '$lib/api';
+import { workflowRunsRegistry } from '$lib/api/workflowRuns';
+import { workflowsRegistry, type Workflow } from '$lib/api/workflows';
+import { workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
+import { workflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
+import { workflowGroupsRegistry } from '$lib/api/workflowGroups';
+import { acme, research } from '$lib/testing/orgFixtures';
+import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
+
+const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
+vi.mock('$app/state', () => route);
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
+vi.mock('$lib/api', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	// IMM-3212: the Run button's projects: none unless a test gives some.
+	// IMM-3214: the agent stream popout's session reads, stubbed per test.
+	// IMM-3236: the Run form's project default mode, Ask unless a test says otherwise.
+	return {
+		...actual,
+		listOrganizations: vi.fn(),
+		getMe: vi.fn(async () => null),
+		listProjects: vi.fn(async () => []),
+		getSession: vi.fn(),
+		listSessionEvents: vi.fn(),
+		listSessionPage: vi.fn(),
+		listRequests: vi.fn(),
+		getProjectPermissionMode: vi.fn(async () => ({ mode: 'ask', source: 'default', ownMode: null, inheritedMode: 'ask', inheritedSource: 'default' }))
+	};
+});
+vi.mock('$lib/api/workflows', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowsRegistry: vi.fn() };
+});
+
+vi.mock('$lib/api/workflowRuns', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowRunsRegistry: vi.fn() };
+});
+
+vi.mock('$lib/api/workflowSteps', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowStepsRegistry: vi.fn() };
+});
+vi.mock('$lib/api/workflowLinks', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowLinksRegistry: vi.fn() };
+});
+vi.mock('$lib/api/workflowGroups', async (importOriginal) => {
+	const actual = (await importOriginal()) as Record<string, unknown>;
+	return { ...actual, workflowGroupsRegistry: vi.fn() };
+});
+
+const orgsMock = vi.mocked(listOrganizations);
+const registryMock = vi.mocked(workflowsRegistry);
+const stepsMock = vi.mocked(workflowStepsRegistry);
+const linksMock = vi.mocked(workflowLinksRegistry);
+const groupsMock = vi.mocked(workflowGroupsRegistry);
+
+const flow = { id: '11111111-1111-4111-8111-111111111111', organization_id: acme.id, name: 'Issue flow' } as Workflow;
+
+function step(id: string, name: string, position: number): WorkflowStep {
+	return { id, name, prompt: '', position, kind: 'prompt', answers: [], output_fields: [] } as unknown as WorkflowStep;
+}
+function link(id: string, from: string, to: string | null): WorkflowStepLink {
+	return { id, from_step_id: from, to_step_id: to, answer_id: null } as WorkflowStepLink;
+}
+
+const stored = (server: ReturnType<typeof setup>) => (server.state().workflow?.sections ?? []).map((s) => [s.name, s.color, s.first_step_id]);
+const writes = (server: ReturnType<typeof setup>, kind: string) => server.calls.filter((c) => c[0] === kind);
+const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+const names = () => screen.getAllByTestId('section-label').map((l) => l.textContent?.trim());
+const bandNames = () => screen.queryAllByTestId('section-label').map((l) => l.textContent?.trim());
+
+/** Plan, Gather, Ship, Check in a line; Plan starts "Gather data" (teal) and Ship starts "Consolidate" (amber). */
+const sectioned = {
+	...flow,
+	sections: [
+		{ id: 'S1', name: 'Gather data', color: 'teal', first_step_id: 'a' },
+		{ id: 'S2', name: 'Consolidate', color: 'amber', first_step_id: 'c' }
+	]
+} as unknown as Workflow;
+
+function setup(workflow: Workflow = sectioned) {
+	const server = workflowStepsServer(
+		[step('a', 'Plan', 0), step('b', 'Gather', 1), step('c', 'Ship', 2), step('d', 'Check', 3)],
+		[link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'c', 'd')],
+		[],
+		{ workflow }
+	);
+	stepsMock.mockReturnValue(server.steps);
+	linksMock.mockReturnValue(server.links);
+	groupsMock.mockReturnValue(server.groups);
+	registryMock.mockReturnValue(server.workflow);
+	vi.mocked(workflowRunsRegistry).mockReturnValue(server.runs);
+	return server;
+}
+
+async function menuOf(title: string) {
+	await fireEvent.click(screen.getByRole('button', { name: `More actions for ${title}` }));
+	return screen.getByRole('menu', { name: 'More actions' });
+}
+
+describe('workflow editor page: sections (IMM-3259)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		vi.mocked(getMe).mockResolvedValue(null);
+	});
+
+	it('draws a band for each section from the workflow, and a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		expect(screen.getAllByTestId('section-band').map((b) => b.dataset.color)).toEqual(['teal', 'amber']);
+		expect(names()).toEqual(['Gather data', 'Consolidate']);
+		// Naming a section what it is called already is no edit.
+		await fireEvent.click(screen.getByText('Gather data'));
+		const box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+		expect(tools().getByRole('button', { name: 'Undo' }).hasAttribute('disabled')).toBe(true);
+	});
+
+	it('shows no band for an unnamed default, and "Name this section" starts the first one', async () => {
+		const server = setup(flow);
+		render(Page);
+		await screen.findByRole('button', { name: 'Name this section' });
+		expect(screen.queryAllByTestId('section-band')).toHaveLength(0);
+		await fireEvent.click(screen.getByRole('button', { name: 'Name this section' }));
+		const box = await screen.findByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Gather data' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await saved();
+		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'blue', 'a']]));
+		expect(bandNames()).toEqual(['Gather data']);
+	});
+
+	it('renames in place and saves through the workflow PATCH; undo and redo each go back and forth and save', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByText('Gather data'));
+		const box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Collect' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await waitFor(() => expect(stored(server)[0]).toEqual(['Collect', 'teal', 'a']));
+		expect(writes(server, 'workflow')).toEqual([['workflow', { sections: [{ id: 'S1', name: 'Collect', color: 'teal', first_step_id: 'a' }, { id: 'S2', name: 'Consolidate', color: 'amber', first_step_id: 'c' }] }]]);
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(stored(server)[0][0]).toBe('Gather data'));
+		expect(bandNames()[0]).toBe('Gather data');
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(stored(server)[0][0]).toBe('Collect'));
+		expect(tools().getByRole('button', { name: 'Redo' }).hasAttribute('disabled')).toBe(true);
+	});
+
+	it('recolours from the palette with the keyboard, one undo entry', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Colour of section Gather data: Teal' }));
+		const radios = within(await screen.findByRole('radiogroup', { name: 'Colour of section Gather data' })).getAllByRole('radio');
+		await fireEvent.keyDown(radios[7], { key: 'ArrowLeft' });
+		expect(document.activeElement).toBe(radios[6]);
+		await fireEvent.click(radios[6]);
+		await waitFor(() => expect(stored(server)[0]).toEqual(['Gather data', 'purple', 'a']));
+		expect(screen.getAllByTestId('section-band')[0].dataset.color).toBe('purple');
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(stored(server)[0][1]).toBe('teal'));
+		expect(tools().getByRole('button', { name: 'Undo' }).hasAttribute('disabled')).toBe(true);
+	});
+
+	it('adds a section at a step from its menu with the next name and colour, and a reload shows it', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await screen.findAllByTestId('section-band');
+		await fireEvent.click(within(await menuOf('Check')).getByRole('menuitem', { name: 'New section here' }));
+		// Its name opens for editing; Enter keeps the default.
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'c'], ['Section 4', 'red', 'd']]));
+		await saved();
+		unmount();
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		expect(names()).toEqual(['Gather data', 'Consolidate', 'Section 4']);
+	});
+
+	it('adds a section with a new step from "+ Section" at the end, in one undo entry', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add a section with a new step' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(5));
+		await waitFor(() => expect(stored(server)).toHaveLength(3));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(4));
+		await waitFor(() => expect(stored(server)).toHaveLength(2));
+	});
+
+	it('moves a boundary from a step menu, and deletes a section into the one above', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		await fireEvent.click(within(await menuOf('Check')).getByRole('menuitem', { name: 'Start “Consolidate” here' }));
+		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'd']]));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: 'Colour of section Consolidate: Amber' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete section' }));
+		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a']]));
+		expect(bandNames()).toEqual(['Gather data']);
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(stored(server)).toHaveLength(2));
+		expect(bandNames()).toEqual(['Gather data', 'Consolidate']);
+	});
+
+	it('follows the server when a first step is deleted: the section moves to the next step, or is dropped with none', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Plan' }));
+		await waitFor(() => expect(server.state().steps.map((s) => s.id)).toEqual(['b', 'c', 'd']));
+		await saved();
+		// The server moved "Gather data" to Gather; the page wrote no sections of its own.
+		expect(stored(server)).toEqual([['Gather data', 'teal', 'b'], ['Consolidate', 'amber', 'c']]);
+		expect(writes(server, 'workflow')).toEqual([]);
+		expect(bandNames()).toEqual(['Gather data', 'Consolidate']);
+		// Consolidate's step goes: the next step (Check) takes it.
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Ship' }));
+		await waitFor(() => expect(server.state().steps.map((s) => s.id)).toEqual(['b', 'd']));
+		await saved();
+		expect(stored(server)).toEqual([['Gather data', 'teal', 'b'], ['Consolidate', 'amber', 'd']]);
+		// Check is the last step: with no step after it the section is dropped.
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Check' }));
+		await waitFor(() => expect(server.state().steps.map((s) => s.id)).toEqual(['b']));
+		await saved();
+		expect(stored(server)).toEqual([['Gather data', 'teal', 'b']]);
+		expect(bandNames()).toEqual(['Gather data']);
+		expect(writes(server, 'workflow')).toEqual([]);
+	});
+
+	it('takes the server\'s sections over the local rule when it moved one differently', async () => {
+		// Two sections start at adjacent steps b and c; deleting b would move S1 onto c, which starts one: dropped.
+		const server = setup({ ...flow, sections: [{ id: 'S1', name: 'One', color: 'blue', first_step_id: 'b' }, { id: 'S2', name: 'Two', color: 'red', first_step_id: 'c' }] } as unknown as Workflow);
+		render(Page);
+		await screen.findAllByTestId('section-band');
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete Gather' }));
+		await waitFor(() => expect(server.state().steps).toHaveLength(3));
+		await saved();
+		expect(stored(server)).toEqual([['Two', 'red', 'c']]);
+		expect(bandNames()).toEqual(['Two']);
+	});
+
+	it('shows the bands read-only with no editing (a workflow the editor cannot build)', async () => {
+		// Plan splits to Ship and Check, in no group: read-only.
+		const server = workflowStepsServer([step('a', 'Plan', 0), step('b', 'Ship', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')], [], {
+			workflow: { ...flow, sections: [{ id: 'S1', name: 'Gather data', color: 'teal', first_step_id: 'a' }] } as unknown as Workflow
+		});
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		render(Page);
+		await screen.findByTestId('readonly-notice');
+		expect(bandNames()).toEqual(['Gather data']);
+		expect(screen.queryByRole('button', { name: /^Colour of section/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Name this section' })).toBeNull();
+		expect(server.calls).toEqual([]);
+	});
+
+	describe('in run mode', () => {
+		const me = { roles: [{ role: 'Contributor', domain: research.id }] } as unknown as Me;
+
+		it('shows the bands, with no editing', async () => {
+			vi.mocked(getMe).mockResolvedValue(me);
+			vi.mocked(listProjects).mockResolvedValue([research]);
+			const server = setup();
+			render(Page);
+			await screen.findAllByTestId('section-band');
+			await fireEvent.click(await screen.findByRole('button', { name: 'Run workflow' }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+			await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+			expect(bandNames()).toEqual(['Gather data', 'Consolidate']);
+			expect(screen.queryByRole('button', { name: /^Colour of section/ })).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Rename this section' })).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Add a section with a new step' })).toBeNull();
+			expect(writes(server, 'workflow')).toEqual([]);
+			cleanup();
+		});
+	});
+});

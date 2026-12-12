@@ -24,6 +24,10 @@ export type WorkflowDeclaredInputIn = components['schemas']['WorkflowDeclaredInp
 export type WorkflowDeclaredOutput = components['schemas']['WorkflowDeclaredOutput'];
 /** An output as sent; `outputs` on a PATCH is the whole new list. */
 export type WorkflowDeclaredOutputIn = components['schemas']['WorkflowDeclaredOutputIn'];
+/** A section (IMM-3258): a named, coloured band over a run of top-level steps. */
+export type WorkflowSection = components['schemas']['WorkflowSection'];
+/** A section as sent; `sections` on a PATCH is the whole new list (IMM-3259). */
+export type WorkflowSectionIn = components['schemas']['WorkflowSectionIn'];
 
 export const WORKFLOWS_PATH = '/api/v1/orgs/{orgID}/workflows' satisfies keyof paths;
 export const WORKFLOW_STEP_OPTIONS_PATH = '/api/v1/orgs/{orgID}/workflow-step-options' satisfies keyof paths;
@@ -41,7 +45,7 @@ export interface WorkflowsRegistry {
 	list(): Promise<Workflow[]>;
 	get(workflowID: string): Promise<Workflow>;
 	create(body: { name: string; description?: string; inputs?: WorkflowDeclaredInputIn[] }): Promise<Workflow>;
-	patch(workflowID: string, body: { name?: string; description?: string; inputs?: WorkflowDeclaredInputIn[]; outputs?: WorkflowDeclaredOutputIn[] }): Promise<Workflow>;
+	patch(workflowID: string, body: { name?: string; description?: string; inputs?: WorkflowDeclaredInputIn[]; outputs?: WorkflowDeclaredOutputIn[]; sections?: WorkflowSectionIn[] }): Promise<Workflow>;
 	remove(workflowID: string): Promise<void>;
 	/** The workflow as a YAML file, with the filename the server chose (`<slug>.yaml`). */
 	exportYaml(workflowID: string): Promise<{ filename: string; file: Blob }>;
