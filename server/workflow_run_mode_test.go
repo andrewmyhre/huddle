@@ -43,11 +43,13 @@ func (s *modeRunStore) Insert(_ context.Context, in insertRunIn) (sqlc.WorkflowR
 // TestStartWorkflowRunInAPermissionMode: absent stores inherit and reads null;
 // ask needs nothing more; accept_edits and auto need PermissionRules: Create
 // (403 without it, and with no check wired, before anything is stored); a
-// personal token may name only ask; anything else is 422.
+// personal token may name only ask, and one naming none stores ask
+// (IMM-3242); anything else is 422.
 // Kills: storing the mode unchecked (the 403 cases store a run); checking the
 // right for ask (the ask case is refused); letting a personal token through
 // on its user's right; dropping the mode on insert or read; skipping the
-// check for accept_edits (its 201 cases assert the check).
+// check for accept_edits (its 201 cases assert the check); letting a
+// personal token's run inherit the default (its absent case stores "").
 func TestStartWorkflowRunInAPermissionMode(t *testing.T) {
 	t.Parallel()
 	p := "a0000000-0000-4000-8000-000000000001"
@@ -60,19 +62,21 @@ func TestStartWorkflowRunInAPermissionMode(t *testing.T) {
 		rights bool
 		noMay  bool
 		want   int
+		stored string // the mode stored and read, when it is not mode
 	}{
-		{"absent", sctx, "", false, false, http.StatusCreated},
-		{"ask without the right", sctx, "ask", false, false, http.StatusCreated},
-		{"accept_edits with the right", sctx, "accept_edits", true, false, http.StatusCreated},
-		{"auto with the right", sctx, "auto", true, false, http.StatusCreated},
-		{"accept_edits without the right", sctx, "accept_edits", false, false, http.StatusForbidden},
-		{"auto without the right", sctx, "auto", false, false, http.StatusForbidden},
-		{"auto with no check wired", sctx, "auto", true, true, http.StatusForbidden},
-		{"auto by a personal token", ptok, "auto", true, false, http.StatusForbidden},
-		{"accept_edits by a personal token", ptok, "accept_edits", true, false, http.StatusForbidden},
-		{"ask by a personal token", ptok, "ask", true, false, http.StatusCreated},
-		{"unknown", sctx, "yolo", true, false, http.StatusUnprocessableEntity},
-		{"wrong case", sctx, "Auto", true, false, http.StatusUnprocessableEntity},
+		{"absent", sctx, "", false, false, http.StatusCreated, ""},
+		{"ask without the right", sctx, "ask", false, false, http.StatusCreated, ""},
+		{"accept_edits with the right", sctx, "accept_edits", true, false, http.StatusCreated, ""},
+		{"auto with the right", sctx, "auto", true, false, http.StatusCreated, ""},
+		{"accept_edits without the right", sctx, "accept_edits", false, false, http.StatusForbidden, ""},
+		{"auto without the right", sctx, "auto", false, false, http.StatusForbidden, ""},
+		{"auto with no check wired", sctx, "auto", true, true, http.StatusForbidden, ""},
+		{"auto by a personal token", ptok, "auto", true, false, http.StatusForbidden, ""},
+		{"accept_edits by a personal token", ptok, "accept_edits", true, false, http.StatusForbidden, ""},
+		{"ask by a personal token", ptok, "ask", true, false, http.StatusCreated, ""},
+		{"absent by a personal token", ptok, "", true, false, http.StatusCreated, PermissionModeAsk},
+		{"unknown", sctx, "yolo", true, false, http.StatusUnprocessableEntity, ""},
+		{"wrong case", sctx, "Auto", true, false, http.StatusUnprocessableEntity, ""},
 	} {
 		store := &modeRunStore{}
 		api := NewWorkflowRunAPI(nil, nil)
@@ -98,13 +102,17 @@ func TestStartWorkflowRunInAPermissionMode(t *testing.T) {
 			}
 			continue
 		}
-		if len(store.inserted) != 1 || store.inserted[0].PermissionMode != c.mode {
-			t.Errorf("%s: stored %+v, want mode %q", c.name, store.inserted, c.mode)
+		want := c.mode
+		if c.stored != "" {
+			want = c.stored
+		}
+		if len(store.inserted) != 1 || store.inserted[0].PermissionMode != want {
+			t.Errorf("%s: stored %+v, want mode %q", c.name, store.inserted, want)
 			continue
 		}
 		got := out.Body.Run.PermissionMode
-		if c.mode == "" && got != nil || c.mode != "" && (got == nil || *got != c.mode) {
-			t.Errorf("%s: read permission_mode %v, want %q (nil for inherit)", c.name, got, c.mode)
+		if want == "" && got != nil || want != "" && (got == nil || *got != want) {
+			t.Errorf("%s: read permission_mode %v, want %q (nil for inherit)", c.name, got, want)
 		}
 		if (c.mode == "" || c.mode == PermissionModeAsk) && len(asked) != 0 {
 			t.Errorf("%s: checked %v, want no rights check", c.name, asked)
@@ -153,6 +161,9 @@ func TestRunPermissionModeReachesEveryStepSessionOfTheTree(t *testing.T) {
 		{"for-each", each, splitWith([]string{"a", "b"}, answers(nil)), PermissionModeAcceptEdits, 0},
 		{"for-each body", bodyFlow(2), splitWith([]string{"a", "b"}, answers(nil)), PermissionModeAuto, 0},
 		{"inherit", sub, answers(nil), "", 4},
+		// A personal token's run that named no mode stores ask (IMM-3242),
+		// and its children copy it, so none of their steps inherits Auto.
+		{"personal token ask", sub, answers(nil), PermissionModeAsk, 4},
 	} {
 		f := newNoticeFix(t, c.script)
 		id := f.insertSnap(c.snap, map[string]string{"repo": "huddle"}, RunPending)
