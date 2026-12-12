@@ -14,6 +14,7 @@ import { acme, other, research } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { narrow, NARROW_QUERY } from '$lib/narrow.svelte';
 import { reactiveParams } from '$lib/testing/reactiveParams.svelte';
+import { storedSwitches } from '$lib/components/workflowEditor/serverFlow';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
@@ -1467,7 +1468,8 @@ describe('workflow editor page: inputs (IMM-3199)', () => {
 		// IMM-3209 (owner 2026-12-11): collapsed on a phone is a pill, Undo, Redo and "Inputs N" in a row, no names.
 		expect(side.classList.contains('pill')).toBe(true);
 		expect(within(side).queryAllByTestId('input-row')).toHaveLength(0);
-		expect(pageSource).toMatch(/\.float:has\(:global\(\.inputs-panel\.pill\)\) \{[^}]*flex-direction: row;/);
+		// IMM-3256: unless the search is open, whose field goes under the toolbar.
+		expect(pageSource).toMatch(/\.float:has\(:global\(\.inputs-panel\.pill\)\):not\(:has\(:global\(\.editor-search\)\)\) \{[^}]*flex-direction: row;/);
 		// The graph's first row starts below the pill.
 		expect(pageSource).toMatch(/@media \(max-width: 760px\) \{\s*\.graph-area \{\s*--flow-pad-top: [^;]+;/);
 		expect(graphSource).toMatch(/padding: var\(--flow-pad-top, 2\.5rem\) /);
@@ -1733,12 +1735,12 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		expect(button('Redo').disabled).toBe(true);
 	});
 
-	it('read-only has no toolbar and takes no shortcut', async () => {
+	it('read-only has no editing toolbar (IMM-3256: Search alone) and takes no shortcut', async () => {
 		const server = setup();
 		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')) } as unknown as WorkflowGroupsRegistry);
 		render(Page);
 		await screen.findByRole('note');
-		expect(screen.queryByRole('group', { name: 'Editor' })).toBeNull();
+		expect(within(screen.getByRole('group', { name: 'Editor' })).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Search']);
 		// IMM-3209: the floating panel still shows the inputs.
 		expect(within(screen.getByTestId('editor-panel')).getAllByTestId('input-row')).toHaveLength(1);
 		expect(await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })).toBe(true);
@@ -4722,8 +4724,8 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		render(Page);
 		const note = await screen.findByTestId('readonly-notice');
 		expect(note.textContent).toContain("“Ship”, “Check” start at once without being exactly one parallel group");
-		// The editing toolbar is not shown; Export YAML is, in the notice.
-		expect(screen.queryByTestId('editor-toolbar')).toBeNull();
+		// The editing toolbar is not shown (IMM-3256: only Search is); Export YAML is, in the notice.
+		expect(within(screen.getByTestId('editor-toolbar')).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Search']);
 		await fireEvent.click(within(note).getByRole('button', { name: 'Export YAML' }));
 		await waitFor(() => expect(downloads).toEqual(['issue_flow.yaml']));
 		expect(server.calls.map((c) => c[0])).toEqual(['export']);
@@ -4834,6 +4836,192 @@ describe('workflow editor page: yes/no and list-of-objects fields (IMM-3245)', (
 	});
 });
 
+describe('workflow editor page: search (IMM-3256)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const me = { roles: [{ role: 'Contributor', domain: research.id }] } as unknown as Me;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		vi.mocked(getMe).mockResolvedValue(me);
+		vi.mocked(listProjects).mockResolvedValue([research]);
+		Element.prototype.scrollIntoView = vi.fn();
+	});
+
+	/** Plan, Review and Café check on the fake server; its runs are Research's. */
+	function setup(steps = [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' }), step('b', 'Review', 1, { prompt: 'Check the plan' }), step('c', 'Café check', 2)], links = [link('l1', 'a', 'b'), link('l2', 'b', 'c')]) {
+		const server = workflowStepsServer(steps, links, [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		vi.mocked(workflowRunsRegistry).mockReturnValue(server.runs);
+		return server;
+	}
+
+	const searchButton = async () => within(await screen.findByTestId('editor-toolbar')).getByRole('button', { name: 'Search' });
+	const field = () => screen.queryByRole('searchbox', { name: 'Search this workflow' }) as HTMLInputElement | null;
+	const count = () => screen.getByTestId('editor-search-count').textContent;
+	const marks = () => Object.fromEntries([...document.querySelectorAll<HTMLElement>('[data-step-id]')].map((c) => [c.querySelector('[data-testid="step-card"]')?.textContent?.match(/Plan|Review|Café check/)?.[0], c.dataset.search]));
+	/** Types a query and waits out the debounce for the count it should give. */
+	async function type(text: string, said: string) {
+		await fireEvent.input(field()!, { target: { value: text } });
+		await waitFor(() => expect(count()).toBe(said), { timeout: 2000 });
+	}
+
+	it('opens from the button left of Undo, under the toolbar and above the inputs, with focus in the field', async () => {
+		setup();
+		render(Page);
+		const button = await searchButton();
+		const tools = within(screen.getByTestId('editor-toolbar')).getAllByRole('button');
+		expect(tools.indexOf(button)).toBe(tools.findIndex((b) => b.getAttribute('aria-label') === 'Undo') - 1);
+		expect(field()).toBeNull();
+		await fireEvent.click(button);
+		await waitFor(() => expect(document.activeElement).toBe(field()));
+		expect(button.getAttribute('aria-expanded')).toBe('true');
+		// In the floating panel, after the toolbar and before the inputs.
+		const panel = screen.getByTestId('editor-panel');
+		const search = screen.getByTestId('editor-search');
+		expect(search.parentElement).toBe(panel);
+		expect(search.previousElementSibling?.classList.contains('float-tools')).toBe(true);
+		// The always-mounted live region follows the search; the inputs come next.
+		expect(search.nextElementSibling?.getAttribute('role')).toBe('status');
+		expect(search.nextElementSibling?.nextElementSibling?.classList.contains('inputs-panel')).toBe(true);
+	});
+
+	it('finds steps, says n of m, and goes round the matches with Enter and Shift+Enter', async () => {
+		setup();
+		render(Page);
+		await fireEvent.click(await searchButton());
+		// Plan by its name, Review by its prompt.
+		await type('plan', '1 of 2');
+		expect(marks()).toEqual({ Plan: 'current', Review: 'match', 'Café check': 'dim' });
+		await fireEvent.keyDown(field()!, { key: 'Enter' });
+		expect(count()).toBe('2 of 2');
+		expect(marks()).toEqual({ Plan: 'match', Review: 'current', 'Café check': 'dim' });
+		await fireEvent.keyDown(field()!, { key: 'Enter' });
+		expect(count()).toBe('1 of 2');
+		await fireEvent.keyDown(field()!, { key: 'Enter', shiftKey: true });
+		expect(count()).toBe('2 of 2');
+		await waitFor(() => expect(vi.mocked(Element.prototype.scrollIntoView)).toHaveBeenCalled());
+		const scrolledTo = vi.mocked(Element.prototype.scrollIntoView).mock.contexts.at(-1) as HTMLElement;
+		expect(scrolledTo.dataset.stepId).toBe('b');
+	});
+
+	it('matches without accents, and says No matches', async () => {
+		setup();
+		render(Page);
+		await fireEvent.click(await searchButton());
+		await type('cafe', '1 of 1');
+		expect(marks()['Café check']).toBe('current');
+		await type('nothing like it', 'No matches');
+	});
+
+	it('clears and closes on the X and on Esc, focus back on the Search button, and nothing stays marked', async () => {
+		setup();
+		render(Page);
+		const button = await searchButton();
+		await fireEvent.click(button);
+		await type('plan', '1 of 2');
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear and close search' }));
+		await waitFor(() => expect(document.activeElement).toBe(button));
+		expect(button.getAttribute('aria-expanded')).toBe('false');
+		expect(document.querySelectorAll('[data-search]')).toHaveLength(0);
+		await waitFor(() => expect(field()).toBeNull());
+
+		// Opened again it starts empty; Esc closes it.
+		await fireEvent.click(button);
+		await waitFor(() => expect(document.activeElement).toBe(field()));
+		expect(field()!.value).toBe('');
+		await fireEvent.keyDown(field()!, { key: 'Escape' });
+		await waitFor(() => expect(document.activeElement).toBe(button));
+		await waitFor(() => expect(field()).toBeNull());
+
+		// The button closes it too.
+		await fireEvent.click(button);
+		await waitFor(() => expect(field()).not.toBeNull());
+		await fireEvent.click(button);
+		expect(button.getAttribute('aria-expanded')).toBe('false');
+	});
+
+	it('opens on Ctrl+F or Cmd+F only while focus is in the editor', async () => {
+		setup();
+		render(Page);
+		const button = await searchButton();
+		// Nothing focused: the browser's find.
+		(document.activeElement as HTMLElement | null)?.blur();
+		const outside = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+		document.body.dispatchEvent(outside);
+		expect(outside.defaultPrevented).toBe(false);
+		expect(field()).toBeNull();
+		// Focus elsewhere on the page, outside the editor: the browser's find too.
+		const other = document.createElement('button');
+		document.body.appendChild(other);
+		other.focus();
+		const elsewhere = new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true, cancelable: true });
+		other.dispatchEvent(elsewhere);
+		expect(elsewhere.defaultPrevented).toBe(false);
+		expect(field()).toBeNull();
+		other.remove();
+
+		// Focus in the editor: Ctrl+F opens the search.
+		button.focus();
+		const inside = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+		button.dispatchEvent(inside);
+		expect(inside.defaultPrevented).toBe(true);
+		await waitFor(() => expect(document.activeElement).toBe(field()));
+		// Cmd+F from a card goes back into the open field.
+		const card = screen.getByRole('button', { name: 'Edit title: Plan' });
+		card.focus();
+		await fireEvent.keyDown(card, { key: 'f', metaKey: true });
+		expect(document.activeElement).toBe(field());
+	});
+
+	it('leaves Ctrl+F to the browser while a dialog is open in the editor', async () => {
+		setup();
+		render(Page);
+		const button = await searchButton();
+		button.focus();
+		const dialog = document.createElement('div');
+		dialog.setAttribute('role', 'dialog');
+		screen.getByTestId('workflow-editor-page').appendChild(dialog);
+		const blocked = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+		button.dispatchEvent(blocked);
+		expect(blocked.defaultPrevented).toBe(false);
+		expect(field()).toBeNull();
+		dialog.remove();
+		const open = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+		button.dispatchEvent(open);
+		expect(open.defaultPrevented).toBe(true);
+	});
+
+	it('works in run mode, keeping each card’s run state', async () => {
+		setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Run workflow' }));
+		await fireEvent.input(await within(await screen.findByRole('alertdialog')).findByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(within(screen.getByTestId('editor-toolbar')).getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		await fireEvent.click(await searchButton());
+		await type('review', '1 of 1');
+		expect(marks()).toEqual({ Plan: 'dim', Review: 'current', 'Café check': 'dim' });
+		expect(document.querySelector('.graph')?.hasAttribute('data-run-shown')).toBe(true);
+		const cards = screen.getAllByTestId('step-card');
+		expect(cards.every((c) => c.dataset.runState !== undefined)).toBe(true);
+	});
+
+	it('works on a read-only workflow', async () => {
+		// Plan splits to Ship and Check, in no group: read-only.
+		setup([step('a', 'Plan', 0), step('b', 'Ship', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);
+		render(Page);
+		await screen.findByTestId('readonly-notice');
+		await fireEvent.click(await searchButton());
+		await fireEvent.input(field()!, { target: { value: 'ship' } });
+		await waitFor(() => expect(count()).toBe('1 of 1'));
+	});
+});
+
 describe('workflow editor page: conditions on outputs (IMM-3244)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -4934,5 +5122,61 @@ describe('workflow editor page: conditions on outputs (IMM-3244)', () => {
 		await fireEvent.blur(box);
 		await fireEvent.blur(window);
 		await waitFor(() => expect(held(server)).toEqual(['x'.repeat(1000), '']));
+	});
+});
+
+describe('workflow editor page: a step type switch left half done (IMM-3261)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		localStorage.clear();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+	});
+
+	/** Sign off was an approval, retired as Replaced: Sign off; its replacement, a regular step, was never made. */
+	function halfDone() {
+		const server = workflowStepsServer(
+			[
+				step('a', 'Plan', 0),
+				step('old', 'Replaced: Sign off', 1, { kind: 'approval', prompt: 'Ship?', answers: [{ id: 'cccccccc-0000-4000-8000-000000000001', label: 'Approve', condition: '' }, { id: 'cccccccc-0000-4000-8000-000000000002', label: 'Request changes', condition: '' }] } as Partial<WorkflowStep>),
+				step('r', 'Review', 2)
+			],
+			[link('l1', 'a', 'old'), link('l2', 'old', 'r')]
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		storedSwitches(route.page.params.workflowID).write([
+			{ from: 'old', name: 'Sign off', retired: 'Replaced: Sign off', variables: [], ops: [{ op: 'create', stepId: 'new', body: { name: 'Sign off', kind: 'prompt', prompt: 'Ship?' }, fieldNames: [] }] }
+		]);
+		return server;
+	}
+	const kinds = (server: ReturnType<typeof halfDone>) => server.state().steps.map((s) => [s.name, s.kind]);
+
+	it('finishes it on load: the replacement made, the links moved, the old step removed, the journal cleared', async () => {
+		const server = halfDone();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		expect(kinds(server)).toEqual([['Plan', 'prompt'], ['Sign off', 'prompt'], ['Review', 'prompt']]);
+		expect(screen.queryByTestId('switch-notice')).toBeNull();
+		expect(storedSwitches(route.page.params.workflowID).read()).toEqual([]);
+	});
+
+	it('says so, and writes nothing, when the page can only read the workflow', async () => {
+		const server = halfDone();
+		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowGroupsRegistry);
+		render(Page);
+		expect((await screen.findByTestId('switch-notice')).textContent).toContain('this page can only read the workflow');
+		expect(server.calls.length).toBe(0);
+		expect(storedSwitches(route.page.params.workflowID).read()).toHaveLength(1);
+	});
+
+	it('does not resume when another page holds the claim', async () => {
+		const server = halfDone();
+		expect(storedSwitches(route.page.params.workflowID).claim!('other-tab', Date.now(), 60_000)).toBe(true);
+		render(Page);
+		expect(await screen.findByTestId('switch-notice')).toBeTruthy();
+		expect(server.calls.length).toBe(0);
+		expect(storedSwitches(route.page.params.workflowID).read()).toHaveLength(1);
 	});
 });

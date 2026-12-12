@@ -43,6 +43,7 @@
 	import { branches as branchesOf, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
 	import { connectKey, connectThen, goesTo, type ConnectResult, type ConnectTarget } from './connect';
+	import { rowKey, sectionKey, stepKey } from './search';
 	import {
 		allRows,
 		bodyOf,
@@ -135,6 +136,10 @@
 	 * output may take are highlighted, one it may not says why, and dropping sets it (one undo entry); Escape or a drop
 	 * elsewhere cancels. On a touch screen its menu's "Choose on the graph" lets the next tap pick the target instead,
 	 * with a banner to cancel. A reconnect is announced in a live region.
+	 *
+	 * IMM-3256: with `search` (a query with text), each card and container label it matches is marked, the current one
+	 * with a focus ring and scrolled into view, and every other card dimmed (not hidden). In run mode only a dimmed card's
+	 * content fades: its run tone and run badge stay.
 	 */
 	let {
 		flow,
@@ -157,6 +162,7 @@
 		readonly = false,
 		run,
 		phone = false,
+		search,
 		sections = [],
 		sectionOps,
 		sectionFocus
@@ -206,6 +212,8 @@
 		run?: GraphRun;
 		/** IMM-3238: phone width: no lanes drawn; IMM-3250: each output node says its target as text. */
 		phone?: boolean;
+		/** IMM-3256: the search's matches (search.ts keys) and the current one; unset, or no query, marks nothing. */
+		search?: { hits: ReadonlySet<string>; current: string | null };
 		/**
 		 * IMM-3259: the workflow's sections, drawn as bands behind the top-level rows (also in run mode and read-only). With
 		 * `sectionOps` they can be renamed, recoloured, added, moved and deleted; `sectionFocus` is a section just added,
@@ -215,6 +223,28 @@
 		sectionOps?: SectionOps;
 		sectionFocus?: string | null;
 	} = $props();
+
+	/** IMM-3256: how the search marks a card or label: the current match, another match, dimmed (a card only), or not at all. */
+	function searchMark(key: string, card: boolean): 'current' | 'match' | 'dim' | undefined {
+		if (!search) return undefined;
+		if (search.current === key) return 'current';
+		if (search.hits.has(key)) return 'match';
+		return card ? 'dim' : undefined;
+	}
+
+	/** IMM-3256: the current match scrolled into view once drawn (smoothly, unless the person asks for reduced motion). */
+	const searchCurrent = $derived(search?.current ?? null);
+	$effect(() => {
+		// A derived, so an edit while searching (a new `search`, the same current match) does not scroll again.
+		const key = searchCurrent;
+		if (!key || !wrap) return;
+		const el = wrap;
+		tick().then(() => {
+			const target = el.querySelector<HTMLElement>(`[data-search-key="${CSS.escape(key)}"]`);
+			const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+			target?.scrollIntoView?.({ block: 'center', inline: 'center', behavior: still ? 'auto' : 'smooth' });
+		});
+	});
 
 	/** IMM-3238: the hovered target and the routes a run took, shared with each card's output nodes (IMM-3250). */
 	const branchView = new BranchView();
@@ -1032,7 +1062,7 @@
 				{/if}
 			{/if}
 			{#if fe}
-				<div class="group-label foreach-label" class:missing={!source} role="group" aria-label="For each settings">
+				<div class="group-label foreach-label" class:missing={!source} role="group" aria-label="For each settings" data-search={searchMark(rowKey(row.id), false)} data-search-key={search ? rowKey(row.id) : undefined}>
 					<span class="fe-glyph" aria-hidden="true">⟳</span>
 					{@render rowGrip(row)}
 					<span>For each</span>
@@ -1114,7 +1144,7 @@
 			{/if}
 			{#if rp}
 				<!-- IMM-3194: what the loop stops on, one of its last step's outcomes; the engine's cap is fixed. -->
-				<div class="group-label repeat-label" class:missing={!until} role="group" aria-label="Repeat settings">
+				<div class="group-label repeat-label" class:missing={!until} role="group" aria-label="Repeat settings" data-search={searchMark(rowKey(row.id), false)} data-search-key={search ? rowKey(row.id) : undefined}>
 					{@render rowGrip(row)}
 					<span class="rp-glyph" aria-hidden="true">↻</span>
 					<span>Repeat until</span>
@@ -1141,7 +1171,7 @@
 				<p class="join-label rp-note">A fourth time fails the run</p>
 			{/if}
 			{#if group}
-				<div class="group-label" role="group" aria-label="How this group runs">
+				<div class="group-label" role="group" aria-label="How this group runs" data-search={searchMark(rowKey(row.id), false)} data-search-key={search ? rowKey(row.id) : undefined}>
 					{@render rowGrip(row)}
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" disabled={readonly} title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
 					<!-- IMM-3193: a sequential group has no fan-in, so it drops the rule. -->
@@ -1171,7 +1201,7 @@
 			{#each row.steps as step (step.id)}
 				{@const lifted = drag?.id === step.id}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="cell" class:branch-target={branchView.hover === step.id} data-branch-target={branchView.hover === step.id ? '' : undefined} data-connect={connectState(step.id)} data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
+				<div class="cell" class:branch-target={branchView.hover === step.id} data-branch-target={branchView.hover === step.id ? '' : undefined} data-connect={connectState(step.id)} data-testid="flow-node" data-kind="step" data-step-id={step.id} data-search={searchMark(stepKey(step.id), true)} data-search-key={search ? stepKey(step.id) : undefined} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
 					{#if group && mode === 'parallel'}<span class="fork" aria-hidden="true"></span>{/if}
 					{#if lifted && drag?.target}
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
@@ -1192,7 +1222,7 @@
 	{/each}
 {/snippet}
 
-<div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
+<div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined} data-run-shown={run ? '' : undefined}>
 	<!-- IMM-3259: the sections: a full-width band behind the rows from its boundary line to the next one, and its name over them. -->
 	<div class="bands" aria-hidden="true">
 		{#each bands as b (b.section.key)}
@@ -1201,7 +1231,7 @@
 	</div>
 	<div class="band-labels">
 		{#each bands as b (b.section.key)}
-			<div class="band-label" style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px">
+			<div class="band-label" style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px" data-search={searchMark(sectionKey(b.section.key), false)} data-search-key={search ? sectionKey(b.section.key) : undefined}>
 				<SectionLabel
 					section={b.section}
 					editable={!!sectionOps && !readonly && !run}
@@ -1557,6 +1587,51 @@
 		outline: 2px solid var(--tone-blue);
 		outline-offset: 3px;
 		border-radius: var(--radius-xs);
+	}
+
+	/* IMM-3256: the search. A match gets a soft accent outline, the current one a strong ring; any other card fades. An
+	   outline, not a border or a background, so a run's tone down the card's edge and its badge keep their colours. */
+	.cell[data-search='match'] > .card-wrap,
+	.group-label[data-search='match'],
+	.band-label[data-search='match'] :global(.label) {
+		outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
+		outline-offset: 3px;
+		border-radius: var(--radius-xs);
+	}
+
+	.group-label[data-search] {
+		border-radius: 999px;
+	}
+
+	.cell[data-search='current'] > .card-wrap,
+	.group-label[data-search='current'],
+	.band-label[data-search='current'] :global(.label) {
+		outline: 3px solid var(--accent);
+		outline-offset: 3px;
+		border-radius: var(--radius-xs);
+	}
+
+	.cell > .card-wrap {
+		transition: opacity 120ms ease;
+	}
+
+	.cell[data-search='dim'] > .card-wrap {
+		opacity: 0.5;
+	}
+
+	/* IMM-3256 (run mode): the card's frame keeps its run tone and the badge stays clear; only its content fades. */
+	.graph[data-run-shown] .cell[data-search='dim'] > .card-wrap {
+		opacity: 1;
+	}
+
+	.graph[data-run-shown] .cell[data-search='dim'] > .card-wrap :global(.card > :not(.run-badge)) {
+		opacity: 0.4;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.cell > .card-wrap {
+			transition: none;
+		}
 	}
 
 	/* The editor's colours, from the app's tokens so night mode follows: Start is green, steps are blue, outputs amber, a

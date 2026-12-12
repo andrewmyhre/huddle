@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Flow } from './flow';
+import { sectionKey, searchFlow, stepKey } from './search';
 import { startKey } from './serverFlow';
 import { addProblem, addSection, bandAt, bandsOf, fromServerSections, MAX_SECTIONS, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft } from './sections';
 
@@ -70,5 +71,14 @@ describe('sections model (IMM-3259)', () => {
 		const ids = new Map([['a', 'A'], [startKey('row-p'), 'P']]);
 		expect(fromServerSections([{ id: 'S1', name: 'Gather', color: 'teal', first_step_id: 'A' }, { id: 'S2', name: 'Fan out', color: 'pink', first_step_id: 'P' }], ids).map((s) => [s.key, s.first])).toEqual([['S1', 'a'], ['S2', startKey('row-p')]]);
 		expect(fromServerSections(null, ids)).toEqual([]);
+	});
+
+	it('is found by the search, by name, before its first row', () => {
+		const f = flow('a', 'b');
+		f.rows[0].steps[0].title = 'Fetch';
+		f.rows[1].steps[0].title = 'Gather more';
+		const list = [sec('one', 'b', { name: 'Gather data' })];
+		expect(searchFlow(f, 'gather', undefined, list)).toEqual([sectionKey('one'), stepKey('b')]);
+		expect(searchFlow(f, 'gather')).toEqual([stepKey('b')]);
 	});
 });

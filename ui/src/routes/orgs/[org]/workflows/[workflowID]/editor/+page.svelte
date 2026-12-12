@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { flushSync, onMount, setContext, untrack } from 'svelte';
+	import { flushSync, onMount, setContext, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { getMe, getResourceCeiling, isGlobalAdmin, listOrganizations, listProjects, projectAccess } from '$lib/api';
@@ -16,6 +16,8 @@
 	import { addSection, fromServerSections, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
+	import EditorSearch from '$lib/components/workflowEditor/EditorSearch.svelte';
+	import { searchFlow } from '$lib/components/workflowEditor/search';
 	import RunDialog from '$lib/components/workflowEditor/RunDialog.svelte';
 	import RunBar from '$lib/components/workflowEditor/RunBar.svelte';
 	import RunStepMenu, { type GateAnswer } from '$lib/components/workflowEditor/RunStepMenu.svelte';
@@ -35,7 +37,7 @@
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { fromServerOutputs, outputProblems, outputsKey, outputSources, renameOutputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
 	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
-	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedInputs, storedJournal, storedRenames, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, settleSwitches, SaveFailed, storedInputs, storedJournal, storedRenames, storedSwitches, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal, type SwitchJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -86,7 +88,7 @@
 		| { kind: 'loading' }
 		| { kind: 'error'; message: string }
 		| { kind: 'missing' }
-		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean; reasons?: string[] };
+		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean; unfinishedSwitch?: boolean; reasons?: string[] };
 
 	/**
 	 * IMM-3201: an editor state undo and redo go back and forth between: the flow and the inputs, the server records of
@@ -149,6 +151,8 @@
 		links: WorkflowLinksRegistry;
 		groups: WorkflowGroupsRegistry;
 		journal: SaveJournal;
+		/** IMM-3261: the type switches a save has begun and not finished. */
+		switches: SwitchJournal;
 		/** IMM-3199: the whole inputs list, saved with the workflow PATCH. */
 		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
 		renames: RenameJournal;
@@ -212,6 +216,17 @@
 	let orgSlug = $state('');
 	/** IMM-3214: the floating toolbar and inputs, which the stream panel stays below. */
 	let floatEl = $state<HTMLElement>();
+	/**
+	 * IMM-3256: the search: open, the text typed, the text searched (`searchTerm`, a short debounce behind), the current
+	 * match, and each called workflow's name (read once the search needs them).
+	 */
+	let searchOpen = $state(false);
+	let searchQuery = $state('');
+	let searchTerm = $state('');
+	let searchAt = $state(0);
+	let searchButton = $state<HTMLButtonElement>();
+	let editorEl = $state<HTMLElement>();
+	let calleeNames = $state<Map<string, string> | undefined>(undefined);
 
 	async function load(orgRef: string, workflowID: string, parentID: string | null) {
 		const mine = ++loads;
@@ -242,6 +257,7 @@
 		leaveError = '';
 		exportError = '';
 		calleeOutputs = undefined;
+		calleeNames = undefined;
 		run.reset();
 		showRun = false;
 		gateBusy = {};
@@ -270,7 +286,7 @@
 			orgSlug = org.slug;
 			workflowsApi = workflowsRegistry(org.id);
 			// IMM-3190: a failed groups read loads read-only, not an error: without the groups a save cannot tell them apart.
-			const [workflow, steps, graph, groups] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list().catch(() => null)]);
+			let [workflow, steps, graph, groups] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list().catch(() => null)]);
 			if (mine !== loads) return;
 			// The parent's name, best effort: without it the link reads Back (IMM-3191).
 			if (parent && parentID) {
@@ -279,6 +295,19 @@
 					(p) => parent === link && link && (parent = { ...link, name: p.name }),
 					() => {}
 				);
+			}
+			// IMM-3261: a type switch the page died in the middle of. When this page can edit, it is finished before the
+			// flow is drawn (the old step retired, the links moved, the old step removed); else only said, and nothing is
+			// written. An entry that no longer fits the server is dropped.
+			const switchJournal = storedSwitches(workflowID);
+			const gone = new Set(openSwitches(switchJournal.read(), steps).map((e) => e.from));
+			const probe = fromServer(steps.filter((st) => !gone.has(st.id)), graph.links.filter((l) => !gone.has(l.from_step_id) && !gone.has(l.to_step_id ?? '')));
+			const settled = await settleSwitches(workflowID, switchJournal, { steps: stepsApi, links: linksApi, groups: groupsApi }, { steps, groups, editable: probe.editable }, () => mine === loads);
+			if (mine !== loads) return;
+			const unfinishedSwitch = settled.unfinished;
+			if (settled.attempted) {
+				[steps, graph] = await Promise.all([stepsApi.list(), linksApi.list()]);
+				if (mine !== loads) return;
 			}
 			const journal = storedJournal(workflowID);
 			const loaded = fromServer(steps, graph.links, journal.read());
@@ -320,9 +349,9 @@
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }), sections: (list) => workflows.patch(workflowID, { sections: list }), workflow: () => workflows.get(workflowID) };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, switches: switchJournal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }), sections: (list) => workflows.patch(workflowID, { sections: list }), workflow: () => workflows.get(workflowID) };
 			// IMM-3225: why it is read-only, per scope (a for-each's body is named).
-			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}) };
+			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}), ...(unfinishedSwitch ? { unfinishedSwitch: true } : {}) };
 			if (api && (loaded.resumed.length > 0 || renames.length > 0 || deferred)) {
 				dirty = true;
 				void save();
@@ -653,7 +682,7 @@
 			const inputsLast = inputsChanged && JSON.stringify(early) !== JSON.stringify(list);
 			if (inputsLast) api.deferred.write(list);
 			if (inputsChanged && (!inputsLast || JSON.stringify(early) !== JSON.stringify(savedInputs))) await writeInputs(api, early);
-			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups, api.switches);
 			if (inputsLast) await writeInputs(api, list);
 			// IMM-3246: after the steps, so a source just added is on the server; not while the steps wait.
 			if (outputsChanged && outputsHeld === null && paused === null) {
@@ -1096,6 +1125,79 @@
 			.finally(() => (leaving = false));
 	});
 
+	/** IMM-3256: the search's debounce: long enough to skip the keystrokes of a word, short enough to feel live. */
+	const SEARCH_MS = 120;
+	let searchTimer: ReturnType<typeof setTimeout> | undefined;
+	onMount(() => () => clearTimeout(searchTimer));
+
+	/** IMM-3256: what the search matches, in drawn order (search.ts keys). */
+	const searchHits = $derived(searchOpen ? searchFlow(flow, searchTerm, (id) => calleeNames?.get(id), sections) : []);
+	/** IMM-3256: what the graph marks: nothing with no query. */
+	const graphSearch = $derived(searchOpen && searchTerm.trim() !== '' ? { hits: new Set(searchHits), current: searchHits[Math.min(searchAt, searchHits.length - 1)] ?? null } : undefined);
+
+	function searchTyped() {
+		clearTimeout(searchTimer);
+		searchTimer = setTimeout(searchNow, SEARCH_MS);
+	}
+
+	/** IMM-3256: the typed text searched now, from the first match. */
+	function searchNow() {
+		clearTimeout(searchTimer);
+		if (searchTerm !== searchQuery) {
+			searchTerm = searchQuery;
+			searchAt = 0;
+		}
+	}
+
+	/** IMM-3256: the next (or previous) match, round from the last to the first; Enter searches a pending query first. */
+	function searchStep(by: 1 | -1) {
+		if (searchTerm !== searchQuery) return searchNow();
+		const n = searchHits.length;
+		if (n > 0) searchAt = (Math.min(searchAt, n - 1) + by + n) % n;
+	}
+
+	function openSearch() {
+		searchOpen = true;
+		// IMM-3256: a Workflow step's or a call form's called workflow matches by name, so the names are read once.
+		if (calleeNames || !workflowsApi) return;
+		const any = allRows(flow.rows).some((r) => r.forEach?.workflowId || r.steps.some((st) => isWorkflowStep(st) && st.callWorkflowId));
+		if (!any) return;
+		const mine = loads;
+		allWorkflows().then(
+			(list) => mine === loads && (calleeNames = new Map(list.map((w) => [w.id, w.name]))),
+			() => {}
+		);
+	}
+
+	/** IMM-3256: the search cleared and closed (X, Esc or the button), focus back on the Search button. */
+	async function closeSearch() {
+		clearTimeout(searchTimer);
+		searchOpen = false;
+		searchQuery = '';
+		searchTerm = '';
+		searchAt = 0;
+		await tick();
+		searchButton?.focus();
+	}
+
+	/**
+	 * IMM-3256: Ctrl+F (Cmd+F on a Mac) opens the search, or goes back into its field, while focus is in the editor;
+	 * elsewhere (nothing focused, or a dialog open) the browser's own find runs.
+	 */
+	function searchKey(e: KeyboardEvent) {
+		if (e.defaultPrevented || e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+		if (view.kind !== 'ready' || runTarget || askStop) return;
+		const at = document.activeElement;
+		if (!editorEl || !at || at === document.body || !editorEl.contains(at)) return;
+		// A dialog or menu open in the editor (the Run dialog, a run step's menu) keeps the key.
+		if (editorEl.querySelector('[role=dialog], [aria-modal="true"]')) return;
+		e.preventDefault();
+		if (!searchOpen) openSearch();
+		else document.getElementById(SEARCH_FIELD)?.focus();
+	}
+
+	const SEARCH_FIELD = 'editor-search-field';
+
 	/** Edits not yet on the server: waiting, paused, failed or being written (IMM-3189). */
 	function unsaved(): boolean {
 		return api !== null && (dirty || running);
@@ -1111,7 +1213,12 @@
 	const title = $derived(view.kind === 'ready' ? view.workflow.name : 'Workflow');
 </script>
 
-<svelte:window onbeforeunload={beforeunload} onkeydown={historyKeys} />
+<svelte:window
+	onbeforeunload={beforeunload}
+	onkeydown={(e) => {
+		searchKey(e);
+		historyKeys(e);
+	}} />
 
 <svelte:head><title>{title} - Workflow editor</title></svelte:head>
 
@@ -1121,7 +1228,10 @@
 		canUndo={!runMode && (undoStack.past.length > 0 || unnamed !== null)}
 		canRedo={!runMode && undoStack.future.length > 0 && unnamed === null}
 		keepFocus={unnamed !== null}
-		{status} run={runButton} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} onexport={exportYaml} {exporting} />
+		{status} run={runButton} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} onexport={exportYaml} {exporting}
+		search={{ open: searchOpen, controls: SEARCH_FIELD, ontoggle: () => (searchOpen ? closeSearch() : openSearch()) }}
+		bind:searchButton
+		edits={view.kind === 'ready' && view.editable} />
 {/snippet}
 
 <!-- IMM-3213: a step's hover menu in run mode. -->
@@ -1141,7 +1251,7 @@
 			: undefined} />
 {/snippet}
 
-<div class="editor" data-testid="workflow-editor-page">
+<div class="editor" data-testid="workflow-editor-page" bind:this={editorEl}>
 	<header class="title-bar">
 		<!-- IMM-3246: back to the organization's workflows list. -->
 		<a class="back" href="/orgs/{page.params.org ?? ''}/workflows" data-testid="editor-back">Back to workflows</a>
@@ -1160,6 +1270,10 @@
 			{:else}{view.reasons?.length ? view.reasons.join(' ') : "This workflow has parts the new editor can't show yet."} It's shown read-only.{/if}
 			<button type="button" class="notice-export" aria-disabled={exporting ? 'true' : undefined} onclick={() => !exporting && exportYaml()} data-testid="readonly-export">{exporting ? 'Exporting…' : 'Export YAML'}</button>
 		</p>
+	{/if}
+	{#if view.kind === 'ready' && view.unfinishedSwitch}
+		<!-- IMM-3261: a type switch the last session left half done: a step named Replaced: may be showing; nothing is written from a page that can't finish it. -->
+		<p class="notice" role="note" data-testid="switch-notice">A step type switch was left unfinished{view.editable ? ', and finishing it failed. Reload to try again' : ', and this page can only read the workflow, so it was not finished'}. A step named “Replaced: …” may be showing, with its links not yet moved to its replacement.</p>
 	{/if}
 	{#if view.kind === 'ready' && view.editable}
 		<!-- IMM-3213: the run bar in run mode; mounted and empty otherwise, so its status is announced. -->
@@ -1182,6 +1296,7 @@
 					readonly={!view.editable || runMode}
 					run={graphRun}
 					phone={narrow.current}
+					search={graphSearch}
 					onchange={stepEdit}
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
@@ -1204,20 +1319,21 @@
 		{#if view.kind === 'ready'}
 			<!-- IMM-3209: the toolbar and the inputs float over the graph's top-right corner. -->
 			<div class="float" data-testid="editor-panel" bind:this={floatEl}>
-				{#if view.editable}
-					<div class="float-tools">
-						{@render toolbar()}
-						{#if run.current && !showRun}
-							<!-- IMM-3213: after Back to editing, the run's status stays in view, with the way back to it. -->
-							<div class="run-line" data-testid="editor-run-line" data-run-status={run.current.status}>
-								<span class="run-line-status" role="status">Run {RUN_STATUS_LABEL[run.current.status].toLowerCase()}</span>
-								<a href={projectWorkflowsHref(run.current.project, { run: run.current.id })}>Open run</a>
-								<button type="button" class="run-line-show" onclick={showRunAgain}>Show run</button>
-								{#if run.error}<p class="run-line-error" role="alert">{run.error}</p>{/if}
-							</div>
-						{/if}
-					</div>
-				{/if}
+				<!-- IMM-3256: a read-only workflow's toolbar is Search alone. -->
+				<div class="float-tools">
+					{@render toolbar()}
+					{#if view.editable && run.current && !showRun}
+						<!-- IMM-3213: after Back to editing, the run's status stays in view, with the way back to it. -->
+						<div class="run-line" data-testid="editor-run-line" data-run-status={run.current.status}>
+							<span class="run-line-status" role="status">Run {RUN_STATUS_LABEL[run.current.status].toLowerCase()}</span>
+							<a href={projectWorkflowsHref(run.current.project, { run: run.current.id })}>Open run</a>
+							<button type="button" class="run-line-show" onclick={showRunAgain}>Show run</button>
+							{#if run.error}<p class="run-line-error" role="alert">{run.error}</p>{/if}
+						</div>
+					{/if}
+				</div>
+				<!-- IMM-3256: the search field slides out under the toolbar, pushing the inputs down. -->
+				<EditorSearch open={searchOpen} bind:query={searchQuery} term={searchTerm} count={searchHits.length} index={Math.max(0, Math.min(searchAt, searchHits.length - 1))} oninput={searchTyped} onnext={() => searchStep(1)} onprev={() => searchStep(-1)} onclose={closeSearch} />
 				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} variables={variableRows} onlocate={locate} outputs={outputsHelp} />
 			</div>
 			{#if stream}
@@ -1431,12 +1547,13 @@
 
 	/* IMM-3209 (owner 2026-12-11): on a phone, collapsed is one small pill: Undo, Redo and "Inputs N", side by side. A
 	   save message stays, but "Saving" and "Saved" are only read out. */
-	.float:has(:global(.inputs-panel.pill)) {
+	/* IMM-3256: not while the search is open: its field goes under the toolbar, at the panel's width. */
+	.float:has(:global(.inputs-panel.pill)):not(:has(:global(.editor-search))) {
 		flex-direction: row;
 		align-items: center;
 	}
 
-	.float:has(:global(.inputs-panel.pill)) .float-tools {
+	.float:has(:global(.inputs-panel.pill)):not(:has(:global(.editor-search))) .float-tools {
 		border-right: 1px solid var(--divider);
 		border-bottom: 0;
 	}

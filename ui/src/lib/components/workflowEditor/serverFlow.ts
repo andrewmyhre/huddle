@@ -328,6 +328,114 @@ export function storedInputs(workflowId: string, storage?: Pick<Storage, 'getIte
 }
 
 /**
+ * IMM-3261: a type switch replaces the server step, in writes a reload can interrupt: the old step is retired (renamed
+ * `Replaced: <name>`, its variables unpromoted), the replacement made, the links moved, the old step removed. Before the
+ * first write the editor records, per switch, the old step's server id and name and the replacement's own writes (its
+ * create and the patches after it, with the names, answers and promoted variables it is to have). The entry goes once
+ * the old step is removed. A load that finds one half done (resumeSwitches) finishes it.
+ */
+export interface SwitchEntry {
+	/** The server id of the step being replaced. */
+	from: string;
+	/** Its name before the retire: the replacement takes it (unless the switch renamed it, then the create's name). */
+	name: string;
+	/** The names of the fields it promoted as variables before the retire unpromoted them, to be promoted again on the replacement. */
+	variables: string[];
+	/** The replacement's create, then any patches after it; their step is the editor id the create names. */
+	ops: Op[];
+	/** The exact name the retire gave the old step (`Replaced: <name>` as written); absent when the retire kept its name. */
+	retired?: string;
+	/** The server id of the replacement, recorded the moment its create lands; absent means the create never landed. */
+	created?: string;
+}
+
+export interface SwitchJournal {
+	/** The workflow it journals: the name of the switch lock (applyPlan takes it when a plan has switches). */
+	workflowId?: string;
+	read(): SwitchEntry[];
+	/** The switches still to finish; none removes the entry. */
+	write(entries: SwitchEntry[]): void;
+	/** Where there are no Web Locks: a claim on resuming, an owner id with a timestamp; false when another owner holds it unexpired. */
+	claim?(owner: string, now: number, ttlMs: number): boolean;
+	release?(owner: string): void;
+}
+
+const isSwitches = (v: unknown): v is SwitchEntry[] =>
+	Array.isArray(v) &&
+	v.every(
+		(e) =>
+			typeof e === 'object' &&
+			e !== null &&
+			typeof e.from === 'string' &&
+			typeof e.name === 'string' &&
+			Array.isArray(e.variables) &&
+			e.variables.every((n: unknown) => typeof n === 'string') &&
+			Array.isArray(e.ops) &&
+			e.ops.length > 0 &&
+			e.ops[0]?.op === 'create' &&
+			e.ops.every((o: unknown) => typeof o === 'object' && o !== null && ((o as Op).op === 'create' || (o as Op).op === 'patch')) &&
+			(e.retired === undefined || typeof e.retired === 'string') &&
+			(e.created === undefined || typeof e.created === 'string')
+	);
+
+/** The switch journal of one workflow in this browser's storage (IMM-3261), as forgiving as the others. */
+export function storedSwitches(workflowId: string, storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): SwitchJournal {
+	const area = () => {
+		try {
+			return storage ?? globalThis.localStorage ?? null;
+		} catch {
+			return null;
+		}
+	};
+	const key = `huddle.workflowEditor.switchJournal.${workflowId}`;
+	const claimKey = `huddle.workflowEditor.switchClaim.${workflowId}`;
+	const holder = (): { owner: string; at: number } | null => {
+		try {
+			const v: unknown = JSON.parse(area()?.getItem(claimKey) ?? 'null');
+			return typeof v === 'object' && v !== null && typeof (v as { owner: unknown }).owner === 'string' && typeof (v as { at: unknown }).at === 'number' ? (v as { owner: string; at: number }) : null;
+		} catch {
+			return null;
+		}
+	};
+	return {
+		workflowId,
+		claim(owner, now, ttlMs) {
+			try {
+				const h = holder();
+				if (h && h.owner !== owner && now - h.at < ttlMs) return false;
+				area()?.setItem(claimKey, JSON.stringify({ owner, at: now }));
+				return holder()?.owner === owner;
+			} catch {
+				return false;
+			}
+		},
+		release(owner) {
+			try {
+				if (holder()?.owner === owner) area()?.removeItem(claimKey);
+			} catch {
+				// Blocked: the claim expires.
+			}
+		},
+		read() {
+			try {
+				const v: unknown = JSON.parse(area()?.getItem(key) ?? '[]');
+				return isSwitches(v) ? v : [];
+			} catch {
+				return [];
+			}
+		},
+		write(entries) {
+			try {
+				if (entries.length === 0) area()?.removeItem(key);
+				else area()?.setItem(key, JSON.stringify(entries));
+			} catch {
+				// Full or blocked: a reload part way leaves the retired step as the server has it.
+			}
+		}
+	};
+}
+
+/**
  * A step's journal entry when it is half way from the implicit outcome to named ones (IMM-3197): it has answers and
  * only shared fields, the entry names exactly its fields, and every label it gives is one of its answers. Else null.
  */
@@ -1144,6 +1252,8 @@ export type Op =
 			body: Body & { name: string };
 			/** IMM-3252: the server step this one replaces (a type switch), removed later in the plan. */
 			replaces?: string;
+			/** IMM-3261: the switch's journal entry, written before the plan's first write (applyPlan) and cleared once the old step is removed. */
+			switching?: SwitchEntry;
 			fieldNames: [string, string][];
 			/** IMM-3230: an approval gate is created with its answers: the outcome each is, in order. */
 			answerKeys?: string[];
@@ -2050,8 +2160,21 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	// IMM-3252: with a step being replaced, its remove comes after the links, and the moves after that: they place steps
 	// as the server holds them once the old step is gone.
 	const tail = lastRemoves.length > 0 ? [...links, ...lastRemoves, ...moves] : [...moves, ...links];
+	// IMM-3261: each switch's replacement carries what a reload needs to finish it: its own writes, its scope by server id.
+	const journalled = creates.map((c): Op => {
+		const o = c as Extract<Op, { op: 'create' }>;
+		if (o.op !== 'create' || !o.replaces) return c;
+		const scope = o.parent === undefined ? undefined : ids.steps.get(o.parent);
+		if (o.parent !== undefined && scope === undefined) return c;
+		const { parent: _parent, ...rest } = o;
+		const own: Op = scope === undefined ? rest : { ...rest, parent: scope };
+		const record = byServerId.get(o.replaces);
+		if (!record) return c;
+		const retired = retires.flatMap((r) => (r.op === 'retire' && r.serverId === o.replaces && r.body.name !== undefined ? [r.body.name] : []))[0];
+		return { ...o, switching: { from: o.replaces, name: record.name, ...(retired === undefined ? {} : { retired }), variables: fieldsOf(record).filter((f) => f.variable).map((f) => f.name), ops: [own, ...after.filter((a) => a.stepId === o.stepId)] } };
+	});
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...retires, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...newGroups, ...members, ...tail]
+		ops: [...cuts, ...rescues, ...removes, ...retires, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...journalled, ...after, ...parents, ...callParents, ...newGroups, ...members, ...tail]
 	};
 }
 
@@ -2223,8 +2346,37 @@ export async function applyPlan(
 	stepsApi: WorkflowStepsRegistry,
 	linksApi: WorkflowLinksRegistry,
 	journal?: SaveJournal,
-	groupsApi?: WorkflowGroupsRegistry
+	groupsApi?: WorkflowGroupsRegistry,
+	switches?: SwitchJournal,
+	/** IMM-3261: false once the page that applies the plan is superseded; checked before each write. */
+	current?: () => boolean
 ): Promise<void> {
+	// IMM-3261: a plan with switches holds the switch lock for all of it, so a resume in another tab (which takes the
+	// same lock) waits or skips while this switch is live, and never sees its entry half written. The plans a resume
+	// itself applies have no `switching` and run under the lock the resume already holds.
+	const lockId = switches?.workflowId;
+	if (!switches || lockId === undefined || !ops.some((o) => o.op === 'create' && o.switching)) {
+		return applyPlanLocked(ops, saved, ids, stepsApi, linksApi, journal, groupsApi, switches, current);
+	}
+	const ran = await withSwitchLock(lockId, switches, () => applyPlanLocked(ops, saved, ids, stepsApi, linksApi, journal, groupsApi, switches, current), { wait: current ?? (() => true) });
+	if (!ran) throw new SaveFailed('Something went wrong. Please try again.');
+}
+
+async function applyPlanLocked(
+	ops: Op[],
+	saved: Saved,
+	ids: Ids,
+	stepsApi: WorkflowStepsRegistry,
+	linksApi: WorkflowLinksRegistry,
+	journal?: SaveJournal,
+	groupsApi?: WorkflowGroupsRegistry,
+	switches?: SwitchJournal,
+	/** IMM-3261: false once the page that applies the plan is superseded; checked before each write. */
+	current?: () => boolean
+): Promise<void> {
+	// IMM-3261: every switch of the plan is journalled before the plan's first write.
+	const starting = ops.flatMap((o) => (o.op === 'create' && o.switching ? [o.switching] : []));
+	if (switches && starting.length > 0) switches.write([...switches.read().filter((e) => !starting.some((m) => m.from === e.from)), ...starting]);
 	const serverId = (stepId: string) => {
 		const id = ids.steps.get(stepId);
 		if (!id) throw new SaveFailed('Something went wrong. Please try again.');
@@ -2251,6 +2403,7 @@ export async function applyPlan(
 		for (const [k, v] of ids.retired ?? []) if (gone.has(v)) ids.retired!.delete(k);
 	};
 	for (const o of ops) {
+		if (current && !current()) throw new SwitchSuperseded();
 		try {
 			switch (o.op) {
 				case 'remove':
@@ -2260,6 +2413,8 @@ export async function applyPlan(
 						if (!gone(e)) throw e;
 					}
 					dropBody(o.serverId, true);
+					// IMM-3261: the replaced step is gone, and its links moved before this write: the switch is done.
+					if (switches) removeSwitches(switches, [o.serverId]);
 					break;
 				case 'retire': {
 					const step = await stepsApi.patch(o.serverId, o.body);
@@ -2273,6 +2428,8 @@ export async function applyPlan(
 					ids.steps.set(o.stepId, step.id);
 					// IMM-3252: the editor id is the replacement's now; the step it replaces is remembered until it is removed.
 					if (o.replaces) (ids.retired ??= new Map()).set(o.stepId, o.replaces);
+					// IMM-3261: the replacement's server id goes in the journal now: a resume adopts that id and no other.
+					if (o.replaces && switches) switches.write(switches.read().map((e) => (e.from === o.replaces ? { ...e, created: step.id } : e)));
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
 					// IMM-3230: a gate's answers, made with it.
 					answerIdsOf(o, step, ids);
@@ -2367,4 +2524,286 @@ export async function applyPlan(
 			);
 		}
 	}
+}
+
+/** A page that was superseded by a newer load stops writing. */
+export class SwitchSuperseded extends Error {
+	constructor() {
+		super('superseded');
+	}
+}
+
+/** Removes the entries with these `from` ids, from what storage holds right now: an entry another tab added stays. */
+export function removeSwitches(journal: SwitchJournal, froms: string[]): void {
+	const now = journal.read();
+	if (now.some((e) => froms.includes(e.from))) journal.write(now.filter((e) => !froms.includes(e.from)));
+}
+
+type CreateOp = Extract<Op, { op: 'create' }>;
+type PatchOp = Extract<Op, { op: 'patch' }>;
+
+type Shape = { answers: string[]; fields: string[] };
+const answerShape = (list: { label: string; condition?: string | null }[] | undefined) => (list ?? []).map((a) => `${a.label.trim()}|${a.condition ?? ''}`);
+const fieldShape = (list: OutputField[] | undefined) => (list ?? []).map((f) => `${f.name}|${f.label}|${f.type}|${f.description ?? ''}|${f.variable ? 1 : 0}`);
+
+/** What the replacement holds after its create (index 0) and after each patch of the journal: its answers and its fields. */
+function expectedShapes(e: SwitchEntry): Shape[] {
+	const create = e.ops[0] as CreateOp;
+	const shapes: Shape[] = [{ answers: answerShape(create.body.answers), fields: fieldShape(create.body.output_fields) }];
+	for (const o of e.ops.slice(1)) {
+		const last = shapes[shapes.length - 1];
+		const body = (o as PatchOp).body;
+		shapes.push({ answers: body.answers ? answerShape(body.answers) : last.answers, fields: body.output_fields ? fieldShape(body.output_fields) : last.fields });
+	}
+	return shapes;
+}
+
+/** The index of the expected shape the adopted replacement holds, or -1 when the person changed its answers or fields. */
+function shapeAt(e: SwitchEntry, repl: WorkflowStep): number {
+	const have = { answers: answerShape(answersOf(repl)), fields: fieldShape(fieldsOf(repl)) };
+	const shapes = expectedShapes(e);
+	for (let k = shapes.length - 1; k >= 0; k--) if (JSON.stringify(shapes[k]) === JSON.stringify(have)) return k;
+	return -1;
+}
+
+/**
+ * 'open': to finish. 'stale': never started, finished, or fixed by hand: dropped without a write. 'conflict': it started,
+ * but a step the person made or changed is in the way (a replacement the journal does not expect, a step already holding
+ * the replacement's name): dropped without a write, with the notice.
+ */
+function classify(e: SwitchEntry, steps: WorkflowStep[]): 'open' | 'stale' | 'conflict' {
+	const old = steps.find((s) => s.id === e.from);
+	const create = e.ops[0] as CreateOp;
+	if (!old || create.body.kind === undefined || kindOf(old) === create.body.kind) return 'stale';
+	// The old step still has the name it had, or exactly the name the retire gave it.
+	if (old.name !== e.name && old.name !== e.retired) return 'stale';
+	const name = create.body.name.toLowerCase();
+	// The replacement is the step whose id the journal recorded, never one found by its name.
+	const repl = e.created === undefined ? undefined : steps.find((s) => s.id === e.created);
+	const unpromoted = e.variables.length > 0 && !fieldsOf(old).some((f) => f.variable && e.variables.includes(f.name));
+	const started = old.name !== e.name || unpromoted;
+	if (e.created !== undefined && !repl) return 'conflict';
+	if (repl) {
+		if (kindOf(repl) !== create.body.kind || repl.name.toLowerCase() !== name || shapeAt(e, repl) < 0) return 'conflict';
+		return 'open';
+	}
+	if (steps.some((s) => s.id !== old.id && s.name.toLowerCase() === name)) return started ? 'conflict' : 'stale';
+	return started ? 'open' : 'stale';
+}
+
+/** IMM-3261: the journalled switches to finish: see `classify`. */
+export function openSwitches(entries: SwitchEntry[], steps: WorkflowStep[]): SwitchEntry[] {
+	return entries.filter((e) => classify(e, steps) === 'open');
+}
+
+/** IMM-3261: the switches that started but meet a step the person made or changed: dropped, and said. */
+export function conflictedSwitches(entries: SwitchEntry[], steps: WorkflowStep[]): SwitchEntry[] {
+	return entries.filter((e) => classify(e, steps) === 'conflict');
+}
+
+/**
+ * IMM-3261: finishes the switches openSwitches names, with the switch's own write order: retire the old step (as the
+ * switch did), make the replacement (or find it, and do what it still lacks: its answers, its fields with the
+ * variables), set its group, move every link and answer link to it, remove the old step, fix its position. Updates
+ * `saved`; stops at the first failure with a SaveFailed. The replacement adopted is the one the journal recorded, and only
+ * when its answers and fields are as the journal expects. With `switches`, the replacement's id is recorded as it is made
+ * and an entry goes once its old step is removed; `current` going false stops the writes.
+ */
+export async function resumeSwitches(
+	entries: SwitchEntry[],
+	saved: Saved,
+	stepsApi: WorkflowStepsRegistry,
+	linksApi: WorkflowLinksRegistry,
+	groupsApi?: WorkflowGroupsRegistry,
+	switches?: SwitchJournal,
+	current?: () => boolean
+): Promise<void> {
+	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
+	for (const e of openSwitches(entries, saved.steps)) {
+		if (current && !current()) throw new SwitchSuperseded();
+		for (const s of saved.steps) {
+			ids.steps.set(s.id, s.id);
+			for (const a of answersOf(s)) ids.answers.set(a.id, a.id);
+		}
+		for (const g of saved.groups ?? []) ids.groups.set(g.id, g.id);
+		const old = saved.steps.find((s) => s.id === e.from)!;
+		const NEW = `switch:${e.from}`;
+		const create = e.ops[0] as CreateOp;
+		const want = create.body.name.toLowerCase();
+		// Only the replacement the journal recorded is adopted; with none recorded the create never landed, and one is made.
+		const repl = e.created === undefined ? undefined : saved.steps.find((s) => s.id === e.created);
+		const have = repl ? shapeAt(e, repl) : -1;
+		if (create.parent !== undefined) ids.steps.set(create.parent, create.parent);
+		const ops: Op[] = [];
+		const keyed = (o: CreateOp | PatchOp) => ({ ...o, stepId: NEW });
+		if (!repl) {
+			// The retire, as the switch wrote it: a name no step will take when the replacement's is the old one's, and no variables.
+			const body: Body = {};
+			const held = new Set(saved.steps.map((s) => s.name.toLowerCase()));
+			if (old.name.toLowerCase() === want || slugOf(old.name) === slugOf(create.body.name)) {
+				const slugs = new Set(saved.steps.map((s) => slugOf(s.name)));
+				let name = hiddenName('Replaced: ', old.name, 1);
+				for (let n = 2; held.has(name.toLowerCase()) || slugs.has(slugOf(name)); n++) name = hiddenName('Replaced: ', old.name, n);
+				body.name = name;
+			}
+			if (fieldsOf(old).some((f) => f.variable)) body.output_fields = fieldsOf(old).map(({ variable: _variable, ...f }) => f);
+			if (Object.keys(body).length > 0) ops.push({ op: 'retire', serverId: old.id, body });
+			ops.push({ ...(keyed(create) as CreateOp), replaces: old.id });
+		} else {
+			ids.steps.set(NEW, repl.id);
+			(ids.retired ??= new Map()).set(NEW, old.id);
+			for (const [k, v] of create.fieldNames) ids.fields.set(k, v);
+			if (create.answerKeys) answerIdsOf(create, repl, ids);
+		}
+		// What the replacement lacks of the writes after its create: answers, then the fields naming them.
+		const answerKeys: string[] = (create.answerKeys ?? []).slice();
+		let answerBody = create.body.answers;
+		for (const [at, o] of e.ops.slice(1).entries()) {
+			const patch = o as PatchOp;
+			if (patch.answerKeys && patch.body.answers) {
+				answerKeys.splice(0, answerKeys.length, ...patch.answerKeys);
+				answerBody = patch.body.answers;
+			}
+			const done = repl !== undefined && at + 1 <= have;
+			if (!done) ops.push(keyed(patch));
+			else {
+				if (patch.body.answers) answerIdsOf(patch, repl!, ids);
+				for (const [k, v] of patch.fieldNames) ids.fields.set(k, v);
+			}
+		}
+		// Its group, as the old step's.
+		if (old.group_id && (saved.groups ?? []).some((g) => g.id === old.group_id) && repl?.group_id !== old.group_id) ops.push({ op: 'member', stepId: NEW, rowId: old.group_id });
+		// Links: to the old step, then from it, onto the replacement, an answer's by its label.
+		const keyOf = (answerId: string | null): string | undefined | null => {
+			if (answerId === null) return null;
+			const label = answersOf(old).find((a) => a.id === answerId)?.label.toLowerCase();
+			const at = (answerBody ?? []).findIndex((a) => a.label.trim().toLowerCase() === label);
+			return at < 0 ? undefined : answerKeys[at];
+		};
+		const into = new Map<string, WorkflowStepLink[]>();
+		for (const l of saved.links) if (l.to_step_id === old.id && l.from_step_id !== old.id) into.set(`${l.from_step_id}|${l.answer_id ?? ''}`, [...(into.get(`${l.from_step_id}|${l.answer_id ?? ''}`) ?? []), l]);
+		for (const hits of into.values()) {
+			const { from_step_id: from, answer_id: answer } = hits[0];
+			const output = saved.links.filter((l) => l.from_step_id === from && l.answer_id === answer);
+			const at = answer === null ? {} : { answer };
+			// One link in the output: a replace. A split: this one goes first, so it never holds both (at most 10).
+			if (output.length === 1) ops.push({ op: 'link', stepId: from, to: NEW, ...at });
+			else
+				for (const l of hits) {
+					ops.push({ op: 'unlink', linkId: l.id });
+					// A partial split already linked this output to the replacement: no second link.
+					if (!(repl && output.some((x) => x.to_step_id === repl.id))) ops.push({ op: 'link', stepId: from, to: NEW, add: true, ...at });
+				}
+		}
+		const outputs = new Map<string | null, WorkflowStepLink[]>();
+		for (const l of saved.links) if (l.from_step_id === old.id) outputs.set(l.answer_id, [...(outputs.get(l.answer_id) ?? []), l]);
+		for (const [answer, ls] of outputs) {
+			const key = keyOf(answer);
+			if (key === undefined) continue;
+			const to = ls.map((l) => (l.to_step_id === old.id ? NEW : l.to_step_id));
+			const have = repl ? saved.links.filter((l) => l.from_step_id === repl.id && l.answer_id === (key === null ? null : (ids.answers.get(key) ?? '')) ) : [];
+			const same = have.length === to.length && to.every((t) => have.some((l) => (l.to_step_id === repl?.id ? NEW : l.to_step_id) === t));
+			if (same && have.length > 0) continue;
+			to.forEach((t, k) => ops.push({ op: 'link', stepId: NEW, to: t, ...(k > 0 ? { add: true as const } : {}), ...(key === null ? {} : { answer: key }) }));
+		}
+		ops.push({ op: 'remove', serverId: old.id });
+		// The replacement is last once made; it goes to where the old step was.
+		const index = saved.steps.findIndex((s) => s.id === old.id);
+		const others = saved.steps.filter((s) => s.id !== old.id);
+		const now = repl ? others.findIndex((s) => s.id === repl.id) : others.length;
+		if (now !== index) ops.push({ op: 'move', stepId: NEW, position: index });
+		await applyPlan(ops, saved, ids, stepsApi, linksApi, undefined, groupsApi, switches, current);
+	}
+}
+
+const CLAIM_TTL = 30_000;
+
+/**
+ * IMM-3261: runs `run` as the only holder of this workflow's switch lock: a switch's plan and a resume both take it.
+ * Whoever holds it is the live owner of the journal's entries: nobody else resumes, adopts or drops one while it is held.
+ * - With Web Locks (`navigator.locks`): the lock is held until `run` ends, and it goes with the tab if it dies.
+ * - Without them: a claim (owner id and timestamp) in the journal. An unexpired claim by another owner means "live,
+ *   leave it alone". A claim only outlasts a long plan if its owner keeps it fresh, so it is renewed every third of
+ *   its life while `run` goes (a holder that dies stops renewing and its claim expires after CLAIM_TTL).
+ * Without `wait` it is taken only if free: false, without running, when another page holds it. With `wait` (a plan, which
+ * must run) it waits for the holder, and gives up (false) when `wait()` goes false or, for a claim, after a TTL has gone
+ * by (any live holder has renewed since, so a claim that still blocks is not renewed and has expired by then).
+ */
+export async function withSwitchLock(workflowId: string, journal: SwitchJournal, run: () => Promise<void>, opts?: { wait: () => boolean }): Promise<boolean> {
+	const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+	if (locks?.request) {
+		return locks.request(`huddle-switch:${workflowId}`, opts ? {} : { ifAvailable: true }, async (lock) => {
+			if (!lock) return false;
+			if (opts && !opts.wait()) return false;
+			await run();
+			return true;
+		});
+	}
+	const owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	const started = Date.now();
+	while (!journal.claim?.(owner, Date.now(), CLAIM_TTL)) {
+		if (!opts || !journal.claim || !opts.wait() || Date.now() - started > CLAIM_TTL + 1000) return false;
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	const renew = setInterval(() => journal.claim?.(owner, Date.now(), CLAIM_TTL), CLAIM_TTL / 3);
+	try {
+		await run();
+		return true;
+	} finally {
+		clearInterval(renew);
+		journal.release?.(owner);
+	}
+}
+
+/**
+ * IMM-3261: what a load does with the switch journal. Entries that no longer fit are removed (only those, by `from`).
+ * When some are open and the page can edit, they are finished under the lock, from a fresh read of the journal and the
+ * server. Returns whether a notice is due: an entry is still open, or one was dropped for a step the person made or changed.
+ */
+export async function settleSwitches(
+	workflowId: string,
+	journal: SwitchJournal,
+	apis: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; groups?: WorkflowGroupsRegistry },
+	state: { steps: WorkflowStep[]; groups: WorkflowGroup[] | null; editable: boolean },
+	current: () => boolean
+): Promise<{ unfinished: boolean; attempted: boolean }> {
+	// Dropping an entry is a write to the journal, so it only happens under the lock: an entry whose owner holds the lock
+	// is live (its plan may not have written yet), and is neither resumed nor dropped here.
+	const sort = (entries: SwitchEntry[], steps: WorkflowStep[]) => {
+		const open = openSwitches(entries, steps);
+		const conflicts = conflictedSwitches(entries, steps);
+		if (current()) removeSwitches(journal, entries.filter((e) => !open.includes(e)).map((e) => e.from));
+		return { open, conflicts };
+	};
+	const entries = journal.read();
+	if (entries.length === 0) return { unfinished: false, attempted: false };
+	const first = { open: openSwitches(entries, state.steps), conflicts: conflictedSwitches(entries, state.steps) };
+	let unfinished = first.open.length > 0 || first.conflicts.length > 0;
+	let attempted = false;
+	try {
+		const ran = await withSwitchLock(workflowId, journal, async () => {
+			// Under the lock another page may have finished or changed it: the journal and the server are read again.
+			const resume = first.open.length > 0 && state.editable && state.groups !== null;
+			const [steps, links] = resume ? await Promise.all([apis.steps.list(), apis.links.list()]) : [state.steps, undefined];
+			if (!current()) return;
+			const now = sort(resume ? journal.read() : entries, steps);
+			unfinished = now.conflicts.length > 0;
+			if (now.open.length === 0) return;
+			if (!resume || !links) {
+				unfinished = true;
+				return;
+			}
+			attempted = true;
+			unfinished = true;
+			await resumeSwitches(now.open, { steps: [...steps], links: [...links.links], groups: state.groups ?? [] }, apis.steps, apis.links, apis.groups, journal, current);
+			if (!current()) return;
+			removeSwitches(journal, now.open.map((e) => e.from));
+			unfinished = now.conflicts.length > 0;
+		});
+		// Held by a live owner: left alone, and the notice stands while an entry looks open.
+		if (!ran) attempted = false;
+	} catch {
+		// Left as it is, the journal kept: loaded as the server holds it, with the notice.
+	}
+	return { unfinished, attempted };
 }

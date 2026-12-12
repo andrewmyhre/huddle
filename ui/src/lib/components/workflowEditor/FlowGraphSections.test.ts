@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import FlowGraph from './FlowGraph.svelte';
 import type { Flow } from './flow';
+import { sectionKey } from './search';
 import type { SectionDraft, SectionOps } from './sections';
 
 const step = (id: string) => ({ id, title: id, prompt: '', outcomes: [] });
@@ -128,5 +129,11 @@ describe('section bands (IMM-3259)', () => {
 		setup({ sectionOps: o });
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a section with a new step' }));
 		expect(o.addAtEnd).toHaveBeenCalled();
+	});
+
+	it('marks a section the search matches (IMM-3256)', () => {
+		setup({ search: { hits: new Set([sectionKey('s2')]), current: sectionKey('s1') } } as never);
+		const marks = [...document.querySelectorAll<HTMLElement>('.band-label')].map((e) => e.dataset.search);
+		expect(marks).toEqual(['current', 'match']);
 	});
 });
