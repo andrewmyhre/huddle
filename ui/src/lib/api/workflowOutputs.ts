@@ -1,4 +1,5 @@
 import { nameFromLabel } from './outputFields';
+import type { ValueOption } from '$lib/workflowValues';
 
 /**
  * Workflow outputs (IMM-3177): how the Outputs form names an output and words a type (the sources it offers are `availableValues` in `$lib/workflowValues`). The server
@@ -67,12 +68,32 @@ export function outputProblem(o: OutputCheck, others: string[], known?: (from: s
 }
 
 /**
- * IMM-3246: the PATCH's `outputs`, the whole list in order. `typeOf` gives the type the form shows for a source, sent so
+ * IMM-3246: the PATCH's `outputs`, the whole list in order. `typeOf` gives the type the form shows for a source (and the row's index, IMM-3249), sent so
  * an out-of-date form is refused (docs/workflows.md, *Workflow outputs*); none is sent when it gives nothing.
  */
-export function outputsBody(list: (OutputCheck & { description: string })[], typeOf: (from: string) => string | undefined): { name: string; label: string; description: string; from: string; type?: string }[] {
-	return list.map((o) => {
-		const type = typeOf(o.from);
+export function outputsBody(list: (OutputCheck & { description: string })[], typeOf: (from: string, index: number) => string | undefined): { name: string; label: string; description: string; from: string; type?: string }[] {
+	return list.map((o, i) => {
+		const type = typeOf(o.from, i);
 		return { name: o.name, label: o.label.trim(), description: o.description.trim(), from: o.from, ...(type ? { type } : {}) };
 	});
+}
+
+/** IMM-3249: the field an approval gate's output always has, the person's comment (server/workflow_gates.go graphFields). */
+export const GATE_COMMENT_FIELD = 'comment';
+
+/**
+ * IMM-3249: the output sources with each approval gate's comment added after its answer, as the server accepts it
+ * (outputSource reads a gate's fields with the comment). `isGate` says whether the step with this slug is a gate; a
+ * step whose answer is not offered (a body step, an ambiguous name) gets none either.
+ */
+export function withGateComments(options: ValueOption[], isGate: (slug: string) => boolean): ValueOption[] {
+	const out: ValueOption[] = [];
+	for (const o of options) {
+		out.push(o);
+		const m = /^steps\.([a-z0-9_]+)\.answer$/.exec(o.path);
+		if (!m || !isGate(m[1])) continue;
+		const path = `steps.${m[1]}.output.${GATE_COMMENT_FIELD}`;
+		if (!options.some((x) => x.path === path)) out.push({ path, group: o.group, label: 'Comment', type: 'text', source: 'step' });
+	}
+	return out;
 }

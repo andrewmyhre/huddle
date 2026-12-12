@@ -1,8 +1,8 @@
-import { outputName, outputProblem, outputsBody } from '$lib/api/workflowOutputs';
+import { outputName, outputProblem, outputsBody, withGateComments } from '$lib/api/workflowOutputs';
 import type { GraphWarning } from '$lib/api/workflowLinks';
 import type { WorkflowDeclaredOutput, WorkflowDeclaredOutputIn } from '$lib/api/workflows';
 import { outputValues, type ValueOption } from '$lib/workflowValues';
-import { isWorkflowStep, UNTITLED, type Flow, type Row } from './flow';
+import { isGate, isWorkflowStep, UNTITLED, type Flow, type Row } from './flow';
 import { labelFromName } from './inputs';
 import { stepValues } from './prompts';
 import { slugOf } from './serverFlow';
@@ -48,11 +48,16 @@ const PROBE = 'imm-3246-probe';
  * and a Workflow step's called workflow's outputs (`callees`, by workflow id, when read). The values a stand-in step
  * after the last top-level row sees (stepValues), so the same slugs, saved field names and ambiguous names left out.
  * Never a step in a for-each body (IMM-3240: outputs read the top scope), a whole output, a body for-each's yields
- * (the server offers its counts only), an input or a variable.
+ * (the server offers its counts only), an input or a variable. IMM-3249: an approval gate's comment too.
  */
 export function outputSources(flow: Flow, savedName: (fieldId: string) => string | undefined, callees?: Map<string, WorkflowDeclaredOutput[]>): ValueOption[] {
 	const probe: Row = { id: `${PROBE}-row`, steps: [{ id: PROBE, title: PROBE, prompt: '', outcomes: [] }] };
-	const options = outputValues(stepValues({ rows: [...flow.rows, probe] }, PROBE, [], savedName)).filter((o) => !/\.output\.yields$/.test(o.path));
+	// IMM-3249: an approval gate's comment is a source too.
+	const gates = new Set(flow.rows.flatMap((r) => (r.forEach ? [] : r.steps.filter(isGate).map((s) => slugOf(s.title.trim() || UNTITLED)))));
+	const options = withGateComments(
+		outputValues(stepValues({ rows: [...flow.rows, probe] }, PROBE, [], savedName)).filter((o) => !/\.output\.yields$/.test(o.path)),
+		(slug) => gates.has(slug)
+	);
 	if (!callees) return options;
 	const out: ValueOption[] = [];
 	for (const o of options) {
@@ -103,4 +108,42 @@ export function toServerOutputs(outputs: OutputDraft[], sources: ValueOption[]):
  */
 export function outputWarning(warnings: GraphWarning[], o: OutputDraft): string {
 	return warnings.find((w) => w.kind === 'missing_output_source' && w.message.includes(`output "${o.name}"`) && w.message.includes(`"${o.from}"`))?.message ?? '';
+}
+
+/** IMM-3249: the slug each top-level step and for-each saves under, by its id (a body step is never a source). */
+function topSlugs(flow: Flow): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const r of flow.rows) {
+		if (r.forEach) out.set(r.id, slugOf(r.forEach.name.trim()));
+		else for (const s of r.steps) out.set(s.id, slugOf(s.title.trim() || UNTITLED));
+	}
+	return out;
+}
+
+/**
+ * IMM-3249: the outputs after an edit from `before` to `after`: a source on a top-level step or for-each whose name
+ * changed (`steps.<old>...`) follows it to `steps.<new>...`, as an input rename rewrites the prompts. Only a rename
+ * that is unambiguous: one step had the old slug, none has it now and one has the new. The same list when none moves.
+ */
+export function renameOutputSources(outputs: OutputDraft[], before: Flow, after: Flow): OutputDraft[] {
+	if (outputs.length === 0 || before === after) return outputs;
+	const was = topSlugs(before);
+	const now = topSlugs(after);
+	const count = (m: Map<string, string>, slug: string) => [...m.values()].filter((v) => v === slug).length;
+	const moves = new Map<string, string>();
+	for (const [id, from] of was) {
+		const to = now.get(id);
+		if (!to || !from || to === from) continue;
+		if (count(was, from) === 1 && count(now, from) === 0 && count(now, to) === 1) moves.set(from, to);
+	}
+	if (moves.size === 0) return outputs;
+	let moved = false;
+	const next = outputs.map((o) => {
+		const m = /^steps\.([a-z0-9_]+)(\..+)$/.exec(o.from);
+		const to = m ? moves.get(m[1]) : undefined;
+		if (!m || !to) return o;
+		moved = true;
+		return { ...o, from: `steps.${to}${m[2]}` };
+	});
+	return moved ? next : outputs;
 }

@@ -115,6 +115,31 @@ describe('the outputs form', () => {
 		expect(screen.getAllByLabelText('Label')).toHaveLength(1);
 	});
 
+	it('sends each row’s own type, even when two rows share a source (IMM-3249)', async () => {
+		patch.mockResolvedValue({ outputs: [] });
+		const a = { name: 'a', label: 'A', description: '', from: 'steps.push_pr.output.pr_url', type: 'text' as const };
+		const b = { name: 'b', label: 'B', description: '', from: 'steps.push_pr.output.pr_url', type: 'number' as const };
+		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [a, b], canManage: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save outputs' }));
+		await waitFor(() =>
+			expect(patch).toHaveBeenCalledWith('w', {
+				outputs: [
+					{ name: 'a', label: 'A', description: '', from: 'steps.push_pr.output.pr_url', type: 'text' },
+					{ name: 'b', label: 'B', description: '', from: 'steps.push_pr.output.pr_url', type: 'number' }
+				]
+			})
+		);
+	});
+
+	it('offers an approval gate’s comment as a source (IMM-3249)', async () => {
+		list.mockResolvedValue([...steps, { id: 's5', name: 'Sign off', kind: 'approval', output_fields: [] }]);
+		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [], canManage: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add output' }));
+		const menu = screen.getByLabelText(/Taken from/);
+		await waitFor(() => expect(within(menu).getByRole('option', { name: 'Comment (text)' })).toBeTruthy());
+		expect((within(menu).getByRole('option', { name: 'Comment (text)' }) as HTMLOptionElement).value).toBe('steps.sign_off.output.comment');
+	});
+
 	it('marks an output whose step was deleted and is read-only without manage rights', async () => {
 		const gone = { name: 'a', label: 'A', description: '', from: 'steps.deleted.output.x', type: 'text' as const };
 		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [gone], canManage: true } });

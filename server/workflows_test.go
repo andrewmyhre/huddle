@@ -113,21 +113,28 @@ func (m *memWorkflowStore) Update(_ context.Context, p sqlc.UpdateWorkflowParams
 	return m.update(p)
 }
 
-// UpdateInputs checks the inputs against the steps of the workflow's graph
+// UpdateLocked checks the change against the steps of the workflow's graph
 // and updates under the one lock, as the Postgres store does under the
-// workflow's row lock.
-func (m *memWorkflowStore) UpdateInputs(_ context.Context, p sqlc.UpdateWorkflowParams, inputs []WorkflowDeclaredInput) (sqlc.Workflow, error) {
+// workflow's row lock (IMM-3233, IMM-3249).
+func (m *memWorkflowStore) UpdateLocked(_ context.Context, p sqlc.UpdateWorkflowParams, check workflowUpdateCheck) (sqlc.Workflow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.fail["Update"]; err != nil {
 		return sqlc.Workflow{}, err
 	}
-	for _, w := range m.rows {
-		if w.ID == p.ID && w.OrganizationID == p.OrganizationID {
-			if err := checkInputVariables(inputs, m.graphs[p.ID].Steps); err != nil {
-				return sqlc.Workflow{}, err
+	get := func(_ context.Context, org, id pgtype.UUID) (sqlc.Workflow, error) {
+		for _, w := range m.rows {
+			if w.ID == id && w.OrganizationID == org {
+				return w, nil
 			}
 		}
+		return sqlc.Workflow{}, errWorkflowNotFound
+	}
+	if _, err := get(context.Background(), p.OrganizationID, p.ID); err != nil {
+		return sqlc.Workflow{}, err
+	}
+	if err := check(workflowGraph{Steps: m.graphs[p.ID].Steps}, get, &p); err != nil {
+		return sqlc.Workflow{}, err
 	}
 	return m.update(p)
 }

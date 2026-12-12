@@ -593,7 +593,8 @@ export function workflowStepsServer(
 			case 'join':
 				return fail('a join has no fields to choose');
 			default: {
-				const fields = s.output_fields ?? [];
+				// IMM-3249: an approval gate always has the comment (the server's graphFields).
+				const fields = [...(s.kind === 'approval' ? [{ name: 'comment', label: 'Comment', type: 'text' }] : []), ...(s.output_fields ?? [])];
 				if (fields.length === 0) return fail(`step "${s.name}" does not declare output fields: declare "${field}" on it first`);
 				const f = fields.find((x) => x.name === field);
 				return f ? { type: f.type, problem: '' } : fail(`step "${s.name}" does not declare a field "${field}"`);
