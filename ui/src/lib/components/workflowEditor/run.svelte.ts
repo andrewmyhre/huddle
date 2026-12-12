@@ -1,6 +1,7 @@
 import { ApiError, type Project, type ProjectAccess } from '$lib/api';
 import { workflowRunErrorText, workflowRunsRegistry, type WorkflowRun, type WorkflowRunDetail, type WorkflowRunsRegistry } from '$lib/api/workflowRuns';
 import type { RunnableProject } from '$lib/components/RunWorkflowDialog.svelte';
+import { ChildRuns } from './childRuns.svelte';
 import { runPoller, type Poller } from './runPoller';
 
 export type RunStatus = WorkflowRun['status'];
@@ -47,28 +48,30 @@ export class EditorRunState {
 	/** A cancel in flight. */
 	stopping = $state(false);
 	readonly live = $derived(isLive(this.current?.status));
-	/**
-	 * IMM-3229: the child runs read for for-each bodies (each shown body's selected item, `watch`), by run id, as last
-	 * read. Kept after a child is no longer watched, so switching back shows it at once while it is read again.
-	 */
-	children = $state<Record<string, WorkflowRunDetail>>({});
-	/**
-	 * IMM-3229: why a watched child run could not be read, by run id, cleared by its next good read. Apart from `error`,
-	 * so the top run's next read does not clear it.
-	 */
-	childErrors = $state<Record<string, string>>({});
+	/** IMM-3229: the child runs read for for-each bodies, read in the current run's project (IMM-3248: ChildRuns). */
+	readonly #kids: ChildRuns;
+	/** The child runs read so far, by run id, as last read. */
+	get children(): Record<string, WorkflowRunDetail> {
+		return this.#kids.children;
+	}
+	/** IMM-3229: why a watched child run could not be read, by run id, cleared by its next good read. */
+	get childErrors(): Record<string, string> {
+		return this.#kids.errors;
+	}
 
 	#registry: (projectID: string) => WorkflowRunsRegistry;
 	#pollMs: number;
 	#poller: Poller | null = null;
-	/** IMM-3229: a poller per watched child run, by id. */
-	#kids = new Map<string, Poller>();
 	/** Set by `dispose`: the page is gone, so nothing starts reading again. */
 	#disposed = false;
 
 	constructor(opts: { registry?: (projectID: string) => WorkflowRunsRegistry; pollMs?: number } = {}) {
 		this.#registry = opts.registry ?? ((id) => workflowRunsRegistry(id));
 		this.#pollMs = opts.pollMs ?? 3000;
+		this.#kids = new ChildRuns((id) => {
+			if (!this.current) throw new Error('No run is shown.');
+			return this.#registry(this.current.project.id).get(id);
+		}, this.#pollMs);
 	}
 
 	/** A run the dialog started: stored, read again at once, and polled while live. */
@@ -129,15 +132,15 @@ export class EditorRunState {
 		const kid = target === run.id ? undefined : target;
 		// A poll answer from before the gate's answer must not show it waiting again.
 		this.#poller?.supersede();
-		if (kid) this.#kids.get(kid)?.supersede();
+		if (kid) this.#kids.supersede(kid);
 		const again = async () => {
 			await this.refresh();
-			if (kid) await this.#kids.get(kid)?.refresh();
+			if (kid) await this.#kids.refresh(kid);
 		};
 		try {
 			const d = await this.#registry(run.project.id).answerGate(target, executionID, body);
 			if (!this.#current(run.id)) return null;
-			if (kid) this.children = { ...this.children, [kid]: d };
+			if (kid) this.#kids.set(kid, d);
 			else this.#set(run.project, d);
 			await again();
 			return null;
@@ -151,56 +154,18 @@ export class EditorRunState {
 	}
 
 	/**
-	 * IMM-3229: reads these child runs of the current run (the selected items' runs of the bodies shown) and no others:
-	 * each new one is read at once and polled as the top run is (a tick skipped while a read is in flight, an older
-	 * answer dropped), so a failed first read is tried again; it stops at a final status, or on a 403 or 404 (reading
-	 * again will not help). A failed read says why in `childErrors`. One no longer named stops. Naming the same runs
-	 * again changes nothing.
+	 * IMM-3229: reads these child runs of the current run (the selected items' runs of the bodies shown) and no others
+	 * (ChildRuns.watch); none once the page is gone or no run is shown.
 	 */
 	watch(ids: readonly string[]) {
-		const run = this.current;
-		const want = new Set(this.#disposed || !run ? [] : ids);
-		for (const [id, p] of this.#kids) {
-			if (want.has(id)) continue;
-			p.stop();
-			this.#kids.delete(id);
-		}
-		if (!run) return;
-		const api = this.#registry(run.project.id);
-		for (const id of want) {
-			if (this.#kids.has(id)) continue;
-			const p: Poller = runPoller(
-				() => api.get(id),
-				(d) => {
-					if (this.#kids.get(id) !== p) return;
-					this.children = { ...this.children, [id]: d };
-					this.#childError(id, '');
-					if (isLive(d.status)) p.start();
-					else p.stop();
-				},
-				{
-					intervalMs: this.#pollMs,
-					onError: (e) => {
-						if (this.#kids.get(id) !== p) return;
-						this.#childError(id, workflowRunErrorText(e, 'see'));
-						if (e instanceof ApiError && (e.status === 403 || e.status === 404)) p.stop();
-					}
-				}
-			);
-			this.#kids.set(id, p);
-			p.start();
-			void p.refresh();
-		}
+		this.#kids.watch(this.#disposed || !this.current ? [] : ids);
 	}
 
 	/** Forgets the run and stops reading it (another workflow loaded, or the page left). */
 	reset() {
 		this.#poller?.stop();
 		this.#poller = null;
-		for (const p of this.#kids.values()) p.stop();
-		this.#kids.clear();
-		this.children = {};
-		this.childErrors = {};
+		this.#kids.reset();
 		this.current = null;
 		this.error = '';
 	}
@@ -209,14 +174,6 @@ export class EditorRunState {
 	dispose() {
 		this.#disposed = true;
 		this.reset();
-	}
-
-	#childError(id: string, why: string) {
-		if ((this.childErrors[id] ?? '') === why) return;
-		const next = { ...this.childErrors };
-		if (why) next[id] = why;
-		else delete next[id];
-		this.childErrors = next;
 	}
 
 	#current(id: string) {

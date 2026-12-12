@@ -104,3 +104,17 @@ describe('the run page’s permission mode chip (IMM-3236)', () => {
 		}
 	});
 });
+
+describe('the run page’s graph (IMM-3248)', () => {
+	it('draws the snapshot on the editor graph, and lists the steps when it can’t be drawn', async () => {
+		const step = (id: string, name: string, position: number) => ({ id, name, position, prompt: '', answers: [] });
+		get.mockResolvedValue({ ...base, id: 'top', workflow_name: 'Deliver', snapshot: { ...base.snapshot, steps: [step('a', 'Code', 0)] }, steps: [{ id: 'e1', seq: 0, step_id: 'a', step_name: 'Code', status: 'finished', answer: 'Any', error: '' }] });
+		show('top');
+		expect(await screen.findByTestId('run-graph')).toBeTruthy();
+		cleanup();
+		get.mockResolvedValue({ ...base, id: 'top', workflow_name: 'Deliver', snapshot: { ...base.snapshot, steps: [step('a', 'Code', 0), step('a', 'Again', 1)] }, steps: [] });
+		show('top');
+		expect((await screen.findByTestId('run-steps-fallback')).textContent).toContain('Code');
+		expect(screen.queryByTestId('run-graph')).toBeNull();
+	});
+});
