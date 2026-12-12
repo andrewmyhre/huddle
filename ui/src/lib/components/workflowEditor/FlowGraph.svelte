@@ -35,7 +35,7 @@
 	import ItemStrip from './ItemStrip.svelte';
 	import YieldMark from './YieldMark.svelte';
 	import YieldToggle from './YieldToggle.svelte';
-	import { targetAt, type Box, type Snapshot } from './dropZones';
+	import { clampLabelBottom, targetAt, type Box, type Snapshot } from './dropZones';
 	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import SectionLabel from './SectionLabel.svelte';
@@ -590,7 +590,7 @@
 
 	/** IMM-3277: the sections as a drop would leave them, so the bands (and their labels) show which section it lands in. */
 	const shownSections = $derived(
-		drag?.target && shown !== flow ? settleMove(sections, flow, shown, drag.kind === 'row' ? drag.id : drag.target.kind === 'row' ? placedRow(shown, drag.id) : null, drag.target.kind === 'row' ? drag.target.section : undefined) : sections
+		drag?.target && (shown !== flow || (drag.target.kind === 'row' && drag.target.section !== undefined)) ? settleMove(sections, flow, shown, drag.kind === 'row' ? drag.id : drag.target.kind === 'row' ? placedRow(shown, drag.id) : null, drag.target.kind === 'row' ? drag.target.section : undefined) : sections
 	);
 
 	/** IMM-3259: the sections placed on the rows shown, and each band's top and height as measured (from its boundary line). */
@@ -674,15 +674,35 @@
 		const own = kind === 'row' ? [...list!.querySelectorAll<HTMLElement>('[data-row-id]')].find((r) => r.dataset.rowId === id) : undefined;
 		const outside = (el: Element) => !own?.contains(el);
 		const cards = [...list!.querySelectorAll<HTMLElement>('[data-step-id]')].filter((c) => c.dataset.stepId !== id && outside(c)).map((c) => ({ stepId: c.dataset.stepId!, box: box(c) }));
-		const rows = [...list!.querySelectorAll<HTMLElement>('[data-row-id]')]
-			.filter((r) => outside(r) && (r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id)))
-			.map((r) => {
-				const b = box(r);
-				// IMM-3277: a top-level row a section starts at: its section, and where its label ends.
-				const start = r.dataset.scope ? undefined : labelled.find((x) => x.rowId === r.dataset.rowId);
-				const label = start ? wrap?.querySelector<HTMLElement>(`[data-band-label="${CSS.escape(start.section.key)}"]`) : null;
-				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2, ...(r.dataset.scope ? { scope: r.dataset.scope } : {}), ...(start && label ? { section: start.section.key, labelBottom: box(label).bottom } : {}) };
-			});
+		const all = [...list!.querySelectorAll<HTMLElement>('[data-row-id]')];
+		const top = all.filter((r) => !r.dataset.scope);
+		// IMM-3277: a top-level row a section starts at: its section, where its label ends, and the section above it.
+		const startOf = (r: HTMLElement): Partial<Snapshot['rows'][number]> => {
+			const at = r.dataset.scope ? undefined : labelled.find((x) => x.rowId === r.dataset.rowId);
+			const label = at ? wrap?.querySelector<HTMLElement>(`[data-band-label="${CSS.escape(at.section.key)}"]`) : null;
+			if (!at || !label) return {};
+			const prev = top[top.indexOf(r) - 1];
+			const prevBox = prev ? box(prev) : undefined;
+			const b = box(r);
+			const centre = (b.top + b.bottom) / 2;
+			const above = at.index > 0 ? bandAt(labelled, at.index - 1)?.section.key : undefined;
+			return { section: at.section.key, labelBottom: clampLabelBottom(box(label).bottom, b.top, centre, prevBox ? (prevBox.top + prevBox.bottom) / 2 : undefined), ...(above !== undefined ? { above } : {}) };
+		};
+		const rows: Snapshot['rows'] = [];
+		for (const r of all) {
+			const b = box(r);
+			const centre = (b.top + b.bottom) / 2;
+			const holdsOther = r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id);
+			if (outside(r) && holdsOther) rows.push({ rowId: r.dataset.rowId!, centre, ...(r.dataset.scope ? { scope: r.dataset.scope } : {}), ...startOf(r) });
+			else if (!r.dataset.scope && (r === own || outside(r))) {
+				// The dragged row (or the one holding only the dragged step) is no target itself, but where it starts a section both
+				// sides of its label stay: a drop there goes before the row after it.
+				const at = startOf(r);
+				if (at.section === undefined) continue;
+				const next = all.slice(all.indexOf(r) + 1).find((n) => !n.dataset.scope && !r.contains(n));
+				rows.push({ rowId: next?.dataset.rowId ?? null, centre, ...at });
+			}
+		}
 		const bodies = [...list!.querySelectorAll<HTMLElement>('[data-body]')].filter(outside).map((b) => ({ scope: b.dataset.body!, box: box(b), depth: Number(b.dataset.depth) }));
 		return { cards, rows, bodies, width: base.width };
 	}

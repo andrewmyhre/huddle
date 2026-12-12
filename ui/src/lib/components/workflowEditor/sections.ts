@@ -199,10 +199,10 @@ export function placedRow(after: Flow, stepId: string): string | null {
  * for the unnamed top), else the section of the row above it (the row below, at the very top). Each section then starts
  * at the first row it owns: a section whose first row moved away starts at its next row, and one left with no rows is removed
  * (not handed on to the next section, as when its first step is deleted, which for a section with no rows left comes to the
- * same). A move that does not change the rows' order keeps the owners, unless a `section` is named. Nothing moved: unchanged.
+ * same). A move that does not change the rows' order keeps the owners, unless a `section` is named (a drop at either side of a label names one, so the row can change section where it stands). Nothing moved: unchanged.
  */
 export function settleMove(sections: SectionDraft[], before: Flow, after: Flow, placed: string | null, section?: string): SectionDraft[] {
-	if (sections.length === 0 || before === after) return sections;
+	if (sections.length === 0 || (before === after && section === undefined)) return sections;
 	const bands = bandsOf(before, sections);
 	const ownerOf = (index: number): string | null => {
 		const b = bands.filter((x) => x.index <= index).at(-1);

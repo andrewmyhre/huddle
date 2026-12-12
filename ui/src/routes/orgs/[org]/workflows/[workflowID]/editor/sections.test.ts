@@ -469,6 +469,26 @@ describe('workflow editor page: moving steps between sections (IMM-3277)', () =>
 		}
 	});
 
+	it('drops a section\'s first row into the end of the section above from its own place, and undo restores it', async () => {
+		// Sections A (Plan) and B (Gather, Ship, Check): Gather, B's first row, goes into the gap just above itself.
+		const workflow = { ...flow, sections: [{ id: 'S1', name: 'A', color: 'teal', first_step_id: 'a' }, { id: 'S2', name: 'B', color: 'amber', first_step_id: 'b' }] } as unknown as Workflow;
+		const server = setup(workflow);
+		const rect = layout({ S1: 30, S2: 135 });
+		try {
+			render(Page);
+			await screen.findAllByTestId('section-band');
+			await drag('Gather', 200, { x: 100, y: 120 });
+			await waitFor(() => expect(stored(server)).toEqual([['A', 'teal', 'a'], ['B', 'amber', 'c']]));
+			expect(order(server)).toBe('abcd');
+			await saved();
+			await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+			await waitFor(() => expect(stored(server)).toEqual([['A', 'teal', 'a'], ['B', 'amber', 'b']]));
+			expect(order(server)).toBe('abcd');
+		} finally {
+			rect.mockRestore();
+		}
+	});
+
 	it('moves a section\'s first step away: its next row starts it; and a sole step leaving removes the section, the step staying where it is dropped', async () => {
 		const workflow = { ...flow, sections: [{ id: 'S1', name: 'Gather data', color: 'teal', first_step_id: 'a' }, { id: 'S2', name: 'Consolidate', color: 'amber', first_step_id: 'c' }, { id: 'S3', name: 'Wrap up', color: 'pink', first_step_id: 'd' }] } as unknown as Workflow;
 		const server = setup(workflow);

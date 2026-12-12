@@ -171,6 +171,38 @@ describe('sections follow a drop by position (IMM-3277)', () => {
 		expect(settleMove(list, f, back, placedRow(back, 'c'))).toBe(list);
 	});
 
+	it('moves a step out of a for-each body into a section by its hint, and a for-each row that starts a section up into the one above', () => {
+		const fe = { id: 'row-fe', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Each', body: [{ id: 'row-x', steps: [step('x')] }] } };
+		const g: Flow = { rows: [{ id: 'row-a', steps: [step('a')] }, fe, { id: 'row-c', steps: [step('c')] }, { id: 'row-d', steps: [step('d')] }] };
+		const sections = [sec('one', 'a'), sec('two', 'c')];
+		const out = (hint: string) => {
+			const next = moveStep(g, 'x', { kind: 'row', before: 'row-d', section: hint });
+			return firsts(settleMove(sections, g, next, placedRow(next, 'x'), hint));
+		};
+		// x lands between c and d, in the section named, whichever its place by order.
+		expect(out('two')).toEqual([['one', 'a'], ['two', 'c']]);
+		const above = moveStep(g, 'x', { kind: 'row', before: 'row-c', section: 'one' });
+		expect(firsts(settleMove(sections, g, above, placedRow(above, 'x'), 'one'))).toEqual([['one', 'a'], ['two', 'c']]);
+		const below = moveStep(g, 'x', { kind: 'row', before: 'row-c', section: 'two' });
+		expect(firsts(settleMove(sections, g, below, placedRow(below, 'x'), 'two'))).toEqual([['one', 'a'], ['two', 'x']]);
+		// A for-each that starts "two", dropped back just above itself with "one" as the section: it joins one, and two starts at the next row, c.
+		const starts = [sec('one', 'a'), sec('two', 'row-fe')];
+		const same = moveRow(g, 'row-fe', { kind: 'row', before: 'row-c', section: 'one' });
+		expect(firsts(settleMove(starts, g, same, 'row-fe', 'one'))).toEqual([['one', 'a'], ['two', 'c']]);
+	});
+
+	it('moves a parallel group that starts the flow, and its first row, between sections', () => {
+		const group = { id: 'row-g', mode: 'parallel' as const, steps: [step('p'), step('q')] };
+		const g: Flow = { rows: [group, { id: 'row-b', steps: [step('b')] }, { id: 'row-c', steps: [step('c')] }] };
+		const sections = [sec('one', startKey('row-g')), sec('two', 'c')];
+		// The group (one's first row) goes into "two" below its label: one starts at b, two at the group.
+		const into = moveRow(g, 'row-g', { kind: 'row', before: 'row-c', section: 'two' });
+		expect(firsts(settleMove(sections, g, into, 'row-g', 'two'))).toEqual([['one', 'b'], ['two', 'p']]);
+		// A step taken out of the group to the end of "one" (above two's label) leaves the group where it is.
+		const out = moveStep(g, 'p', { kind: 'row', before: 'row-c', section: 'one' });
+		expect(firsts(settleMove(sections, g, out, placedRow(out, 'p'), 'one'))).toEqual([['one', startKey('row-g')], ['two', 'c']]);
+	});
+
 	it('puts a step dropped at the very top in the unnamed top, or the first section when it starts there', () => {
 		const withInitial = [sec('two', 'c')];
 		const next = moveStep(f, 'd', { kind: 'row', before: 'row-a' });
