@@ -182,6 +182,32 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 		t.Fatalf("copy groups %+v (%v)", cg.Groups, err)
 	}
 
+	// For-each bodies (IMM-3223) are stored with parent_step_id, depth first,
+	// and export back byte for byte.
+	bw, err := imp(bodiesFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := export(bw); got != bodiesFixture {
+		t.Fatalf("bodies export differs:\n%s", got)
+	}
+	bg, err := pgWorkflowStore{pool: pool, Queries: q}.Graph(ctx, orgID, mustUUID(t, bw.ID))
+	if err != nil || len(bg.Steps) != 9 {
+		t.Fatalf("bodies graph: %d steps, %v", len(bg.Steps), err)
+	}
+	bparent := map[string]pgtype.UUID{}
+	bid := map[string]pgtype.UUID{}
+	for _, s := range bg.Steps {
+		bparent[s.Name], bid[s.Name] = s.ParentStepID, s.ID
+	}
+	if bparent["Plan"] != bid["Each issue"] || bparent["Part"] != bid["Each part"] || bparent["Each part"] != bid["Each issue"] || bparent["Split"].Valid || bparent["Call each"].Valid {
+		t.Errorf("parents %v", bparent)
+	}
+	wfs0 := count("workflows")
+	if _, err := imp(strings.Replace(bodiesFixture, "            next: []\n", "            next: wrap_up\n", 1)); err == nil || count("workflows") != wfs0 {
+		t.Errorf("a cross-scope next was imported: %v", err)
+	}
+
 	// A file that breaks a groups or outputs rule is a 400 and writes nothing:
 	// an output from a field its step lacks, and a step in an unknown group.
 	for name, bad := range map[string]string{

@@ -803,20 +803,22 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			expect(gotoMock).not.toHaveBeenCalled();
 		});
 
-		it('stays with the paused message while a for-each has a body, writing nothing (IMM-3224)', async () => {
-			setup();
+		it('saves a step added to a for-each body before leaving, in the body (IMM-3226)', async () => {
+			const { server, hold } = setup();
 			render(Page);
 			await addForEach();
 			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
 			order = [];
+			const release = hold();
 			await fireEvent.click(screen.getByRole('button', { name: 'Add a step to For each Items' }));
 			const n = nav(back);
 			guard()(n);
 			expect(n.cancel).toHaveBeenCalled();
-			const why = await screen.findByText(/For-each bodies can’t be saved yet\. Undo, or move the steps out of “For each Items”, to save\./, { selector: '[role="alert"]' });
-			expect(why.closest('header')).toBeTruthy();
-			expect(order).toEqual([]);
-			expect(gotoMock).not.toHaveBeenCalled();
+			release();
+			await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+			expect(order).toEqual(['step create', 'goto']);
+			const fe = server.state().steps.find((s) => s.kind === 'for_each')!;
+			expect(server.state().steps.find((s) => s.name === 'New step')).toMatchObject({ parent_step_id: fe.id });
 		});
 
 		it('asks to leave anyway when saving is paused: yes goes without saving (IMM-3191)', async () => {
@@ -949,6 +951,213 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 			await screen.findByRole('heading', { level: 1, name: 'Fix one issue' });
 			expect((await screen.findByRole('link', { name: 'Back' })).getAttribute('href')).toBe(`/orgs/acme/workflows/${parentID}/editor`);
 		});
+	});
+});
+
+describe('workflow editor page: Workflow step inputs (IMM-3227)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** Find issues, then a Workflow step calling Fix one issue with nothing mapped, on the fake server. */
+	function setup() {
+		const server = workflowStepsServer(
+			[step('a', 'Find issues', 0, { prompt: 'Find them' }), step('w', 'Call', 1, { kind: 'sub_workflow', call_workflow_id: W, input_map: {} } as Partial<WorkflowStep>)],
+			[link('l1', 'a', 'w')],
+			[],
+			{ workflows: [W] }
+		);
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? server.steps : childSteps));
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue({ get: vi.fn(async (id: string) => [flow, fix].find((w) => w.id === id) ?? Promise.reject(new ApiError(404, 'GET'))), list: vi.fn(async () => [flow, fix]) } as unknown as WorkflowsRegistry);
+		return server;
+	}
+
+	const card = () => screen.getByTestId('workflow-step-card');
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const mapped = (server: ReturnType<typeof setup>) => server.state().steps.find((s) => s.id === 'w')!.input_map;
+
+	it('maps an input on the card, saves it as a PATCH with undo and redo, and reloads it; a save with no edit writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const value = await screen.findByRole('button', { name: /^Value of issue:/ });
+		expect(within(card()).getByTestId('call-warnings').textContent).toBe('step "Call" does not map the required input "issue" of "Fix one issue"');
+		await fireEvent.click(value);
+		const box = card().querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: 'From {{steps.find_issues.answer}}' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'From {{steps.find_issues.answer}}' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(server.calls).toEqual([['patch', 'w', { input_map: { issue: 'From {{steps.find_issues.answer}}' } }]]);
+		expect(within(card()).queryByTestId('call-warnings')).toBeNull();
+		// The chip reads an earlier step's value.
+		const chip = within(card()).getByRole('button', { name: /^Value of issue:/ }).querySelector('.chip') as HTMLElement;
+		expect(chip.dataset.kind).toBe('step');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(mapped(server)).toEqual({}));
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'From {{steps.find_issues.answer}}' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		unmount();
+
+		// Reloaded: the value is there, and a save with no edit writes nothing.
+		const writes = server.calls.length;
+		render(Page);
+		const back = await screen.findByRole('button', { name: /^Value of issue:/ });
+		expect(back.textContent).toBe('From {{steps.find_issues.answer}}');
+		expect(screen.queryByRole('note')).toBeNull();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('removes a leftover key, saving the whole new map', async () => {
+		const server = setup();
+		await server.steps.patch('w', { input_map: { issue: 'x', old: 'y' } });
+		const writes = server.calls.length;
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Remove the mapping of old, no longer an input' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'x' }));
+		expect(server.calls.slice(writes)).toEqual([['patch', 'w', { input_map: { issue: 'x' } }]]);
+	});
+
+	it('pauses saving on a value the server would refuse, saying which input', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: /^Value of issue:/ }));
+		const box = card().querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: 'Hi {{name' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('The input issue of “Call” has a {{ that is never closed'));
+		expect(server.calls).toEqual([]);
+	});
+});
+
+describe('workflow editor page: a Workflow step’s Change and New workflow… (IMM-3227)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const T = '00000000-0000-4000-8000-00000000cccc';
+	const NEW = '00000000-0000-4000-8000-00000000bbbb';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const triage = { id: T, organization_id: acme.id, name: 'Triage', inputs: [{ name: 'item', label: 'Item', required: true, description: '' }] } as unknown as Workflow;
+	const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+	const gotoMock = vi.mocked(goto);
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** A Workflow step `w` called Call, at the top level after Find issues, or in a for-each body; PATCHes can be made to fail. */
+	function setup(call: string | null, inputMap: Record<string, string>, inBody: boolean) {
+		const w = step('w', 'Call', 2, { kind: 'sub_workflow', call_workflow_id: call, input_map: inputMap, ...(inBody ? { parent_step_id: 'fe' } : {}) } as Partial<WorkflowStep>);
+		const server = inBody
+			? workflowStepsServer(
+					[step('find', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>), step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: null, input_map: {} } as Partial<WorkflowStep>), w],
+					[link('l1', 'find', 'fe')],
+					[],
+					{ workflows: [W, T, NEW] }
+				)
+			: workflowStepsServer([step('a', 'Find issues', 0, { prompt: 'Find them' }), w], [link('l1', 'a', 'w')], [], { workflows: [W, T, NEW] });
+		const failing = { patch: 0 };
+		const steps = {
+			...server.steps,
+			patch: (async (...a: Parameters<typeof server.steps.patch>) => {
+				if (failing.patch > 0) {
+					failing.patch--;
+					throw new ApiError(500, 'PATCH');
+				}
+				return server.steps.patch(...a);
+			}) as typeof server.steps.patch
+		} as WorkflowStepsRegistry;
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? steps : childSteps));
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		const all = [flow, fix, triage];
+		const workflows = {
+			get: vi.fn(async (id: string) => all.find((x) => x.id === id) ?? Promise.reject(new ApiError(404, 'GET'))),
+			list: vi.fn(async () => all),
+			create: vi.fn(async (body: { name: string }) => ({ id: NEW, organization_id: acme.id, name: body.name, inputs: [] }) as unknown as Workflow)
+		};
+		registryMock.mockReturnValue(workflows as unknown as WorkflowsRegistry);
+		return { server, workflows, failing };
+	}
+
+	const card = () => screen.getByTestId('workflow-step-card');
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const call = (server: ReturnType<typeof setup>['server']) => {
+		const s = server.state().steps.find((x) => x.id === 'w')!;
+		return { call_workflow_id: s.call_workflow_id, input_map: s.input_map };
+	};
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('keeps the map through Change and a new pick, and undo and redo restore both the workflow and the map', async () => {
+		const { server } = setup(W, { issue: 'x' }, true);
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'Change' }));
+		await fireEvent.click(await within(card()).findByRole('button', { name: 'Triage' }));
+		// The kept key Triage does not declare is a leftover; the item is added for the body.
+		expect(await within(card()).findByRole('button', { name: 'Remove the mapping of issue, no longer an input' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await waitFor(() => expect(call(server)).toEqual({ call_workflow_id: T, input_map: { item: '{{item}}', issue: 'x' } }));
+		await saved();
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(call(server)).toEqual({ call_workflow_id: W, input_map: { issue: 'x' } }));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(call(server)).toEqual({ call_workflow_id: T, input_map: { item: '{{item}}', issue: 'x' } }));
+		await saved();
+	});
+
+	it('New workflow… outside a body names it after the workflow and the step, adds no input, and opens it with ?parent=', async () => {
+		const { server, workflows } = setup(null, {}, false);
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'New workflow…' }));
+		await waitFor(() => expect(gotoMock).toHaveBeenCalledWith(`/orgs/acme/workflows/${NEW}/editor?parent=${flow.id}`));
+		expect(workflows.create).toHaveBeenCalledWith({ name: `${flow.name} · Call` });
+		expect(call(server)).toEqual({ call_workflow_id: NEW, input_map: {} });
+	});
+
+	it('New workflow… in a body adds the item input and maps it, keeping the map Change kept', async () => {
+		const { server, workflows } = setup(null, { note: 'y' }, true);
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'New workflow…' }));
+		await waitFor(() => expect(gotoMock).toHaveBeenCalledWith(`/orgs/acme/workflows/${NEW}/editor?parent=${flow.id}`));
+		expect(workflows.create).toHaveBeenCalledWith({ name: `${flow.name} · Call`, inputs: [{ name: 'item', label: 'Item', required: true }] });
+		expect(call(server)).toEqual({ call_workflow_id: NEW, input_map: { item: '{{item}}', note: 'y' } });
+	});
+
+	it('says the new workflow was made when its link cannot be saved yet, and does not open it', async () => {
+		const { workflows, failing } = setup(null, {}, false);
+		const made = workflows.create.getMockImplementation()!;
+		workflows.create.mockImplementation(async (body) => {
+			// The second save, pointing the step at the new workflow, fails: at once and when tried again (IMM-3201).
+			failing.patch = 2;
+			return made(body);
+		});
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'New workflow…' }));
+		const alert = await within(card()).findByRole('alert');
+		expect(alert.textContent).toContain('The server refused that (500). Please try again.');
+		expect(alert.textContent).toContain(`${flow.name} · Call was created; its link will save when the editor can save.`);
+		expect(gotoMock).not.toHaveBeenCalled();
 	});
 });
 
@@ -1781,7 +1990,8 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
 		const forEach = (call: string | null) =>
 			step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: call, input_map: call ? { item: '{{item}}' } : {} } as Partial<WorkflowStep>);
-		const paused = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('For-each bodies can’t be saved yet.'));
+		/** IMM-3226: every link on the server as [from, to]. */
+		const linkPairs = (server: ReturnType<typeof setup>) => server.state().links.map((l) => [l.from_step_id, l.to_step_id]);
 		const titles = () => [...document.querySelectorAll('[data-step-id]')].map((c) => c.querySelector('[aria-label^="Edit title: "]')?.getAttribute('aria-label')?.slice('Edit title: '.length));
 
 		it('undo of a deleted body step that was saved at the top level re-creates it with its hidden settings', async () => {
@@ -1804,51 +2014,72 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			try {
 				render(Page);
 				await toolbar();
-				// 1. Plan dragged into the empty body: saving pauses.
+				// 1. Plan dragged into the empty body: IMM-3226 saves the move as a parent_step_id PATCH.
 				await fireEvent.pointerDown(await screen.findByRole('button', { name: 'Drag Plan to group or move it' }), { clientX: 300, clientY: 790, pointerType: 'mouse', button: 0 });
 				await fireEvent.pointerMove(window, { clientX: 300, clientY: 600, pointerType: 'mouse' });
 				await fireEvent.pointerUp(window, { clientX: 300, clientY: 600, pointerType: 'mouse' });
 				// The click that ends the drag, which the graph swallows.
 				await fireEvent.click(document.body);
 				expect(within(screen.getByTestId('foreach-body-flow')).getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
-				await paused();
-				expect(server.calls).toEqual([]);
-				// 2. Deleted: the body is empty again, so the save goes through and deletes Plan.
+				await waitFor(() => expect(server.state().steps.find((s) => s.id === 's')).toMatchObject({ parent_step_id: 'fe' }));
+				await saved();
+				// The for-each's link to Plan is cut first: a link never crosses scopes.
+				expect(linkPairs(server)).toEqual([['find', 'fe']]);
+				// 2. Deleted from the body: the save deletes Plan.
 				await fireEvent.click(screen.getByRole('button', { name: 'Delete Plan' }));
 				await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Find', 'For each Items']));
 				await saved();
-				// 3. Undo: Plan is back in the body, paused again.
-				await fireEvent.click(button('Undo'));
-				await paused();
-				// 4. Undo again: Plan is back at the top level, re-created with the settings the editor does not show.
+				// 3. Undo: Plan is back in the body, re-created there with the settings the editor does not show.
 				await fireEvent.click(button('Undo'));
 				await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Find', 'For each Items', 'Plan']));
 				await saved();
 				const create = server.calls.filter((c) => c[0] === 'create').at(-1)!;
-				expect(create[1]).toMatchObject({ name: 'Plan', prompt: 'Think', skill: 'review', profile: 'big', memory_limit: '2Gi', cpu_limit: '1' });
-				const back = server.state().steps.find((s) => s.name === 'Plan')!;
-				expect(back).toMatchObject({ skill: 'review', profile: 'big', memory_limit: '2Gi', cpu_limit: '1' });
-				expect(back.answers!.map((a) => [a.label, a.condition])).toEqual([['Approved', 'When the plan holds']]);
+				expect(create[1]).toMatchObject({ name: 'Plan', prompt: 'Think', skill: 'review', profile: 'big', memory_limit: '2Gi', cpu_limit: '1', parent_step_id: 'fe' });
+				const plan = () => server.state().steps.find((s) => s.name === 'Plan')!;
+				expect(plan()).toMatchObject({ parent_step_id: 'fe', skill: 'review', profile: 'big', memory_limit: '2Gi', cpu_limit: '1' });
+				expect(plan().answers!.map((a) => [a.label, a.condition])).toEqual([['Approved', 'When the plan holds']]);
+				// 4. Undo again: Plan moves back out to the top level, after the for-each, its id kept.
+				const id = plan().id;
+				await fireEvent.click(button('Undo'));
+				await waitFor(() => expect(plan()).toMatchObject({ id, parent_step_id: null }));
+				await saved();
+				expect(linkPairs(server)).toEqual([['find', 'fe'], ['fe', id]]);
+				// 5. Redo: in the body again.
+				await fireEvent.click(button('Redo'));
+				await waitFor(() => expect(plan()).toMatchObject({ id, parent_step_id: 'fe' }));
+				await saved();
+				expect(linkPairs(server)).toEqual([['find', 'fe']]);
 			} finally {
 				rect.mockRestore();
 			}
 		});
 
-		it('converting the call form, then undoing, writes nothing and keeps call_workflow_id', async () => {
+		it('converting the call form saves the body (ADR 0006 3.6), and undoing saves the call form again (IMM-3226)', async () => {
 			const server = setup([step('find', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>), forEach(W)], [link('l1', 'find', 'fe')]);
 			render(Page);
 			await toolbar();
 			await fireEvent.click(await screen.findByRole('button', { name: 'Add a step to For each Items' }));
-			// The call became the body's Workflow step, beside the new step: saving pauses.
+			// The call became the body's Workflow step, beside the new step: the call step is made at the top level, the
+			// for-each's call cleared, the new step made in its body, then the call step moved in.
 			expect(within(screen.getByTestId('foreach-body-flow')).getByRole('button', { name: 'Delete Workflow step' })).toBeTruthy();
-			await paused();
-			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps).toHaveLength(4));
 			await saved();
+			expect(server.calls.map((c) => c[0])).toEqual(['create', 'patch', 'create', 'patch', 'link']);
+			expect(server.calls[1]).toEqual(['patch', 'fe', { call_workflow_id: null, input_map: {} }]);
+			const call = server.state().steps.find((s) => s.kind === 'sub_workflow')!;
+			expect(call).toMatchObject({ name: 'Workflow step', parent_step_id: 'fe', call_workflow_id: W, input_map: { item: '{{item}}' } });
+			expect(server.state().steps.find((s) => s.name === 'New step')).toMatchObject({ parent_step_id: 'fe' });
+			expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: null, input_map: {} });
+			// Undo: the body steps go, then the for-each calls the workflow again.
+			server.calls.length = 0;
+			await fireEvent.click(button('Undo'));
+			await waitFor(() => expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { item: '{{item}}' } }));
+			await saved();
+			expect(server.calls.map((c) => c[0])).toEqual(['remove', 'remove', 'patch']);
+			expect(server.state().steps.map((s) => s.id)).toEqual(['find', 'fe']);
 			// IMM-3225: the loaded call form is the body's one Workflow step again, drawn as the call card.
 			expect(within(screen.getByTestId('foreach-body-flow')).getByTestId('call-card')).toBeTruthy();
 			expect(within(screen.getByTestId('foreach-body-flow')).queryAllByTestId('workflow-step-card')).toHaveLength(0);
-			expect(server.calls).toEqual([]);
-			expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { item: '{{item}}' } });
 		});
 
 		it('a loaded call form keeps Change: another workflow saves as the for-each’s call_workflow_id, and undo brings the first back (IMM-3225)', async () => {
@@ -1878,15 +2109,16 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			expect(button('Undo').disabled).toBe(true);
 		});
 
-		it('opens a saved body read-only, drawn, until IMM-3226 saves bodies (IMM-3225 review)', async () => {
+		it('opens a saved body editable, and a rename there saves (IMM-3226)', async () => {
 			const server = setup([step('find', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>), forEach(null), step('b', 'Read it', 2, { parent_step_id: 'fe' } as Partial<WorkflowStep>)], [link('l1', 'find', 'fe')]);
 			render(Page);
-			const note = await screen.findByRole('note');
-			expect(note.textContent).toContain('Bodies and Workflow steps can be edited here once IMM-3226 lands; use the classic editor meanwhile.');
-			expect(within(screen.getByTestId('foreach-body-flow')).getByText('Read it')).toBeTruthy();
-			expect(screen.queryByRole('button', { name: 'Edit title: Read it' })).toBeNull();
-			expect(screen.queryByRole('button', { name: 'Delete Read it' })).toBeNull();
-			expect(server.calls).toEqual([]);
+			await toolbar();
+			expect(screen.queryByRole('note')).toBeNull();
+			expect(within(screen.getByTestId('foreach-body-flow')).getByRole('button', { name: 'Edit title: Read it' })).toBeTruthy();
+			await retitle('Read it', 'Read them');
+			await waitFor(() => expect(server.state().steps.find((s) => s.id === 'b')).toMatchObject({ name: 'Read them', parent_step_id: 'fe' }));
+			await saved();
+			expect(server.calls).toEqual([['patch', 'b', { name: 'Read them' }]]);
 		});
 
 		it('each edit inside a body is its own undo entry', async () => {
@@ -2295,9 +2527,9 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		vi.mocked(listProjects).mockResolvedValue([research, ops, elsewhere]);
 	});
 
-	/** Plan on the fake server, with the workflow's one required input; its runs are Research's. */
-	function setup() {
-		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], [], [], { workflow: declared });
+	/** Plan on the fake server (or the steps given), with the workflow's one required input; its runs are Research's. */
+	function setup(steps: WorkflowStep[] = [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], links: WorkflowStepLink[] = []) {
+		const server = workflowStepsServer(steps, links, [], { workflow: declared });
 		stepsMock.mockReturnValue(server.steps);
 		linksMock.mockReturnValue(server.links);
 		groupsMock.mockReturnValue(server.groups);
@@ -2474,6 +2706,24 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		await startRun();
 		const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
 		expect(alert.textContent).toContain('unreachable:a: no link reaches Plan');
+		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
+	});
+
+	it('says a workflow with a for-each body cannot run yet, in the server’s words (IMM-3226)', async () => {
+		const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+		const server = setup(
+			[
+				step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [items] } as Partial<WorkflowStep>),
+				step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.plan.output.items', concurrency: 1, call_workflow_id: null, input_map: {} } as Partial<WorkflowStep>),
+				step('b', 'Do', 2, { prompt: 'Do {{item}}', parent_step_id: 'fe' } as Partial<WorkflowStep>)
+			],
+			[link('l1', 'a', 'fe')]
+		);
+		render(Page);
+		await startRun();
+		const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
+		expect(alert.textContent).toContain('for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)');
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toHaveLength(1);
 		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
 	});
 

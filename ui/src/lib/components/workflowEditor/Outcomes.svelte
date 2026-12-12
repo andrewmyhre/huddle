@@ -27,7 +27,8 @@
 		onforeach,
 		readonly = false,
 		mode = 'outcomes',
-		reserved
+		reserved,
+		keepOne = true
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
@@ -41,13 +42,15 @@
 		mode?: 'outcomes' | 'answers' | 'fields';
 		/** IMM-3230: why a field may not take a name, shown under it, or ''. */
 		reserved?: (label: string, id: string) => string;
+		/** IMM-3227: in answers mode, whether the last answer stays (a gate's); a Workflow step may have none. */
+		keepOne?: boolean;
 	} = $props();
 
 	/** IMM-3230: what an outcome is called here. */
 	const noun = $derived(mode === 'answers' ? 'answer' : 'outcome');
 	const Noun = $derived(mode === 'answers' ? 'Answer' : 'Outcome');
 	/** IMM-3230: a gate keeps at least one answer, so its last has no remove. */
-	const removable = $derived(mode !== 'answers' || outcomes.filter((o) => o.label !== null).length > 1);
+	const removable = $derived(mode !== 'answers' || !keepOne || outcomes.filter((o) => o.label !== null).length > 1);
 	/** IMM-3230: the reason the field name being edited is refused, shown under it. */
 	let refused = $state('');
 

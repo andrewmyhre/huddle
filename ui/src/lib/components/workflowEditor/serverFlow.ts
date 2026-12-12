@@ -5,6 +5,7 @@ import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLin
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
+import { inputMapProblem } from './inputMap';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -103,13 +104,6 @@ export const callKey = (rowId: string) => `${rowId}:call`;
 
 /** IMM-3225: why a workflow whose top level the editor can't draw is read-only, as the page has always said. */
 export const TOP_REASON = "This workflow has parts the new editor can't show yet.";
-
-/**
- * IMM-3225: why a workflow with a saved for-each body or Workflow step (sub_workflow) is read-only until IMM-3226 saves
- * them: it is drawn, but a save can't write them yet, and nothing is lost while it can't be edited. A call form is
- * neither, and stays editable.
- */
-export const BODY_REASON = 'Bodies and Workflow steps can be edited here once IMM-3226 lands; use the classic editor meanwhile.';
 
 /**
  * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
@@ -528,11 +522,9 @@ export function fromServer(
 	const top = load(null, []);
 	// A step under a parent that is not a for-each of this workflow, or under its own body, is never reached.
 	if (placed.size !== steps.length) reason("Some steps are in a for-each body the new editor can't find.");
-	// IMM-3225: drawn as loaded, but read-only while it has a saved body or Workflow step (BODY_REASON).
+	// IMM-3226: saved bodies and Workflow steps are editable: planSave writes them.
 	const drawn = top !== null && reasons.length === 0;
-	const waiting = steps.some((s) => parentOf(s) !== null || kindOf(s) === 'sub_workflow');
-	if (drawn && waiting) reason(BODY_REASON);
-	const editable = drawn && !waiting;
+	const editable = drawn;
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	const resumed: string[] = [];
 	const node = (s: WorkflowStep): StepNode => {
@@ -640,24 +632,14 @@ export function fromServer(
 export function markSaved(flow: Flow, ids: Ids): Flow {
 	const now = (o: Outcome) => !o.saved && o.label !== null && ids.answers.has(o.id);
 	if (!flowSteps(flow).some((s) => s.outcomes.some(now))) return flow;
-	return {
-		rows: flow.rows.map((r) => ({ ...r, steps: r.steps.map((s) => (s.outcomes.some(now) ? { ...s, outcomes: s.outcomes.map((o) => (now(o) ? { ...o, saved: true } : o)) } : s)) }))
-	};
-}
-
-/**
- * IMM-3224: why the flow can't be saved yet, or null. For-each bodies and Workflow steps are built in the editor, but
- * saving them (parent_step_id, sub_workflow rows, the call-form conversion) comes with IMM-3226; until then nothing
- * saves while the flow holds one, so no half of a body reaches the server. The call form saves as before.
- */
-export function notYetSaved(flow: Flow): string | null {
-	// IMM-3225: a call-form body as loaded saves as the call form, as before.
-	flow = asCallForm(flow);
-	const fe = allRows(flow.rows).find((r) => r.forEach && bodyOf(r.forEach).length > 0)?.forEach;
-	if (fe) return `For-each bodies can’t be saved yet. Undo, or move the steps out of “${fe.name}”, to save.`;
-	const step = flowSteps(flow).find(isWorkflowStep);
-	if (step) return `Workflow steps can’t be saved yet. Undo, or remove “${step.title.trim() || UNTITLED}”, to save.`;
-	return null;
+	// IMM-3226: in every body too, at any depth.
+	const mark = (rows: Row[]): Row[] =>
+		rows.map((r) => ({
+			...r,
+			steps: r.steps.map((s) => (s.outcomes.some(now) ? { ...s, outcomes: s.outcomes.map((o) => (now(o) ? { ...o, saved: true } : o)) } : s)),
+			...(r.forEach?.body ? { forEach: { ...r.forEach, body: mark(r.forEach.body) } } : {})
+		}));
+	return { rows: mark(flow.rows) };
 }
 
 /**
@@ -681,7 +663,8 @@ export function asCallForm(flow: Flow): Flow {
 /**
  * IMM-3225: a for-each row as the graph draws it. A call form loaded as its one-step body (`callKey`) reads as the call
  * form, as on main, so ForEachBody shows its call card with Change. `pick` writes a pick from there back: a new
- * workflow into that one call step, and Change (no workflow) to an empty body, ready for the picker or steps.
+ * workflow into that one call step, and Change (no workflow) to an empty body, ready for the picker or steps. IMM-3227:
+ * Change keeps the mapping, so the next pick keeps it too.
  */
 export function callFormView(row: Row & { forEach: ForEach }): { forEach: ForEach; pick: (next: ForEach) => ForEach } {
 	const fe = row.forEach;
@@ -693,7 +676,7 @@ export function callFormView(row: Row & { forEach: ForEach }): { forEach: ForEac
 		forEach: folded,
 		pick: (next) =>
 			next.workflowId === null
-				? { ...next, inputMap: {}, body: [] }
+				? { ...next, body: [] }
 				: { ...next, workflowId: null, inputMap: {}, body: [{ ...callRow, steps: [{ ...callRow.steps[0], callWorkflowId: next.workflowId, inputMap: { ...next.inputMap } }] }] }
 	};
 }
@@ -804,7 +787,7 @@ type Patch = {
  * `link` with `add` adds one more target to the step's Any (a parallel split); without, it replaces Any's links. With
  * `answer` (a named outcome's id) it is that answer's output instead, and `to` null is End (IMM-3194). A
  * `group` creates a group row's server group, `member` puts a step in a row's group (null: in none), and `ungroup`
- * removes a group, its steps staying in no group (IMM-3190).
+ * removes a group, its steps staying in no group (IMM-3190). `parent` moves a step to another scope (IMM-3226).
  */
 export type Op =
 	| { op: 'remove'; serverId: string }
@@ -815,6 +798,8 @@ export type Op =
 			fieldNames: [string, string][];
 			/** IMM-3230: an approval gate is created with its answers: the outcome each is, in order. */
 			answerKeys?: string[];
+			/** IMM-3226: the for-each (by row id) whose body it is created in; unset is the top level. */
+			parent?: string;
 	  }
 	| Patch
 	| { op: 'move'; stepId: string; position: number }
@@ -822,7 +807,12 @@ export type Op =
 	| { op: 'unlink'; linkId: string }
 	| { op: 'group'; rowId: string; label: string }
 	| { op: 'ungroup'; groupId: string }
-	| { op: 'member'; stepId: string; rowId: string | null };
+	| { op: 'member'; stepId: string; rowId: string | null }
+	/**
+	 * IMM-3226: a move to another scope, a `parent_step_id` PATCH: into the body of a for-each (by row id), or the top
+	 * level (null). With `ungroup` it leaves its group in the same PATCH, as the server needs for a group's member.
+	 */
+	| { op: 'parent'; stepId: string; parent: string | null; ungroup?: true };
 
 export type Plan = { ops: Op[] } | { problem: string };
 
@@ -930,14 +920,38 @@ const sameMap = (a: Record<string, string>, b: Record<string, string>) => {
 	return norm(a) === norm(b);
 };
 
-/** One thing the server holds as a step, in row order (IMM-3191): a step, or a for-each container keyed by its row id. */
+/**
+ * One thing the server holds as a step, in row order (IMM-3191): a step, or a for-each container keyed by its row id.
+ * IMM-3226: depth first, each for-each's body right after it.
+ */
 type Unit = { id: string; title: string; step?: StepNode; row?: Row };
+
+/** IMM-3226: a flow's units at every depth, depth first, as the server's positions run. */
+const unitsOf = (rows: Row[]): Unit[] =>
+	rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }, ...unitsOf(bodyOf(r.forEach))] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
+
+/**
+ * IMM-3226: by each for-each's row id, the steps it may read a list from, as a load reads them (rowsOf's `outer`): the
+ * steps of the rows before it in its scope, and those an outer scope shows before the for-each holding that scope.
+ * A step in another for-each's body is never one.
+ */
+function visibleTo(rows: Row[], outer: string[] = [], out = new Map<string, Set<string>>()): Map<string, Set<string>> {
+	const before = [...outer];
+	for (const r of rows) {
+		if (r.forEach) {
+			out.set(r.id, new Set(before));
+			visibleTo(bodyOf(r.forEach), before, out);
+		} else before.push(...r.steps.map((s) => s.id));
+	}
+	return out;
+}
 
 /**
  * What a for-each saves as (IMM-3191), or a problem in the person's words. `units` is the row order and `names` each
- * field id's name as this plan saves it (filled for the steps before it).
+ * field id's name as this plan saves it (filled for the steps before it). IMM-3226: `visible` are the steps it may
+ * read its list from (visibleTo).
  */
-function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, string>): { list_path: string } | { problem: string } {
+function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, string>, visible: Set<string>): { list_path: string } | { problem: string } {
 	const source = forEachSource(flow, row);
 	if (!source) return { problem: `“${row.forEach!.name}” has lost its list. Remove it to save.` };
 	// IMM-3191: a named outcome's list is missing at run time whenever another outcome is chosen.
@@ -945,6 +959,8 @@ function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, strin
 	if (warning) return { problem: `${warning} Remove “${row.forEach!.name}” to save.` };
 	const at = units.findIndex((u) => u.id === row.id);
 	if (units.findIndex((u) => u.id === source.step.id) > at) return { problem: `“${row.forEach!.name}” must come after “${source.step.title.trim()}”, whose list it runs over. Move it back to save.` };
+	// IMM-3226: a step in another body runs in that body's own item runs, out of this for-each's sight.
+	if (!visible.has(source.step.id)) return { problem: `“${row.forEach!.name}” can’t read the list of “${source.step.title.trim()}”, which is in another for-each’s body. Move one of them to save.` };
 	const title = source.step.title.trim();
 	const slug = slugOf(title);
 	if (slug === '') return { problem: `Give “${title}” a name with a letter or a digit: a for-each reads its list by that name.` };
@@ -998,6 +1014,8 @@ interface Item {
 	kind: 'step' | 'join' | 'start' | 'forEach';
 	node?: StepNode;
 	row: Row;
+	/** IMM-3226: the for-each (by row id) whose body it is in, null at the top level. */
+	scope: string | null;
 }
 
 // IMM-3194: a Repeat is no server group, however many steps it holds.
@@ -1006,19 +1024,30 @@ const isParallel = (r: Row) => isGroup(r) && modeOf(r) === 'parallel';
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').trimEnd();
 
 /**
- * The writes that make the server hold the flow: removes, field changes,
- * creates, groups, moves, then links, in that order (a removed step frees its
- * name before another takes it, and a create appends, so moves come after). Or
- * a problem to show instead, when the flow cannot be saved as it is.
+ * The writes that make the server hold the flow, or a problem to show instead, when the flow cannot be saved as it is.
+ * In order: removes free a name before another takes it, and a create appends, so moves come after.
  * IMM-3201: `restore` holds, by editor id, the server records of deleted steps brought back by undo: a step created
  * with one takes back its hidden settings (skill, profile, limits, answer conditions).
+ *
+ * IMM-3226 (ADR 0006 3.1, 3.2, 3.6): every scope, the top level and each for-each's body at any depth. Positions are
+ * global and written depth first, each body right after its for-each; each scope's links are planned on their own. The
+ * order keeps every write one the server takes:
+ * 1. links that a move to another scope would cut are removed first (the server drops them anyway; no link is ever
+ *    written across scopes);
+ * 2. a kept step whose for-each is removed moves to the top level first, so the remove's cascade does not take it;
+ * 3. removes (only the outermost of a removed body: the server cascades the rest), ungroups, then patches: a
+ *    call-form for-each loses its call here, before its body is made (the conversion);
+ * 4. creates, depth first, so a for-each exists before its body's steps are created in it;
+ * 5. moves to another scope (`parent`), shallowest final place first, so no step ever goes under its own body; a
+ *    step in a group leaves it in the same PATCH, and membership is set again after;
+ * 6. a for-each that had body steps gets its call (the call form again) only once they are gone;
+ * 7. groups and membership (leaving first), positions, then the links of every scope.
+ * `yield` (ADR 0006 3.5) is kept in the flow but not sent: the steps API has no field for it yet (IMM-3222).
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<string, WorkflowStep>): Plan {
-	const unsaved = notYetSaved(flow);
-	if (unsaved) return { problem: unsaved };
-	// IMM-3225: a call-form body as loaded saves as the call form, unchanged.
+	// IMM-3225: a call-form body as loaded saves as the call form, unchanged; IMM-3226: so does one cut back to its call step.
 	flow = asCallForm(flow);
-	const order: Unit[] = flow.rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
+	const order: Unit[] = unitsOf(flow.rows);
 	const seen = new Map<string, string>();
 	for (const s of order) {
 		const name = s.title.trim();
@@ -1027,15 +1056,25 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		if (seen.has(key)) return { problem: `Two steps are called “${name}”. Rename one to save.` };
 		seen.set(key, name);
 	}
+	// IMM-3226: each scope's rows, by the for-each row id whose body they are (null: the top level).
+	const scopes: { scope: string | null; rows: Row[] }[] = [];
+	const collect = (rows: Row[], scope: string | null) => {
+		scopes.push({ scope, rows });
+		for (const r of rows) if (r.forEach) collect(bodyOf(r.forEach), r.id);
+	};
+	collect(flow.rows, null);
+	const everyRow = allRows(flow.rows);
 	// IMM-3190: the row before a parallel group links to every one of its steps, and an output holds at most 10 links.
-	if (flow.rows.some((r) => isParallel(r) && r.steps.length > MAX_BRANCHES)) return { problem: `A parallel group runs at most ${MAX_BRANCHES} steps. Move one out to save.` };
+	if (everyRow.some((r) => isParallel(r) && r.steps.length > MAX_BRANCHES)) return { problem: `A parallel group runs at most ${MAX_BRANCHES} steps. Move one out to save.` };
 	// IMM-3190: one pass opens a branch per step of each parallel group (the first row's from its start split) besides
-	// the run's root, and a run holds at most 100.
-	const branches = flow.rows.filter(isParallel).reduce((n, r) => n + r.steps.length, 0);
-	if (1 + branches > MAX_RUN_BRANCHES)
-		return { problem: `A run has room for at most ${MAX_RUN_BRANCHES - 1} parallel steps in all, and these groups have ${branches}. Move some out of a parallel group to save.` };
+	// the run's root, and a run holds at most 100. IMM-3226: a body runs as a run of its own per item, so per scope.
+	for (const { rows } of scopes) {
+		const branches = rows.filter(isParallel).reduce((n, r) => n + r.steps.length, 0);
+		if (1 + branches > MAX_RUN_BRANCHES)
+			return { problem: `A run has room for at most ${MAX_RUN_BRANCHES - 1} parallel steps in all, and these groups have ${branches}. Move some out of a parallel group to save.` };
+	}
 	// IMM-3194: a Repeat needs an outcome of its last step to stop on.
-	for (const r of flow.rows.filter((r) => r.repeat)) {
+	for (const r of everyRow.filter((r) => r.repeat)) {
 		if (untilOf(r)) continue;
 		const last = repeatLast(r);
 		const title = last?.title.trim() || UNTITLED;
@@ -1052,7 +1091,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const savedGroups = saved.groups ?? [];
 	const groupIds = new Set([...savedGroups.map((g) => g.id), ...saved.steps.flatMap((s) => (s.group_id ? [s.group_id] : []))]);
 	const rowGroup = new Map<string, string>();
-	for (const r of flow.rows.filter(isGroup)) {
+	for (const r of everyRow.filter(isGroup)) {
 		const g = ids.groups.get(r.id);
 		if (g && groupIds.has(g) && ![...rowGroup.values()].includes(g)) rowGroup.set(r.id, g);
 	}
@@ -1062,7 +1101,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const labels = new Set(savedGroups.map((g) => g.label.toLowerCase()));
 	const labelOf = new Map<string, string>();
 	const newGroups: Op[] = [];
-	for (const r of flow.rows.filter(isGroup)) {
+	for (const r of everyRow.filter(isGroup)) {
 		const g = rowGroup.get(r.id);
 		if (g) {
 			labelOf.set(r.id, savedGroups.find((x) => x.id === g)?.label ?? 'Group');
@@ -1077,24 +1116,25 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	}
 
 	// Every step the server holds, in order: a parallel group's members, then its join (and its start before them when
-	// it is the first row); a for-each row is one for_each step at its place (IMM-3190).
+	// it is the first row of its scope); a for-each row is one for_each step at its place (IMM-3190), its body's steps
+	// right after it (IMM-3226).
 	const items: Item[] = [];
-	flow.rows.forEach((r, i) => {
-		if (r.forEach) {
-			items.push({ id: r.id, kind: 'forEach', row: r });
-			return;
-		}
-		if (isParallel(r) && i === 0) items.push({ id: startKey(r.id), kind: 'start', row: r });
-		for (const s of r.steps) items.push({ id: s.id, kind: 'step', node: s, row: r });
-		if (isParallel(r)) items.push({ id: joinKey(r.id), kind: 'join', row: r });
-	});
+	const itemsOf = (rows: Row[], scope: string | null) =>
+		rows.forEach((r, i) => {
+			if (r.forEach) {
+				items.push({ id: r.id, kind: 'forEach', row: r, scope });
+				itemsOf(bodyOf(r.forEach), r.id);
+				return;
+			}
+			if (isParallel(r) && i === 0) items.push({ id: startKey(r.id), kind: 'start', row: r, scope });
+			for (const s of r.steps) items.push({ id: s.id, kind: 'step', node: s, row: r, scope });
+			if (isParallel(r)) items.push({ id: joinKey(r.id), kind: 'join', row: r, scope });
+		});
+	itemsOf(flow.rows, null);
 	const serverOf = (id: string) => {
 		const sid = ids.steps.get(id);
 		return sid === undefined ? undefined : byServerId.get(sid);
 	};
-	// IMM-3225: a step the server holds in a body, now at the top level: its parent_step_id PATCH comes with IMM-3226.
-	const out = items.find((it) => serverOf(it.id)?.parent_step_id);
-	if (out) return { problem: `“${out.node?.title.trim() || out.row.forEach?.name || UNTITLED}” can’t be moved out of its for-each body yet. Undo to save.` };
 	// A hidden step keeps its name unless a step takes it; else Join: <group label> (or Start:), numbered when taken.
 	const hidden = items.filter((it) => it.kind === 'join' || it.kind === 'start');
 	const names = new Map<string, string>();
@@ -1122,13 +1162,82 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	for (const name of names.values()) seen.set(name.toLowerCase(), name);
 
 	const kept = new Set(items.map((it) => ids.steps.get(it.id)).filter((id): id is string => id !== undefined && byServerId.has(id)));
-	const removes: Op[] = saved.steps.filter((s) => !kept.has(s.id)).map((s) => ({ op: 'remove', serverId: s.id }));
+	const keptId = (id: string) => {
+		const sid = ids.steps.get(id);
+		return sid !== undefined && kept.has(sid) ? sid : undefined;
+	};
+	// IMM-3226: a removed step whose for-each is removed too goes with it (ON DELETE CASCADE): only the outermost is sent.
+	const removedAbove = (s: WorkflowStep) => {
+		for (let p = s.parent_step_id ?? null, n = 0; p !== null && n <= saved.steps.length; n++) {
+			const up = byServerId.get(p);
+			if (!up) return false;
+			if (!kept.has(up.id)) return true;
+			p = up.parent_step_id ?? null;
+		}
+		return false;
+	};
+	const removes: Op[] = saved.steps.filter((s) => !kept.has(s.id) && !removedAbove(s)).map((s) => ({ op: 'remove', serverId: s.id }));
+
+	// IMM-3226: scopes. A kept step under a removed for-each goes to the top level before the remove (a rescue); a kept
+	// step whose for-each differs moves after the creates. Each leaves its group in the same PATCH when it has one.
+	const groupNow = new Map(saved.steps.map((s) => [s.id, s.group_id && !dropped.has(s.group_id) ? s.group_id : null]));
+	const rescues: Op[] = [];
+	const parentNow = new Map<string, string | null>();
+	for (const it of items) {
+		const sid = keptId(it.id);
+		if (!sid) continue;
+		const p = byServerId.get(sid)!.parent_step_id ?? null;
+		if (p !== null && !kept.has(p)) {
+			rescues.push({ op: 'parent', stepId: it.id, parent: null, ...(byServerId.get(sid)!.group_id ? { ungroup: true as const } : {}) });
+			groupNow.set(sid, null);
+			parentNow.set(sid, null);
+		} else parentNow.set(sid, p);
+	}
+	const depthOf = (scope: string | null): number => {
+		let d = 0;
+		for (let s = scope; s !== null; d++) s = items.find((x) => x.id === s)?.scope ?? null;
+		return d;
+	};
+	const moving = items.filter((it) => {
+		const sid = keptId(it.id);
+		if (!sid) return false;
+		const want = it.scope === null ? null : (keptId(it.scope) ?? `new:${it.scope}`);
+		return parentNow.get(sid) !== want;
+	});
+	const parents: Op[] = moving
+		.map((it, k) => ({ it, k, d: depthOf(it.scope) }))
+		.sort((a, b) => a.d - b.d || a.k - b.k)
+		.map(({ it }) => {
+			const sid = keptId(it.id)!;
+			const ungroup = groupNow.get(sid) !== null;
+			groupNow.set(sid, null);
+			return { op: 'parent', stepId: it.id, parent: it.scope, ...(ungroup ? { ungroup: true as const } : {}) };
+		});
+	// IMM-3226: the links a move to another scope cuts (all but an End or a step's link to itself), removed before it.
+	const moved = new Set([...rescues, ...parents].map((o) => keptId((o as { stepId: string }).stepId)!));
+	const cutLinks = saved.links.filter(
+		(l) => kept.has(l.from_step_id) && l.to_step_id !== null && kept.has(l.to_step_id) && l.from_step_id !== l.to_step_id && (moved.has(l.from_step_id) || moved.has(l.to_step_id))
+	);
+	const cutIds = new Set(cutLinks.map((l) => l.id));
+	const cuts: Op[] = cutLinks.map((l) => ({ op: 'unlink', linkId: l.id }));
+
 	const patches: Patch[] = [];
 	const creates: Op[] = [];
 	// Writes that wait for an earlier one (IMM-3197): a created step's answers, and fields naming a new answer.
 	const after: Patch[] = [];
+	// IMM-3226: a for-each's call set while it still has body steps on the server, written once they are gone.
+	const calls: Patch[] = [];
+	// IMM-3226 (ADR 0006 3.6): to the body form, the call step is made at the top level carrying the call, then the
+	// for-each's call is cleared, then the step moves into its scope: some step holds the call after every write.
+	const callCreates: Op[] = [];
+	const clears: Patch[] = [];
+	const callParents: Op[] = [];
+	const converting = new Set(items.filter((it) => it.kind === 'forEach' && it.row.forEach!.workflowId === null && serverOf(it.id)?.call_workflow_id).map((it) => it.id));
+	const isCallStep = (id: string) => [...converting].some((r) => callKey(r) === id);
 	// Each field's name as this plan saves it, for the list paths of the for-eaches after it (IMM-3191).
 	const fieldNames = new Map<string, string>();
+	const visible = visibleTo(flow.rows);
+	const parentOfItem = (it: Item) => (it.scope === null ? {} : { parent: it.scope });
 
 	for (const it of items) {
 		const serverId = ids.steps.get(it.id);
@@ -1136,23 +1245,35 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		if (it.kind === 'forEach') {
 			// A for_each step (IMM-3191): its list, how many at once, and the workflow it calls with its mapping.
 			const fe = it.row.forEach!;
-			const want = forEachOf(flow, it.row, order, fieldNames);
+			const want = forEachOf(flow, it.row, order, fieldNames, visible.get(it.id) ?? new Set());
 			if ('problem' in want) return want;
 			const name = fe.name.trim();
+			// IMM-3227: a body form saves no mapping. One kept by Change (no workflow, no body yet) waits for the next pick.
+			const feMap = fe.workflowId === null && bodyOf(fe).length > 0 ? {} : fe.inputMap;
+			// IMM-3227: as a Workflow step's, the call form's mapping.
+			const badMap = inputMapProblem(name, feMap);
+			if (badMap) return { problem: badMap };
 			if (!before) {
 				const record = restore?.get(it.id);
 				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency, ...(record?.kind === 'for_each' ? hiddenOf(record) : {}) };
 				if (fe.workflowId) body.call_workflow_id = fe.workflowId;
-				if (Object.keys(fe.inputMap).length > 0) body.input_map = fe.inputMap;
-				creates.push({ op: 'create', stepId: it.id, body, fieldNames: [] });
+				if (Object.keys(feMap).length > 0) body.input_map = feMap;
+				creates.push({ op: 'create', stepId: it.id, body, fieldNames: [], ...parentOfItem(it) });
 				continue;
 			}
 			const body: Body = {};
 			if (name !== before.name) body.name = name;
 			if (want.list_path !== (before.list_path ?? '')) body.list_path = want.list_path;
 			if (fe.concurrency !== (before.concurrency || 1)) body.concurrency = fe.concurrency;
-			if (fe.workflowId !== (before.call_workflow_id ?? null)) body.call_workflow_id = fe.workflowId;
-			if (!sameMap(fe.inputMap, before.input_map ?? {})) body.input_map = fe.inputMap;
+			const call: Body = {};
+			if (fe.workflowId !== (before.call_workflow_id ?? null)) call.call_workflow_id = fe.workflowId;
+			if (!sameMap(feMap, before.input_map ?? {})) call.input_map = feMap;
+			// IMM-3226 (ADR 0006 3.6): back to the call form, the call waits for the body steps to go (the server refuses both).
+			if (fe.workflowId !== null && Object.keys(call).length > 0 && saved.steps.some((s) => s.parent_step_id === before.id)) calls.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
+			else if (fe.workflowId === null && before.call_workflow_id) {
+				// To the body form: the call is cleared on its own, after the call step is made and before the body's creates.
+				clears.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
+			} else Object.assign(body, call);
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: it.id, body, fieldNames: [] });
 			continue;
 		}
@@ -1162,7 +1283,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const name = names.get(it.id)!;
 			const rule = it.kind === 'join' ? waitForOf(it.row) : 'all_succeed';
 			if (!before) {
-				creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join', ...(rule !== 'all_succeed' ? { join_rule: rule } : {}) }, fieldNames: [] });
+				creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join', ...(rule !== 'all_succeed' ? { join_rule: rule } : {}) }, fieldNames: [], ...parentOfItem(it) });
 				continue;
 			}
 			const body: Body = {};
@@ -1172,6 +1293,44 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			continue;
 		}
 		const s = it.node;
+		if (isWorkflowStep(s)) {
+			// IMM-3226: a Workflow step (sub_workflow): its call, its mapping, and the callee answers it branches on (named
+			// outcomes with no fields). No prompt: the server refuses one. The call may be null (none picked yet): saved so,
+			// it blocks a run until one is.
+			const out = outputOf({ ...s, outcomes: s.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] })) }, before, ids);
+			if ('problem' in out) return out;
+			const name = s.title.trim();
+			const callee = s.callWorkflowId ?? null;
+			const map = s.inputMap ?? {};
+			// IMM-3227: a mapping the server would refuse (cleanInputMap) pauses saving, saying which input.
+			const badMap = inputMapProblem(name || UNTITLED, map);
+			if (badMap) return { problem: badMap };
+			if (!before) {
+				const record = restore?.get(s.id);
+				const back = record && kindOf(record) === 'sub_workflow' ? record : undefined;
+				const body: Body & { name: string } = {
+					name,
+					kind: 'sub_workflow',
+					...(callee ? { call_workflow_id: callee } : {}),
+					...(Object.keys(map).length > 0 ? { input_map: map } : {}),
+					...(out.answers.length > 0 ? { answers: back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers } : {})
+				};
+				const made: Op = { op: 'create', stepId: s.id, body, fieldNames: [], ...(out.answers.length > 0 ? { answerKeys: out.answerKeys } : {}) };
+				if (isCallStep(s.id)) {
+					callCreates.push(made);
+					if (it.scope !== null) callParents.push({ op: 'parent', stepId: s.id, parent: it.scope });
+				} else creates.push({ ...made, ...parentOfItem(it) });
+				continue;
+			}
+			const body: Body = {};
+			if (name !== before.name) body.name = name;
+			if (callee !== (before.call_workflow_id ?? null)) body.call_workflow_id = callee;
+			if (!sameMap(map, before.input_map ?? {})) body.input_map = map;
+			const answersChange = !sameAnswers(out.answers, before.answers);
+			if (answersChange) body.answers = out.answers;
+			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: [], ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
+			continue;
+		}
 		if (isGate(s)) {
 			// IMM-3230: an approval gate, written whole on create (the server needs its answers then) and patched where it differs.
 			const gate = gateOf(s, before, ids);
@@ -1191,7 +1350,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 					...(out.fields.length > 0 ? { output_fields: out.fields } : {}),
 					...(gate.show.length > 0 ? { show_outputs: gate.show } : {})
 				};
-				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, answerKeys: out.answerKeys });
+				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, answerKeys: out.answerKeys, ...parentOfItem(it) });
 				continue;
 			}
 			const body: Body = {};
@@ -1221,10 +1380,10 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			// A step is created with no answer ids (IMM-3195): with named outcomes, its answers and then its fields follow.
 			if (out.answers.length === 0) {
 				if (out.fields.length > 0) body.output_fields = out.fields;
-				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names });
+				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, ...parentOfItem(it) });
 				continue;
 			}
-			creates.push({ op: 'create', stepId: s.id, body, fieldNames: [] });
+			creates.push({ op: 'create', stepId: s.id, body, fieldNames: [], ...parentOfItem(it) });
 			const answers = back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers;
 			after.push({ op: 'patch', stepId: s.id, body: { answers }, fieldNames: [], answerKeys: out.answerKeys });
 			if (out.fields.length > 0) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
@@ -1259,20 +1418,23 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		if (split) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
 	}
 
-	// Membership (IMM-3190): a group row's steps in its group, every other step in none. A step of a group being removed is in none.
+	// Membership (IMM-3190): a group row's steps in its group, every other step in none. A step of a group being removed
+	// is in none, as is one that left its group to move scope (IMM-3226). Leaving comes first, so a group never has
+	// members in two scopes at once.
 	const members: Op[] = [];
 	for (const it of items) {
-		const before = serverOf(it.id);
-		const had = before?.group_id && !dropped.has(before.group_id) ? before.group_id : null;
+		const sid = keptId(it.id);
+		const had = sid ? (groupNow.get(sid) ?? null) : null;
 		const rowId = it.kind === 'step' && isGroup(it.row) ? it.row.id : null;
 		const same = rowId === null ? had === null : rowGroup.get(rowId) !== undefined && had === rowGroup.get(rowId);
 		if (!same) members.push({ op: 'member', stepId: it.id, rowId });
 	}
+	members.sort((a, b) => Number((a as { rowId: string | null }).rowId !== null) - Number((b as { rowId: string | null }).rowId !== null));
 
 	// The server's order once the removes and creates are done (a create appends), moved step by step into the flow's.
 	const toEditor = new Map(items.flatMap((it) => (ids.steps.has(it.id) ? [[ids.steps.get(it.id)!, it.id] as const] : [])));
 	const current = saved.steps.filter((s) => kept.has(s.id)).map((s) => toEditor.get(s.id)!);
-	current.push(...creates.map((c) => (c as Extract<Op, { op: 'create' }>).stepId));
+	current.push(...[...callCreates, ...creates].map((c) => (c as Extract<Op, { op: 'create' }>).stepId));
 	const moves: Op[] = [];
 	items.forEach((it, i) => {
 		if (current[i] === it.id) return;
@@ -1284,33 +1446,33 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	// Where each step's Any goes (IMM-3190): a row's exit (a plain step, a sequential group's last step, a parallel
 	// group's join) to the next row's entries (its step, its first step, or every step of a parallel group); inside a
 	// sequential group each step to the next; in a parallel group each step to the join, and a start to every step.
-	// A for-each row is its own for_each step, keyed by the row id (IMM-3190).
+	// A for-each row is its own for_each step, keyed by the row id (IMM-3190). IMM-3226: within each scope; a scope's
+	// last row is left unlinked (in a body, that ends the item).
 	const entriesOf = (r: Row) => (r.forEach ? [r.id] : isParallel(r) ? r.steps.map((s) => s.id) : [r.steps[0].id]);
 	const exitOf = (r: Row) => (r.forEach ? r.id : isParallel(r) ? joinKey(r.id) : r.steps[r.steps.length - 1].id);
 	const want = new Map<string, string[]>();
 	// IMM-3194: a Repeat's last step's until answer to the next row's entries (none: End), by the step's editor id.
 	const untilWant = new Map<string, { outcome: string; to: string[] }>();
-	flow.rows.forEach((r, i) => {
-		if (r.repeat) {
-			// Each step to the next, and the last back to the first: every outcome but the until goes round again.
-			r.steps.forEach((s, k) => want.set(s.id, [r.steps[(k + 1) % r.steps.length].id]));
-			untilWant.set(r.steps[r.steps.length - 1].id, { outcome: untilOf(r)!.id, to: i + 1 < flow.rows.length ? entriesOf(flow.rows[i + 1]) : [] });
-			return;
-		}
-		if (isParallel(r)) {
-			if (i === 0) want.set(startKey(r.id), entriesOf(r));
-			for (const s of r.steps) want.set(s.id, [joinKey(r.id)]);
-		} else r.steps.slice(0, -1).forEach((s, k) => want.set(s.id, [r.steps[k + 1].id]));
-		want.set(exitOf(r), i + 1 < flow.rows.length ? entriesOf(flow.rows[i + 1]) : []);
-	});
+	for (const { rows } of scopes)
+		rows.forEach((r, i) => {
+			if (r.repeat) {
+				// Each step to the next, and the last back to the first: every outcome but the until goes round again.
+				r.steps.forEach((s, k) => want.set(s.id, [r.steps[(k + 1) % r.steps.length].id]));
+				untilWant.set(r.steps[r.steps.length - 1].id, { outcome: untilOf(r)!.id, to: i + 1 < rows.length ? entriesOf(rows[i + 1]) : [] });
+				return;
+			}
+			if (isParallel(r)) {
+				if (i === 0) want.set(startKey(r.id), entriesOf(r));
+				for (const s of r.steps) want.set(s.id, [joinKey(r.id)]);
+			} else r.steps.slice(0, -1).forEach((s, k) => want.set(s.id, [r.steps[k + 1].id]));
+			want.set(exitOf(r), i + 1 < rows.length ? entriesOf(rows[i + 1]) : []);
+		});
 
 	// Each output changes only where it differs: an unlinked last exit (an End link there stays: it means the same),
 	// links added to or removed from a split that keeps some, or the first target set (replacing the rest) and the others added.
-	const anyLinks = saved.links.filter((l) => l.answer_id === null && kept.has(l.from_step_id) && (l.to_step_id === null || kept.has(l.to_step_id)));
-	const keptId = (id: string) => {
-		const sid = ids.steps.get(id);
-		return sid !== undefined && kept.has(sid) ? sid : undefined;
-	};
+	// IMM-3226: a link cut before a move is gone by now.
+	const live = (l: WorkflowStepLink) => !cutIds.has(l.id) && kept.has(l.from_step_id) && (l.to_step_id === null || kept.has(l.to_step_id));
+	const anyLinks = saved.links.filter((l) => l.answer_id === null && live(l));
 	const links: Op[] = [];
 	for (const it of items) {
 		const serverId = keptId(it.id);
@@ -1337,7 +1499,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	}
 
 	// Answer links (IMM-3194): only a Repeat's until has any. Others go; the until's are set whole when they differ.
-	const answerLinks = saved.links.filter((l) => l.answer_id !== null && kept.has(l.from_step_id) && (l.to_step_id === null || kept.has(l.to_step_id)));
+	const answerLinks = saved.links.filter((l) => l.answer_id !== null && live(l));
 	for (const it of items) {
 		const serverId = keptId(it.id);
 		const mine = serverId ? answerLinks.filter((l) => l.from_step_id === serverId) : [];
@@ -1355,7 +1517,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		else u.to.forEach((id, k) => links.push(k === 0 ? { op: 'link', stepId: it.id, to: id, answer: u.outcome } : { op: 'link', stepId: it.id, to: id, add: true, answer: u.outcome }));
 	}
 
-	return { ops: [...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...creates, ...after, ...newGroups, ...members, ...moves, ...links] };
+	return {
+		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
+	};
 }
 
 const MAX_STEP_NAME = 100;
@@ -1483,13 +1647,26 @@ export async function applyPlan(
 					} catch (e) {
 						if (!gone(e)) throw e;
 					}
-					saved.steps = saved.steps.filter((s) => s.id !== o.serverId);
-					journal?.clear(o.serverId);
-					saved.links = saved.links.filter((l) => l.from_step_id !== o.serverId && l.to_step_id !== o.serverId);
-					for (const [k, v] of ids.steps) if (v === o.serverId) ids.steps.delete(k);
+					{
+						// IMM-3226: its body goes with it, at any depth, as the server's cascade takes it.
+						const gone = new Set([o.serverId]);
+						for (let grew = true; grew; ) {
+							grew = false;
+							for (const s of saved.steps)
+								if (!gone.has(s.id) && s.parent_step_id && gone.has(s.parent_step_id)) {
+									gone.add(s.id);
+									grew = true;
+								}
+						}
+						saved.steps = saved.steps.filter((s) => !gone.has(s.id));
+						for (const g of gone) journal?.clear(g);
+						saved.links = saved.links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
+						for (const [k, v] of ids.steps) if (gone.has(v)) ids.steps.delete(k);
+					}
 					break;
 				case 'create': {
-					const step = await stepsApi.create(o.body);
+					// IMM-3226: in a body, under its for-each's server id (made earlier in the plan when it is new).
+					const step = await stepsApi.create(o.parent === undefined ? o.body : { ...o.body, parent_step_id: serverId(o.parent) });
 					saved.steps = [...saved.steps, step];
 					ids.steps.set(o.stepId, step.id);
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
@@ -1551,6 +1728,14 @@ export async function applyPlan(
 					const group = o.rowId === null ? null : ids.groups.get(o.rowId);
 					if (group === undefined) throw new SaveFailed('Something went wrong. Please try again.');
 					replace(await stepsApi.patch(serverId(o.stepId), { group_id: group }));
+					break;
+				}
+				case 'parent': {
+					// IMM-3226: a move to another scope; the server drops the links it leaves across scopes, and so does `saved`.
+					const step = await stepsApi.patch(serverId(o.stepId), { parent_step_id: o.parent === null ? null : serverId(o.parent), ...(o.ungroup ? { group_id: null } : {}) });
+					replace(step);
+					const scope = new Map(saved.steps.map((s) => [s.id, s.parent_step_id ?? null]));
+					saved.links = saved.links.filter((l) => l.to_step_id === null || scope.get(l.from_step_id) === scope.get(l.to_step_id));
 					break;
 				}
 				case 'unlink':

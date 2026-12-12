@@ -9,6 +9,8 @@
  * are the structured output handed to its agent (the server's OutputField,
  * IMM-3176: text, number, and list as a list of text).
  */
+import type { CalleeInput } from './inputMap';
+
 export type OutputType = 'text' | 'number' | 'list';
 
 export interface OutputFieldDraft {
@@ -142,7 +144,7 @@ export interface ForEach {
 	/**
 	 * The call form (IMM-3191, ADR 0006 3.6): the workflow run once per item, null until one is picked. Shown as a body
 	 * holding one Workflow step; a step added to that body moves the call onto a real Workflow step first (openBody).
-	 * IMM-3225 and IMM-3226 load and save it as such a body; until then it stays here, as the server holds it.
+	 * IMM-3225 and IMM-3226 load and save it as such a body; folded back (asCallForm), it saves here, as the server holds it.
 	 */
 	workflowId: string | null;
 	/** Each input of the called workflow mapped to a template; the item is {{item}} (IMM-3191). */
@@ -592,24 +594,25 @@ export function removeForEach(flow: Flow, rowId: string): Flow {
 	return { rows: withRowsIn(flow.rows, from.scope, (rs) => rs.filter((r) => r.id !== rowId)) };
 }
 
-/** A workflow a for-each may call, as much of it as picking needs (IMM-3191). */
+/** A workflow a for-each or a Workflow step may call, as much of it as picking and mapping need (IMM-3191, IMM-3227). */
 export interface Callee {
 	id: string;
-	inputs?: { name: string }[] | null;
+	inputs?: CalleeInput[] | null;
 }
 
 /**
- * A for-each calling a picked workflow (IMM-3191). Every input is text, so a workflow with a single input takes the
- * item there; with none or several the mapping starts empty, to be filled in the classic editor for now.
+ * IMM-3227: the mapping a newly picked callee starts with. In a for-each body (or a call-form for-each) every input is
+ * text, so a workflow with a single input takes the item there (IMM-3191); otherwise the mapping starts empty, filled
+ * in on the card.
  */
-export function pickWorkflow(fe: ForEach, w: Callee): ForEach {
+export function startMap(w: Callee, inBody: boolean): Record<string, string> {
 	const inputs = w.inputs ?? [];
-	return { ...fe, workflowId: w.id, inputMap: inputs.length === 1 ? { [inputs[0].name]: ITEM } : {} };
+	return inBody && inputs.length === 1 ? { [inputs[0].name]: ITEM } : {};
 }
 
-/** The called workflow's inputs the for-each does not map yet (IMM-3191). */
-export function unmappedInputs(fe: ForEach, w: Callee): string[] {
-	return (w.inputs ?? []).map((i) => i.name).filter((n) => !(n in fe.inputMap));
+/** A for-each calling a picked workflow (IMM-3191), its mapping started as startMap does. */
+export function pickWorkflow(fe: ForEach, w: Callee): ForEach {
+	return { ...fe, workflowId: w.id, inputMap: startMap(w, true) };
 }
 
 /**

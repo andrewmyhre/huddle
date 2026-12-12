@@ -461,7 +461,10 @@ export function workflowStepsServer(
 	const runsApi = {
 		async start(workflowID: string, given: Record<string, string> = {}) {
 			write(['run-start', workflowID, given]);
-			// As server/workflow_runs.go Start: the blocking warnings first (no_steps, no_exit), then cleanRunInputs.
+			// As server/workflow_runs.go Start: errBodiesNotRunnable (IMM-3226: this workflow's own bodies; callees are not
+			// held here), the blocking warnings (no_steps, no_exit), then cleanRunInputs.
+			if ([...steps.values()].some((s) => parentOf(s) !== null))
+				throw refuse('the workflow cannot run: for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)');
 			const blocking = new Set([...(steps.size === 0 ? ['no_steps'] : []), ...reachWarnings().filter((w) => w.kind === 'no_exit').map((w) => w.kind)]);
 			if (blocking.size > 0) throw refuse(`the workflow cannot run: ${[...blocking].sort().join(', ')} (fix the workflow, see its links' validation)`);
 			const declared = workflow?.inputs ?? [];
@@ -590,12 +593,19 @@ function expressionError(e: string): string {
 /** A well-formed template: every {{ closed, every expression one of the forms (server parseTemplate). */
 const templateOk = (v: string): boolean => templateError(v) === '';
 
-/** The server's cleanInputMap. */
+/**
+ * The server's cleanInputMap (server/workflow_steps.go). IMM-3227: in its words and order: the 20-entry cap, then each
+ * key in sorted order (byte order, as Go's sort.Strings) for its name, a NUL, 2000 characters and a well-formed template.
+ */
 function cleanInputMap(m: Record<string, string>, refuse: (d: string) => ApiError): Record<string, string> {
 	if (Object.keys(m).length > 20) throw refuse('input_map takes at most 20 entries');
-	for (const [k, v] of Object.entries(m)) {
-		if (k.length > 40 || !INPUT_NAME.test(k)) throw refuse(`input_map: ${k} is not an input name`);
-		if (v.includes('\u0000') || Array.from(v).length > 2000 || !templateOk(v)) throw refuse(`input_map: the value of ${k}`);
+	for (const k of Object.keys(m).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+		const v = m[k];
+		if (k.length > 40 || !INPUT_NAME.test(k)) throw refuse(`input_map: "${k}" is not an input name (a lowercase letter, then lowercase letters, digits or underscores, at most 40 characters)`);
+		if (v.includes('\u0000')) throw refuse(`input_map: the value of "${k}" must not contain a NUL character`);
+		if (Array.from(v).length > 2000) throw refuse(`input_map: the value of "${k}" must be at most 2000 characters`);
+		const why = templateError(v);
+		if (why) throw refuse(`input_map: the value of "${k}": ${why}`);
 	}
 	return { ...m };
 }

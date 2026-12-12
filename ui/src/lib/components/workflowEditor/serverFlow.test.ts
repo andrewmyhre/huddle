@@ -5,7 +5,7 @@ import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import { addForEach, addOutcome, addRepeat, addStep, addWorkflowStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, asCallForm, callKey, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, notYetSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, asCallForm, callKey, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -2038,35 +2038,16 @@ describe('undo of a delete (IMM-3201)', () => {
 	});
 });
 
-describe('planSave and for-each bodies until IMM-3226 (IMM-3224)', () => {
-	const call = (workflowId: string | null, body?: Flow['rows']): Flow => ({
-		rows: [
-			{ id: 'a', steps: [{ id: 'a', title: 'A', prompt: '', outcomes: [] }] },
-			{ id: 'row-2', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId, inputMap: {}, name: 'Each', body } }
-		]
-	});
-
-	it('refuses a flow with a body step, whatever else is right, so no half of a body is written', () => {
-		const { flow, saved, ids } = loaded();
-		const withBody = addStep(call('wf-1'), 'row-2');
-		expect(notYetSaved(withBody)).toBe('For-each bodies can’t be saved yet. Undo, or move the steps out of “Each”, to save.');
-		expect(planSave(withBody, saved, ids)).toEqual({ problem: notYetSaved(withBody) });
-		// A nested for-each counts, even with an empty body of its own.
-		const nested = { ...flow, rows: [...flow.rows, { id: 'row-9', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Outer', body: [{ id: 'row-10', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Inner' } }] } }] };
-		expect('problem' in planSave(nested, saved, ids)).toBe(true);
-	});
-
-	it('refuses a Workflow step at the top level too', () => {
+describe('planSave and for-each bodies (IMM-3224, IMM-3226)', () => {
+	it('saves a Workflow step at the top level as a sub_workflow step, with no prompt (IMM-3226)', () => {
 		const { flow, saved, ids } = loaded();
 		const added = addWorkflowStep(flow);
-		expect(planSave(added, saved, ids)).toEqual({ problem: 'Workflow steps can’t be saved yet. Undo, or remove “Workflow step”, to save.' });
+		const created = opsOf(added, saved, ids).find((o) => o.op === 'create');
+		expect(created).toEqual({ op: 'create', stepId: 'step-1', body: { name: 'Workflow step', kind: 'sub_workflow' }, fieldNames: [] });
 	});
 
 	it('still saves the call form and an empty body as before', () => {
-		expect(notYetSaved(call('wf-1'))).toBeNull();
-		expect(notYetSaved(call(null, []))).toBeNull();
 		const { flow, saved, ids } = loaded();
-		expect(notYetSaved(flow)).toBeNull();
 		expect(opsOf(flow, saved, ids)).toEqual([]);
 	});
 
