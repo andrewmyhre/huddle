@@ -159,6 +159,11 @@ export interface Row {
 	 * round at most 3 times: the first pass and 2 repeats. It never holds a group, a for-each or another repeat.
 	 */
 	repeat?: Repeat;
+	/**
+	 * IMM-3228 (ADR 0006 3.5): a parallel group in a for-each body whose hidden join yields: each time the join finishes,
+	 * its branch summary joins the for-each's `yields`. Only matters while the row is a parallel group in a body.
+	 */
+	joinYield?: boolean;
 }
 
 export interface Repeat {
@@ -189,6 +194,11 @@ export interface ForEach {
 	 * included. Unset is empty. Never holds a row while `workflowId` is set.
 	 */
 	body?: Row[];
+	/**
+	 * IMM-3228 (ADR 0006 3.5): a nested for-each (one in another's body) that yields: each time it finishes, its own
+	 * output joins the outer for-each's `yields`. Never set at the top level.
+	 */
+	yield?: boolean;
 }
 
 /** IMM-3224: a for-each's body rows; unset is empty. */
@@ -210,6 +220,9 @@ export const MAX_BODY_DEPTH = 4;
 /** IMM-3224: the hint when a drop would nest bodies too deep. */
 export const DEPTH_HINT = `For-each bodies nest at most ${MAX_BODY_DEPTH} deep: each item runs a level deeper, and runs nest at most 5 levels.`;
 
+/** IMM-3228 (ADR 0006 3.5): what the yield mark on a card means. */
+export const YIELD_HINT = 'Adds this step’s output to the for-each’s yields';
+
 /** IMM-3224: the hint when a for-each is dropped into its own body. */
 export const OWN_BODY_HINT = 'A for-each can’t go into its own body.';
 
@@ -218,7 +231,7 @@ export const ITEM = '{{item}}';
 
 export const MAX_CONCURRENCY = 4;
 
-export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach' | 'repeat'>>;
+export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach' | 'repeat' | 'joinYield'>>;
 
 export const modeOf = (r: Row): GroupMode => r.mode ?? 'parallel';
 export const waitForOf = (r: Row): WaitFor => r.waitFor ?? 'all_succeed';
@@ -236,8 +249,9 @@ export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'aft
 
 /** IMM-3193: a row with under 2 steps is no group, so it carries no mode or rule, as a reload would build it. */
 function ungroup(r: Row): Row {
-	if (r.steps.length >= 2 || (r.mode === undefined && r.waitFor === undefined)) return r;
-	const { mode: _mode, waitFor: _waitFor, ...rest } = r;
+	// IMM-3228: a row that is no group has no join, so nothing of it can yield.
+	if (r.steps.length >= 2 || (r.mode === undefined && r.waitFor === undefined && r.joinYield === undefined)) return r;
+	const { mode: _mode, waitFor: _waitFor, joinYield: _joinYield, ...rest } = r;
 	return rest;
 }
 
@@ -310,9 +324,21 @@ function dropYield(step: StepNode): StepNode {
 	return rest;
 }
 
-/** IMM-3224: a row's own steps without the yield flag, for a row leaving every body (its for-each bodies keep theirs). */
+/**
+ * IMM-3224: a row's own steps without the yield flag, for a row leaving every body (its for-each bodies keep theirs).
+ * IMM-3228: nor does its join or the for-each itself yield any more.
+ */
 function withoutYield(row: Row): Row {
-	return row.steps.some((s) => s.yield !== undefined) ? { ...row, steps: row.steps.map(dropYield) } : row;
+	let r = row.steps.some((s) => s.yield !== undefined) ? { ...row, steps: row.steps.map(dropYield) } : row;
+	if (r.joinYield !== undefined) {
+		const { joinYield: _joinYield, ...rest } = r;
+		r = rest;
+	}
+	if (r.forEach?.yield !== undefined) {
+		const { yield: _yield, ...fe } = r.forEach;
+		r = { ...r, forEach: fe };
+	}
+	return r;
 }
 
 /** A step's title when it has none. */
@@ -328,6 +354,13 @@ export function steps(flow: Flow): StepNode[] {
 	// IMM-3224: bodies included, each right after its for-each.
 	return allRows(flow.rows).flatMap((r) => r.steps);
 }
+
+/**
+ * IMM-3225 (ADR 0006 3.6): the editor id of the Workflow step a call-form for-each's body is loaded as, by the
+ * for-each's row id. It is no server step, so `Ids.steps` has no entry for it: while it is all the body holds, a save
+ * writes it back as the for-each's own `call_workflow_id` and `input_map` (asCallForm).
+ */
+export const callKey = (rowId: string) => `${rowId}:call`;
 
 function nextId(flow: Flow, prefix: 'row' | 'step'): string {
 	// IMM-3224: ids are unique at every depth.
@@ -360,7 +393,10 @@ export function openBody(flow: Flow, scope: Scope): Flow {
 	if (scope === null) return flow;
 	const fe = allRows(flow.rows).find((r) => r.id === scope)?.forEach;
 	if (!fe?.workflowId || bodyOf(fe).length > 0) return flow;
-	const step: StepNode = { id: nextId(flow, 'step'), title: freeTitle(flow, 'Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: fe.workflowId, inputMap: fe.inputMap, yield: true };
+	// IMM-3228: named callKey (when free) like the call step a load makes, so a save writes it in the IMM-3226 order.
+	const key = callKey(scope);
+	const id = steps(flow).some((s) => s.id === key) ? nextId(flow, 'step') : key;
+	const step: StepNode = { id, title: freeTitle(flow, 'Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: fe.workflowId, inputMap: fe.inputMap, yield: true };
 	return updateRow(flow, scope, { forEach: { ...fe, workflowId: null, inputMap: {}, body: [{ id: nextId(flow, 'row'), steps: [step] }] } });
 }
 
@@ -507,6 +543,66 @@ export const canYield = (flow: Flow, stepId: string): boolean => {
 export function setYield(flow: Flow, stepId: string, on: boolean): Flow {
 	if (on && !canYield(flow, stepId)) return flow;
 	return { rows: mapRows(flow.rows, (r) => ({ ...r, steps: r.steps.map((s) => (s.id !== stepId ? s : on ? { ...s, yield: true } : dropYield(s))) })) };
+}
+
+/**
+ * IMM-3228 (ADR 0006 3.5): the flow with a row's yield set or cleared: a nested for-each's own, or a parallel group's
+ * join. Setting it at the top level, or on a row that is neither, changes nothing.
+ */
+export function setRowYield(flow: Flow, rowId: string, on: boolean): Flow {
+	const row = allRows(flow.rows).find((r) => r.id === rowId);
+	if (!row) return flow;
+	const scope = scopeOfRow(flow, rowId);
+	if (on && (scope === undefined || scope === null)) return flow;
+	if (row.forEach) {
+		if ((row.forEach.yield === true) === on) return flow;
+		const { yield: _yield, ...fe } = row.forEach;
+		return updateRow(flow, rowId, { forEach: on ? { ...fe, yield: true } : fe });
+	}
+	if (on && !isParallel(row)) return flow;
+	if ((row.joinYield === true) === on) return flow;
+	return { rows: mapRows(flow.rows, (r) => (r.id !== rowId ? r : on ? { ...r, joinYield: true } : withoutJoinYield(r))) };
+}
+
+/** IMM-3228: a row without its join's yield. */
+function withoutJoinYield(r: Row): Row {
+	const { joinYield: _joinYield, ...rest } = r;
+	return rest;
+}
+
+/** IMM-3228: whether a row is a parallel group, which has a join (a for-each and a Repeat have none of their own). */
+export const isParallel = (r: Row): boolean => !r.forEach && !r.repeat && r.steps.length > 1 && modeOf(r) === 'parallel';
+
+/**
+ * IMM-3228 (ADR 0006 3.6): the flow with a call-form for-each's call no longer yielding: its call becomes a Workflow
+ * step in its body (openBody) that does not yield, so it saves as a body. A body holding just the one yielding
+ * Workflow step a call form loads as (a folded call form) has that step's yield cleared. Anything else is unchanged.
+ */
+export function unyieldCall(flow: Flow, rowId: string): Flow {
+	const fe = allRows(flow.rows).find((r) => r.id === rowId)?.forEach;
+	if (!fe) return flow;
+	const base = fe.workflowId && bodyOf(fe).length === 0 ? openBody(flow, rowId) : flow;
+	const body = rowsIn(base.rows, rowId) ?? [];
+	const only = body.length === 1 && !body[0].forEach && body[0].steps.length === 1 ? body[0].steps[0] : undefined;
+	return only && isWorkflowStep(only) && only.yield ? setYield(base, only.id, false) : flow;
+}
+
+/**
+ * IMM-3228 (ADR 0006 3.5): the names of what yields in a for-each's own body, in flow order: each yielding step, nested
+ * for-each and parallel group's join (as Join, or Join 2 for the body's second parallel group). A nested body's yields are its own for-each's, not listed.
+ */
+export function yieldNames(fe: ForEach): string[] {
+	const out: string[] = [];
+	const groups = bodyOf(fe).filter(isParallel);
+	for (const r of bodyOf(fe)) {
+		if (r.forEach) {
+			if (r.forEach.yield) out.push(r.forEach.name.trim() || 'For each');
+			continue;
+		}
+		for (const s of r.steps) if (s.yield) out.push(s.title.trim() || UNTITLED);
+		if (isParallel(r) && r.joinYield) out.push(groups.length === 1 ? 'Join' : `Join ${groups.indexOf(r) + 1}`);
+	}
+	return out;
 }
 
 let fieldSeq = 0;

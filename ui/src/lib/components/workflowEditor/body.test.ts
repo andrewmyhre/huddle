@@ -228,11 +228,12 @@ describe('moving across scopes (IMM-3224)', () => {
 		const fe = after.rows[0].forEach!;
 		expect(after.rows).toHaveLength(1);
 		expect(fe).toMatchObject({ workflowId: null, inputMap: {} });
-		expect(bodyOf(fe).map((r) => r.steps.map((s) => s.id))).toEqual([['step-1'], ['a']]);
-		expect(bodyOf(fe)[0].steps[0]).toEqual({ id: 'step-1', title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: 'wf-9', inputMap: { issue: '{{item}}' }, yield: true });
-		// Adding to it does the same.
+		expect(bodyOf(fe).map((r) => r.steps.map((s) => s.id))).toEqual([['row-2:call'], ['a']]);
+		expect(bodyOf(fe)[0].steps[0]).toEqual({ id: 'row-2:call', title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: 'wf-9', inputMap: { issue: '{{item}}' }, yield: true });
+		// Adding to it does the same. IMM-3228: the call step is named callKey, as a load names it, so a save keeps the IMM-3226 order.
 		const added = addStep(f, 'row-2');
 		expect(bodyOf(added.rows[1].forEach!).map((r) => r.steps[0].kind ?? 'prompt')).toEqual(['workflow', 'prompt']);
+		expect(bodyOf(added.rows[1].forEach!)[0].steps[0].id).toBe('row-2:call');
 	});
 
 	it('lets a Workflow step repeat and join a Repeat in a body, as a prompt step does', () => {

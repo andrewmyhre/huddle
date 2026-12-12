@@ -33,8 +33,10 @@
 	import WorkflowStepCard from './WorkflowStepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import ItemStrip from './ItemStrip.svelte';
+	import YieldMark from './YieldMark.svelte';
+	import YieldToggle from './YieldToggle.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
-	import { callFormView } from './serverFlow';
+	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import { branches as branchesOf, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView } from './branchView.svelte';
@@ -64,6 +66,7 @@
 		untilOf,
 		WAIT_FOR,
 		waitForOf,
+		yieldNames,
 		type DropTarget,
 		type Flow,
 		type Row,
@@ -134,6 +137,9 @@
 		onrepeat,
 		ongiveoutcomes,
 		onthen,
+		onyield,
+		onrowyield,
+		onunyieldcall,
 		calls,
 		readonly = false,
 		run,
@@ -166,6 +172,15 @@
 		 * selects (disabled while `readonly`); unset (a flow the editor can't build), none: they would say Next untruly.
 		 */
 		onthen?: (stepId: string, outcomeId: string | null, then: Then) => void;
+		/**
+		 * IMM-3228 (ADR 0006 3.5): mark a body step yield or not. With it each card in a body shows a Yield toggle; none at
+		 * the top level, where nothing may yield.
+		 */
+		onyield?: (stepId: string, on: boolean) => void;
+		/** IMM-3228: mark a nested for-each (by row id) or a parallel group's join in a body yield or not (setRowYield). */
+		onrowyield?: (rowId: string, on: boolean) => void;
+		/** IMM-3228 (ADR 0006 3.6): stop a call-form for-each's call yielding, so it saves as a body (unyieldCall). */
+		onunyieldcall?: (rowId: string) => void;
 		/** What a for-each body needs from the page (IMM-3191): workflows to pick, previews, and leaving to edit one. */
 		calls?: ForEachCalls;
 		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
@@ -568,7 +583,7 @@
 					</span>
 				{:else if rowRun.kind === 'foreach' && rowRun.card}
 					<span class="frame-run" data-run-state={rowRun.card.state} data-testid="frame-run" title={rowRun.items ? itemsProgress(rowRun.items) : undefined}>
-						{#if rowRun.items && rowRun.items.total > 0}{rowRun.items.finished} of {rowRun.items.total} items done{#if rowRun.items.failed > 0}<span class="frame-sep" aria-hidden="true">·</span>{rowRun.items.failed} failed{/if}{:else}{rowRun.card.label}{/if}{#if rowRun.waiting}<span class="frame-sep" aria-hidden="true">·</span>{#if run?.runHref}<a class="frame-link" href={run.runHref(rowRun.waiting.runID)} data-testid="frame-run-waiting">Item {rowRun.waiting.index + 1} needs an answer</a>{:else}<span data-testid="frame-run-waiting">Item {rowRun.waiting.index + 1} needs an answer</span>{/if}{/if}
+						{#if rowRun.items && rowRun.items.total > 0}{rowRun.items.finished} of {rowRun.items.total} items done{#if rowRun.items.failed > 0}<span class="frame-sep" aria-hidden="true">·</span>{rowRun.items.failed} failed{/if}{:else}{rowRun.card.label}{/if}{#if rowRun.items?.yields !== undefined}<span class="frame-sep" aria-hidden="true">·</span><span data-testid="frame-run-yields">{rowRun.items.yields} {rowRun.items.yields === 1 ? 'yield' : 'yields'}</span>{/if}{#if rowRun.waiting}<span class="frame-sep" aria-hidden="true">·</span>{#if run?.runHref}<a class="frame-link" href={run.runHref(rowRun.waiting.runID)} data-testid="frame-run-waiting">Item {rowRun.waiting.index + 1} needs an answer</a>{:else}<span data-testid="frame-run-waiting">Item {rowRun.waiting.index + 1} needs an answer</span>{/if}{/if}
 					</span>
 				{:else if rowRun.kind === 'repeat' && rowRun.rounds > 0}
 					<span class="frame-run" data-run-state={rowRun.state ?? 'running'} data-testid="frame-run">Round {rowRun.rounds} of at most {MAX_REPEATS}</span>
@@ -583,6 +598,14 @@
 					<select aria-label="Items at a time" value={fe.concurrency} disabled={readonly} onchange={(e) => onrowchange(row.id, { forEach: { ...fe, concurrency: Number(e.currentTarget.value) } })}>
 						{#each Array.from({ length: MAX_CONCURRENCY }, (_, i) => i + 1) as n (n)}<option value={n}>{n} at a time</option>{/each}
 					</select>
+					{#if scope !== null}
+						<!-- IMM-3228: a nested for-each may yield its own output to the for-each around it. -->
+						{#if !readonly && onrowyield}
+							<YieldToggle on={fe.yield === true} name={fe.name.trim() || 'For each'} what="for-each" ontoggle={(on) => onrowyield(row.id, on)} />
+						{:else if fe.yield}
+							<YieldMark />
+						{/if}
+					{/if}
 					<!-- IMM-3213: no removing while read-only (run mode locks the graph). -->
 					{#if !readonly}
 						<button type="button" class="fe-remove" aria-label="Remove for each over {listName}" onclick={() => onremoveforeach(row.id)}>
@@ -590,12 +613,24 @@
 						</button>
 					{/if}
 				</div>
-				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
-				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
 				<!-- IMM-3225: a call form loaded as its one-step body draws as the call form, as before. -->
 				{@const view = callFormView({ ...row, forEach: fe })}
 				{@const body = bodyOf(view.forEach)}
 				{@const callForm = body.length === 0 && view.forEach.workflowId !== null}
+				{@const yielded = yieldNames(view.forEach)}
+				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. IMM-3228: a body's output is
+				     its yields, so what yields is said here (a call form's output is its items). -->
+				<p class="join-label">
+					<span title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
+					{#if !callForm}
+						<span class="frame-sep" aria-hidden="true">·</span>
+						{#if yielded.length > 0}
+							<span class="fe-yields" data-testid="foreach-yields" title="Each finished execution of {yielded.join(', ')} adds to the for-each's output">Yields: {yielded.join(', ')}</span>
+						{:else}
+							<span class="fe-yields none" data-testid="foreach-yields" title="Mark a step in the body Yield to add its output to the for-each's output">Yields nothing</span>
+						{/if}
+					{/if}
+				</p>
 				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
 				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow" style:padding-left={lanePad(bodyLanes.get(row.id)?.left)} style:padding-right={lanePad(bodyLanes.get(row.id)?.right)}>
 					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
@@ -627,7 +662,7 @@
 							{/if}
 							{@const call = rowRun?.kind === 'foreach' ? rowRun.call : undefined}
 							<li class="row call">
-								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} run={call ? { index: call.index, status: call.status, href: call.runID ? run?.runHref?.(call.runID) : undefined } : undefined} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
+								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} onunyield={!readonly && onunyieldcall ? () => onunyieldcall(row.id) : undefined} run={call ? { index: call.index, status: call.status, href: call.runID ? run?.runHref?.(call.runID) : undefined } : undefined} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
 							</li>
 						{/if}
 						{#if !readonly}{@render adds(row.id, fe.name)}{/if}
@@ -667,7 +702,15 @@
 					{@render rowGrip(row)}
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" disabled={readonly} title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
 					<!-- IMM-3193: a sequential group has no fan-in, so it drops the rule. -->
-					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" disabled={readonly} title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined })}>→</button>
+					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" disabled={readonly} title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined, joinYield: undefined })}>→</button>
+					{#if scope !== null && mode === 'parallel'}
+						<!-- IMM-3228: in a body, a parallel group's join may yield its branch summary. -->
+						{#if !readonly && onrowyield}
+							<YieldToggle on={row.joinYield === true} name="the join of {row.steps.map((s) => s.title.trim() || UNTITLED).join(', ')}" what="join" ontoggle={(on) => onrowyield(row.id, on)} />
+						{:else if row.joinYield}
+							<YieldMark />
+						{/if}
+					{/if}
 				</div>
 				{#if mode === 'parallel'}
 					{@const rule = waitForOf(row)}
@@ -693,9 +736,9 @@
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
-								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}
@@ -1261,6 +1304,20 @@
 	.frame-link:hover,
 	.frame-link:focus-visible {
 		text-decoration-thickness: 2px;
+	}
+
+	/* IMM-3228: what a for-each body yields; dim when nothing does, so its output will be empty. */
+	.fe-yields {
+		max-width: 18rem;
+		overflow: hidden;
+		font-weight: var(--font-semibold);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.fe-yields.none {
+		color: var(--ink-dim);
+		font-weight: normal;
 	}
 
 	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */

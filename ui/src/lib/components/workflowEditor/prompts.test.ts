@@ -143,7 +143,8 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		// Nested: the inner item, the middle body's steps before the inner for-each, then the top level's.
 		expect(paths('e')).toEqual(['issue', 'item', 'item_index', 'steps.read.answer', 'steps.read.output.ids', 'steps.me.answer', 'steps.me.output', 'steps.inner_later.answer', 'steps.inner_later.output', 'steps.plan.answer', 'steps.plan.output.ids']);
 		// A top-level step after the for-each sees none of its body.
-		expect(paths('f')).toEqual(['issue', 'steps.plan.answer', 'steps.plan.output.ids', 'steps.each_issue.answer', ...['count', 'finished', 'failed', 'skipped'].map((c) => `steps.each_issue.output.${c}`)]);
+		// IMM-3228: a body for-each offers its yields before its counts.
+		expect(paths('f')).toEqual(['issue', 'steps.plan.answer', 'steps.plan.output.ids', 'steps.each_issue.answer', ...['yields', 'count', 'finished', 'failed', 'skipped'].map((c) => `steps.each_issue.output.${c}`)]);
 		const values = stepValues(flow, 'c', []);
 		expect(values.find((v) => v.path === 'item')).toMatchObject({ source: 'item', type: 'text' });
 		expect(classify('item', { inputs: [], values })).toBe('step');
@@ -165,5 +166,28 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		expect(classify('steps.aib.answer', s)).toBe('step');
 		expect(classify('steps.ai_b.answer', s)).toBe('unknown');
 		expect(classify('steps.stra_e.output', s)).toBe('step');
+	});
+});
+
+describe('a body for-each’s yields in suggestions (IMM-3228)', () => {
+	const st = (id: string, title: string, extra: Partial<StepNode> = {}): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }], ...extra });
+	const each = (id: string, name: string, extra: Partial<NonNullable<Flow['rows'][number]['forEach']>>): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId: 'a', fieldId: 'a-f', concurrency: 1, workflowId: null, inputMap: {}, name, ...extra } });
+	const after = (fe: Flow['rows'][number]): Flow => ({ rows: [{ id: 'r1', steps: [st('a', 'Plan')] }, fe, { id: 'r9', steps: [st('z', 'Later')] }] });
+	const of = (flow: Flow) => stepValues(flow, 'z', []).filter((v) => v.path.startsWith('steps.each.'));
+
+	it('offers steps.<slug>.output.yields before the counts, a list of entries with their fields', () => {
+		const values = of(after(each('fe', 'Each', { body: [{ id: 'r2', steps: [st('b', 'Read', { yield: true })] }] })));
+		expect(values.map((v) => v.path)).toEqual(['steps.each.answer', ...['yields', 'count', 'finished', 'failed', 'skipped'].map((c) => `steps.each.output.${c}`)]);
+		expect(values[1]).toMatchObject({ type: 'object_list', group: 'Each', source: 'step' });
+		expect(values[1].itemFields?.map((f) => f.name)).toEqual(['item_index', 'step', 'answer', 'output']);
+		expect(classify('steps.each.output.yields', { inputs: [], values })).toBe('step');
+	});
+
+	it('offers no yields for a call form, loaded or picked, nor a for-each with neither yet', () => {
+		const counts = ['steps.each.answer', ...['count', 'finished', 'failed', 'skipped'].map((c) => `steps.each.output.${c}`)];
+		expect(of(after(each('fe', 'Each', { workflowId: 'w' }))).map((v) => v.path)).toEqual(counts);
+		const loaded = each('fe', 'Each', { body: [{ id: 'r2', steps: [{ id: 'fe:call', title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: 'w', inputMap: {}, yield: true }] }] });
+		expect(of(after(loaded)).map((v) => v.path)).toEqual(counts);
+		expect(of(after(each('fe', 'Each', {}))).map((v) => v.path)).toEqual(counts);
 	});
 });

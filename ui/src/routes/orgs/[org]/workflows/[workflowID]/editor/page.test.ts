@@ -3719,3 +3719,125 @@ describe('workflow editor page: a step’s own route, its Any (IMM-3237 review)'
 		await waitFor(() => expect(anyOf(server, 'plan')).toEqual([]));
 	});
 });
+
+describe('workflow editor page: the yield toggle (IMM-3228)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'item', label: 'Item', required: true, description: '' }] } as unknown as Workflow;
+	const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** Find, then a for-each over its items whose body is Plan and Build (or the call form of Fix one issue, or nothing), then Ship. */
+	function setup(callForm = false, empty = false) {
+		const fe = step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: callForm ? W : null, input_map: callForm ? { item: '{{item}}' } : {} } as Partial<WorkflowStep>);
+		const body = callForm || empty ? [] : [step('plan', 'Plan', 2, { parent_step_id: 'fe' } as Partial<WorkflowStep>), step('build', 'Build', 3, { parent_step_id: 'fe' } as Partial<WorkflowStep>)];
+		const server = workflowStepsServer(
+			[step('find', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>), fe, ...body, step('ship', 'Ship', 4)],
+			[link('l1', 'find', 'fe'), link('l2', 'fe', 'ship'), ...(callForm || empty ? [] : [link('l3', 'plan', 'build')])],
+			[],
+			{ workflows: [W] }
+		);
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? server.steps : childSteps));
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue({ get: vi.fn(async (id: string) => [flow, fix].find((w) => w.id === id) ?? Promise.reject(new ApiError(404, 'GET'))), list: vi.fn(async () => [flow, fix]) } as unknown as WorkflowsRegistry);
+		return server;
+	}
+
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const yields = (server: ReturnType<typeof setup>) => server.state().steps.filter((s) => s.yield).map((s) => s.name);
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('turns yield on and off with undo and redo, saving each, and a reload with no edit writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const toggle = await screen.findByRole('button', { name: 'Yield Plan' });
+		expect(screen.getByTestId('foreach-yields').textContent?.trim()).toBe('Yields nothing');
+		await fireEvent.click(toggle);
+		await waitFor(() => expect(yields(server)).toEqual(['Plan']));
+		await saved();
+		expect(server.calls).toEqual([['patch', 'plan', { yield: true }]]);
+		expect(screen.getByTestId('foreach-yields').textContent?.trim()).toBe('Yields: Plan');
+		expect(screen.getByRole('button', { name: 'Yield Plan' }).getAttribute('aria-pressed')).toBe('true');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(yields(server)).toEqual([]));
+		expect(screen.getByTestId('foreach-yields').textContent?.trim()).toBe('Yields nothing');
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(yields(server)).toEqual(['Plan']));
+		await fireEvent.click(screen.getByRole('button', { name: 'Yield Build' }));
+		await waitFor(() => expect(yields(server)).toEqual(['Plan', 'Build']));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		const back = await screen.findByRole('button', { name: 'Yield Plan' });
+		expect(back.getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByTestId('foreach-yields').textContent?.trim()).toBe('Yields: Plan, Build');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('has no toggle on a top-level step', async () => {
+		setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Yield Plan' });
+		expect(screen.queryByRole('button', { name: 'Yield Ship' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Yield Find' })).toBeNull();
+	});
+
+	it('turns a call form into a body through its toggle, saying so, and undo saves the call form back', async () => {
+		const server = setup(true);
+		render(Page);
+		const card = await screen.findByTestId('call-card');
+		await fireEvent.click(within(card).getByRole('button', { name: 'Yield Workflow step' }));
+		await waitFor(() => expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false, call_workflow_id: W }));
+		await saved();
+		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: null });
+		expect(screen.queryByTestId('call-card')).toBeNull();
+		expect(screen.getByTestId('call-form-note').textContent).toContain('saves as a body step');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(server.state().steps.some((s) => s.kind === 'sub_workflow')).toBe(false));
+		await saved();
+		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { item: '{{item}}' } });
+		expect(screen.getByTestId('call-card')).toBeTruthy();
+	});
+
+	it('turns a call form picked and saved this session into a body in the IMM-3226 order, saying so, and Yield back on folds it back', async () => {
+		const server = setup(false, true);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fix one issue' }));
+		await waitFor(() => expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W }));
+		await saved();
+		server.calls.length = 0;
+		// No reload: the call form is the editor's own, not one loaded as a one-step body.
+		const card = await screen.findByTestId('call-card');
+		await fireEvent.click(within(card).getByRole('button', { name: 'Yield Workflow step' }));
+		await waitFor(() => expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false, call_workflow_id: W }));
+		await saved();
+		// The call step is made first, carrying the call, before the for-each's call is cleared, then moved in.
+		expect(server.calls.slice(0, 3).map((c) => [c[0], c[1] === 'fe' ? 'fe' : 'call'])).toEqual([
+			['create', 'call'],
+			['patch', 'fe'],
+			['patch', 'call']
+		]);
+		expect(server.calls[1][2]).toMatchObject({ call_workflow_id: null });
+		expect(screen.queryByTestId('call-card')).toBeNull();
+		expect(screen.getByTestId('call-form-note').textContent).toContain('saves as a body step');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Yield Workflow step' }));
+		await waitFor(() => expect(server.state().steps.some((s) => s.kind === 'sub_workflow')).toBe(false));
+		await saved();
+		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W });
+		expect(screen.getByTestId('call-card')).toBeTruthy();
+		expect(screen.queryByTestId('call-form-note')).toBeNull();
+	});
+});
