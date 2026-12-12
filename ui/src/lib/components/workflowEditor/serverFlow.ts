@@ -871,11 +871,12 @@ const settingsOfRecord = (s: WorkflowStep): StepSettings => ({
 
 /**
  * IMM-3243: a prompt step's settings in a save: on a create (`before` unset) each that is set, else each that differs
- * from `before`, a cleared skill or profile as '' and a cleared limit as null (both clear on the server). A step whose
- * settings were never loaded or edited (unset) writes none. A problem pauses saving, as the server would refuse it.
+ * from `before`, a cleared skill or profile as '' and a cleared limit as null (both clear on the server). Unset is none:
+ * a step loaded with none, or undone back to that, so a patch clears what an edit had set; a create with none sends
+ * none. A problem pauses saving, as the server would refuse it.
  */
 function settingsBody(step: StepNode, before: WorkflowStep | undefined, name: string): Body | { problem: string } {
-	if (!step.settings) return {};
+	if (!step.settings && !before) return {};
 	const want = trimSettings(settingsOf(step));
 	const why = settingsProblem(want);
 	if (why) return { problem: `“${name || UNTITLED}”: ${why}` };
