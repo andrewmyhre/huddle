@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { overviewOf, scrollFor, viewportRect, type Viewport } from './overview';
 	import type { Flow } from './flow';
 	import type { RunGraph } from './runGraph';
@@ -33,24 +34,37 @@
 	// The graph's scroll and size (and so the content's) move the viewport rectangle.
 	$effect(() => {
 		const root = scroller;
-		if (!root) return;
+		if (!root) {
+			view = { scrollTop: 0, scrollLeft: 0, clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0 };
+			return;
+		}
 		read();
 		root.addEventListener('scroll', read, { passive: true });
 		const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(read) : null;
 		ro?.observe(root);
 		for (const child of Array.from(root.children)) ro?.observe(child);
+		// The graph replaces the loading text later: watch whatever child arrives.
+		const mo =
+			typeof MutationObserver === 'function'
+				? new MutationObserver((records) => {
+						for (const r of records) for (const n of Array.from(r.addedNodes)) if (n instanceof Element) ro?.observe(n);
+						read();
+					})
+				: null;
+		mo?.observe(root, { childList: true });
 		window.addEventListener('resize', read);
 		return () => {
 			root.removeEventListener('scroll', read);
 			window.removeEventListener('resize', read);
 			ro?.disconnect();
+			mo?.disconnect();
 		};
 	});
 
 	// An edit changes the content's height: look again.
 	$effect(() => {
 		ov;
-		queueMicrotask(read);
+		tick().then(read);
 	});
 
 	// The minimap's own width.
@@ -112,6 +126,7 @@
 			onpointermove={move}
 			onpointerup={up}
 			onpointercancel={up}
+			onlostpointercapture={up}
 			onkeydown={(e) => {
 				const root = scroller;
 				if (!root) return;
