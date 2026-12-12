@@ -329,7 +329,9 @@ export interface Flow {
  * of a scope (IMM-3224: a for-each's body by its row id; unset or null, the top level). A dragged container only lands
  * as a row.
  */
-export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null; scope?: Scope };
+export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null; scope?: Scope; section?: string };
+// IMM-3277: `section` on a top-level row target is the key of the section whose first row `before` is, when the drop is
+// below that section's label: the row joins that section as its first row. Without it the row joins the section above.
 
 /** IMM-3193: a row with under 2 steps is no group, so it carries no mode or rule, as a reload would build it. */
 function ungroup(r: Row): Row {

@@ -85,6 +85,10 @@ api:
     # builtin.repos wins once it exists).
     repoWorkspaceClass: longhorn
     repoWorkspaceSize: 10Gi
+    # Storage classes a project may pick for an extra volume, as class,class
+    # (HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES; empty offers none). A class must
+    # also be admitted by the platform and listed in the global Volumes config.
+    extraStorageClasses: longhorn,nfs
   # Harness pods. The prefix names the harness image repositories
   # (<registry>/<prefix>claude, <prefix>cli and <prefix><type>).
   harnessImagePrefix: huddle-go-harness-

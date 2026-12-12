@@ -415,3 +415,128 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		});
 	});
 });
+
+describe('workflow editor page: moving steps between sections (IMM-3277)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		vi.mocked(getMe).mockResolvedValue(null);
+	});
+
+	/** jsdom lays nothing out: Plan, Gather, Ship, Check are 200 by 100 boxes 150 apart; each section's label ends at `labels[id]`. */
+	function layout(labels: Record<string, number>) {
+		const top: Record<string, number> = { a: 0, b: 150, c: 300, d: 450 };
+		return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			const el = this as HTMLElement;
+			const section = el.dataset.bandLabel;
+			const id = el.dataset.stepId ?? el.querySelector<HTMLElement>('[data-step-id]')?.dataset.stepId;
+			const y = section !== undefined ? (labels[section] ?? 0) - 30 : id !== undefined && !el.matches('ol') ? (top[id] ?? 0) : 0;
+			const [w, h] = el.matches('ol') ? [400, 800] : section !== undefined ? [100, 30] : [200, 100];
+			return { left: 0, top: y, right: w, bottom: y + h, width: w, height: h, x: 0, y, toJSON: () => ({}) } as DOMRect;
+		});
+	}
+
+	async function drag(title: string, from: number, to: { x: number; y: number }) {
+		const grip = screen.getByRole('button', { name: `Drag ${title} to group or move it` });
+		await fireEvent.pointerDown(grip, { clientX: 100, clientY: from, pointerType: 'mouse', button: 0 });
+		await fireEvent.pointerMove(window, { clientX: to.x, clientY: to.y, buttons: 1, pointerType: 'mouse' });
+		await fireEvent.pointerUp(window, { clientX: to.x, clientY: to.y, buttons: 1, pointerType: 'mouse' });
+		await new Promise((r) => setTimeout(r, 0));
+	}
+
+	const order = (server: ReturnType<typeof setup>) => server.state().steps.map((s) => s.id).join('');
+
+	it('drops a step below a section\'s label into that section, and above the label into the one above, with the band showing which', async () => {
+		const server = setup();
+		const rect = layout({ S1: 30, S2: 285 });
+		try {
+			render(Page);
+			await screen.findAllByTestId('section-band');
+			// Gather (b) goes below Consolidate's label, ahead of Ship: it starts Consolidate, though the order is the same.
+			await drag('Gather', 200, { x: 100, y: 290 });
+			await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'b']]));
+			expect(order(server)).toBe('abcd');
+			await saved();
+			// Check (d) goes in the gap above Ship, above the label: with no label to be below, it joins the section above (the
+			// row before it, Gather, now in Consolidate), and Consolidate still starts at Gather.
+			await drag('Check', 500, { x: 100, y: 265 });
+			await waitFor(() => expect(order(server)).toBe('abdc'));
+			await saved();
+			expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'b']]);
+		} finally {
+			rect.mockRestore();
+		}
+	});
+
+	it('drops a section\'s first row into the end of the section above from its own place, and undo restores it', async () => {
+		// Sections A (Plan) and B (Gather, Ship, Check): Gather, B's first row, goes into the gap just above itself.
+		const workflow = { ...flow, sections: [{ id: 'S1', name: 'A', color: 'teal', first_step_id: 'a' }, { id: 'S2', name: 'B', color: 'amber', first_step_id: 'b' }] } as unknown as Workflow;
+		const server = setup(workflow);
+		const rect = layout({ S1: 30, S2: 135 });
+		try {
+			render(Page);
+			await screen.findAllByTestId('section-band');
+			await drag('Gather', 200, { x: 100, y: 120 });
+			await waitFor(() => expect(stored(server)).toEqual([['A', 'teal', 'a'], ['B', 'amber', 'c']]));
+			expect(order(server)).toBe('abcd');
+			await saved();
+			await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+			await waitFor(() => expect(stored(server)).toEqual([['A', 'teal', 'a'], ['B', 'amber', 'b']]));
+			expect(order(server)).toBe('abcd');
+		} finally {
+			rect.mockRestore();
+		}
+	});
+
+	it('moves a section\'s first step away: its next row starts it; and a sole step leaving removes the section, the step staying where it is dropped', async () => {
+		const workflow = { ...flow, sections: [{ id: 'S1', name: 'Gather data', color: 'teal', first_step_id: 'a' }, { id: 'S2', name: 'Consolidate', color: 'amber', first_step_id: 'c' }, { id: 'S3', name: 'Wrap up', color: 'pink', first_step_id: 'd' }] } as unknown as Workflow;
+		const server = setup(workflow);
+		const rect = layout({ S1: 30, S2: 285, S3: 435 });
+		try {
+			render(Page);
+			await screen.findAllByTestId('section-band');
+			// Wrap up holds only Check: dropped into a group beside Plan, Wrap up goes.
+			await drag('Check', 500, { x: 230, y: 50 });
+			// (Gather data now starts at the group's hidden start step, s1, the entry of its first row.)
+			await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 's1'], ['Consolidate', 'amber', 'c']]));
+			await saved();
+			expect(bandNames()).toEqual(['Gather data', 'Consolidate']);
+			// Dragged out to the end: it joins the last section, and Wrap up does not come back.
+			await drag('Check', 50, { x: 100, y: 790 });
+			await waitFor(() => expect(screen.queryByRole('listitem', { name: /Parallel group/ })).toBeNull());
+			await saved();
+			expect(order(server)).toBe('abcd');
+			expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'c']]);
+			expect(bandNames()).toEqual(['Gather data', 'Consolidate']);
+			// Ship (c) starts Consolidate and goes up above Gather: Check (d) is Consolidate's next row.
+			await drag('Ship', 350, { x: 100, y: 140 });
+			await waitFor(() => expect(order(server)).toBe('acbd'));
+			await saved();
+			expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'd']]);
+		} finally {
+			rect.mockRestore();
+		}
+	});
+
+	it('undoes and redoes a move with its rows and its sections together', async () => {
+		const server = setup();
+		const rect = layout({ S1: 30, S2: 285 });
+		try {
+			render(Page);
+			await screen.findAllByTestId('section-band');
+			await drag('Ship', 350, { x: 100, y: 140 });
+			await waitFor(() => expect(order(server)).toBe('acbd'));
+			await saved();
+			expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'd']]);
+			await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+			await waitFor(() => expect(order(server)).toBe('abcd'));
+			await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'c']]));
+			await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+			await waitFor(() => expect(order(server)).toBe('acbd'));
+			await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'd']]));
+		} finally {
+			rect.mockRestore();
+		}
+	});
+});
