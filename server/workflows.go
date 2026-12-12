@@ -442,11 +442,10 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 	if err != nil {
 		return nil, err
 	}
-	cur, err := a.store.Get(ctx, org, id)
-	if err != nil {
-		return nil, a.storeErr(ctx, "read workflow", err)
-	}
-	name, desc := cur.Name, cur.Description
+	// A field not sent is read from the stored row under the workflow's lock
+	// (below), so two PATCHes of different fields cannot overwrite each other
+	// (IMM-3253).
+	var name, desc string
 	if in.Body.Name.Sent {
 		if name, err = cleanWorkflowName(in.Body.Name.Value); err != nil {
 			return nil, err
@@ -471,34 +470,40 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 	}
 	// p.Outputs nil keeps the stored outputs.
 	p := sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, UpdatedBy: actor}
-	var w sqlc.Workflow
-	if in.Body.Inputs.Sent || in.Body.Outputs.Sent {
-		// An input may not take a variable's name (IMM-3233), and an output's
-		// source must exist (IMM-3249): both checked against the steps under
-		// the workflow's lock, so a step write cannot slip in between.
-		w, err = a.store.UpdateLocked(ctx, p, func(g workflowGraph, get workflowGetter, p *sqlc.UpdateWorkflowParams) error {
-			if in.Body.Inputs.Sent {
-				if err := checkInputVariables(inputList, g.Steps); err != nil {
-					return err
-				}
+	// Every PATCH is a read-modify-write under the workflow's lock (IMM-3253).
+	// An input may not take a variable's name (IMM-3233), and an output's
+	// source must exist (IMM-3249): both checked against the steps under the
+	// lock, so a step write cannot slip in between.
+	w, err := a.store.UpdateLocked(ctx, p, func(g workflowGraph, get workflowGetter, p *sqlc.UpdateWorkflowParams) error {
+		cur, err := get(ctx, org, id)
+		if err != nil {
+			return err
+		}
+		if !in.Body.Name.Sent {
+			p.Name = cur.Name
+		}
+		if !in.Body.Description.Sent {
+			p.Description = cur.Description
+		}
+		if in.Body.Inputs.Sent {
+			if err := checkInputVariables(inputList, g.Steps); err != nil {
+				return err
 			}
-			if in.Body.Outputs.Sent {
-				callees, err := outputCallees(ctx, org, g, get)
-				if err != nil {
-					return err
-				}
-				steps, _ := graphOf(g, callees)
-				list, err := cleanWorkflowOutputs(in.Body.Outputs.Value, steps)
-				if err != nil {
-					return err
-				}
-				p.Outputs = outputsJSON(list)
+		}
+		if in.Body.Outputs.Sent {
+			callees, err := outputCallees(ctx, org, g, get)
+			if err != nil {
+				return err
 			}
-			return nil
-		})
-	} else {
-		w, err = a.store.Update(ctx, p)
-	}
+			steps, _ := graphOf(g, callees)
+			list, err := cleanWorkflowOutputs(in.Body.Outputs.Value, steps)
+			if err != nil {
+				return err
+			}
+			p.Outputs = outputsJSON(list)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, a.storeErr(ctx, "change workflow", err)
 	}

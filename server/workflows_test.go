@@ -122,6 +122,10 @@ func (m *memWorkflowStore) UpdateLocked(_ context.Context, p sqlc.UpdateWorkflow
 	if err := m.fail["Update"]; err != nil {
 		return sqlc.Workflow{}, err
 	}
+	// The PATCH reads the row it keeps fields of under the lock (IMM-3253).
+	if err := m.fail["Get"]; err != nil {
+		return sqlc.Workflow{}, err
+	}
 	get := func(_ context.Context, org, id pgtype.UUID) (sqlc.Workflow, error) {
 		for _, w := range m.rows {
 			if w.ID == id && w.OrganizationID == org {
