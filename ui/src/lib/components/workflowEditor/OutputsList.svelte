@@ -206,16 +206,16 @@
 	/* IMM-3246: under the variables, in the inputs panel's look; names in the graph's output colour. */
 	.outputs {
 		display: grid;
-		gap: 0.25rem;
-		margin-top: 0.25rem;
-		padding-top: 0.375rem;
+		gap: 0.1875rem;
+		margin-top: 0.1875rem;
+		padding-top: var(--space-xxs);
 		border-top: 1px solid var(--divider);
 	}
 
 	.outputs-head {
 		display: flex;
 		align-items: center;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 		margin: 0;
 		font-size: var(--text-s);
 		font-weight: var(--font-semibold);
@@ -233,7 +233,7 @@
 
 	.list {
 		display: grid;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -259,7 +259,7 @@
 	.line {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-width: 0;
 	}
 
@@ -276,7 +276,7 @@
 
 	.text {
 		margin: 0;
-		padding: 0.1rem 0.25rem;
+		padding: 0.1rem 0.1875rem;
 		overflow-wrap: anywhere;
 	}
 
@@ -292,7 +292,7 @@
 		box-sizing: border-box;
 		min-width: 0;
 		margin: 0;
-		padding: 0.1rem 0.25rem;
+		padding: 0.1rem 0.1875rem;
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -363,7 +363,7 @@
 	.problem,
 	.warning {
 		margin: 0;
-		padding: 0 0.25rem;
+		padding: 0 0.1875rem;
 		font-size: 0.85em;
 		overflow-wrap: anywhere;
 	}
@@ -408,7 +408,7 @@
 
 	.ghost {
 		justify-self: start;
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 1px dashed transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;

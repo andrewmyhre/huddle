@@ -116,16 +116,16 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: var(--space-xxs);
 		justify-self: start;
 	}
 
 	.trigger {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: var(--space-xxs);
 		min-height: 1.75rem;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -163,19 +163,19 @@
 		left: 0;
 		z-index: 3;
 		min-width: 11rem;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
-		box-shadow: 0 6px 20px var(--shadow);
+		box-shadow: 0 4px 12px var(--shadow);
 	}
 
 	.menu-item {
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 0.375rem;
 		width: 100%;
-		padding: 0.375rem 0.5rem;
+		padding: var(--space-xxs) 0.375rem;
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;

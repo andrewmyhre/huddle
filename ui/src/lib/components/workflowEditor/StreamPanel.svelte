@@ -321,13 +321,13 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.25rem 0.625rem;
-		padding: 0.375rem 0.5rem 0.375rem 1.375rem;
+		gap: 0.1875rem var(--space-s);
+		padding: var(--space-xxs) 0.375rem var(--space-xxs) 1rem;
 		border-bottom: 1px solid var(--divider);
 	}
 
 	.sheet .head {
-		padding: 0.5rem 0.75rem;
+		padding: 0.375rem 0.5625rem;
 	}
 
 	h2 {
@@ -336,7 +336,7 @@
 		flex-direction: column;
 		min-width: 0;
 		margin: 0;
-		font-size: 0.9375rem;
+		font-size: 0.8125rem;
 		line-height: 1.25;
 	}
 
@@ -374,7 +374,7 @@
 	.close,
 	.older button {
 		min-height: 1.75rem;
-		padding: 0.125rem 0.5rem;
+		padding: 0.125rem 0.375rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -385,7 +385,7 @@
 
 	.sheet .close {
 		min-height: var(--touch, 44px);
-		padding: 0 0.875rem;
+		padding: 0 0.625rem;
 	}
 
 	.close:hover,
@@ -399,7 +399,7 @@
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow: auto;
-		padding: 0.5rem 0.75rem;
+		padding: 0.375rem 0.5625rem;
 		overscroll-behavior: contain;
 	}
 
@@ -407,18 +407,18 @@
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: center;
-		gap: 0.5rem;
-		padding-bottom: 0.5rem;
+		gap: 0.375rem;
+		padding-bottom: 0.375rem;
 		font-size: var(--text-s);
 	}
 
 	.dim {
-		margin: 0.5rem 0;
+		margin: 0.375rem 0;
 		color: var(--ink-dim);
 	}
 
 	.error {
-		margin: 0.5rem 0;
+		margin: 0.375rem 0;
 		color: var(--red);
 		overflow-wrap: anywhere;
 	}

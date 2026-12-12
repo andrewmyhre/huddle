@@ -81,11 +81,11 @@
 	.item-strip {
 		display: flex;
 		flex-wrap: nowrap;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		box-sizing: border-box;
 		min-width: 0;
 		max-width: 100%;
-		padding: 0.125rem 0.125rem 0.25rem;
+		padding: 0.125rem 0.125rem 0.1875rem;
 		overflow-x: auto;
 		overscroll-behavior-x: contain;
 		scroll-snap-type: x proximity;
@@ -97,11 +97,11 @@
 		display: inline-flex;
 		flex: none;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-height: var(--touch, 44px);
-		padding: 0 0.5rem;
+		padding: 0 0.375rem;
 		border: 1px solid color-mix(in srgb, var(--run-tone) 40%, transparent);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
 		color: var(--ink);
 		font: inherit;
@@ -117,7 +117,7 @@
 
 	.item-pill[aria-selected='true'] {
 		border-color: var(--run-tone);
-		background: color-mix(in srgb, var(--run-tone) 14%, var(--page));
+		background: color-mix(in srgb, var(--run-tone) 9%, var(--page));
 		box-shadow: 0 0 0 1px var(--run-tone);
 		font-weight: var(--font-semibold);
 	}

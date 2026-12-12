@@ -105,7 +105,7 @@
 		flex: none;
 		align-items: center;
 		justify-content: space-between;
-		padding: 0 0.25rem 0 0.5rem;
+		padding: 0 0.1875rem 0 0.375rem;
 		border-bottom: 1px solid var(--divider);
 	}
 
@@ -115,17 +115,17 @@
 
 	.tabs {
 		display: flex;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 	}
 
 	.tabs button {
-		padding: 0.375rem 0.375rem;
+		padding: var(--space-xxs) var(--space-xxs);
 		border: 0;
 		border-bottom: 2px solid transparent;
 		background: none;
 		color: var(--ink-dim);
 		font: inherit;
-		font-size: 0.7rem;
+		font-size: 0.6875rem;
 		font-weight: var(--font-semibold);
 		letter-spacing: 0.06em;
 		text-transform: uppercase;

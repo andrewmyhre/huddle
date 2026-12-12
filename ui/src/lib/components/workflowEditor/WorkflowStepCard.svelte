@@ -143,13 +143,13 @@
 	.card {
 		position: relative;
 		display: grid;
-		gap: 0.35rem;
+		gap: var(--space-xxs);
 		box-sizing: border-box;
 		min-width: var(--node-min, 11rem);
 		max-width: var(--node-max, 24rem);
-		padding: 0.75rem 0.75rem 0.75rem 0.875rem;
+		padding: 0.5625rem 0.5625rem 0.5625rem 0.625rem;
 		border: 1px solid var(--divider);
-		border-left: 4px solid var(--wf-workflow, var(--tone-blue));
+		border-left: 3px solid var(--wf-workflow, var(--tone-blue));
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
 		color: var(--ink);
@@ -170,7 +170,7 @@
 	}
 
 	.body {
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 	}
 
 	/* IMM-3250: the implicit output's node, centred on the card's bottom edge, where the connector below starts. */
@@ -189,10 +189,10 @@
 
 	.add-answer {
 		justify-self: start;
-		margin: 0 0.375rem;
-		padding: 0 0.5rem;
+		margin: 0 var(--space-xxs);
+		padding: 0 0.375rem;
 		border: 1px dashed var(--border);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: transparent;
 		color: var(--wf-output, var(--tone-amber));
 		font: inherit;
@@ -260,9 +260,9 @@
 	.kind {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: var(--space-xxs);
 		margin: 0;
-		padding: 0 6rem 0 0.375rem;
+		padding: 0 6rem 0 var(--space-xxs);
 		color: var(--wf-workflow, var(--tone-blue));
 		font-weight: var(--font-semibold);
 		letter-spacing: 0.02em;
@@ -276,8 +276,8 @@
 
 	.title {
 		margin: 0;
-		padding: 0 0.375rem;
-		font-size: 1rem;
+		padding: 0 var(--space-xxs);
+		font-size: 0.8125rem;
 		font-weight: var(--font-semibold);
 		overflow-wrap: anywhere;
 	}
@@ -289,7 +289,7 @@
 
 	.dim {
 		margin: 0;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		color: var(--ink-dim);
 	}
 </style>

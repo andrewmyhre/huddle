@@ -149,9 +149,9 @@
 	.line {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-width: 0;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 		font-size: var(--text-s);
 	}
 
@@ -159,7 +159,7 @@
 		flex: 1 1 8rem;
 		min-width: 0;
 		height: 1.75rem;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);

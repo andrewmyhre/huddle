@@ -128,7 +128,7 @@
 		width: 100%;
 		min-height: 1.75rem;
 		margin: 0;
-		padding: 0.25rem 0.375rem;
+		padding: 0.1875rem var(--space-xxs);
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -155,7 +155,7 @@
 
 	/* As the step prompt's chips (IMM-3200). */
 	.chip {
-		padding: 0 0.25rem;
+		padding: 0 0.1875rem;
 		border-radius: var(--radius-xs);
 		font-family: var(--font-mono);
 		font-size: 0.95em;
@@ -177,12 +177,12 @@
 	.chip.variable {
 		text-decoration: underline dotted;
 		text-underline-offset: 0.2em;
-		background: color-mix(in srgb, var(--wf-variable) 14%, transparent);
+		background: color-mix(in srgb, var(--wf-variable) 9%, transparent);
 		color: var(--wf-variable);
 	}
 
 	.chip.bad {
-		background: color-mix(in srgb, var(--red) 12%, transparent);
+		background: color-mix(in srgb, var(--red) 9%, transparent);
 		color: var(--red);
 	}
 

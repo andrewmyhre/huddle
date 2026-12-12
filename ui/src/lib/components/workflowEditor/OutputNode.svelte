@@ -220,7 +220,7 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 	}
 
 	/* The node: a circle in the output colour; a jump in the step colour, a loop in the repeat colour, End dim. */
@@ -353,7 +353,7 @@
 		z-index: 5;
 		display: grid;
 		min-width: 9rem;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
@@ -362,7 +362,7 @@
 	}
 
 	.item {
-		padding: 0.25rem 0.5rem;
+		padding: 0.1875rem 0.375rem;
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;

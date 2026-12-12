@@ -152,7 +152,7 @@
 
 <style>
 	.wrap {
-		padding: 0.5rem;
+		padding: 0.375rem;
 	}
 
 	.empty {
@@ -242,7 +242,7 @@
 		box-sizing: border-box;
 		border: 1.5px solid var(--accent);
 		border-radius: 2px;
-		background: color-mix(in srgb, var(--accent) 13%, transparent);
+		background: color-mix(in srgb, var(--accent) 9%, transparent);
 		pointer-events: none;
 	}
 </style>

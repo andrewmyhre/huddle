@@ -161,7 +161,7 @@
 		position: relative;
 		display: inline-flex;
 		align-items: center;
-		gap: 0.35rem;
+		gap: var(--space-xxs);
 		max-width: 100%;
 		min-width: 0;
 		color: var(--tone);
@@ -197,7 +197,7 @@
 	.name-field {
 		min-width: 6rem;
 		max-width: 100%;
-		padding: 0 0.25rem;
+		padding: 0 0.1875rem;
 		border: 1px solid var(--tone);
 		border-radius: 4px;
 		background: var(--page);
@@ -243,22 +243,22 @@
 		z-index: 5;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 0.375rem;
 		width: max-content;
 		max-width: min(16rem, 80vw);
-		margin-top: 0.25rem;
-		padding: 0.5rem;
+		margin-top: 0.1875rem;
+		padding: 0.375rem;
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		background: var(--page);
-		box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 18%, transparent);
+		box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 9%, transparent);
 		font-variant: normal;
 	}
 
 	.chips {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
+		gap: 0.375rem;
 	}
 
 	.problem {
@@ -280,7 +280,7 @@
 	}
 
 	.remove {
-		padding: 0.25rem 0.5rem;
+		padding: 0.1875rem 0.375rem;
 		border: 1px solid var(--border);
 		border-radius: 6px;
 		background: none;

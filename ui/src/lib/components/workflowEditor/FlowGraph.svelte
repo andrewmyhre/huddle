@@ -1370,9 +1370,9 @@
 	}
 
 	.name-section {
-		padding: 0.1rem 0.4rem;
+		padding: 0.1rem 0.3125rem;
 		border: 1px dashed var(--border);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: none;
 		color: var(--ink-dim);
 		font: inherit;
@@ -1387,7 +1387,7 @@
 	}
 
 	.add.add-section {
-		padding: 0 0.9rem;
+		padding: 0 0.6875rem;
 		font-size: var(--text-s);
 	}
 
@@ -1524,7 +1524,7 @@
 	}
 
 	.end[data-connect] {
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 	}
 
 	/* IMM-3251: choosing by tapping: a banner along the bottom of the screen, clear of the graph's own controls. */
@@ -1538,10 +1538,10 @@
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: center;
-		gap: 0.25rem 0.75rem;
+		gap: 0.1875rem 0.5625rem;
 		max-width: 32rem;
 		margin: 0 auto;
-		padding: 0.5rem 0.75rem;
+		padding: 0.375rem 0.5625rem;
 		border: 1px solid color-mix(in srgb, var(--tone-blue) 45%, transparent);
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
@@ -1563,9 +1563,9 @@
 	.connect-cancel {
 		min-width: var(--touch, 44px);
 		min-height: var(--touch, 44px);
-		padding: 0.25rem 1rem;
+		padding: 0.1875rem 0.75rem;
 		border: 1px solid var(--divider);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: var(--page);
 		color: var(--ink);
 		font: inherit;
@@ -1607,7 +1607,7 @@
 	}
 
 	.group-label[data-search] {
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 	}
 
 	.cell[data-search='current'] > .card-wrap,
@@ -1667,7 +1667,7 @@
 		gap: var(--gap);
 		margin: 0;
 		/* IMM-3209: the page may push the first row down, clear of its floating panel. */
-		padding: var(--flow-pad-top, 2.5rem) 1rem 2.5rem;
+		padding: var(--flow-pad-top, 2.5rem) 0.75rem 1.875rem;
 		list-style: none;
 	}
 
@@ -1683,7 +1683,7 @@
 		position: relative;
 		display: flex;
 		justify-content: center;
-		gap: 0.5rem;
+		gap: 0.375rem;
 	}
 
 	/* IMM-3224: a for-each's body, a nested flow inside the container. */
@@ -1691,7 +1691,7 @@
 		display: flex;
 		justify-content: center;
 		min-width: 0;
-		padding: 0.5rem 0.25rem 0;
+		padding: 0.375rem 0.1875rem 0;
 	}
 
 	.flow.nested {
@@ -1712,7 +1712,7 @@
 	.drop-empty {
 		box-sizing: border-box;
 		min-width: var(--node-min);
-		padding: 1rem 1.25rem;
+		padding: 0.75rem 0.9375rem;
 		border: 1.5px dashed color-mix(in srgb, var(--wf-foreach) 55%, transparent);
 		border-radius: var(--radius-xs);
 		color: var(--ink-dim);
@@ -1763,7 +1763,7 @@
 		z-index: 51;
 		max-width: 18rem;
 		margin: 0;
-		padding: 0.375rem 0.625rem;
+		padding: var(--space-xxs) var(--space-s);
 		border: 1px solid color-mix(in srgb, var(--red) 45%, transparent);
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
@@ -1818,15 +1818,15 @@
 	}
 
 	.repeat-label {
-		gap: 0.25rem;
-		padding: 0.125rem 0.125rem 0.125rem 0.5rem;
+		gap: 0.1875rem;
+		padding: 0.125rem 0.125rem 0.125rem 0.375rem;
 	}
 
 	.repeat-label select {
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 0;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-output) 14%, transparent);
+		border-radius: var(--radius-xs);
+		background: color-mix(in srgb, var(--wf-output) 9%, transparent);
 		color: var(--wf-output);
 		font: inherit;
 		cursor: pointer;
@@ -1847,9 +1847,9 @@
 	}
 
 	.rp-give {
-		padding: 0.05rem 0.5rem;
+		padding: 0.05rem 0.375rem;
 		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: transparent;
 		color: inherit;
 		font: inherit;
@@ -1858,7 +1858,7 @@
 
 	.rp-give:hover,
 	.rp-give:focus-visible {
-		background: color-mix(in srgb, var(--wf-group) 12%, transparent);
+		background: color-mix(in srgb, var(--wf-group) 9%, transparent);
 	}
 
 	.rp-note {
@@ -1889,8 +1889,8 @@
 	}
 
 	.foreach-label {
-		gap: 0.25rem;
-		padding: 0.125rem 0.125rem 0.125rem 0.5rem;
+		gap: 0.1875rem;
+		padding: 0.125rem 0.125rem 0.125rem 0.375rem;
 	}
 
 	.foreach-label.missing .fe-list {
@@ -1902,18 +1902,18 @@
 	}
 
 	.fe-list {
-		padding: 0 0.375rem;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-output) 14%, transparent);
+		padding: 0 var(--space-xxs);
+		border-radius: var(--radius-xs);
+		background: color-mix(in srgb, var(--wf-output) 9%, transparent);
 		color: var(--wf-output);
 		font-weight: var(--font-semibold);
 	}
 
 	.foreach-label select {
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 0;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		border-radius: var(--radius-xs);
+		background: color-mix(in srgb, var(--wf-group) 9%, transparent);
 		color: inherit;
 		font: inherit;
 		cursor: pointer;
@@ -1921,10 +1921,10 @@
 
 	/* IMM-3193: the fan-in picker inside the bottom-edge pill. */
 	.wait-for select {
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 0;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		border-radius: var(--radius-xs);
+		background: color-mix(in srgb, var(--wf-group) 9%, transparent);
 		color: inherit;
 		font: inherit;
 		cursor: pointer;
@@ -1961,7 +1961,7 @@
 		transform: translateY(-50%);
 		padding: 0.125rem;
 		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: var(--page);
 		color: var(--wf-group);
 		font-size: var(--text-s);
@@ -1971,11 +1971,11 @@
 
 	.mode {
 		min-width: 1.75rem;
-		padding: 0.05rem 0.375rem;
+		padding: 0.05rem var(--space-xxs);
 		font-size: 1.05em;
 		line-height: 1.2;
 		border: 0;
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: transparent;
 		color: inherit;
 		font-family: inherit;
@@ -1990,7 +1990,7 @@
 	}
 
 	.mode[aria-pressed='true'] {
-		background: color-mix(in srgb, var(--wf-group) 16%, transparent);
+		background: color-mix(in srgb, var(--wf-group) 9%, transparent);
 		opacity: 1;
 	}
 
@@ -2004,11 +2004,11 @@
 		z-index: 1;
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		transform: translateY(-50%);
-		padding: 0.125rem 0.625rem;
+		padding: 0.125rem var(--space-s);
 		border: 1px solid color-mix(in srgb, var(--run-tone) 45%, transparent);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: color-mix(in srgb, var(--run-tone) 10%, var(--page));
 		color: var(--run-tone);
 		font-size: var(--text-s);
@@ -2072,12 +2072,12 @@
 		z-index: 1;
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		transform: translate(-50%, 50%);
 		margin: 0;
-		padding: 0.125rem 0.625rem;
+		padding: 0.125rem var(--space-s);
 		border: 1px solid color-mix(in srgb, var(--wf-group) 45%, transparent);
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: var(--page);
 		color: var(--wf-group);
 		font-size: var(--text-s);
@@ -2195,10 +2195,10 @@
 	.start {
 		box-sizing: border-box;
 		min-width: 6rem;
-		padding: 0.5rem 1.25rem;
+		padding: 0.375rem 0.9375rem;
 		border: 1.5px solid color-mix(in srgb, var(--wf-start) 55%, transparent);
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-start) 12%, var(--page));
+		border-radius: var(--radius-xs);
+		background: color-mix(in srgb, var(--wf-start) 9%, var(--page));
 		color: var(--wf-start);
 		font-weight: var(--font-semibold);
 		text-align: center;
@@ -2234,14 +2234,14 @@
 		z-index: 50;
 		box-sizing: border-box;
 		display: grid;
-		gap: 0.35rem;
-		padding: 0.75rem 1.125rem;
+		gap: var(--space-xxs);
+		padding: 0.5625rem 0.875rem;
 		border: 1px solid var(--wf-step);
-		border-left: 4px solid var(--wf-step);
+		border-left: 3px solid var(--wf-step);
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
 		color: var(--ink);
-		box-shadow: 0 10px 28px var(--shadow);
+		box-shadow: 0 6px 16px var(--shadow);
 		pointer-events: none;
 		transform: rotate(1.5deg);
 	}

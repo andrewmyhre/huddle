@@ -70,7 +70,7 @@
 <style>
 	.mapping {
 		display: grid;
-		gap: 0.5rem;
+		gap: 0.375rem;
 	}
 
 	.map-row {
@@ -82,7 +82,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: baseline;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 		margin: 0;
 	}
 
@@ -91,25 +91,25 @@
 	}
 
 	.tag {
-		padding: 0 0.375rem;
-		border-radius: 999px;
+		padding: 0 var(--space-xxs);
+		border-radius: var(--radius-xs);
 		font-size: 0.85em;
 	}
 
 	.tag.required {
-		background: color-mix(in srgb, var(--tone-amber) 14%, transparent);
+		background: color-mix(in srgb, var(--tone-amber) 9%, transparent);
 		color: var(--tone-amber);
 	}
 
 	.tag.gone {
-		background: color-mix(in srgb, var(--red) 12%, transparent);
+		background: color-mix(in srgb, var(--red) 9%, transparent);
 		color: var(--red);
 	}
 
 	.remove {
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		border: 0;
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: transparent;
 		color: var(--red);
 		font: inherit;
