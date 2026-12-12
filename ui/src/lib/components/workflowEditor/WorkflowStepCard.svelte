@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { addOutcome, UNTITLED, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addOutcome, hasNamedOutcome, UNTITLED, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
 	import type { ForEachCalls } from './calls';
 	import type { Unnamed } from './history';
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
 	import CallPanel from './CallPanel.svelte';
+	import OwnThen from './OwnThen.svelte';
 	import Outcomes from './Outcomes.svelte';
 
 	/**
@@ -24,6 +25,7 @@
 		ondelete,
 		ondragstart,
 		thens,
+		ownThens,
 		onthen
 	}: {
 		step: StepNode;
@@ -35,9 +37,11 @@
 		onchange: (change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: () => void;
 		ondragstart?: (e: PointerEvent) => void;
-		/** IMM-3237: where each answer may lead, and an answer's target picked (see Outcomes). */
+		/** IMM-3237: where each answer may lead, and an answer's target picked (see Outcomes); null the step's own. */
 		thens?: ThenChoice[];
-		onthen?: (outcomeId: string, then: Then) => void;
+		/** IMM-3237: where the step's own (Any) output may lead, when it can route Any (see OwnThen). */
+		ownThens?: ThenChoice[];
+		onthen?: (outcomeId: string | null, then: Then) => void;
 	} = $props();
 
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
@@ -91,6 +95,10 @@
 </div>
 {#if showOutcomes}
 	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} {onthen} />
+{/if}
+{#if ownThens && ownThens.length > 0}
+	<!-- IMM-3237: where the step's Any output goes: a called workflow finishing with no answer, Any or one not listed. -->
+	<OwnThen stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 {/if}
 </div>
 

@@ -799,7 +799,8 @@ export function setThen(flow: Flow, stepId: string, outcomeId: string | null, th
 		const { then: _then, ...rest } = x;
 		return (then === 'next' ? rest : { ...rest, then }) as T;
 	};
-	if (outcomeId === null) return updateStep(flow, stepId, set(step) as StepChange);
+	// The step whole, not updateStep: a merge would keep the old target when `next` drops it.
+	if (outcomeId === null) return { rows: mapRows(flow.rows, (r) => ({ ...r, steps: r.steps.map((s) => (s.id === stepId ? set(s) : s)) })) };
 	if (!step.outcomes.some((o) => o.id === outcomeId && o.label !== null)) return flow;
 	return updateStep(flow, stepId, { outcomes: step.outcomes.map((o) => (o.id === outcomeId ? set(o) : o)) });
 }

@@ -217,8 +217,13 @@ describe('planSave: target changes (IMM-3237)', () => {
 		expect(held(server)).toEqual(['A > B', 'B > A']);
 		expect(byTitle(back.flow, 'B').then).toEqual({ loop: 'a' });
 		const ended = setThen(back.flow, 'b', null, 'end');
-		await save(ended, back.saved, back.ids, server);
+		const end = await save(ended, back.saved, back.ids, server);
 		expect(held(server)).toEqual(['A > B']);
+		// IMM-3237 review: Next drops the target (it was kept by a merge), and the Any goes on to C again.
+		const next = setThen(end.back.flow, 'b', null, 'next');
+		expect('then' in byTitle(next, 'B')).toBe(false);
+		await save(next, end.back.saved, end.back.ids, server);
+		expect(held(server)).toEqual(['A > B', 'B > C']);
 	});
 
 	it('saves a new answer’s target once its answer has an id', async () => {

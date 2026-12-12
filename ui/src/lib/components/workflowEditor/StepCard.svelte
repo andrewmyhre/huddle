@@ -4,8 +4,9 @@
 	import { elapsed, type CardRun } from './runGraph';
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
+	import OwnThen from './OwnThen.svelte';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, thenValue, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
 	import { classify, parsePrompt, PROMPT_HELP, replaceToken, slugName, type PlaceholderKind, type PromptHelp } from './prompts';
@@ -87,8 +88,8 @@
 		/** IMM-3237: where each named outcome (or answer) may lead; no then selects when unset. */
 		thens?: ThenChoice[];
 		/**
-		 * IMM-3237: where the step's own output may lead, for a plain row's step with no named outcome. FlowGraph gives it
-		 * only when the step has a target of its own (loaded from a classic workflow), so ordinary cards stay as they were.
+		 * IMM-3237: where the step's own (Any) output may lead, for a step that can route Any (canRouteAny), whatever its
+		 * outcomes. Shown as OwnThen: a select, or a small "Then: Next" link while it goes to Next.
 		 */
 		ownThens?: ThenChoice[];
 		/** IMM-3237: a target picked: an outcome's, or (null) the step's own. */
@@ -658,15 +659,8 @@
 	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
 {/if}
 {#if !gate && ownThens && ownThens.length > 0}
-	<!-- IMM-3237: where the step goes when it is done, for a step with no named outcome; a minimal select until IMM-3238. -->
-	<label class="own-then">
-		<span>Then</span>
-		<select aria-label="Then, after {step.title || UNTITLED}" data-testid="step-then" value={thenValue(step.then)} disabled={readonly || !onthen} onchange={(e) => { const c = ownThens.find((x) => x.value === e.currentTarget.value); if (c && onthen) onthen(null, c.then); }}>
-			{#each ownThens as c (c.value)}
-				<option value={c.value}>{c.label}</option>
-			{/each}
-		</select>
-	</label>
+	<!-- IMM-3237: where the step's Any output goes, whatever its named outcomes: Any, a missing or unknown answer, or a step with none. -->
+	<OwnThen stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 {/if}
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
@@ -728,16 +722,6 @@
 	}
 
 	/* IMM-3230: a quiet note under a gate's answers: in a plain row they all continue. */
-	/* IMM-3237: the step's own then, under the card. */
-	.own-then {
-		display: flex;
-		gap: 0.375rem;
-		align-items: center;
-		padding: 0.125rem 0.5rem 0;
-		color: var(--ink-dim);
-		font-size: var(--text-s);
-	}
-
 	.gate-note {
 		margin: 0;
 		padding: 0.125rem 0.5rem 0;

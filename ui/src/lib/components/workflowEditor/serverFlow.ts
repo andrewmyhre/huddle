@@ -525,7 +525,7 @@ export function rowsOf(
 				notes?.push(
 					to.length > 1
 						? `“${s.name}” sends its answer “${label}” to several steps at once, which the new editor can't show yet.`
-						: `“${s.name}” sends its answer “${label}” into the middle of a group, which the new editor can't show yet.`
+						: `“${s.name}” sends its answer “${label}” to a step it can't go to directly (inside a group or a Repeat), which the new editor can't show yet.`
 				);
 				return null;
 			}
