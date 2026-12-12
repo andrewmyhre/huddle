@@ -3397,11 +3397,11 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 		await fireEvent.change(await then('Approve'), { target: { value: 'end' } });
 		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
-		await waitFor(() => expect(drawn()).toEqual([['End', 'end'], ['Request changes', 'back']]));
+		await waitFor(() => expect(drawn()).toEqual([['Approve · End', 'end'], ['Request changes', 'back']]));
 		unmount();
 
 		render(Page);
-		await waitFor(() => expect(drawn()).toEqual([['End', 'end'], ['Request changes', 'back']]));
+		await waitFor(() => expect(drawn()).toEqual([['Approve · End', 'end'], ['Request changes', 'back']]));
 		expect((await then('Approve')).dataset.thenKind).toBe('end');
 	});
 

@@ -72,4 +72,18 @@ describe('branches (IMM-3238)', () => {
 		expect(takenRoute(step, card('Any'))).toBeNull();
 		expect([...takenRoutes(flow(), { review: card('Stop'), plan: card('Any') })]).toEqual([routeKey('plan', null), routeKey('review', 'o-stop')]);
 	});
+
+	it('matches the run’s answer by its answer id when the execution has one, and by its label otherwise', () => {
+		const step = flow().rows[1].steps[0];
+		const card = (answer: string, answer_id?: string) => ({ last: { answer, ...(answer_id ? { answer_id } : {}) } as WorkflowRunStep }) as CardRun;
+		const answerOf = (id: string) => ({ 'o-ok': 'a-ok', 'o-again': 'a-again' })[id];
+		// Renamed since the run: the label no longer matches, the id still does.
+		expect(takenRoute(step, card('Old name', 'a-again'), answerOf)).toBe('o-again');
+		// The id wins over a label that names another outcome.
+		expect(takenRoute(step, card('Approve', 'a-again'), answerOf)).toBe('o-again');
+		// An id no outcome has, or no map of ids: the label decides.
+		expect(takenRoute(step, card('Stop', 'a-gone'), answerOf)).toBe('o-stop');
+		expect(takenRoute(step, card('Approve', 'a-again'))).toBe('o-ok');
+		expect([...takenRoutes(flow(), { review: card('Old name', 'a-ok') }, answerOf)]).toEqual([routeKey('review', 'o-ok')]);
+	});
 });

@@ -637,7 +637,7 @@
 	const shownRun = $derived(runMode && run.current ? runGraph(flow, (id) => ids.steps.get(id), run.current.detail) : null);
 	/** IMM-3213: a run's page (the run itself, or a for-each item's child run) in the project it runs in. */
 	const runHref = (project: RunnableProject) => (runID: string) => projectWorkflowsHref(project, { run: runID });
-	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID } : undefined);
+	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID, answerOf: (id) => ids.answers.get(id) } : undefined);
 
 	/** IMM-3213: a step's gate, waiting or just answered (a failure stays shown). */
 	function gateOf(card: CardRun): GateAnswer | undefined {

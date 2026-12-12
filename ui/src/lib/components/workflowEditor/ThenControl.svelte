@@ -66,13 +66,28 @@
 		onthen(c.then);
 	}
 
+	/** The target this control highlighted, so it clears that one even after a new pick while focused. */
+	let lit: string | null = null;
+
 	/** IMM-3238: highlight the target card while the chip is pointed at or focused. */
 	function hover(on: boolean) {
 		if (!view) return;
 		const t = thenTarget(value);
-		if (on && t !== null) view.hover = t;
-		else if (!on && view.hover === t) view.hover = null;
+		if (on && t !== null) {
+			view.hover = t;
+			lit = t;
+		} else if (!on) {
+			if (lit !== null && view.hover === lit) view.hover = null;
+			lit = null;
+		}
 	}
+
+	/**
+	 * IMM-3238: the chip's tooltip names the route as well as its target ("Stop: End"). FlowGraph labels an End connector
+	 * only for the last card of its row; for a step in the middle of a group that label is hidden, so the chip (on the
+	 * outcome's row, with this tooltip and its accessible name) is what carries the outcome's name there.
+	 */
+	const title = $derived(`${name}: ${choices.find((c) => c.value === current)?.label ?? ''}`);
 </script>
 
 {#if shown}
@@ -86,6 +101,7 @@
 			data-route={route}
 			data-then-kind={kind}
 			data-taken={taken ? '' : undefined}
+			{title}
 			value={current}
 			disabled={readonly || !onthen}
 			onchange={(e) => pick(e.currentTarget.value)}
@@ -108,7 +124,7 @@
 		</select>
 	</label>
 {:else if !readonly && onthen}
-	<button type="button" class="then open" class:own={showLabel} data-testid="{testid}-open" data-route={route} data-taken={taken ? '' : undefined} aria-label="{aria}: Next. Change" onclick={openSelect}>{label}: Next</button>
+	<button type="button" class="then open next-link" class:own={showLabel} data-testid="{testid}-open" data-route={route} data-taken={taken ? '' : undefined} aria-label="{aria}: Next. Change" onclick={openSelect}>{label}: Next</button>
 {:else if taken}
 	<!-- IMM-3238 (run mode): the route taken was Next; say so where its chip would be. -->
 	<span class="then open" class:own={showLabel} data-testid="{testid}-next" data-route={route} data-taken="">{label}: Next</span>
@@ -181,6 +197,7 @@
 		font-family: inherit;
 	}
 
+	/* IMM-3238: `.next-link` is the hook FlowGraph's `quietNext` uses to show the link only on a hovered or focused card. */
 	button.open {
 		cursor: pointer;
 		text-decoration: underline dotted;

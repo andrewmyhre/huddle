@@ -93,22 +93,29 @@ export function assignLanes(list: Branch[]): Branch[] {
 }
 
 /**
- * IMM-3238 (run mode): the route a step's latest execution took: the outcome whose name is its answer, or null (the
- * own route) for Any or an answer no outcome has; undefined until it has answered. The run's snapshot is the saved
- * workflow, so its answer labels are the outcomes' names (a rename since sets the run's `changed`).
+ * IMM-3238 (run mode): the route a step's latest execution took: the outcome it chose, or null (the own route) for Any
+ * or an answer no outcome has; undefined until it has answered. The execution's `answer_id` finds the outcome when it
+ * has one and `answerOf` maps outcomes to server answer ids (it survives a rename); otherwise its answer label does.
+ * The run's snapshot is the saved workflow, so its labels are the outcomes' names (a rename since sets `changed`).
  */
-export function takenRoute(step: StepNode, run: CardRun | undefined): string | null | undefined {
-	const answer = run?.last?.answer?.trim();
-	if (!answer) return undefined;
+export function takenRoute(step: StepNode, run: CardRun | undefined, answerOf?: (outcomeId: string) => string | undefined): string | null | undefined {
+	const last = run?.last;
+	const answer = last?.answer?.trim();
+	if (!answer && !last?.answer_id) return undefined;
+	if (last?.answer_id && answerOf) {
+		const byId = step.outcomes.find((x) => x.label !== null && answerOf(x.id) === last.answer_id);
+		if (byId) return byId.id;
+	}
+	if (!answer) return null;
 	const o = step.outcomes.find((x) => x.label !== null && x.label.trim().toLowerCase() === answer.toLowerCase());
 	return o ? o.id : null;
 }
 
 /** IMM-3238: the route keys taken in a run, by step (see takenRoute). */
-export function takenRoutes(flow: Flow, cards: Record<string, CardRun>): Set<string> {
+export function takenRoutes(flow: Flow, cards: Record<string, CardRun>, answerOf?: (outcomeId: string) => string | undefined): Set<string> {
 	const out = new Set<string>();
 	for (const s of steps(flow)) {
-		const t = takenRoute(s, cards[s.id]);
+		const t = takenRoute(s, cards[s.id], answerOf);
 		if (t !== undefined) out.add(routeKey(s.id, t));
 	}
 	return out;

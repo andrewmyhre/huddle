@@ -6,9 +6,10 @@
 	/**
 	 * IMM-3213: a run shown on the graph: each card's and container's state, the time now, a step's hover menu, and the
 	 * link to a run (a for-each item's child run that needs an answer). IMM-3214: `streaming`, the step whose agent stream
-	 * is open in the popout, whose card is highlighted. `menu` gets a `close` that closes the card's menu.
+	 * is open in the popout, whose card is highlighted. `menu` gets a `close` that closes the card's menu. IMM-3238:
+	 * `answerOf`, a named outcome's server answer id, so the route a run took is found by the execution's `answer_id`.
 	 */
-	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun, () => void]>; runHref?: (runID: string) => string; streaming?: string };
+	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun, () => void]>; runHref?: (runID: string) => string; streaming?: string; answerOf?: (outcomeId: string) => string | undefined };
 </script>
 
 <script lang="ts">
@@ -98,7 +99,8 @@
 	 * (branches.ts): a forward jump runs down a lane on the right of its scope into the target row's right edge, a loop
 	 * back up a lane on the left into its left edge, and End is a short stub with a bar at the outcome row. Lanes sit
 	 * outside the widest row of the scope, one per connector where spans touch, so they never cross a card; a source in
-	 * the middle of a sequential group leaves through the gap under its row. Each is labelled with its outcome's name.
+	 * the middle of a sequential group leaves through the gap under its row. A for-each body's lanes run inside its
+	 * frame, which widens for them, and its outer scope's lanes outside it. Each is labelled with its outcome's name.
 	 * On a phone, or when the lanes do not fit beside the cards, nothing is drawn: the chip on the row ("→ Plan") says
 	 * it. Hovering a connector or a chip highlights the target card; in run mode the route taken is highlighted.
 	 * Nothing is drawn without `onthen` (a flow the editor can't build is read-only and its routes unknown).
@@ -121,7 +123,8 @@
 		calls,
 		readonly = false,
 		run,
-		phone = false
+		phone = false,
+		quietNext = false
 	}: {
 		flow: Flow;
 		/** IMM-3201: `unnamed` as StepCard's. */
@@ -157,6 +160,11 @@
 		run?: GraphRun;
 		/** IMM-3238: phone width: branches show as chips on their rows, with no lanes drawn. */
 		phone?: boolean;
+		/**
+		 * IMM-3238: show a card's dim "Then: Next" links only while the card is hovered or has focus. Off (always shown)
+		 * until the owner decides; turning it on is this default or the page passing it.
+		 */
+		quietNext?: boolean;
 	} = $props();
 
 	/** IMM-3238: the hovered target and the routes a run took, shared with each card's then controls. */
@@ -168,7 +176,7 @@
 	const branchList = $derived(onthen ? branchesOf(flow) : []);
 
 	$effect(() => {
-		branchView.taken = run && onthen ? takenRoutes(flow, run.graph.cards) : new Set();
+		branchView.taken = run && onthen ? takenRoutes(flow, run.graph.cards, run.answerOf) : new Set();
 	});
 
 	/** IMM-3238: a branch as drawn: its line, its head (an arrow, or End's bar), and its label's place. */
@@ -179,6 +187,28 @@
 
 	const LANE = 10;
 	const ROOM = 12;
+	/** IMM-3238: how far below its row a mid-group exit runs, stepped by lane (back half a step lower) so none share a y. */
+	const EXIT = 6;
+	/** IMM-3238: the longest wait for the cards' move animations (animate:flip, 160ms) before measuring again anyway. */
+	const SETTLE_MS = 400;
+
+	/**
+	 * IMM-3238: lanes each for-each body needs on each side (by the body's row id), so `.body` reserves room for them
+	 * inside the for-each's frame: ROOM, then a LANE per lane. None on a phone, where no lanes are drawn.
+	 */
+	const bodyLanes = $derived.by(() => {
+		const out = new Map<string, { left: number; right: number }>();
+		if (phone) return out;
+		for (const b of branchList) {
+			if (b.scope === null || b.kind === 'end') continue;
+			const n = out.get(b.scope) ?? { left: 0, right: 0 };
+			if (b.kind === 'forward') n.right = Math.max(n.right, b.lane + 1);
+			else n.left = Math.max(n.left, b.lane + 1);
+			out.set(b.scope, n);
+		}
+		return out;
+	});
+	const lanePad = (n: number | undefined) => (n ? `${ROOM + n * LANE}px` : undefined);
 
 	/** IMM-3238: measure the cards and route each branch (see the doc above). None during a drag: the flow shown is a preview. */
 	function measure(branchesNow: Branch[]) {
@@ -204,28 +234,38 @@
 			const s = rel(src);
 			const c = rel(cell);
 			const r = rel(row);
+			// The row's own cards: a step with one to its right (left) leaves through the gap under the row. Compared with
+			// the outermost card, not the row, whose padding would make its first and last steps look like middle ones.
+			const cells = [...row.querySelectorAll<HTMLElement>(':scope > [data-step-id]')].map(rel);
+			const lastRight = Math.max(c.right, ...cells.map((x) => x.right));
+			const firstLeft = Math.min(c.left, ...cells.map((x) => x.left));
 			const sy = (s.top + s.bottom) / 2;
 			if (b.kind === 'end') {
 				const x = c.right;
-				out.push({ b, line: `M${x} ${sy}h${ROOM}`, head: `M${x + ROOM} ${sy - 5}v10`, lx: x + ROOM + 4, ly: sy + 4, anchor: 'start', end: c.right >= r.right - 2 });
+				// Labelled with the outcome's name, "End" kept as the marker; shown only for the last card of its row, where
+				// it has room. A step in the middle of a group carries it on its chip instead (ThenControl's title).
+				out.push({ b, line: `M${x} ${sy}h${ROOM}`, head: `M${x + ROOM} ${sy - 5}v10`, lx: x + ROOM + 4, ly: sy + 4, anchor: 'start', end: c.right >= lastRight - 2 });
 				continue;
 			}
 			const target = rowEls.find((el) => el.dataset.rowId === b.targetRow);
 			if (!target) continue;
 			const t = rel(target);
 			const boxes = rowEls.filter((el) => (el.dataset.scope ?? null) === b.scope).map(rel);
+			// A body's lanes stay inside its for-each's frame (`.body` reserves the room, bodyLanes); past it, cramped.
+			const frameEl = b.scope === null ? undefined : rowEls.find((el) => el.dataset.rowId === b.scope);
+			const frame = frameEl ? rel(frameEl) : undefined;
 			const ty = Math.min(t.top + 20, (t.top + t.bottom) / 2);
-			const below = r.bottom + ROOM;
 			if (b.kind === 'forward') {
 				const lane = Math.max(...boxes.map((x) => x.right)) + ROOM + b.lane * LANE;
 				if (base.width > 0 && lane > base.width - 2) fits = false;
-				// A step with cards to its right (in a sequential group) leaves through the gap under its row.
-				const exit = c.right < r.right - 2 ? `h6V${below}` : '';
+				if (frame && lane > frame.right - 2) fits = false;
+				const exit = c.right < lastRight - 2 ? `h6V${r.bottom + EXIT + b.lane * EXIT}` : '';
 				out.push({ b, line: `M${c.right} ${sy}${exit}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: sy - 4, anchor: 'start', end: false });
 			} else {
 				const lane = Math.min(...boxes.map((x) => x.left)) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
-				const exit = c.left > r.left + 2 ? `h-6V${below}` : '';
+				if (frame && lane < frame.left + 2) fits = false;
+				const exit = c.left > firstLeft + 2 ? `h-6V${r.bottom + EXIT + b.lane * EXIT + EXIT / 2}` : '';
 				out.push({ b, line: `M${c.left} ${sy}${exit}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: sy - 4, anchor: 'end', end: false });
 			}
 		}
@@ -233,24 +273,66 @@
 		drawn = fits ? out : [];
 	}
 
+	/**
+	 * IMM-3238: resolves once the cards' move animations end (or SETTLE_MS on). animate:flip moves a card by a transform,
+	 * which getBoundingClientRect includes and a ResizeObserver never sees, so a measure during it draws to the old place.
+	 */
+	function settled(el: Element): Promise<unknown> {
+		const anims = typeof el.getAnimations === 'function' ? el.getAnimations({ subtree: true }) : [];
+		if (anims.length === 0) return Promise.resolve(false);
+		return Promise.race([Promise.all(anims.map((a) => a.finished.catch(() => undefined))), new Promise((r) => setTimeout(r, SETTLE_MS))]).then(() => true);
+	}
+
 	$effect(() => {
 		const now = drag ? [] : branchList;
 		void shown;
 		void phone;
+		void bodyLanes;
 		let live = true;
-		tick().then(() => live && measure(now));
+		tick().then(() => {
+			if (!live) return;
+			measure(now);
+			watchRows();
+			if (list) settled(list).then((moved) => moved && live && measure(now));
+		});
 		return () => {
 			live = false;
 		};
 	});
 
+	let ro: ResizeObserver | undefined;
+	const watched = new Set<Element>();
+	/** IMM-3238: observe each row too, so a change of width alone (a card's, a group's) measures again. */
+	function watchRows() {
+		if (!ro || !wrap) return;
+		const rows = new Set<Element>(wrap.querySelectorAll('[data-row-id]'));
+		for (const el of watched) {
+			if (rows.has(el)) continue;
+			ro.unobserve(el);
+			watched.delete(el);
+		}
+		for (const el of rows) {
+			if (watched.has(el)) continue;
+			ro.observe(el);
+			watched.add(el);
+		}
+	}
+
 	onMount(() => {
 		if (typeof ResizeObserver === 'undefined' || !wrap) return;
-		const ro = new ResizeObserver(() => measure(drag ? [] : branchList));
+		ro = new ResizeObserver(() => measure(drag ? [] : branchList));
 		ro.observe(wrap);
 		if (list) ro.observe(list);
-		return () => ro.disconnect();
+		watchRows();
+		return () => {
+			ro?.disconnect();
+			ro = undefined;
+			watched.clear();
+		};
 	});
+
+	/** IMM-3238: a connector's label, cut to fit its gap. */
+	const short = (label: string) => (label.length > 16 ? `${label.slice(0, 15)}…` : label);
 
 	/** IMM-3238: a connector pointed at highlights its target card. */
 	function hoverBranch(b: Branch, on: boolean) {
@@ -501,7 +583,7 @@
 				{@const body = bodyOf(view.forEach)}
 				{@const callForm = body.length === 0 && view.forEach.workflowId !== null}
 				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
-				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow">
+				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow" style:padding-left={lanePad(bodyLanes.get(row.id)?.left)} style:padding-right={lanePad(bodyLanes.get(row.id)?.right)}>
 					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
 						<li class="start-item" data-testid="flow-node" data-kind="start">
 							<div class="start">Start</div>
@@ -593,7 +675,7 @@
 	{/each}
 {/snippet}
 
-<div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
+<div class="graph" class:quiet-next={quietNext} bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
 	<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
 		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
 			<div class="start">Start</div>
@@ -622,9 +704,9 @@
 					<path class="line" d={d.line} />
 					<path class="head" d={d.head} />
 					{#if d.b.kind === 'end'}
-						{#if d.end}<text class="label" x={d.lx} y={d.ly} text-anchor="start">End</text>{/if}
+						{#if d.end}<text class="label" x={d.lx} y={d.ly} text-anchor="start">{d.b.label ? `${short(d.b.label)} · End` : 'End'}</text>{/if}
 					{:else if d.b.label}
-						<text class="label" x={d.lx} y={d.ly} text-anchor={d.anchor}>{d.b.label.length > 16 ? `${d.b.label.slice(0, 15)}…` : d.b.label}</text>
+						<text class="label" x={d.lx} y={d.ly} text-anchor={d.anchor}>{short(d.b.label)}</text>
 					{/if}
 				</g>
 			{/each}
@@ -715,6 +797,11 @@
 	.branch.taken .line {
 		stroke: var(--branch-tone);
 		stroke-width: 3;
+	}
+
+	/* IMM-3238 (quietNext): a card's dim "Then: Next" links show only while the card is hovered or has focus. */
+	.graph.quiet-next .cell:not(:hover, :focus-within) :global(.next-link) {
+		opacity: 0;
 	}
 
 	/* IMM-3238: the card a hovered connector or chip leads to. */
