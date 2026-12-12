@@ -1872,6 +1872,8 @@ type Querier interface {
 	// same statement, so the two cannot part and the audit's from and to are
 	// the row this write replaced (the DO UPDATE reads the old row under its
 	// lock). subject is 'conversation <id>'; the statement appends the change.
+	// actor is the audit row's actor, usually set_by; a workflow step's mode is
+	// set by 'workflow run' with the run's starter as actor (IMM-3235).
 	// Returns the mode and the one it replaced, which are equal for a repeat.
 	SetSessionPermissionMode(ctx context.Context, arg SetSessionPermissionModeParams) (SetSessionPermissionModeRow, error)
 	// The pull request an agent reported for a session (IMM-2954), fenced like

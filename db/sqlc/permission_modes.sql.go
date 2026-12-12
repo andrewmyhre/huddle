@@ -262,8 +262,8 @@ WITH up AS (
     RETURNING mode, previous_mode
 ), audit AS (
     INSERT INTO project_audit_events (id, project_id, actor, kind, action, subject)
-    SELECT $4::uuid, $5::uuid, $3::text, 'permission_mode', 'set',
-           $6::text || ': ' || up.previous_mode || ' -> ' || up.mode
+    SELECT $4::uuid, $5::uuid, $6::text, 'permission_mode', 'set',
+           $7::text || ': ' || up.previous_mode || ' -> ' || up.mode
     FROM up
     WHERE up.previous_mode <> up.mode
 )
@@ -276,6 +276,7 @@ type SetSessionPermissionModeParams struct {
 	SetBy     string
 	AuditID   pgtype.UUID
 	ProjectID pgtype.UUID
+	Actor     string
 	Subject   string
 }
 
@@ -288,6 +289,8 @@ type SetSessionPermissionModeRow struct {
 // same statement, so the two cannot part and the audit's from and to are
 // the row this write replaced (the DO UPDATE reads the old row under its
 // lock). subject is 'conversation <id>'; the statement appends the change.
+// actor is the audit row's actor, usually set_by; a workflow step's mode is
+// set by 'workflow run' with the run's starter as actor (IMM-3235).
 // Returns the mode and the one it replaced, which are equal for a repeat.
 func (q *Queries) SetSessionPermissionMode(ctx context.Context, arg SetSessionPermissionModeParams) (SetSessionPermissionModeRow, error) {
 	row := q.db.QueryRow(ctx, setSessionPermissionMode,
@@ -296,6 +299,7 @@ func (q *Queries) SetSessionPermissionMode(ctx context.Context, arg SetSessionPe
 		arg.SetBy,
 		arg.AuditID,
 		arg.ProjectID,
+		arg.Actor,
 		arg.Subject,
 	)
 	var i SetSessionPermissionModeRow

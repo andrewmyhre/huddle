@@ -288,7 +288,7 @@ func (a *SessionAPI) SetSessionPermissionMode(ctx context.Context, in *SessionPe
 		return nil, a.internal(ctx, "mint audit id", err)
 	}
 	set, err := a.q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-		SessionID: row.ID, Mode: mode, SetBy: by, AuditID: auditID, ProjectID: row.ProjectID,
+		SessionID: row.ID, Mode: mode, SetBy: by, Actor: by, AuditID: auditID, ProjectID: row.ProjectID,
 		Subject: "conversation " + uuidString(row.ID), // stored audit subject text: kept as written
 	})
 	if err != nil {
@@ -390,16 +390,17 @@ func (a *SessionAPI) inheritDefaultPermissionMode(ctx context.Context, session, 
 }
 
 // startPermissionMode starts a new session in the mode its create request
-// named (IMM-2928), audited as a later change is. Ask is no row, so it is
-// only the absence of a default copy. A failure leaves the session in Ask.
-func (a *SessionAPI) startPermissionMode(ctx context.Context, session, project pgtype.UUID, by, mode string) {
+// named (IMM-2928), audited as a later change is: set_by is by and the
+// audit row's actor is actor (the same but for a workflow step, IMM-3235).
+// Ask is no row, so it is only the absence of a default copy. A failure leaves the session in Ask.
+func (a *SessionAPI) startPermissionMode(ctx context.Context, session, project pgtype.UUID, actor, by, mode string) {
 	if mode == PermissionModeAsk {
 		return
 	}
 	auditID, err := newUUID()
 	if err == nil {
 		_, err = a.q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-			SessionID: session, Mode: mode, SetBy: by, AuditID: auditID, ProjectID: project,
+			SessionID: session, Mode: mode, SetBy: by, Actor: actor, AuditID: auditID, ProjectID: project,
 			Subject: "conversation " + uuidString(session),
 		})
 	}
@@ -408,9 +409,10 @@ func (a *SessionAPI) startPermissionMode(ctx context.Context, session, project p
 	}
 }
 
-// permissionModeWorkflowRun is the set_by (and the audit actor) of a step
-// session's mode when its run chose one (IMM-3235), as a dispatched child's
-// reads dispatch. The session's own created_by is still the run's starter.
+// permissionModeWorkflowRun is the set_by of a step session's mode when its
+// run chose one (IMM-3235), as a dispatched child's reads dispatch. The audit
+// row's actor is the run's starter (started_by), as is the session's own
+// created_by.
 const permissionModeWorkflowRun = "workflow run"
 
 // stepPermissionMode starts a workflow step session in its run's mode
@@ -426,9 +428,9 @@ func (a *SessionAPI) stepPermissionMode(ctx context.Context, session, project pg
 
 // runPermissionMode starts a workflow step session in the mode its run chose
 // (IMM-3235), through startPermissionMode, so it is audited as a create naming
-// a mode is, set by permissionModeWorkflowRun. The start route checked the
-// starter's right; it is checked again here, per step, because a run can
-// outlive it. A starter who no longer holds PermissionRules: Create gets ask,
+// a mode is, set by permissionModeWorkflowRun with by (the starter) as the
+// audit actor. The start route checked the starter's right; it is checked
+// again here, per step, because a run can outlive it. A starter who no longer holds PermissionRules: Create gets ask,
 // in a row whose set_by says it was capped, as inheritDefaultPermissionMode
 // caps a default: the step runs in Ask and the run does not fail.
 func (a *SessionAPI) runPermissionMode(ctx context.Context, session, project pgtype.UUID, by, mode string) {
@@ -441,7 +443,7 @@ func (a *SessionAPI) runPermissionMode(ctx context.Context, session, project pgt
 		}
 		return
 	}
-	a.startPermissionMode(ctx, session, project, permissionModeWorkflowRun, mode)
+	a.startPermissionMode(ctx, session, project, by, permissionModeWorkflowRun, mode)
 }
 
 // PermissionDefaultBody is a default permission mode with where it comes

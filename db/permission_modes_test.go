@@ -53,7 +53,7 @@ func TestPermissionModeQueries(t *testing.T) {
 	set := func(mode string, audit string) sqlc.SetSessionPermissionModeRow {
 		t.Helper()
 		r, err := q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-			SessionID: conv, Mode: mode, SetBy: "u1", AuditID: testUUID(t, audit), ProjectID: project, Subject: "conversation c1"})
+			SessionID: conv, Mode: mode, SetBy: "u1", Actor: "u1", AuditID: testUUID(t, audit), ProjectID: project, Subject: "conversation c1"})
 		if err != nil {
 			t.Fatalf("set %s: %v", mode, err)
 		}
@@ -76,11 +76,11 @@ func TestPermissionModeQueries(t *testing.T) {
 		t.Fatalf("audit rows = %v, want %v (a repeat writes none)", got, want)
 	}
 	if _, err := q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-		SessionID: conv, Mode: "yolo", SetBy: "u1", AuditID: testUUID(t, "a3200000-0000-4000-8000-0000000000d4"), ProjectID: project, Subject: "x"}); err == nil {
+		SessionID: conv, Mode: "yolo", SetBy: "u1", Actor: "u1", AuditID: testUUID(t, "a3200000-0000-4000-8000-0000000000d4"), ProjectID: project, Subject: "x"}); err == nil {
 		t.Fatal("a mode other than ask and auto was stored")
 	}
 	if _, err := q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-		SessionID: conv, Mode: "auto", SetBy: "", AuditID: testUUID(t, "a3200000-0000-4000-8000-0000000000d5"), ProjectID: project, Subject: "x"}); err == nil {
+		SessionID: conv, Mode: "auto", SetBy: "", Actor: "", AuditID: testUUID(t, "a3200000-0000-4000-8000-0000000000d5"), ProjectID: project, Subject: "x"}); err == nil {
 		t.Fatal("an empty setter was stored")
 	}
 	if got := audits(); len(got) != 2 {

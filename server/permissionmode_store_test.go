@@ -48,7 +48,7 @@ func (m *memConvDB) SetSessionPermissionMode(_ context.Context, a sqlc.SetSessio
 	}
 	m.modes[a.SessionID] = sqlc.SessionPermissionMode{SessionID: a.SessionID, Mode: a.Mode, PreviousMode: prev, SetBy: a.SetBy}
 	if prev != a.Mode {
-		m.modeAudits = append(m.modeAudits, sqlc.InsertProjectAuditEventParams{ID: a.AuditID, ProjectID: a.ProjectID, Actor: a.SetBy,
+		m.modeAudits = append(m.modeAudits, sqlc.InsertProjectAuditEventParams{ID: a.AuditID, ProjectID: a.ProjectID, Actor: a.Actor,
 			Kind: "permission_mode", Action: "set", Subject: a.Subject + ": " + prev + " -> " + a.Mode})
 	}
 	return sqlc.SetSessionPermissionModeRow{Mode: a.Mode, PreviousMode: prev}, nil

@@ -758,7 +758,7 @@ func (a *SessionAPI) Create(ctx context.Context, in *CreateConversationInput) (*
 	switch {
 	case b.PermissionMode != "":
 		// A mode named in the request wins over every default (IMM-2928).
-		a.startPermissionMode(ctx, row.ID, project.ID, by, b.PermissionMode)
+		a.startPermissionMode(ctx, row.ID, project.ID, by, by, b.PermissionMode)
 	case !viaToken:
 		a.inheritDefaultPermissionMode(ctx, row.ID, project.ID, by)
 	}
@@ -3506,7 +3506,7 @@ func (a *SessionAPI) resetPermissionMode(ctx context.Context, row sqlc.Session) 
 		return err
 	}
 	_, err = a.q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-		SessionID: row.ID, Mode: PermissionModeAsk, SetBy: permissionModeRelaunch, AuditID: auditID, ProjectID: row.ProjectID,
+		SessionID: row.ID, Mode: PermissionModeAsk, SetBy: permissionModeRelaunch, Actor: permissionModeRelaunch, AuditID: auditID, ProjectID: row.ProjectID,
 		Subject: "conversation " + uuidString(row.ID),
 	})
 	return err

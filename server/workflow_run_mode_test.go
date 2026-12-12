@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/andrewmyhre/huddle/db/sqlc"
@@ -43,7 +46,8 @@ func (s *modeRunStore) Insert(_ context.Context, in insertRunIn) (sqlc.WorkflowR
 // personal token may name only ask; anything else is 422.
 // Kills: storing the mode unchecked (the 403 cases store a run); checking the
 // right for ask (the ask case is refused); letting a personal token through
-// on its user's right; dropping the mode on insert or read.
+// on its user's right; dropping the mode on insert or read; skipping the
+// check for accept_edits (its 201 cases assert the check).
 func TestStartWorkflowRunInAPermissionMode(t *testing.T) {
 	t.Parallel()
 	p := "a0000000-0000-4000-8000-000000000001"
@@ -105,7 +109,7 @@ func TestStartWorkflowRunInAPermissionMode(t *testing.T) {
 		if (c.mode == "" || c.mode == PermissionModeAsk) && len(asked) != 0 {
 			t.Errorf("%s: checked %v, want no rights check", c.name, asked)
 		}
-		if c.mode == PermissionModeAuto && (len(asked) != 1 || asked[0] != rulesCreatePermission) {
+		if (c.mode == PermissionModeAuto || c.mode == PermissionModeAcceptEdits) && (len(asked) != 1 || asked[0] != rulesCreatePermission) {
 			t.Errorf("%s: checked %v, want PermissionRules: Create", c.name, asked)
 		}
 	}
@@ -179,13 +183,15 @@ func TestRunPermissionModeReachesEveryStepSessionOfTheTree(t *testing.T) {
 }
 
 // TestStepSessionStartsInTheRunsMode is the session layer: a step session of
-// a run that chose a mode starts in it, audited as set by "workflow run"; a
+// a run that chose a mode starts in it, set by "workflow run" and audited as
+// the run's starter (started_by); a
 // starter who has since lost PermissionRules: Create gets ask, marked capped,
 // and nothing fails; ask is no row; a run that chose none takes the effective
 // default exactly as a new session does (here the organization's auto).
 // Kills: skipping the per-step re-check (the capped case reads auto);
 // inheriting when a mode was chosen (the explicit ask reads the default);
-// writing the run's mode with no audit row.
+// writing the run's mode with no audit row; auditing "workflow run" as the
+// actor instead of the starter.
 func TestStepSessionStartsInTheRunsMode(t *testing.T) {
 	t.Parallel()
 	rig := newConvAPIRig(t, nil)
@@ -223,7 +229,7 @@ func TestStepSessionStartsInTheRunsMode(t *testing.T) {
 		if mode, by, capped := stored(id); mode != m || by != "workflow run" || capped {
 			t.Errorf("%s with the right: %s set by %q capped %v", m, mode, by, capped)
 		}
-		want := "workflow run|permission_mode|set|conversation " + uuidString(id) + ": ask -> " + m
+		want := testSub + "|permission_mode|set|conversation " + uuidString(id) + ": ask -> " + m
 		audits := rig.modeAudits()
 		if len(audits) == 0 || audits[len(audits)-1] != want {
 			t.Errorf("%s: audits %v, want last %q", m, audits, want)
@@ -252,5 +258,67 @@ func TestStepSessionStartsInTheRunsMode(t *testing.T) {
 	rig.authz.set(limited)
 	if mode, by, capped := stored(step("")); mode != PermissionModeAsk || by != "organization default (capped: needs permission)" || !capped {
 		t.Errorf("inherit, limited starter: %s set by %q capped %v", mode, by, capped)
+	}
+}
+
+// noSessionDB is a sqlc.DBTX whose every read finds no row: StartStep's own
+// GetSession (on its *sqlc.Queries) reads "no such session yet", and the rest
+// of the launch goes through the rig's SessionAPI store.
+type noSessionDB struct{}
+
+func (noSessionDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errors.New("noSessionDB: no writes")
+}
+
+func (noSessionDB) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("noSessionDB: no queries")
+}
+
+func (noSessionDB) QueryRow(context.Context, string, ...any) pgx.Row { return noRow{} }
+
+type noRow struct{}
+
+func (noRow) Scan(...any) error { return pgx.ErrNoRows }
+
+// TestStartStepStartsTheSessionInTheRunsMode drives SessionStepRunner.StartStep:
+// a launch naming the run's mode stores the step session in it, set by
+// "workflow run" and audited as the starter.
+// Kills: StartStep inheriting the default instead of passing the launch's
+// mode (the session reads ask with no row and no audit).
+func TestStartStepStartsTheSessionInTheRunsMode(t *testing.T) {
+	t.Parallel()
+	rig := newConvAPIRig(t, nil)
+	rig.api.WithActivityAccess(ActivityAccess{Authorizer: rig.authz})
+	rig.authz.set(grantsIn(rig.project, convCreate, convRead, msgCreate, msgRead, promptAnswer, rulesRead, rulesCreate))
+	project := mustUUID(t, rig.project)
+	rig.db.mu.Lock()
+	pr := rig.db.projects[project]
+	pr.DefaultProviderID, pr.DefaultModel = mustUUID(t, rig.provider), pgtype.Text{String: "claude-test", Valid: true}
+	rig.db.projects[project] = pr
+	rig.db.mu.Unlock()
+	runner := &SessionStepRunner{api: rig.api, q: sqlc.New(noSessionDB{})}
+	id, err := newUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.StartStep(context.Background(), StepLaunch{
+		SessionID: id, Project: project, StartedBy: testSub, Title: "step",
+		Prompt: "do it", PermissionMode: PermissionModeAcceptEdits,
+	}); err != nil {
+		t.Fatalf("StartStep: %v", err)
+	}
+	mode, err := rig.api.storedPermissionMode(context.Background(), id)
+	if err != nil || mode != PermissionModeAcceptEdits {
+		t.Fatalf("step session mode %q, %v, want accept_edits", mode, err)
+	}
+	rig.db.mu.Lock()
+	by := rig.db.modes[id].SetBy
+	rig.db.mu.Unlock()
+	if by != "workflow run" {
+		t.Errorf("set_by %q, want workflow run", by)
+	}
+	want := testSub + "|permission_mode|set|conversation " + uuidString(id) + ": ask -> accept_edits"
+	if audits := rig.modeAudits(); len(audits) != 1 || audits[0] != want {
+		t.Errorf("audits %v, want [%q]", audits, want)
 	}
 }
