@@ -460,8 +460,8 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 			const grip = await screen.findByRole('button', { name: 'Drag Docs to group or move it' });
 			await fireEvent.pointerDown(grip, { clientX: 100, clientY: 450, pointerType: 'mouse', button: 0 });
 			// Beside Build, on its right: Docs joins Build's row, a parallel group.
-			await fireEvent.pointerMove(window, { clientX: 230, clientY: 250, pointerType: 'mouse' });
-			await fireEvent.pointerUp(window, { clientX: 230, clientY: 250, pointerType: 'mouse' });
+			await fireEvent.pointerMove(window, { clientX: 230, clientY: 250, buttons: 1, pointerType: 'mouse' });
+			await fireEvent.pointerUp(window, { clientX: 230, clientY: 250, buttons: 1, pointerType: 'mouse' });
 			expect(await screen.findByRole('listitem', { name: 'Parallel group of 2 steps' })).toBeTruthy();
 			await fireEvent.blur(window);
 			await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
@@ -2032,8 +2032,8 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 				await toolbar();
 				// 1. Plan dragged into the empty body: IMM-3226 saves the move as a parent_step_id PATCH.
 				await fireEvent.pointerDown(await screen.findByRole('button', { name: 'Drag Plan to group or move it' }), { clientX: 300, clientY: 790, pointerType: 'mouse', button: 0 });
-				await fireEvent.pointerMove(window, { clientX: 300, clientY: 600, pointerType: 'mouse' });
-				await fireEvent.pointerUp(window, { clientX: 300, clientY: 600, pointerType: 'mouse' });
+				await fireEvent.pointerMove(window, { clientX: 300, clientY: 600, buttons: 1, pointerType: 'mouse' });
+				await fireEvent.pointerUp(window, { clientX: 300, clientY: 600, buttons: 1, pointerType: 'mouse' });
 				// The click that ends the drag, which the graph swallows.
 				await fireEvent.click(document.body);
 				expect(within(screen.getByTestId('foreach-body-flow')).getByRole('button', { name: 'Edit title: Plan' })).toBeTruthy();
@@ -2299,8 +2299,8 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		async function dragBuildBesidePlan() {
 			const grip = screen.getByRole('button', { name: 'Drag Build to group or move it' });
 			expect(await fireEvent.pointerDown(grip, { clientX: 100, clientY: 250, pointerType: 'mouse', button: 0 })).toBe(false);
-			await fireEvent.pointerMove(window, { clientX: 230, clientY: 50, pointerType: 'mouse' });
-			await fireEvent.pointerUp(window, { clientX: 230, clientY: 50, pointerType: 'mouse' });
+			await fireEvent.pointerMove(window, { clientX: 230, clientY: 50, buttons: 1, pointerType: 'mouse' });
+			await fireEvent.pointerUp(window, { clientX: 230, clientY: 50, buttons: 1, pointerType: 'mouse' });
 			// The graph swallows the click that ends a drag until the next task: let it pass, as a person's next press would.
 			await new Promise((r) => setTimeout(r, 0));
 		}
@@ -3677,11 +3677,11 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 		await pick('Output Approve, goes to the next step', 'End');
 		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
-		await waitFor(() => expect(drawn()).toEqual([['Approve · End', 'end'], ['Request changes', 'back']]));
+		await waitFor(() => expect(drawn()).toEqual([['Approve', 'end'], ['Request changes', 'back']]));
 		unmount();
 
 		render(Page);
-		await waitFor(() => expect(drawn()).toEqual([['Approve · End', 'end'], ['Request changes', 'back']]));
+		await waitFor(() => expect(drawn()).toEqual([['Approve', 'end'], ['Request changes', 'back']]));
 		expect((await node('Output Approve, ends the run')).dataset.thenKind).toBe('end');
 	});
 
@@ -3696,6 +3696,36 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 		await node('Output Request changes, goes back to Plan');
 		await fireEvent.click(tools.getByRole('button', { name: 'Redo' }));
 		await waitFor(() => expect(server.state().links.some((l) => l.answer_id === CHANGES)).toBe(false));
+	});
+
+	it('IMM-3251: drags an output onto End, then back onto the next step, each one undo entry, saving each', async () => {
+		const server = setup();
+		render(Page);
+		const drag = async (from: HTMLElement, to: Element) => {
+			await fireEvent.pointerDown(from, { clientX: 10, clientY: 10, button: 0, pointerType: 'mouse' });
+			await fireEvent.pointerMove(to, { clientX: 10, clientY: 200, buttons: 1, pointerType: 'mouse' });
+			await fireEvent.pointerUp(to, { clientX: 10, clientY: 200, buttons: 1, pointerType: 'mouse' });
+			// The click that ends a drag is swallowed until the next task; a person's next click comes later than that.
+			await new Promise((r) => setTimeout(r, 0));
+		};
+		await drag(await node('Output Approve, goes to the next step'), document.querySelector('[data-end=""]')!);
+		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
+		await node('Output Approve, ends the run');
+		expect(screen.getByTestId('connect-announce').textContent).toBe('Output Approve now ends the run');
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+		const tools = within(screen.getByRole('group', { name: 'Editor' }));
+		await fireEvent.click(tools.getByRole('button', { name: 'Undo' }));
+		await node('Output Approve, goes to the next step');
+		await fireEvent.click(tools.getByRole('button', { name: 'Redo' }));
+		await node('Output Approve, ends the run');
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+		// Back onto Ship, where it would go anyway: Next again.
+		await drag(await node('Output Approve, ends the run'), document.querySelector('[data-step-id="ship"]')!);
+		await node('Output Approve, goes to the next step');
+		await fireEvent.click(tools.getByRole('button', { name: 'Undo' }));
+		await node('Output Approve, ends the run');
 	});
 });
 

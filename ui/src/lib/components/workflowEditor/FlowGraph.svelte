@@ -26,7 +26,7 @@
 </script>
 
 <script lang="ts">
-	import { flushSync, getContext, onMount, setContext, tick } from 'svelte';
+	import { flushSync, getContext, onMount, setContext, tick, untrack } from 'svelte';
 	import { itemsProgress } from '$lib/workflowRunState';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
@@ -38,8 +38,9 @@
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
-	import { branches as branchesOf, takenRoutes, type Branch } from './branches';
-	import { BRANCHES, BranchView } from './branchView.svelte';
+	import { branches as branchesOf, parseRoute, takenRoutes, type Branch } from './branches';
+	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
+	import { connectKey, connectThen, goesTo, type ConnectResult, type ConnectTarget } from './connect';
 	import {
 		allRows,
 		bodyOf,
@@ -47,6 +48,7 @@
 		canRepeat,
 		canRouteAny,
 		thenChoices,
+		thenValue,
 		type Then,
 		isWorkflowStep,
 		moveProblem,
@@ -123,6 +125,14 @@
 	 * target as text ("→ Plan", BranchView `textTargets`). Hovering a connector or a node highlights the target card; in
 	 * run mode the route taken is highlighted. Nothing is drawn without `onthen` (a flow the editor can't build is
 	 * read-only and its routes unknown).
+	 *
+	 * IMM-3251: each scope (the top level, each for-each body) ends in an End node, drawn like Start, under its add
+	 * buttons. A connector to End runs down a lane to it like a jump, every End of a scope sharing one lane (branches.ts).
+	 * Labels sit just past their row's edge over their own run, and a scope's lanes run outside its labels, so no label
+	 * meets a line. An output node can be dragged to a target: a live connector follows the pointer, the targets the
+	 * output may take are highlighted, one it may not says why, and dropping sets it (one undo entry); Escape or a drop
+	 * elsewhere cancels. On a touch screen its menu's "Choose on the graph" lets the next tap pick the target instead,
+	 * with a banner to cancel. A reconnect is announced in a live region.
 	 */
 	let {
 		flow,
@@ -226,6 +236,8 @@
 	const ENTRY = 8;
 	/** IMM-3250: the room kept between a row's lowest run (End's bar reaches 5 below it) and the next row. */
 	const CLEAR = 13;
+	/** IMM-3251: how far under a sequential group's frame its runs start beyond 2 EXIT, so a label over one clears the frame. */
+	const GROUP_DROP = 4;
 	/** IMM-3238: the longest wait for the cards' move animations (animate:flip, 160ms) before measuring again anyway. */
 	const SETTLE_MS = 400;
 
@@ -234,18 +246,30 @@
 	 * inside the for-each's frame: ROOM, then a LANE per lane. None on a phone, where no lanes are drawn.
 	 */
 	const bodyLanes = $derived.by(() => {
-		const out = new Map<string, { left: number; right: number }>();
+		const out = new Map<string, { left: number; right: number; leftLabel: number; rightLabel: number }>();
 		if (phone) return out;
 		for (const b of branchList) {
-			if (b.scope === null || b.kind === 'end') continue;
-			const n = out.get(b.scope) ?? { left: 0, right: 0 };
-			if (b.kind === 'forward') n.right = Math.max(n.right, b.lane + 1);
-			else n.left = Math.max(n.left, b.lane + 1);
+			if (b.scope === null) continue;
+			const n = out.get(b.scope) ?? { left: 0, right: 0, leftLabel: 0, rightLabel: 0 };
+			// IMM-3251: End's lane too, and room for the labels, which the lanes run outside of.
+			const w = b.label ? labelWidth(b.label) + LABEL_GAP : 0;
+			if (b.side === 'right') {
+				n.right = Math.max(n.right, b.lane + 1);
+				n.rightLabel = Math.max(n.rightLabel, w);
+			} else {
+				n.left = Math.max(n.left, b.lane + 1);
+				n.leftLabel = Math.max(n.leftLabel, w);
+			}
 			out.set(b.scope, n);
 		}
 		return out;
 	});
-	const lanePad = (n: number | undefined) => (n ? `${ROOM + n * LANE}px` : undefined);
+	const lanePad = (n: number | undefined, label = 0) => (n ? `${ROOM + n * LANE + label}px` : undefined);
+	/** IMM-3251: a label's width, estimated (a text-s character is under LABEL_CHAR px), so its scope's lanes clear it. */
+	const LABEL_CHAR = 7.5;
+	/** IMM-3251: the room between a row's edge and its labels, and between a label and the lanes past it. */
+	const LABEL_GAP = 6;
+	const labelWidth = (label: string) => short(label).length * LABEL_CHAR;
 
 	/**
 	 * IMM-3250: the room each row's exits need below it (by row id, in px), as measure lays them out: a card's own runs
@@ -263,7 +287,7 @@
 			row.steps.forEach((s, i) => {
 				const mine = branchList.filter((b) => b.stepId === s.id);
 				any ||= mine.length > 0;
-				const right = mine.filter((b) => b.kind !== 'back').length;
+				const right = mine.filter((b) => b.side === 'right').length;
 				const left = mine.length - right;
 				if (i < n - 1) under += right;
 				else if (right > 0) need = Math.max(need, (right - 1) * SLOT);
@@ -272,7 +296,8 @@
 			});
 			// The runs under the row come below the cards' own (measured from the card, so this errs on the roomy side).
 			if (under > 0) need = (need < 0 ? 0 : need + SLOT) + (under - 1) * SLOT;
-			if (any) out.set(row.id, 2 * EXIT + Math.max(0, need) + 5 + CLEAR);
+			// IMM-3251: a sequential group's runs start GROUP_DROP under its frame, not under its cards.
+			if (any) out.set(row.id, 2 * EXIT + Math.max(0, need) + 5 + CLEAR + (n > 1 ? GROUP_DROP : 0));
 		}
 		return out;
 	});
@@ -295,6 +320,9 @@
 		};
 		const rowEls = [...wrap.querySelectorAll<HTMLElement>('[data-row-id]')];
 		const routes = [...wrap.querySelectorAll<HTMLElement>('[data-route]')];
+		// IMM-3251: each scope's End node, and what else in a scope its lanes must clear (its add buttons, its End).
+		const endEls = [...wrap.querySelectorAll<HTMLElement>('[data-end]')];
+		const extraEls = [...wrap.querySelectorAll<HTMLElement>('[data-scope-box]')];
 		const out: Drawn[] = [];
 		let fits = true;
 		// IMM-3250: a card's nodes sit side by side along its bottom edge, so each connector drops from its node to below
@@ -304,9 +332,10 @@
 		// side (the middle of a sequential group) leaves through the gap under its row instead, below every card's own
 		// runs, in the row's slots: the outermost source first, so a run passing under a node is lower than that node's.
 		const srcOf = (b: Branch) => routes.find((el) => el.dataset.route === b.key);
-		const rightward = (b: Branch) => b.kind !== 'back';
+		const rightward = (b: Branch) => b.side === 'right';
 		type Rect = ReturnType<typeof rel>;
-		type Exit = { b: Branch; s: Rect; c: Rect; r: Rect; cell: string; row: string; under: boolean; y: number };
+		/** IMM-3251: `group`, the row is a sequential group (several cards): its runs all leave under its frame. */
+		type Exit = { b: Branch; s: Rect; c: Rect; r: Rect; cell: string; row: string; under: boolean; group: boolean; y: number };
 		const mid = (x: Rect) => (x.left + x.right) / 2;
 		const groupBy = (list: Exit[], key: (e: Exit) => string) => {
 			const m = new Map<string, Exit[]>();
@@ -324,7 +353,7 @@
 			// the outermost card, not the row, whose padding would make its first and last steps look like middle ones.
 			const cells = [...row.querySelectorAll<HTMLElement>(':scope > [data-step-id]')].map(rel);
 			const under = rightward(b) ? c.right < Math.max(c.right, ...cells.map((x) => x.right)) - 2 : c.left > Math.min(c.left, ...cells.map((x) => x.left)) + 2;
-			exits.push({ b, s: rel(src), c, r: rel(row), cell: cell.dataset.stepId ?? '', row: row.dataset.rowId ?? '', under, y: 0 });
+			exits.push({ b, s: rel(src), c, r: rel(row), cell: cell.dataset.stepId ?? '', row: row.dataset.rowId ?? '', under, group: cells.length > 1, y: 0 });
 		}
 		// A card's own runs, 2 EXIT below it (clear of the lines merging into the next step, Outcomes' MERGE), then a SLOT
 		// per rank; a loop's half a SLOT lower, so it never shares a run with a jump from the same card.
@@ -333,7 +362,7 @@
 			(e) => `${e.cell} ${rightward(e.b) ? 'r' : 'l'}`
 		)) {
 			list.sort((p, q) => (rightward(p.b) ? mid(q.s) - mid(p.s) : mid(p.s) - mid(q.s)));
-			list.forEach((e, i) => (e.y = Math.max(e.c.bottom, e.s.bottom) + 2 * EXIT + i * SLOT + (rightward(e.b) ? 0 : SLOT / 2)));
+			list.forEach((e, i) => (e.y = Math.max(e.c.bottom, e.s.bottom, e.group ? e.r.bottom + GROUP_DROP : -Infinity) + 2 * EXIT + i * SLOT + (rightward(e.b) ? 0 : SLOT / 2)));
 		}
 		// A row's runs under it: rightward ones from the rightmost node first, then leftward ones from the leftmost.
 		for (const list of groupBy(
@@ -341,7 +370,7 @@
 			(e) => e.row
 		)) {
 			const low = Math.max(-Infinity, ...exits.filter((e) => !e.under && e.row === list[0].row).map((e) => e.y));
-			const base = Math.max(list[0].r.bottom + 2 * EXIT, low + SLOT);
+			const base = Math.max(list[0].r.bottom + GROUP_DROP + 2 * EXIT, low + SLOT);
 			const right = list.filter((e) => rightward(e.b)).sort((p, q) => mid(q.s) - mid(p.s));
 			const left = list.filter((e) => !rightward(e.b)).sort((p, q) => mid(p.s) - mid(q.s));
 			[...right, ...left].forEach((e, i) => (e.y = base + i * SLOT));
@@ -356,33 +385,52 @@
 			list.sort((p, q) => (p.b.kind === 'forward' ? p.b.lane - q.b.lane : q.b.lane - p.b.lane));
 			list.forEach((e, i) => entry.set(e.b.key, i));
 		}
-		for (const { b, s, c, y } of exits) {
+		// IMM-3251: each label sits over its own run just past its row's edge; a scope's lanes on a side run past its
+		// furthest label there, so no lane crosses a label. Under a sequential group, whose runs all leave under its frame,
+		// a label sits just inside the frame's edge instead, when it fits short of the centre line (the line on to the next
+		// row), so the group (often the widest row) does not push the lanes out further.
+		const inside = (e: Exit) => e.group && labelWidth(e.b.label) + 2 * LABEL_GAP <= (e.r.right - e.r.left) / 2;
+		const sideKey = (b: Branch) => `${b.scope ?? ''}|${b.side}`;
+		const reach = new Map<string, number>();
+		for (const e of exits) {
+			const { b, r } = e;
+			if (!b.label || inside(e)) continue;
+			const w = labelWidth(b.label);
+			const k = sideKey(b);
+			if (rightward(b)) reach.set(k, Math.max(reach.get(k) ?? -Infinity, r.right + LABEL_GAP + w));
+			else reach.set(k, Math.min(reach.get(k) ?? Infinity, r.left - LABEL_GAP - w));
+		}
+		for (const e of exits) {
+			const { b, s, r, y } = e;
+			const within = inside(e);
 			const sx = mid(s);
-			if (b.kind === 'end') {
-				const x = c.right + ROOM;
-				// IMM-3250: down from the node, then out past the card's right edge to End's bar. Always labelled, just past
-				// the bar over its own run: the outcome's name, then "End" as the marker.
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${x}`, head: `M${x} ${y - 5}v10`, lx: x + 4, ly: y - 3, anchor: 'start' });
-				continue;
-			}
-			const target = rowEls.find((el) => el.dataset.rowId === b.targetRow);
-			if (!target) continue;
-			const t = rel(target);
-			const boxes = rowEls.filter((el) => (el.dataset.scope ?? null) === b.scope).map(rel);
+			const right = rightward(b);
+			const targetEl = b.kind === 'end' ? endEls.find((el) => el.dataset.end === (b.scope ?? '')) : rowEls.find((el) => el.dataset.rowId === b.targetRow);
+			if (!targetEl) continue;
+			const t = rel(targetEl);
+			const boxes = [
+				...rowEls.filter((el) => (el.dataset.scope ?? null) === b.scope).map(rel),
+				...extraEls
+					.filter((el) => el.dataset.scopeBox === (b.scope ?? ''))
+					.map(rel)
+					.filter((x) => x.right > x.left)
+			];
 			// A body's lanes stay inside its for-each's frame (`.body` reserves the room, bodyLanes); past it, cramped.
 			const frameEl = b.scope === null ? undefined : rowEls.find((el) => el.dataset.rowId === b.scope);
 			const frame = frameEl ? rel(frameEl) : undefined;
-			const ty = Math.min(Math.min(t.top + 20, (t.top + t.bottom) / 2) + (entry.get(b.key) ?? 0) * ENTRY, t.bottom - 4);
-			if (b.kind === 'forward') {
-				const lane = Math.max(...boxes.map((x) => x.right)) + ROOM + b.lane * LANE;
+			// IMM-3251: into End's side at its middle (a scope's Ends meet there on their shared lane), else into the row.
+			const ty = b.kind === 'end' ? (t.top + t.bottom) / 2 : Math.min(Math.min(t.top + 20, (t.top + t.bottom) / 2) + (entry.get(b.key) ?? 0) * ENTRY, t.bottom - 4);
+			const label = reach.get(sideKey(b));
+			if (right) {
+				const lane = Math.max(...boxes.map((x) => x.right), label === undefined ? -Infinity : label + LABEL_GAP) + ROOM + b.lane * LANE;
 				if (base.width > 0 && lane > base.width - 2) fits = false;
 				if (frame && lane > frame.right - 2) fits = false;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: y - 3, anchor: 'start' });
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: within ? r.right - LABEL_GAP : r.right + LABEL_GAP, ly: y - 3, anchor: within ? 'end' : 'start' });
 			} else {
-				const lane = Math.min(...boxes.map((x) => x.left)) - ROOM - b.lane * LANE;
+				const lane = Math.min(...boxes.map((x) => x.left), label === undefined ? Infinity : label - LABEL_GAP) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
 				if (frame && lane < frame.left + 2) fits = false;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: y - 3, anchor: 'end' });
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: within ? r.left + LABEL_GAP : r.left - LABEL_GAP, ly: y - 3, anchor: within ? 'start' : 'end' });
 			}
 		}
 		cramped = !fits;
@@ -437,7 +485,12 @@
 
 	onMount(() => {
 		if (typeof ResizeObserver === 'undefined' || !wrap) return;
-		ro = new ResizeObserver(() => measure(drag ? [] : branchList));
+		// IMM-3251: an edit that moves rows resizes the list while the cards' move animations run, so this measure may read
+		// them mid-move: measure again once they end, as the effect does (a connector drawn over its own node blocked it).
+		ro = new ResizeObserver(() => {
+			measure(drag ? [] : branchList);
+			if (list) settled(list).then((moved) => moved && measure(drag ? [] : branchList));
+		});
 		ro.observe(wrap);
 		if (list) ro.observe(list);
 		watchRows();
@@ -451,11 +504,17 @@
 	/** IMM-3238: a connector's label, cut to fit its gap. */
 	const short = (label: string) => (label.length > 16 ? `${label.slice(0, 15)}…` : label);
 
+	/** IMM-3251: what a connector highlights: its target entry, or its scope's End (by connectKey). */
+	const targetOf = (b: Branch) => b.target ?? connectKey({ end: b.scope });
+
 	/** IMM-3238: a connector pointed at highlights its target card. */
 	function hoverBranch(b: Branch, on: boolean) {
-		if (on) branchView.hover = b.target;
-		else if (branchView.hover === b.target) branchView.hover = null;
+		if (on) branchView.hover = targetOf(b);
+		else if (branchView.hover === targetOf(b)) branchView.hover = null;
 	}
+
+	/** IMM-3251 (run mode): whether the latest run took a route to this scope's End. */
+	const endTaken = (scope: Scope) => branchList.some((b) => b.kind === 'end' && b.scope === scope && branchView.taken.has(b.key));
 
 	/**
 	 * A drag: of a step (`id` the step's), or IMM-3224 of a whole row (`id` the row's). `problem` is why the point is no
@@ -503,6 +562,8 @@
 	// A press, before it becomes a drag (a mouse must move a few pixels first, so a click still edits).
 	let press: { id: string; x: number; y: number; el: HTMLElement } | null = null;
 	let swallowClick = false;
+	/** IMM-3251: the pointer of the press or drag under way (a card's, or an output node's); any other pointer's moves and ups are ignored. */
+	let pointerId: number | null = null;
 
 	/** IMM-3201: the page's registry of a name in progress (an added outcome, field or input). */
 	const naming = getContext<Naming | undefined>(NAMING);
@@ -520,6 +581,7 @@
 		if (!step && !row) return;
 		const r = el.getBoundingClientRect();
 		const title = step ? step.title || UNTITLED : containerName(row!);
+		pointerId = e.pointerId;
 		drag = { kind, id, title, prompt: step?.prompt ?? '', x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, w: Math.min(r.width, 320), h: r.height, target: null, problem: null, zones: snapshot(kind, id) };
 		press = null;
 	}
@@ -527,8 +589,10 @@
 	function cellDown(e: PointerEvent, id: string) {
 		if (readonly || e.pointerType !== 'mouse' || e.button !== 0 || drag) return;
 		const t = e.target as HTMLElement;
-		if (t.closest('input, textarea, .actions')) return;
+		// IMM-3251: an output node's press is a connection, not a card drag.
+		if (t.closest('input, textarea, .actions, [data-testid="output-node"]')) return;
 		press = { id, x: e.clientX, y: e.clientY, el: e.currentTarget as HTMLElement };
+		pointerId = e.pointerId;
 	}
 
 	function gripDown(e: PointerEvent, id: string) {
@@ -551,6 +615,13 @@
 		row.forEach ? row.forEach.name : row.repeat ? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'}` : `Group of ${row.steps.length} steps`;
 
 	function move(e: PointerEvent) {
+		if (pointerId !== null && e.pointerId !== pointerId) return;
+		// IMM-3251: a move with the button up is a press or drag whose release was lost (let go outside the window, say).
+		if ((e.buttons & 1) === 0) {
+			if (connectPress || connecting?.mode === 'drag') return stopConnect();
+			if (press || drag) return end(false);
+		}
+		if (connectMove(e)) return;
 		if (press && !drag) {
 			if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_AFTER) return;
 			begin(e, press.id, press.el);
@@ -568,8 +639,11 @@
 		if (problem !== drag.problem) drag.problem = problem;
 	}
 
-	function end(commit: boolean) {
+	function end(commit: boolean, e?: PointerEvent) {
+		if (e && pointerId !== null && e.pointerId !== pointerId) return;
+		if (connectEnd(commit, e)) return;
 		press = null;
+		pointerId = null;
 		if (!drag) return;
 		const d = drag;
 		drag = null;
@@ -579,10 +653,197 @@
 	}
 
 	function key(e: KeyboardEvent) {
+		if (e.key === 'Escape' && (connecting || connectPress)) {
+			e.preventDefault();
+			stopConnect();
+			return;
+		}
 		if (e.key === 'Escape' && drag) {
 			e.preventDefault();
 			end(false);
 		}
+	}
+
+	/**
+	 * IMM-3251: an output being connected by pointing: dragged from its node (`drag`), or picked by a tap (`tap`, touch).
+	 * `results` is what each target would set, worked out when it starts; `over` the target under the pointer, with what
+	 * it would set; `from` and `to` the live connector's ends, relative to the graph.
+	 */
+	type Connecting = {
+		src: ConnectSource;
+		stepId: string;
+		mode: 'drag' | 'tap';
+		results: Map<string, ConnectResult>;
+		over: { key: string; result: ConnectResult } | null;
+		from: { x: number; y: number };
+		to: { x: number; y: number } | null;
+		/** Where the pointer is, for the hint beside it. */
+		px: number;
+		py: number;
+		/** Tap mode: why the last tap picked nothing. */
+		problem: string;
+	};
+	let connecting = $state<Connecting | null>(null);
+	/** IMM-3251: a press on an output node, before it moves far enough to be a drag (else it is a click: the menu). */
+	let connectPress: { src: ConnectSource; x: number; y: number } | null = null;
+	/** IMM-3251: how far a press moves before it is a drag rather than a click. */
+	const CONNECT_AFTER = 6;
+	/** IMM-3251: the last reconnect, in words, for the live region. */
+	let announce = $state('');
+
+	branchView.connect = {
+		press: (e, src) => {
+			if (readonly || drag || connecting) return;
+			connectPress = { src, x: e.clientX, y: e.clientY };
+			pointerId = e.pointerId;
+		},
+		pick: (src) => {
+			if (readonly || drag) return;
+			startConnect(src, 'tap');
+		}
+	};
+
+	/** IMM-3251: what every step, for-each and End of the flow would set for this step's output. */
+	function connectResults(stepId: string): Map<string, ConnectResult> {
+		const out = new Map<string, ConnectResult>();
+		const add = (t: ConnectTarget) => out.set(connectKey(t), connectThen(flow, stepId, t));
+		add({ end: null });
+		for (const st of flowSteps(flow)) add({ step: st.id });
+		for (const r of allRows(flow.rows)) {
+			if (!r.forEach) continue;
+			add({ row: r.id });
+			add({ end: r.id });
+		}
+		return out;
+	}
+
+	/** IMM-3251: the element under a pointer: the one at its point (a pen's events go to the node it pressed), else its target. */
+	const under = (e: PointerEvent): EventTarget | null => (typeof document.elementFromPoint === 'function' ? document.elementFromPoint(e.clientX, e.clientY) : null) ?? e.target;
+
+	/** IMM-3251: the target an element is in: a scope's End, a step's card, or a row (a for-each, or a group's frame). */
+	function connectTargetOf(el: EventTarget | null): ConnectTarget | null {
+		if (!(el instanceof Element) || !list?.contains(el)) return null;
+		const endEl = el.closest<HTMLElement>('[data-end]');
+		if (endEl) return { end: endEl.dataset.end || null };
+		const cell = el.closest<HTMLElement>('[data-step-id]');
+		if (cell?.dataset.stepId) return { step: cell.dataset.stepId };
+		const row = el.closest<HTMLElement>('[data-row-id]');
+		return row?.dataset.rowId ? { row: row.dataset.rowId } : null;
+	}
+
+	const resultOf = (c: Connecting, t: ConnectTarget): ConnectResult => c.results.get(connectKey(t)) ?? connectThen(flow, c.stepId, t);
+
+	/** IMM-3251: a target's state while connecting: one the output may take (`ok`), under the pointer (`over`), or refused there (`no`). */
+	function connectState(key: string): 'ok' | 'over' | 'no' | undefined {
+		if (!connecting) return undefined;
+		const over = connecting.over?.key === key;
+		if (over) return 'then' in connecting.over!.result ? 'over' : 'no';
+		const r = connecting.results.get(key);
+		return r && 'then' in r ? 'ok' : undefined;
+	}
+
+	function startConnect(src: ConnectSource, mode: Connecting['mode']) {
+		// IMM-3201: a name being given to an added item is finished first, its own undo entry before the reconnect's.
+		if (naming) {
+			naming.finish();
+			flushSync();
+		}
+		const { stepId } = parseRoute(src.route);
+		const base = wrap!.getBoundingClientRect();
+		const r = src.el.getBoundingClientRect();
+		connecting = { src, stepId, mode, results: connectResults(stepId), over: null, from: { x: (r.left + r.right) / 2 - base.left, y: (r.top + r.bottom) / 2 - base.top }, to: null, px: 0, py: 0, problem: '' };
+		branchView.connecting = src.route;
+	}
+
+	function stopConnect() {
+		pointerId = null;
+		connectPress = null;
+		connecting = null;
+		branchView.connecting = null;
+	}
+
+	/** IMM-3251: a connect under way ends when the flow changes (an undo, say): the targets it worked out may be stale. */
+	$effect(() => {
+		void flow;
+		if (untrack(() => connecting || connectPress)) untrack(stopConnect);
+	});
+
+	/**
+	 * IMM-3251: sets the output's target, unless it is where it goes already; one call, so one undo entry. `result` is
+	 * worked out from the flow as it is now, not when the connect started.
+	 */
+	function connectTo(c: Connecting, result: ConnectResult): boolean {
+		if (!('then' in result)) return false;
+		stopConnect();
+		if (thenValue(result.then) === thenValue(c.src.value)) return true;
+		const words = goesTo(flow, c.stepId, result.then);
+		c.src.onthen(result.then);
+		say(`${c.src.name} now ${words}`);
+		return true;
+	}
+
+	/** IMM-3251: says a reconnect in the live region: cleared first, so the same words twice are said twice. */
+	async function say(words: string) {
+		announce = '';
+		await tick();
+		announce = words;
+	}
+
+	/** IMM-3251: a pointer move while an output node is pressed or dragged; true when it was one. */
+	function connectMove(e: PointerEvent): boolean {
+		if (connectPress && !connecting) {
+			if (Math.hypot(e.clientX - connectPress.x, e.clientY - connectPress.y) < CONNECT_AFTER) return true;
+			const src = connectPress.src;
+			connectPress = null;
+			startConnect(src, 'drag');
+		}
+		if (connecting?.mode !== 'drag') return false;
+		e.preventDefault();
+		const base = wrap!.getBoundingClientRect();
+		connecting.to = { x: e.clientX - base.left, y: e.clientY - base.top };
+		connecting.px = e.clientX;
+		connecting.py = e.clientY;
+		const t = connectTargetOf(under(e));
+		const key = t ? connectKey(t) : null;
+		if (key !== (connecting.over?.key ?? null)) connecting.over = t ? { key: key!, result: resultOf(connecting, t) } : null;
+		return true;
+	}
+
+	/** IMM-3251: the pointer let go (or cancelled) while an output node is pressed or dragged; true when it was one. */
+	function connectEnd(commit: boolean, e?: PointerEvent): boolean {
+		if (connectPress && !connecting) {
+			// A press that never moved: the click that follows opens the node's menu.
+			connectPress = null;
+			pointerId = null;
+			return true;
+		}
+		if (connecting?.mode !== 'drag') return false;
+		const c = connecting;
+		const t = commit && e ? connectTargetOf(under(e)) : null;
+		stopConnect();
+		swallowClick = true;
+		setTimeout(() => (swallowClick = false), 0);
+		if (t) connectTo(c, connectThen(flow, c.stepId, t));
+		return true;
+	}
+
+	/** IMM-3251: a tap while choosing by tapping: a target it may take sets it; one it may not says why. */
+	function tapPick(el: EventTarget | null) {
+		const c = connecting;
+		if (!c) return;
+		const t = connectTargetOf(el);
+		if (!t) {
+			c.problem = 'Tap a highlighted step or End, or Cancel.';
+			return;
+		}
+		const r = connectThen(flow, c.stepId, t);
+		if (!connectTo(c, r)) c.problem = 'problem' in r ? r.problem : '';
+	}
+
+	/** IMM-3251: the window lost focus mid-press or mid-drag, so its release may never come: cancel it. */
+	function blur() {
+		stopConnect();
+		end(false);
 	}
 
 	/** IMM-3194: give a Repeat's last step the outcomes Done and Try again, and pick Done, as one flow edit. */
@@ -593,6 +854,18 @@
 
 	/** The click that ends a mouse drag must not also start editing what it was over. */
 	function click(e: MouseEvent) {
+		// IMM-3251: choosing by tapping: a tap in the graph picks what it lands on, and does nothing else; a tap anywhere
+		// else but the banner cancels, and does what it would have.
+		if (connecting?.mode === 'tap') {
+			const el = e.target instanceof Element ? e.target : null;
+			if (el && list?.contains(el)) {
+				e.preventDefault();
+				e.stopPropagation();
+				tapPick(el);
+				return;
+			}
+			if (!el?.closest('[data-connect-banner]')) stopConnect();
+		}
 		if (swallowClick) {
 			e.preventDefault();
 			e.stopPropagation();
@@ -601,7 +874,7 @@
 	}
 </script>
 
-<svelte:window onpointermove={move} onpointerup={() => end(true)} onpointercancel={() => end(false)} onkeydown={key} onclickcapture={click} />
+<svelte:window onpointermove={move} onpointerup={(e) => end(true, e)} onpointercancel={(e) => end(false, e)} onblur={blur} onkeydown={key} onclickcapture={click} />
 
 {#snippet rowGrip(row: Row)}
 	<!-- IMM-3224: drags the whole container, into a body or out of one. -->
@@ -614,7 +887,7 @@
 
 {#snippet adds(scope: Scope, name?: string, after?: string)}
 	<!-- IMM-3224: the add buttons of a scope; in a body they name it, so each reads apart. -->
-	<li class="add-item" style:--room-above={roomAbove(after)}>
+	<li class="add-item" style:--room-above={roomAbove(after)} data-scope-box={scope ?? ''}>
 		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : undefined} onclick={() => onadd(scope)}>+ Add step</button>
 		{#if onaddapproval}
 			<!-- IMM-3230: a step that waits for a person's answer. -->
@@ -624,6 +897,14 @@
 		{#if onaddworkflow}
 			<button type="button" class="add workflow" aria-label={name ? `Add a Workflow step to ${name}` : undefined} title="Add a step that runs another workflow" onclick={() => onaddworkflow(scope)}>+ Workflow step</button>
 		{/if}
+	</li>
+{/snippet}
+
+{#snippet endNode(scope: Scope, after?: string)}
+	<!-- IMM-3251: where the scope's run (in a body, the item) ends, drawn like Start; outputs that end connect to it. -->
+	{@const key = connectKey({ end: scope })}
+	<li class="end-item" data-testid="flow-end" data-scope-box={scope ?? ''} style:--room-above={readonly ? roomAbove(after) : undefined}>
+		<div class="start end" data-end={scope ?? ''} class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}>End</div>
 	</li>
 {/snippet}
 
@@ -656,6 +937,7 @@
 			data-mode={group ? mode : undefined}
 			class:branch-target={branchView.hover === row.id}
 			data-branch-target={branchView.hover === row.id ? '' : undefined}
+			data-connect={connectState(row.id)}
 			aria-label={fe
 				? `For each item of ${listName}`
 				: rp
@@ -722,7 +1004,7 @@
 					{/if}
 				</p>
 				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
-				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow" style:padding-left={lanePad(bodyLanes.get(row.id)?.left)} style:padding-right={lanePad(bodyLanes.get(row.id)?.right)}>
+				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow" style:padding-left={lanePad(bodyLanes.get(row.id)?.left, bodyLanes.get(row.id)?.leftLabel)} style:padding-right={lanePad(bodyLanes.get(row.id)?.right, bodyLanes.get(row.id)?.rightLabel)}>
 					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
 						{#if rowRun?.kind === 'foreach' && rowRun.key && rowRun.items && rowRun.items.list.length > 0 && run?.onitem}
 							<!-- IMM-3229: the items, one pill each; the selected item's child run is what the body's cards show. -->
@@ -756,6 +1038,7 @@
 							</li>
 						{/if}
 						{#if !readonly}{@render adds(row.id, fe.name, body.at(-1)?.id)}{/if}
+						{@render endNode(row.id, body.at(-1)?.id)}
 					</ol>
 				</div>
 			{/if}
@@ -818,7 +1101,7 @@
 			{#each row.steps as step (step.id)}
 				{@const lifted = drag?.id === step.id}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="cell" class:branch-target={branchView.hover === step.id} data-branch-target={branchView.hover === step.id ? '' : undefined} data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
+				<div class="cell" class:branch-target={branchView.hover === step.id} data-branch-target={branchView.hover === step.id ? '' : undefined} data-connect={connectState(step.id)} data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
 					{#if group && mode === 'parallel'}<span class="fork" aria-hidden="true"></span>{/if}
 					{#if lifted && drag?.target}
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
@@ -840,12 +1123,13 @@
 {/snippet}
 
 <div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
-	<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
+	<ol class="flow" class:dragging={drag !== null} class:connecting={connecting !== null} aria-label="Workflow steps" bind:this={list}>
 		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
 			<div class="start">Start</div>
 		</li>
 		{@render rowItems(shown.rows, null, 0)}
 		{#if !readonly}{@render adds(null, undefined, shown.rows.at(-1)?.id)}{/if}
+		{@render endNode(null, shown.rows.at(-1)?.id)}
 	</ol>
 	{#if drawn.length > 0}
 		<!-- IMM-3238: the branches; decorative, since each output node says the same to a keyboard and a screen reader (IMM-3250). -->
@@ -855,7 +1139,7 @@
 				<g
 					class="branch {d.b.kind}"
 					class:taken={branchView.taken.has(d.b.key)}
-					class:hovered={d.b.target !== null && branchView.hover === d.b.target}
+					class:hovered={branchView.hover === targetOf(d.b)}
 					data-branch={d.b.key}
 					data-kind={d.b.kind}
 					data-lane={d.b.lane}
@@ -867,16 +1151,38 @@
 					<path class="hit" d={d.line} />
 					<path class="line" d={d.line} />
 					<path class="head" d={d.head} />
-					{#if d.b.kind === 'end'}
-						<text class="label" x={d.lx} y={d.ly} text-anchor="start">{d.b.label ? `${short(d.b.label)} · End` : 'End'}</text>
-					{:else if d.b.label}
+					<!-- IMM-3251: End is a node the connector reaches, so its label is the output's name alone, as a jump's. -->
+					{#if d.b.label}
 						<text class="label" x={d.lx} y={d.ly} text-anchor={d.anchor}>{short(d.b.label)}</text>
 					{/if}
 				</g>
 			{/each}
 		</svg>
 	{/if}
+	{#if connecting?.mode === 'drag' && connecting.to}
+		<!-- IMM-3251: the live connector, from the node being dragged to the pointer. -->
+		<svg class="connect-line" aria-hidden="true" data-testid="connect-line" data-state={connecting.over ? ('then' in connecting.over.result ? 'ok' : 'no') : undefined}>
+			<path d="M{connecting.from.x} {connecting.from.y}L{connecting.to.x} {connecting.to.y}" />
+			<circle cx={connecting.to.x} cy={connecting.to.y} r="4" />
+		</svg>
+	{/if}
+	<!-- IMM-3251: a reconnect made by dragging or tapping, said for a screen reader. -->
+	<p class="visually-hidden" aria-live="polite" data-testid="connect-announce">{announce}</p>
 </div>
+
+{#if connecting?.mode === 'drag' && connecting.over && 'problem' in connecting.over.result}
+	<!-- IMM-3251: why the output may not go where the pointer is. -->
+	<p class="drop-hint" role="status" data-testid="connect-hint" style:left="{connecting.px + 12}px" style:top="{connecting.py + 20}px">{connecting.over.result.problem}</p>
+{/if}
+
+{#if connecting?.mode === 'tap'}
+	<!-- IMM-3251: choosing by tapping: what to do, why the last tap picked nothing, and a way out. -->
+	<div class="connect-banner" role="status" data-connect-banner data-testid="connect-banner">
+		<span class="connect-ask">Choose where {connecting.src.name} goes: tap it on the graph. A tap anywhere else cancels.</span>
+		{#if connecting.problem}<span class="connect-problem">{connecting.problem}</span>{/if}
+		<button type="button" class="connect-cancel" onclick={stopConnect}>Cancel</button>
+	</div>
+{/if}
 
 {#if drag}
 	<div class="ghost" aria-hidden="true" style:left="{drag.x - drag.dx}px" style:top="{drag.y - drag.dy}px" style:width="{drag.w}px">
@@ -953,6 +1259,127 @@
 		stroke: var(--branch-tone);
 	}
 
+	/* IMM-3251: the live connector while an output is dragged: dashed, solid green over a target it may take, red over one
+	   it may not. */
+	.connect-line {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		overflow: visible;
+		pointer-events: none;
+	}
+
+	.connect-line path {
+		fill: none;
+		stroke: var(--tone-blue);
+		stroke-width: 2;
+		stroke-dasharray: 5 4;
+	}
+
+	.connect-line circle {
+		fill: var(--tone-blue);
+	}
+
+	.connect-line[data-state='ok'] path {
+		stroke: var(--tone-green);
+		stroke-dasharray: none;
+	}
+
+	.connect-line[data-state='ok'] circle {
+		fill: var(--tone-green);
+	}
+
+	.connect-line[data-state='no'] path {
+		stroke: var(--red);
+	}
+
+	.connect-line[data-state='no'] circle {
+		fill: var(--red);
+	}
+
+	.flow.connecting {
+		cursor: grabbing;
+		user-select: none;
+	}
+
+	/* IMM-3251: while connecting, every target the output may take is outlined, the one under the pointer firmly; one it
+	   may not take, under the pointer, is outlined red with a not-allowed cursor. */
+	.cell[data-connect] > .card-wrap,
+	.row.foreach[data-connect],
+	.end[data-connect] {
+		outline: 2px dashed color-mix(in srgb, var(--tone-blue) 60%, transparent);
+		outline-offset: 3px;
+		border-radius: var(--radius-xs);
+	}
+
+	.cell[data-connect='over'] > .card-wrap,
+	.row[data-connect='over'],
+	.end[data-connect='over'] {
+		outline: 3px solid var(--tone-green);
+	}
+
+	.cell[data-connect='no'] > .card-wrap,
+	.row[data-connect='no'],
+	.end[data-connect='no'] {
+		outline: 2px solid var(--red);
+		cursor: not-allowed;
+	}
+
+	.end[data-connect] {
+		border-radius: 999px;
+	}
+
+	/* IMM-3251: choosing by tapping: a banner along the bottom of the screen, clear of the graph's own controls. */
+	.connect-banner {
+		position: fixed;
+		right: 0.75rem;
+		bottom: 0.75rem;
+		left: 0.75rem;
+		z-index: 52;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem 0.75rem;
+		max-width: 32rem;
+		margin: 0 auto;
+		padding: 0.5rem 0.75rem;
+		border: 1px solid color-mix(in srgb, var(--tone-blue) 45%, transparent);
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		color: var(--ink);
+		box-shadow: 0 4px 12px var(--shadow);
+	}
+
+	.connect-ask {
+		font-weight: var(--font-semibold);
+	}
+
+	.connect-problem {
+		flex-basis: 100%;
+		color: var(--red);
+		font-size: var(--text-s);
+		text-align: center;
+	}
+
+	.connect-cancel {
+		min-width: var(--touch, 44px);
+		min-height: var(--touch, 44px);
+		padding: 0.25rem 1rem;
+		border: 1px solid var(--divider);
+		border-radius: 999px;
+		background: var(--page);
+		color: var(--ink);
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.connect-cancel:hover,
+	.connect-cancel:focus-visible {
+		background: var(--hover);
+	}
+
 	/* IMM-3238 (run mode): the route the latest execution took. */
 	.branch.taken {
 		--branch-tone: var(--tone-green);
@@ -965,7 +1392,8 @@
 
 	/* IMM-3238: the card a hovered connector or output node leads to. */
 	.cell.branch-target > .card-wrap,
-	.row.branch-target {
+	.row.branch-target,
+	.end.branch-target {
 		outline: 2px solid var(--tone-blue);
 		outline-offset: 3px;
 		border-radius: var(--radius-xs);
@@ -1008,7 +1436,8 @@
 
 	.start-item,
 	.row,
-	.add-item {
+	.add-item,
+	.end-item {
 		position: relative;
 		display: flex;
 		justify-content: center;
@@ -1496,13 +1925,15 @@
 	/* The line into a row (or the add button), from the centre of whatever is above, with an arrowhead. */
 	/* IMM-3250: a row whose exits need more room below it than the gap (exitRoom) pushes the next item down. */
 	.row,
-	.add-item {
+	.add-item,
+	.end-item {
 		--gap-above: max(var(--gap), var(--room-above, 0px));
 		margin-top: calc(var(--gap-above) - var(--gap));
 	}
 
 	.row::before,
-	.add-item::before {
+	.add-item::before,
+	.end-item::before {
 		content: '';
 		position: absolute;
 		left: 50%;
@@ -1512,7 +1943,8 @@
 		transform: translateX(-1px);
 	}
 
-	.row::after {
+	.row::after,
+	.end-item::after {
 		content: '';
 		position: absolute;
 		left: 50%;
@@ -1540,6 +1972,18 @@
 		color: var(--wf-start);
 		font-weight: var(--font-semibold);
 		text-align: center;
+	}
+
+	/* IMM-3251: End, drawn like Start in a quieter tone. */
+	.start.end {
+		--wf-start: var(--wf-end, var(--ink-dim));
+	}
+
+	/* IMM-3251 (run mode): the latest run ended here. */
+	.start.end[data-taken] {
+		--wf-start: var(--tone-green);
+		outline: 2px solid var(--tone-green);
+		outline-offset: 2px;
 	}
 
 	/* Where the dragged step will land. */
