@@ -277,7 +277,9 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		render(Page);
 		const note = await screen.findByRole('note');
 		expect(note.textContent).toContain("The workflow's step groups couldn't be read, so it's shown read-only");
-		expect(within(note).getByRole('link', { name: 'open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		// IMM-3247: no way to the classic editor (being retired), and Export YAML instead.
+		expect(within(note).queryByRole('link')).toBeNull();
+		expect(within(note).getByRole('button', { name: 'Export YAML' })).toBeTruthy();
 		expect(stepTitles()).toHaveLength(2);
 		expect(screen.queryByRole('textbox')).toBeNull();
 		await fireEvent.blur(window);
@@ -285,13 +287,15 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect(api.steps.patch).not.toHaveBeenCalled();
 	});
 
-	it('shows a graph it cannot draw read-only, pointing to the classic editor, with nothing to edit', async () => {
+	it('shows a graph it cannot draw read-only, naming why, with nothing to edit', async () => {
 		const fields = [{ name: 'summary', label: 'Summary', type: 'text' as const, description: '' }];
 		const api = graph([step('a', 'Plan', 0, { output_fields: fields }), step('b', 'Build', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')]);
 		render(Page);
 		const note = await screen.findByRole('note');
-		expect(note.textContent).toContain("This workflow has parts the new editor can't show yet.");
-		expect(within(note).getByRole('link', { name: 'Open it in the classic editor.' }).getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		// IMM-3247: the reason in plain words, and Export YAML where the classic editor's link was.
+		expect(note.textContent).toContain("“Build”, “Check” start at once without being exactly one parallel group, which the new editor can't show yet. It's shown read-only.");
+		expect(within(note).queryByRole('link')).toBeNull();
+		expect(within(note).getByRole('button', { name: 'Export YAML' })).toBeTruthy();
 		expect(stepTitles()).toHaveLength(3);
 		expect(stepTitles()[0]).toContain('Plan');
 		expect(stepTitles()[0]).toContain('Summary');
@@ -566,11 +570,11 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 		expect((warnings ?? []).map((w) => [w.kind, w.step_id])).toEqual([['no_exit', steps[0].id], ['no_exit', review.id]]);
 	});
 
-	it('shows a workflow with a grouped step read-only', async () => {
+	it('loads a workflow whose step is alone in a group editable (IMM-3247)', async () => {
 		graph([step('a', 'Plan', 0), step('b', 'Build', 1, { group_id: 'g1' })], [link('l1', 'a', 'b')]);
 		render(Page);
-		expect((await screen.findByRole('note')).textContent).toContain("can't show yet");
-		expect(screen.queryByRole('button', { name: 'Edit title: Plan' })).toBeNull();
+		expect(await screen.findByRole('button', { name: 'Edit title: Build' })).toBeTruthy();
+		expect(screen.queryByRole('note')).toBeNull();
 	});
 
 	it('asks before leaving with edits not yet saved, and not once they are', async () => {
@@ -4619,6 +4623,29 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		await waitFor(() => expect(screen.getByTestId('export-error').textContent).toBe("Not exported: this workflow's edits are not saved. The outputs wait for output: Choose where this output is taken from."));
 		expect(server.calls.map((c) => c[0])).not.toContain('export');
 		expect(click).not.toHaveBeenCalled();
+	});
+
+	it('exports a read-only workflow from the notice, saving nothing first (IMM-3247)', async () => {
+		// Plan splits to Ship and Check, in no group: read-only.
+		const server = workflowStepsServer([step('a', 'Plan', 0), step('b', 'Ship', 1), step('c', 'Check', 2)], [link('l1', 'a', 'b'), link('l2', 'a', 'c')], [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:export'), revokeObjectURL: vi.fn() }));
+		const downloads: string[] = [];
+		vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+			downloads.push(this.download);
+		});
+		render(Page);
+		const note = await screen.findByTestId('readonly-notice');
+		expect(note.textContent).toContain("“Ship”, “Check” start at once without being exactly one parallel group");
+		// The editing toolbar is not shown; Export YAML is, in the notice.
+		expect(screen.queryByTestId('editor-toolbar')).toBeNull();
+		await fireEvent.click(within(note).getByRole('button', { name: 'Export YAML' }));
+		await waitFor(() => expect(downloads).toEqual(['issue_flow.yaml']));
+		expect(server.calls.map((c) => c[0])).toEqual(['export']);
+		expect(screen.queryByTestId('export-error')).toBeNull();
 	});
 
 	it('links back to the organization’s workflows', async () => {
