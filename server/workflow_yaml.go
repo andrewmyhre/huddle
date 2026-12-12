@@ -144,8 +144,8 @@ type DocStep struct {
 
 // maxDocBodyDepth is how deep bodies may nest in a file (IMM-3223): the
 // ADR 0006 depth cap (section 3.8, deep_body), a top-level for-each's body
-// being depth 1. Each body is a child run per item, and runs nest at most
-// maxRunDepth deep, so a deeper body could not run.
+// being depth 1. Each body is a child run per item and spends one of the
+// maxRunDepth levels, so the file refuses what the graph check warns about.
 const maxDocBodyDepth = 4
 
 // DocOutputField is one declared output field of a prompt step
