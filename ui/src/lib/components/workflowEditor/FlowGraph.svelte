@@ -21,6 +21,7 @@
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import {
+		allRows,
 		bodyOf,
 		canAddForEach,
 		canRepeat,
@@ -193,7 +194,7 @@
 		}
 		// IMM-3224: a step at any depth, or a container.
 		const step = kind === 'step' ? flowSteps(flow).find((s) => s.id === id) : undefined;
-		const row = kind === 'row' ? allRowsOf(flow).find((r) => r.id === id) : undefined;
+		const row = kind === 'row' ? allRows(flow.rows).find((r) => r.id === id) : undefined;
 		if (!step && !row) return;
 		const r = el.getBoundingClientRect();
 		const title = step ? step.title || UNTITLED : containerName(row!);
@@ -222,11 +223,6 @@
 		const el = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-row-id]');
 		if (el) begin(e, rowId, el, 'row');
 	}
-
-	/** IMM-3224: every row at any depth. */
-	const allRowsOf = (f: Flow): Row[] => f.rows.flatMap(function walk(r: Row): Row[] {
-		return [r, ...(r.forEach ? bodyOf(r.forEach).flatMap(walk) : [])];
-	});
 
 	/** IMM-3224: a container's name, for its grip and its ghost. */
 	const containerName = (row: Row): string =>
@@ -302,7 +298,8 @@
 			<!-- IMM-3230: a step that waits for a person's answer. -->
 			<button type="button" class="add gate" aria-label={name ? `Add an approval to ${name}` : undefined} title="Add a step that waits for a person to answer" onclick={() => onaddapproval(scope)}>+ Approval</button>
 		{/if}
-		{#if onaddworkflow}
+		<!-- IMM-3224: in bodies only. At the top level one would pause saving for the whole workflow until IMM-3226 saves Workflow steps; re-enable it there then. -->
+		{#if onaddworkflow && scope !== null}
 			<button type="button" class="add workflow" aria-label={name ? `Add a Workflow step to ${name}` : undefined} title="Add a step that runs another workflow" onclick={() => onaddworkflow(scope)}>+ Workflow step</button>
 		{/if}
 	</li>

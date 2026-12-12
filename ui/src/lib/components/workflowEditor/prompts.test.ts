@@ -123,6 +123,39 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		expect(classify('steps.after.output.count', { inputs: [], values })).toBe('unknown');
 	});
 
+	it('offers a body step its own earlier steps, the outer steps before its for-each and the item; no later step (IMM-3224)', () => {
+		const st = (id: string, title: string, list = false): StepNode => ({ id, title, prompt: '', outcomes: list ? [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }] : [] });
+		const each = (id: string, stepId: string, name: string, body: Flow['rows']): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId, fieldId: `${stepId}-f`, concurrency: 1, workflowId: null, inputMap: {}, name, body } });
+		const flow: Flow = {
+			rows: [
+				{ id: 'r1', steps: [st('a', 'Plan', true)] },
+				each('fe', 'a', 'Each issue', [
+					{ id: 'r2', steps: [st('b', 'Read', true)] },
+					{ id: 'r3', steps: [st('c', 'Me')] },
+					{ id: 'r4', steps: [st('d', 'Inner later')] },
+					each('fe2', 'b', 'Each id', [{ id: 'r5', steps: [st('e', 'Deep')] }])
+				]),
+				{ id: 'r6', steps: [st('f', 'Later')] }
+			]
+		};
+		const paths = (id: string) => stepValues(flow, id, [input('issue')]).map((v) => v.path);
+		expect(paths('c')).toEqual(['issue', 'item', 'item_index', 'steps.read.answer', 'steps.read.output.ids', 'steps.plan.answer', 'steps.plan.output.ids']);
+		// Nested: the inner item, the middle body's steps before the inner for-each, then the top level's.
+		expect(paths('e')).toEqual(['issue', 'item', 'item_index', 'steps.read.answer', 'steps.read.output.ids', 'steps.me.answer', 'steps.me.output', 'steps.inner_later.answer', 'steps.inner_later.output', 'steps.plan.answer', 'steps.plan.output.ids']);
+		// A top-level step after the for-each sees none of its body.
+		expect(paths('f')).toEqual(['issue', 'steps.plan.answer', 'steps.plan.output.ids', 'steps.each_issue.answer', ...['count', 'finished', 'failed', 'skipped'].map((c) => `steps.each_issue.output.${c}`)]);
+		const values = stepValues(flow, 'c', []);
+		expect(values.find((v) => v.path === 'item')).toMatchObject({ source: 'item', type: 'text' });
+		expect(classify('item', { inputs: [], values })).toBe('step');
+		expect(classify('item_index', { inputs: [], values })).toBe('step');
+		expect(classify('item', { inputs: [], values: stepValues(flow, 'f', []) })).toBe('new');
+	});
+
+	it('in a body, {{item}} and {{item_index}} are not made inputs (IMM-3224)', () => {
+		expect(withPromptInputs([], 'Fix {{item}} at {{item_index}} for {{owner}}', true).map((i) => i.name)).toEqual(['owner']);
+		expect(withPromptInputs([], 'Fix {{item}}').map((i) => i.name)).toEqual(['item']);
+	});
+
 	it('slugs step titles as the engine does, with Unicode lowercasing (IMM-3200)', () => {
 		const st = (id: string, title: string): StepNode => ({ id, title, prompt: '', outcomes: [] });
 		const flow: Flow = { rows: [{ id: 'r1', steps: [st('a', 'Aİb')] }, { id: 'r2', steps: [st('b', 'Straße')] }, { id: 'r3', steps: [st('c', 'Me')] }] };
