@@ -3,7 +3,8 @@
 	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, typeMark, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
 	import { conditionProblem, MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
 	import { autosize } from './autosize';
-	import { panelOffset } from './panelPosition';
+	import { clearOf, panelOffset } from './panelPosition';
+	import { scrollParent } from './autoscroll';
 	import { routeKey } from './branches';
 	import OutputNode from './OutputNode.svelte';
 	import { NAMING, type Naming, type Unnamed } from './history';
@@ -221,19 +222,56 @@
 	const keepFocus = (e: PointerEvent) => e.preventDefault();
 
 	/**
-	 * IMM-3270: a field's panel is centred on its step and kept inside it and the screen. Placed when the field is
-	 * entered, focused or pressed, as the panel is measured when it is about to show.
+	 * IMM-3270: a field's panel is centred on its step and kept inside it, inside the graph's scroll box and clear of the
+	 * editor's floating right-hand panel (the toolbar over the graph's top-right corner). Placed when a field is entered,
+	 * focused or pressed (the panel is measured as it is about to show), and again for the selected field, which keeps its
+	 * panel open, when the step changes width or the window is resized.
 	 */
-	function placeTools(e: Event) {
-		const row = e.currentTarget as HTMLElement;
+	function place(row: HTMLElement) {
 		const tools = row.querySelector<HTMLElement>(':scope > .tools');
 		const box = row.closest<HTMLElement>('.step') ?? row.closest<HTMLElement>('.outcomes');
 		if (!tools || !box) return;
 		tools.style.left = '0px';
 		const b = box.getBoundingClientRect();
-		const view = { left: 0, right: document.documentElement.clientWidth || window.innerWidth };
-		tools.style.left = `${panelOffset(row.getBoundingClientRect().left, tools.offsetWidth, { left: b.left, right: b.right }, view)}px`;
+		const r = row.getBoundingClientRect();
+		const scroller = scrollParent(row);
+		const page = scroller === document.scrollingElement || scroller === document.documentElement || scroller === document.body;
+		const s = page ? null : scroller.getBoundingClientRect();
+		const view = s ? { left: Math.max(0, s.left), right: Math.min(document.documentElement.clientWidth || window.innerWidth, s.right) } : { left: 0, right: document.documentElement.clientWidth || window.innerWidth };
+		const o = document.querySelector<HTMLElement>('[data-testid="editor-panel"]')?.getBoundingClientRect();
+		const top = r.bottom;
+		const fits = clearOf(view, o ? { left: o.left, right: o.right, top: o.top, bottom: o.bottom } : null, { top, bottom: top + tools.offsetHeight });
+		tools.style.left = `${panelOffset(r.left, tools.offsetWidth, { left: b.left, right: b.right }, fits)}px`;
 	}
+
+	const placeTools = (e: Event) => place(e.currentTarget as HTMLElement);
+	const placeSelected = () => {
+		if (selected && root) {
+			const row = root.querySelector<HTMLElement>('.field.selected');
+			if (row) place(row);
+		}
+	};
+
+	// The selected field's panel stays open, so it is placed again when its field, the list or the step changes.
+	$effect(() => {
+		void selected;
+		void outcomes;
+		void draft;
+		let live = true;
+		tick().then(() => live && placeSelected());
+		return () => {
+			live = false;
+		};
+	});
+
+	$effect(() => {
+		if (typeof ResizeObserver === 'undefined' || !root) return;
+		const step = root.closest<HTMLElement>('.step');
+		if (!step) return;
+		const ro = new ResizeObserver(placeSelected);
+		ro.observe(step);
+		return () => ro.disconnect();
+	});
 
 	function outside(e: PointerEvent) {
 		if (root && e.target instanceof Node && !root.contains(e.target)) selected = null;
@@ -566,7 +604,7 @@
 	}
 </script>
 
-<svelte:window onpointerdown={outside} />
+<svelte:window onpointerdown={outside} onresize={placeSelected} />
 
 <section class="outcomes" class:answers={mode === 'answers'} aria-label="{mode === 'answers' ? 'Answers' : mode === 'fields' ? 'Values to fill in' : 'Outputs'} of {stepTitle}" data-testid={mode === 'outcomes' ? 'outcomes' : `gate-${mode}`} bind:this={root}>
 	{#if mode === 'fields'}<p class="caption">The person fills in</p>{/if}
@@ -850,12 +888,7 @@
 	}
 
 	/* IMM-3230: why a field name is refused (a gate's comment), under the name being edited. */
-	.field:has(.refused) {
-		flex-wrap: wrap;
-	}
-
 	.refused {
-		flex-basis: 100%;
 		color: var(--red);
 		font-size: var(--text-s);
 	}
@@ -943,7 +976,9 @@
 		justify-content: start;
 		justify-items: start;
 		column-gap: 0.1875rem;
+		width: 100%;
 		max-width: 100%;
+		min-width: 0;
 		gap: 0.125rem;
 		margin: 0;
 		padding: 0;
@@ -981,8 +1016,18 @@
 		grid-column: 5;
 	}
 
+	/* The field's cells share row 1 and a refusal is its own row under them, so it cannot push the later cells onto new rows. */
+	.field > .name,
+	.field > .sep,
+	.field > .mark,
+	.field > .subs-toggle,
+	.field > .var-mark {
+		grid-row: 1;
+	}
+
 	.field > .refused {
 		grid-column: 1 / -1;
+		grid-row: 2;
 	}
 
 	/* IMM-3250: a field's name and its type glyph never part: a name too long for its column ends in an ellipsis (its
@@ -991,10 +1036,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	.field > :not(.name, .tools, .refused) {
-		flex-shrink: 0;
 	}
 
 	.sep {

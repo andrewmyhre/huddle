@@ -542,32 +542,116 @@ describe('outputs as nodes (IMM-3250)', () => {
 	});
 });
 
+/** jsdom has no layout: a box's rect and the panel's width are set by hand. */
+const rect = (left: number, right: number, top = 0, bottom = 20) => ({ left, right, top, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON() {} }) as DOMRect;
+function stub(el: Element, r: DOMRect) {
+	vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(r);
+}
+
 describe('fields as aligned columns (IMM-3271)', () => {
 	afterEach(cleanup);
 
-	it('lays the list out as one left-aligned grid whose rows share its columns', () => {
+	it('lists the fields as rows of one list, each row its cells in order', () => {
 		render(Outcomes, { stepTitle: 'Review', outcomes: implicit(field('a', 'Blue'), field('b', 'Issues', 'list')), onchange: vi.fn() });
 		const rows = screen.getAllByTestId('output-field');
-		expect(rows).toHaveLength(2);
 		expect(rows.every((r) => r.parentElement === rows[0].parentElement && r.parentElement!.classList.contains('fields'))).toBe(true);
-		// jsdom has no layout: the structure is the test. The list is a grid, left aligned, and a row is a subgrid of it.
-		expect(source).toMatch(/\.fields \{[^}]*display: grid;[^}]*grid-template-columns: [^;]+;[^}]*justify-items: start;/);
-		expect(source).not.toMatch(/\.fields \{[^}]*justify-items: center/);
-		expect(source).toMatch(/\.field \{[^}]*display: grid;[^}]*grid-template-columns: subgrid;[^}]*grid-column: 1 \/ -1;/);
-		for (const [part, col] of [['name', 1], ['sep', 2], ['mark', 3], ['subs-toggle', 4], ['var-mark', 5]]) {
-			expect(source).toMatch(new RegExp(`\\.field > \\.${part} \\{\\s*grid-column: ${col};`));
-		}
+		expect(rows.map(rowText)).toEqual(['Blue · Aa', 'Issues · [Aa]']);
+	});
+
+	it('keeps a refused name on one row: its message follows the cells and takes its own row', async () => {
+		render(Outcomes, { stepTitle: 'Review', outcomes: implicit(field('a', 'Blue')), onchange: vi.fn(), reserved: () => 'That name is taken' });
+		await fireEvent.click(screen.getByRole('button', { name: /Edit field: Blue/ }));
+		const input = screen.getByLabelText('Field name');
+		await fireEvent.input(input, { target: { value: 'Other' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		const row = screen.getByTestId('output-field');
+		const message = row.querySelector('.refused') as HTMLElement;
+		expect(message.textContent).toBe('That name is taken');
+		// the name, the dot and the mark are placed in row 1 and the message in row 2, so the message cannot split the row.
+		expect(source).toMatch(/\.field > \.name,\s*\.field > \.sep,\s*\.field > \.mark,\s*\.field > \.subs-toggle,\s*\.field > \.var-mark \{\s*grid-row: 1;/);
+		expect(source).toMatch(/\.field > \.refused \{\s*grid-column: 1 \/ -1;\s*grid-row: 2;/);
+		expect(message.parentElement).toBe(row);
+		expect(message.classList.contains('refused')).toBe(true);
+		expect(row.querySelector('.sep')).not.toBeNull();
+		expect(row.querySelector('.mark')).not.toBeNull();
+	});
+
+	it('keeps a refused variable on one row: the name, dot, mark and variable mark, then the message', async () => {
+		const variables = { name: () => 'blue', blocked: '', problem: () => 'blue is reserved' };
+		render(Outcomes, { stepTitle: 'Review', outcomes: implicit({ ...field('a', 'Blue'), variable: false }), onchange: vi.fn(), variables });
+		const row = screen.getByTestId('output-field');
+		await fireEvent.click(within(row).getByRole('button', { name: /Make Blue a variable/ }));
+		const message = within(row).getByText('blue is reserved');
+		expect(message.parentElement).toBe(row);
+		expect(message.classList.contains('refused')).toBe(true);
+		expect(source).toMatch(/\.field > \.refused \{[^}]*grid-row: 2;/);
+	});
+
+	it('caps the list at the step so a long name ellipsizes inside it', () => {
+		expect(source).toMatch(/\.fields \{[^}]*width: 100%;[^}]*min-width: 0;/);
+		expect(source).toMatch(/\.field > \.name:not\(\.input\) \{[^}]*text-overflow: ellipsis;/);
 	});
 });
 
 describe('field panel position (IMM-3270)', () => {
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+		document.querySelector('[data-testid="editor-panel"]')?.remove();
+	});
 
-	it('places the panel when a field is entered, with a left set from the step, not from the field', async () => {
-		render(Outcomes, { stepTitle: 'Review', outcomes: implicit(field('a', 'Blue')), onchange: vi.fn() });
+	/** A step 100..400 wide, a field row at 110, a panel 200 wide; `place` runs `act` on the field row and reads the panel's left. */
+	function setup() {
+		const view = render(Outcomes, { stepTitle: 'Review', outcomes: implicit(field('a', 'Blue')), onchange: vi.fn() });
+		const host = view.container;
+		host.classList.add('step');
 		const row = screen.getByTestId('output-field');
+		const tools = row.querySelector('.tools') as HTMLElement;
+		stub(host, rect(100, 400));
+		stub(row, rect(110, 180, 40, 60));
+		Object.defineProperty(tools, 'offsetWidth', { configurable: true, value: 200 });
+		Object.defineProperty(tools, 'offsetHeight', { configurable: true, value: 30 });
+		return { row, tools, host, view };
+	}
+
+	it('centres the panel on the step, as an offset from the field row', async () => {
+		const { row, tools } = setup();
 		await fireEvent.pointerEnter(row);
-		expect((row.querySelector('.tools') as HTMLElement).style.left).toMatch(/^-?\d+px$/);
-		expect(source).not.toMatch(/left: 50%;\s*flex-wrap/);
+		// step 100-400 centre 250, panel 200 wide: left edge 150, 40 right of the row at 110.
+		expect(tools.style.left).toBe('40px');
+	});
+
+	it('places it on keyboard focus too', async () => {
+		const { row, tools } = setup();
+		await fireEvent.focusIn(row);
+		expect(tools.style.left).toBe('40px');
+	});
+
+	it('clamps it inside the step, a margin from its edge', async () => {
+		const { row, tools, host } = setup();
+		stub(host, rect(100, 240));
+		await fireEvent.pointerEnter(row);
+		// a 200 wide panel in a 140 wide step starts a margin in from the step's left edge: 104, 6 left of the row.
+		expect(tools.style.left).toBe('-6px');
+	});
+
+	it('keeps it left of the editor\'s floating right-hand panel when level with it', async () => {
+		const { row, tools } = setup();
+		const float = document.createElement('div');
+		float.dataset.testid = 'editor-panel';
+		stub(float, rect(300, 500, 0, 300));
+		document.body.append(float);
+		await fireEvent.pointerEnter(row);
+		// the step runs under the editor panel, so it ends at its left, 300: centre 200, a 200 wide panel clamps to 104.
+		expect(tools.style.left).toBe('-6px');
+	});
+
+	it('places the selected field again when the window is resized', async () => {
+		const { row, tools, host } = setup();
+		await fireEvent.pointerDown(row);
+		expect(tools.style.left).toBe('40px');
+		stub(host, rect(100, 300));
+		await fireEvent(window, new Event('resize'));
+		expect(tools.style.left).toBe('-6px');
 	});
 });
