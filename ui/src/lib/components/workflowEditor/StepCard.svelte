@@ -272,8 +272,11 @@
 		})
 	);
 	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	/** IMM-3226: what a for-each's item token is: the item, a field of it, or its place in the list. */
+	const itemTitle = (token: string) =>
+		token === 'item_index' ? 'The place of the item in the for-each’s list, from 0' : token === 'item' ? 'The for-each’s item this run is for' : token.startsWith('item.') ? `${token.slice(5)} of the for-each’s item` : null;
 	const chipTitle = (kind: PlaceholderKind, token: string) =>
-		kind === 'input' ? `Input ${token}` : kind === 'step' ? `A value of an earlier step` : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
+		kind === 'input' ? `Input ${token}` : kind === 'step' ? (itemTitle(token) ?? `A value of an earlier step`) : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
 	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). */
 	const chipReason = (kind: PlaceholderKind, token: string) =>
 		kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : '(not an input)') : '';

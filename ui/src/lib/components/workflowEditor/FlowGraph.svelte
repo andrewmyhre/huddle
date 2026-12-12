@@ -299,8 +299,8 @@
 			<!-- IMM-3230: a step that waits for a person's answer. -->
 			<button type="button" class="add gate" aria-label={name ? `Add an approval to ${name}` : undefined} title="Add a step that waits for a person to answer" onclick={() => onaddapproval(scope)}>+ Approval</button>
 		{/if}
-		<!-- IMM-3224: in bodies only. At the top level one would pause saving for the whole workflow until IMM-3226 saves Workflow steps; re-enable it there then. -->
-		{#if onaddworkflow && scope !== null}
+		<!-- IMM-3224: a step that runs another workflow; IMM-3226: at the top level too, now that a save writes it. -->
+		{#if onaddworkflow}
 			<button type="button" class="add workflow" aria-label={name ? `Add a Workflow step to ${name}` : undefined} title="Add a step that runs another workflow" onclick={() => onaddworkflow(scope)}>+ Workflow step</button>
 		{/if}
 	</li>
