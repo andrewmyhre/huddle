@@ -3894,3 +3894,130 @@ describe('workflow editor page: the yield toggle (IMM-3228)', () => {
 		expect(screen.queryByTestId('call-form-note')).toBeNull();
 	});
 });
+
+describe('workflow editor page: workflow variables (IMM-3234)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const summary = { name: 'summary', label: 'Summary', type: 'text', description: 'What it found' } as const;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** Plan (a Summary field, promoted or not), then Ship with `prompt`, on the fake server. */
+	function setup(opts: { promoted?: boolean; prompt?: string; inputs?: Workflow['inputs'] } = {}) {
+		const server = workflowStepsServer(
+			[step('a', 'Plan', 0, { output_fields: [{ ...summary, ...(opts.promoted ? { variable: true } : {}) }] }), step('b', 'Ship', 1, { prompt: opts.prompt ?? '' })],
+			[link('l1', 'a', 'b')],
+			[],
+			{ workflow: { ...declared, ...(opts.inputs ? { inputs: opts.inputs } : {}) } as Workflow }
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return server;
+	}
+
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+	const varRows = () => within(screen.getByTestId('variables-list')).queryAllByTestId('variable-row');
+	const promotedOn = (server: ReturnType<typeof setup>) => server.state().steps[0].output_fields?.[0].variable === true;
+
+	it('promotes and un-promotes with undo and redo, each saved and listed; a reload shows it and a no-edit save writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		await waitFor(() => expect(promotedOn(server)).toBe(true));
+		await saved();
+		expect(server.calls).toEqual([['patch', 'a', { output_fields: [{ ...summary, variable: true }] }]]);
+		expect(varRows().map((r) => r.querySelector('.var-name')?.textContent)).toEqual(['summary']);
+		expect(varRows()[0].textContent).toContain('from Plan · Summary');
+		expect(varRows()[0].textContent).toContain('What it found');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(promotedOn(server)).toBe(false));
+		expect(varRows()).toHaveLength(0);
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(promotedOn(server)).toBe(true));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		expect((await screen.findByTestId('variable-mark')).textContent).toBe('{{summary}}');
+		expect(screen.getByRole('button', { name: 'Make Summary a variable' }).getAttribute('aria-pressed')).toBe('true');
+		expect(varRows()).toHaveLength(1);
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('refuses promoting a field named as an input, in the server’s words, writing nothing', async () => {
+		const server = setup({ inputs: [{ name: 'summary', label: 'Summary', required: true, description: '' }] as Workflow['inputs'] });
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		expect((await screen.findByRole('alert')).textContent).toBe('output field "summary" cannot be a variable: the workflow has an input named "summary"');
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('offers the variable in a later step’s {{ list, draws it as a variable chip, and a typed {{summary}} creates no input', async () => {
+		const server = setup({ promoted: true });
+		render(Page);
+		const cards = await screen.findAllByTestId('step-card');
+		await fireEvent.click(within(cards[1]).getByRole('button', { name: 'Add a prompt' }));
+		const box = within(cards[1]).getByRole('combobox', { name: 'Step prompt' }) as HTMLTextAreaElement;
+		await fireEvent.input(box, { target: { value: 'Ship {{su' } });
+		box.setSelectionRange(box.value.length, box.value.length);
+		await fireEvent.click(box);
+		const options = within(within(cards[1]).getByRole('listbox', { name: 'Values' })).getAllByRole('option');
+		expect(options.map((o) => o.textContent?.replace(/\s+/g, ' ').trim())).toContain('Summary (from Plan) {{summary}}');
+		await fireEvent.input(box, { target: { value: 'Ship {{summary}}' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(server.state().steps[1].prompt).toBe('Ship {{summary}}'));
+		await saved();
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
+		const chip = within(screen.getAllByTestId('step-card')[1]).getByText('{{summary}}');
+		expect(chip.dataset.kind).toBe('variable');
+		expect(chip.getAttribute('title')).toBe('Variable summary: Summary (from Plan)');
+	});
+
+	it('renames the variable with its field, rewriting {{old}} in the same save; undo brings both back', async () => {
+		const server = setup({ promoted: true, prompt: 'Ship {{summary}}' });
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit field: Summary, Text' }));
+		const box = screen.getByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(box, { target: { value: 'Gist' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await waitFor(() => expect(server.state().steps[1].prompt).toBe('Ship {{gist}}'));
+		await saved();
+		expect(server.state().steps[0].output_fields).toEqual([{ name: 'gist', label: 'Gist', type: 'text', description: 'What it found', variable: true }]);
+		expect(varRows().map((r) => r.querySelector('.var-name')?.textContent)).toEqual(['gist']);
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(server.state().steps[1].prompt).toBe('Ship {{summary}}'));
+		await saved();
+		expect(server.state().steps[0].output_fields).toEqual([{ ...summary, variable: true }]);
+	});
+
+	it('leaves a reader flagged when the variable is turned off, and adds no input for it', async () => {
+		const server = setup({ promoted: true, prompt: 'Ship {{summary}}' });
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		await waitFor(() => expect(promotedOn(server)).toBe(false));
+		await saved();
+		const chip = within(screen.getAllByTestId('step-card')[1]).getByText('{{summary}}');
+		expect(chip.dataset.kind).toBe('unknown');
+		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
+	});
+
+	it('finds the variable’s step from its row in the panel', async () => {
+		setup({ promoted: true });
+		render(Page);
+		const row = (await screen.findAllByTestId('variable-row'))[0];
+		await fireEvent.click(within(row).getByRole('button', { name: 'Show step Plan, where summary comes from' }));
+		expect(document.querySelector('[data-step-id="a"]')?.hasAttribute('data-located')).toBe(true);
+	});
+});
