@@ -14,6 +14,7 @@ import { acme, other, research } from '$lib/testing/orgFixtures';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
 import { narrow, NARROW_QUERY } from '$lib/narrow.svelte';
 import { reactiveParams } from '$lib/testing/reactiveParams.svelte';
+import { storedSwitches } from '$lib/components/workflowEditor/serverFlow';
 
 const route = vi.hoisted(() => ({ page: { params: { org: 'acme', workflowID: '11111111-1111-4111-8111-111111111111' } } }));
 vi.mock('$app/state', () => route);
@@ -4934,5 +4935,61 @@ describe('workflow editor page: conditions on outputs (IMM-3244)', () => {
 		await fireEvent.blur(box);
 		await fireEvent.blur(window);
 		await waitFor(() => expect(held(server)).toEqual(['x'.repeat(1000), '']));
+	});
+});
+
+describe('workflow editor page: a step type switch left half done (IMM-3261)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		localStorage.clear();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+	});
+
+	/** Sign off was an approval, retired as Replaced: Sign off; its replacement, a regular step, was never made. */
+	function halfDone() {
+		const server = workflowStepsServer(
+			[
+				step('a', 'Plan', 0),
+				step('old', 'Replaced: Sign off', 1, { kind: 'approval', prompt: 'Ship?', answers: [{ id: 'cccccccc-0000-4000-8000-000000000001', label: 'Approve', condition: '' }, { id: 'cccccccc-0000-4000-8000-000000000002', label: 'Request changes', condition: '' }] } as Partial<WorkflowStep>),
+				step('r', 'Review', 2)
+			],
+			[link('l1', 'a', 'old'), link('l2', 'old', 'r')]
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		storedSwitches(route.page.params.workflowID).write([
+			{ from: 'old', name: 'Sign off', retired: 'Replaced: Sign off', variables: [], ops: [{ op: 'create', stepId: 'new', body: { name: 'Sign off', kind: 'prompt', prompt: 'Ship?' }, fieldNames: [] }] }
+		]);
+		return server;
+	}
+	const kinds = (server: ReturnType<typeof halfDone>) => server.state().steps.map((s) => [s.name, s.kind]);
+
+	it('finishes it on load: the replacement made, the links moved, the old step removed, the journal cleared', async () => {
+		const server = halfDone();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		expect(kinds(server)).toEqual([['Plan', 'prompt'], ['Sign off', 'prompt'], ['Review', 'prompt']]);
+		expect(screen.queryByTestId('switch-notice')).toBeNull();
+		expect(storedSwitches(route.page.params.workflowID).read()).toEqual([]);
+	});
+
+	it('says so, and writes nothing, when the page can only read the workflow', async () => {
+		const server = halfDone();
+		groupsMock.mockReturnValue({ list: vi.fn().mockRejectedValue(new ApiError(500, 'GET')), create: vi.fn(), patch: vi.fn(), remove: vi.fn() } as unknown as WorkflowGroupsRegistry);
+		render(Page);
+		expect((await screen.findByTestId('switch-notice')).textContent).toContain('this page can only read the workflow');
+		expect(server.calls.length).toBe(0);
+		expect(storedSwitches(route.page.params.workflowID).read()).toHaveLength(1);
+	});
+
+	it('does not resume when another page holds the claim', async () => {
+		const server = halfDone();
+		expect(storedSwitches(route.page.params.workflowID).claim!('other-tab', Date.now(), 60_000)).toBe(true);
+		render(Page);
+		expect(await screen.findByTestId('switch-notice')).toBeTruthy();
+		expect(server.calls.length).toBe(0);
+		expect(storedSwitches(route.page.params.workflowID).read()).toHaveLength(1);
 	});
 });

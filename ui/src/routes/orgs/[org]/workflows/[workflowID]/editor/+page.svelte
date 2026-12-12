@@ -34,7 +34,7 @@
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { fromServerOutputs, outputProblems, outputsKey, outputSources, renameOutputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
 	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
-	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, resumeSwitches, SaveFailed, storedInputs, storedJournal, storedRenames, storedSwitches, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal, type SwitchJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, settleSwitches, SaveFailed, storedInputs, storedJournal, storedRenames, storedSwitches, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal, type SwitchJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -268,24 +268,14 @@
 			// flow is drawn (the old step retired, the links moved, the old step removed); else only said, and nothing is
 			// written. An entry that no longer fits the server is dropped.
 			const switchJournal = storedSwitches(workflowID);
-			let unfinishedSwitch = false;
-			const halfDone = openSwitches(switchJournal.read(), steps, graph.links);
-			if (halfDone.length === 0) switchJournal.write([]);
-			else {
-				const gone = new Set(halfDone.map((e) => e.from));
-				const probe = fromServer(steps.filter((st) => !gone.has(st.id)), graph.links.filter((l) => !gone.has(l.from_step_id) && !gone.has(l.to_step_id ?? '')));
-				unfinishedSwitch = true;
-				if (probe.editable && groups !== null) {
-					try {
-						await resumeSwitches(halfDone, { steps: [...steps], links: [...graph.links], groups }, stepsApi, linksApi, groupsApi);
-						switchJournal.write([]);
-						unfinishedSwitch = false;
-					} catch {
-						// Left as it is, the journal kept: loaded as the server holds it, with the notice.
-					}
-					[steps, graph] = await Promise.all([stepsApi.list(), linksApi.list()]);
-					if (mine !== loads) return;
-				}
+			const gone = new Set(openSwitches(switchJournal.read(), steps).map((e) => e.from));
+			const probe = fromServer(steps.filter((st) => !gone.has(st.id)), graph.links.filter((l) => !gone.has(l.from_step_id) && !gone.has(l.to_step_id ?? '')));
+			const settled = await settleSwitches(workflowID, switchJournal, { steps: stepsApi, links: linksApi, groups: groupsApi }, { steps, groups, editable: probe.editable }, () => mine === loads);
+			if (mine !== loads) return;
+			const unfinishedSwitch = settled.unfinished;
+			if (settled.attempted) {
+				[steps, graph] = await Promise.all([stepsApi.list(), linksApi.list()]);
+				if (mine !== loads) return;
 			}
 			const journal = storedJournal(workflowID);
 			const loaded = fromServer(steps, graph.links, journal.read());

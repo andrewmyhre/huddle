@@ -1,11 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { WorkflowGroup } from '$lib/api/workflowGroups';
 import { steps as stepsOf, switchKind, updateStep, type CardKind, type Flow } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, resumeSwitches, storedSwitches, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, conflictedSwitches, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, removeSwitches, resumeSwitches, settleSwitches, storedSwitches, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3252: a step's type switch saved as a replacement on the fake server: create the new step, move every link and
 // answer link to it, remove the old one; what each direction keeps and drops; a failure part way, then a retry.
@@ -150,7 +150,7 @@ describe('a switch left half done is finished on reload (IMM-3261)', () => {
 			// The reload: a fresh read, the journal from storage, the switch finished.
 			const back = server.state() as Saved;
 			const entries = storedSwitches(W, storage).read();
-			const open_ = openSwitches(entries, back.steps, back.links);
+			const open_ = openSwitches(entries, back.steps);
 			if (open_.length === 0) {
 				// Nothing written yet that a reload could see: not started (or already finished): no write, same state.
 				skipped.push(i);
@@ -173,7 +173,7 @@ describe('a switch left half done is finished on reload (IMM-3261)', () => {
 			const re = fromServer(fresh.steps, fresh.links);
 			expect(planSave(re.flow, fresh, re.ids)).toEqual({ ops: [] });
 			expect(snapshot(server)).toEqual(want);
-			expect(openSwitches(entries, fresh.steps, fresh.links)).toEqual([]);
+			expect(openSwitches(entries, fresh.steps)).toEqual([]);
 		}
 		// Dying before the first write (nothing to see) or at the last, the position move after the remove (nothing to finish
 		// but a position the next save fixes), leaves no open switch; every other death does.
@@ -208,7 +208,8 @@ describe('a switch left half done is finished on reload (IMM-3261)', () => {
 		const kinds: number[] = [];
 		const watched = { ...journal, write: (e: Parameters<typeof journal.write>[0]) => (kinds.push(e.length), journal.write(e)) };
 		await applyPlan(ops, st.saved, st.ids, server.steps, server.links, undefined, server.groups, watched);
-		expect(kinds).toEqual([1, 0]);
+		// The entry is written before the first write, updated with the replacement's id as the create lands, removed with the old step.
+		expect(kinds).toEqual([1, 1, 0]);
 		expect(journal.read()).toEqual([]);
 	});
 
@@ -228,7 +229,7 @@ describe('a switch left half done is finished on reload (IMM-3261)', () => {
 		await server.steps.remove(retired.id);
 		const calls = server.calls.length;
 		let back = server.state() as Saved;
-		expect(openSwitches(entries, back.steps, back.links)).toEqual([]);
+		expect(openSwitches(entries, back.steps)).toEqual([]);
 		await resumeSwitches(entries, back, server.steps, server.links, server.groups);
 		expect(server.calls.length).toBe(calls);
 
@@ -254,7 +255,7 @@ describe('a switch left half done is finished on reload (IMM-3261)', () => {
 		await expect(applyPlan(plan(st3), st3.saved, st3.ids, d3.steps, d3.links, undefined, fresh.groups, j3)).rejects.toThrow();
 		expect(j3.read()).toHaveLength(1);
 		back = fresh.state() as Saved;
-		expect(openSwitches(j3.read(), back.steps, back.links)).toEqual([]);
+		expect(openSwitches(j3.read(), back.steps)).toEqual([]);
 		expect(fresh.calls.length).toBe(0);
 	});
 
@@ -268,8 +269,163 @@ describe('a switch left half done is finished on reload (IMM-3261)', () => {
 		const back = server.state() as Saved;
 		const calls = server.calls.length;
 		// The page only asks which switches are open (for its notice); it never calls resumeSwitches when it can't edit.
-		expect(openSwitches(journal.read(), back.steps, back.links).map((e) => e.from)).toEqual(['b']);
+		expect(openSwitches(journal.read(), back.steps).map((e) => e.from)).toEqual(['b']);
 		expect(server.calls.length).toBe(calls);
 		expect(journal.read()).toHaveLength(1);
+	});
+});
+
+describe('a resume never changes or deletes what the person made (IMM-3261)', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	/** Review switched to an approval, the page dying after `allowed` writes (1: the retire; 2: the create landed). */
+	async function died(allowed: number, make: () => Server = () => workflowStepsServer(graph().steps, graph().links)) {
+		const server = make();
+		const st = open(server);
+		edit(st, switchKind(st.flow, 'b', 'approval'));
+		const storage = memory();
+		const journal = storedSwitches(W, storage);
+		const d = dying(server, allowed);
+		await expect(applyPlan(plan(st), st.saved, st.ids, d.steps, d.links, undefined, server.groups, journal)).rejects.toThrow();
+		return { server, storage, journal };
+	}
+	const apis = (server: Server) => ({ steps: server.steps, links: server.links, groups: server.groups });
+	const settle = (w: Awaited<ReturnType<typeof died>>, current = () => true) => {
+		const s = w.server.state();
+		return settleSwitches(W, w.journal, apis(w.server), { steps: s.steps, groups: s.groups ?? [], editable: true }, current);
+	};
+
+	it('records the replacement id when the create lands, and none before', async () => {
+		expect((await died(1)).journal.read()[0].created).toBeUndefined();
+		const w = await died(2);
+		const made = w.server.state().steps.find((s) => s.name === 'Review' && s.kind === 'approval')!;
+		expect(w.journal.read()[0]).toMatchObject({ created: made.id, retired: 'Replaced: Review' });
+	});
+
+	it('a step the person made with the same name and kind is never adopted or patched; the entry is dropped with the notice, writing nothing', async () => {
+		const w = await died(1);
+		const mine = await w.server.steps.create({ name: 'Review', kind: 'approval', prompt: 'mine', answers: [{ label: 'Yes', condition: '' }, { label: 'No', condition: '' }] } as never);
+		const back = w.server.state() as Saved;
+		expect(openSwitches(w.journal.read(), back.steps)).toEqual([]);
+		expect(conflictedSwitches(w.journal.read(), back.steps)).toHaveLength(1);
+		const calls = w.server.calls.length;
+		const r = await settle(w);
+		expect(w.server.calls.length).toBe(calls);
+		expect(r.unfinished).toBe(true);
+		expect(w.server.state().steps.find((s) => s.id === mine.id)).toMatchObject({ prompt: 'mine' });
+		expect(w.journal.read()).toEqual([]);
+	});
+
+	it('with no id recorded the create never landed: a new step is made even when the retire landed', async () => {
+		const w = await died(1);
+		await settle(w);
+		const steps = w.server.state().steps;
+		expect(steps.filter((s) => s.name === 'Review')).toHaveLength(1);
+		expect(steps.some((s) => s.name.startsWith('Replaced: '))).toBe(false);
+		expect(w.journal.read()).toEqual([]);
+	});
+
+	it('an adopted step the person edited is not overwritten, and the entry is dropped with the notice', async () => {
+		const w = await died(2);
+		const made = w.server.state().steps.find((s) => s.name === 'Review' && s.kind === 'approval')!;
+		await w.server.steps.patch(made.id, { output_fields: [{ name: 'mine', label: 'Mine', type: 'text', description: '' }] } as never);
+		const before = JSON.stringify(w.server.state().steps);
+		const calls = w.server.calls.length;
+		const r = await settle(w);
+		expect(w.server.calls.length).toBe(calls);
+		expect(JSON.stringify(w.server.state().steps)).toBe(before);
+		expect(r).toEqual({ unfinished: true, attempted: false });
+		expect(w.journal.read()).toEqual([]);
+	});
+
+	it('a step renamed by hand to start with "Replaced: " is not treated as retired', async () => {
+		for (const allowed of [0, 1]) {
+			const w = await died(allowed);
+			const old = w.server.state().steps.find((s) => s.id === 'b')!;
+			await w.server.steps.patch(old.id, { name: 'Replaced: by me' });
+			const back = w.server.state() as Saved;
+			expect(openSwitches(w.journal.read(), back.steps)).toEqual([]);
+			const calls = w.server.calls.length;
+			await settle(w);
+			expect(w.server.calls.length).toBe(calls);
+			expect(w.server.state().steps.find((s) => s.id === 'b')!.name).toBe('Replaced: by me');
+			expect(w.journal.read()).toEqual([]);
+		}
+	});
+
+	it('two concurrent resumes: only one writes (the journal claim, no Web Locks)', async () => {
+		const clean = await died(2);
+		await settle(clean);
+		const want = snapshot(clean.server);
+		const w = await died(2);
+		const s = w.server.state();
+		const run = () => settleSwitches(W, w.journal, apis(w.server), { steps: s.steps, groups: s.groups ?? [], editable: true }, () => true);
+		const [a, b] = await Promise.all([run(), run()]);
+		expect([a.attempted, b.attempted].sort()).toEqual([false, true]);
+		expect(snapshot(w.server)).toEqual(want);
+		expect(w.server.state().steps.filter((x) => x.name === 'Review')).toHaveLength(1);
+		expect(storedSwitches(W, w.storage).claim!('someone', Date.now(), 1000)).toBe(true);
+	});
+
+	it('two concurrent resumes: with Web Locks, a lock that is not available skips the resume', async () => {
+		let held = false;
+		vi.stubGlobal('navigator', { locks: { request: async (_n: string, _o: unknown, cb: (l: object | null) => Promise<boolean>) => { if (held) return cb(null); held = true; try { return await cb({}); } finally { held = false; } } } });
+		const w = await died(2);
+		const s = w.server.state();
+		const run = () => settleSwitches(W, w.journal, apis(w.server), { steps: s.steps, groups: s.groups ?? [], editable: true }, () => true);
+		const [a, b] = await Promise.all([run(), run()]);
+		expect([a.attempted, b.attempted].sort()).toEqual([false, true]);
+		expect(w.server.state().steps.filter((x) => x.name === 'Review')).toHaveLength(1);
+	});
+
+	it('a claim that expired is taken over', () => {
+		const j = storedSwitches(W, memory());
+		expect(j.claim!('a', 1000, 500)).toBe(true);
+		expect(j.claim!('b', 1200, 500)).toBe(false);
+		expect(j.claim!('b', 1600, 500)).toBe(true);
+	});
+
+	it('a superseded load stops writing and keeps the entry', async () => {
+		const w = await died(2);
+		let live = true;
+		const s = w.server.state();
+		const writes = { n: 0 };
+		const steps = new Proxy(w.server.steps, { get: (t, p, r) => (['create', 'patch', 'remove'].includes(String(p)) ? (...a: unknown[]) => ((live = false), writes.n++, (Reflect.get(t, p, r) as (...x: unknown[]) => unknown).apply(t, a)) : Reflect.get(t, p, r)) });
+		const links = new Proxy(w.server.links, { get: (t, p, r) => (['set', 'remove'].includes(String(p)) ? (...a: unknown[]) => ((live = false), writes.n++, (Reflect.get(t, p, r) as (...x: unknown[]) => unknown).apply(t, a)) : Reflect.get(t, p, r)) });
+		const r = await settleSwitches(W, w.journal, { steps, links, groups: w.server.groups }, { steps: s.steps, groups: s.groups ?? [], editable: true }, () => live);
+		expect(writes.n).toBe(1);
+		expect(r.unfinished).toBe(true);
+		expect(w.journal.read()).toHaveLength(1);
+	});
+
+	it('an entry another tab added survives this page clearing its own', async () => {
+		const w = await died(0);
+		const mine = w.journal.read()[0];
+		const theirs = { ...mine, from: 'other-step' };
+		const s = w.server.state();
+		let reads = 0;
+		const journal = { ...w.journal, read: () => { const e = w.journal.read(); if (++reads === 1) w.journal.write([...e, theirs]); return e; } };
+		await settleSwitches(W, journal, apis(w.server), { steps: s.steps, groups: s.groups ?? [], editable: true }, () => true);
+		expect(w.journal.read()).toEqual([theirs]);
+		removeSwitches(w.journal, ['nothing']);
+		expect(w.journal.read()).toEqual([theirs]);
+	});
+
+	it('a partial split does not link the replacement twice', async () => {
+		// Plan splits to Review and Test, which join before Ship.
+		const make = () =>
+			workflowStepsServer(
+				[step('a', 'Plan', 0), step('b', 'Review', 1, { group_id: 'g1' }), step('d', 'Test', 2, { group_id: 'g1' }), step('j', 'Join: Group 1', 3, { kind: 'join', prompt: '' }), step('c', 'Ship', 4)],
+				[link('l1', 'a', 'b'), link('l2', 'a', 'd'), link('l3', 'b', 'j'), link('l4', 'd', 'j'), link('l5', 'j', 'c')],
+				[{ id: 'g1', label: 'Group 1' } as WorkflowGroup]
+			);
+		const w = await died(2, make);
+		const made = w.server.state().steps.find((s) => s.name === 'Review' && s.kind === 'approval')!;
+		// The page got as far as linking Plan to the replacement before it died.
+		await w.server.links.set('a', null, made.id, true);
+		await settle(w);
+		const mid = w.server.state().links.filter((l) => l.from_step_id === 'a' && l.answer_id === null).map((l) => l.to_step_id);
+		expect(mid.sort()).toEqual([made.id, 'd'].sort());
+		expect(w.server.state().steps.some((s) => s.id === 'b')).toBe(false);
 	});
 });

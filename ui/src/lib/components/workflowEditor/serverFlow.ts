@@ -343,12 +343,19 @@ export interface SwitchEntry {
 	variables: string[];
 	/** The replacement's create, then any patches after it; their step is the editor id the create names. */
 	ops: Op[];
+	/** The exact name the retire gave the old step (`Replaced: <name>` as written); absent when the retire kept its name. */
+	retired?: string;
+	/** The server id of the replacement, recorded the moment its create lands; absent means the create never landed. */
+	created?: string;
 }
 
 export interface SwitchJournal {
 	read(): SwitchEntry[];
 	/** The switches still to finish; none removes the entry. */
 	write(entries: SwitchEntry[]): void;
+	/** Where there are no Web Locks: a claim on resuming, an owner id with a timestamp; false when another owner holds it unexpired. */
+	claim?(owner: string, now: number, ttlMs: number): boolean;
+	release?(owner: string): void;
 }
 
 const isSwitches = (v: unknown): v is SwitchEntry[] =>
@@ -364,7 +371,9 @@ const isSwitches = (v: unknown): v is SwitchEntry[] =>
 			Array.isArray(e.ops) &&
 			e.ops.length > 0 &&
 			e.ops[0]?.op === 'create' &&
-			e.ops.every((o: unknown) => typeof o === 'object' && o !== null && ((o as Op).op === 'create' || (o as Op).op === 'patch'))
+			e.ops.every((o: unknown) => typeof o === 'object' && o !== null && ((o as Op).op === 'create' || (o as Op).op === 'patch')) &&
+			(e.retired === undefined || typeof e.retired === 'string') &&
+			(e.created === undefined || typeof e.created === 'string')
 	);
 
 /** The switch journal of one workflow in this browser's storage (IMM-3261), as forgiving as the others. */
@@ -377,7 +386,33 @@ export function storedSwitches(workflowId: string, storage?: Pick<Storage, 'getI
 		}
 	};
 	const key = `huddle.workflowEditor.switchJournal.${workflowId}`;
+	const claimKey = `huddle.workflowEditor.switchClaim.${workflowId}`;
+	const holder = (): { owner: string; at: number } | null => {
+		try {
+			const v: unknown = JSON.parse(area()?.getItem(claimKey) ?? 'null');
+			return typeof v === 'object' && v !== null && typeof (v as { owner: unknown }).owner === 'string' && typeof (v as { at: unknown }).at === 'number' ? (v as { owner: string; at: number }) : null;
+		} catch {
+			return null;
+		}
+	};
 	return {
+		claim(owner, now, ttlMs) {
+			try {
+				const h = holder();
+				if (h && h.owner !== owner && now - h.at < ttlMs) return false;
+				area()?.setItem(claimKey, JSON.stringify({ owner, at: now }));
+				return holder()?.owner === owner;
+			} catch {
+				return false;
+			}
+		},
+		release(owner) {
+			try {
+				if (holder()?.owner === owner) area()?.removeItem(claimKey);
+			} catch {
+				// Blocked: the claim expires.
+			}
+		},
 		read() {
 			try {
 				const v: unknown = JSON.parse(area()?.getItem(key) ?? '[]');
@@ -2132,7 +2167,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		const own: Op = scope === undefined ? rest : { ...rest, parent: scope };
 		const record = byServerId.get(o.replaces);
 		if (!record) return c;
-		return { ...o, switching: { from: o.replaces, name: record.name, variables: fieldsOf(record).filter((f) => f.variable).map((f) => f.name), ops: [own, ...after.filter((a) => a.stepId === o.stepId)] } };
+		const retired = retires.flatMap((r) => (r.op === 'retire' && r.serverId === o.replaces && r.body.name !== undefined ? [r.body.name] : []))[0];
+		return { ...o, switching: { from: o.replaces, name: record.name, ...(retired === undefined ? {} : { retired }), variables: fieldsOf(record).filter((f) => f.variable).map((f) => f.name), ops: [own, ...after.filter((a) => a.stepId === o.stepId)] } };
 	});
 	return {
 		ops: [...cuts, ...rescues, ...removes, ...retires, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...journalled, ...after, ...parents, ...callParents, ...newGroups, ...members, ...tail]
@@ -2308,7 +2344,9 @@ export async function applyPlan(
 	linksApi: WorkflowLinksRegistry,
 	journal?: SaveJournal,
 	groupsApi?: WorkflowGroupsRegistry,
-	switches?: SwitchJournal
+	switches?: SwitchJournal,
+	/** IMM-3261: false once the page that applies the plan is superseded; checked before each write. */
+	current?: () => boolean
 ): Promise<void> {
 	// IMM-3261: every switch of the plan is journalled before the plan's first write.
 	const starting = ops.flatMap((o) => (o.op === 'create' && o.switching ? [o.switching] : []));
@@ -2339,6 +2377,7 @@ export async function applyPlan(
 		for (const [k, v] of ids.retired ?? []) if (gone.has(v)) ids.retired!.delete(k);
 	};
 	for (const o of ops) {
+		if (current && !current()) throw new SwitchSuperseded();
 		try {
 			switch (o.op) {
 				case 'remove':
@@ -2349,7 +2388,7 @@ export async function applyPlan(
 					}
 					dropBody(o.serverId, true);
 					// IMM-3261: the replaced step is gone, and its links moved before this write: the switch is done.
-					if (switches && switches.read().some((e) => e.from === o.serverId)) switches.write(switches.read().filter((e) => e.from !== o.serverId));
+					if (switches) removeSwitches(switches, [o.serverId]);
 					break;
 				case 'retire': {
 					const step = await stepsApi.patch(o.serverId, o.body);
@@ -2363,6 +2402,8 @@ export async function applyPlan(
 					ids.steps.set(o.stepId, step.id);
 					// IMM-3252: the editor id is the replacement's now; the step it replaces is remembered until it is removed.
 					if (o.replaces) (ids.retired ??= new Map()).set(o.stepId, o.replaces);
+					// IMM-3261: the replacement's server id goes in the journal now: a resume adopts that id and no other.
+					if (o.replaces && switches) switches.write(switches.read().map((e) => (e.from === o.replaces ? { ...e, created: step.id } : e)));
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
 					// IMM-3230: a gate's answers, made with it.
 					answerIdsOf(o, step, ids);
@@ -2459,44 +2500,101 @@ export async function applyPlan(
 	}
 }
 
+/** A page that was superseded by a newer load stops writing. */
+export class SwitchSuperseded extends Error {
+	constructor() {
+		super('superseded');
+	}
+}
+
+/** Removes the entries with these `from` ids, from what storage holds right now: an entry another tab added stays. */
+export function removeSwitches(journal: SwitchJournal, froms: string[]): void {
+	const now = journal.read();
+	if (now.some((e) => froms.includes(e.from))) journal.write(now.filter((e) => !froms.includes(e.from)));
+}
+
 type CreateOp = Extract<Op, { op: 'create' }>;
 type PatchOp = Extract<Op, { op: 'patch' }>;
 
+type Shape = { answers: string[]; fields: string[] };
+const answerShape = (list: { label: string; condition?: string | null }[] | undefined) => (list ?? []).map((a) => `${a.label.trim()}|${a.condition ?? ''}`);
+const fieldShape = (list: OutputField[] | undefined) => (list ?? []).map((f) => `${f.name}|${f.label}|${f.type}|${f.description ?? ''}|${f.variable ? 1 : 0}`);
+
+/** What the replacement holds after its create (index 0) and after each patch of the journal: its answers and its fields. */
+function expectedShapes(e: SwitchEntry): Shape[] {
+	const create = e.ops[0] as CreateOp;
+	const shapes: Shape[] = [{ answers: answerShape(create.body.answers), fields: fieldShape(create.body.output_fields) }];
+	for (const o of e.ops.slice(1)) {
+		const last = shapes[shapes.length - 1];
+		const body = (o as PatchOp).body;
+		shapes.push({ answers: body.answers ? answerShape(body.answers) : last.answers, fields: body.output_fields ? fieldShape(body.output_fields) : last.fields });
+	}
+	return shapes;
+}
+
+/** The index of the expected shape the adopted replacement holds, or -1 when the person changed its answers or fields. */
+function shapeAt(e: SwitchEntry, repl: WorkflowStep): number {
+	const have = { answers: answerShape(answersOf(repl)), fields: fieldShape(fieldsOf(repl)) };
+	const shapes = expectedShapes(e);
+	for (let k = shapes.length - 1; k >= 0; k--) if (JSON.stringify(shapes[k]) === JSON.stringify(have)) return k;
+	return -1;
+}
+
 /**
- * IMM-3261: the journalled switches whose retired step still exists on the server and that did start (the old step was
- * retired or its replacement made), and still fit what the server holds: the old step is of another kind than the
- * replacement and has its own name or a retired one, and no other step holds the replacement's name. Else none: the
- * entry is stale (never started, finished, or fixed by hand) and is dropped without a write.
+ * 'open': to finish. 'stale': never started, finished, or fixed by hand: dropped without a write. 'conflict': it started,
+ * but a step the person made or changed is in the way (a replacement the journal does not expect, a step already holding
+ * the replacement's name): dropped without a write, with the notice.
  */
-export function openSwitches(entries: SwitchEntry[], steps: WorkflowStep[], _links?: WorkflowStepLink[]): SwitchEntry[] {
-	return entries.filter((e) => {
-		const old = steps.find((s) => s.id === e.from);
-		const create = e.ops[0] as CreateOp;
-		if (!old || create.body.kind === undefined || kindOf(old) === create.body.kind) return false;
-		const name = create.body.name.toLowerCase();
-		const repl = steps.find((s) => s.id !== old.id && s.name.toLowerCase() === name && kindOf(s) === create.body.kind);
-		if (!repl && steps.some((s) => s.id !== old.id && s.name.toLowerCase() === name)) return false;
-		if (old.name !== e.name && !old.name.startsWith('Replaced: ')) return false;
-		const unpromoted = e.variables.length > 0 && !fieldsOf(old).some((f) => f.variable && e.variables.includes(f.name));
-		return repl !== undefined || old.name !== e.name || unpromoted;
-	});
+function classify(e: SwitchEntry, steps: WorkflowStep[]): 'open' | 'stale' | 'conflict' {
+	const old = steps.find((s) => s.id === e.from);
+	const create = e.ops[0] as CreateOp;
+	if (!old || create.body.kind === undefined || kindOf(old) === create.body.kind) return 'stale';
+	// The old step still has the name it had, or exactly the name the retire gave it.
+	if (old.name !== e.name && old.name !== e.retired) return 'stale';
+	const name = create.body.name.toLowerCase();
+	// The replacement is the step whose id the journal recorded, never one found by its name.
+	const repl = e.created === undefined ? undefined : steps.find((s) => s.id === e.created);
+	const unpromoted = e.variables.length > 0 && !fieldsOf(old).some((f) => f.variable && e.variables.includes(f.name));
+	const started = old.name !== e.name || unpromoted;
+	if (e.created !== undefined && !repl) return 'conflict';
+	if (repl) {
+		if (kindOf(repl) !== create.body.kind || repl.name.toLowerCase() !== name || shapeAt(e, repl) < 0) return 'conflict';
+		return 'open';
+	}
+	if (steps.some((s) => s.id !== old.id && s.name.toLowerCase() === name)) return started ? 'conflict' : 'stale';
+	return started ? 'open' : 'stale';
+}
+
+/** IMM-3261: the journalled switches to finish: see `classify`. */
+export function openSwitches(entries: SwitchEntry[], steps: WorkflowStep[]): SwitchEntry[] {
+	return entries.filter((e) => classify(e, steps) === 'open');
+}
+
+/** IMM-3261: the switches that started but meet a step the person made or changed: dropped, and said. */
+export function conflictedSwitches(entries: SwitchEntry[], steps: WorkflowStep[]): SwitchEntry[] {
+	return entries.filter((e) => classify(e, steps) === 'conflict');
 }
 
 /**
  * IMM-3261: finishes the switches openSwitches names, with the switch's own write order: retire the old step (as the
  * switch did), make the replacement (or find it, and do what it still lacks: its answers, its fields with the
  * variables), set its group, move every link and answer link to it, remove the old step, fix its position. Updates
- * `saved`; stops at the first failure with a SaveFailed. The caller clears the entries once this returns.
+ * `saved`; stops at the first failure with a SaveFailed. The replacement adopted is the one the journal recorded, and only
+ * when its answers and fields are as the journal expects. With `switches`, the replacement's id is recorded as it is made
+ * and an entry goes once its old step is removed; `current` going false stops the writes.
  */
 export async function resumeSwitches(
 	entries: SwitchEntry[],
 	saved: Saved,
 	stepsApi: WorkflowStepsRegistry,
 	linksApi: WorkflowLinksRegistry,
-	groupsApi?: WorkflowGroupsRegistry
+	groupsApi?: WorkflowGroupsRegistry,
+	switches?: SwitchJournal,
+	current?: () => boolean
 ): Promise<void> {
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	for (const e of openSwitches(entries, saved.steps)) {
+		if (current && !current()) throw new SwitchSuperseded();
 		for (const s of saved.steps) {
 			ids.steps.set(s.id, s.id);
 			for (const a of answersOf(s)) ids.answers.set(a.id, a.id);
@@ -2506,7 +2604,9 @@ export async function resumeSwitches(
 		const NEW = `switch:${e.from}`;
 		const create = e.ops[0] as CreateOp;
 		const want = create.body.name.toLowerCase();
-		const repl = saved.steps.find((s) => s.id !== old.id && s.name.toLowerCase() === want && kindOf(s) === create.body.kind);
+		// Only the replacement the journal recorded is adopted; with none recorded the create never landed, and one is made.
+		const repl = e.created === undefined ? undefined : saved.steps.find((s) => s.id === e.created);
+		const have = repl ? shapeAt(e, repl) : -1;
 		if (create.parent !== undefined) ids.steps.set(create.parent, create.parent);
 		const ops: Op[] = [];
 		const keyed = (o: CreateOp | PatchOp) => ({ ...o, stepId: NEW });
@@ -2532,19 +2632,13 @@ export async function resumeSwitches(
 		// What the replacement lacks of the writes after its create: answers, then the fields naming them.
 		const answerKeys: string[] = (create.answerKeys ?? []).slice();
 		let answerBody = create.body.answers;
-		for (const o of e.ops.slice(1)) {
+		for (const [at, o] of e.ops.slice(1).entries()) {
 			const patch = o as PatchOp;
 			if (patch.answerKeys && patch.body.answers) {
 				answerKeys.splice(0, answerKeys.length, ...patch.answerKeys);
 				answerBody = patch.body.answers;
 			}
-			const done = repl
-				? patch.body.answers
-					? answersOf(repl).length === patch.body.answers.length && answersOf(repl).every((a, i) => a.label === patch.body.answers![i].label.trim())
-					: patch.body.output_fields
-						? fieldsOf(repl).length === patch.body.output_fields.length && fieldsOf(repl).every((f, i) => f.name === patch.body.output_fields![i].name)
-						: false
-				: false;
+			const done = repl !== undefined && at + 1 <= have;
 			if (!done) ops.push(keyed(patch));
 			else {
 				if (patch.body.answers) answerIdsOf(patch, repl!, ids);
@@ -2571,7 +2665,8 @@ export async function resumeSwitches(
 			else
 				for (const l of hits) {
 					ops.push({ op: 'unlink', linkId: l.id });
-					ops.push({ op: 'link', stepId: from, to: NEW, add: true, ...at });
+					// A partial split already linked this output to the replacement: no second link.
+					if (!(repl && output.some((x) => x.to_step_id === repl.id))) ops.push({ op: 'link', stepId: from, to: NEW, add: true, ...at });
 				}
 		}
 		const outputs = new Map<string | null, WorkflowStepLink[]>();
@@ -2591,6 +2686,76 @@ export async function resumeSwitches(
 		const others = saved.steps.filter((s) => s.id !== old.id);
 		const now = repl ? others.findIndex((s) => s.id === repl.id) : others.length;
 		if (now !== index) ops.push({ op: 'move', stepId: NEW, position: index });
-		await applyPlan(ops, saved, ids, stepsApi, linksApi, undefined, groupsApi);
+		await applyPlan(ops, saved, ids, stepsApi, linksApi, undefined, groupsApi, switches, current);
 	}
+}
+
+const CLAIM_TTL = 30_000;
+
+/**
+ * IMM-3261: runs `run` as the only resume of this workflow's switches: under a Web Lock when the browser has them,
+ * else under a short claim (owner id and timestamp) in the journal. False, without running, when another page holds it.
+ */
+export async function withSwitchLock(workflowId: string, journal: SwitchJournal, run: () => Promise<void>): Promise<boolean> {
+	const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+	if (locks?.request) {
+		return locks.request(`huddle-switch:${workflowId}`, { ifAvailable: true }, async (lock) => {
+			if (!lock) return false;
+			await run();
+			return true;
+		});
+	}
+	const owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	if (!journal.claim?.(owner, Date.now(), CLAIM_TTL)) return false;
+	try {
+		await run();
+		return true;
+	} finally {
+		journal.release?.(owner);
+	}
+}
+
+/**
+ * IMM-3261: what a load does with the switch journal. Entries that no longer fit are removed (only those, by `from`).
+ * When some are open and the page can edit, they are finished under the lock, from a fresh read of the journal and the
+ * server. Returns whether a notice is due: an entry is still open, or one was dropped for a step the person made or changed.
+ */
+export async function settleSwitches(
+	workflowId: string,
+	journal: SwitchJournal,
+	apis: { steps: WorkflowStepsRegistry; links: WorkflowLinksRegistry; groups?: WorkflowGroupsRegistry },
+	state: { steps: WorkflowStep[]; groups: WorkflowGroup[] | null; editable: boolean },
+	current: () => boolean
+): Promise<{ unfinished: boolean; attempted: boolean }> {
+	const sort = (entries: SwitchEntry[], steps: WorkflowStep[]) => {
+		const open = openSwitches(entries, steps);
+		const conflicts = conflictedSwitches(entries, steps);
+		if (current()) removeSwitches(journal, entries.filter((e) => !open.includes(e)).map((e) => e.from));
+		return { open, conflicts };
+	};
+	const first = sort(journal.read(), state.steps);
+	if (first.open.length === 0) return { unfinished: first.conflicts.length > 0, attempted: false };
+	if (!state.editable || state.groups === null) return { unfinished: true, attempted: false };
+	let unfinished = true;
+	let attempted = false;
+	try {
+		await withSwitchLock(workflowId, journal, async () => {
+			attempted = true;
+			// Under the lock another page may have finished or changed it: the journal and the server are read again.
+			const [steps, links] = await Promise.all([apis.steps.list(), apis.links.list()]);
+			if (!current()) return;
+			const now = sort(journal.read(), steps);
+			if (now.open.length === 0) {
+				unfinished = now.conflicts.length > 0;
+				return;
+			}
+			await resumeSwitches(now.open, { steps: [...steps], links: [...links.links], groups: state.groups ?? [] }, apis.steps, apis.links, apis.groups, journal, current);
+			if (!current()) return;
+			removeSwitches(journal, now.open.map((e) => e.from));
+			unfinished = now.conflicts.length > 0;
+		});
+	} catch {
+		// Left as it is, the journal kept: loaded as the server holds it, with the notice.
+	}
+	return { unfinished, attempted };
 }
