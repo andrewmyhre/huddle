@@ -1,49 +1,49 @@
 <script lang="ts">
-	import { UNTITLED, type StepNode } from './flow';
-	import type { CalledWorkflow, ForEachCalls } from './ForEachBody.svelte';
+	import { getContext } from 'svelte';
+	import { addOutcome, UNTITLED, type StepChange, type StepNode } from './flow';
+	import type { ForEachCalls } from './calls';
+	import type { Unnamed } from './history';
+	import { PROMPT_HELP, type PromptHelp } from './prompts';
+	import CallPanel from './CallPanel.svelte';
+	import Outcomes from './Outcomes.svelte';
 
 	/**
-	 * IMM-3224: a Workflow step (the server's sub_workflow), as a minimal card: its title, the workflow it runs with
-	 * Open, or "Pick a workflow" while none is picked, and Yields when it yields to its for-each (ADR 0006 3.5). The
-	 * picker and the input mapping come with IMM-3227.
+	 * A Workflow step (the server's sub_workflow), IMM-3224's card made usable anywhere by IMM-3227: in the same frame as
+	 * a prompt step, a workflow glyph and the label Workflow, its title, and CallPanel: the picker (searchable, with New
+	 * workflow…) while none is picked, then the called workflow with Open, a read-only nested preview of its steps, and
+	 * its inputs mapped to templates with the warnings the server gives. Below the card, as a prompt step's outcomes, its
+	 * answers: the engine matches the called workflow's final answer to them by label (D9), and Any takes the rest.
+	 * Yields when it yields to its for-each (ADR 0006 3.5).
 	 */
 	let {
 		step,
 		calls,
+		inBody = false,
 		readonly = false,
+		onchange,
 		ondelete,
 		ondragstart
 	}: {
 		step: StepNode;
 		calls?: ForEachCalls;
+		/** In a for-each body: a newly picked workflow with one input takes the item. */
+		inBody?: boolean;
 		readonly?: boolean;
+		/** IMM-3227: `unnamed` as StepCard's. */
+		onchange: (change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: () => void;
 		ondragstart?: (e: PointerEvent) => void;
 	} = $props();
 
-	let workflows = $state<CalledWorkflow[] | null>(null);
-	let listError = $state(false);
-	let error = $state('');
-
-	$effect(() => {
-		if (!calls || !step.callWorkflowId) return;
-		calls.workflows().then(
-			(ws) => (workflows = ws),
-			() => (listError = true)
-		);
-	});
-
-	const called = $derived(step.callWorkflowId ? (workflows?.find((w) => w.id === step.callWorkflowId)?.name ?? (workflows || listError ? 'A workflow not in the list' : 'Loading…')) : null);
-
-	/** Opens the called workflow through the page's save first; a modified click opens a tab as a link does. */
-	async function open(e: MouseEvent) {
-		if (!calls || !step.callWorkflowId || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-		e.preventDefault();
-		error = (await calls.open(step.callWorkflowId)) ?? '';
-	}
+	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
+	const values = $derived(help ? help.values(step.id) : []);
+	const answers = $derived(step.outcomes.filter((o) => o.label !== null));
+	const showOutcomes = $derived(step.outcomes.length > 0);
 </script>
 
-<div class="card" class:empty={!step.callWorkflowId} data-kind="workflow" data-testid="workflow-step-card">
+<!-- The outcomes' ghosts show with the card's hover, as a prompt step's (Outcomes styles them under .step). -->
+<div class="step">
+<div class="card" class:empty={!step.callWorkflowId} class:joined={showOutcomes} data-kind="workflow" data-testid="workflow-step-card">
 	{#if !readonly}
 		<div class="actions">
 			{#if ondragstart}
@@ -62,16 +62,31 @@
 		{#if step.yield}<span class="yields" title="Each time it finishes, its answer and output join the for-each's yields">Yields</span>{/if}
 	</p>
 	<p class="title">{step.title || UNTITLED}</p>
-	{#if step.callWorkflowId}
-		<p class="called">
-			<span class="dim">Runs</span>
-			<strong class="name">{called}</strong>
-			{#if calls}<a class="open" href={calls.href(step.callWorkflowId)} onclick={open}>Open</a>{/if}
-		</p>
-	{:else}
-		<p class="dim">Pick a workflow</p>
+	<div class="body">
+		<CallPanel
+			idPrefix="wf-{step.id}"
+			{calls}
+			workflowId={step.callWorkflowId ?? null}
+			inputMap={step.inputMap ?? {}}
+			{inBody}
+			{values}
+			stepName={step.title.trim()}
+			pickLabel="Pick a workflow to run"
+			listLabel="Workflows to run"
+			{readonly}
+			onchange={(c) => onchange({ callWorkflowId: c.workflowId, inputMap: c.inputMap })}
+			oncreate={() => calls?.create(step.id) ?? Promise.resolve(null)} />
+	</div>
+	{#if answers.length > 0}
+		<p class="dim answers-note">Goes by the answer it finishes with; any other answer follows Any.</p>
+	{:else if !readonly}
+		<!-- As a prompt step's first outcome (StepCard): added unnamed, then named in the outcomes below. -->
+		<button type="button" class="add-answer" aria-label="Add an answer to {step.title}" title="Branch on the answer the called workflow finishes with" onclick={() => onchange({ outcomes: addOutcome(step.outcomes) }, 'add')}>+ Answer</button>
 	{/if}
-	{#if error}<p class="error" role="alert">{error}</p>{/if}
+</div>
+{#if showOutcomes}
+	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} />
+{/if}
 </div>
 
 <style>
@@ -90,6 +105,43 @@
 		color: var(--ink);
 		box-shadow: 0 1px 2px var(--shadow);
 		font-size: var(--text-s);
+	}
+
+	.step {
+		display: grid;
+		min-width: var(--node-min, 11rem);
+		max-width: var(--node-max, 24rem);
+		--call-accent: var(--wf-workflow, var(--tone-blue));
+	}
+
+	.card.joined {
+		border-bottom-left-radius: 0;
+		border-bottom-right-radius: 0;
+	}
+
+	.body {
+		padding: 0 0.375rem;
+	}
+
+	.answers-note {
+		font-size: 0.85em;
+	}
+
+	.add-answer {
+		justify-self: start;
+		margin: 0 0.375rem;
+		padding: 0 0.5rem;
+		border: 1px dashed var(--border);
+		border-radius: 999px;
+		background: transparent;
+		color: var(--wf-output, var(--tone-amber));
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.add-answer:hover,
+	.add-answer:focus-visible {
+		background: var(--hover);
 	}
 
 	.card.empty {
@@ -163,34 +215,9 @@
 		overflow-wrap: anywhere;
 	}
 
-	.called,
-	.dim,
-	.error {
+	.dim {
 		margin: 0;
 		padding: 0 0.375rem;
-	}
-
-	.called {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.375rem;
-	}
-
-	.name {
-		overflow-wrap: anywhere;
-	}
-
-	.dim {
 		color: var(--ink-dim);
-	}
-
-	.open {
-		color: var(--wf-workflow, var(--tone-blue));
-		font-weight: var(--font-semibold);
-	}
-
-	.error {
-		color: var(--red);
 	}
 </style>

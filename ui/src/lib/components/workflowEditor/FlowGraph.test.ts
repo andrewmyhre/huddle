@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 import FlowGraph, { type GraphRun } from './FlowGraph.svelte';
@@ -94,7 +94,6 @@ describe('for-each containers (IMM-3184, IMM-3191)', () => {
 			href: (id) => `/orgs/acme/workflows/${id}/editor?parent=p1`,
 			open: vi.fn().mockResolvedValue(null),
 			create: vi.fn().mockResolvedValue(null),
-			classic: '/orgs/acme/workflows/p1',
 			...extra
 		};
 		const fe = { stepId: 'q', fieldId: 'issues', concurrency: 1, workflowId, inputMap, name: 'For each Issues' };
@@ -152,10 +151,16 @@ describe('for-each containers (IMM-3184, IMM-3191)', () => {
 		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, workflowId: null, inputMap: {} } });
 	});
 
-	it('notes inputs left unmapped, pointing to the classic editor', async () => {
-		setupFE('w2');
-		const link = await screen.findByRole('link', { name: 'map inputs in the classic editor' });
-		expect(link.getAttribute('href')).toBe('/orgs/acme/workflows/p1');
+	it('maps the inputs on the card, with no link to the classic editor (IMM-3227)', async () => {
+		const { onrowchange, fe } = setupFE('w2', {}, { a: '{{item}}' });
+		const mapping = await screen.findByRole('region', { name: 'Inputs' });
+		await waitFor(() => expect(within(mapping).getAllByTestId('map-row').map((r) => r.dataset.input)).toEqual(['a', 'b']));
+		expect(screen.queryByRole('link', { name: /classic editor/ })).toBeNull();
+		await fireEvent.click(within(mapping).getByRole('button', { name: /^Value of b:/ }));
+		const box = mapping.querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: '{{item_index}}' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, inputMap: { a: '{{item}}', b: '{{item_index}}' } } });
 	});
 
 	it('shows why opening did not happen', async () => {

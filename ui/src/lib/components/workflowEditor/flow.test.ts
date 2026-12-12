@@ -145,15 +145,16 @@ describe('for-each (IMM-3184)', () => {
 	});
 
 	it('picks a workflow, giving a single input the item and leaving several unmapped (IMM-3191)', async () => {
-		const { addForEach, pickWorkflow, unmappedInputs } = await import('./flow');
+		const { addForEach, pickWorkflow, startMap } = await import('./flow');
 		const fe = addForEach(withList(), 'q', 'issues').rows[1].forEach!;
 		const one = pickWorkflow(fe, { id: 'w1', inputs: [{ name: 'issue' }] });
 		expect(one).toMatchObject({ workflowId: 'w1', inputMap: { issue: '{{item}}' } });
-		expect(unmappedInputs(one, { id: 'w1', inputs: [{ name: 'issue' }] })).toEqual([]);
 		const two = pickWorkflow(one, { id: 'w2', inputs: [{ name: 'a' }, { name: 'b' }] });
 		expect(two).toMatchObject({ workflowId: 'w2', inputMap: {} });
-		expect(unmappedInputs(two, { id: 'w2', inputs: [{ name: 'a' }, { name: 'b' }] })).toEqual(['a', 'b']);
 		expect(pickWorkflow(fe, { id: 'w3', inputs: [] }).inputMap).toEqual({});
+		// IMM-3227: a Workflow step outside a body starts with nothing mapped, even with a single input.
+		expect(startMap({ id: 'w1', inputs: [{ name: 'issue' }] }, false)).toEqual({});
+		expect(startMap({ id: 'w1', inputs: [{ name: 'issue' }] }, true)).toEqual({ issue: '{{item}}' });
 	});
 
 	it('loses its source when the output stops being a list or goes', async () => {

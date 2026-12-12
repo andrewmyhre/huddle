@@ -25,9 +25,9 @@
 	import { EditorRunState, runnableProjects } from '$lib/components/workflowEditor/run.svelte';
 	import { emptyHistory, historyKey, NAMING, namingRegistry, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
-	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
+	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -342,7 +342,9 @@
 	setContext<PromptHelp>(PROMPT_HELP, {
 		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
 		inputCount: () => inputs.length,
-		savedName: (fieldId) => ids.fields.get(fieldId)
+		savedName: (fieldId) => ids.fields.get(fieldId),
+		// IMM-3227: a call-form for-each's mapping reads what its body reads.
+		bodyValues: (rowId) => bodyValues(flow, rowId, inputs, (fieldId) => ids.fields.get(fieldId))
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
@@ -535,7 +537,6 @@
 			workflows: async () => (await allWorkflows()).filter((w) => w.id !== workflow.id),
 			steps: async (id) => [...(await workflowStepsRegistry(orgId, id).list())].sort((a, b) => a.position - b.position).map((s) => s.name),
 			href,
-			classic: `/orgs/${orgRef}/workflows/${workflow.id}`,
 			async open(id) {
 				finishNaming();
 				if (api) {
@@ -545,25 +546,31 @@
 				await goto(href(id));
 				return null;
 			},
-			async create(rowId) {
+			async create(id) {
 				finishNaming();
 				const why = await saveFirst();
 				if (why) return why;
-				// IMM-3224: a for-each at any depth.
-				const row = allRows(flow.rows).find((r) => r.id === rowId);
-				if (!row?.forEach || !workflowsApi) return 'That for-each is gone.';
-				const list = forEachSource(flow, row)?.field.label.trim() || 'item';
+				// IMM-3224: a for-each at any depth. IMM-3227: or a Workflow step, by its step id.
+				const row = allRows(flow.rows).find((r) => r.id === id);
+				const step = row ? undefined : flowSteps(flow).find((s) => s.id === id && isWorkflowStep(s));
+				if (!workflowsApi || (!row?.forEach && !step)) return step ? 'That step is gone.' : 'That for-each is gone.';
+				// IMM-3227: a Workflow step in a body takes the item, as a for-each's callee does; outside one it takes nothing.
+				const takesItem = row?.forEach !== undefined || (scopeOfStep(flow, id) ?? null) !== null;
+				const base = row?.forEach ? `${workflow.name} · for each ${forEachSource(flow, row)?.field.label.trim() || 'item'}` : `${workflow.name} · ${step!.title.trim() || UNTITLED}`;
 				let created: Workflow;
 				try {
-					const name = freeName(`${workflow.name} · for each ${list}`, await allWorkflows());
+					const name = freeName(base, await allWorkflows());
 					// One input, the item: a for-each over a list of text hands each item over as text.
-					created = await workflowsApi.create({ name, inputs: [{ name: 'item', label: 'Item', required: true }] });
+					created = await workflowsApi.create({ name, ...(takesItem ? { inputs: [{ name: 'item', label: 'Item', required: true }] } : {}) });
 				} catch (e) {
 					return workflowErrorText(e, 'create');
 				}
 				workflowList = null;
-				const fe = row.forEach;
-				graphEdit(() => updateRow(flow, rowId, { forEach: { ...fe, workflowId: created.id, inputMap: { item: ITEM } } }));
+				const inputMap: Record<string, string> = takesItem ? { item: ITEM } : {};
+				if (row?.forEach) {
+					const fe = row.forEach;
+					graphEdit(() => updateRow(flow, id, { forEach: { ...fe, workflowId: created.id, inputMap } }));
+				} else graphEdit(() => updateStep(flow, id, { callWorkflowId: created.id, inputMap }));
 				const after = await saveFirst();
 				if (after) return `${after} ${created.name} was created; its link will save when the editor can save.`;
 				await goto(href(created.id));

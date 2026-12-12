@@ -5,6 +5,7 @@ import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLin
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
+import { inputMapProblem } from './inputMap';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -1246,6 +1247,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const want = forEachOf(flow, it.row, order, fieldNames, visible.get(it.id) ?? new Set());
 			if ('problem' in want) return want;
 			const name = fe.name.trim();
+			// IMM-3227: as a Workflow step's, the call form's mapping.
+			const badMap = inputMapProblem(name, fe.inputMap);
+			if (badMap) return { problem: badMap };
 			if (!before) {
 				const record = restore?.get(it.id);
 				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency, ...(record?.kind === 'for_each' ? hiddenOf(record) : {}) };
@@ -1295,6 +1299,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const name = s.title.trim();
 			const callee = s.callWorkflowId ?? null;
 			const map = s.inputMap ?? {};
+			// IMM-3227: a mapping the server would refuse (cleanInputMap) pauses saving, saying which input.
+			const badMap = inputMapProblem(name || UNTITLED, map);
+			if (badMap) return { problem: badMap };
 			if (!before) {
 				const record = restore?.get(s.id);
 				const back = record && kindOf(record) === 'sub_workflow' ? record : undefined;

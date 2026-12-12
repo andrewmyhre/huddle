@@ -455,8 +455,8 @@
 					{:else}
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
-								<!-- IMM-3224: a Workflow step's minimal card until IMM-3227. -->
-								<WorkflowStepCard {step} {readonly} {calls} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
+								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
 							{:else}
 							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
 							{/if}
