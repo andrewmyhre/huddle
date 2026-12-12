@@ -82,6 +82,11 @@ export interface Outcome {
 	 * tidyOutcomes never makes it implicit, so a saved answer called Done keeps its id and its condition.
 	 */
 	saved?: boolean;
+	/**
+	 * IMM-3244: a named outcome's answer condition, the text telling the agent when to pick it ('' is none), as loaded
+	 * or edited. Unset is never set: a new outcome sends none, so a saved answer keeps what the server holds.
+	 */
+	condition?: string;
 	/** IMM-3237: where the flow goes when this named outcome is picked (see Then). Unset is `next`. */
 	then?: Then;
 }
