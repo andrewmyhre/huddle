@@ -469,6 +469,7 @@ The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`
 | `api.volumes.sessionsAccessMode` | `ReadWriteMany` | Access mode of those claims (`ReadWriteOnce` is allowed). Immutable on a claim: see "Session and project volume storage class" in `docs/deploy-config.md` to replace existing ones. |
 | `api.volumes.repoWorkspaceClass` | `longhorn` | Default StorageClass of each session's repository workspace. |
 | `api.volumes.repoWorkspaceSize` | `10Gi` | Default size of each session's repository workspace. |
+| `api.volumes.extraStorageClasses` | `longhorn,nfs` | Storage classes a project may pick for an extra volume (`HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`); empty offers none. A class must also be admitted by the platform and listed in the global Volumes `classes`. Stopgap until IMM-3281. |
 | `api.volumes.sessionsSize` | `1Gi` | Size of each session's volume. |
 | `api.harnessImagePrefix` | `huddle-go-harness-` | Prefix of the harness image repositories. Keep the default: the platform policy hardcodes it. |
 | `api.imageRegistryScheme` | `http` | `http` or `https`, how the api talks to the registry to resolve digests. |
