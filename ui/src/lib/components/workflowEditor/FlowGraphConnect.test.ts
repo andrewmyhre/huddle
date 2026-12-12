@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import FlowGraph from './FlowGraph.svelte';
 import { IN_GROUP_HINT, OTHER_SCOPE_HINT } from './connect';
@@ -45,8 +45,9 @@ describe('End nodes (IMM-3251)', () => {
 	it('draws an End node, like Start, at the bottom of the graph and of each for-each body, after its add buttons', () => {
 		graph();
 		const ends = screen.getAllByTestId('flow-end');
+		// IMM-3276: a body's end is the for-each's exit pip, not an End node.
 		expect(ends.map((e) => [e.textContent?.trim(), e.querySelector<HTMLElement>('[data-end]')?.dataset.end])).toEqual([
-			['End', 'row-4'],
+			['', 'row-4'],
 			['End', '']
 		]);
 		// The top level's is its last item, after its add buttons; a body's is its body's last.
@@ -55,6 +56,51 @@ describe('End nodes (IMM-3251)', () => {
 		expect(ends[1].previousElementSibling?.classList.contains('add-item')).toBe(true);
 		expect(ends[0].parentElement?.lastElementChild).toBe(ends[0]);
 		expect(ends[0].querySelector('.start.end')).not.toBeNull();
+	});
+
+	it('IMM-3276: draws a body\'s end as the for-each exit pip, named Item done, and the top level\'s as End', () => {
+		graph();
+		const pip = endOf('row-4');
+		expect(pip.classList.contains('exit')).toBe(true);
+		expect(pip.getAttribute('aria-label')).toMatch(/^Item done: /);
+		expect(pip.getAttribute('title')).toMatch(/^Item done: /);
+		expect(within(cell('x').closest('.nested') as HTMLElement).queryByText('End')).toBeNull();
+		expect(endOf('').textContent).toBe('End');
+		expect(endOf('').classList.contains('exit')).toBe(false);
+	});
+
+	it('IMM-3276: the end item in a body has the exit layout class (on the frame border, no arrowhead), the top level\'s does not', () => {
+		// Where it sits (the negative margin, the pip's centre on the border and the frame's centre line) is CSS, which jsdom
+		// does not lay out, so only the classes and the shift variable that select it are checked.
+		graph();
+		const items = screen.getAllByTestId('flow-end');
+		expect(items[0].classList.contains('exit')).toBe(true);
+		expect(items[0].style.getPropertyValue('--exit-shift')).toMatch(/px$/);
+		expect(items[1].classList.contains('exit')).toBe(false);
+		expect(items[1].style.getPropertyValue('--exit-shift')).toBe('');
+	});
+
+	it('IMM-3276: the connect banner says Item done for a body output and End for a top-level one', async () => {
+		const f = flow();
+		f.rows[3].forEach!.body![0].steps[0] = node('x', [out('o-x', 'Done')]);
+		graph({ flow: f });
+		for (const [route, word] of [['x:o-x', 'Item done'], ['review:o-later', 'End']] as const) {
+			await fireEvent.pointerDown(outputNode(route), { pointerType: 'touch', button: 0 });
+			await fireEvent.click(outputNode(route));
+			await fireEvent.click(screen.getByRole('menuitem', { name: 'Choose on the graph' }));
+			await fireEvent.click(screen.getAllByTestId('flow-node')[0]);
+			expect(screen.getByTestId('connect-banner').textContent).toContain(`Tap a highlighted step or ${word}, or Cancel.`);
+			await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		}
+	});
+
+	it('IMM-3276: a body output routed to the end says Item done, the top level\'s says End', () => {
+		const f = flow();
+		f.rows[1].steps[0] = node('review', [out('o-ok', 'Approve', 'end')]);
+		f.rows[3].forEach!.body![0].steps[0] = node('x', [out('o-x', 'Done', 'end')]);
+		graph({ flow: f });
+		expect(outputNode('x:o-x').getAttribute('aria-label')).toContain('finishes the item');
+		expect(outputNode('review:o-ok').getAttribute('aria-label')).toContain('ends the run');
 	});
 
 	it('draws End read-only too, and marks it in run mode when the latest run ended there', () => {
@@ -353,5 +399,81 @@ describe('a connect or card drag that loses its pointer (IMM-3251)', () => {
 		watch.disconnect();
 		expect(said.filter((t) => t === 'Output Later now ends the run')).toHaveLength(2);
 		expect(region.textContent).toBe('Output Later now ends the run');
+	});
+});
+
+describe('auto-scroll while dragging a connector (IMM-3272)', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		cleanup();
+	});
+
+	/** The graph in a 600px scroll box (jsdom does not scroll, so scrollTop is a plain number). */
+	function scroller() {
+		const box = document.body.firstElementChild as HTMLElement;
+		box.style.overflowY = 'auto';
+		box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
+		Object.defineProperty(box, 'scrollTop', { value: 0, writable: true, configurable: true });
+		return box;
+	}
+
+	it('scrolls while the pointer is near an edge, faster nearer it, and stops on release', async () => {
+		vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+		graph();
+		const box = scroller();
+		await down(outputNode('review:o-later'), 100, 300);
+		await moveTo(cell('ship'), 100, 590);
+		const t0 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		const t1 = box.scrollTop;
+		expect(t1).toBeGreaterThan(t0);
+		// The line's end stays under the pointer as the content scrolls.
+		expect(line()).not.toBeNull();
+		// Nearer the edge is faster.
+		await moveTo(cell('ship'), 100, 570);
+		await vi.advanceTimersByTimeAsync(100);
+		const slow = box.scrollTop - t1;
+		await moveTo(cell('ship'), 100, 599);
+		const t2 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop - t2).toBeGreaterThan(slow);
+		// The top edge scrolls back up.
+		await moveTo(cell('ship'), 100, 5);
+		const t3 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBeLessThan(t3);
+		// Away from the edges it stops, and so it does on release.
+		await moveTo(cell('ship'), 100, 300);
+		const t4 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t4);
+		await moveTo(cell('ship'), 100, 590);
+		await upOn(cell('ship'), 100, 590);
+		const t5 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t5);
+	});
+
+	it('stops when the drag is cancelled, and when the graph is destroyed', async () => {
+		vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+		graph();
+		const box = scroller();
+		await down(outputNode('review:o-later'), 100, 300);
+		await moveTo(cell('ship'), 100, 590);
+		await vi.advanceTimersByTimeAsync(50);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		const t = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t);
+
+		await down(outputNode('review:o-later'), 100, 300);
+		await moveTo(cell('ship'), 100, 590);
+		await vi.advanceTimersByTimeAsync(50);
+		const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+		cleanup();
+		expect(cancel).toHaveBeenCalled();
+		const t2 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t2);
 	});
 });

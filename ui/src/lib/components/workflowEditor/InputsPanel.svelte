@@ -71,7 +71,7 @@
 	/**
 	 * The workflow's inputs, in the new editor's floating panel (IMM-3199; IMM-3209, owner 2026-12-11). Expanded, each
 	 * input shows its name and its description, each edited in place on a click (Enter or leaving saves, Escape cancels; a
-	 * description takes several lines and saves on Ctrl or Cmd+Enter), a Required checkbox and a small remove shown on
+	 * description saves on Enter too, Shift+Enter adds a line), a Required checkbox and a small remove shown on
 	 * hover, focus or a tap. A name is sanitized as it is committed (IMM-3209: "Customer email" is customer_email; one
 	 * another input has or the server would refuse turns red and stays). The name is the only identifier shown: the
 	 * label the server needs is set from it on a rename. A "+ Input" ghost adds one, required, and starts naming it. An
@@ -298,8 +298,8 @@
 	}
 
 	function descriptionKey(e: KeyboardEvent) {
-		// Enter adds a line, as in a prompt; Ctrl or Cmd with Enter saves, as does leaving the field.
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+		// IMM-3275: Enter saves, as does leaving the field (Ctrl or Cmd with it too); Shift+Enter adds a line.
+		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
 			commit();
 		} else if (e.key === 'Escape') {

@@ -1,5 +1,5 @@
 import type { CardRun } from './runGraph';
-import { allRows, canRoute, canRouteAny, hasNamedOutcome, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Scope, type StepNode, type Then } from './flow';
+import { allRows, canRoute, canRouteAny, hasNamedOutcome, isGate, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Row, type Scope, type StepNode, type Then } from './flow';
 
 /**
  * IMM-3238: the branches the editor draws, one per outcome, answer or step's own (Any) route whose target is not the
@@ -44,6 +44,21 @@ export function thenKind(t: Then | undefined): BranchKind | 'next' {
 	if (t === undefined || t === 'next') return 'next';
 	if (t === 'end') return 'end';
 	return 'step' in t ? 'forward' : 'back';
+}
+
+/**
+ * IMM-3278: whether a row can go on to the next item of its scope by Next, so the line into that item is drawn. A
+ * for-each, a Repeat (its until leaves to Next) and a group always do (a sequential group's last step has no Any route
+ * of its own: planSave links it to the next row). A plain row's step does when its own (Any) route is Next, since the
+ * engine offers Any as an answer and takes a missing or unknown one as Any (chooseAnswer), or when any named output
+ * goes Next. A gate has no Any: only its answers count. So a step whose every route leads to End or elsewhere draws
+ * no line suggesting it goes on.
+ */
+export function fallsThrough(row: Row): boolean {
+	if (row.forEach || row.repeat || row.steps.length !== 1) return true;
+	const step = row.steps[0];
+	if (!isGate(step) && thenKind(step.then) === 'next') return true;
+	return step.outcomes.some((o) => o.label !== null && thenKind(o.then) === 'next');
 }
 
 /**
