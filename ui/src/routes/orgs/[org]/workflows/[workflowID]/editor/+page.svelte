@@ -29,6 +29,7 @@
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
+	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -66,6 +67,10 @@
 	 * IMM-3214: "Open agent stream" in that menu opens the step's session in a popout over the graph (StreamPanel; a
 	 * full-screen sheet on a phone), read-only with a link to Sessions. It stays open across Back to editing and Show
 	 * run, switches when another step's stream is opened, and closes on Close, Esc or loading another workflow.
+	 * IMM-3234: a step's output field may be promoted to a workflow variable, read as {{name}} by the steps after it. The
+	 * panel lists the variables under the inputs (a click finds the step); a promoted field renamed renames the variable
+	 * and rewrites {{old}} in the same edit; a {{name}} of a variable never creates an input; and a save that frees a
+	 * variable's name for an input writes the steps before the inputs.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -342,16 +347,34 @@
 		// A read-only view takes no edit, whether or not the graph shows its controls (IMM-3213: nor does run mode).
 		if (!api || view.kind !== 'ready' || !view.editable || runMode) return;
 		finishNaming();
+		let next = updateStep(flow, id, change);
+		// IMM-3234: a field just promoted has its name pinned; a promoted field renamed renames its variable, and {{old}}
+		// is rewritten where steps read it, in the same edit (one undo takes back both).
+		const before = flowSteps(flow).find((s) => s.id === id);
+		const after = flowSteps(next).find((s) => s.id === id);
+		if (before && after) {
+			const settled = settleVariables(before, after, savedName);
+			if (settled.step !== after) next = updateStep(next, id, settled.step);
+			for (const r of settled.renames) next = renameVariableInFlow(next, r.from, r.to);
+		}
 		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
-		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt, (scopeOfStep(flow, id) ?? null) !== null) : inputs, undefined, draft);
+		// IMM-3234: a variable's {{name}} creates none.
+		const names = variablesOf(next, savedName).map((v) => v.name);
+		edit(next, change.prompt !== undefined ? withPromptInputs(inputs, change.prompt, (scopeOfStep(flow, id) ?? null) !== null, names) : inputs, undefined, draft);
 	}
+
+	/** IMM-3234: the name a field is saved under on the server, if it has been saved. */
+	const savedName = (fieldId: string) => ids.fields.get(fieldId);
 
 	setContext<PromptHelp>(PROMPT_HELP, {
 		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
 		inputCount: () => inputs.length,
 		savedName: (fieldId) => ids.fields.get(fieldId),
 		// IMM-3227: a call-form for-each's mapping reads what its body reads.
-		bodyValues: (rowId) => bodyValues(flow, rowId, inputs, (fieldId) => ids.fields.get(fieldId))
+		bodyValues: (rowId) => bodyValues(flow, rowId, inputs, (fieldId) => ids.fields.get(fieldId)),
+		// IMM-3234: the variables, and the server's rules for promoting a field, checked before saving.
+		variableNames: () => new Set(variablesOf(flow, savedName).map((v) => v.name)),
+		variableProblem: (stepId, name) => variableProblem(flow, inputs.map((i) => i.name).filter((n) => n !== ''), stepId, name, savedName)
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
@@ -456,17 +479,22 @@
 		let done = () => {};
 		inflight = new Promise((r) => (done = r));
 		try {
-			if (inputsChanged) {
+			const writeInputs = async (a: NonNullable<typeof api>) => {
 				// IMM-3199: journalled first, so a page that dies between the two writes finishes the prompts on reload.
-				if (sent.length > 0) api.renames.write(sent);
+				if (sent.length > 0) a.renames.write(sent);
 				try {
-					await api.inputs(list);
+					await a.inputs(list);
 				} catch (e) {
 					throw new SaveFailed(`The inputs were not saved. ${workflowErrorText(e, 'change')}`);
 				}
 				savedInputs = list;
-			}
+			};
+			// IMM-3234: an input taking the name a saved step still promotes waits for the steps, which free it.
+			const promoted = new Set(saved.steps.flatMap((st) => (st.output_fields ?? []).filter((f) => f.variable).map((f) => f.name)));
+			const inputsLast = inputsChanged && ops.length > 0 && list.some((i) => promoted.has(i.name) && !savedInputs.some((x) => x.name === i.name));
+			if (inputsChanged && !inputsLast) await writeInputs(api);
 			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (inputsLast) await writeInputs(api);
 			if (paused !== null) {
 				dirty = true;
 				status = { kind: 'paused', message: paused };
@@ -728,6 +756,27 @@
 		return { mode: 'run', onclick: openRun };
 	});
 	const used = $derived(usedInputs(flow, inputs));
+	/**
+	 * IMM-3234: the variables the panel lists under the inputs: each name, the step and field it comes from, the field's
+	 * description as the server holds it, and the for-each whose body it belongs to.
+	 */
+	const variableRows = $derived(
+		variablesOf(flow, savedName).map((v) => {
+			const record = saved.steps.find((st) => st.id === ids.steps.get(v.stepId));
+			const stored = ids.fields.get(v.fieldId);
+			const description = (record?.output_fields ?? []).find((f) => f.name === stored)?.description ?? '';
+			return { name: v.name, stepId: v.stepId, step: v.stepTitle, field: v.label, description, forEach: v.forEach };
+		})
+	);
+
+	/** IMM-3234: a variable's row pressed: its step scrolled into view and outlined for a moment. */
+	function locate(stepId: string) {
+		const cell = document.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(stepId)}"]`);
+		if (!cell) return;
+		cell.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'smooth' });
+		cell.setAttribute('data-located', '');
+		setTimeout(() => cell.removeAttribute('data-located'), 1600);
+	}
 	const prompted = $derived(placeholders(flow));
 
 	/**
@@ -882,7 +931,7 @@
 						{/if}
 					</div>
 				{/if}
-				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} />
+				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} variables={variableRows} onlocate={locate} />
 			</div>
 			{#if stream}
 				<!-- IMM-3214: the step's agent stream, over the graph's bottom-right corner (a full-screen sheet on a phone). -->
@@ -1098,6 +1147,13 @@
 	.status {
 		margin: 0;
 		padding: 1rem;
+	}
+
+	/* IMM-3234: the step a variable's row in the panel points at, outlined for a moment. */
+	.graph-area :global([data-step-id][data-located]) {
+		outline: 2px solid var(--wf-variable, var(--tone-purple));
+		outline-offset: 2px;
+		border-radius: var(--radius-xs);
 	}
 
 	.error {

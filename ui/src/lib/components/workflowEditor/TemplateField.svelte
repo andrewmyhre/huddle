@@ -44,9 +44,10 @@
 			return { ...p, kind: kind === 'new' ? ('unknown' as const) : kind };
 		})
 	);
-	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', variable: 'variable', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	// IMM-3234: a variable's chip says it is one, and whose output.
 	const chipTitle = (kind: PlaceholderKind, token: string) =>
-		kind === 'input' ? `Input ${token}` : kind === 'step' ? 'A value this step can read' : kind === 'invalid' ? 'Not a value it can read' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
+		kind === 'variable' ? `Variable ${token}: ${values.find((v) => v.source === 'variable' && v.path === token)?.label ?? 'an earlier step’s output'}` : kind === 'input' ? `Input ${token}` : kind === 'step' ? 'A value this step can read' : kind === 'invalid' ? 'Not a value it can read' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
 	const problem = $derived(mapValueProblem(editing ? draft : value));
 
 	async function edit() {
@@ -152,6 +153,12 @@
 	.chip.value {
 		background: color-mix(in srgb, var(--wf-step, var(--tone-blue)) 14%, transparent);
 		color: var(--wf-step, var(--tone-blue));
+	}
+
+	/* IMM-3234: a workflow variable: purple, so it reads apart from an input (green) and a step's value (blue). */
+	.chip.variable {
+		background: color-mix(in srgb, var(--wf-variable, var(--tone-purple)) 14%, transparent);
+		color: var(--wf-variable, var(--tone-purple));
 	}
 
 	.chip.bad {

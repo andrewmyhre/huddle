@@ -6,6 +6,7 @@ import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, t
 import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
 import { inputMapProblem } from './inputMap';
+import { RESERVED_VARIABLES } from './variables';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -119,13 +120,23 @@ export const slugOf = (name: string) =>
 export const listPathOf = (stepName: string, field: string) => `steps.${slugOf(stepName.trim())}.output.${field}`;
 
 const LIST_PATH = /^steps\.([a-z0-9_]+)\.output\.([A-Za-z_][A-Za-z0-9_-]*)$/;
+/** IMM-3234: a variable's bare name, as a list path may hold it (the input name rule). */
+const VARIABLE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 
 /**
  * The step and list field a for_each step's list path names (IMM-3191): a prompt step among `before`, the only step of
  * `all` with that slug, and one of its list fields. Null for any other shape, which the new editor does not draw.
  * A named outcome's field (answer_id) loads too, so the container can say why it cannot run and saving pauses.
  */
-function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]): { step: WorkflowStep; field: OutputField } | null {
+function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]): { step: WorkflowStep; field: OutputField; byVariable?: boolean } | null {
+	// IMM-3234: a bare variable name (IMM-3233): the one prompt step promoting a list of text by that name, among `before`.
+	const bare = (s.list_path ?? '').trim();
+	if (VARIABLE_NAME.test(bare) && !RESERVED_VARIABLES.includes(bare)) {
+		const owners = all.filter((x) => fieldsOf(x).some((f) => f.variable && f.name === bare));
+		if (owners.length !== 1 || !before.includes(owners[0]) || kindOf(owners[0]) !== 'prompt') return null;
+		const field = fieldsOf(owners[0]).find((f) => f.name === bare && f.type === 'text_list');
+		return field ? { step: owners[0], field, byVariable: true } : null;
+	}
 	const m = LIST_PATH.exec(s.list_path ?? '');
 	if (!m) return null;
 	const named = all.filter((x) => slugOf(x.name) === m[1]);
@@ -279,7 +290,7 @@ export interface LoadedRow {
 	join?: WorkflowStep;
 	start?: WorkflowStep;
 	/** A for-each row's list (IMM-3191, IMM-3190): the earlier step and the list field its list path names. */
-	source?: { step: WorkflowStep; field: OutputField };
+	source?: { step: WorkflowStep; field: OutputField; byVariable?: boolean };
 	/** A Repeat's until (IMM-3194): the last step's answer whose own link leaves the loop. */
 	until?: string;
 	/**
@@ -632,7 +643,8 @@ export function fromServer(
 				.map((f) => {
 					const id = savedFieldId(s.id, f.name);
 					ids.fields.set(id, f.name);
-					return { id, label: f.label, type: FROM_SERVER[f.type]! };
+					// IMM-3234: a variable keeps its name pinned, so a rename or an undo saves the name it shows.
+					return { id, label: f.label, type: FROM_SERVER[f.type]!, ...(f.variable ? { variable: true, name: f.name } : {}) };
 				});
 		// IMM-3230: answers as named outcomes with no fields (IMM-3225: a Workflow step's too, the callee answers it branches on).
 		const answerOutcomes = () =>
@@ -710,7 +722,9 @@ export function fromServer(
 				concurrency: s.concurrency || 1,
 				workflowId: s.call_workflow_id ?? null,
 				inputMap: { ...(s.input_map ?? {}) },
-				name: s.name
+				name: s.name,
+				// IMM-3234: a list read by the variable's name stays so.
+				...(r.source.byVariable ? { byVariable: true } : {})
 			};
 			// IMM-3228 (ADR 0006 3.5): a nested for-each's own yield.
 			if (s.yield && parentOf(s) !== null) forEach.yield = true;
@@ -999,8 +1013,10 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	const drafts = outcomes.flatMap((o) => o.fields.map((d) => ({ d, o })));
 	const savedFields = fieldsOf(saved);
 	const rows: FieldRow[] = drafts.map(({ d, o }, key) => {
-		const name = ids.fields.get(d.id);
-		const kept = name === undefined ? undefined : savedFields.find((f) => f.name === name);
+		// IMM-3234: a pinned name (a variable's) wins; the description stays the saved field's.
+		const stored = ids.fields.get(d.id);
+		const name = d.name ?? stored;
+		const kept = stored === undefined ? undefined : savedFields.find((f) => f.name === stored);
 		const answer = o.label === null ? undefined : answerId(o);
 		// A saved field keeps its description; its answer is the outcome it sits in now.
 		return {
@@ -1018,10 +1034,13 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	if (problem) return { problem };
 	const names = previewNames(rows);
 	const pending: [number, string][] = [];
+	const fields = toFields(rows);
 	let at = 0;
-	drafts.forEach(({ o }, i) => {
+	drafts.forEach(({ d, o }, i) => {
 		if (!names[i]) return;
 		if (o.label !== null && !answerId(o)) pending.push([at, o.id]);
+		// IMM-3234: a promoted field saves as a variable.
+		if (d.variable) fields[at].variable = true;
 		at++;
 	});
 	return {
@@ -1031,7 +1050,7 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 			return id ? { id, label } : { label };
 		}),
 		answerKeys: named.map((o) => o.id),
-		fields: toFields(rows),
+		fields,
 		labels: drafts.flatMap(({ o }, i) => (names[i] ? [o.label === null ? null : o.label.trim()] : [])),
 		names: drafts.flatMap(({ d }, i): [string, string][] => (names[i] ? [[d.id, names[i]]] : [])),
 		pending
@@ -1096,6 +1115,8 @@ function forEachOf(flow: Flow, row: Row, units: Unit[], names: Map<string, strin
 	if (same) return { problem: `“${title}” and “${same.title.trim()}” read the same in a for-each's list. Rename one to save.` };
 	const field = names.get(source.field.id);
 	if (!field) return { problem: 'Name the list a for-each runs over to save.' };
+	// IMM-3234: read by the variable's name while the field is still a variable (else by its path, which reads the same).
+	if (row.forEach!.byVariable && source.field.variable) return { list_path: field };
 	return { list_path: listPathOf(title, field) };
 }
 
@@ -1129,7 +1150,7 @@ function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { ou
 }
 
 const sameFields = (a: OutputField[], b: OutputField[]) => {
-	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '']));
+	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '', f.variable === true]));
 	return norm(a) === norm(b);
 };
 
@@ -1530,6 +1551,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (!sameFields(out.fields, fieldsOf(before))) body.output_fields = out.fields;
 			if (!sameList(gate.show, before.show_outputs ?? [])) body.show_outputs = gate.show;
 			yieldPatch(it, body);
+			// IMM-3234: as a prompt step's: no longer yielding before it promotes.
+			if (body.output_fields && before.yield && !wantYield(it) && out.fields.some((f) => f.variable)) body.yield = false;
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: out.names, ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
 			continue;
 		}
@@ -1575,6 +1598,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		// Fields naming a new answer wait for its id: a second patch after this one (IMM-3197).
 		const split = fieldsChange && out.pending.length > 0;
 		if (fieldsChange && !split) body.output_fields = out.fields;
+		// IMM-3234: a step leaving its body promotes only once it no longer yields, which its move would clear later.
+		if (fieldsChange && before.yield && !wantYield(it) && out.fields.some((f) => f.variable)) body.yield = false;
 		// Until the second write lands the server holds answers and the step's shared fields: journal what it will do to them.
 		const shared = new Set(left.filter((f) => !f.answer_id).map((f) => f.name));
 		const entry = split ? Object.fromEntries(out.fields.flatMap((f, i): [string, string][] => (shared.has(f.name) && out.labels[i] !== null ? [[f.name, out.labels[i]!]] : []))) : {};
@@ -1724,8 +1749,15 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		links.push(...writes);
 	}
 
+	// IMM-3234: a patch that stops promoting a name goes before the others, so a step taking that name over is not refused.
+	const frees = (p: Patch) => {
+		const was = byServerId.get(ids.steps.get(p.stepId) ?? '');
+		const now = p.body.output_fields;
+		return !!was && !!now && fieldsOf(was).some((f) => f.variable && !now.some((g) => g.variable && g.name === f.name));
+	};
+	const byVariable = [...patches.filter(frees), ...patches.filter((p) => !frees(p))];
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
+		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(byVariable, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
 	};
 }
 
