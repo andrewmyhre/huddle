@@ -502,7 +502,7 @@ func (e *WorkflowEngine) childRunAt(ctx context.Context, run sqlc.WorkflowRun, e
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return sqlc.WorkflowRun{}, fmt.Errorf("look for the child run: %w", err)
 	}
-	snap, err := json.Marshal(spec.callee)
+	snap, err := json.Marshal(storedSnapshot(spec.callee))
 	if err != nil {
 		return sqlc.WorkflowRun{}, err
 	}

@@ -827,9 +827,10 @@ func TestStoredLegacyFieldsLoadAsBaseAndList(t *testing.T) {
 	if len(got) != 3 || got[0].Type != fieldText || !got[0].List || got[1].Type != fieldObject || !got[1].List || got[1].Fields[0].Type != fieldText || !got[1].Fields[0].List || got[1].Fields[1].List || got[2].List {
 		t.Fatalf("read = %+v", got)
 	}
-	// The new form is what is written, and reads back the same.
+	// The legacy form is what is written (a rolling deploy, see storedType),
+	// and reads back the same.
 	back := outputFieldsOf(outputFieldsJSON(got))
-	if !reflect.DeepEqual(back, got) || strings.Contains(string(outputFieldsJSON(got)), "_list") {
+	if !reflect.DeepEqual(back, got) || !strings.Contains(string(outputFieldsJSON(got)), "text_list") {
 		t.Errorf("rewritten = %s", outputFieldsJSON(got))
 	}
 	// A snapshot's steps and a declared output read the same way.

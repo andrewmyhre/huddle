@@ -63,12 +63,26 @@ type WorkflowDeclaredOutputIn struct {
 	List        *bool  `json:"list,omitempty" required:"false" doc:"Whether the editor showed the source as a list. When sent it must equal the source field's list flag (422 otherwise). Omitted is not checked."`
 }
 
+// storedOutputs is the declared outputs in the stored form (storedType), as a copy.
+func storedOutputs(in []WorkflowDeclaredOutput) []WorkflowDeclaredOutput {
+	if in == nil {
+		return nil
+	}
+	out := make([]WorkflowDeclaredOutput, len(in))
+	for i, o := range in {
+		o.Type, o.List = storedType(o.Type, o.List)
+		o.Fields = storedSubFields(o.Fields)
+		out[i] = o
+	}
+	return out
+}
+
 // outputsJSON is the stored form of the outputs.
 func outputsJSON(in []WorkflowDeclaredOutput) []byte {
 	if len(in) == 0 {
 		return []byte("[]")
 	}
-	b, _ := json.Marshal(in) // plain strings and slices cannot fail
+	b, _ := json.Marshal(storedOutputs(in)) // plain strings and slices cannot fail
 	return b
 }
 
@@ -191,6 +205,9 @@ func cleanWorkflowOutputs(in []WorkflowDeclaredOutputIn, steps []graphStep) ([]W
 		}
 		// A legacy list type implies the list flag; a type sent with no list is not checked for it.
 		sentType, sentList := legacyType(x.Type, false)
+		if x.List != nil && !*x.List && (x.Type == legacyTextList || x.Type == legacyObjectList) {
+			return nil, huma.Error422UnprocessableEntity(where + "type " + quote(x.Type) + " means a list, which contradicts list false: send type " + quote(sentType) + " with list false, or list true")
+		}
 		if x.List != nil {
 			sentList = *x.List
 		}

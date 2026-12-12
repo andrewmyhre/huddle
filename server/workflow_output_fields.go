@@ -48,6 +48,57 @@ func legacyType(t string, list bool) (string, bool) {
 	return t, list
 }
 
+// storedType is the type and list flag a field is written to the database
+// with. A rolling deploy runs the previous version beside this one, and that
+// version knows only text, number, yes_no, object, text_list and object_list:
+// it reads text with list as a scalar text field and panics on a type it does
+// not know. So the combinations it understands are stored in their legacy form
+// (text and list as text_list, object and list as object_list, no list flag),
+// and only a combination that version cannot have (a list of numbers or of
+// yes/no values, a single object, a list sub-field of those) is stored in the
+// new form. Every write to the database goes through storedType and its
+// callers below. API responses and YAML export keep the new form. A later
+// release can store the new form once no previous-version pod remains; the
+// readers (legacyType) accept both forms either way.
+func storedType(t string, list bool) (string, bool) {
+	if list {
+		switch t {
+		case fieldText:
+			return legacyTextList, false
+		case fieldObject:
+			return legacyObjectList, false
+		}
+	}
+	return t, list
+}
+
+// storedSubFields is subs in the stored form (storedType), as a copy.
+func storedSubFields(subs []OutputSubField) []OutputSubField {
+	if subs == nil {
+		return nil
+	}
+	out := make([]OutputSubField, len(subs))
+	for i, f := range subs {
+		f.Type, f.List = storedType(f.Type, f.List)
+		out[i] = f
+	}
+	return out
+}
+
+// storedOutputFields is a declaration in the stored form (storedType), as a copy.
+func storedOutputFields(in []OutputField) []OutputField {
+	if in == nil {
+		return nil
+	}
+	out := make([]OutputField, len(in))
+	for i, f := range in {
+		f.Type, f.List = storedType(f.Type, f.List)
+		f.Fields = storedSubFields(f.Fields)
+		out[i] = f
+	}
+	return out
+}
+
 const (
 	maxOutputFields     = 20
 	maxOutputFieldName  = 40
@@ -220,7 +271,7 @@ func outputFieldsJSON(f []OutputField) []byte {
 	if len(f) == 0 {
 		return []byte("[]")
 	}
-	b, _ := json.Marshal(f) // plain strings and slices cannot fail
+	b, _ := json.Marshal(storedOutputFields(f)) // plain strings and slices cannot fail
 	return b
 }
 

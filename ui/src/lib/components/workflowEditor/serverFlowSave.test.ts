@@ -958,3 +958,19 @@ describe('the fake server’s yield rules (IMM-3222)', () => {
 		expect(moved).toMatchObject({ parent_step_id: null, yield: false });
 	});
 });
+
+describe('planSave: legacy list fields (IMM-3274)', () => {
+	// A workflow saved before the list toggle holds text_list and object_list. Loading it and saving with no edit
+	// must send nothing: a PATCH would rewrite the stored form and an old pod could no longer read it.
+	it('sends no PATCH for a loaded workflow whose fields are text_list and object_list', async () => {
+		const fields: OutputField[] = [
+			{ name: 'ids', label: 'Ids', type: 'text_list', description: '' },
+			{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [{ name: 'tags', label: 'Tags', type: 'text_list', description: '' }, { name: 'id', label: 'Id', type: 'text', description: '' }] }
+		];
+		const server = workflowStepsServer([step('a', 0, { output_fields: fields }), step('b', 1)], [link('l1', 'a', 'b')]);
+		const st = open(server);
+		expect(plan(st)).toEqual([]);
+		expect(await saveAndReload(server, st)).toEqual([]);
+		expect(server.state().steps.find((s) => s.id === 'a')!.output_fields).toEqual(fields);
+	});
+});
