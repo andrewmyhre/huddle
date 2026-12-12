@@ -134,6 +134,63 @@ export function addRename(list: { from: string; to: string }[], r: { from: strin
 export const pendingRenames = (list: { from: string; to: string }[], declared: string[]) =>
 	list.filter((r) => r.from !== r.to && NAME.test(r.from) && NAME.test(r.to) && !declared.includes(r.from) && declared.includes(r.to));
 
+/** IMM-3234: the old name of an input renamed to `name`, by the latest of `renames` onto it, if `ok` takes it. */
+const oldName = (renames: { from: string; to: string }[], name: string, ok: (from: string) => boolean): string | null => {
+	const r = [...renames].reverse().find((x) => x.to === name);
+	return r && r.from !== name && NAME.test(r.from) && ok(r.from) ? r.from : null;
+};
+
+/**
+ * IMM-3234: the first of the two inputs writes around the step writes (`list` the second): an input taking a name a
+ * saved step still promotes (`promoted`) waits, unless the server already declares it. One renamed onto such a name is
+ * kept under its old name meanwhile (so the server does not delete it), unless the steps written between promote
+ * that name (`planned`) or another input has it; only then is it missing until the second write.
+ */
+export function firstInputs(
+	list: WorkflowDeclaredInputIn[],
+	declared: WorkflowDeclaredInputIn[],
+	promoted: Set<string>,
+	planned: Set<string>,
+	renames: { from: string; to: string }[]
+): WorkflowDeclaredInputIn[] {
+	const out: WorkflowDeclaredInputIn[] = [];
+	const taken = new Set(list.map((i) => i.name));
+	for (const i of list) {
+		if (!promoted.has(i.name) || declared.some((x) => x.name === i.name)) {
+			out.push(i);
+			continue;
+		}
+		const from = oldName(renames, i.name, (n) => declared.some((x) => x.name === n) && !planned.has(n) && !taken.has(n));
+		if (from === null) continue;
+		taken.add(from);
+		out.push({ ...i, name: from });
+	}
+	return out;
+}
+
+/**
+ * IMM-3234: the inputs a load puts back from the inputs journal (the second write's list), against the steps loaded
+ * (`promoted`): each under its name, or one renamed onto a name still promoted under its old name, as firstInputs keeps
+ * it; one with neither free is left out. Null when there is no journal or it gives what the server declares.
+ */
+export function resumeInputs(
+	journalled: WorkflowDeclaredInputIn[] | null,
+	declared: WorkflowDeclaredInputIn[],
+	promoted: Set<string>,
+	renames: { from: string; to: string }[]
+): WorkflowDeclaredInputIn[] | null {
+	if (journalled === null) return null;
+	const out: WorkflowDeclaredInputIn[] = [];
+	const taken = new Set<string>();
+	for (const i of journalled) {
+		const name = !promoted.has(i.name) ? i.name : oldName(renames, i.name, (n) => !promoted.has(n));
+		if (name === null || taken.has(name) || !NAME.test(name)) continue;
+		taken.add(name);
+		out.push({ ...i, name });
+	}
+	return JSON.stringify(out) === JSON.stringify(declared) ? null : out;
+}
+
 const PLACEHOLDER = new RegExp(`\\{\\{${SPACE}([a-z][a-z0-9_]*)${SPACE}\\}\\}`, 'g');
 
 /** IMM-3199: every name the step prompts write as `{{name}}`, declared as an input or not. */
