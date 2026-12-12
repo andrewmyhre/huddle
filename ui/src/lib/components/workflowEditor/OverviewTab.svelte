@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { overviewOf, scrollFor, viewportRect, type Viewport } from './overview';
+	import { measureGraph, measuredOverview, overviewOf, scrollFor, uniformScale, viewportRect, type Measured, type Viewport } from './overview';
 	import type { Flow } from './flow';
 	import type { RunGraph } from './runGraph';
 	import type { SectionDraft } from './sections';
@@ -14,20 +14,36 @@
 
 	const MAX_HEIGHT = 288;
 
-	const ov = $derived(overviewOf(flow, sections));
+	// IMM-3267: the graph's measured layout (its pixels) when it has one, else the model's abstract layout (jsdom, before first layout).
+	let measured = $state<Measured | null>(null);
+	const ov = $derived(measured ? measuredOverview(flow, sections, measured) : overviewOf(flow, sections));
 
 	let box: HTMLElement | undefined = $state();
 	let avail = $state(0);
-	const scale = $derived(avail > 0 ? Math.min(avail / ov.width, MAX_HEIGHT / ov.height) : 0);
+	// One factor for both axes keeps the graph's proportions. The model layout fits the box. A measured graph fits the width
+	// (never above 1:1) and, when that is taller than MAX_HEIGHT, the minimap scrolls (see follow) rather than shrinking the cards.
+	const scale = $derived(ov.measured ? Math.min(1, uniformScale(ov, avail)) : uniformScale(ov, avail, MAX_HEIGHT));
 	const pxW = $derived(ov.width * scale);
 	const pxH = $derived(ov.height * scale);
+	let scroll: HTMLElement | undefined = $state();
 
 	let view = $state<Viewport>({ scrollTop: 0, scrollLeft: 0, clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0 });
 	const vp = $derived(viewportRect(view, ov));
 
+	// Measuring is throttled to one per animation frame.
+	let frame = 0;
+	function measure() {
+		if (frame || typeof requestAnimationFrame !== 'function') return;
+		frame = requestAnimationFrame(() => {
+			frame = 0;
+			if (scroller) measured = measureGraph(scroller);
+		});
+	}
+
 	function read() {
 		const r = scroller;
 		if (!r) return;
+		measure();
 		view = { scrollTop: r.scrollTop, scrollLeft: r.scrollLeft, clientWidth: r.clientWidth, clientHeight: r.clientHeight, scrollWidth: r.scrollWidth, scrollHeight: r.scrollHeight };
 	}
 
@@ -53,7 +69,16 @@
 				: null;
 		mo?.observe(root, { childList: true });
 		window.addEventListener('resize', read);
+		// Cards and rows change size and move without the scroller's own size changing.
+		const mo2 = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null;
+		mo2?.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+		const ro2 = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+		for (const el of Array.from(root.querySelectorAll('[data-row-id], [data-step-id]'))) ro2?.observe(el);
 		return () => {
+			mo2?.disconnect();
+			ro2?.disconnect();
+			if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+			frame = 0;
 			root.removeEventListener('scroll', read);
 			window.removeEventListener('resize', read);
 			ro?.disconnect();
@@ -103,6 +128,16 @@
 		dragging = false;
 	}
 
+	// A tall minimap scrolls: keep the viewport rectangle in view.
+	$effect(() => {
+		const el = scroll;
+		const top = vp.y * scale;
+		const bottom = top + vp.h * scale;
+		if (!el) return;
+		if (top < el.scrollTop) el.scrollTop = top;
+		else if (bottom > el.scrollTop + el.clientHeight && el.clientHeight > 0) el.scrollTop = bottom - el.clientHeight;
+	});
+
 	const stateOf = (id: string | undefined) => (id && run ? run.cards[id]?.state : undefined);
 </script>
 
@@ -110,6 +145,7 @@
 	{#if flow.rows.length === 0}
 		<p class="empty">No steps yet.</p>
 	{:else}
+		<div class="mmscroll" bind:this={scroll} style:width="{pxW}px" style:max-height="{MAX_HEIGHT}px">
 		<div
 			class="mm"
 			role="slider"
@@ -141,11 +177,15 @@
 				{#each ov.bands as b (b.key)}
 					<rect class="band" x="0" y={b.y} width={ov.width} height={b.h} style:--tone="var(--tone-{b.color})" data-band={b.key} />
 				{/each}
+				{#each ov.lines as l, i (i)}
+					<polyline class="ln {l.kind}" points={l.points.map((p) => p.join(',')).join(' ')} />
+				{/each}
 				{#each ov.blocks as b, i (i)}
 					<rect class="b {b.kind}" data-run-state={stateOf(b.stepId)} x={b.x} y={b.y} width={b.w} height={b.h} rx="1.5" />
 				{/each}
 			</svg>
 			<div class="vp" data-testid="overview-viewport" style:left="{vp.x * scale}px" style:top="{vp.y * scale}px" style:width="{vp.w * scale}px" style:height="{vp.h * scale}px"></div>
+		</div>
 		</div>
 	{/if}
 </div>
@@ -161,9 +201,15 @@
 		font-size: var(--text-s);
 	}
 
+	.mmscroll {
+		margin: 0 auto;
+		overflow-x: hidden;
+		overflow-y: auto;
+		scrollbar-width: none;
+	}
+
 	.mm {
 		position: relative;
-		margin: 0 auto;
 		cursor: pointer;
 		touch-action: none;
 		user-select: none;
@@ -183,6 +229,19 @@
 
 	.band {
 		fill: color-mix(in srgb, var(--tone, var(--tone-gray)) 12%, transparent);
+	}
+
+	.ln {
+		fill: none;
+		stroke: var(--ink-dim);
+		stroke-width: 1;
+		vector-effect: non-scaling-stroke;
+		opacity: 0.7;
+	}
+
+	.ln.route {
+		stroke: var(--accent);
+		opacity: 0.55;
 	}
 
 	.b {
