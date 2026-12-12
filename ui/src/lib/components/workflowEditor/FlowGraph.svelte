@@ -220,8 +220,10 @@
 	}
 
 	/** IMM-3256: the current match scrolled into view once drawn (smoothly, unless the person asks for reduced motion). */
+	const searchCurrent = $derived(search?.current ?? null);
 	$effect(() => {
-		const key = search?.current;
+		// A derived, so an edit while searching (a new `search`, the same current match) does not scroll again.
+		const key = searchCurrent;
 		if (!key || !wrap) return;
 		const el = wrap;
 		tick().then(() => {

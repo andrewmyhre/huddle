@@ -10,6 +10,7 @@
 	let {
 		open,
 		query = $bindable(''),
+		term,
 		count,
 		index,
 		onnext,
@@ -19,6 +20,8 @@
 	}: {
 		open: boolean;
 		query?: string;
+		/** The text last searched (the page debounces `query`), so the count is not read for a query still being typed. Unset: `query`. */
+		term?: string;
 		/** How many places match the current query (the debounced one). */
 		count: number;
 		/** The current match, from 0. */
@@ -55,7 +58,8 @@
 				sliding = !reduced;
 				// Drawn closed first, then opened, so the rows transition runs.
 				tick().then(() => {
-					if (sliding) requestAnimationFrame(() => (sliding = false));
+					// Two frames: the closed rows are painted once before they open.
+					if (sliding) requestAnimationFrame(() => requestAnimationFrame(() => (sliding = false)));
 					field?.focus();
 				});
 			} else if (shown) {
@@ -67,7 +71,7 @@
 	});
 	onMount(() => () => clearTimeout(timer));
 
-	const said = $derived(query.trim() === '' ? '' : count === 0 ? 'No matches' : `${index + 1} of ${count}`);
+	const said = $derived((term ?? query).trim() === '' ? '' : count === 0 ? 'No matches' : `${index + 1} of ${count}`);
 
 	function key(e: KeyboardEvent) {
 		if (e.key === 'Escape') {

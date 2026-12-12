@@ -1205,7 +1205,7 @@
 					{/if}
 				</div>
 				<!-- IMM-3256: the search field slides out under the toolbar, pushing the inputs down. -->
-				<EditorSearch open={searchOpen} bind:query={searchQuery} count={searchTerm.trim() === '' ? 0 : searchHits.length} index={Math.max(0, Math.min(searchAt, searchHits.length - 1))} oninput={searchTyped} onnext={() => searchStep(1)} onprev={() => searchStep(-1)} onclose={closeSearch} />
+				<EditorSearch open={searchOpen} bind:query={searchQuery} term={searchTerm} count={searchHits.length} index={Math.max(0, Math.min(searchAt, searchHits.length - 1))} oninput={searchTyped} onnext={() => searchStep(1)} onprev={() => searchStep(-1)} onclose={closeSearch} />
 				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} variables={variableRows} onlocate={locate} outputs={outputsHelp} />
 			</div>
 			{#if stream}
