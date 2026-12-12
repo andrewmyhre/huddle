@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
 	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
-	import { MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
+	import { conditionProblem, MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
 	import { autosize } from './autosize';
 	import { routeKey, thenKind } from './branches';
 	import { BRANCHES, type BranchView } from './branchView.svelte';
@@ -44,6 +44,12 @@
 	 * type from a small menu and removed, and "+ field" adds one up to the server's 20. A field's description is what
 	 * the agent reads: Describe in its toolbar, or a press on the description shown under it, edits it in place (Enter
 	 * adds a line, Ctrl or Cmd+Enter or leaving saves, Escape cancels), as an input's description is edited.
+	 *
+	 * IMM-3244: on a prompt step (`mode` outcomes) a named output's condition, the text telling the agent when to pick it,
+	 * shows as a small "if ..." line under its label. A press on it edits it in place, as a description is (emptied, it is
+	 * cleared); "if" in the label's menu adds one. Over the server's 1000 characters or with a NUL it is kept, shown red with
+	 * the server's words, and saving pauses until it is fixed. A gate's or Workflow step's answers keep theirs, unshown: the
+	 * engine reads a condition only on a prompt step.
 	 */
 	let {
 		stepTitle,
@@ -103,6 +109,8 @@
 
 	/** IMM-3230: what an outcome is called here. */
 	const noun = $derived(mode === 'answers' ? 'answer' : 'output');
+	/** IMM-3244: whether named outputs show and edit their conditions (a prompt step's only). */
+	const conditions = $derived(mode === 'outcomes');
 	const Noun = $derived(mode === 'answers' ? 'Answer' : 'Output');
 	/** IMM-3250: output nodes, none for a gate's shared fields. */
 	const nodes = $derived(mode !== 'fields');
@@ -192,7 +200,7 @@
 	let refused = $state('');
 
 	/** IMM-3245: also a field's description, or one of a list of objects' fields (`sub`) or its description (`subdesc`), by id. */
-	type Editing = { kind: 'field' | 'outcome' | 'description' | 'sub' | 'subdesc'; id: string };
+	type Editing = { kind: 'field' | 'outcome' | 'description' | 'sub' | 'subdesc' | 'condition'; id: string };
 	let editing: Editing | null = $state(null);
 	/**
 	 * The field or outcome last pressed: its toolbar stays open until a press lands outside the outputs (IMM-3187). A
@@ -299,7 +307,7 @@
 		await tick();
 		input?.focus();
 		// IMM-3245: a description is added to, so the caret goes to its end; a name is replaced, so it is selected.
-		if (kind === 'description' || kind === 'subdesc') input?.setSelectionRange(input.value.length, input.value.length);
+		if (kind === 'description' || kind === 'subdesc' || kind === 'condition') input?.setSelectionRange(input.value.length, input.value.length);
 		else input?.select();
 	}
 
@@ -342,10 +350,20 @@
 		// IMM-3245: a description keeps its lines, less trailing space; the server's 500 characters is the box's cap.
 		if (kind === 'description' || kind === 'subdesc') {
 			editing = null;
-			const description = draft.replace(/\s+$/, '').slice(0, MAX_FIELD_DESCRIPTION);
+			// IMM-3244: cut by code points, as the server counts, so an emoji is never split.
+			const description = Array.from(draft.replace(/\s+$/, '')).slice(0, MAX_FIELD_DESCRIPTION).join('');
 			const cur = kind === 'description' ? findField(id) : findSub(id)?.sub;
 			if (!cur || description === (cur.description ?? '')) return outcomes;
 			return change(kind === 'description' ? mapFields((fs) => fs.map((x) => (x.id === id ? { ...x, description } : x))) : updateSub(id, { description }));
+		}
+		// IMM-3244: an output's condition, trimmed as the server stores it; emptied, it is cleared. One the server would
+		// refuse is kept, so nothing typed is lost, and saving pauses on it.
+		if (kind === 'condition') {
+			editing = null;
+			const condition = draft.trim();
+			const o = outcomes.find((x) => x.id === id);
+			if (!o || condition === (o.condition ?? '')) return outcomes;
+			return change(outcomes.map((x) => (x.id === id ? { ...x, condition } : x)));
 		}
 		// IMM-3245: a list of objects' field: unique in its object, a blank new one dropped, a named one kept when emptied.
 		if (kind === 'sub') {
@@ -537,14 +555,36 @@
 						{:else}
 							<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
 						{/if}
-						{#if !readonly && removable}
+						{#if !readonly && (removable || (conditions && !o.condition && !isEditing('condition', o.id)))}
 							<span class="head-tools">
-								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove {noun} {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
-									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
-								</button>
+								{#if conditions && !o.condition && !isEditing('condition', o.id)}
+									<!-- IMM-3244: add when the agent should pick this output, edited in place under the label. -->
+									<button type="button" class="tool" onpointerdown={keepFocus} aria-label="Add when to pick {outcomeName(o)}" title="When the agent should pick this output" onclick={() => edit('condition', o.id, '')}>if…</button>
+								{/if}
+								{#if removable}
+									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove {noun} {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
+										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+									</button>
+								{/if}
 							</span>
 						{/if}
 					</div>
+					{#if conditions && (o.condition || isEditing('condition', o.id))}
+						<!-- IMM-3244: the output's condition, a small "if ..." line under its label. -->
+						{#if isEditing('condition', o.id)}
+							{@const bad = conditionProblem(draft)}
+							<textarea bind:this={input} bind:value={draft} class="condition input" rows="1" aria-label="When to pick {outcomeName(o)}" aria-invalid={bad !== ''} aria-describedby="{uid}-condition" placeholder="When should the agent pick this?" use:autosize onkeydown={descriptionKey} onblur={() => commit(true)}></textarea>
+							<p id="{uid}-condition" class="refused condition-problem" role="alert">{bad ? sentence(bad) : ''}</p>
+						{:else if o.condition}
+							{@const bad = conditionProblem(o.condition)}
+							{#if readonly}
+								<p class="condition text" title={o.condition} data-testid="condition"><span class="if">if</span> {o.condition}</p>
+							{:else}
+								<button type="button" class="condition editable" class:invalid={bad !== ''} aria-label="Edit when to pick {outcomeName(o)}: {o.condition}" title={o.condition} data-testid="condition" onclick={() => edit('condition', o.id, o.condition ?? '')}><span class="if">if</span> {o.condition}</button>
+							{/if}
+							{#if bad}<p class="refused condition-problem" role="alert">{sentence(bad)}</p>{/if}
+						{/if}
+					{/if}
 				{/if}
 				{#if o.fields.length > 0}
 					<ul class="fields" aria-label="Fields">
@@ -566,9 +606,9 @@
 									<button type="button" class="subs-toggle" class:unset={(f.fields ?? []).length === 0} onpointerdown={keepFocus} aria-expanded={isOpen(f.id)} aria-controls="{uid}-more-{f.id}" aria-label="Fields of each {nameOf(f)} item: {countWords((f.fields ?? []).length)}" onclick={() => toggleOpen(f.id)}>{countWords((f.fields ?? []).length)}</button>
 								{/if}
 								{#if f.variable && variables}
-									<!-- IMM-3234: a promoted field reads as the variable later steps use. -->
+									<!-- IMM-3234: a promoted field reads as the variable later steps use. IMM-3244: a yes/no one renders true or false. -->
 									{@const vname = variables.name(f.id)}
-									<span class="var-mark" data-testid="variable-mark" title="Variable: later steps read it as {`{{${vname}}}`}">{`{{${vname}}}`}</span>
+									<span class="var-mark" data-testid="variable-mark" title="Variable: later steps read it as {`{{${vname}}}`}{f.type === 'yes_no' ? ', which renders true or false' : ''}">{`{{${vname}}}`}</span>
 								{/if}
 								{#if varRefused?.id === f.id}<span class="refused" role="alert">{varRefused.text}</span>{/if}
 								{#if !readonly}
@@ -812,6 +852,54 @@
 	.head:focus-within .head-tools {
 		opacity: 1;
 		pointer-events: auto;
+	}
+
+	/* IMM-3244: an output's condition, one quiet line under its label (the whole text in its title), or its box. */
+	.condition {
+		display: block;
+		box-sizing: border-box;
+		max-width: 100%;
+		color: var(--ink-dim);
+		font-size: 0.85em;
+		font-weight: normal;
+		text-align: center;
+	}
+
+	.condition:not(.input) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.condition.text {
+		margin: 0;
+	}
+
+	.condition.input {
+		width: 100%;
+		resize: none;
+		color: var(--ink);
+		text-align: left;
+	}
+
+	.condition.invalid {
+		color: var(--red);
+	}
+
+	.condition .if {
+		color: var(--wf-output, var(--tone-amber));
+		font-style: italic;
+	}
+
+	.condition-problem {
+		flex-basis: auto;
+		max-width: 100%;
+		margin: 0;
+		text-align: center;
+	}
+
+	.condition-problem:empty {
+		display: none;
 	}
 
 	/* IMM-3250: an output's fields, centred under its label and over its node. */
@@ -1171,13 +1259,17 @@
 		cursor: not-allowed;
 	}
 
-	/* IMM-3245: the new controls are full touch targets on a touch screen. */
+	/* IMM-3245: the new controls are full touch targets on a touch screen. IMM-3244: and the names and conditions pressed
+	   to edit them. */
 	@media (pointer: coarse) {
 		.subs-toggle,
 		.sub-type,
 		.sub-tool,
 		.sub-add,
-		.description.editable {
+		.description.editable,
+		.sub-name.editable,
+		.name.editable,
+		.condition.editable {
 			min-width: var(--touch, 44px);
 			min-height: var(--touch, 44px);
 		}
