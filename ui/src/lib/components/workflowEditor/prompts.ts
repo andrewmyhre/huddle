@@ -1,8 +1,9 @@
 import { availableValues, itemValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputType, type Row, type Scope } from './flow';
+import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowEntry, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputType, type Row, type Scope } from './flow';
 import { asCallForm, slugOf } from './serverFlow';
+import { fieldNames as pinnedNames, variablesOf } from './variables';
 
 /**
  * IMM-3200: the placeholders a step's prompt writes, as the new editor reads them. Pure code, so the rules are
@@ -10,13 +11,14 @@ import { asCallForm, slugOf } from './serverFlow';
  * carriage return, space; not NBSP) allowed inside the braces. A token is one of:
  * - `input`: a declared input of this workflow;
  * - `step`: a value of an earlier step (`steps.<slug>...`) the editor can see;
+ * - `variable` (IMM-3234): a workflow variable the step can read (an earlier step's promoted field);
  * - `new`: a valid input name (`[a-z][a-z0-9_]*`, at most 40) no input declares yet: committing the prompt creates it;
  * - `unknown`: a `steps.` path the editor can't see, or a valid name that could not be created (the 20-input cap);
  * - `invalid`: anything else, such as `{{Customer Name}}`, `{{2x}}` or `{{item.title}}`, which the engine leaves as written.
  * Only `steps.` paths are reserved. `item` and `item_index` are ordinary names: the engine fills in declared inputs only,
  * and a parent's for-each passes its item through its input map to one of this workflow's own inputs (IMM-3200).
  */
-export type PlaceholderKind = 'input' | 'step' | 'new' | 'unknown' | 'invalid';
+export type PlaceholderKind = 'input' | 'step' | 'variable' | 'new' | 'unknown' | 'invalid';
 
 export type PromptPart = { text: string } | { raw: string; token: string; start: number; end: number };
 
@@ -91,11 +93,16 @@ export interface PromptScope {
 	inputs: Iterable<string>;
 	/** The values the step can see: a `steps.` token is a step value when it is one of these or inside one. */
 	values: ValueOption[];
+	/** IMM-3234: every variable name of the workflow: one the step can't read is unknown, never a new input. */
+	variables?: Iterable<string>;
 }
 
 /** IMM-3200: what one placeholder is. `new` is only a state while editing: once committed it is an input or unknown. */
 export function classify(token: string, scope: PromptScope): PlaceholderKind {
 	if (new Set(scope.inputs).has(token)) return 'input';
+	// IMM-3234: an input wins over a variable (the server's precedence); one the step can't read is unknown.
+	if (scope.values.some((v) => v.source === 'variable' && v.path === token)) return 'variable';
+	if (new Set(scope.variables ?? []).has(token)) return 'unknown';
 	if (token.startsWith('steps.')) {
 		const known = scope.values.some((v) => v.source === 'step' && (token === v.path || token.startsWith(`${v.path}.`)));
 		return known ? 'step' : 'unknown';
@@ -133,10 +140,10 @@ export function replaceToken(text: string, from: string, to: string): string {
  * IMM-3200: the inputs once a committed prompt is taken in: each valid name it writes that no input declares is added
  * (a `steps.` path is never a valid name), in the order the prompt first writes it, required, its label from its name, while there is
  * room under the 20-input cap. The same list when nothing is added. IMM-3224: in a for-each body (`inBody`), `item`
- * and `item_index` are the item's values, not inputs.
+ * and `item_index` are the item's values, not inputs. IMM-3234: nor is a workflow variable's name (`variables`).
  */
-export function withPromptInputs(inputs: InputDraft[], prompt: string, inBody = false): InputDraft[] {
-	const have = new Set([...inputs.map((i) => i.name), ...(inBody ? ['item', 'item_index'] : [])]);
+export function withPromptInputs(inputs: InputDraft[], prompt: string, inBody = false, variables: Iterable<string> = []): InputDraft[] {
+	const have = new Set([...inputs.map((i) => i.name), ...(inBody ? ['item', 'item_index'] : []), ...variables]);
 	const add: InputDraft[] = [];
 	for (const p of parsePrompt(prompt)) {
 		if (!('raw' in p) || !isInputName(p.token) || have.has(p.token)) continue;
@@ -189,6 +196,8 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 				// IMM-3230: a gate's shared fields too.
 				const fields = fieldsOf(s);
 				const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
+				// IMM-3234: a variable's pinned name (a rename) is the name it saves under.
+				const pinned = pinnedNames(s, savedName);
 				const title = s.title.trim() || UNTITLED;
 				all.push({
 					id: s.id,
@@ -196,7 +205,7 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 					// The engine's slug (Go's Unicode lowercasing), not the classic editor's ASCII one (IMM-3200).
 					slug: slugOf(title),
 					output_fields: fields.flatMap((f, i) => {
-						const name = savedName(f.id) ?? names[i];
+						const name = pinned.get(f.id) || names[i];
 						if (name) fieldNames.set(f.id, name);
 						return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type] }] : [];
 					})
@@ -206,12 +215,24 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 	};
 	// IMM-3224: its own scope first, then each scope around it out to the top level.
 	const scope: Scope = scopeOfStep(flow, stepId) ?? null;
-	walk(rowsIn(flow.rows, scope) ?? flow.rows, null);
+	const own = rowsIn(flow.rows, scope) ?? flow.rows;
+	walk(own, null);
+	// IMM-3234: and the steps a loop brings back round to it (or to the for-each holding it), for variables only.
+	const looped = loopedRows(own, own.findIndex((r) => r.steps.some((x) => x.id === stepId)));
 	for (let s: Scope = scope; s !== null; ) {
 		const outer: Scope = scopeOfRow(flow, s) ?? null;
-		walk(rowsIn(flow.rows, outer) ?? [], s);
+		const rows = rowsIn(flow.rows, outer) ?? [];
+		walk(rows, s);
+		const holder = s;
+		looped.push(...loopedRows(rows, rows.findIndex((r) => r.id === holder)));
 		s = outer;
 	}
+	// IMM-3234: the variables of the steps before it, offered as `{{name}}` after the inputs (and the item). As the
+	// server's variable_not_upstream: a step a loop leads back from (a Repeat's, or one with a loop-back then) is upstream.
+	const earlier = new Set([...before, ...looped]);
+	const variables = variablesOf(flow, savedName)
+		.filter((v) => earlier.has(v.stepId))
+		.map((v): ValueOption => ({ path: v.name, group: VARIABLES_GROUP, label: `${v.label} (from ${v.stepTitle})`, type: SERVER_TYPE[v.type], source: 'variable' }));
 	const counted = availableValues({
 		steps: all,
 		links: before.map((id) => ({ from_step_id: id, to_step_id: stepId })),
@@ -225,15 +246,51 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 		const yields: ValueOption = { path: `steps.${m[1]}.output.yields`, group: o.group, label: 'What its body yielded', type: 'object_list', source: 'step', itemFields: YIELD_FIELDS };
 		return [yields, o];
 	});
-	if (scope === null) return options;
+	const isInput = (o: ValueOption) => o.source === 'input';
+	// IMM-3234: an input wins over a variable of the same name, so that variable is not offered.
+	const shown = variables.filter((v) => !options.some((o) => isInput(o) && o.path === v.path));
+	if (scope === null) return [...options.filter(isInput), ...shown, ...options.filter((o) => !isInput(o))];
 	// IMM-3224: the innermost for-each's item, after the inputs; an inner item hides an outer one.
 	const row = rowsIn(flow.rows, scopeOfRow(flow, scope) ?? null)?.find((r) => r.id === scope);
 	const source = row && forEachSource(flow, row);
 	const field = source && fieldNames.get(source.field.id);
 	const listPath = source && field ? `steps.${slugOf(source.step.title.trim() || UNTITLED)}.output.${field}` : '';
-	const isInput = (o: ValueOption) => o.source === 'input';
-	return [...options.filter(isInput), ...itemValues(options, listPath), ...options.filter((o) => !isInput(o))];
+	return [...options.filter(isInput), ...itemValues(options, listPath), ...shown, ...options.filter((o) => !isInput(o))];
 }
+
+/**
+ * IMM-3234: the steps (and for-each rows) of one scope's rows that a loop leads back round to row `at`: each loop is a
+ * span of rows (a Repeat's own row; a loop-back then from its row back to its target's), spans sharing a row join, and
+ * every row of the span holding `at` reaches it along the links, `at`'s own steps included. As the server's
+ * reachability (variableWarnings), which follows the loop's links; a forward jump or an End that skips a row is not
+ * taken into account, as stepValues does not for the rows before it either.
+ */
+function loopedRows(rows: Row[], at: number): string[] {
+	if (at < 0) return [];
+	const spans: [number, number][] = [];
+	rows.forEach((r, i) => {
+		if (r.repeat !== undefined) spans.push([i, i]);
+		for (const s of r.steps)
+			for (const t of [s.then, ...s.outcomes.map((o) => o.then)]) {
+				const target = t !== undefined && typeof t !== 'string' && 'loop' in t ? t.loop : null;
+				const to = target === null ? -1 : rows.findIndex((x) => rowEntry(x) === target);
+				if (to >= 0 && to <= i) spans.push([to, i]);
+			}
+	});
+	spans.sort((a, b) => a[0] - b[0]);
+	let lo = -1;
+	let hi = -1;
+	for (const [a, b] of spans) {
+		if (lo >= 0 && a <= hi) hi = Math.max(hi, b);
+		else if (lo >= 0 && lo <= at && at <= hi) break;
+		else [lo, hi] = [a, b];
+	}
+	if (lo < 0 || at < lo || at > hi) return [];
+	return rows.slice(lo, hi + 1).flatMap((r) => (r.forEach ? [r.id] : r.steps.map((s) => s.id)));
+}
+
+/** IMM-3234: the group the `{{` list and the pickers put workflow variables under. */
+export const VARIABLES_GROUP = 'Variables';
 
 /** IMM-3228 (ADR 0006 3.5): the fields of one entry of a for-each's yields. */
 const YIELD_FIELDS: NonNullable<ValueOption['itemFields']> = [
@@ -271,6 +328,10 @@ export interface PromptHelp {
 	savedName?(fieldId: string): string | undefined;
 	/** IMM-3227: the values a call-form for-each's mapping may use (bodyValues). */
 	bodyValues?(rowId: string): ValueOption[];
+	/** IMM-3234: every variable name of the workflow (one a step can't read is flagged, never a new input). */
+	variableNames?(): Set<string>;
+	/** IMM-3234: why step `stepId`'s field may not be a variable called `name`, in the server's words, or ''. */
+	variableProblem?(stepId: string, name: string): string;
 }
 
 export const PROMPT_HELP = Symbol('IMM-3200 prompt help');

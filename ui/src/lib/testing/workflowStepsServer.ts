@@ -1,10 +1,11 @@
 import { ApiError } from '$lib/api';
 import { MAX_BODY_DEPTH } from '$lib/components/workflowEditor/flow';
 import type { OutputField } from '$lib/api/outputFields';
+import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/resourceLimits';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
-import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowsRegistry } from '$lib/api/workflows';
+import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowDeclaredOutput, WorkflowDeclaredOutputIn, WorkflowsRegistry } from '$lib/api/workflows';
 import type { WorkflowRunDetail, WorkflowRunsRegistry } from '$lib/api/workflowRuns';
 
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
@@ -80,16 +81,36 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
  * IMM-3240: bodies nest at most 4 deep (MAX_BODY_DEPTH), as checkStepScope holds it: a create or move that would put the
  * step, or the deepest step of its own body, deeper is a 422 in the server's words, unless the step is that deep already.
+ * IMM-3234: variables as server/workflow_variables.go holds them (IMM-3233), each a 422 in its words: a promoted field
+ * (`variable: true`) is not item, item_index or steps, not the name of an input, and not promoted by another step
+ * (bodies included); a yielding step promotes nothing, on create and patch alike. A workflow PATCH adding an input with
+ * a variable's name is a 422. A gate's shown output and a for-each's list path may be a variable's bare name.
  * IMM-3239: `replace_body` on a for_each's patch with a non-null `call_workflow_id` deletes its body (at any depth, with
  * their links) and then makes the rest of the change, all or nothing; the server's 422s without a callee or on another
  * kind. A position is then a place in the list without the body. It needs `expect_body` (422 without), and is a 409
  * with nothing changed when the for_each's direct body steps are not exactly those ids (in any order).
+ * IMM-3243: a step's skill and profile as server/workflow_steps.go takes them (trimmed; a name that is not 1 to 64
+ * lowercase letters, digits and single hyphens is a 422 in its words) and its pod limits as checkResources does, each
+ * a 422 in its words: a quantity above zero, memory at most 8Gi and cpu at most 4; then each field at most the install's
+ * overrideBounds (the larger of the image's value, the driver's default when unset, and the ceiling's), and a request no
+ * more than the step's memory limit or, with none, that bound. `opts.resourceBounds` is the install's `image` and
+ * `ceiling`; both default to unset, a bare install: memory limit at most 2Gi, request at most 512Mi, cpu at most 2.
+ * Only a prompt step has any. A step with both a skill and a profile saves, as on the server: it is its run that fails.
+ * IMM-3246: a workflow PATCH's `outputs` as server/workflow_outputs.go cleanWorkflowOutputs checks them, in its words,
+ * each a 422 with nothing changed: the whole new list (omitted keeps, null is a 422, [] clears), at most 20, a name of
+ * an input's form, unique, a label of 1 to 100 characters once trimmed, a description of at most 500, no NUL, and a
+ * source that exists among the top-level steps (IMM-3240: never a body step), as outputSource reads it: a step's answer
+ * (text), a prompt or approval step's declared field, a for-each's counts (number), or an output the called workflow
+ * declares (`opts.calleeOutputs`, by workflow id); a sent type must be the source's. The stored type is the source's.
+ * The links list carries `missing_output_source` for a stored output whose source is gone or has changed type.
+ * `exportYaml` answers as the export route does: the stored workflow under `<slug>.yaml` (stepSlugOf, `workflow` when
+ * empty), a 404 for another workflow; the file is JSON, which is YAML, and exports are in `calls` as ['export', id].
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
 	initialLinks: WorkflowStepLink[] = [],
 	initialGroups: WorkflowGroup[] = [],
-	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean } = {}
+	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean; resourceBounds?: { image?: ResourceLimits; ceiling?: ResourceLimits }; calleeOutputs?: Record<string, WorkflowDeclaredOutput[]> } = {}
 ) {
 	let workflow = opts.workflow ? clone(opts.workflow) : null;
 	/** IMM-3242: whether the caller holds PermissionRules: Create, which a start in accept_edits or auto needs. */
@@ -185,6 +206,22 @@ export function workflowStepsServer(
 		renumber(ordered());
 	}
 
+	/** IMM-3234: the server's checkStepVariables, for step `id` about to have `fields` and `yields`. */
+	function checkVariables(id: string, fields: OutputField[], yields: boolean) {
+		const names = fields.filter((f) => f.variable).map((f) => f.name);
+		for (const n of names) {
+			if (yields) throw refuse(`output field "${n}" cannot be a variable: a step that yields cannot promote its output fields (turn yield off, or the variable)`);
+			if (RESERVED_VARIABLES.includes(n)) throw refuse(`output field "${n}" cannot be a variable: item, item_index and steps are reserved names`);
+		}
+		const inputs = new Set((workflow?.inputs ?? []).map((i) => i.name));
+		const other = new Map<string, string>();
+		for (const s of steps.values()) if (s.id !== id) for (const f of s.output_fields ?? []) if (f.variable) other.set(f.name, s.name);
+		for (const n of names) {
+			if (inputs.has(n)) throw refuse(`output field "${n}" cannot be a variable: the workflow has an input named "${n}"`);
+			if (other.has(n)) throw refuse(`output field "${n}" cannot be a variable: step "${other.get(n)}" already promotes a variable named "${n}"`);
+		}
+	}
+
 	function settle(cur: WorkflowStep, body: Body, creating = false): WorkflowStep {
 		const before = (cur.answers ?? []).map((a) => a.id);
 		let answers = cur.answers ?? [];
@@ -231,12 +268,14 @@ export function workflowStepsServer(
 			next.name = name;
 		}
 		if (body.prompt !== undefined) next.prompt = body.prompt ?? '';
-		// IMM-3201: settings the new editor does not show, kept as sent, so a re-created step can be checked for them.
-		if (body.skill !== undefined) next.skill = body.skill ?? '';
-		if (body.profile !== undefined) next.profile = body.profile ?? '';
-		if (body.memory_limit !== undefined) next.memory_limit = body.memory_limit ?? '';
-		if (body.memory_request !== undefined) next.memory_request = body.memory_request ?? '';
-		if (body.cpu_limit !== undefined) next.cpu_limit = body.cpu_limit ?? '';
+		// IMM-3243: skill, profile and pod limits as the server's cleanStepSkill, cleanStepProfile and checkResources
+		// take them: trimmed, null or empty clears, a bad name or quantity a 422 in its words.
+		if (body.skill !== undefined) next.skill = cleanStepName(body.skill ?? '', 'skill must be a skill name: 1 to 64 lowercase letters, digits and single hyphens, or empty for none', refuse);
+		if (body.profile !== undefined) next.profile = cleanStepName(body.profile ?? '', 'profile must be a profile name: 1 to 64 lowercase letters, digits and single hyphens, or empty for the project default', refuse);
+		if (body.memory_limit !== undefined) next.memory_limit = (body.memory_limit ?? '').trim();
+		if (body.memory_request !== undefined) next.memory_request = (body.memory_request ?? '').trim();
+		if (body.cpu_limit !== undefined) next.cpu_limit = (body.cpu_limit ?? '').trim();
+		if (body.memory_limit !== undefined || body.memory_request !== undefined || body.cpu_limit !== undefined) checkResources(next, refuse, overrideBounds(opts.resourceBounds?.ceiling, opts.resourceBounds?.image));
 		// IMM-3230: null is a 422 on a patch only; a create reads it as none, as the server's does.
 		if (body.show_outputs !== undefined) next.show_outputs = cleanShowOutputs(body.show_outputs ?? (creating ? [] : null), refuse);
 		// IMM-3191: the fields of sub_workflow and for_each steps.
@@ -304,6 +343,7 @@ export function workflowStepsServer(
 		if ((body.yield as boolean | null | undefined) === null) throw refuse('yield may be left out but not null');
 		const yields = body.yield ?? cur.yield ?? false;
 		checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null, yields);
+		checkVariables(id, step.output_fields ?? [], yields);
 		step.parent_step_id = parent;
 		step.yield = yields;
 		steps.set(id, step);
@@ -351,6 +391,7 @@ export function workflowStepsServer(
 			if (parent !== null || yields) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null, yields);
 			step.parent_step_id = parent;
 			step.yield = yields;
+			checkVariables(step.id, step.output_fields ?? [], yields);
 			steps.set(step.id, step);
 			return clone(step);
 		},
@@ -445,7 +486,7 @@ export function workflowStepsServer(
 
 	const linksApi = {
 		async list() {
-			const warnings = [...reachWarnings(), ...joinWithoutSplit()];
+			const warnings = [...reachWarnings(), ...joinWithoutSplit(), ...outputWarnings()];
 			return { links: clone(links), validation: { ok: warnings.length === 0, warnings } };
 		},
 		async set(from: string, answer: string | null, to: string | null, add = false) {
@@ -524,18 +565,105 @@ export function workflowStepsServer(
 		});
 	}
 
+	/** IMM-3246: the server's outputSource, over the top-level steps only (IMM-3240). */
+	function outputSource(from: string): { type: string; problem: string } {
+		const fail = (problem: string) => ({ type: '', problem });
+		const m = /^steps\.([a-z0-9_]+)\.(.+)$/.exec(from);
+		if (from.length > 500) return fail('from is too long');
+		if (!m) return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
+		const found = ordered().filter((s) => parentOf(s) === null && slugOfName(s.name) === m[1]);
+		// IMM-3240: in the server's words, a body step is named as such.
+		const inBody = ordered().filter((s) => parentOf(s) !== null && slugOfName(s.name) === m[1]).at(-1);
+		if (found.length === 0 && inBody) return fail(`step "${inBody.name}" is inside a for-each body, so it cannot be a workflow output: choose a top-level step, such as the for-each`);
+		if (found.length === 0) return fail(`the workflow has no step "${m[1]}"`);
+		if (found.length > 1) return fail(`more than one step is called "${found[0].name}", so it cannot be chosen: rename one`);
+		const s = found[0];
+		const path = m[2].split('.');
+		if (path.length === 1 && path[0] === 'answer') return { type: 'text', problem: '' };
+		if (path.length !== 2 || path[0] !== 'output') return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
+		const field = path[1];
+		switch (s.kind) {
+			case 'sub_workflow': {
+				if (!s.call_workflow_id) return fail(`step "${s.name}" has no workflow to call`);
+				const o = (opts.calleeOutputs?.[s.call_workflow_id] ?? []).find((x) => x.name === field);
+				return o ? { type: o.type, problem: '' } : fail(`the workflow step "${s.name}" calls does not declare an output "${field}"`);
+			}
+			case 'for_each':
+				return ['count', 'finished', 'failed', 'skipped'].includes(field) ? { type: 'number', problem: '' } : fail('a for-each step offers the counts count, finished, failed and skipped');
+			case 'join':
+				return fail('a join has no fields to choose');
+			default: {
+				const fields = s.output_fields ?? [];
+				if (fields.length === 0) return fail(`step "${s.name}" does not declare output fields: declare "${field}" on it first`);
+				const f = fields.find((x) => x.name === field);
+				return f ? { type: f.type, problem: '' } : fail(`step "${s.name}" does not declare a field "${field}"`);
+			}
+		}
+	}
+
+	/** IMM-3246: the server's cleanWorkflowOutputs. */
+	function cleanOutputs(list: WorkflowDeclaredOutputIn[]): WorkflowDeclaredOutput[] {
+		if (list.length > 20) throw refuse('a workflow declares at most 20 outputs');
+		const seen = new Set<string>();
+		return list.map((x, i) => {
+			const where = `outputs[${i}]: `;
+			const label = x.label.trim();
+			const description = (x.description ?? '').trim();
+			if ([x.name, x.label, x.description ?? '', x.from].some((v) => v.includes('\u0000'))) throw refuse(where + 'must not contain a NUL character');
+			if (x.name.length > 40 || !INPUT_NAME.test(x.name)) throw refuse(where + 'name must be a lowercase letter then lowercase letters, digits or underscores, at most 40 characters');
+			if (seen.has(x.name)) throw refuse(where + `name "${x.name}" is declared twice`);
+			if (Array.from(label).length < 1 || Array.from(label).length > 100) throw refuse(where + 'label must be 1 to 100 characters');
+			if (Array.from(description).length > 500) throw refuse(where + 'description must be at most 500 characters');
+			seen.add(x.name);
+			const { type, problem } = outputSource(x.from);
+			if (problem) throw refuse(where + problem);
+			if (x.type && x.type !== type) throw refuse(where + `type mismatch: "${x.from}" is ${TYPE_NAME[type] ?? type}, not "${x.type}"`);
+			return { name: x.name, label, description, from: x.from, type } as WorkflowDeclaredOutput;
+		});
+	}
+
+	/** IMM-3246: the server's outputWarnings, for the stored outputs. */
+	function outputWarnings() {
+		return (workflow?.outputs ?? []).flatMap((o) => {
+			const { type, problem } = outputSource(o.from);
+			if (problem) return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" is taken from "${o.from}", which is gone (${problem}): choose its source again` }];
+			if (type !== o.type)
+				return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" was ${TYPE_NAME[o.type] ?? o.type} and its source "${o.from}" is now ${TYPE_NAME[type] ?? type}: save the outputs again` }];
+			return [];
+		});
+	}
+
 	const workflowApi = {
 		async get(id: string) {
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
 			return clone(workflow);
 		},
-		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null }) {
+		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null; outputs?: WorkflowDeclaredOutputIn[] | null }) {
 			write(['workflow', body]);
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'PATCH');
 			if (body.inputs === null) throw refuse('inputs may be left out but not null');
-			const next = { ...workflow, ...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}) };
+			if (body.outputs === null) throw refuse('outputs may be left out but not null');
+			const next = {
+				...workflow,
+				...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}),
+				...(body.outputs !== undefined ? { outputs: cleanOutputs(body.outputs) } : {})
+			};
+			// IMM-3234: the server's checkInputVariables, under the workflow's lock.
+			for (const i of next.inputs ?? []) {
+				const owner = [...steps.values()].find((s) => (s.output_fields ?? []).some((f) => f.variable && f.name === i.name));
+				if (owner) throw refuse(`input "${i.name}" has the name of a variable that step "${owner.name}" promotes: rename one of them`);
+			}
 			workflow = next;
 			return clone(next);
+		},
+		/** IMM-3246: as GET .../export: the stored workflow, its steps and links, under the server's filename. */
+		async exportYaml(id: string) {
+			calls.push(['export', id]);
+			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
+			let slug = slugOfName(workflow.name);
+			if (slug.length > 100) slug = slug.slice(0, 100).replace(/^_+|_+$/g, '');
+			const doc = { version: 1, name: workflow.name, description: workflow.description ?? '', inputs: workflow.inputs ?? [], outputs: workflow.outputs ?? [], steps: ordered(), links };
+			return { filename: `${slug || 'workflow'}.yaml`, file: new Blob([JSON.stringify(doc, null, 2)], { type: 'application/yaml' }) };
 		}
 	} as unknown as WorkflowsRegistry;
 
@@ -689,6 +817,10 @@ export function workflowStepsServer(
 }
 
 const INPUT_NAME = /^[a-z][a-z0-9_]*$/;
+/** IMM-3246: the server's stepSlugOf: lowercase, each run of other characters is "_", trimmed. */
+const slugOfName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+/** IMM-3246: the server's typeName, for a type mismatch. */
+const TYPE_NAME: Record<string, string> = { text: 'text', number: 'a number', yes_no: 'yes or no (true or false)', text_list: 'a list of text', object_list: 'a list of objects' };
 const PATH_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const PATH_INDEX = /^[0-9]+$/;
 const STEP_SLUG = /^[a-z0-9_]+$/;
@@ -767,6 +899,8 @@ function cleanListPath(raw: string, refuse: (d: string) => ApiError): string {
 	const p = raw.trim();
 	if (Array.from(p).length > 500 || p.includes('\u0000')) throw refuse('list_path');
 	if (p === '') return '';
+	// IMM-3234: a variable's bare name.
+	if (isVariableName(p)) return p;
 	if (!p.startsWith('steps.') || !expressionOk(p)) throw refuse('list_path: the list path must look like steps.<step>.output.<field>, without braces');
 	return p;
 }
@@ -776,6 +910,12 @@ function checkKindFields(s: WorkflowStep, refuse: (d: string) => ApiError): void
 	const kind = s.kind ?? 'prompt';
 	const bad = (what: string) => refuse(`a ${kind} step has no ${what}`);
 	if (kind !== 'prompt' && kind !== 'approval' && (s.prompt ?? '') !== '') throw bad('prompt');
+	// IMM-3243: only a prompt step has a skill, a profile or pod limits.
+	if (kind !== 'prompt') {
+		if (s.skill) throw bad('skill');
+		if (s.profile) throw bad('profile');
+		if (s.memory_limit || s.memory_request || s.cpu_limit) throw bad('pod limits');
+	}
 	if ((kind === 'join' || kind === 'for_each') && (s.answers ?? []).length > 0) throw refuse(`a ${kind} step has no answers: it has only the implicit Any output`);
 	if (kind !== 'sub_workflow' && kind !== 'for_each') {
 		if (s.call_workflow_id) throw bad('called workflow');
@@ -801,6 +941,41 @@ function checkKindFields(s: WorkflowStep, refuse: (d: string) => ApiError): void
 	}
 }
 
+/** IMM-3243: the server's cleanStepSkill and cleanStepProfile: trimmed, empty or skills.ValidateName, else `rule` as a 422. */
+function cleanStepName(raw: string, rule: string, refuse: (d: string) => ApiError): string {
+	const v = raw.trim();
+	if (v !== '' && (v.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(v))) throw refuse(rule);
+	return v;
+}
+
+/**
+ * IMM-3243: the server's checkResources. First cleanResources (runtime.Resources.Check against the hard maximums): each
+ * quantity above zero, memory at most 8Gi, cpu at most 4, and the request no more than the limit (8Gi when unset). Then,
+ * when any field is set, each field at most `max` (overrideBounds) and the request no more than the step's limit or,
+ * with none, `max`'s memory limit.
+ */
+function checkResources(s: WorkflowStep, refuse: (d: string) => ApiError, max: ResourceLimits): void {
+	const bad = (why: string) => refuse(`the step's resources are invalid: ${why}`);
+	const quantity = (name: string, v: string, hard: string) => {
+		const q = parseQuantity(v);
+		if (q === null) throw bad(`${name} "${v}" is not a Kubernetes quantity (for example 4Gi or 1500m)`);
+		if (q <= 0) throw bad(`${name} "${v}" must be more than zero`);
+		if (q > parseQuantity(hard)!) throw bad(`${name} "${v}" is over the most a harness may have, ${hard}`);
+		return q;
+	};
+	const limit = s.memory_limit ? quantity('memory limit', s.memory_limit, '8Gi') : parseQuantity('8Gi')!;
+	if (s.memory_request && quantity('memory request', s.memory_request, '8Gi') > limit) throw bad(`memory request "${s.memory_request}" is over the memory limit ${s.memory_limit || '8Gi'}`);
+	if (s.cpu_limit) quantity('cpu limit', s.cpu_limit, '4');
+	if (!s.memory_limit && !s.memory_request && !s.cpu_limit) return;
+	for (const [name, v, bound] of [['memory limit', s.memory_limit, max.memory_limit], ['memory request', s.memory_request, max.memory_request], ['cpu limit', s.cpu_limit, max.cpu_limit]] as const) {
+		if (v && parseQuantity(v)! > parseQuantity(bound)!) {
+			throw refuse(`the step's ${name} "${v}" is over the most a profile or step may ask for on this install, ${bound}. A global Admin can raise it in Settings > Images (Profile and step resource ceiling)`);
+		}
+	}
+	const own = s.memory_limit || max.memory_limit;
+	if (s.memory_request && parseQuantity(s.memory_request)! > parseQuantity(own)!) throw refuse(`the step's memory request "${s.memory_request}" is over the memory limit ${own}`);
+}
+
 /** IMM-3230: the server's cleanShowOutputs: not null, at most 10 trimmed paths, each steps.<step>.output or a field of it, none twice. */
 function cleanShowOutputs(raw: string[] | null, refuse: (d: string) => ApiError): string[] {
 	if (raw === null) throw refuse('show_outputs may be left out but not null');
@@ -810,12 +985,23 @@ function cleanShowOutputs(raw: string[] | null, refuse: (d: string) => ApiError)
 		const p = r.trim();
 		if (p.includes('\u0000') || Array.from(p).length > 500) throw refuse('show_outputs: a path');
 		if (out.includes(p)) throw refuse(`show_outputs: "${p}" is listed twice`);
+		// IMM-3234: a variable's bare name.
+		if (isVariableName(p)) {
+			out.push(p);
+			continue;
+		}
 		const m = /^steps\.[a-z0-9_]+\.(.+)$/.exec(p);
 		if (!m || !pathOk(m[1]) || m[1].split('.')[0] !== 'output') throw refuse(`show_outputs: "${p}" must be steps.<step>.output or a field of it`);
 		out.push(p);
 	}
 	return out;
 }
+
+/** IMM-3234: the server's reservedVariableNames. */
+const RESERVED_VARIABLES = ['item', 'item_index', 'steps'];
+
+/** IMM-3234: the server's variableNameRef: an input-style name that is not reserved. */
+const isVariableName = (p: string) => p.length <= 40 && /^[a-z][a-z0-9_]*$/.test(p) && !RESERVED_VARIABLES.includes(p);
 
 /** A join's fan-in rules (IMM-3193, server joinRules). */
 const JOIN_RULES = ['all_succeed', 'all_finish', 'first'];

@@ -7,9 +7,12 @@
 	import OwnThen from './OwnThen.svelte';
 	import YieldMark from './YieldMark.svelte';
 	import YieldToggle from './YieldToggle.svelte';
+	import StepSettingsPanel from './StepSettings.svelte';
+	import { settingsSummary } from './settings';
 	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { fieldNames, PROMOTE_YIELD_HINT, renamedName, YIELD_PROMOTE_HINT } from './variables';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
 	import { classify, parsePrompt, PROMPT_HELP, replaceToken, slugName, type PlaceholderKind, type PromptHelp } from './prompts';
@@ -48,6 +51,9 @@
 	 * message, picked from the values the step can see or typed, with add and remove. Below the card, the values the
 	 * person fills in (shared by every answer, none called comment) and its answers, as outcomes, Approve and Request
 	 * changes to start; the last answer can't be removed.
+	 *
+	 * IMM-3243: a prompt step's menu has Settings, opening its skill, profile and pod limits inline under the prompt
+	 * (StepSettings). While closed, a line under the prompt sums up those set ("skill: review · 2 CPU"), and opens them.
 	 */
 	let {
 		step,
@@ -280,7 +286,9 @@
 	// IMM-3200: what the prompt may use, from the page; with none (a card on its own), nothing is known.
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
 	const values = $derived(help ? help.values(step.id) : []);
-	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), values });
+	// IMM-3234: every variable's name, so one this step can't read is flagged rather than taken for a new input.
+	const allVariables = $derived(help?.variableNames?.() ?? new Set<string>());
+	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), values, variables: allVariables });
 
 	/** The prompt as text and chips; a valid name no input declares is red too (see `undeclared`). */
 	const parts = $derived(
@@ -290,15 +298,29 @@
 			return { ...p, kind: kind === 'new' ? ('unknown' as const) : kind };
 		})
 	);
-	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	const CHIP: Record<PlaceholderKind, string> = { input: 'input', step: 'value', variable: 'variable', new: 'bad', unknown: 'bad', invalid: 'bad' };
+	/** IMM-3234: a variable chip's tooltip: which step's output it is. */
+	const variableTitle = (token: string) => `Variable ${token}: ${values.find((v) => v.source === 'variable' && v.path === token)?.label ?? 'an earlier step’s output'}`;
 	/** IMM-3226: what a for-each's item token is: the item, a field of it, or its place in the list. */
 	const itemTitle = (token: string) =>
 		token === 'item_index' ? 'The place of the item in the for-each’s list, from 0' : token === 'item' ? 'The for-each’s item this run is for' : token.startsWith('item.') ? `${token.slice(5)} of the for-each’s item` : null;
 	const chipTitle = (kind: PlaceholderKind, token: string) =>
-		kind === 'input' ? `Input ${token}` : kind === 'step' ? (itemTitle(token) ?? `A value of an earlier step`) : kind === 'invalid' ? 'Not an input name' : token.startsWith('steps.') ? 'No earlier step has this value' : `No input is called ${token}`;
-	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). */
+		kind === 'input'
+			? `Input ${token}`
+			: kind === 'variable'
+				? variableTitle(token)
+				: kind === 'step'
+					? (itemTitle(token) ?? `A value of an earlier step`)
+					: kind === 'invalid'
+						? 'Not an input name'
+						: token.startsWith('steps.')
+							? 'No earlier step has this value'
+							: allVariables.has(token)
+								? `Variable ${token} is set by a step that does not run before this one`
+								: `No input is called ${token}`;
+	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). IMM-3234: and a variable chip's, so it is not told apart by colour alone. */
 	const chipReason = (kind: PlaceholderKind, token: string) =>
-		kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : '(not an input)') : '';
+		kind === 'variable' ? '(variable)' : kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : allVariables.has(token) ? '(a variable this step can’t read)' : '(not an input)') : '';
 	/** Each invalid token once, with the name it can become. */
 	const fixes = $derived([...new Map(parts.flatMap((p) => ('raw' in p && p.kind === 'invalid' && slugName(p.token) !== '' ? [[p.token, slugName(p.token)] as const] : []))).entries()]);
 	/**
@@ -306,7 +328,7 @@
 	 * change, not on an unrelated commit: so it stays undeclared when there was no room (the 20-input cap), or when
 	 * its input was since removed, until this prompt is next changed.
 	 */
-	const undeclared = $derived([...new Set(parts.flatMap((p) => ('raw' in p && p.kind === 'unknown' && !p.token.startsWith('steps.') ? [p.token] : [])))]);
+	const undeclared = $derived([...new Set(parts.flatMap((p) => ('raw' in p && p.kind === 'unknown' && !p.token.startsWith('steps.') && !allVariables.has(p.token) ? [p.token] : [])))]);
 
 	/** The one-tap fix: the token becomes the name everywhere in the prompt, which is then committed. */
 	function fix(token: string, name: string) {
@@ -367,10 +389,32 @@
 	 * IMM-3230: a gate's output has the person's comment already, so no field may be saved under that name. A saved
 	 * field keeps the name it was saved under whatever its label, so that name is checked, not the label's.
 	 */
-	const reserved = (label: string, id: string) =>
-		(help?.savedName?.(id) ?? previewNames([{ key: 0, name: '', saved: false, label, type: 'text', description: '' }])[0]) === GATE_COMMENT
-			? 'An approval already keeps the person’s comment: name this field something else.'
-			: '';
+	const reserved = (label: string, id: string) => {
+		const field = fieldsOf(step).find((f) => f.id === id);
+		// IMM-3234: a variable takes the name of its new label (settleVariables); a pinned name is the one it saves under.
+		const renamed = field?.variable && field.label.trim() !== label.trim();
+		const name = renamed ? renamedName(step, id, label, savedName) : (field?.name ?? help?.savedName?.(id) ?? previewNames([{ key: 0, name: '', saved: false, label, type: 'text', description: '' }])[0]);
+		if (gate && name === GATE_COMMENT) return 'An approval already keeps the person’s comment: name this field something else.';
+		// IMM-3234: renaming a variable is checked as promoting it under the new name, in the server's words.
+		return renamed ? (help?.variableProblem?.(step.id, name) ?? '') : '';
+	};
+
+	/** IMM-3234: the name a field saves under, so the variable it would be. */
+	const savedName = (id: string) => help?.savedName?.(id);
+	/**
+	 * IMM-3234: the promote toggle on each field: its name, why it may not be a variable ('' when it may, in the server's
+	 * words), and on a yielding step why none may. Unset on a card on its own (no page to check against).
+	 */
+	const variables = $derived(
+		help?.variableProblem
+			? {
+					name: (id: string) => fieldNames(step, savedName).get(id) ?? '',
+					problem: (id: string) => help.variableProblem!(step.id, fieldNames(step, savedName).get(id) ?? ''),
+					blocked: step.yield ? PROMOTE_YIELD_HINT : '',
+					saved: (id: string) => savedName(id) !== undefined
+				}
+			: undefined
+	);
 
 	/** Add a field (to the last outcome, or the implicit one) and start naming it. */
 	function addField() {
@@ -392,6 +436,25 @@
 		else onchange({ outcomes: withOutcome([]) }, 'add');
 	}
 
+	// IMM-3243: the Settings panel, open under the prompt; a prompt step's only.
+	let settingsOpen = $state(false);
+	const summary = $derived(gate ? '' : settingsSummary(step.settings));
+	let settingsToggle: HTMLButtonElement | undefined = $state();
+
+	async function openSettings() {
+		menuOpen = false;
+		settingsOpen = true;
+		await tick();
+		root?.querySelector<HTMLElement>('[data-testid="step-settings"] select, [data-testid="step-settings"] input')?.focus();
+	}
+
+	async function closeSettings() {
+		settingsOpen = false;
+		await tick();
+		// Back to the summary, or to the menu button when nothing is set.
+		(settingsToggle ?? root?.querySelector<HTMLElement>('[aria-haspopup="menu"]'))?.focus();
+	}
+
 	/** IMM-3194: wrap the step in a Repeat. */
 	function repeat() {
 		menuOpen = false;
@@ -405,7 +468,8 @@
 
 	// IMM-3230: a gate's shown outputs: the step's earlier outputs to pick from, or a path typed and checked as the server would.
 	const shown = $derived(step.showOutputs ?? []);
-	const outputChoices = $derived(values.filter((v) => v.source === 'step' && /^steps\.[^.]+\.output(\.|$)/.test(v.path) && !shown.includes(v.path)));
+	// IMM-3234: and the variables the step can read, shown by their bare name.
+	const outputChoices = $derived(values.filter((v) => ((v.source === 'step' && /^steps\.[^.]+\.output(\.|$)/.test(v.path)) || v.source === 'variable') && !shown.includes(v.path)));
 	let addingShown = $state(false);
 	let shownDraft = $state('');
 	let shownError = $state('');
@@ -507,7 +571,7 @@
 		{/if}
 		{#if onyield}
 			<!-- IMM-3228: in a for-each body, whether its output joins the for-each's yields. -->
-			<YieldToggle on={step.yield === true} name={step.title || UNTITLED} ontoggle={onyield} />
+			<YieldToggle on={step.yield === true} name={step.title || UNTITLED} ontoggle={onyield} blocked={!step.yield && promotes(step) ? YIELD_PROMOTE_HINT : ''} />
 		{/if}
 		<div class="menu-wrap">
 			<button type="button" class="icon" onpointerdown={keepFocus} aria-label="More actions for {step.title}" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
@@ -525,6 +589,7 @@
 					{:else}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={openSettings}>Settings</button>
 					{/if}
 					{#if onrepeat}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
@@ -611,6 +676,14 @@
 	{/if}
 	{/if}
 
+	{#if !gate && settingsOpen && !readonly}
+		<StepSettingsPanel id={step.id} settings={step.settings} stepTitle={step.title || UNTITLED} onchange={(settings) => onchange({ settings })} onclose={closeSettings} />
+	{:else if summary && readonly}
+		<p class="settings-summary text" data-testid="settings-summary">{summary}</p>
+	{:else if summary}
+		<button bind:this={settingsToggle} type="button" class="settings-summary" data-testid="settings-summary" onpointerdown={keepFocus} aria-label="Settings of {step.title || UNTITLED}: {summary}" onclick={openSettings}>{summary}</button>
+	{/if}
+
 	{#if gate && (shown.length > 0 || addingShown)}
 		<!-- IMM-3230: the earlier outputs the person sees beside the message. -->
 		<div class="shown" role="group" aria-label="Outputs to show" data-testid="gate-shown">
@@ -662,7 +735,7 @@
 {#if gate}
 	<!-- IMM-3230: a gate's shared fields, then its answers as its exits. -->
 	{#if gateFieldOutcomes.length > 0}
-		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
+		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} {variables} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
 	{/if}
 	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
 	{#if !repeats && !thens?.length}
@@ -670,7 +743,7 @@
 		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
 	{/if}
 {:else if hasOutputs}
-	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
+	<Outcomes bind:this={outputs} {readonly} {reserved} {variables} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
 {/if}
 {#if !gate && ownThens && ownThens.length > 0}
 	<!-- IMM-3237: where the step's Any output goes, whatever its named outcomes: Any, a missing or unknown answer, or a step with none. -->
@@ -741,6 +814,42 @@
 		padding: 0.125rem 0.5rem 0;
 		color: var(--ink-dim);
 		font-size: var(--text-s);
+	}
+
+	/* IMM-3243: the settings that are set, under the prompt; it opens them. */
+	.settings-summary {
+		justify-self: start;
+		max-width: 100%;
+		margin: 0;
+		padding: 0.125rem 0.375rem;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink-dim);
+		font: inherit;
+		font-size: var(--text-s);
+		text-align: left;
+		overflow-wrap: anywhere;
+	}
+
+	button.settings-summary {
+		cursor: pointer;
+	}
+
+	button.settings-summary:hover,
+	button.settings-summary:focus-visible {
+		background: var(--hover);
+	}
+
+	/* IMM-3243: the summary, and the menu's items (Settings among them), take a 44px floor on a touch screen. */
+	@media (pointer: coarse) {
+		.settings-summary {
+			min-height: var(--touch, 44px);
+		}
+
+		.menu-item {
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	/* IMM-3228: the yield mark of a prompt step, above its title. */
@@ -1097,6 +1206,15 @@
 	.chip.value {
 		background: color-mix(in srgb, var(--wf-step, var(--tone-blue)) 14%, transparent);
 		color: var(--wf-step, var(--tone-blue));
+	}
+
+	/* IMM-3234: a workflow variable: indigo, so it reads apart from an input (green) and a step's value (blue), and a
+	   dotted underline, so it does not rely on colour alone. */
+	.chip.variable {
+		text-decoration: underline dotted;
+		text-underline-offset: 0.2em;
+		background: color-mix(in srgb, var(--wf-variable) 14%, transparent);
+		color: var(--wf-variable);
 	}
 
 	.chip.bad {

@@ -25,6 +25,11 @@
 	 * IMM-3237: with `thens`, each named outcome (or answer) has a minimal "then" select: Next, End, or a row entry of
 	 * the step's scope to go to or loop back to. IMM-3238: a ThenControl, a dim "Then: Next" link until a target is
 	 * picked, then a chip of it; `stepId` keys its route, so FlowGraph can draw its branch from the row.
+	 *
+	 * IMM-3234: with `variables`, each field's toolbar has Make variable, a toggle that promotes the field to a workflow
+	 * variable later steps read as `{{name}}`. A promoted field shows its `{{name}}` beside its type. The toggle is
+	 * disabled on a yielding step, saying why; a name the server would refuse (an input's, another step's variable,
+	 * a reserved one) is refused in place, in its words.
 	 */
 	let {
 		stepTitle,
@@ -37,7 +42,8 @@
 		keepOne = true,
 		thens,
 		onthen,
-		stepId
+		stepId,
+		variables
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
@@ -59,7 +65,15 @@
 		onthen?: (outcomeId: string, then: Then) => void;
 		/** IMM-3238: the step's id, which keys each outcome's route (branches.ts routeKey). */
 		stepId?: string;
+		/**
+		 * IMM-3234: the promote toggle: each field's name, why it may not be a variable ('' when it may), why none of
+		 * the step's may ('' unless it yields), and whether a field has been saved. No toggle when unset.
+		 */
+		variables?: { name: (fieldId: string) => string; problem: (fieldId: string) => string; blocked: string; saved?: (fieldId: string) => boolean };
 	} = $props();
+
+	/** IMM-3234: a promotion just refused, with the server's words, shown under its field until the next edit. */
+	let varRefused: { id: string; text: string } | null = $state(null);
 
 	/** IMM-3230: what an outcome is called here. */
 	const noun = $derived(mode === 'answers' ? 'answer' : 'outcome');
@@ -143,6 +157,7 @@
 
 	async function edit(kind: Editing['kind'], id: string, label: string) {
 		if (readonly) return;
+		varRefused = null;
 		// IMM-3201: a name being edited elsewhere in the outputs is finished first, not left behind half done.
 		if (editing && !isEditing(kind, id)) commit(true);
 		draft = label;
@@ -253,6 +268,31 @@
 		else if (fields.length === 1 && fields[0].label === '') edit('field', fields[0].id, '');
 	});
 
+	/** IMM-3234: promotes a field to a variable, or stops; a promotion the server would refuse is refused here, saying why. */
+	function toggleVariable(id: string) {
+		const base = editing && editing.id !== id ? commit(true) : outcomes;
+		const f = findField(id, base);
+		if (!f || !variables) return;
+		if (!f.variable) {
+			if (variables.blocked) return;
+			const why = variables.problem(id);
+			if (why) {
+				varRefused = { id, text: why };
+				return;
+			}
+		}
+		varRefused = null;
+		change(mapFields((fs) => fs.map((x) => (x.id !== id ? x : x.variable ? withoutVariable(x) : { ...x, variable: true })), base));
+	}
+
+	/** IMM-3234: a field no longer a variable; one never saved drops its pinned name too, so it follows its label again. */
+	const withoutVariable = (f: OutputFieldDraft): OutputFieldDraft => {
+		const { variable: _variable, ...rest } = f;
+		if (variables?.saved?.(f.id)) return rest;
+		const { name: _name, ...unpinned } = rest;
+		return unpinned;
+	};
+
 	function retype(id: string, type: OutputType) {
 		// IMM-3201: retyping the field being named is part of its add; retyping another finishes that name first.
 		const base = editing && editing.id !== id ? commit(true) : outcomes;
@@ -310,6 +350,12 @@
 							{/if}
 							<span class="sep" aria-hidden="true">·</span>
 							<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
+							{#if f.variable && variables}
+								<!-- IMM-3234: a promoted field reads as the variable later steps use. -->
+								{@const vname = variables.name(f.id)}
+								<span class="var-mark" data-testid="variable-mark" title="Variable: later steps read it as {`{{${vname}}}`}">{`{{${vname}}}`}</span>
+							{/if}
+							{#if varRefused?.id === f.id}<span class="refused" role="alert">{varRefused.text}</span>{/if}
 							{#if !readonly}
 								<div class="tools" role="toolbar" aria-label="Field {nameOf(f)}">
 									{#each OUTPUT_TYPES as t (t.value)}
@@ -318,6 +364,19 @@
 									<!-- IMM-3191: a named outcome's list is missing when another outcome is chosen, so no for-each over it. -->
 									{#if f.type === 'list' && o.label === null && onforeach}
 										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
+									{/if}
+									{#if variables}
+										<!-- IMM-3234: promote to a workflow variable; disabled on a yielding step, saying why. -->
+										{@const off = !f.variable && variables.blocked !== ''}
+										<button
+											type="button"
+											class="tool variable"
+											onpointerdown={keepFocus}
+											aria-pressed={f.variable === true}
+											aria-disabled={off || undefined}
+											aria-label="Make {nameOf(f)} a variable"
+											title={off ? variables.blocked : f.variable ? 'A variable: later steps read it by its name. Press to stop.' : 'Make a variable: later steps read it as {{name}}'}
+											onclick={() => !off && toggleVariable(f.id)}>Make variable</button>
 									{/if}
 									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => remove('field', f.id)}>
 										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
@@ -559,6 +618,31 @@
 		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 18%, transparent);
 		color: var(--wf-output, var(--tone-amber));
 		font-weight: var(--font-semibold);
+	}
+
+	/* IMM-3234: a promoted field's {{name}}, and its toggle, in the variable colour. */
+	.var-mark {
+		color: var(--wf-variable);
+		font-family: var(--font-mono);
+		font-size: 0.85em;
+		white-space: nowrap;
+	}
+
+	.tool.variable[aria-pressed='true'] {
+		background: color-mix(in srgb, var(--wf-variable) 18%, transparent);
+		color: var(--wf-variable);
+	}
+
+	.tool.variable[aria-disabled='true'] {
+		color: var(--ink-dim);
+		cursor: not-allowed;
+	}
+
+	@media (pointer: coarse) {
+		.tool.variable {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	.tool.foreach {

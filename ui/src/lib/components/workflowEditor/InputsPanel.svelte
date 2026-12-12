@@ -1,4 +1,33 @@
 <script lang="ts" module>
+	import type { GraphWarning } from '$lib/api/workflowLinks';
+	import type { ValueOption } from '$lib/workflowValues';
+	import type { OutputDraft } from './outputs';
+
+	/** IMM-3234: one workflow variable as the panel lists it. */
+	export interface VariableRow {
+		name: string;
+		/** The promoting step's editor id, and its title. */
+		stepId: string;
+		/** IMM-3234: the promoted field's editor id, which keys the row (a name may clash while being edited). */
+		fieldId: string;
+		step: string;
+		/** The field's label. */
+		field: string;
+		/** The field's description as the server holds it ('' for none). */
+		description: string;
+		/** The for-each whose body holds the step, or null at the top level. */
+		forEach: string | null;
+	}
+
+	/** IMM-3246: the workflow's declared outputs, listed under the variables (OutputsList). */
+	export interface OutputsHelp {
+		list: OutputDraft[];
+		sources: ValueOption[];
+		problems: (string | null)[];
+		warnings?: GraphWarning[];
+		onchange: (outputs: OutputDraft[]) => void;
+	}
+
 	/** Where the panel's collapsed state is kept, per browser (IMM-3199). IMM-3209: a phone's is not kept, so it never sets the desktop's. */
 	export const COLLAPSED_KEY = 'huddle.workflowEditor.inputsCollapsed';
 
@@ -35,6 +64,9 @@
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import { labelFromName, MAX_INPUT_DESCRIPTION, MAX_INPUTS, nameProblem, newInput, type InputDraft } from './inputs';
 	import { isInputName, slugName } from './prompts';
+	import { inputClashWords } from './variables';
+	import OutputsList from './OutputsList.svelte';
+
 
 	/**
 	 * The workflow's inputs, in the new editor's floating panel (IMM-3199; IMM-3209, owner 2026-12-11). Expanded, each
@@ -50,6 +82,13 @@
 	 * phone (`phone`, IMM-3209, owner 2026-12-11) it starts collapsed to a small pill, "Inputs N" and the toggle with no
 	 * names, so it does not cover the graph; the whole pill expands it, and a phone's choice is not remembered. Read-only
 	 * shows the inputs with nothing to edit.
+	 *
+	 * IMM-3234: under the inputs, a Variables heading lists each workflow variable (a step's output promoted on its
+	 * card): its name in the inputs' monospace, the step and field it comes from (a press finds the step on the graph),
+	 * the field's description and, for a body step, the for-each it belongs to; all read-only. Collapsed, the names
+	 * only, as the inputs; none in a phone's pill. An input may not take a variable's name (the server's words).
+	 *
+	 * IMM-3246: under the variables, the workflow's declared outputs (OutputsList), collapsed and expanded as the inputs.
 	 */
 	let {
 		inputs,
@@ -59,7 +98,10 @@
 		startCollapsed = false,
 		phone = false,
 		placeholders = new Set(),
-		note = ''
+		note = '',
+		variables = [],
+		onlocate,
+		outputs
 	}: {
 		inputs: InputDraft[];
 		/** The input names some step's prompt mentions. */
@@ -78,6 +120,12 @@
 		startCollapsed?: boolean;
 		/** IMM-3209: a phone: starts collapsed to a pill with no names, and the collapsed state is not stored. */
 		phone?: boolean;
+		/** IMM-3234: the workflow's variables, in flow order. */
+		variables?: VariableRow[];
+		/** IMM-3234: a variable's step pressed: show it on the graph. */
+		onlocate?: (stepId: string) => void;
+		/** IMM-3246: the outputs, under the variables; absent, no outputs section. */
+		outputs?: OutputsHelp;
 	} = $props();
 
 	type Part = 'name' | 'description';
@@ -203,6 +251,9 @@
 			// IMM-3209: text that sanitizes to nothing ("日本語", "!!!") is refused as a clash is, not silently dropped.
 			if (name === '' && typed !== '') clash = 'Use letters a to z or digits';
 			else clash = name === '' ? '' : nameProblem(inputs, id, name, cur.name === '' ? undefined : placeholders);
+			// IMM-3234: nor a variable's name, as the server refuses it.
+			const owner = variables.find((v) => v.name === name);
+			if (!clash && owner && name !== cur.name) clash = inputClashWords(name, owner.step);
 			if (clash) {
 				if (leaving) cancel();
 				// The refused name as it would be saved, so what clashes is what is shown.
@@ -327,6 +378,38 @@
 		{/if}
 	{/if}
 	{#if note}<p class="note" role="status" data-testid="inputs-note">{note}</p>{/if}
+	{#if !pill && (variables.length > 0 || !collapsed)}
+		<!-- IMM-3234: the workflow's variables, read-only, under the inputs. -->
+		<section class="variables" aria-labelledby="{uid}-vars" data-testid="variables-list">
+			<h2 id="{uid}-vars" class="vars-head">Variables <span class="count" aria-hidden="true">{variables.length}</span></h2>
+			{#if variables.length === 0}
+				<p class="empty">No variables. Make a step’s output a variable to read it in later steps as {`{{name}}`}.</p>
+			{:else if collapsed}
+				<ul class="list compact" aria-label="Workflow variables">
+					{#each variables as v (v.fieldId)}
+						<li class="input" data-testid="variable-row"><span class="name input-name var-name text">{v.name}</span></li>
+					{/each}
+				</ul>
+			{:else}
+				<ul class="list" aria-label="Workflow variables">
+					{#each variables as v (v.fieldId)}
+						<li class="input" data-testid="variable-row">
+							<div class="line"><span class="name input-name var-name text">{v.name}</span></div>
+							<button type="button" class="var-source" aria-label="Show step {v.step}, where {v.name} comes from" onclick={() => onlocate?.(v.stepId)}>
+								from {v.step} · {v.field}
+							</button>
+							{#if v.forEach}<p class="mark var-scope">in the body of {v.forEach}</p>{/if}
+							{#if v.description}<p class="description text">{v.description}</p>{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	{/if}
+	{#if outputs && !pill && (outputs.list.length > 0 || !collapsed)}
+		<!-- IMM-3246: the workflow's declared outputs, under the variables. -->
+		<OutputsList outputs={outputs.list} sources={outputs.sources} problems={outputs.problems} warnings={outputs.warnings} {collapsed} {readonly} onchange={outputs.onchange} />
+	{/if}
 </aside>
 
 <style>
@@ -621,6 +704,59 @@
 	.ghost:focus-visible {
 		border-color: color-mix(in srgb, var(--wf-input, var(--tone-green)) 60%, transparent);
 		outline: none;
+	}
+
+	/* IMM-3234: the variables, under the inputs: names in the inputs' monospace, in the variable colour. */
+	.variables {
+		display: grid;
+		gap: 0.25rem;
+		margin-top: 0.25rem;
+		padding-top: 0.375rem;
+		border-top: 1px solid var(--divider);
+	}
+
+	.vars-head {
+		display: flex;
+		align-items: center;
+		gap: 0.375rem;
+	}
+
+	.input-name.var-name {
+		color: var(--wf-variable);
+	}
+
+	.var-source {
+		justify-self: start;
+		margin: 0;
+		padding: 0.05rem 0.25rem;
+		border: 1px solid transparent;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink-dim);
+		font: inherit;
+		font-size: 0.9em;
+		text-align: left;
+		overflow-wrap: anywhere;
+		cursor: pointer;
+	}
+
+	.var-source:hover,
+	.var-source:focus-visible {
+		border-color: color-mix(in srgb, var(--wf-variable) 60%, transparent);
+		color: var(--ink);
+		outline: none;
+	}
+
+	.var-scope {
+		margin: 0;
+		padding: 0 0.25rem;
+	}
+
+	@media (pointer: coarse) {
+		.var-source {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	.ghost:disabled {

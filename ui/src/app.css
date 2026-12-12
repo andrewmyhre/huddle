@@ -67,6 +67,9 @@
 	--tone-gray: light-dark(#4b5563, #cbd5e1);
 	--tone-red: light-dark(#b3261e, #fca5a5);
 	--tone-orange: light-dark(#c2410c, #fdba74);
+	/* IMM-3234: a workflow variable: indigo, between a group's purple and a
+	   step's blue, so it reads apart from both. */
+	--wf-variable: color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue));
 
 	--radius-s: 8px;
 	--radius-m: 12px;

@@ -2,12 +2,15 @@
 	import { flushSync, onMount, setContext, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
-	import { getMe, listOrganizations, listProjects, projectAccess } from '$lib/api';
+	import { getMe, getResourceCeiling, isGlobalAdmin, listOrganizations, listProjects, projectAccess } from '$lib/api';
+	import type { ResourceLimits } from '$lib/api/resourceLimits';
+	import { stepNameLoaders, type StepNameList } from '$lib/workflowStepNames';
+	import { NO_NAMES, STEP_OPTIONS, type NameState, type StepOptions } from '$lib/components/workflowEditor/settings';
 	import { isUUID } from '$lib/activity';
-	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
+	import { saveFile, workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowDeclaredOutput, type WorkflowDeclaredOutputIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
 	import { workflowStepsRegistry, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-	import { workflowLinksRegistry, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
+	import { workflowLinksRegistry, type GraphWarning, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
@@ -24,12 +27,14 @@
 	import type { ProjectWorkflow, WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 	import { EditorRunState, runnableProjects } from '$lib/components/workflowEditor/run.svelte';
 	import { emptyHistory, historyKey, NAMING, namingRegistry, pushHistory, redoHistory, sameValue, undoHistory, type History, type Unnamed } from '$lib/components/workflowEditor/history';
-	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
+	import { addRename, firstInputs, fromServerInputs, pendingRenames, resumeInputs, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
-	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { fromServerOutputs, outputProblems, outputsKey, outputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
+	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
+	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedInputs, storedJournal, storedRenames, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -66,6 +71,15 @@
 	 * IMM-3214: "Open agent stream" in that menu opens the step's session in a popout over the graph (StreamPanel; a
 	 * full-screen sheet on a phone), read-only with a link to Sessions. It stays open across Back to editing and Show
 	 * run, switches when another step's stream is opened, and closes on Close, Esc or loading another workflow.
+	 * IMM-3234: a step's output field may be promoted to a workflow variable, read as {{name}} by the steps after it. The
+	 * panel lists the variables under the inputs (a click finds the step); a promoted field renamed renames the variable
+	 * and rewrites {{old}} in the same edit; a {{name}} of a variable never creates an input; and a save writes the
+	 * inputs that take a name a saved step still promotes after the steps, the other inputs before them (one renamed onto
+	 * such a name kept under its old name meanwhile), with the second list journalled so a reload finishes it.
+	 * IMM-3246: the workflow's declared outputs are listed under the variables, edited there, kept for undo and redo with
+	 * the flow and the inputs, and saved by the same queue through the workflow PATCH, after the steps they are taken
+	 * from (they wait, with the reason, while one has a problem). Export YAML in the toolbar flushes the queue, then
+	 * downloads the file; "Back to workflows" in the title bar goes to the organization's list.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -80,7 +94,7 @@
 	 * state at load of a workflow with no steps, whose first step is a placeholder the server does not have; back at
 	 * it, the save deletes the steps rather than writing the placeholder.
 	 */
-	type Entry = { flow: Flow; inputs: InputDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename; placeholder?: true };
+	type Entry = { flow: Flow; inputs: InputDraft[]; outputs: OutputDraft[]; kept: Map<string, WorkflowStep>; rename?: Rename; placeholder?: true };
 
 	let view = $state<View>({ kind: 'loading' });
 	/** The graph being edited. */
@@ -89,6 +103,15 @@
 	/** IMM-3199: the workflow's inputs being edited, and the list the server holds (as a PATCH would send it). */
 	let inputs = $state<InputDraft[]>([]);
 	let savedInputs: WorkflowDeclaredInputIn[] = [];
+	/** IMM-3246: the declared outputs being edited, what the server holds (outputsKey), and its missing_output_source warnings at load. */
+	let outputs = $state<OutputDraft[]>([]);
+	let savedOutputs = '';
+	let outputWarnings = $state<GraphWarning[]>([]);
+	/** IMM-3246: the outputs of the workflows top-level Workflow steps call, by id, once read. */
+	let calleeOutputs = $state<Map<string, WorkflowDeclaredOutput[]> | undefined>(undefined);
+	/** IMM-3246: Export YAML running, and why the last one failed. */
+	let exporting = $state(false);
+	let exportError = $state('');
 	/** IMM-3199: input renames whose prompt rewrite is not yet on the server, in order (journalled while it is not). */
 	let renames: Rename[] = [];
 	/** IMM-3199: opened from a parent, a rename may break the parent's for-each map: said under the inputs. */
@@ -119,6 +142,10 @@
 		/** IMM-3199: the whole inputs list, saved with the workflow PATCH. */
 		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
 		renames: RenameJournal;
+		/** IMM-3234: the inputs list a save's second inputs write is still to send. */
+		deferred: InputsJournal;
+		/** IMM-3246: the whole outputs list, saved with the workflow PATCH. */
+		outputs: (list: WorkflowDeclaredOutputIn[]) => Promise<unknown>;
 	} | null = null;
 	let dirty = false;
 	let running = false;
@@ -195,6 +222,8 @@
 		restore = new Map();
 		workflowList = null;
 		leaveError = '';
+		exportError = '';
+		calleeOutputs = undefined;
 		run.reset();
 		showRun = false;
 		gateBusy = {};
@@ -245,10 +274,21 @@
 			if (steps.length === 0) current = { kept: new Map(), placeholder: true };
 			inputs = fromServerInputs(workflow.inputs);
 			savedInputs = toServerInputs(inputs);
-			// IMM-3199: renames whose inputs reached the server but whose prompts did not: rewrite what still says {{from}}
-			// and save it; the entries stay until that save lands. Stale ones are dropped.
+			outputs = fromServerOutputs(workflow.outputs);
+			savedOutputs = outputsKey(outputs);
+			outputWarnings = (graph.validation?.warnings ?? []).filter((w) => w.kind === 'missing_output_source');
 			const renameJournal = storedRenames(workflowID);
-			const resumable = pendingRenames(renameJournal.read(), savedInputs.map((i) => i.name));
+			// IMM-3234: a save that died between its two inputs writes left the second list journalled: it is put back
+			// (and saved, the entry kept until that lands), so a renamed input is not lost. Read-only keeps the entry.
+			const inputsJournal = storedInputs(workflowID);
+			const promoted = new Set(steps.flatMap((st) => (st.output_fields ?? []).filter((f) => f.variable).map((f) => f.name)));
+			const deferred = editable ? resumeInputs(inputsJournal.read(), savedInputs, promoted, renameJournal.read()) : null;
+			if (deferred) inputs = fromServerInputs(deferred.map((i) => ({ ...i, required: i.required ?? false, description: i.description ?? '' })));
+			else if (editable) inputsJournal.write(null);
+			// IMM-3199: renames whose inputs reached the server but whose prompts did not: rewrite what still says {{from}}
+			// and save it; the entries stay until that save lands. Stale ones are dropped. IMM-3234: against the inputs
+			// put back, so a rename finished by them rewrites its prompts too.
+			const resumable = pendingRenames(renameJournal.read(), (deferred ?? savedInputs).map((i) => i.name));
 			if (editable && resumable.length > 0) {
 				const next = resumable.reduce((f, r) => renameInFlow(f, r.from, r.to), flow);
 				if (next !== flow) {
@@ -260,10 +300,10 @@
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }) };
 			// IMM-3225: why it is read-only, per scope (a for-each's body is named).
 			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}) };
-			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
+			if (api && (loaded.resumed.length > 0 || renames.length > 0 || deferred)) {
 				dirty = true;
 				void save();
 			}
@@ -298,28 +338,28 @@
 	 * that names it is kept as one entry from the state before the add, and dropping it again (`unnamed` drop) keeps nothing.
 	 * IMM-3201: a caller other than the naming itself calls finishNaming() before computing `next` from the flow.
 	 */
-	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed) {
+	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed, nextOutputs: OutputDraft[] = outputs) {
 		// IMM-3213: run mode takes no edit.
 		if (!api || runMode) return;
 		// IMM-3237: a target whose step has gone or moved out of reach falls back to next in the same edit (one undo entry).
 		next = fixTargets(next);
-		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs)) return;
+		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs) && sameValue(nextOutputs, outputs)) return;
 		if (draft === 'drop' && unnamed) {
 			unnamed = null;
-			show(next, nextInputs);
+			show(next, nextInputs, undefined, nextOutputs);
 			return;
 		}
-		const before: Entry = unnamed ?? { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
+		const before: Entry = unnamed ?? { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), outputs: $state.snapshot(outputs), ...current };
 		if (draft === 'add') {
 			unnamed = before;
-			show(next, nextInputs);
+			show(next, nextInputs, undefined, nextOutputs);
 			return;
 		}
 		unnamed = null;
 		for (const [k, r] of goneRecords(next, saved, ids)) before.kept.set(k, r);
 		undoStack = pushHistory(undoStack, before);
 		current = { kept: new Map(), ...(rename ? { rename } : {}) };
-		show(next, nextInputs);
+		show(next, nextInputs, undefined, nextOutputs);
 	}
 
 	/**
@@ -342,16 +382,67 @@
 		// A read-only view takes no edit, whether or not the graph shows its controls (IMM-3213: nor does run mode).
 		if (!api || view.kind !== 'ready' || !view.editable || runMode) return;
 		finishNaming();
+		let next = updateStep(flow, id, change);
+		// IMM-3234: a field just promoted has its name pinned; a promoted field renamed renames its variable, and {{old}}
+		// is rewritten where steps read it, in the same edit (one undo takes back both).
+		const before = flowSteps(flow).find((s) => s.id === id);
+		const after = flowSteps(next).find((s) => s.id === id);
+		if (before && after) {
+			const settled = settleVariables(before, after, savedName);
+			if (settled.step !== after) next = updateStep(next, id, settled.step);
+			for (const r of settled.renames) next = renameVariableInFlow(next, r.from, r.to);
+		}
 		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
-		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt, (scopeOfStep(flow, id) ?? null) !== null) : inputs, undefined, draft);
+		// IMM-3234: a variable's {{name}} creates none.
+		const names = variablesOf(next, savedName).map((v) => v.name);
+		edit(next, change.prompt !== undefined ? withPromptInputs(inputs, change.prompt, (scopeOfStep(flow, id) ?? null) !== null, names) : inputs, undefined, draft);
 	}
+
+	/** IMM-3234: the name a field is saved under on the server, if it has been saved. */
+	const savedName = (fieldId: string) => ids.fields.get(fieldId);
 
 	setContext<PromptHelp>(PROMPT_HELP, {
 		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
 		inputCount: () => inputs.length,
 		savedName: (fieldId) => ids.fields.get(fieldId),
 		// IMM-3227: a call-form for-each's mapping reads what its body reads.
-		bodyValues: (rowId) => bodyValues(flow, rowId, inputs, (fieldId) => ids.fields.get(fieldId))
+		bodyValues: (rowId) => bodyValues(flow, rowId, inputs, (fieldId) => ids.fields.get(fieldId)),
+		// IMM-3234: the variables, and the server's rules for promoting a field, checked before saving.
+		variableNames: () => new Set(variablesOf(flow, savedName).map((v) => v.name)),
+		variableProblem: (stepId, name) => variableProblem(flow, inputs.map((i) => i.name).filter((n) => n !== ''), stepId, name, savedName)
+	});
+
+	// IMM-3243: the names a step's Settings panel offers and the install's resource ceiling, read once per organization
+	// when a panel first opens, with the classic editor's loaders.
+	let skillNames = $state<NameState>({ ...NO_NAMES, status: 'loading' });
+	let profileNames = $state<NameState>({ ...NO_NAMES, status: 'loading' });
+	let limitsCeiling = $state<ResourceLimits | null>(null);
+	let optionsFor = '';
+	const named = (list: StepNameList | null): NameState => (list ? { names: [...new Set(list.names)].sort(), complete: list.complete, status: 'ready' } : NO_NAMES);
+	async function loadStepOptions() {
+		const org = orgId;
+		if (!org || optionsFor === org) return;
+		optionsFor = org;
+		skillNames = profileNames = { ...NO_NAMES, status: 'loading' };
+		const me = await getMe().catch(() => null);
+		if (optionsFor !== org) return;
+		const { loadSkills, loadProfiles } = stepNameLoaders(me, org);
+		void loadSkills().then(
+			(l) => optionsFor === org && (skillNames = named(l)),
+			() => optionsFor === org && (skillNames = { ...NO_NAMES, status: 'error' })
+		);
+		void loadProfiles().then(
+			(l) => optionsFor === org && (profileNames = named(l)),
+			() => optionsFor === org && (profileNames = { ...NO_NAMES, status: 'error' })
+		);
+		// Only the global Admin may read the ceiling; anyone else gets the server's 422 for a value over it.
+		if (isGlobalAdmin(me)) getResourceCeiling().then((c) => optionsFor === org && (limitsCeiling = c), () => {});
+	}
+	setContext<StepOptions>(STEP_OPTIONS, {
+		skills: () => skillNames,
+		profiles: () => profileNames,
+		ceiling: () => limitsCeiling,
+		load: () => void loadStepOptions()
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
@@ -360,6 +451,13 @@
 		finishNaming();
 		if (rename) journalRename(rename);
 		edit(rename ? renameInFlow(flow, rename.from, rename.to) : flow, next, rename, draft);
+	}
+
+	/** IMM-3246: an edit to the outputs: one undo entry, saved by the queue. */
+	function editOutputs(next: OutputDraft[]) {
+		if (!api || runMode) return;
+		finishNaming();
+		edit(flow, inputs, undefined, undefined, next);
 	}
 
 	/** IMM-3199: a rename whose prompt rewrite is still to reach the server. */
@@ -373,10 +471,11 @@
 	 * deleted steps undo or redo brings back; a step the flow does not have loses its record, so a new step that
 	 * reuses its editor id is created afresh.
 	 */
-	function show(next: Flow, nextInputs: InputDraft[], revive?: Map<string, WorkflowStep>) {
+	function show(next: Flow, nextInputs: InputDraft[], revive?: Map<string, WorkflowStep>, nextOutputs: OutputDraft[] = outputs) {
 		leaveError = '';
 		flow = next;
 		inputs = nextInputs;
+		outputs = nextOutputs;
 		forgetGone(next, ids);
 		// IMM-3224: every step and for-each at any depth, as forgetGone, so a body step's record survives undo.
 		const present = new Set([...flowSteps(next).map((s) => s.id), ...allRows(next.rows).flatMap((r) => (r.forEach ? [r.id] : []))]);
@@ -394,10 +493,10 @@
 			if (way === 'redo') return;
 			const to = unnamed;
 			unnamed = null;
-			show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs));
+			show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), undefined, $state.snapshot(to.outputs));
 			return;
 		}
-		const now: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), ...current };
+		const now: Entry = { flow: $state.snapshot(flow), inputs: $state.snapshot(inputs), outputs: $state.snapshot(outputs), ...current };
 		const moved = way === 'undo' ? undoHistory(undoStack, now) : redoHistory(undoStack, now);
 		if (!moved) return;
 		const to = moved.state;
@@ -408,7 +507,7 @@
 		// IMM-3201: an undone rename is the reverse rename; a redone one the rename again. Both journal as a rename does.
 		const rename = way === 'undo' ? (now.rename ? { from: now.rename.to, to: now.rename.from } : undefined) : to.rename;
 		if (rename) journalRename(rename);
-		show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), to.kept);
+		show(markSaved($state.snapshot(to.flow), ids), $state.snapshot(to.inputs), to.kept, $state.snapshot(to.outputs));
 	}
 
 	/** IMM-3201: Ctrl or Cmd+Z and the redo keys, outside a text field (where the browser's own text undo runs) or a select. */
@@ -430,7 +529,8 @@
 			return;
 		}
 		// IMM-3201: back at a stepless workflow's placeholder, the server is to have no steps again.
-		const plan = planSave(current.placeholder ? { rows: [] } : $state.snapshot(flow), saved, ids, restore);
+		const target = current.placeholder ? { rows: [] } : $state.snapshot(flow);
+		const plan = planSave(target, saved, ids, restore);
 		// IMM-3199: the inputs as the server would take them; sent whole when they differ from what it holds.
 		const list = toServerInputs($state.snapshot(inputs));
 		const inputsChanged = JSON.stringify(list) !== JSON.stringify(savedInputs);
@@ -444,9 +544,19 @@
 			status = { kind: 'paused', message: renaming ? `${paused} The renamed input waits with it.` : paused };
 			return;
 		}
+		// IMM-3246: the outputs as the server would take them; sent whole, after the steps, when they differ from what it
+		// holds. One with a problem holds them back (the steps and inputs still save), said in the status.
+		const outs = $state.snapshot(outputs);
+		const outsKey = outputsKey(outs);
+		const outputsChanged = outsKey !== savedOutputs;
+		const outputsHeld = outputsChanged ? heldOutputs(target, outs) : null;
+		if (outputsHeld !== null && paused === null && ops.length === 0 && !inputsChanged) {
+			status = { kind: 'paused', message: outputsHeld };
+			return;
+		}
 		const sent = renames;
 		dirty = false;
-		if (ops.length === 0 && !inputsChanged) {
+		if (ops.length === 0 && !inputsChanged && !outputsChanged) {
 			finished(sent);
 			if (status.kind !== 'idle') status = { kind: 'saved' };
 			return;
@@ -456,20 +566,49 @@
 		let done = () => {};
 		inflight = new Promise((r) => (done = r));
 		try {
-			if (inputsChanged) {
+			const writeInputs = async (a: NonNullable<typeof api>, these: typeof list) => {
 				// IMM-3199: journalled first, so a page that dies between the two writes finishes the prompts on reload.
-				if (sent.length > 0) api.renames.write(sent);
+				if (sent.length > 0) a.renames.write(sent);
 				try {
-					await api.inputs(list);
+					await a.inputs(these);
 				} catch (e) {
 					throw new SaveFailed(`The inputs were not saved. ${workflowErrorText(e, 'change')}`);
 				}
-				savedInputs = list;
-			}
+				savedInputs = these;
+				// IMM-3234: the server holds the whole list: no second write is left to finish.
+				if (these === list) a.deferred.write(null);
+			};
+			// IMM-3234: an input taking the name a saved step still promotes waits for the steps, which free it; the
+			// other inputs go first, so an input given up (removed or renamed) frees its name for a step promoting it. One
+			// renamed onto such a name is kept under its old name meanwhile (firstInputs), unless the steps promote that.
+			// The whole list is journalled first, so a page that dies before the second write has a reload finish it.
+			const promoted = new Set(saved.steps.flatMap((st) => (st.output_fields ?? []).filter((f) => f.variable).map((f) => f.name)));
+			const planned = new Set(variablesOf(target, savedName).map((v) => v.name));
+			const early = ops.length > 0 ? firstInputs(list, savedInputs, promoted, planned, sent) : list;
+			const inputsLast = inputsChanged && JSON.stringify(early) !== JSON.stringify(list);
+			if (inputsLast) api.deferred.write(list);
+			if (inputsChanged && (!inputsLast || JSON.stringify(early) !== JSON.stringify(savedInputs))) await writeInputs(api, early);
 			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (inputsLast) await writeInputs(api, list);
+			// IMM-3246: after the steps, so a source just added is on the server; not while the steps wait.
+			if (outputsChanged && outputsHeld === null && paused === null) {
+				const body = toServerOutputs(outs, outputSources(target, savedName, calleeOutputs));
+				try {
+					await api.outputs(body);
+				} catch (e) {
+					throw new SaveFailed(`The outputs were not saved. ${workflowErrorText(e, 'change')}`);
+				}
+				savedOutputs = outsKey;
+				// The server checked every source as it saved them: the warnings read at load no longer apply.
+				outputWarnings = [];
+			}
 			if (paused !== null) {
 				dirty = true;
 				status = { kind: 'paused', message: paused };
+			} else if (outputsChanged && outputsHeld !== null) {
+				dirty = true;
+				finished(sent);
+				status = { kind: 'paused', message: outputsHeld };
 			} else {
 				finished(sent);
 				status = { kind: 'saved' };
@@ -487,6 +626,13 @@
 			again = false;
 			save();
 		}
+	}
+
+	/** IMM-3246: why the outputs can't be saved yet (the first output with a problem), or null. */
+	function heldOutputs(target: Flow, list: OutputDraft[]): string | null {
+		const problems = outputProblems(target, list, outputSources(target, savedName, calleeOutputs), calleeOutputs);
+		const at = problems.findIndex((p) => p !== null);
+		return at < 0 ? null : `The outputs wait for ${list[at].name}: ${problems[at]}`;
 	}
 
 	/** IMM-3199: these renames' prompts are on the server: out of the list and the journal. */
@@ -712,6 +858,33 @@
 		return saveFirst();
 	}
 
+	/**
+	 * IMM-3246: Export YAML (IMM-3083): the edits reach the server first, as before a run, then the file the export
+	 * route gives is saved under its filename. Not exported, with the reason, when the edits can't be saved.
+	 */
+	async function exportYaml() {
+		if (view.kind !== 'ready' || !workflowsApi || exporting) return;
+		const api = workflowsApi;
+		const id = view.workflow.id;
+		const mine = loads;
+		exporting = true;
+		exportError = '';
+		try {
+			const why = await flushForRun();
+			if (mine !== loads) return;
+			if (why) {
+				exportError = `Not exported: this workflow's edits are not saved. ${why}`;
+				return;
+			}
+			const { filename, file } = await api.exportYaml(id);
+			if (mine === loads) saveFile(file, filename);
+		} catch (e) {
+			if (mine === loads) exportError = workflowErrorText(e, 'read');
+		} finally {
+			exporting = false;
+		}
+	}
+
 	async function stopRun() {
 		stopError = '';
 		const why = await run.stop();
@@ -728,7 +901,55 @@
 		return { mode: 'run', onclick: openRun };
 	});
 	const used = $derived(usedInputs(flow, inputs));
+	/**
+	 * IMM-3234: the variables the panel lists under the inputs: each name, the step and field it comes from, the field's
+	 * description as the server holds it, and the for-each whose body it belongs to.
+	 */
+	const variableRows = $derived(
+		variablesOf(flow, savedName).map((v) => {
+			const record = saved.steps.find((st) => st.id === ids.steps.get(v.stepId));
+			const stored = ids.fields.get(v.fieldId);
+			const description = (record?.output_fields ?? []).find((f) => f.name === stored)?.description ?? '';
+			return { name: v.name, stepId: v.stepId, fieldId: v.fieldId, step: v.stepTitle, field: v.label, description, forEach: v.forEach };
+		})
+	);
+
+	/** IMM-3234: a variable's row pressed: its step scrolled into view and outlined for a moment. */
+	function locate(stepId: string) {
+		const cell = document.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(stepId)}"]`);
+		if (!cell) return;
+		cell.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'smooth' });
+		cell.setAttribute('data-located', '');
+		setTimeout(() => cell.removeAttribute('data-located'), 1600);
+	}
 	const prompted = $derived(placeholders(flow));
+	/** IMM-3246: what the panel's outputs section shows: the outputs, their sources and problems, and the load's warnings. */
+	const outputSourceList = $derived(outputSources(flow, savedName, calleeOutputs));
+	const outputsHelp = $derived({
+		list: outputs,
+		sources: outputSourceList,
+		problems: outputProblems(flow, outputs, outputSourceList, calleeOutputs),
+		warnings: outputWarnings,
+		onchange: editOutputs
+	});
+	/**
+	 * IMM-3246: a top-level Workflow step offers its called workflow's outputs as sources: the organization's workflows
+	 * are read once one needs them (a failed read leaves those sources unchecked, as the server checks them on save).
+	 */
+	$effect(() => {
+		if (view.kind !== 'ready' || calleeOutputs) return;
+		const callees = flow.rows.flatMap((r) => r.steps).filter((st) => isWorkflowStep(st) && st.callWorkflowId);
+		if (callees.length === 0) return;
+		const mine = loads;
+		untrack(() => {
+			Promise.resolve()
+				.then(allWorkflows)
+				.then(
+					(list) => mine === loads && (calleeOutputs = new Map(list.map((w) => [w.id, w.outputs ?? []]))),
+					() => {}
+				);
+		});
+	});
 
 	/**
 	 * IMM-3191: a move in the app to another workflow's editor reuses this page, so neither onDestroy nor beforeunload
@@ -791,7 +1012,7 @@
 		canUndo={!runMode && (undoStack.past.length > 0 || unnamed !== null)}
 		canRedo={!runMode && undoStack.future.length > 0 && unnamed === null}
 		keepFocus={unnamed !== null}
-		{status} run={runButton} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} />
+		{status} run={runButton} onundo={() => travel('undo')} onredo={() => travel('redo')} onretry={() => save()} onexport={exportYaml} {exporting} />
 {/snippet}
 
 <!-- IMM-3213: a step's hover menu in run mode. -->
@@ -813,12 +1034,15 @@
 
 <div class="editor" data-testid="workflow-editor-page">
 	<header class="title-bar">
+		<!-- IMM-3246: back to the organization's workflows list. -->
+		<a class="back" href="/orgs/{page.params.org ?? ''}/workflows" data-testid="editor-back">Back to workflows</a>
 		{#if parent}
 			<a class="parent" href={parent.href}>{parent.name ?? 'Back'}</a>
 			<span class="crumb" aria-hidden="true">›</span>
 		{/if}
 		<h1>{title}</h1>
 		{#if leaveError}<p class="leave-error" role="alert">{leaveError}</p>{/if}
+		{#if exportError}<p class="leave-error" role="alert" data-testid="export-error">{exportError}</p>{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
 		<p class="notice" role="note">
@@ -882,7 +1106,7 @@
 						{/if}
 					</div>
 				{/if}
-				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} />
+				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} variables={variableRows} onlocate={locate} outputs={outputsHelp} />
 			</div>
 			{#if stream}
 				<!-- IMM-3214: the step's agent stream, over the graph's bottom-right corner (a full-screen sheet on a phone). -->
@@ -927,6 +1151,20 @@
 		padding: 0.75rem 1rem;
 		border-bottom: 1px solid var(--divider);
 		background: var(--page);
+	}
+
+	/* IMM-3246: back to the organization's workflows; a 44px target under a coarse pointer. */
+	.back {
+		flex: none;
+		font-size: 0.875rem;
+	}
+
+	@media (pointer: coarse) {
+		.back {
+			display: inline-flex;
+			align-items: center;
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	/* The workflow this one was opened from (IMM-3191). */
@@ -1098,6 +1336,13 @@
 	.status {
 		margin: 0;
 		padding: 1rem;
+	}
+
+	/* IMM-3234: the step a variable's row in the panel points at, outlined for a moment. */
+	.graph-area :global([data-step-id][data-located]) {
+		outline: 2px solid var(--wf-variable);
+		outline-offset: 2px;
+		border-radius: var(--radius-xs);
 	}
 
 	.error {
