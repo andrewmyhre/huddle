@@ -551,7 +551,7 @@ func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnap
 		}
 		return steps[i].ID < steps[j].ID
 	})
-	return validateGraph(steps, links)
+	return validateGraph(steps, links, s.Inputs)
 }
 
 // runWarnings is the blocking advice over the whole set of workflows a run can

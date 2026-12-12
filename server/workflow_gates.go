@@ -79,7 +79,8 @@ func showOutputsOf(raw []byte) []string {
 }
 
 // cleanShowOutputs checks a gate's shown outputs: at most 10 bare paths, each
-// steps.<step>.output or a field of it, none twice.
+// steps.<step>.output or a field of it, or a variable's name (IMM-3233), none
+// twice.
 func cleanShowOutputs(in []string) ([]string, error) {
 	if len(in) > maxShowOutputs {
 		return nil, huma.Error422UnprocessableEntity("show_outputs takes at most 10 paths")
@@ -95,6 +96,11 @@ func cleanShowOutputs(in []string) ([]string, error) {
 			return nil, huma.Error422UnprocessableEntity("show_outputs: a path must be at most 500 characters")
 		case seen[p]:
 			return nil, huma.Error422UnprocessableEntity("show_outputs: " + quote(p) + " is listed twice")
+		}
+		if _, ok := variableNameRef(p); ok {
+			seen[p] = true
+			out = append(out, p)
+			continue
 		}
 		r, err := parseListPath(p)
 		if err != nil {
@@ -357,7 +363,12 @@ func (w *runWalk) gateRequestFor(ctx context.Context, b *runBranch, step *RunSna
 	req := gateRequest{Message: msg, Outputs: []gateShownItem{}}
 	for _, p := range step.ShowOutputs {
 		item := gateShownItem{Path: p, Value: json.RawMessage("null")}
-		if ref, err := parseListPath(p); err == nil {
+		ref, err := parseListPath(p)
+		if vr, isVar := variableNameRef(p); isVar {
+			// A variable's name (IMM-3233), read as {{name}} is.
+			ref, err = vr, nil
+		}
+		if err == nil {
 			if v, ok := sc.resolveRef(ref); ok && v != nil {
 				if raw, err := json.Marshal(v); err == nil {
 					item.Value = raw

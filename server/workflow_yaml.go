@@ -158,6 +158,9 @@ type DocOutputField struct {
 	// Answer is the label of the step's answer the field belongs to, absent
 	// for a field every outcome has (IMM-3195).
 	Answer string `yaml:"answer,omitempty"`
+	// Variable promotes the field to a workflow variable (IMM-3233); the
+	// import holds the routes' rules (checkDocVariables).
+	Variable bool `yaml:"variable,omitempty"`
 }
 
 // DocOutputSub is a field of the objects of an object_list field.
@@ -176,7 +179,7 @@ type DocOutputSub struct {
 func outputFieldsOfDoc(in []DocOutputField) []OutputField {
 	out := make([]OutputField, 0, len(in))
 	for _, f := range in {
-		o := OutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description}
+		o := OutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description, Variable: f.Variable}
 		for _, s := range f.Fields {
 			o.Fields = append(o.Fields, OutputSubField{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
 		}
@@ -188,7 +191,7 @@ func outputFieldsOfDoc(in []DocOutputField) []OutputField {
 func docOutputFields(in []OutputField, answerLabels map[string]string) []DocOutputField {
 	var out []DocOutputField
 	for _, f := range in {
-		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description, Answer: answerLabels[f.AnswerID]}
+		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description, Answer: answerLabels[f.AnswerID], Variable: f.Variable}
 		for _, s := range f.Fields {
 			o.Fields = append(o.Fields, DocOutputSub{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
 		}
@@ -664,6 +667,7 @@ func validateDoc(d *WorkflowDoc) []Problem {
 	sc := &docScopes{keys: map[string]docPlace{}, names: map[string]string{}, groups: map[string]docPlace{}}
 	sc.index(d.Steps, "steps", "", 0, &p)
 	sc.check(d.Steps, "steps", "", 0, groups, &p)
+	checkDocVariables(d, &p)
 	// The outputs are checked against the steps, so after them. A source in a
 	// called workflow waits for the importer (callees nil).
 	checkDocOutputs(d, nil, &p)
