@@ -73,7 +73,7 @@ export function connectThen(flow: Flow, stepId: string, target: ConnectTarget): 
 /** IMM-3251: a target in words, for the announcement after a reconnect: "goes to Ship", "ends the run". */
 export function goesTo(flow: Flow, stepId: string, then: Then): string {
 	if (then === 'next') return 'goes to the next step';
-	if (then === 'end') return 'ends the run';
+	if (then === 'end') return scopeOfStep(flow, stepId) === null ? 'ends the run' : 'finishes the item';
 	const c = thenChoices(flow, stepId).find((x) => x.value === thenValue(then));
 	const name = c?.name ?? '';
 	return 'loop' in then ? `goes back to ${name}` : `goes to ${name}`;

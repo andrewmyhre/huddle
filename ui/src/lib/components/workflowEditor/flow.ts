@@ -991,6 +991,8 @@ export interface ThenChoice {
 	then: Then;
 	/** IMM-3238: the target's own words (a step's title, a for-each's name), for a step target. */
 	name?: string;
+	/** IMM-3276: set on a for-each body's End choice, which finishes the item rather than ending the run. */
+	body?: boolean;
 }
 
 /** IMM-3250: a Repeat's last step's routing, which the Repeat owns: its first step (id and words) and the until answer. */
@@ -1021,7 +1023,7 @@ export function thenChoices(flow: Flow, stepId: string): ThenChoice[] {
 	const at = rows.findIndex((r) => r.steps.some((s) => s.id === stepId));
 	const out: ThenChoice[] = [
 		{ value: 'next', label: 'Next', then: 'next' },
-		{ value: 'end', label: scope === null ? 'End' : 'Item done', then: 'end' }
+		{ value: 'end', label: scope === null ? 'End' : 'Item done', then: 'end', ...(scope === null ? {} : { body: true }) }
 	];
 	rows.forEach((r, i) => {
 		const id = rowEntry(r);

@@ -69,6 +69,31 @@ describe('End nodes (IMM-3251)', () => {
 		expect(endOf('').classList.contains('exit')).toBe(false);
 	});
 
+	it('IMM-3276: the end item in a body has the exit layout class (on the frame border, no arrowhead), the top level\'s does not', () => {
+		// Where it sits (the negative margin, the pip's centre on the border and the frame's centre line) is CSS, which jsdom
+		// does not lay out, so only the classes and the shift variable that select it are checked.
+		graph();
+		const items = screen.getAllByTestId('flow-end');
+		expect(items[0].classList.contains('exit')).toBe(true);
+		expect(items[0].style.getPropertyValue('--exit-shift')).toMatch(/px$/);
+		expect(items[1].classList.contains('exit')).toBe(false);
+		expect(items[1].style.getPropertyValue('--exit-shift')).toBe('');
+	});
+
+	it('IMM-3276: the connect banner says Item done for a body output and End for a top-level one', async () => {
+		const f = flow();
+		f.rows[3].forEach!.body![0].steps[0] = node('x', [out('o-x', 'Done')]);
+		graph({ flow: f });
+		for (const [route, word] of [['x:o-x', 'Item done'], ['review:o-later', 'End']] as const) {
+			await fireEvent.pointerDown(outputNode(route), { pointerType: 'touch', button: 0 });
+			await fireEvent.click(outputNode(route));
+			await fireEvent.click(screen.getByRole('menuitem', { name: 'Choose on the graph' }));
+			await fireEvent.click(screen.getAllByTestId('flow-node')[0]);
+			expect(screen.getByTestId('connect-banner').textContent).toContain(`Tap a highlighted step or ${word}, or Cancel.`);
+			await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		}
+	});
+
 	it('IMM-3276: a body output routed to the end says Item done, the top level\'s says End', () => {
 		const f = flow();
 		f.rows[1].steps[0] = node('review', [out('o-ok', 'Approve', 'end')]);
