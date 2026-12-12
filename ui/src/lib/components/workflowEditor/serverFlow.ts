@@ -890,7 +890,10 @@ type Body = Partial<
 		| 'show_outputs'
 		| 'yield'
 	>
->;
+> & {
+	/** IMM-3239: on a for-each's patch with its call, the server deletes its body in the same write. */
+	replace_body?: true;
+};
 
 /**
  * A step's patch. With `answers` in the body, `answerKeys` names the outcome each answer is, in order, so its id is
@@ -1163,13 +1166,14 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
  * 1. links that a move to another scope would cut are removed first (the server drops them anyway; no link is ever
  *    written across scopes);
  * 2. a kept step whose for-each is removed moves to the top level first, so the remove's cascade does not take it;
- * 3. removes (only the outermost of a removed body: the server cascades the rest), ungroups, then patches: a
+ * 3. removes (only the outermost of a removed body: the server cascades the rest), then a for-each going back to
+ *    the call form gets its call with `replace_body`, the server deleting its body in the same write (IMM-3239: no
+ *    state lacks the call; a kept step of that body moved out first, as in 2), then ungroups, then patches: a
  *    call-form for-each loses its call here, before its body is made (the conversion);
  * 4. creates, depth first, so a for-each exists before its body's steps are created in it;
  * 5. moves to another scope (`parent`), shallowest final place first, so no step ever goes under its own body; a
  *    step in a group leaves it in the same PATCH, and membership is set again after;
- * 6. a for-each that had body steps gets its call (the call form again) only once they are gone;
- * 7. groups and membership (leaving first), positions, then the links of every scope.
+ * 6. groups and membership (leaving first), positions, then the links of every scope.
  * IMM-3222 (ADR 0006 3.5): `yield` is saved on a step node in a body; the server refuses it at the top level, so a
  * step that changes scope carries it in its `parent` PATCH (false when it leaves every body, true when it yields
  * arriving from the top level), a converted call step gets it with its move into the body, and a step that stays in
@@ -1306,12 +1310,21 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		const sid = ids.steps.get(id);
 		return sid !== undefined && kept.has(sid) ? sid : undefined;
 	};
+	// IMM-3239: kept for-eaches (by server id) going back to the call form while the server holds their body: one
+	// replace_body PATCH sets the call and deletes the body, so no write leaves the for-each with neither.
+	const toCall = new Set(
+		items
+			.filter((it) => it.kind === 'forEach' && it.row.forEach!.workflowId !== null)
+			.map((it) => keptId(it.id))
+			.filter((sid): sid is string => sid !== undefined && saved.steps.some((s) => s.parent_step_id === sid))
+	);
 	// IMM-3226: a removed step whose for-each is removed too goes with it (ON DELETE CASCADE): only the outermost is sent.
+	// IMM-3239: so does one under a for-each whose replace_body deletes its body.
 	const removedAbove = (s: WorkflowStep) => {
 		for (let p = s.parent_step_id ?? null, n = 0; p !== null && n <= saved.steps.length; n++) {
 			const up = byServerId.get(p);
 			if (!up) return false;
-			if (!kept.has(up.id)) return true;
+			if (!kept.has(up.id) || toCall.has(up.id)) return true;
 			p = up.parent_step_id ?? null;
 		}
 		return false;
@@ -1332,7 +1345,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		const sid = keptId(it.id);
 		if (!sid) continue;
 		const p = byServerId.get(sid)!.parent_step_id ?? null;
-		if (p !== null && !kept.has(p)) {
+		// IMM-3239: and one in a body that replace_body deletes.
+		if (p !== null && (!kept.has(p) || toCall.has(p))) {
 			const unyield = yieldNow.get(sid) === true;
 			yieldNow.set(sid, false);
 			rescues.push({ op: 'parent', stepId: it.id, parent: null, ...(byServerId.get(sid)!.group_id ? { ungroup: true as const } : {}), ...(unyield ? { yield: false } : {}) });
@@ -1375,8 +1389,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const creates: Op[] = [];
 	// Writes that wait for an earlier one (IMM-3197): a created step's answers, and fields naming a new answer.
 	const after: Patch[] = [];
-	// IMM-3226: a for-each's call set while it still has body steps on the server, written once they are gone.
-	const calls: Patch[] = [];
+	// IMM-3239: a for-each's call set while it still has body steps on the server, with replace_body.
+	const replaces: Patch[] = [];
 	// IMM-3226 (ADR 0006 3.6): to the body form, the call step is made at the top level carrying the call, then the
 	// for-each's call is cleared, then the step moves into its scope: some step holds the call after every write.
 	const callCreates: Op[] = [];
@@ -1430,8 +1444,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const call: Body = {};
 			if (fe.workflowId !== (before.call_workflow_id ?? null)) call.call_workflow_id = fe.workflowId;
 			if (!sameMap(feMap, before.input_map ?? {})) call.input_map = feMap;
-			// IMM-3226 (ADR 0006 3.6): back to the call form, the call waits for the body steps to go (the server refuses both).
-			if (fe.workflowId !== null && Object.keys(call).length > 0 && saved.steps.some((s) => s.parent_step_id === before.id)) calls.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
+			// IMM-3239: back to the call form, the call and the body's removal are one write (the server refuses both at once).
+			if (toCall.has(before.id)) replaces.push({ op: 'patch', stepId: it.id, body: { ...call, call_workflow_id: fe.workflowId, replace_body: true }, fieldNames: [] });
 			else if (fe.workflowId === null && before.call_workflow_id) {
 				// To the body form: the call is cleared on its own, after the call step is made and before the body's creates.
 				clears.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
@@ -1725,7 +1739,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	}
 
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
+		ops: [...cuts, ...rescues, ...removes, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...newGroups, ...members, ...moves, ...links]
 	};
 }
 
@@ -1845,6 +1859,24 @@ export async function applyPlan(
 		return id;
 	};
 	const replace = (step: WorkflowStep) => (saved.steps = saved.steps.map((s) => (s.id === step.id ? step : s)));
+	// IMM-3226: a step's body goes, at any depth, as the server's cascade takes it, with the step itself when `withRoot`
+	// (a remove); IMM-3239: without it for a replace_body.
+	const dropBody = (root: string, withRoot: boolean) => {
+		const gone = new Set([root]);
+		for (let grew = true; grew; ) {
+			grew = false;
+			for (const s of saved.steps)
+				if (!gone.has(s.id) && s.parent_step_id && gone.has(s.parent_step_id)) {
+					gone.add(s.id);
+					grew = true;
+				}
+		}
+		if (!withRoot) gone.delete(root);
+		saved.steps = saved.steps.filter((s) => !gone.has(s.id));
+		for (const g of gone) journal?.clear(g);
+		saved.links = saved.links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
+		for (const [k, v] of ids.steps) if (gone.has(v)) ids.steps.delete(k);
+	};
 	for (const o of ops) {
 		try {
 			switch (o.op) {
@@ -1854,22 +1886,7 @@ export async function applyPlan(
 					} catch (e) {
 						if (!gone(e)) throw e;
 					}
-					{
-						// IMM-3226: its body goes with it, at any depth, as the server's cascade takes it.
-						const gone = new Set([o.serverId]);
-						for (let grew = true; grew; ) {
-							grew = false;
-							for (const s of saved.steps)
-								if (!gone.has(s.id) && s.parent_step_id && gone.has(s.parent_step_id)) {
-									gone.add(s.id);
-									grew = true;
-								}
-						}
-						saved.steps = saved.steps.filter((s) => !gone.has(s.id));
-						for (const g of gone) journal?.clear(g);
-						saved.links = saved.links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
-						for (const [k, v] of ids.steps) if (gone.has(v)) ids.steps.delete(k);
-					}
+					dropBody(o.serverId, true);
 					break;
 				case 'create': {
 					// IMM-3226: in a body, under its for-each's server id (made earlier in the plan when it is new).
@@ -1885,6 +1902,8 @@ export async function applyPlan(
 					if (o.journal) journal?.write(serverId(o.stepId), o.journal);
 					const step = await stepsApi.patch(serverId(o.stepId), withAnswerIds(o, ids));
 					replace(step);
+					// IMM-3239: replace_body deleted the for-each's body on the server.
+					if (o.body.replace_body) dropBody(step.id, false);
 					// IMM-3194: an answer removed takes its links with it, as the server's cascade does.
 					saved.links = saved.links.filter((l) => l.from_step_id !== step.id || l.answer_id === null || answersOf(step).some((a) => a.id === l.answer_id));
 					if (o.body.output_fields) journal?.clear(step.id);

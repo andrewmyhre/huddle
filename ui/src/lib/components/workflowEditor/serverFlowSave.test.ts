@@ -418,7 +418,7 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		}
 	});
 
-	it('saves back as the call form when the body is cut back to the call step, the body steps removed first', async () => {
+	it('saves back as the call form when the body is cut back to the call step, the body deleted in the same write (IMM-3239)', async () => {
 		const server = workflowStepsServer(callForm().steps, callForm().links, [], { workflows: [W] });
 		const st = open(server);
 		const before = st.flow;
@@ -426,8 +426,7 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		await saveAndReload(server, st);
 		const restore = edit(st, deleteStep(st.flow, lastStep(st.flow, 'row-2')));
 		const ops = await saveAndReload(server, st, restore);
-		expect(ops.map((o) => o.op)).toEqual(['remove', 'remove', 'patch']);
-		expect(ops.at(-1)).toEqual({ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] });
+		expect(ops).toEqual([{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' }, replace_body: true }, fieldNames: [] }]);
 		expect(server.state().steps.map((s) => s.id)).toEqual(['a', 'fe', 'z']);
 		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item}}' } });
 		expect(shape(asCallForm(st.flow).rows)).toEqual(shape(asCallForm(before).rows));
@@ -454,8 +453,10 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		edit(st, moveStep(st.flow, added, { kind: 'row', before: null, scope: null }));
 		const ops = await saveAndReload(server, st);
 		const at = (op: string) => ops.findIndex((o) => o.op === op);
-		expect(at('remove')).toBeLessThan(at('parent'));
-		expect(at('parent')).toBeLessThan(ops.findIndex((o) => o.op === 'patch' && 'call_workflow_id' in o.body));
+		// IMM-3239: the step leaves the body before replace_body deletes the rest of it (the call step), which no remove sends.
+		expect(at('remove')).toBe(-1);
+		expect(at('parent')).toBeGreaterThan(-1);
+		expect(at('parent')).toBeLessThan(ops.findIndex((o) => o.op === 'patch' && o.body.replace_body === true));
 		expect(tree(server)).toEqual([
 			['A', null],
 			['For each fe', null],
@@ -471,6 +472,82 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		edit(st, deleteStep(st.flow, callKey('row-2')));
 		const ops = await saveAndReload(server, st);
 		expect(ops).toEqual([{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] }]);
+	});
+
+	/**
+	 * IMM-3239: a saved body form, made from the call form: the call step, New step with a list, and a nested for-each
+	 * over it holding D. `back` is the edit to the call form again: undo to the first flow, or that with New step kept last at
+	 * the top level.
+	 */
+	async function savedBody(keep: boolean) {
+		const server = workflowStepsServer(callForm().steps, callForm().links, [], { workflows: [W] });
+		const st = open(server);
+		const before = st.flow;
+		let f = addStep(st.flow, 'row-2');
+		const added = lastStep(f, 'row-2');
+		f = updateStep(f, added, { outcomes: [{ id: 'o-n', label: null, fields: [{ id: 'f-parts', label: 'Parts', type: 'list' }] }] });
+		f = addForEach(f, added, 'f-parts');
+		const inner = lastRow(f, 'row-2').id;
+		f = addStep(f, inner);
+		f = updateStep(f, lastStep(f, inner), { title: 'D', prompt: 'Do {{item}}' });
+		edit(st, f);
+		await saveAndReload(server, st);
+		expect(server.state().steps.filter((s) => s.parent_step_id !== null).length).toBe(4);
+		const back = (st: State) => {
+			if (!keep) return edit(st, before);
+			let g = removeForEach(st.flow, inner);
+			g = moveStep(g, added, { kind: 'row', before: null, scope: null });
+			g = updateStep(g, added, { outcomes: [] });
+			return edit(st, g);
+		};
+		return { server, st, back };
+	}
+	const holdsCall = (server: ReturnType<typeof workflowStepsServer>) =>
+		server.state().steps.filter((s) => s.call_workflow_id === W && s.input_map?.issue === '{{item}}' && (s.id === 'fe' || s.parent_step_id === 'fe'));
+
+	for (const keep of [false, true]) {
+		it(`back to the call form${keep ? ' with a step moved out' : ''}: one replace_body write, so the server holds the call whichever write fails, and a retry finishes it (IMM-3239)`, async () => {
+			const count = await (async () => {
+				const { st, back } = await savedBody(keep);
+				const ops = plan(st, back(st));
+				// No write removes a body step: replace_body deletes them, after any kept step has left the body.
+				expect(ops.filter((o) => o.op === 'remove')).toEqual([]);
+				const replace = ops.findIndex((o) => o.op === 'patch' && o.body.replace_body === true);
+				expect(ops[replace]).toEqual({ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' }, replace_body: true }, fieldNames: [] });
+				if (keep) expect(ops.findIndex((o) => o.op === 'parent')).toBeLessThan(replace);
+				else expect(replace).toBe(0);
+				return ops.length;
+			})();
+			for (let i = 0; i <= count; i++) {
+				const { server, st, back } = await savedBody(keep);
+				const restore = back(st);
+				const ops = plan(st, restore);
+				await applyPlan(ops.slice(0, i), st.saved, st.ids, server.steps, server.links, undefined, server.groups);
+				expect(holdsCall(server).length, `after ${i} writes`).toBe(1);
+				if (i === count) continue;
+				server.failNext();
+				await expect(applyPlan(ops.slice(i), st.saved, st.ids, server.steps, server.links, undefined, server.groups)).rejects.toThrow();
+				expect(holdsCall(server).length, `after ${i} writes and a failure`).toBe(1);
+				await saveAndReload(server, st, restore);
+				expect(tree(server), `retry after ${i} writes`).toEqual(keep ? [['A', null], ['For each fe', null], ['Z', null], ['New step', null]] : [['A', null], ['For each fe', null], ['Z', null]]);
+				expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item}}' } });
+				expect(linkNames(server).filter((l) => l.includes('For each fe'))).toEqual(['A > For each fe', 'For each fe > Z']);
+			}
+		});
+	}
+
+	it('the fake server’s replace_body: all or nothing, and refused without a call or on another kind (IMM-3239)', async () => {
+		const server = workflowStepsServer(oneBody().steps, oneBody().links, [], { workflows: [W] });
+		await expect(server.steps.patch('fe', { replace_body: true })).rejects.toMatchObject({ status: 422 });
+		await expect(server.steps.patch('a', { replace_body: true, call_workflow_id: W })).rejects.toMatchObject({ status: 422 });
+		await expect(server.steps.patch('fe', { call_workflow_id: W })).rejects.toMatchObject({ status: 422 });
+		await expect(server.steps.patch('fe', { replace_body: true, call_workflow_id: W, position: 4 })).rejects.toMatchObject({ status: 422 });
+		expect(tree(server)).toEqual([['A', null], ['For each fe', null], ['B', 'For each fe'], ['C', 'For each fe'], ['Z', null]]);
+		expect(linkNames(server)).toEqual(['A > For each fe', 'B > C', 'For each fe > Z']);
+		await server.steps.patch('fe', { replace_body: true, call_workflow_id: W });
+		expect(tree(server)).toEqual([['A', null], ['For each fe', null], ['Z', null]]);
+		expect(linkNames(server)).toEqual(['A > For each fe', 'For each fe > Z']);
+		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: W, position: 1 });
 	});
 });
 

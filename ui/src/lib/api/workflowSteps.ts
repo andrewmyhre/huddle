@@ -81,8 +81,11 @@ export interface StepFields {
 export interface WorkflowStepsRegistry {
 	list(): Promise<WorkflowStep[]>;
 	create(body: Partial<StepFields> & { name: string }): Promise<WorkflowStep>;
-	/** `group_id` puts the step in a visual group (IMM-3170), null takes it out; omitted keeps it. */
-	patch(stepID: string, body: Partial<StepFields> & { position?: number; group_id?: string | null }): Promise<WorkflowStep>;
+	/**
+	 * `group_id` puts the step in a visual group (IMM-3170), null takes it out; omitted keeps it. IMM-3239: `replace_body`
+	 * with a `call_workflow_id` turns a for_each's body into the call in one write, the body steps deleted with it.
+	 */
+	patch(stepID: string, body: Partial<StepFields> & { position?: number; group_id?: string | null; replace_body?: boolean }): Promise<WorkflowStep>;
 	remove(stepID: string): Promise<void>;
 	/** Places the steps on the canvas in one request (all or nothing) and returns every step in order. */
 	setLayout(steps: StepPlace[]): Promise<WorkflowStep[]>;
