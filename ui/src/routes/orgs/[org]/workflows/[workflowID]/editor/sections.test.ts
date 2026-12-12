@@ -119,7 +119,7 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		expect(screen.getAllByTestId('section-band').map((b) => b.dataset.color)).toEqual(['teal', 'amber']);
 		expect(names()).toEqual(['Gather data', 'Consolidate']);
 		// Naming a section what it is called already is no edit.
-		await fireEvent.click(screen.getByText('Gather data'));
+		await fireEvent.click(within(screen.getByTestId('workflow-graph')).getByText('Gather data'));
 		const box = screen.getByRole('textbox', { name: 'Section name' });
 		await fireEvent.keyDown(box, { key: 'Enter' });
 		await new Promise((r) => setTimeout(r, 50));
@@ -144,7 +144,7 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 	it('renames in place and saves through the workflow PATCH; undo and redo each go back and forth and save', async () => {
 		const server = setup();
 		render(Page);
-		await fireEvent.click(await screen.findByText('Gather data'));
+		await fireEvent.click((await screen.findAllByText('Gather data'))[0]);
 		const box = screen.getByRole('textbox', { name: 'Section name' });
 		await fireEvent.input(box, { target: { value: 'Collect' } });
 		await fireEvent.keyDown(box, { key: 'Enter' });
@@ -279,11 +279,11 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete Plan' }));
 		await waitFor(() => expect(spy).toHaveBeenCalled());
 		// The save is awaiting the read-back: rename the section that moves, then another.
-		await fireEvent.click(screen.getByText('Gather data'));
+		await fireEvent.click(within(screen.getByTestId('workflow-graph')).getByText('Gather data'));
 		let box = screen.getByRole('textbox', { name: 'Section name' });
 		await fireEvent.input(box, { target: { value: 'Collect' } });
 		await fireEvent.keyDown(box, { key: 'Enter' });
-		await fireEvent.click(screen.getByText('Consolidate'));
+		await fireEvent.click(within(screen.getByTestId('workflow-graph')).getByText('Consolidate'));
 		box = screen.getByRole('textbox', { name: 'Section name' });
 		await fireEvent.input(box, { target: { value: 'Wrap up' } });
 		await fireEvent.keyDown(box, { key: 'Enter' });
@@ -304,7 +304,7 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		hold();
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete Gather' }));
 		await waitFor(() => expect(spy).toHaveBeenCalled());
-		await fireEvent.click(screen.getByText('Two'));
+		await fireEvent.click(within(screen.getByTestId('workflow-graph')).getByText('Two'));
 		const box = screen.getByRole('textbox', { name: 'Section name' });
 		await fireEvent.input(box, { target: { value: 'Second' } });
 		await fireEvent.keyDown(box, { key: 'Enter' });
