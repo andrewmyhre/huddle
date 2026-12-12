@@ -1,6 +1,8 @@
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 import { branchName } from '$lib/workflowBranch';
-import { ANY_HANDLE } from '$lib/workflowCanvas';
+
+/** The handle of a step's Any outcome: the link that is followed whatever the answer. */
+const ANY_HANDLE = 'any';
 
 /**
  * What a run's graph shows for each step and link (IMM-3174), worked out from the run read alone: the snapshot (the
