@@ -206,7 +206,7 @@
 	});
 
 	/** IMM-3238: a branch as drawn: its line, its head (an arrow, or End's bar), and its label's place. */
-	type Drawn = { b: Branch; line: string; head: string; lx: number; ly: number; anchor: 'start' | 'end'; end: boolean };
+	type Drawn = { b: Branch; line: string; head: string; lx: number; ly: number; anchor: 'start' | 'end' };
 	let drawn = $state<Drawn[]>([]);
 	/** IMM-3238: the lanes would not fit beside the cards; IMM-3250: the output nodes say where each goes. */
 	let cramped = $state(false);
@@ -217,9 +217,15 @@
 
 	const LANE = 10;
 	const ROOM = 12;
-	/** IMM-3238: how far below its row a mid-group exit runs, stepped by lane (back half a step lower) so none share a y.
-	 * IMM-3250: a card's own exits drop 2 steps below it (clear of the next-step merge, one step down), then one per rank. */
+	/** IMM-3250: how far below a card (or a row, from the middle of a group) its first exit runs is 2 of these, clear of
+	 * the next-step merge one step down. */
 	const EXIT = 6;
+	/** IMM-3250: how far apart a card's exits run below it, so each label (above its own run) has a slot of its own. */
+	const SLOT = 18;
+	/** IMM-3250: how far apart connectors entering one side of the same row meet it, so none share its last stretch. */
+	const ENTRY = 8;
+	/** IMM-3250: the room kept between a row's lowest run (End's bar reaches 5 below it) and the next row. */
+	const CLEAR = 13;
 	/** IMM-3238: the longest wait for the cards' move animations (animate:flip, 160ms) before measuring again anyway. */
 	const SETTLE_MS = 400;
 
@@ -241,6 +247,40 @@
 	});
 	const lanePad = (n: number | undefined) => (n ? `${ROOM + n * LANE}px` : undefined);
 
+	/**
+	 * IMM-3250: the room each row's exits need below it (by row id, in px), as measure lays them out: a card's own runs
+	 * one SLOT apart from 2 EXIT under it (a loop's half a SLOT lower), and a middle card's runs in slots under the row.
+	 * The item after the row keeps at least that much gap (`--room-above`), so no run or label reaches the next row.
+	 */
+	const exitRoom = $derived.by(() => {
+		const out = new Map<string, number>();
+		if (phone) return out;
+		for (const row of allRows(flow.rows)) {
+			const n = row.steps.length;
+			let under = 0;
+			let need = -1;
+			let any = false;
+			row.steps.forEach((s, i) => {
+				const mine = branchList.filter((b) => b.stepId === s.id);
+				any ||= mine.length > 0;
+				const right = mine.filter((b) => b.kind !== 'back').length;
+				const left = mine.length - right;
+				if (i < n - 1) under += right;
+				else if (right > 0) need = Math.max(need, (right - 1) * SLOT);
+				if (i > 0) under += left;
+				else if (left > 0) need = Math.max(need, (left - 1) * SLOT + SLOT / 2);
+			});
+			// The runs under the row come below the cards' own (measured from the card, so this errs on the roomy side).
+			if (under > 0) need = (need < 0 ? 0 : need + SLOT) + (under - 1) * SLOT;
+			if (any) out.set(row.id, 2 * EXIT + Math.max(0, need) + 5 + CLEAR);
+		}
+		return out;
+	});
+	const roomAbove = (rowId: string | undefined) => {
+		const px = rowId === undefined ? undefined : exitRoom.get(rowId);
+		return px === undefined ? undefined : `${px}px`;
+	};
+
 	/** IMM-3238: measure the cards and route each branch (see the doc above). None during a drag: the flow shown is a preview. */
 	function measure(branchesNow: Branch[]) {
 		if (!wrap || phone || drag || branchesNow.length === 0) {
@@ -258,46 +298,71 @@
 		const out: Drawn[] = [];
 		let fits = true;
 		// IMM-3250: a card's nodes sit side by side along its bottom edge, so each connector drops from its node to below
-		// the card before it turns. Each card's exits on one side (right: a jump or End, left: a loop) are ranked from that
-		// side inwards, and a nearer one turns higher, so a turn never runs under a node whose own line drops further.
+		// the card before it turns, every run in a slot of its own (SLOT apart) with its label just above it. A card's
+		// exits on one side (right: a jump or End, left: a loop) are ranked from that side inwards, and a nearer one turns
+		// higher, so a turn never runs under a node whose own line drops further. A card with another beside it on that
+		// side (the middle of a sequential group) leaves through the gap under its row instead, below every card's own
+		// runs, in the row's slots: the outermost source first, so a run passing under a node is lower than that node's.
 		const srcOf = (b: Branch) => routes.find((el) => el.dataset.route === b.key);
 		const rightward = (b: Branch) => b.kind !== 'back';
-		const rank = new Map<string, number>();
-		const sides = new Map<string, { b: Branch; x: number }[]>();
-		for (const b of branchesNow) {
-			const src = srcOf(b);
-			const cellId = src?.closest<HTMLElement>('[data-step-id]')?.dataset.stepId;
-			if (!src || cellId === undefined) continue;
-			const r = rel(src);
-			const k = `${cellId} ${rightward(b) ? 'r' : 'l'}`;
-			sides.set(k, [...(sides.get(k) ?? []), { b, x: (r.left + r.right) / 2 }]);
-		}
-		for (const list of sides.values()) {
-			list.sort((p, q) => (rightward(p.b) ? q.x - p.x : p.x - q.x));
-			list.forEach((p, i) => rank.set(p.b.key, i));
-		}
+		type Rect = ReturnType<typeof rel>;
+		type Exit = { b: Branch; s: Rect; c: Rect; r: Rect; cell: string; row: string; under: boolean; y: number };
+		const mid = (x: Rect) => (x.left + x.right) / 2;
+		const groupBy = (list: Exit[], key: (e: Exit) => string) => {
+			const m = new Map<string, Exit[]>();
+			for (const e of list) m.set(key(e), [...(m.get(key(e)) ?? []), e]);
+			return [...m.values()];
+		};
+		const exits: Exit[] = [];
 		for (const b of branchesNow) {
 			const src = srcOf(b);
 			const cell = src?.closest<HTMLElement>('[data-step-id]');
 			const row = src?.closest<HTMLElement>('[data-row-id]');
 			if (!src || !cell || !row) continue;
-			const s = rel(src);
 			const c = rel(cell);
-			const r = rel(row);
 			// The row's own cards: a step with one to its right (left) leaves through the gap under the row. Compared with
 			// the outermost card, not the row, whose padding would make its first and last steps look like middle ones.
 			const cells = [...row.querySelectorAll<HTMLElement>(':scope > [data-step-id]')].map(rel);
-			const lastRight = Math.max(c.right, ...cells.map((x) => x.right));
-			const firstLeft = Math.min(c.left, ...cells.map((x) => x.left));
-			const sx = (s.left + s.right) / 2;
-			// IMM-3250: below the card, clear of the lines merging into the next step (Outcomes, MERGE under the card).
-			const drop = Math.max(c.bottom, s.bottom) + 2 * EXIT + (rank.get(b.key) ?? 0) * EXIT;
+			const under = rightward(b) ? c.right < Math.max(c.right, ...cells.map((x) => x.right)) - 2 : c.left > Math.min(c.left, ...cells.map((x) => x.left)) + 2;
+			exits.push({ b, s: rel(src), c, r: rel(row), cell: cell.dataset.stepId ?? '', row: row.dataset.rowId ?? '', under, y: 0 });
+		}
+		// A card's own runs, 2 EXIT below it (clear of the lines merging into the next step, Outcomes' MERGE), then a SLOT
+		// per rank; a loop's half a SLOT lower, so it never shares a run with a jump from the same card.
+		for (const list of groupBy(
+			exits.filter((e) => !e.under),
+			(e) => `${e.cell} ${rightward(e.b) ? 'r' : 'l'}`
+		)) {
+			list.sort((p, q) => (rightward(p.b) ? mid(q.s) - mid(p.s) : mid(p.s) - mid(q.s)));
+			list.forEach((e, i) => (e.y = Math.max(e.c.bottom, e.s.bottom) + 2 * EXIT + i * SLOT + (rightward(e.b) ? 0 : SLOT / 2)));
+		}
+		// A row's runs under it: rightward ones from the rightmost node first, then leftward ones from the leftmost.
+		for (const list of groupBy(
+			exits.filter((e) => e.under),
+			(e) => e.row
+		)) {
+			const low = Math.max(-Infinity, ...exits.filter((e) => !e.under && e.row === list[0].row).map((e) => e.y));
+			const base = Math.max(list[0].r.bottom + 2 * EXIT, low + SLOT);
+			const right = list.filter((e) => rightward(e.b)).sort((p, q) => mid(q.s) - mid(p.s));
+			const left = list.filter((e) => !rightward(e.b)).sort((p, q) => mid(p.s) - mid(q.s));
+			[...right, ...left].forEach((e, i) => (e.y = base + i * SLOT));
+		}
+		// Connectors into one side of the same row meet it each at its own height: forward ones, coming down, the inner
+		// lane highest; loops, coming up, the outer lane highest; so no last stretch is shared and none crosses a lane.
+		const entry = new Map<string, number>();
+		for (const list of groupBy(
+			exits.filter((e) => e.b.kind !== 'end'),
+			(e) => `${e.b.targetRow} ${e.b.kind}`
+		)) {
+			list.sort((p, q) => (p.b.kind === 'forward' ? p.b.lane - q.b.lane : q.b.lane - p.b.lane));
+			list.forEach((e, i) => entry.set(e.b.key, i));
+		}
+		for (const { b, s, c, y } of exits) {
+			const sx = mid(s);
 			if (b.kind === 'end') {
 				const x = c.right + ROOM;
-				// IMM-3250: down from the node, then out past the card's right edge. Labelled with the outcome's name, "End"
-				// kept as the marker; shown only for the last card of its row, where it has room. A step in the middle of a
-				// group carries it on its node instead (its accessible name and tooltip).
-				out.push({ b, line: `M${sx} ${s.bottom}V${drop}H${x}`, head: `M${x} ${drop - 5}v10`, lx: x + 4, ly: drop + 4, anchor: 'start', end: c.right >= lastRight - 2 });
+				// IMM-3250: down from the node, then out past the card's right edge to End's bar. Always labelled, just past
+				// the bar over its own run: the outcome's name, then "End" as the marker.
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${x}`, head: `M${x} ${y - 5}v10`, lx: x + 4, ly: y - 3, anchor: 'start' });
 				continue;
 			}
 			const target = rowEls.find((el) => el.dataset.rowId === b.targetRow);
@@ -307,20 +372,17 @@
 			// A body's lanes stay inside its for-each's frame (`.body` reserves the room, bodyLanes); past it, cramped.
 			const frameEl = b.scope === null ? undefined : rowEls.find((el) => el.dataset.rowId === b.scope);
 			const frame = frameEl ? rel(frameEl) : undefined;
-			const ty = Math.min(t.top + 20, (t.top + t.bottom) / 2);
+			const ty = Math.min(Math.min(t.top + 20, (t.top + t.bottom) / 2) + (entry.get(b.key) ?? 0) * ENTRY, t.bottom - 4);
 			if (b.kind === 'forward') {
 				const lane = Math.max(...boxes.map((x) => x.right)) + ROOM + b.lane * LANE;
 				if (base.width > 0 && lane > base.width - 2) fits = false;
 				if (frame && lane > frame.right - 2) fits = false;
-				// IMM-3250: down from the node, under the row when a card is to its right, then across to the lane.
-				const y = c.right < lastRight - 2 ? r.bottom + EXIT + b.lane * EXIT : drop;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: y - 3, anchor: 'start', end: false });
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: y - 3, anchor: 'start' });
 			} else {
 				const lane = Math.min(...boxes.map((x) => x.left)) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
 				if (frame && lane < frame.left + 2) fits = false;
-				const y = c.left > firstLeft + 2 ? r.bottom + EXIT + b.lane * EXIT + EXIT / 2 : drop + EXIT / 2;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: y - 3, anchor: 'end', end: false });
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: y - 3, anchor: 'end' });
 			}
 		}
 		cramped = !fits;
@@ -342,6 +404,7 @@
 		void shown;
 		void phone;
 		void bodyLanes;
+		void exitRoom;
 		let live = true;
 		tick().then(() => {
 			if (!live) return;
@@ -549,9 +612,9 @@
 	{/if}
 {/snippet}
 
-{#snippet adds(scope: Scope, name?: string)}
+{#snippet adds(scope: Scope, name?: string, after?: string)}
 	<!-- IMM-3224: the add buttons of a scope; in a body they name it, so each reads apart. -->
-	<li class="add-item">
+	<li class="add-item" style:--room-above={roomAbove(after)}>
 		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : undefined} onclick={() => onadd(scope)}>+ Add step</button>
 		{#if onaddapproval}
 			<!-- IMM-3230: a step that waits for a person's answer. -->
@@ -565,7 +628,7 @@
 {/snippet}
 
 {#snippet rowItems(rows: Row[], scope: Scope, depth: number)}
-	{#each rows as row (row.id)}
+	{#each rows as row, i (row.id)}
 		{@const fe = row.forEach}
 		{@const rp = fe ? undefined : row.repeat}
 		{@const group = !fe && !rp && row.steps.length > 1}
@@ -587,6 +650,7 @@
 			class:sequential={(group && mode === 'sequential') || !!rp}
 			data-row-id={row.id}
 			data-scope={scope ?? undefined}
+			style:--room-above={roomAbove(rows[i - 1]?.id)}
 			data-foreach={fe ? '' : undefined}
 			data-repeat={rp ? '' : undefined}
 			data-mode={group ? mode : undefined}
@@ -691,7 +755,7 @@
 								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} onunyield={!readonly && onunyieldcall ? () => onunyieldcall(row.id) : undefined} run={call ? { index: call.index, status: call.status, href: call.runID ? run?.runHref?.(call.runID) : undefined } : undefined} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
 							</li>
 						{/if}
-						{#if !readonly}{@render adds(row.id, fe.name)}{/if}
+						{#if !readonly}{@render adds(row.id, fe.name, body.at(-1)?.id)}{/if}
 					</ol>
 				</div>
 			{/if}
@@ -781,7 +845,7 @@
 			<div class="start">Start</div>
 		</li>
 		{@render rowItems(shown.rows, null, 0)}
-		{#if !readonly}{@render adds(null)}{/if}
+		{#if !readonly}{@render adds(null, undefined, shown.rows.at(-1)?.id)}{/if}
 	</ol>
 	{#if drawn.length > 0}
 		<!-- IMM-3238: the branches; decorative, since each output node says the same to a keyboard and a screen reader (IMM-3250). -->
@@ -804,7 +868,7 @@
 					<path class="line" d={d.line} />
 					<path class="head" d={d.head} />
 					{#if d.b.kind === 'end'}
-						{#if d.end}<text class="label" x={d.lx} y={d.ly} text-anchor="start">{d.b.label ? `${short(d.b.label)} · End` : 'End'}</text>{/if}
+						<text class="label" x={d.lx} y={d.ly} text-anchor="start">{d.b.label ? `${short(d.b.label)} · End` : 'End'}</text>
 					{:else if d.b.label}
 						<text class="label" x={d.lx} y={d.ly} text-anchor={d.anchor}>{short(d.b.label)}</text>
 					{/if}
@@ -1430,13 +1494,20 @@
 	}
 
 	/* The line into a row (or the add button), from the centre of whatever is above, with an arrowhead. */
+	/* IMM-3250: a row whose exits need more room below it than the gap (exitRoom) pushes the next item down. */
+	.row,
+	.add-item {
+		--gap-above: max(var(--gap), var(--room-above, 0px));
+		margin-top: calc(var(--gap-above) - var(--gap));
+	}
+
 	.row::before,
 	.add-item::before {
 		content: '';
 		position: absolute;
 		left: 50%;
-		top: calc(-1 * var(--gap));
-		height: var(--gap);
+		top: calc(-1 * var(--gap-above));
+		height: var(--gap-above);
 		border-left: 2px solid var(--line);
 		transform: translateX(-1px);
 	}
@@ -1452,7 +1523,7 @@
 	}
 
 	.row.group::before {
-		top: calc(-1 * var(--gap) - 1.5px);
+		top: calc(-1 * var(--gap-above) - 1.5px);
 	}
 
 	.row.group::after {

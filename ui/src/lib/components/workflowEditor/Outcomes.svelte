@@ -437,13 +437,13 @@
 						{#each o.fields as f (f.id)}
 							<li class="field" class:selected={selected === f.id} data-testid="output-field" data-type={f.type} onpointerdown={() => (selected = f.id)}>
 								{#if readonly}
-									<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
+									<span class="name text" class:unset={!f.label} title={nameOf(f)}>{nameOf(f)}</span>
 								{:else if isEditing('field', f.id)}
 									<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
 									<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 									{#if refused}<span class="refused" role="alert">{refused}</span>{/if}
 								{:else}
-									<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
+									<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" title={nameOf(f)} onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
 								{/if}
 								<span class="sep" aria-hidden="true">·</span>
 								<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
@@ -559,7 +559,7 @@
 		flex-direction: column;
 		align-items: center;
 		box-sizing: border-box;
-		min-width: 5rem;
+		min-width: 7rem;
 		max-width: 100%;
 		padding: 0.25rem 0.25rem 0;
 	}
@@ -606,13 +606,14 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.25rem;
+		max-width: 100%;
 		color: var(--wf-output, var(--tone-amber));
 		font-weight: var(--font-semibold);
 	}
 
+	/* IMM-3250: the remove X follows the label in the flow (its place kept while hidden), so it never covers a long one. */
 	.head-tools {
-		position: absolute;
-		right: 0;
+		flex-shrink: 0;
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 120ms ease;
@@ -629,6 +630,7 @@
 	.fields {
 		display: grid;
 		justify-items: center;
+		max-width: 100%;
 		gap: 0.125rem;
 		margin: 0;
 		padding: 0;
@@ -638,11 +640,23 @@
 	.field {
 		position: relative;
 		display: flex;
-		flex-wrap: wrap;
 		align-items: center;
 		justify-content: center;
 		gap: 0.25rem;
 		min-width: 0;
+		max-width: 100%;
+	}
+
+	/* IMM-3250: a field's name and its type glyph never part: a name too long for its column ends in an ellipsis (its
+	   full name in its title). */
+	.field > .name:not(.input) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.field > :not(.name, .tools, .refused) {
+		flex-shrink: 0;
 	}
 
 	.sep {
