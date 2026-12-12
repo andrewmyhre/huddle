@@ -623,7 +623,7 @@ export function fromServer(
 	const editable = drawn;
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	const resumed: string[] = [];
-	// IMM-3222 (ADR 0006 3.5): a body step's yield flag, as the server holds it; the toggle is IMM-3228's.
+	// IMM-3222 (ADR 0006 3.5): a body step's yield flag, as the server holds it; IMM-3228 toggles it.
 	const node = (s: WorkflowStep): StepNode => {
 		const n = nodeOf(s);
 		return s.yield && parentOf(s) !== null ? { ...n, yield: true } : n;
@@ -716,6 +716,8 @@ export function fromServer(
 				inputMap: { ...(s.input_map ?? {}) },
 				name: s.name
 			};
+			// IMM-3228 (ADR 0006 3.5): a nested for-each's own yield.
+			if (s.yield && parentOf(s) !== null) forEach.yield = true;
 			feRows.set(s.id, id);
 			const body = bodies.get(s.id);
 			if (body) later.push(() => (forEach.body = body.rows.map((b) => rowOf(b, body.bodies))));
@@ -740,7 +742,9 @@ export function fromServer(
 		const made = r.steps.map(node);
 		// IMM-3237: targets, once every row has its id (a for-each target is its row id); `next` stays unset.
 		if (r.exit || r.routes) later.push(() => routeSteps(made, r));
-		return { id, steps: made, ...(r.mode ? { mode: r.mode } : {}), ...waitFor };
+		// IMM-3228 (ADR 0006 3.5): a parallel group's join in a body may yield.
+		const joinYield = r.join?.yield && parentOf(r.join) !== null ? { joinYield: true } : {};
+		return { id, steps: made, ...(r.mode ? { mode: r.mode } : {}), ...waitFor, ...joinYield };
 	};
 	// Read-only: every step in position order, one to a row, body steps included (positions are depth first).
 	const scope: LoadedScope = drawn ? top! : { rows: [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] })), bodies: new Map() };
@@ -1173,8 +1177,8 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
  * IMM-3222 (ADR 0006 3.5): `yield` is saved on a step node in a body; the server refuses it at the top level, so a
  * step that changes scope carries it in its `parent` PATCH (false when it leaves every body, true when it yields
  * arriving from the top level), a converted call step gets it with its move into the body, and a step that stays in
- * its body patches it. A for-each, join or start keeps the flag the server holds (the editor does not model it there),
- * cleared only when it moves to the top level.
+ * its body patches it. IMM-3228: a nested for-each's and a parallel group's join's are the editor's too (ForEach.yield,
+ * Row.joinYield); a hidden start keeps the flag the server holds, cleared only when it moves to the top level.
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<string, WorkflowStep>): Plan {
 	// IMM-3225: a call-form body as loaded saves as the call form, unchanged; IMM-3226: so does one cut back to its call step.
@@ -1325,7 +1329,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const parentNow = new Map<string, string | null>();
 	// IMM-3222: each step's yield on the server as the writes go, and what this plan wants of it.
 	const yieldNow = new Map(saved.steps.map((s) => [s.id, s.yield ?? false]));
-	const wantYield = (it: Item): boolean => it.scope !== null && (it.kind === 'step' ? it.node?.yield === true : (serverOf(it.id)?.yield ?? false));
+	const wantYield = (it: Item): boolean =>
+		it.scope !== null &&
+		(it.kind === 'step' ? it.node?.yield === true : it.kind === 'forEach' ? it.row.forEach?.yield === true : it.kind === 'join' ? it.row.joinYield === true : (serverOf(it.id)?.yield ?? false));
 	for (const it of items) {
 		const sid = keptId(it.id);
 		if (!sid) continue;
@@ -1416,6 +1422,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency, ...(record?.kind === 'for_each' ? hiddenOf(record) : {}) };
 				if (fe.workflowId) body.call_workflow_id = fe.workflowId;
 				if (Object.keys(feMap).length > 0) body.input_map = feMap;
+				// IMM-3228: a nested for-each that yields.
+				if (wantYield(it)) body.yield = true;
 				creates.push({ op: 'create', stepId: it.id, body, fieldNames: [], ...parentOfItem(it) });
 				continue;
 			}
@@ -1432,6 +1440,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 				// To the body form: the call is cleared on its own, after the call step is made and before the body's creates.
 				clears.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
 			} else Object.assign(body, call);
+			yieldPatch(it, body);
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: it.id, body, fieldNames: [] });
 			continue;
 		}
@@ -1441,12 +1450,14 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const name = names.get(it.id)!;
 			const rule = it.kind === 'join' ? waitForOf(it.row) : 'all_succeed';
 			if (!before) {
-				creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join', ...(rule !== 'all_succeed' ? { join_rule: rule } : {}) }, fieldNames: [], ...parentOfItem(it) });
+				// IMM-3228: a join that yields.
+				creates.push({ op: 'create', stepId: it.id, body: { name, kind: 'join', ...(rule !== 'all_succeed' ? { join_rule: rule } : {}), ...(wantYield(it) ? { yield: true } : {}) }, fieldNames: [], ...parentOfItem(it) });
 				continue;
 			}
 			const body: Body = {};
 			if (name !== before.name) body.name = name;
 			if (rule !== (before.join_rule ?? 'all_succeed')) body.join_rule = rule;
+			yieldPatch(it, body);
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: it.id, body, fieldNames: [] });
 			continue;
 		}

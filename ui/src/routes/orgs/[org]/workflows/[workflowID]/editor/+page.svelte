@@ -27,7 +27,7 @@
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setThen, fixTargets, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
@@ -858,6 +858,9 @@
 					onrepeat={(id) => graphEdit(() => addRepeat(flow, id))}
 					ongiveoutcomes={(id) => graphEdit(() => giveRepeatOutcomes(flow, id))}
 					onthen={view.editable ? (stepId, outcomeId, then) => graphEdit(() => setThen(flow, stepId, outcomeId, then)) : undefined}
+					onyield={(id, on) => graphEdit(() => setYield(flow, id, on))}
+					onrowyield={(id, on) => graphEdit(() => setRowYield(flow, id, on))}
+					onunyieldcall={(id) => graphEdit(() => unyieldCall(flow, id))}
 					{calls}
 				/>
 			{/if}

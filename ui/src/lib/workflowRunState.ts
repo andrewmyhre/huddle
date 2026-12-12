@@ -78,6 +78,11 @@ export interface ItemsView {
 	/** Whether the step has finished, so `total` is the whole list. */
 	complete: boolean;
 	list: ItemView[];
+	/**
+	 * IMM-3228 (ADR 0006 3.5): how many entries a body for-each's output `yields` holds, once the step has finished.
+	 * Unset before then, and for a call form (whose output has `items`, not `yields`).
+	 */
+	yields?: number;
 }
 
 export interface RunGraphState {
@@ -145,7 +150,7 @@ export function deriveItems(last: WorkflowRunStep, children: NonNullable<Workflo
 	const byIndex = new Map<number, ItemView>();
 	for (const c of children.filter((c) => c.parent_step_execution_id === last.id)) byIndex.set(c.item_index, { index: c.item_index, runID: c.id, status: c.status, ...(c.item !== undefined ? { item: c.item } : {}) });
 	// The stored output is exactly {answer, output: {items, count, ...}}.
-	const inner = (last.output as { output?: { items?: ItemOut[]; count?: number } } | null | undefined)?.output;
+	const inner = (last.output as { output?: { items?: ItemOut[]; count?: number; yields?: unknown[] } } | null | undefined)?.output;
 	const stored = Array.isArray(inner?.items) ? inner.items : [];
 	for (const it of stored) {
 		if (typeof it.index !== 'number') continue;
@@ -162,7 +167,8 @@ export function deriveItems(last: WorkflowRunStep, children: NonNullable<Workflo
 		skipped: n((x) => x === 'skipped'),
 		running: n((x) => x === 'pending' || x === 'running' || x === 'waiting'),
 		complete,
-		list
+		list,
+		...(complete && Array.isArray(inner?.yields) ? { yields: inner.yields.length } : {})
 	};
 }
 

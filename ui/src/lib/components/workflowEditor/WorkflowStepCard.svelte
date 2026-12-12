@@ -6,6 +6,8 @@
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
 	import CallPanel from './CallPanel.svelte';
 	import OwnThen from './OwnThen.svelte';
+	import YieldMark from './YieldMark.svelte';
+	import YieldToggle from './YieldToggle.svelte';
 	import { routeKey } from './branches';
 	import Outcomes from './Outcomes.svelte';
 
@@ -15,7 +17,8 @@
 	 * workflow…) while none is picked, then the called workflow with Open, a read-only nested preview of its steps, and
 	 * its inputs mapped to templates with the warnings the server gives. Below the card, as a prompt step's outcomes, its
 	 * answers: the engine matches the called workflow's final answer to them by label (D9), and Any takes the rest.
-	 * Yields when it yields to its for-each (ADR 0006 3.5).
+	 * Yields when it yields to its for-each (ADR 0006 3.5). IMM-3228: in a body, a Yield toggle in its hover actions;
+	 * a call form's step (`callForm`) that stops yielding is a body step, and its hint says it will save as one.
 	 */
 	let {
 		step,
@@ -25,6 +28,8 @@
 		onchange,
 		ondelete,
 		ondragstart,
+		onyield,
+		callForm = false,
 		thens,
 		ownThens,
 		onthen
@@ -38,6 +43,10 @@
 		onchange: (change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: () => void;
 		ondragstart?: (e: PointerEvent) => void;
+		/** IMM-3228: mark it yield or not; unset (no toggle) outside a for-each body. */
+		onyield?: (on: boolean) => void;
+		/** IMM-3228 (ADR 0006 3.6): the step a call-form for-each was loaded as, alone in its body. */
+		callForm?: boolean;
 		/** IMM-3237: where each answer may lead, and an answer's target picked (see Outcomes); null the step's own. */
 		thens?: ThenChoice[];
 		/** IMM-3237: where the step's own (Any) output may lead, when it can route Any (see OwnThen). */
@@ -61,6 +70,10 @@
 					<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="6" cy="4" r="1.3" /><circle cx="10" cy="4" r="1.3" /><circle cx="6" cy="8" r="1.3" /><circle cx="10" cy="8" r="1.3" /><circle cx="6" cy="12" r="1.3" /><circle cx="10" cy="12" r="1.3" /></svg>
 				</button>
 			{/if}
+			{#if onyield}
+				<!-- IMM-3228: in a for-each body, whether its output joins the for-each's yields. -->
+				<YieldToggle on={step.yield === true} name={step.title || UNTITLED} ontoggle={onyield} />
+			{/if}
 			<button type="button" class="icon delete" aria-label="Delete {step.title}" onclick={ondelete}>
 				<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 			</button>
@@ -69,8 +82,12 @@
 	<p class="kind">
 		<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="2.5" width="8" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" /><rect x="6" y="6.5" width="8" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
 		Workflow
-		{#if step.yield}<span class="yields" title="Each time it finishes, its answer and output join the for-each's yields">Yields</span>{/if}
+		{#if step.yield}<YieldMark />{/if}
 	</p>
+	{#if callForm && !step.yield}
+		<!-- IMM-3228 (ADR 0006 3.6): the call form always collects its callee's output, so without yield it is a body. -->
+		<p class="dim call-note" data-testid="call-form-note">Not yielding, so this saves as a body step, not the for-each's call. Undo or turn Yield back on to keep the call.</p>
+	{/if}
 	<p class="title">{step.title || UNTITLED}</p>
 	<div class="body">
 		<CallPanel
@@ -211,20 +228,11 @@
 		align-items: center;
 		gap: 0.3rem;
 		margin: 0;
-		padding: 0 4rem 0 0.375rem;
+		padding: 0 6rem 0 0.375rem;
 		color: var(--wf-workflow, var(--tone-blue));
 		font-weight: var(--font-semibold);
 		letter-spacing: 0.02em;
 		text-transform: uppercase;
-	}
-
-	.yields {
-		padding: 0 0.375rem;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 14%, transparent);
-		color: var(--wf-output, var(--tone-amber));
-		letter-spacing: normal;
-		text-transform: none;
 	}
 
 	.title {
@@ -233,6 +241,11 @@
 		font-size: 1rem;
 		font-weight: var(--font-semibold);
 		overflow-wrap: anywhere;
+	}
+
+	/* IMM-3228: a call form's step that stopped yielding. */
+	.call-note {
+		font-size: var(--text-s);
 	}
 
 	.dim {

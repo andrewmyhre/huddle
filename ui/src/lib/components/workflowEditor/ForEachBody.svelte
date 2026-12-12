@@ -10,6 +10,8 @@
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
 	import CallPanel from './CallPanel.svelte';
 	import { ITEM_WORDS } from './ItemStrip.svelte';
+	import YieldMark from './YieldMark.svelte';
+	import YieldToggle from './YieldToggle.svelte';
 
 	/**
 	 * The body of a for-each container in the call form (IMM-3191, owner decision 2026-12-11): it picks a workflow, and
@@ -26,6 +28,7 @@
 		onpick,
 		warning = null,
 		readonly = false,
+		onunyield,
 		run
 	}: {
 		rowId: string;
@@ -35,6 +38,11 @@
 		calls?: ForEachCalls;
 		onpick: (next: ForEach) => void;
 		readonly?: boolean;
+		/**
+		 * IMM-3228 (ADR 0006 3.6): turn yield off on the call: the call form always yields, so its call becomes a body's
+		 * Workflow step that does not, saved as a body. No toggle when unset.
+		 */
+		onunyield?: () => void;
 		/** IMM-3229 (run mode): the selected item's child run, the called workflow's run for it, and its page. */
 		run?: { index: number; status: string; href?: string };
 	} = $props();
@@ -48,7 +56,15 @@
 	<!-- IMM-3224 (ADR 0006 3.6): once picked, the call form reads as the body's one Workflow step, which yields. IMM-3227: one
 	     CallPanel throughout, so New workflow…'s message outlives the pick it makes. -->
 	<div class:call-card={fe.workflowId !== null} data-testid={fe.workflowId ? 'call-card' : undefined}>
-		{#if fe.workflowId}<p class="call-kind">Workflow <span class="yields" title="Each item's answer and output join the for-each's items">Yields</span></p>{/if}
+		{#if fe.workflowId}
+			<p class="call-kind">
+				Workflow <YieldMark hint="As the for-each's call, each item's answer and output join its items. Turn Yield off to make it a body step." />
+				{#if onunyield}
+					<!-- IMM-3228: the call form always yields; turning it off makes the call a body step (undo puts it back). -->
+					<span class="call-toggle"><YieldToggle on name="Workflow step" ontoggle={(on) => !on && onunyield()} /></span>
+				{/if}
+			</p>
+		{/if}
 		{#if run}
 			<!-- IMM-3229: the selected item's run of the called workflow. -->
 			<p class="call-run" data-testid="call-run" data-run-state={run.status}>
@@ -105,12 +121,9 @@
 		text-transform: uppercase;
 	}
 
-	.yields {
-		padding: 0 0.375rem;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 14%, transparent);
-		color: var(--wf-output, var(--tone-amber));
-		letter-spacing: normal;
+	.call-toggle {
+		margin-left: auto;
+		color: var(--ink);
 		text-transform: none;
 	}
 

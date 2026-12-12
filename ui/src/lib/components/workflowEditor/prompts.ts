@@ -2,7 +2,7 @@ import { availableValues, itemValues, type ValueOption } from '$lib/workflowValu
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
 import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputType, type Row, type Scope } from './flow';
-import { slugOf } from './serverFlow';
+import { asCallForm, slugOf } from './serverFlow';
 
 /**
  * IMM-3200: the placeholders a step's prompt writes, as the new editor reads them. Pure code, so the rules are
@@ -162,6 +162,8 @@ const SERVER_TYPE = { text: 'text', number: 'number', list: 'text_list' } as con
 export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], savedName: (fieldId: string) => string | undefined = () => undefined): ValueOption[] {
 	const all: { id: string; name: string; slug: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType] }[] }[] = [];
 	const before: string[] = [];
+	/** IMM-3228: the slugs of for-eaches with a body (not a call form, nor one with neither yet), whose output is their yields. */
+	const bodies = new Set<string>();
 	/** A field's name as a path segment, by field id. */
 	const fieldNames = new Map<string, string>();
 	// One scope's rows, up to the step (holder null) or up to the for-each row holding the scope inside (IMM-3224).
@@ -171,6 +173,8 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 			if (r.forEach) {
 				const name = r.forEach.name.trim();
 				all.push({ id: r.id, name, slug: slugOf(name), kind: 'for_each', output_fields: [] });
+				const folded = asCallForm({ rows: [r] }).rows[0].forEach;
+				if (folded && folded.workflowId === null && bodyOf(folded).length > 0) bodies.add(slugOf(name));
 				if (r.id === holder) found = true;
 				if (!found) before.push(r.id);
 				continue;
@@ -208,11 +212,18 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 		walk(rowsIn(flow.rows, outer) ?? [], s);
 		s = outer;
 	}
-	const options = availableValues({
+	const counted = availableValues({
 		steps: all,
 		links: before.map((id) => ({ from_step_id: id, to_step_id: stepId })),
 		inputs: inputs.filter((i) => i.name !== '').map((i) => ({ name: i.name, label: i.label.trim() || labelFromName(i.name), required: i.required, description: i.description })),
 		selfID: stepId
+	});
+	// IMM-3228 (ADR 0006 3.5): a body for-each's output is {yields, count, finished, failed, skipped}: yields before the counts.
+	const options = counted.flatMap((o): ValueOption[] => {
+		const m = /^steps\.([a-z0-9_]+)\.output\.count$/.exec(o.path);
+		if (!m || !bodies.has(m[1])) return [o];
+		const yields: ValueOption = { path: `steps.${m[1]}.output.yields`, group: o.group, label: 'What its body yielded', type: 'object_list', source: 'step', itemFields: YIELD_FIELDS };
+		return [yields, o];
 	});
 	if (scope === null) return options;
 	// IMM-3224: the innermost for-each's item, after the inputs; an inner item hides an outer one.
@@ -223,6 +234,14 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 	const isInput = (o: ValueOption) => o.source === 'input';
 	return [...options.filter(isInput), ...itemValues(options, listPath), ...options.filter((o) => !isInput(o))];
 }
+
+/** IMM-3228 (ADR 0006 3.5): the fields of one entry of a for-each's yields. */
+const YIELD_FIELDS: NonNullable<ValueOption['itemFields']> = [
+	{ name: 'item_index', label: 'The item’s place in the list, from 0', type: 'number' },
+	{ name: 'step', label: 'Step that yielded', type: 'text' },
+	{ name: 'answer', label: 'Answer chosen', type: 'text' },
+	{ name: 'output', label: 'Its output', type: 'object' }
+];
 
 /** IMM-3227: the id of the stand-in step bodyValues puts first in a body. */
 const PROBE = 'imm-3227-probe';

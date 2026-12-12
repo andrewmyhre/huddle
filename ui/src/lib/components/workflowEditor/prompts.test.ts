@@ -143,7 +143,8 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		// Nested: the inner item, the middle body's steps before the inner for-each, then the top level's.
 		expect(paths('e')).toEqual(['issue', 'item', 'item_index', 'steps.read.answer', 'steps.read.output.ids', 'steps.me.answer', 'steps.me.output', 'steps.inner_later.answer', 'steps.inner_later.output', 'steps.plan.answer', 'steps.plan.output.ids']);
 		// A top-level step after the for-each sees none of its body.
-		expect(paths('f')).toEqual(['issue', 'steps.plan.answer', 'steps.plan.output.ids', 'steps.each_issue.answer', ...['count', 'finished', 'failed', 'skipped'].map((c) => `steps.each_issue.output.${c}`)]);
+		// IMM-3228: a body for-each offers its yields before its counts.
+		expect(paths('f')).toEqual(['issue', 'steps.plan.answer', 'steps.plan.output.ids', 'steps.each_issue.answer', ...['yields', 'count', 'finished', 'failed', 'skipped'].map((c) => `steps.each_issue.output.${c}`)]);
 		const values = stepValues(flow, 'c', []);
 		expect(values.find((v) => v.path === 'item')).toMatchObject({ source: 'item', type: 'text' });
 		expect(classify('item', { inputs: [], values })).toBe('step');
