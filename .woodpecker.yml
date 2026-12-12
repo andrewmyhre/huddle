@@ -816,7 +816,7 @@ steps:
         # push never trusts a key learned on the wire.
         echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$HOME/.ssh/known_hosts"
         export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-        if ! git clone --quiet --branch deploy --single-branch git@github.com:andrewmyhre/huddle.git /tmp/deploy; then
+        if ! git clone --quiet --branch deploy --single-branch git@github.com:immutable-software/huddle.git /tmp/deploy; then
           echo "bump-prod-pins: could not clone the deploy branch: it must exist and the deploy key must be added to the repository (docs/deploy-config.md, Deploying prod)" >&2
           exit 1
         fi
