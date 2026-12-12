@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { addOutcome, UNTITLED, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addOutcome, UNTITLED, type CardKind, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
 	import type { ForEachCalls } from './calls';
 	import type { Unnamed } from './history';
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
@@ -10,6 +10,7 @@
 	import YieldToggle from './YieldToggle.svelte';
 	import { routeKey } from './branches';
 	import Outcomes from './Outcomes.svelte';
+	import StepKindMenu from './StepKindMenu.svelte';
 
 	/**
 	 * A Workflow step (the server's sub_workflow), IMM-3224's card made usable anywhere by IMM-3227: in the same frame as
@@ -34,7 +35,8 @@
 		thens,
 		ownThens,
 		repeatRoute,
-		onthen
+		onthen,
+		onkind
 	}: {
 		step: StepNode;
 		calls?: ForEachCalls;
@@ -56,6 +58,8 @@
 		/** IMM-3250: on a Repeat's last step, the Repeat's routing (see StepCard). */
 		repeatRoute?: RepeatRoute;
 		onthen?: (outcomeId: string | null, then: Then) => void;
+		/** IMM-3252: switch the step to another kind (the type selector, as StepCard's); unset when read-only or in run mode. */
+		onkind?: (kind: CardKind) => void;
 	} = $props();
 
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
@@ -83,11 +87,19 @@
 			</button>
 		</div>
 	{/if}
+	{#if onkind && !readonly}
+		<!-- IMM-3252: the type selector, in place of the kind label. -->
+		<div class="kind kind-row">
+			<StepKindMenu kind="workflow" name={step.title || UNTITLED} stepId={step.id} onpick={onkind} />
+			{#if step.yield}<YieldMark />{/if}
+		</div>
+	{:else}
 	<p class="kind">
 		<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="2.5" width="8" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" /><rect x="6" y="6.5" width="8" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
 		Workflow
 		{#if step.yield}<YieldMark />{/if}
 	</p>
+	{/if}
 	{#if callForm && !step.yield}
 		<!-- IMM-3228 (ADR 0006 3.6): the call form always collects its callee's output, so without yield it is a body. -->
 		<p class="dim call-note" data-testid="call-form-note">Not yielding, so this saves as a body step, not the for-each's call. Undo or turn Yield back on to keep the call.</p>
@@ -255,6 +267,11 @@
 		font-weight: var(--font-semibold);
 		letter-spacing: 0.02em;
 		text-transform: uppercase;
+	}
+
+	/* IMM-3252: the selector brings its own inset. */
+	.kind-row {
+		padding-left: 0;
 	}
 
 	.title {

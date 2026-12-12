@@ -25,8 +25,7 @@ function setup(flow: Flow, extra: Record<string, unknown> = {}) {
 		onmove: vi.fn(),
 		onmoverow: vi.fn(),
 		onadd: vi.fn(),
-		onaddapproval: vi.fn(),
-		onaddworkflow: vi.fn(),
+		onkind: vi.fn(),
 		onrowchange: vi.fn(),
 		onforeach: vi.fn(),
 		onremoveforeach: vi.fn(),
@@ -90,15 +89,13 @@ describe('for-each bodies drawn as nested flows (IMM-3224)', () => {
 		// Each scope adds to itself.
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a step to Inner' }));
 		expect(props.onadd).toHaveBeenLastCalledWith('row-4');
-		await fireEvent.click(screen.getByRole('button', { name: 'Add an approval to Outer' }));
-		expect(props.onaddapproval).toHaveBeenLastCalledWith('row-2');
-		await fireEvent.click(screen.getByRole('button', { name: 'Add a Workflow step to Outer' }));
-		expect(props.onaddworkflow).toHaveBeenLastCalledWith('row-2');
-		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step to Outer' }));
+		expect(props.onadd).toHaveBeenLastCalledWith('row-2');
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		expect(props.onadd).toHaveBeenLastCalledWith(null);
-		// IMM-3226: at the top level too, now that a save writes Workflow steps.
-		await fireEvent.click(screen.getByRole('button', { name: '+ Workflow step' }));
-		expect(props.onaddworkflow).toHaveBeenLastCalledWith(null);
+		// IMM-3252: one '+' per scope; the gate and Workflow step come from a step's type selector instead.
+		expect(screen.getAllByRole('button', { name: /^Add a step/ })).toHaveLength(3);
+		expect(screen.queryByRole('button', { name: /^(\+ Approval|\+ Workflow step|Add an approval|Add a Workflow step)/ })).toBeNull();
 	});
 
 	it('shows an empty body as a drop target, beside the picker for the call form', () => {

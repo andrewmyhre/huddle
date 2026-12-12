@@ -516,6 +516,57 @@ export function addApproval(flow: Flow, scope: Scope = null): Flow {
 	}));
 }
 
+/** IMM-3252: what a step card can be switched to: a regular (prompt) step, an approval gate, or a Workflow step. */
+export type CardKind = 'prompt' | StepKind;
+
+/** IMM-3252: a step's card kind; unset is a regular (prompt) step. */
+export const cardKindOf = (step: StepNode): CardKind => step.kind ?? 'prompt';
+
+/** IMM-3252: the type selector's choices, in its order: the short label on the card and the menu's words. */
+export const CARD_KINDS: { value: CardKind; label: string; menu: string }[] = [
+	{ value: 'prompt', label: 'Step', menu: 'Regular step' },
+	{ value: 'approval', label: 'Approval', menu: 'Approval gate' },
+	{ value: 'workflow', label: 'Workflow', menu: 'Workflow step' }
+];
+
+/**
+ * IMM-3252: the flow with one step switched to another kind, under the same editor id (so selection, undo and the run
+ * view follow it; the save replaces the server step, whose kind is fixed at create: see planSave). Kept where the new
+ * kind has it: the title, yield and place; the prompt between a prompt step and a gate (its message); the named
+ * outcomes, answers and Workflow answers as one another (ids, labels and targets), and fields where the kind takes
+ * them: a gate's shared fields gather every outcome's fields, and a gate's fields go back onto a prompt step's first
+ * answer (a prompt step with answers has no shared fields). Dropped: settings (prompt only), the call and mapping
+ * (Workflow only), shown outputs (gate only), and every field on a Workflow step (the server refuses them there). A
+ * gate needs an answer, so one made from a step with none starts with Approve and Request changes; a gate has no Any
+ * route of its own, so a step's own target goes onto each answer that has none. A Repeat whose until is gone takes the
+ * step's first answer, as addRepeat does. Unchanged for an unknown step or the kind it is already.
+ */
+export function switchKind(flow: Flow, stepId: string, to: CardKind): Flow {
+	const step = steps(flow).find((s) => s.id === stepId);
+	if (!step || cardKindOf(step) === to) return flow;
+	const from = cardKindOf(step);
+	const named = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] as OutputFieldDraft[] }));
+	const base = { id: step.id, title: step.title, ...(step.yield ? { yield: true } : {}) };
+	const own = step.then !== undefined && step.then !== 'next' ? { then: step.then } : {};
+	let next: StepNode;
+	if (to === 'approval') {
+		const answers = named.length > 0 ? named : GATE_ANSWERS.map((label) => newOutcome(label));
+		const routed = own.then ? answers.map((o) => (o.then ? o : { ...o, then: own.then })) : answers;
+		next = { ...base, prompt: from === 'prompt' ? step.prompt : '', kind: 'approval', outcomes: routed, showOutputs: [], gateFields: fieldsOf(step) };
+	} else if (to === 'workflow') {
+		next = { ...base, prompt: '', outcomes: named, kind: 'workflow', callWorkflowId: null, inputMap: {}, ...own };
+	} else {
+		const shared = step.gateFields ?? [];
+		const outcomes = shared.length === 0 ? named : named.length > 0 ? named.map((o, i) => (i === 0 ? { ...o, fields: shared } : o)) : [{ ...newOutcome(null), fields: shared }];
+		next = { ...base, prompt: from === 'approval' ? step.prompt : '', outcomes, ...own };
+	}
+	let rows = mapRows(flow.rows, (r) => (r.steps.some((s) => s.id === stepId) ? { ...r, steps: r.steps.map((s) => (s.id === stepId ? next : s)) } : r));
+	const row = allRows(rows).find((r) => r.steps.some((s) => s.id === stepId))!;
+	const first = next.outcomes.find((o) => o.label !== null);
+	if (row.repeat && repeatLast(row)?.id === stepId && !untilOf(row)) rows = mapRows(rows, (r) => (r.id === row.id ? { ...r, repeat: { untilOutcomeId: first?.id ?? null } } : r));
+	return fixTargets({ rows });
+}
+
 /**
  * IMM-3224: why a step or a row may not move to a target, in the person's words, or null. A for-each never goes into
  * its own body, and bodies nest at most MAX_BODY_DEPTH deep. A step can always move: only a for-each adds a level.
