@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
-	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type Then, type ThenChoice } from './flow';
 	import { routeKey, thenKind } from './branches';
+	import { BRANCHES, type BranchView } from './branchView.svelte';
 	import OutputNode from './OutputNode.svelte';
 	import { NAMING, type Naming, type Unnamed } from './history';
 
@@ -28,7 +29,7 @@
 	 * route, so FlowGraph draws its branch from the node. The word is Output in the editor (Answer for a gate's), though
 	 * the model still calls them outcomes. With `own`, the step's own (Any) route is a node too: the implicit output's,
 	 * unlabelled, or beside named outputs a subtle "other" node, shown only while it has a target of its own (or once
-	 * "+ Other" asks for it).
+	 * "+ Other" asks for it, or in run mode while the last run took it).
 	 *
 	 * IMM-3234: with `variables`, each field's toolbar has Make variable, a toggle that promotes the field to a workflow
 	 * variable later steps read as `{{name}}`. A promoted field shows its `{{name}}` beside its type. The toggle is
@@ -50,6 +51,7 @@
 		own = false,
 		ownThen,
 		ownThens,
+		repeatRoute,
 		variables
 	}: {
 		stepTitle: string;
@@ -78,6 +80,8 @@
 		ownThen?: Then;
 		/** IMM-3250: where the own route may lead (flow.ts thenChoices, empty where it may not), unset when unknown. */
 		ownThens?: ThenChoice[];
+		/** IMM-3250: on a Repeat's last step, its first step (id and words) and the until answer: the Repeat routes the nodes. */
+		repeatRoute?: RepeatRoute;
 		/**
 		 * IMM-3234: the promote toggle: each field's name, why it may not be a variable ('' when it may), why none of
 		 * the step's may ('' unless it yields), and whether a field has been saved. No toggle when unset.
@@ -96,13 +100,18 @@
 	const named = $derived(outcomes.some((o) => o.label !== null));
 	/** IMM-3250: "+ Other" asked for the step's own route beside named outputs, so its node shows while it goes to Next. */
 	let otherAsked = $state(false);
-	const showOther = $derived(own && named && (thenKind(ownThen) !== 'next' || otherAsked));
+	const view = getContext<BranchView | undefined>(BRANCHES);
+	/** IMM-3250: in run mode, also while the last run took the own route to Next, so its highlight has a node. */
+	const otherTaken = $derived(stepId !== undefined && !!view?.taken.has(routeKey(stepId, null)));
+	const showOther = $derived(own && named && (thenKind(ownThen) !== 'next' || otherAsked || otherTaken));
 	const canAskOther = $derived(own && named && !showOther && !readonly && !!onthen && (ownThens?.length ?? 0) > 1);
 	const title = $derived(stepTitle || UNTITLED);
 	/** IMM-3250: a named output's choices: its own when the step may route them, else (unknown) none said. */
 	const choicesOf = (o: Outcome) => (o.label === null ? (own ? ownThens : undefined) : thens);
 	const thenOf = (o: Outcome) => (o.label === null ? ownThen : o.then);
 	const nodeName = (o: Outcome) => (o.label === null ? `Output of ${title}` : `Output ${outcomeName(o)}`);
+	/** IMM-3250: on a Repeat's last step, the until answer leaves and every other output goes back to the first step. */
+	const repeatOf = (o: Outcome | null) => (!repeatRoute ? undefined : o !== null && o.label !== null && o.id === repeatRoute.until ? ('leave' as const) : { back: repeatRoute.first, name: repeatRoute.name });
 	const routeOf = (o: Outcome) => (stepId === undefined ? undefined : routeKey(stepId, o.label === null ? null : o.id));
 
 	async function askOther() {
@@ -420,17 +429,18 @@
 			{#if nodes && (o.label !== null || own)}
 				<!-- IMM-3250: the output's node, under its label and fields: where its connector starts, and its target menu. -->
 				<div class="node-row" class:edge={i === outcomes.length - 1 && !showOther} data-testid="output-port">
-					<OutputNode name={nodeName(o)} value={thenOf(o)} choices={choicesOf(o)} {readonly} route={routeOf(o)} onthen={onthen ? (t) => onthen(o.label === null ? null : o.id, t) : undefined} />
+					<OutputNode name={nodeName(o)} value={thenOf(o)} choices={choicesOf(o)} {readonly} route={routeOf(o)} repeat={repeatOf(o)} onthen={onthen ? (t) => onthen(o.label === null ? null : o.id, t) : undefined} />
 				</div>
 			{/if}
 		</div>
 	{/each}
 	{#if nodes && showOther}
-		<!-- IMM-3250: the step's own (Any) route beside named outputs: any other answer, a missing one, or none. -->
+		<!-- IMM-3250: the step's own (Any) route beside named outputs: any other answer, a missing one, or none. It sits below
+		     the named outputs, not beside them: the outputs stack one per row, so a row of its own keeps it in that column. -->
 		<div class="outcome other" role="group" aria-label="Other output of {title}" data-testid="other-output">
 			<p class="other-label">other</p>
 			<div class="node-row edge" data-testid="output-port">
-				<OutputNode name="Other output of {title}" value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+				<OutputNode name="Other output of {title}" value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} repeat={repeatOf(null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 			</div>
 		</div>
 	{/if}

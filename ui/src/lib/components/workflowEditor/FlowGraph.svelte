@@ -550,6 +550,7 @@
 		{@const until = rp ? untilOf(row) : null}
 		{@const choices = rp ? untilChoices(row) : []}
 		{@const lastTitle = (rp && repeatLast(row)?.title) || UNTITLED}
+		{@const loopRoute = rp && row.steps.length > 0 ? { first: row.steps[0].id, name: row.steps[0].title.trim() || UNTITLED, until: until?.id ?? null } : undefined}
 		{@const mode = modeOf(row)}
 		{@const source = fe ? forEachSource(shown, row) : null}
 		{@const listName = source?.field.label || 'a missing list'}
@@ -739,9 +740,9 @@
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
-								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}

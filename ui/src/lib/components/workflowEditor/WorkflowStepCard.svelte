@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { addOutcome, UNTITLED, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addOutcome, UNTITLED, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
 	import type { ForEachCalls } from './calls';
 	import type { Unnamed } from './history';
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
@@ -33,6 +33,7 @@
 		callForm = false,
 		thens,
 		ownThens,
+		repeatRoute,
 		onthen
 	}: {
 		step: StepNode;
@@ -52,6 +53,8 @@
 		thens?: ThenChoice[];
 		/** IMM-3237: where the step's own (Any) output may lead (empty where it may not); IMM-3250: drawn as a node. */
 		ownThens?: ThenChoice[];
+		/** IMM-3250: on a Repeat's last step, the Repeat's routing (see StepCard). */
+		repeatRoute?: RepeatRoute;
 		onthen?: (outcomeId: string | null, then: Then) => void;
 	} = $props();
 
@@ -114,13 +117,13 @@
 	{#if !showOutcomes}
 		<!-- IMM-3250: the implicit output: the step's own (Any) route, unlabelled, on the card's bottom edge. -->
 		<div class="own-port" data-testid="output-port">
-			<OutputNode name="Output of {step.title || UNTITLED}" value={step.then} choices={ownThens} {readonly} route={routeKey(step.id, null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+			<OutputNode name="Output of {step.title || UNTITLED}" value={step.then} choices={ownThens} {readonly} route={routeKey(step.id, null)} repeat={repeatRoute ? { back: repeatRoute.first, name: repeatRoute.name } : undefined} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 		</div>
 	{/if}
 </div>
 {#if showOutcomes}
 	<!-- IMM-3237, IMM-3250: the step's own (Any) route beside the answers: a called workflow finishing with no answer, Any or one not listed. -->
-	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} own ownThen={step.then} {ownThens} />
+	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} own ownThen={step.then} {ownThens} {repeatRoute} />
 {/if}
 </div>
 

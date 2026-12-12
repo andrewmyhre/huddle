@@ -15,6 +15,10 @@
 	 * jump or a loop, a bar for End. Where no lanes are drawn (a phone, or lanes that do not fit) the target is shown as
 	 * text beside it. Hovering or focusing it highlights the target card, and in run mode the route the latest execution
 	 * took is marked (BranchView).
+	 *
+	 * On a Repeat's last step the Repeat owns the routing (`repeat`): the until answer leaves the Repeat and every other
+	 * output (the implicit one, other answers) goes back to its first step. The node says so, in words and shape (a loop
+	 * ring, or an exit arrow), and has no menu.
 	 */
 	let {
 		name,
@@ -23,6 +27,7 @@
 		readonly = false,
 		route,
 		subtle = false,
+		repeat,
 		onthen
 	}: {
 		/** What it is, for its accessible name: "Output Approve", "Output of Plan", "Other output of Review". */
@@ -36,21 +41,23 @@
 		route?: string;
 		/** The step's own route beside named outputs, drawn quieter. */
 		subtle?: boolean;
+		/** IMM-3250: on a Repeat's last step, the route the Repeat gives it: back to its first step (id and words), or out. */
+		repeat?: { back: string; name: string } | 'leave';
 		onthen?: (then: Then) => void;
 	} = $props();
 
 	const view = getContext<BranchView | undefined>(BRANCHES);
 	const current = $derived(thenValue(value));
-	const kind = $derived(thenKind(value));
+	const kind = $derived(repeat === 'leave' ? 'exit' : repeat ? 'back' : thenKind(value));
 	const taken = $derived(route !== undefined && !!view?.taken.has(route));
-	const editable = $derived(!readonly && !!onthen && !!choices && choices.length > 1);
+	const editable = $derived(!repeat && !readonly && !!onthen && !!choices && choices.length > 1);
 	const choice = $derived(choices?.find((c) => c.value === current));
 	/** Where it goes, in words: the target's name, "the next step", or End. */
-	const target = $derived(kind === 'next' ? 'the next step' : kind === 'end' ? 'End' : (choice?.name ?? choice?.label ?? ''));
-	const goes = $derived(choices === undefined ? '' : kind === 'next' ? 'goes to the next step' : kind === 'end' ? 'ends the run' : kind === 'back' ? `goes back to ${target}` : `goes to ${target}`);
-	const aria = $derived(goes ? `${name}, ${goes}` : name);
+	const target = $derived(repeat === 'leave' ? 'leaves the Repeat' : repeat ? repeat.name : kind === 'next' ? 'the next step' : kind === 'end' ? 'End' : (choice?.name ?? choice?.label ?? ''));
+	const goes = $derived(repeat === 'leave' ? 'leaves the Repeat' : repeat ? `goes back to ${repeat.name}` : choices === undefined ? '' : kind === 'next' ? 'goes to the next step' : kind === 'end' ? 'ends the run' : kind === 'back' ? `goes back to ${target}` : `goes to ${target}`);
+	const aria = $derived((goes ? `${name}, ${goes}` : name) + (taken ? ', taken in the last run' : ''));
 	/** The target as text beside the node where no lanes say it: a jump, a loop or End (Next is the connector below). */
-	const textTarget = $derived(!!view?.textTargets && choices !== undefined && kind !== 'next');
+	const textTarget = $derived(!!view?.textTargets && (choices !== undefined || !!repeat) && kind !== 'next');
 	const uid = $props.id();
 
 	let open = $state(false);
@@ -107,7 +114,7 @@
 	/** Highlight the target card while the node is pointed at or focused. */
 	function hover(on: boolean) {
 		if (!view) return;
-		const t = thenTarget(value);
+		const t = repeat === 'leave' ? null : repeat ? repeat.back : thenTarget(value);
 		if (on && t !== null) {
 			view.hover = t;
 			lit = t;
@@ -150,6 +157,8 @@
 				<circle cx="8" cy="8" r="5" class="dot" />
 			{:else if kind === 'end'}
 				<circle cx="8" cy="8" r="6" class="ring" /><path d="M5.5 8h5" class="mark" />
+			{:else if kind === 'exit'}
+				<circle cx="8" cy="8" r="6" class="ring" /><path d="M5 8h6M9 6l2 2-2 2" class="mark" />
 			{:else if kind === 'back'}
 				<circle cx="8" cy="8" r="6" class="ring" /><path d="M10 5.5L7 8l3 2.5" class="mark" />
 			{:else}
@@ -190,6 +199,7 @@
 	.node {
 		--node-tone: var(--wf-output, var(--tone-amber));
 		display: grid;
+		position: relative;
 		place-items: center;
 		width: 1.25rem;
 		height: 1.25rem;
@@ -201,11 +211,27 @@
 		cursor: pointer;
 	}
 
+	/* IMM-3250: a 44px hit area round the 20px node, so a pointer need not land on the dot itself. */
+	.node::before {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		width: var(--touch, 44px);
+		height: var(--touch, 44px);
+		border-radius: 999px;
+		content: '';
+		transform: translate(-50%, -50%);
+	}
+
 	.node[data-then-kind='forward'] {
 		--node-tone: var(--tone-blue);
 	}
 
 	.node[data-then-kind='back'] {
+		--node-tone: var(--tone-pink);
+	}
+
+	.node[data-then-kind='exit'] {
 		--node-tone: var(--tone-pink);
 	}
 

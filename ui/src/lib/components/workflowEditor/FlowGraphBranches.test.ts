@@ -98,6 +98,53 @@ describe('the output node (IMM-3250)', () => {
 		expect(onthen).toHaveBeenLastCalledWith({ loop: 'review' });
 	});
 
+	it('closes its menu on Tab, leaving the focus to move on, and on a press outside it', async () => {
+		render(OutputNode, { name: 'Output Later', choices: choices(), onthen: vi.fn() });
+		const node = screen.getByTestId('output-node');
+		await fireEvent.click(node);
+		await fireEvent.keyDown(screen.getByRole('menu'), { key: 'Tab' });
+		expect(screen.queryByRole('menu')).toBeNull();
+		expect(node.getAttribute('aria-expanded')).toBe('false');
+		expect(document.activeElement).not.toBe(node);
+
+		await fireEvent.click(node);
+		// A press inside the menu keeps it open; one outside closes it.
+		await fireEvent.pointerDown(screen.getByRole('menu'));
+		expect(screen.getByRole('menu')).not.toBeNull();
+		await fireEvent.pointerDown(document.body);
+		expect(screen.queryByRole('menu')).toBeNull();
+	});
+
+	it('on a Repeat’s last step names the Repeat’s route, loop or exit, and has no menu', async () => {
+		const view = new BranchView();
+		render(OutputNode, { props: { name: 'Output Try again', choices: [], repeat: { back: 'plan', name: 'Plan' }, onthen: vi.fn() }, context: new Map([[BRANCHES, view]]) });
+		const node = screen.getByRole('button', { name: 'Output Try again, goes back to Plan' });
+		expect(node.dataset.thenKind).toBe('back');
+		expect(node.getAttribute('aria-disabled')).toBe('true');
+		expect(node.getAttribute('aria-haspopup')).toBeNull();
+		await fireEvent.click(node);
+		expect(screen.queryByRole('menu')).toBeNull();
+		// It highlights the first step, the card it goes back to.
+		await fireEvent.focus(node);
+		expect(view.hover).toBe('plan');
+		await fireEvent.blur(node);
+		cleanup();
+
+		render(OutputNode, { name: 'Output Done', choices: choices(), repeat: 'leave', onthen: vi.fn() });
+		const leave = screen.getByRole('button', { name: 'Output Done, leaves the Repeat' });
+		expect(leave.dataset.thenKind).toBe('exit');
+		expect(leave.getAttribute('aria-haspopup')).toBeNull();
+	});
+
+	it('adds ", taken in the last run" to its name when the run took it', () => {
+		const view = new BranchView();
+		view.taken = new Set(['review:o-ok']);
+		render(OutputNode, { props: { name: 'Output Approve', value: { step: 'ship' }, choices: choices(), readonly: true, route: 'review:o-ok' }, context: new Map([[BRANCHES, view]]) });
+		const node = screen.getByTestId('output-node');
+		expect(node.getAttribute('aria-label')).toBe('Output Approve, goes to Ship, taken in the last run');
+		expect(node.hasAttribute('data-taken')).toBe(true);
+	});
+
 	it('names a picked target by its kind, and has no menu when read-only or when it may only go on', async () => {
 		render(OutputNode, { name: 'Output Again', value: { loop: 'plan' }, choices: choices(), onthen: vi.fn() });
 		expect(screen.getByRole('button', { name: 'Output Again, goes back to Plan' }).dataset.thenKind).toBe('back');
@@ -212,6 +259,67 @@ describe('output nodes on the graph (IMM-3250)', () => {
 		expect(onthen).toHaveBeenCalledExactlyOnceWith('review', null, 'end');
 	});
 
+	/** IMM-3250: Plan, then a last step in a Repeat until its first answer; Ship after the Repeat. */
+	const repeated = (last: StepNode): Flow => ({
+		rows: [
+			{ id: 'row-1', steps: [node('plan'), last], repeat: { untilOutcomeId: last.outcomes[0]?.id ?? null } },
+			{ id: 'row-2', steps: [node('ship')] }
+		]
+	});
+	const routes = (id: string) => cell(id).getAllByTestId('output-node').map((n) => [n.getAttribute('aria-label'), n.dataset.thenKind, n.getAttribute('aria-haspopup')]);
+
+	it('on a prompt step last in a Repeat: the until leaves, the other outputs go back to the first step, with no menu', async () => {
+		graph(repeated(node('review', [out('o-done', 'Done'), out('o-again', 'Try again')])));
+		expect(routes('review')).toEqual([
+			['Output Done, leaves the Repeat', 'exit', null],
+			['Output Try again, goes back to Plan', 'back', null]
+		]);
+		await fireEvent.click(cell('review').getAllByTestId('output-node')[1]);
+		expect(screen.queryByRole('menu')).toBeNull();
+		// A step before the last goes on to the next one in the Repeat.
+		expect(routes('plan')).toEqual([['Output of Plan, goes to the next step', 'next', null]]);
+		cleanup();
+
+		// A Repeat's only step, no answers yet: its implicit output goes round.
+		graph({ rows: [{ id: 'row-1', steps: [node('solo')], repeat: { untilOutcomeId: null } }] });
+		expect(routes('solo')).toEqual([['Output of Solo, goes back to Solo', 'back', null]]);
+	});
+
+	it('on a gate last in a Repeat: the until answer leaves, the other answers go back, with no menu', async () => {
+		graph(repeated({ ...node('check', [out('g-ok', 'Approve'), out('g-no', 'Request changes')]), kind: 'approval' }));
+		expect(routes('check')).toEqual([
+			['Output Approve, leaves the Repeat', 'exit', null],
+			['Output Request changes, goes back to Plan', 'back', null]
+		]);
+		expect(cell('check').queryByTestId('gate-continues')).toBeNull();
+	});
+
+	it('on a Workflow step last in a Repeat: the until answer leaves, the other answers go back, with no menu', async () => {
+		graph(repeated({ ...node('call', [out('w-ok', 'Shipped'), out('w-no', 'Failed')]), kind: 'workflow', callWorkflowId: null, inputMap: {} }));
+		expect(routes('call')).toEqual([
+			['Output Shipped, leaves the Repeat', 'exit', null],
+			['Output Failed, goes back to Plan', 'back', null]
+		]);
+	});
+
+	it('shows the "other" node of a Workflow step with answers whose Any loops back', () => {
+		const f = flow();
+		f.rows[1].steps[0] = { ...node('call', [out('w-ok', 'Shipped')], { loop: 'plan' }), kind: 'workflow', callWorkflowId: null, inputMap: {} };
+		graph(f);
+		const other = cell('call').getByTestId('other-output');
+		expect(within(other).getByTestId('output-node').getAttribute('aria-label')).toBe('Other output of Call, goes back to Plan');
+	});
+
+	it('gives a gate no Any node or connector, even with a stored Any exit', async () => {
+		const f = flow();
+		f.rows[1].steps[0] = { ...f.rows[1].steps[0], kind: 'approval', then: 'end' };
+		graph(f);
+		await vi.waitFor(() => expect(drawn()).toHaveLength(3));
+		expect(drawn().some((x) => x.dataset.branch === 'review:any')).toBe(false);
+		expect(cell('review').queryByTestId('other-output')).toBeNull();
+		expect(cell('review').queryByRole('button', { name: 'Route other answers of Review' })).toBeNull();
+	});
+
 	it('gives a step in a parallel group nodes with no menu: they always go on', () => {
 		graph({ rows: [{ id: 'row-1', mode: 'parallel', steps: [node('a'), node('b')] }, { id: 'row-2', steps: [node('c')] }] });
 		const a = cell('a').getByTestId('output-node');
@@ -309,10 +417,26 @@ describe('drawn branches (IMM-3238)', () => {
 		await vi.waitFor(() => expect(drawn()).toHaveLength(3));
 		expect(drawn().filter((x) => x.hasAttribute('data-taken')).map((x) => x.dataset.branch)).toEqual(['review:o-ok']);
 		const review = within(document.querySelector<HTMLElement>('[data-step-id="review"]')!);
-		expect(review.getByRole('button', { name: 'Output Approve, goes to Ship' }).hasAttribute('data-taken')).toBe(true);
+		expect(review.getByRole('button', { name: 'Output Approve, goes to Ship, taken in the last run' }).hasAttribute('data-taken')).toBe(true);
 		expect(review.getByRole('button', { name: 'Output Again, goes back to Plan' }).hasAttribute('data-taken')).toBe(false);
 		// Read-only in run mode: no menu.
-		expect(review.getByRole('button', { name: 'Output Approve, goes to Ship' }).getAttribute('aria-haspopup')).toBeNull();
+		expect(review.getByRole('button', { name: 'Output Approve, goes to Ship, taken in the last run' }).getAttribute('aria-haspopup')).toBeNull();
+	});
+
+	it('in run mode shows the "other" node while the latest execution took the own route to Next, so it is highlighted', async () => {
+		const f = flow();
+		const ids = new Map(['plan', 'review', 'docs', 'ship'].map((id) => [id, id]));
+		const snapshot = { steps: [...ids.keys()].map((id, i) => ({ id, name: id, position: i, kind: 'prompt' })), links: [] } as unknown as WorkflowRunDetail['snapshot'];
+		const exec = (step: string, seq: number, answer: string) => ({ id: `x-${seq}`, seq, step_id: step, step_name: step, step_kind: 'prompt', status: 'finished', answer, error: '', branch: '', created_at: '' }) as WorkflowRunStep;
+		// Review finished with an answer it does not list: its own route, which goes to Next.
+		const steps = [exec('plan', 0, 'Any'), exec('review', 1, 'Any')];
+		const g = runGraph(f, (id) => ids.get(id), { status: 'running', snapshot, steps, children: [] } as unknown as WorkflowRunDetail);
+		const run: GraphRun = { graph: g, now: 0, menu: createRawSnippet(() => ({ render: () => '<p>menu</p>' })) };
+		graph(f, { run, readonly: true });
+		const other = await vi.waitFor(() => within(document.querySelector<HTMLElement>('[data-step-id="review"]')!).getByTestId('other-output'));
+		const n = within(other).getByTestId('output-node');
+		expect(n.hasAttribute('data-taken')).toBe(true);
+		expect(n.getAttribute('aria-label')).toBe('Other output of Review, goes to the next step, taken in the last run');
 	});
 });
 

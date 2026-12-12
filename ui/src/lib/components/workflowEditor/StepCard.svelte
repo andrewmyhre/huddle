@@ -11,7 +11,7 @@
 	import { settingsSummary } from './settings';
 	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
 	import { fieldNames, PROMOTE_YIELD_HINT, renamedName, YIELD_PROMOTE_HINT } from './variables';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
@@ -73,6 +73,7 @@
 		streaming = false,
 		thens,
 		ownThens,
+		repeatRoute,
 		onthen
 	}: {
 		step: StepNode;
@@ -106,6 +107,8 @@
 		 * unset when unknown. IMM-3250: shown as an output node, unlabelled, or "other" beside named outputs.
 		 */
 		ownThens?: ThenChoice[];
+		/** IMM-3250: on a Repeat's last step, the Repeat's routing: its nodes go back to the first step or (the until) leave. */
+		repeatRoute?: RepeatRoute;
 		/** IMM-3237: a target picked: an outcome's, or (null) the step's own. */
 		onthen?: (outcomeId: string | null, then: Then) => void;
 	} = $props();
@@ -735,7 +738,7 @@
 	{#if !hasOutputs}
 		<!-- IMM-3250: the implicit output: the step's own (Any) route, unlabelled, on the card's bottom edge. -->
 		<div class="own-port" data-testid="output-port">
-			<OutputNode name="Output of {step.title || UNTITLED}" value={step.then} choices={ownThens} {readonly} route={routeKey(step.id, null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+			<OutputNode name="Output of {step.title || UNTITLED}" value={step.then} choices={ownThens} {readonly} route={routeKey(step.id, null)} repeat={repeatRoute ? { back: repeatRoute.first, name: repeatRoute.name } : undefined} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 		</div>
 	{/if}
 </div>
@@ -745,14 +748,14 @@
 	{#if gateFieldOutcomes.length > 0}
 		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} {variables} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
 	{/if}
-	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} />
+	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} {repeatRoute} />
 	{#if !repeats && !thens?.length}
 		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. IMM-3237: unless each answer says where it goes. -->
 		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
 	{/if}
 {:else if hasOutputs}
 	<!-- IMM-3237, IMM-3250: the step's own (Any) route is a node here too: the implicit output's, or "other". -->
-	<Outcomes bind:this={outputs} {readonly} {reserved} {variables} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} {onthen} own ownThen={step.then} {ownThens} />
+	<Outcomes bind:this={outputs} {readonly} {reserved} {variables} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} {onthen} own ownThen={step.then} {ownThens} {repeatRoute} />
 {/if}
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
