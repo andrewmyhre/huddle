@@ -147,4 +147,79 @@ describe('EditorRunState (IMM-3212)', () => {
 		expect(run.current?.status).toBe('finished');
 		expect(await run.answer('x-1', { answer_id: 'ok' })).toBe('You do not have permission to answer workflow runs in this project.');
 	});
+
+	describe('child runs of for-each bodies (IMM-3229)', () => {
+		/** A live top run and a get that answers each id with its status in `status`. */
+		function withKids(status: Record<string, WorkflowRunDetail['status']>) {
+			const { api, registry } = fakeRuns();
+			api.get.mockImplementation(async (id: string) => detail(status[id] ?? 'running', id));
+			const run = new EditorRunState({ registry });
+			run.started(project, detail('running'));
+			const reads = (id: string) => api.get.mock.calls.filter((c) => c[0] === id).length;
+			return { api, run, reads };
+		}
+
+		it('reads a watched child at once, polls it every 3s while it is live, and stops once it ends', async () => {
+			const status: Record<string, WorkflowRunDetail['status']> = { 'k-1': 'running' };
+			const { run, reads } = withKids(status);
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads('k-1')).toBe(1);
+			expect(run.children['k-1']?.status).toBe('running');
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads('k-1')).toBe(2);
+			status['k-1'] = 'finished';
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(run.children['k-1']?.status).toBe('finished');
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(reads('k-1')).toBe(3);
+		});
+
+		it('polls only the children named last: a switch stops the old one and reads the new; the same list again reads nothing more', async () => {
+			const { run, reads } = withKids({});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			run.watch(['k-2']);
+			run.watch(['k-2']);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads('k-2')).toBe(1);
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(reads('k-1')).toBe(1);
+			expect(reads('k-2')).toBe(3);
+			// Kept as last read, so switching back shows it while it is read again.
+			expect(run.children['k-1']?.id).toBe('k-1');
+			run.watch([]);
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(reads('k-2')).toBe(3);
+		});
+
+		it('skips a tick while a child read is in flight, and drops an answer that comes after a newer one', async () => {
+			const { api, run } = withKids({});
+			let slow: (d: WorkflowRunDetail) => void = () => {};
+			api.get.mockImplementation((id: string) => (id === 'k-1' ? new Promise<WorkflowRunDetail>((r) => (slow = r)) : Promise.resolve(detail('running', id))));
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(api.get.mock.calls.filter((c) => c[0] === 'k-1')).toHaveLength(1);
+			// An answer to a gate in the child is newer: the slow poll's answer is dropped.
+			api.answerGate.mockResolvedValue(detail('finished', 'k-1'));
+			api.get.mockImplementation(async (id: string) => detail(id === 'k-1' ? 'finished' : 'running', id));
+			expect(await run.answer('x-9', { answer_id: 'ok' }, 'k-1')).toBeNull();
+			expect(api.answerGate).toHaveBeenCalledWith('k-1', 'x-9', { answer_id: 'ok' });
+			slow(detail('waiting', 'k-1'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(run.children['k-1']?.status).toBe('finished');
+			expect(run.current?.status).toBe('running');
+		});
+
+		it('reset and dispose stop the children and forget them', async () => {
+			const { run, reads } = withKids({});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			run.dispose();
+			expect(run.children).toEqual({});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(reads('k-1')).toBe(1);
+		});
+	});
 });

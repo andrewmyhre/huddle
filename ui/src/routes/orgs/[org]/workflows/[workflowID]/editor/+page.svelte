@@ -159,6 +159,8 @@
 	/** IMM-3213: the gates whose answers are being sent, by execution id, and each gate's last failure. */
 	let gateBusy = $state<Record<string, boolean>>({});
 	let gateErrors = $state<Record<string, string>>({});
+	/** IMM-3229: each for-each's item picked in its strip, by selection key (itemKey); unpicked shows runGraph's default. */
+	let itemPicks = $state<Record<string, number>>({});
 	/**
 	 * IMM-3214: the agent stream open in the popout: the session, the editor id of its step (for the card's highlight,
 	 * when the editor has it), the name shown, the run's project, and what had focus when it opened (focus goes back there).
@@ -196,6 +198,7 @@
 		showRun = false;
 		gateBusy = {};
 		gateErrors = {};
+		itemPicks = {};
 		runProjects = null;
 		runTarget = null;
 		askStop = false;
@@ -607,8 +610,9 @@
 		if (runLoad !== loads) return;
 		runTarget = null;
 		run.started(project, detail);
-		// IMM-3213: the new run is shown on the graph.
+		// IMM-3213: the new run is shown on the graph. IMM-3229: with each for-each on its default item.
 		gateErrors = {};
+		itemPicks = {};
 		showRun = true;
 	}
 
@@ -634,31 +638,41 @@
 	});
 
 	/** IMM-3213: the run's state on the graph: each card's and container's, mapped through the editor's server ids. */
-	const shownRun = $derived(runMode && run.current ? runGraph(flow, (id) => ids.steps.get(id), run.current.detail) : null);
+	const shownRun = $derived(runMode && run.current ? runGraph(flow, (id) => ids.steps.get(id), run.current.detail, { children: run.children, selected: itemPicks }) : null);
+	// IMM-3229: the child runs the shown bodies need (each selected item's), read and polled with the run; none outside run mode.
+	$effect(() => {
+		const follow = shownRun?.follow ?? [];
+		untrack(() => run.watch(follow));
+	});
 	/** IMM-3213: a run's page (the run itself, or a for-each item's child run) in the project it runs in. */
 	const runHref = (project: RunnableProject) => (runID: string) => projectWorkflowsHref(project, { run: runID });
-	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID, answerOf: (id) => ids.answers.get(id) } : undefined);
+	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID, answerOf: (id) => ids.answers.get(id), onitem: (key, index) => (itemPicks = { ...itemPicks, [key]: index }) } : undefined);
 
 	/** IMM-3213: a step's gate, waiting or just answered (a failure stays shown). */
 	function gateOf(card: CardRun): GateAnswer | undefined {
 		const last = card.last;
 		if (!last || !run.current || (last.status !== 'waiting' && !gateErrors[last.id])) return undefined;
 		const id = last.id;
+		// IMM-3229: a body step's gate is in its item's child run, as that run's snapshot holds it.
+		const runID = card.runID;
 		return {
-			step: (run.current.detail.snapshot?.steps ?? []).find((s) => s.id === card.serverId),
+			step: card.step ?? (run.current.detail.snapshot?.steps ?? []).find((s) => s.id === card.serverId),
 			busy: gateBusy[id] === true,
 			error: gateErrors[id] || null,
-			onanswer: (answerID, comment, output) => void answerGate(id, answerID, comment, output)
+			onanswer: (answerID, comment, output) => void answerGate(id, answerID, comment, output, runID)
 		};
 	}
 
-	/** IMM-3213: sends a gate's answer; a 409 says "Already answered." and the run is read again (EditorRunState.answer). */
-	async function answerGate(executionID: string, answerID: string, comment: string, output: Record<string, unknown>) {
+	/**
+	 * IMM-3213: sends a gate's answer; a 409 says "Already answered." and the run is read again (EditorRunState.answer).
+	 * IMM-3229: `runID`, the run the gate is in (a body's item run), else the run shown.
+	 */
+	async function answerGate(executionID: string, answerID: string, comment: string, output: Record<string, unknown>, runID?: string) {
 		// One answer per gate at a time; another gate's answer goes on its own.
 		if (gateBusy[executionID]) return;
 		gateBusy = { ...gateBusy, [executionID]: true };
 		gateErrors = { ...gateErrors, [executionID]: '' };
-		const why = await run.answer(executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output });
+		const why = await run.answer(executionID, { answer_id: answerID, ...(comment ? { comment } : {}), output }, runID);
 		const next = { ...gateBusy };
 		delete next[executionID];
 		gateBusy = next;

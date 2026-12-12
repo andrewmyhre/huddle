@@ -9,6 +9,7 @@
 	import type { ForEach } from './flow';
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
 	import CallPanel from './CallPanel.svelte';
+	import { ITEM_WORDS } from './ItemStrip.svelte';
 
 	/**
 	 * The body of a for-each container in the call form (IMM-3191, owner decision 2026-12-11): it picks a workflow, and
@@ -24,7 +25,8 @@
 		calls,
 		onpick,
 		warning = null,
-		readonly = false
+		readonly = false,
+		run
 	}: {
 		rowId: string;
 		forEach: ForEach;
@@ -33,6 +35,8 @@
 		calls?: ForEachCalls;
 		onpick: (next: ForEach) => void;
 		readonly?: boolean;
+		/** IMM-3229 (run mode): the selected item's child run, the called workflow's run for it, and its page. */
+		run?: { index: number; status: string; href?: string };
 	} = $props();
 
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
@@ -45,6 +49,13 @@
 	     CallPanel throughout, so New workflow…'s message outlives the pick it makes. -->
 	<div class:call-card={fe.workflowId !== null} data-testid={fe.workflowId ? 'call-card' : undefined}>
 		{#if fe.workflowId}<p class="call-kind">Workflow <span class="yields" title="Each item's answer and output join the for-each's items">Yields</span></p>{/if}
+		{#if run}
+			<!-- IMM-3229: the selected item's run of the called workflow. -->
+			<p class="call-run" data-testid="call-run" data-run-state={run.status}>
+				<span>Item {run.index + 1}: {ITEM_WORDS[run.status] ?? run.status}</span>
+				{#if run.href}<a href={run.href} aria-label="Open run of item {run.index + 1}">Open run</a>{/if}
+			</p>
+		{/if}
 		<CallPanel
 			idPrefix="call-{rowId}"
 			{calls}
@@ -101,6 +112,39 @@
 		color: var(--wf-output, var(--tone-amber));
 		letter-spacing: normal;
 		text-transform: none;
+	}
+
+	/* IMM-3229: the selected item's child run, in its state's tone. */
+	.call-run {
+		--run-tone: var(--ink-dim);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		margin: 0;
+		color: var(--run-tone);
+		font-weight: var(--font-semibold);
+	}
+
+	.call-run[data-run-state='running'] {
+		--run-tone: var(--tone-blue);
+	}
+
+	.call-run[data-run-state='finished'] {
+		--run-tone: var(--tone-green);
+	}
+
+	.call-run[data-run-state='failed'] {
+		--run-tone: var(--red);
+	}
+
+	.call-run[data-run-state='waiting'] {
+		--run-tone: var(--tone-amber);
+	}
+
+	.call-run a {
+		color: var(--tone-blue);
+		font-weight: normal;
 	}
 
 	.fe-warning {

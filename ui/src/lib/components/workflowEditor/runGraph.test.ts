@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 import type { Flow, StepNode } from './flow';
-import { elapsed, formatDuration, runElapsed, runGraph } from './runGraph';
+import { defaultItem, elapsed, formatDuration, itemKey, runElapsed, runGraph, type RunRead } from './runGraph';
 import { callKey, joinKey, startKey } from './serverFlow';
+import { routeKey, takenRoutes } from './branches';
 
 // IMM-3213: a run's executions mapped onto the editor's cards and containers.
 
@@ -175,5 +176,154 @@ describe('durations (IMM-3213)', () => {
 		// An ended run read with a stale clock (earlier than the run) still shows its real time.
 		expect(runElapsed({ created_at, finished_at: '2026-12-11T10:00:07Z' }, false, 0)).toBe('7s');
 		expect(runElapsed({}, false, now)).toBe('');
+	});
+});
+
+describe('runGraph: for-each bodies (IMM-3229)', () => {
+	const ITEMS_OUT = { stepId: 'a', fieldId: 'saved-a-items', concurrency: 2, workflowId: null, inputMap: {}, name: 'Each item' };
+	/** Plan, then a for-each whose body is Do then Check, and in it a nested for-each whose body is Inner. */
+	const bodied: Flow = {
+		rows: [
+			{ id: 'row-1', steps: [node('a')] },
+			{
+				id: 'row-fe',
+				steps: [],
+				forEach: {
+					...ITEMS_OUT,
+					body: [
+						{ id: 'row-b', steps: [node('b')] },
+						{ id: 'row-c', steps: [node('c')] },
+						{ id: 'row-nest', steps: [], forEach: { ...ITEMS_OUT, stepId: 'b', name: 'Each part', body: [{ id: 'row-i', steps: [node('i')] }] } }
+					]
+				}
+			}
+		]
+	};
+	const ids = new Map([
+		['a', 'a'],
+		['row-fe', 'fe'],
+		['b', 'b'],
+		['c', 'c'],
+		['row-nest', 'nest'],
+		['i', 'i']
+	]);
+	const of = (id: string) => ids.get(id);
+	const snapStep = (id: string, kind = 'prompt', body?: unknown) => ({ id, name: id, kind, position: 0, ...(body ? { body } : {}) });
+	const innerBody = { steps: [snapStep('i')], links: [] };
+	const outerBody = { steps: [snapStep('b'), snapStep('c', 'approval'), snapStep('nest', 'for_each', innerBody)], links: [] };
+	const topSnap = { steps: [snapStep('a'), snapStep('fe', 'for_each', outerBody)], links: [] } as unknown as WorkflowRunDetail['snapshot'];
+
+	const e = (id: string, step: string, s: number, status: WorkflowRunStep['status'], kind = 'prompt') => ({ id, seq: s, step_id: step, step_name: step, step_kind: kind, status, answer: '', error: '', branch: '', created_at: '' }) as WorkflowRunStep;
+	const kid = (id: string, index: number, status: string, parent = 'x-fe', item?: string) => ({ id, item_index: index, status, parent_step_execution_id: parent, workflow_name: 'W › Each item', error: '', ...(item !== undefined ? { item } : {}) });
+	/** The top run: Plan done, the for-each running with these item runs. */
+	const top = (children: ReturnType<typeof kid>[], status: WorkflowRunDetail['status'] = 'running') =>
+		({ id: 'top', status, snapshot: topSnap, steps: [e('x-a', 'a', 0, 'finished'), e('x-fe', 'fe', 1, 'running', 'for_each')], children }) as unknown as RunRead;
+	const child = (id: string, steps: WorkflowRunStep[], children: ReturnType<typeof kid>[] = [], status: WorkflowRunDetail['status'] = 'running') => ({ id, status, snapshot: outerBody, steps, children }) as unknown as RunRead;
+
+	it('defaults to the lowest running item, else the last started; none before any starts', () => {
+		const item = (index: number, status: string, runID?: string) => ({ index, status, runID });
+		expect(defaultItem([item(0, 'finished', 'k0'), item(1, 'running', 'k1'), item(2, 'waiting', 'k2')])).toBe(1);
+		expect(defaultItem([item(0, 'finished', 'k0'), item(1, 'pending', 'k1'), item(2, 'waiting', 'k2')])).toBe(2);
+		expect(defaultItem([item(0, 'finished', 'k0'), item(1, 'failed', 'k1'), item(2, 'skipped')])).toBe(1);
+		expect(defaultItem([item(0, 'skipped')])).toBeUndefined();
+		expect(defaultItem([])).toBeUndefined();
+
+		const g = runGraph(bodied, of, top([kid('k0', 0, 'finished', 'x-fe', 'alpha'), kid('k1', 1, 'running', 'x-fe', 'beta')]));
+		expect(g.rows['row-fe']).toMatchObject({ kind: 'foreach', key: itemKey('top', 'row-fe'), selected: 1 });
+		expect((g.rows['row-fe'] as { items: { list: unknown[] } }).items.list).toEqual([
+			{ index: 0, runID: 'k0', status: 'finished', item: 'alpha' },
+			{ index: 1, runID: 'k1', status: 'running', item: 'beta' }
+		]);
+		// Only the selected item's run is followed.
+		expect(g.follow).toEqual(['k1']);
+		expect(g.changed).toBe(false);
+	});
+
+	it('keeps a picked item while it is listed, and falls back to the default when it is not', () => {
+		const kids = [kid('k0', 0, 'finished'), kid('k1', 1, 'running')];
+		expect(runGraph(bodied, of, top(kids), { selected: { [itemKey('top', 'row-fe')]: 0 } }).rows['row-fe']).toMatchObject({ selected: 0 });
+		expect(runGraph(bodied, of, top(kids), { selected: { [itemKey('top', 'row-fe')]: 7 } }).rows['row-fe']).toMatchObject({ selected: 1 });
+		expect(runGraph(bodied, of, top(kids), { selected: { [itemKey('top', 'row-fe')]: 0 } }).follow).toEqual(['k0']);
+	});
+
+	it("gives the body's cards the selected item's child run: its states, its executions and its run id", () => {
+		const kids = [kid('k0', 0, 'finished'), kid('k1', 1, 'waiting')];
+		const children = {
+			k0: child('k0', [e('y0', 'b', 0, 'finished'), e('y1', 'c', 1, 'finished', 'approval')], [], 'finished'),
+			k1: child('k1', [e('z0', 'b', 0, 'finished'), e('z1', 'c', 1, 'waiting', 'approval')], [], 'waiting')
+		};
+		const g = runGraph(bodied, of, top(kids), { children });
+		// Item 2 waits, so it is the default.
+		expect(g.cards.b).toMatchObject({ serverId: 'b', state: 'finished', runID: 'k1' });
+		expect(g.cards.c).toMatchObject({ state: 'waiting', runID: 'k1', step: { id: 'c', kind: 'approval' } });
+		expect(g.cards.c.last?.id).toBe('z1');
+		// The top level's cards stay the top run's.
+		expect(g.cards.a).toMatchObject({ state: 'finished', runID: 'top' });
+
+		const first = runGraph(bodied, of, top(kids), { children, selected: { [itemKey('top', 'row-fe')]: 0 } });
+		expect(first.cards.c).toMatchObject({ state: 'finished', runID: 'k0' });
+		expect(first.cards.c.last?.id).toBe('y1');
+	});
+
+	it("highlights a body step's route from the selected item's executions (IMM-3238)", () => {
+		const withOutcome: Flow = { rows: [bodied.rows[0], { ...bodied.rows[1], forEach: { ...bodied.rows[1].forEach!, body: [{ id: 'row-b', steps: [{ ...node('b'), outcomes: [{ id: 'o-ok', label: 'Ok', fields: [] }] }] }, ...bodied.rows[1].forEach!.body!.slice(1)] } }] };
+		const kids = [kid('k0', 0, 'finished'), kid('k1', 1, 'running')];
+		const children = { k0: child('k0', [{ ...e('y0', 'b', 0, 'finished'), answer: 'Ok' }], [], 'finished'), k1: child('k1', [e('z0', 'b', 0, 'running')]) };
+		expect([...takenRoutes(withOutcome, runGraph(withOutcome, of, top(kids), { children, selected: { [itemKey('top', 'row-fe')]: 0 } }).cards)]).toEqual([routeKey('b', 'o-ok')]);
+		expect([...takenRoutes(withOutcome, runGraph(withOutcome, of, top(kids), { children }).cards)]).toEqual([]);
+	});
+
+	it('draws no body cards until the selected item’s run is read, and none for an item that never started', () => {
+		const g = runGraph(bodied, of, top([kid('k0', 0, 'running')]));
+		expect(g.cards.b).toBeUndefined();
+		expect(g.follow).toEqual(['k0']);
+		expect(g.changed).toBe(false);
+		const skipped = runGraph(bodied, of, top([]));
+		expect(skipped.cards.b).toBeUndefined();
+		expect(skipped.follow).toEqual([]);
+	});
+
+	it("reads a nested for-each's items from the selected child's children, with its own selection per outer item", () => {
+		const kids = [kid('k0', 0, 'running')];
+		const nested = [kid('n0', 0, 'finished', 'z-nest', 'p1'), kid('n1', 1, 'finished', 'z-nest', 'p2')];
+		const k0 = child('k0', [e('z0', 'b', 0, 'finished'), e('z1', 'c', 1, 'finished', 'approval'), e('z-nest', 'nest', 2, 'running', 'for_each')], nested);
+		const n1 = { id: 'n1', status: 'finished', snapshot: innerBody, steps: [e('w0', 'i', 0, 'finished')], children: [] } as unknown as RunRead;
+		const g = runGraph(bodied, of, top(kids), { children: { k0, n1 } });
+		// None running: the last started is the default.
+		expect(g.rows['row-nest']).toMatchObject({ kind: 'foreach', key: itemKey('k0', 'row-nest'), selected: 1, items: { total: 2, finished: 2 } });
+		expect(g.cards.i).toMatchObject({ state: 'finished', runID: 'n1' });
+		expect(g.follow).toEqual(['k0', 'n1']);
+		// A pick is keyed by the outer item's run, so another outer item starts on its own default.
+		const picked = runGraph(bodied, of, top(kids), { children: { k0, n1 }, selected: { [itemKey('k0', 'row-nest')]: 0 } });
+		expect(picked.rows['row-nest']).toMatchObject({ selected: 0 });
+		expect(picked.cards.i).toBeUndefined();
+		expect(picked.follow).toEqual(['k0', 'n0']);
+	});
+
+	it('says the workflow changed when a body differs from the child snapshot, or from the for-each’s body before one is read', () => {
+		const kids = [kid('k0', 0, 'running')];
+		const moved = { ...outerBody, steps: [snapStep('b'), snapStep('someone-else'), outerBody.steps[2]] };
+		expect(runGraph(bodied, of, top(kids), { children: { k0: { ...child('k0', []), snapshot: moved } as unknown as RunRead } }).changed).toBe(true);
+		const before = { ...(top(kids) as object), snapshot: { steps: [snapStep('a'), snapStep('fe', 'for_each', moved)], links: [] } } as unknown as RunRead;
+		expect(runGraph(bodied, of, before).changed).toBe(true);
+		// An unsaved body step has no server id.
+		const unsaved: Flow = { rows: [bodied.rows[0], { ...bodied.rows[1], forEach: { ...bodied.rows[1].forEach!, body: [...bodied.rows[1].forEach!.body!, { id: 'row-new', steps: [node('new')] }] } }] };
+		expect(runGraph(unsaved, of, top(kids)).changed).toBe(true);
+	});
+
+	it("shows a call form's selected item as its child run, and follows nothing (the called workflow's run is another's)", () => {
+		const call: Flow = {
+			rows: [
+				{ id: 'row-1', steps: [node('a')] },
+				{ id: 'row-fe', steps: [], forEach: { ...ITEMS_OUT, body: [{ id: 'row-call', steps: [{ ...node(callKey('row-fe')), kind: 'workflow', callWorkflowId: 'w-2', inputMap: {}, yield: true }] }] } }
+			]
+		};
+		const snap = { steps: [snapStep('a'), { ...snapStep('fe', 'for_each'), call_workflow_id: 'w-2' }], links: [] };
+		const run = { ...(top([kid('k0', 0, 'finished'), kid('k1', 1, 'failed')]) as object), snapshot: snap } as unknown as RunRead;
+		const g = runGraph(call, of, run);
+		expect(g.changed).toBe(false);
+		expect(g.follow).toEqual([]);
+		expect(g.rows['row-fe']).toMatchObject({ kind: 'foreach', selected: 1, call: { index: 1, runID: 'k1', status: 'failed' } });
+		expect(runGraph(call, of, run, { selected: { [itemKey('top', 'row-fe')]: 0 } }).rows['row-fe']).toMatchObject({ call: { index: 0, runID: 'k0', status: 'finished' } });
 	});
 });
