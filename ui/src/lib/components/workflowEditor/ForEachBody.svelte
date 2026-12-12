@@ -91,7 +91,7 @@
 <style>
 	.fe-body {
 		display: grid;
-		gap: 0.5rem;
+		gap: 0.375rem;
 		box-sizing: border-box;
 		min-width: 14rem;
 		max-width: var(--node-max, 24rem);
@@ -101,10 +101,10 @@
 	/* IMM-3224: the call form as a Workflow card, as WorkflowStepCard draws one. */
 	.call-card {
 		display: grid;
-		gap: 0.5rem;
-		padding: 0.625rem 0.75rem;
+		gap: 0.375rem;
+		padding: var(--space-s) 0.5625rem;
 		border: 1px solid var(--divider);
-		border-left: 4px solid var(--wf-workflow, var(--tone-blue));
+		border-left: 3px solid var(--wf-workflow, var(--tone-blue));
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
 		box-shadow: 0 1px 2px var(--shadow);
@@ -113,7 +113,7 @@
 	.call-kind {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: var(--space-xxs);
 		margin: 0;
 		color: var(--wf-workflow, var(--tone-blue));
 		font-weight: var(--font-semibold);
@@ -133,7 +133,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 0.375rem;
 		margin: 0;
 		color: var(--run-tone);
 		font-weight: var(--font-semibold);

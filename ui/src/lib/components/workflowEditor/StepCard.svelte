@@ -812,12 +812,12 @@
 	.card {
 		position: relative;
 		display: grid;
-		gap: 0.35rem;
+		gap: var(--space-xxs);
 		box-sizing: border-box;
 		width: auto;
-		padding: 0.75rem 0.75rem 0.75rem 0.875rem;
+		padding: 0.5625rem 0.5625rem 0.5625rem 0.625rem;
 		border: 1px solid var(--divider);
-		border-left: 4px solid var(--wf-step, var(--tone-blue));
+		border-left: 3px solid var(--wf-step, var(--tone-blue));
 		border-radius: var(--radius-xs);
 		background: var(--surface-raised);
 		color: var(--ink);
@@ -836,7 +836,7 @@
 	/* IMM-3230: a quiet note under a gate's answers: in a plain row they all continue. */
 	.gate-note {
 		margin: 0;
-		padding: 0.125rem 0.5rem 0;
+		padding: 0.125rem 0.375rem 0;
 		color: var(--ink-dim);
 		font-size: var(--text-s);
 	}
@@ -846,7 +846,7 @@
 		justify-self: start;
 		max-width: 100%;
 		margin: 0;
-		padding: 0.125rem 0.375rem;
+		padding: 0.125rem var(--space-xxs);
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -880,14 +880,14 @@
 	/* IMM-3228: the yield mark of a prompt step, above its title. */
 	.yield-line {
 		margin: 0;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 	}
 
 	/* IMM-3252: the type selector over the title, clear of the hover actions on the right. */
 	.kind-row {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: var(--space-xxs);
 		padding-right: 6rem;
 	}
 
@@ -895,9 +895,9 @@
 	.kind {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: var(--space-xxs);
 		margin: 0;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		color: var(--wf-gate, var(--tone-orange));
 		font-size: var(--text-s);
 		font-weight: var(--font-semibold);
@@ -908,8 +908,8 @@
 	/* IMM-3230: the outputs a gate shows, a compact list under its message. */
 	.shown {
 		display: grid;
-		gap: 0.25rem;
-		padding: 0 0.375rem;
+		gap: 0.1875rem;
+		padding: 0 var(--space-xxs);
 		font-size: var(--text-s);
 	}
 
@@ -921,7 +921,7 @@
 	.shown-list {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -932,7 +932,7 @@
 		align-items: center;
 		gap: 0.125rem;
 		max-width: 100%;
-		padding: 0 0 0 0.375rem;
+		padding: 0 0 0 var(--space-xxs);
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -951,7 +951,7 @@
 
 	.shown-add {
 		display: grid;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 	}
 
 	.shown-add select {
@@ -966,7 +966,7 @@
 
 	.shown-buttons {
 		display: flex;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 	}
 
 	.shown-error {
@@ -976,7 +976,7 @@
 
 	.show-output {
 		justify-self: start;
-		padding: 0.125rem 0.375rem;
+		padding: 0.125rem var(--space-xxs);
 		border: 1px dashed transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1072,17 +1072,17 @@
 		right: 0;
 		z-index: 2;
 		min-width: 10rem;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
-		box-shadow: 0 6px 20px var(--shadow);
+		box-shadow: 0 4px 12px var(--shadow);
 	}
 
 	.menu-item {
 		display: block;
 		width: 100%;
-		padding: 0.375rem 0.5rem;
+		padding: var(--space-xxs) 0.375rem;
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1131,7 +1131,7 @@
 
 	/* Like an output tab: hanging from the card's bottom edge. */
 	.ghost-output {
-		padding: 0.125rem 0.625rem 0.2rem;
+		padding: 0.125rem var(--space-s) 0.2rem;
 		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
 		border-top: 0;
 		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
@@ -1155,7 +1155,7 @@
 		display: block;
 		width: 100%;
 		margin: 0;
-		padding: 0.25rem 0.375rem;
+		padding: 0.1875rem var(--space-xxs);
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1177,7 +1177,7 @@
 		box-sizing: border-box;
 		width: 100%;
 		margin: 0;
-		padding: 0.25rem 0.375rem;
+		padding: 0.1875rem var(--space-xxs);
 		border: 1px solid var(--wf-step, var(--tone-blue));
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -1224,7 +1224,7 @@
 	/* Read-only text sits where the editable buttons would (IMM-3189). */
 	.text {
 		margin: 0;
-		padding: 0.25rem 0.375rem;
+		padding: 0.1875rem var(--space-xxs);
 		border: 1px solid transparent;
 	}
 
@@ -1234,7 +1234,7 @@
 
 	/* IMM-3200: a placeholder in the read view: an input (the inputs panel's colour), a step's value, or red. */
 	.chip {
-		padding: 0 0.25rem;
+		padding: 0 0.1875rem;
 		border-radius: var(--radius-xs);
 		font-family: var(--font-mono);
 		font-size: 0.95em;
@@ -1256,18 +1256,18 @@
 	.chip.variable {
 		text-decoration: underline dotted;
 		text-underline-offset: 0.2em;
-		background: color-mix(in srgb, var(--wf-variable) 14%, transparent);
+		background: color-mix(in srgb, var(--wf-variable) 9%, transparent);
 		color: var(--wf-variable);
 	}
 
 	.chip.bad {
-		background: color-mix(in srgb, var(--red) 12%, transparent);
+		background: color-mix(in srgb, var(--red) 9%, transparent);
 		color: var(--red);
 	}
 
 	.prompt-note {
 		margin: 0;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		font-size: var(--text-s);
 		color: var(--ink-dim);
 		overflow-wrap: anywhere;
@@ -1275,7 +1275,7 @@
 
 	.fix {
 		min-height: 2rem;
-		padding: 0.125rem 0.5rem;
+		padding: 0.125rem 0.375rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -1306,12 +1306,12 @@
 		max-height: 14rem;
 		overflow-y: auto;
 		margin: 0.125rem 0 0;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 		list-style: none;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
-		box-shadow: 0 6px 20px var(--shadow);
+		box-shadow: 0 4px 12px var(--shadow);
 		font-size: var(--text-s);
 	}
 
@@ -1321,7 +1321,7 @@
 
 	.suggestions li {
 		min-height: 2.25rem;
-		padding: 0.375rem 0.5rem;
+		padding: var(--space-xxs) 0.375rem;
 		box-sizing: border-box;
 		border-radius: var(--radius-xs);
 		overflow-wrap: anywhere;
@@ -1407,12 +1407,12 @@
 		transform: translateY(-50%);
 		display: inline-flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-height: 1.5rem;
-		padding: 0.125rem 0.5rem;
+		padding: 0.125rem 0.375rem;
 		border: 1px solid color-mix(in srgb, var(--run-tone) 40%, transparent);
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--run-tone) 12%, var(--surface-raised));
+		border-radius: var(--radius-xs);
+		background: color-mix(in srgb, var(--run-tone) 9%, var(--surface-raised));
 		color: var(--run-tone);
 		font: inherit;
 		font-size: var(--text-s);
@@ -1439,7 +1439,7 @@
 	}
 
 	.rounds {
-		padding-left: 0.25rem;
+		padding-left: 0.1875rem;
 		border-left: 1px solid color-mix(in srgb, var(--run-tone) 35%, transparent);
 	}
 
@@ -1471,14 +1471,14 @@
 		top: 0;
 		left: 100%;
 		z-index: 20;
-		padding-left: 0.5rem;
+		padding-left: 0.375rem;
 	}
 
 	/* No room on the right: it hangs to the card's left instead. */
 	.run-menu.left {
 		right: 100%;
 		left: auto;
-		padding-right: 0.5rem;
+		padding-right: 0.375rem;
 		padding-left: 0;
 	}
 
@@ -1488,12 +1488,12 @@
 		max-width: 80vw;
 		max-height: 28rem;
 		overflow: auto;
-		padding: 0.75rem;
+		padding: 0.5625rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
 		color: var(--ink);
-		box-shadow: 0 6px 20px var(--shadow);
+		box-shadow: 0 4px 12px var(--shadow);
 	}
 
 	.run-sheet {
@@ -1505,7 +1505,7 @@
 		box-sizing: border-box;
 		max-height: 75dvh;
 		overflow: auto;
-		padding: 0.5rem 1rem 1rem;
+		padding: 0.375rem 0.75rem 0.75rem;
 		border-top: 1px solid var(--divider);
 		border-radius: var(--radius-m) var(--radius-m) 0 0;
 		background: var(--page);

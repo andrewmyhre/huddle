@@ -116,8 +116,8 @@
 <style>
 	.settings {
 		display: grid;
-		gap: 0.375rem;
-		padding-top: 0.375rem;
+		gap: var(--space-xxs);
+		padding-top: var(--space-xxs);
 		border-top: 1px solid var(--divider);
 		font-size: var(--text-s);
 	}
@@ -146,7 +146,7 @@
 	.limits {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 	}
 
 	.note {
@@ -167,7 +167,7 @@
 	.done {
 		justify-self: end;
 		min-height: 2rem;
-		padding: 0.125rem 0.75rem;
+		padding: 0.125rem 0.5625rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);

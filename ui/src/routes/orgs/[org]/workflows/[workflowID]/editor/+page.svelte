@@ -1378,14 +1378,17 @@
 		height: calc(100dvh - var(--menu-bar, 0px));
 		margin: calc(-1 * var(--content-pad-y, 0px)) calc(-1 * var(--content-pad-x, 0px));
 		min-width: 0;
+		/* IMM-3255: a denser type scale for the whole editor; --text-s is what the editor components read. */
+		--text-s: 0.75rem;
+		font-size: 0.8125rem;
 	}
 
 	.title-bar {
 		display: flex;
 		align-items: baseline;
-		gap: 1rem;
+		gap: 0.75rem;
 		flex: none;
-		padding: 0.75rem 1rem;
+		padding: 0.5625rem 0.75rem;
 		border-bottom: 1px solid var(--divider);
 		background: var(--page);
 	}
@@ -1410,7 +1413,7 @@
 	}
 
 	.crumb {
-		margin: 0 -0.5rem;
+		margin: 0 calc(-1 * var(--space-s));
 		color: var(--ink-dim);
 	}
 
@@ -1429,7 +1432,7 @@
 	.notice {
 		flex: none;
 		margin: 0;
-		padding: 0.5rem 1rem;
+		padding: 0.375rem 0.75rem;
 		border-bottom: 1px solid var(--divider);
 		background: var(--page);
 	}
@@ -1437,8 +1440,8 @@
 	/* IMM-3247: Export YAML for a read-only workflow, after the reason. */
 	.notice-export {
 		min-height: 1.75rem;
-		margin-left: 0.5rem;
-		padding: 0.125rem 0.5rem;
+		margin-left: 0.375rem;
+		padding: 0.125rem 0.375rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -1485,7 +1488,7 @@
 	.float-tools {
 		flex: none;
 		max-width: 18rem;
-		padding: 0.125rem 0.25rem;
+		padding: 0.125rem 0.1875rem;
 		border-bottom: 1px solid var(--divider);
 	}
 
@@ -1495,8 +1498,8 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.25rem 0.625rem;
-		padding: 0.25rem 0.375rem;
+		gap: 0.1875rem var(--space-s);
+		padding: 0.1875rem var(--space-xxs);
 		border-top: 1px solid var(--divider);
 		font-size: var(--text-s);
 	}
@@ -1529,7 +1532,7 @@
 
 	.run-line-show {
 		min-height: 1.75rem;
-		padding: 0.125rem 0.5rem;
+		padding: 0.125rem 0.375rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -1595,7 +1598,7 @@
 
 	.status {
 		margin: 0;
-		padding: 1rem;
+		padding: 0.75rem;
 	}
 
 	/* IMM-3234: the step a variable's row in the panel points at, outlined for a moment. */

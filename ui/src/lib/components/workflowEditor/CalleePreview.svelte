@@ -51,7 +51,7 @@
 	/* The called workflow's steps as small cards in order: a nested look, read only. */
 	.preview {
 		display: block;
-		padding: 0.5rem;
+		padding: 0.375rem;
 		border: 1.5px dashed color-mix(in srgb, var(--call-accent, var(--wf-foreach)) 45%, transparent);
 		border-radius: var(--radius-xs);
 		color: inherit;
@@ -70,14 +70,14 @@
 
 	.mini {
 		display: grid;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
 
 	.mini-card {
-		padding: 0.25rem 0.5rem;
+		padding: 0.1875rem 0.375rem;
 		border: 1px solid var(--border);
 		border-left: 3px solid var(--wf-step, var(--tone-blue));
 		border-radius: var(--radius-xs);

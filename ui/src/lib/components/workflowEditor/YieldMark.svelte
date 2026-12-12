@@ -18,8 +18,8 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.2rem;
-		padding: 0 0.375rem;
-		border-radius: 999px;
+		padding: 0 var(--space-xxs);
+		border-radius: var(--radius-xs);
 		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 14%, transparent);
 		color: var(--wf-output, var(--tone-amber));
 		font-size: var(--text-s);

@@ -756,7 +756,7 @@
 		box-sizing: border-box;
 		margin-top: -1px;
 		border: 1px solid var(--divider);
-		border-left: 4px solid var(--wf-output, var(--tone-amber));
+		border-left: 3px solid var(--wf-output, var(--tone-amber));
 		border-radius: 0 0 var(--radius-xs) var(--radius-xs);
 		background: var(--surface-raised);
 		color: var(--ink);
@@ -772,7 +772,7 @@
 		flex-wrap: wrap;
 		justify-content: center;
 		align-items: stretch;
-		column-gap: 0.25rem;
+		column-gap: 0.1875rem;
 	}
 
 	:global(.step:has(.outcomes > .cols.wide)) {
@@ -789,7 +789,7 @@
 		box-sizing: border-box;
 		min-width: 7rem;
 		max-width: 100%;
-		padding: 0.25rem 0.25rem 0;
+		padding: 0.1875rem 0.1875rem 0;
 	}
 
 	/* On a phone the columns are narrower, so 6 outputs still fit one row on a 390px screen. */
@@ -805,13 +805,13 @@
 
 	/* IMM-3230: a gate's answers have no + field under them, so each keeps its own bottom space. */
 	.answers .outcome {
-		padding-bottom: 0.25rem;
+		padding-bottom: 0.1875rem;
 	}
 
 	/* IMM-3230: what a gate's shared fields are, above them. */
 	.caption {
 		margin: 0;
-		padding: 0.25rem 0.5rem 0;
+		padding: 0.1875rem 0.375rem 0;
 		color: var(--ink-dim);
 		font-size: var(--text-s);
 	}
@@ -833,7 +833,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		max-width: 100%;
 		color: var(--wf-output, var(--tone-amber));
 		font-weight: var(--font-semibold);
@@ -918,7 +918,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-width: 0;
 		max-width: 100%;
 	}
@@ -952,7 +952,7 @@
 		box-sizing: border-box;
 		min-width: 0;
 		margin: 0;
-		padding: 0.1rem 0.25rem;
+		padding: 0.1rem 0.1875rem;
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -968,7 +968,7 @@
 
 	/* A read-only name (IMM-3189). */
 	.text {
-		padding: 0.1rem 0.25rem;
+		padding: 0.1rem 0.1875rem;
 		overflow-wrap: anywhere;
 	}
 
@@ -1038,7 +1038,7 @@
 		place-items: center;
 		min-width: 1.5rem;
 		height: 1.5rem;
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1069,7 +1069,7 @@
 	}
 
 	.tool.variable[aria-pressed='true'] {
-		background: color-mix(in srgb, var(--wf-variable) 18%, transparent);
+		background: color-mix(in srgb, var(--wf-variable) 9%, transparent);
 		color: var(--wf-variable);
 	}
 
@@ -1105,7 +1105,7 @@
 	/* IMM-3245: a list of objects' "3 fields", a quiet button after its type glyph. */
 	.subs-toggle {
 		margin: 0;
-		padding: 0 0.25rem;
+		padding: 0 0.1875rem;
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1133,7 +1133,7 @@
 		box-sizing: border-box;
 		justify-self: stretch;
 		min-width: 0;
-		padding: 0 0.25rem 0.125rem;
+		padding: 0 0.1875rem 0.125rem;
 		text-align: left;
 	}
 
@@ -1164,7 +1164,7 @@
 		display: grid;
 		gap: 0.125rem;
 		margin-top: 0.125rem;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -1187,7 +1187,7 @@
 	.sub-row {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-width: 0;
 	}
 
@@ -1243,7 +1243,7 @@
 
 	.sub-add {
 		justify-self: start;
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1311,7 +1311,7 @@
 	.ghost-field {
 		display: block;
 		margin: 0 auto 0.125rem;
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 1px dashed transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -1324,7 +1324,7 @@
 		right: 0.5rem;
 		z-index: 1;
 		display: flex;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 	}
 
 	/* IMM-3250: the node, centred at the foot of its column on the section's bottom edge, where its connector starts.
@@ -1374,7 +1374,7 @@
 
 	/* Like a tab hanging from the section's bottom edge. */
 	.ghost-outcome {
-		padding: 0.125rem 0.625rem 0.2rem;
+		padding: 0.125rem var(--space-s) 0.2rem;
 		border: 1px dashed color-mix(in srgb, var(--wf-output, var(--tone-amber)) 60%, transparent);
 		border-top: 0;
 		border-radius: 0 0 var(--radius-xs) var(--radius-xs);

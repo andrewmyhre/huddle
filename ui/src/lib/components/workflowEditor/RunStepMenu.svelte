@@ -94,7 +94,7 @@
 <style>
 	.run-menu-body {
 		display: grid;
-		gap: 0.5rem;
+		gap: 0.375rem;
 		font-size: var(--text-s);
 		min-width: 0;
 	}
@@ -103,7 +103,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.5rem;
+		gap: 0.375rem;
 		margin: 0;
 	}
 
@@ -113,8 +113,8 @@
 
 	.state {
 		flex: none;
-		padding: 0.05rem 0.5rem;
-		border-radius: 999px;
+		padding: 0.05rem 0.375rem;
+		border-radius: var(--radius-xs);
 		background: color-mix(in srgb, var(--run-tone, var(--ink-dim)) 14%, transparent);
 		color: var(--run-tone, var(--ink-dim));
 		font-weight: var(--font-semibold);
@@ -140,7 +140,7 @@
 	.facts {
 		display: grid;
 		grid-template-columns: auto 1fr;
-		gap: 0.125rem 0.75rem;
+		gap: 0.125rem 0.5625rem;
 		margin: 0;
 	}
 
@@ -163,7 +163,7 @@
 	pre {
 		max-height: 12rem;
 		margin: 0;
-		padding: 0.375rem 0.5rem;
+		padding: var(--space-xxs) 0.375rem;
 		overflow: auto;
 		border-radius: var(--radius-xs);
 		background: var(--hover);
@@ -178,7 +178,7 @@
 	}
 
 	details.output pre {
-		margin-top: 0.25rem;
+		margin-top: 0.1875rem;
 	}
 
 	.note {
@@ -189,7 +189,7 @@
 	.stream {
 		justify-self: start;
 		min-height: 2rem;
-		padding: 0.25rem 0.75rem;
+		padding: 0.1875rem 0.5625rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);

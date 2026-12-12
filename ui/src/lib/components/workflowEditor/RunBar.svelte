@@ -53,8 +53,8 @@
 		flex: none;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.375rem 0.75rem;
-		padding: 0.375rem 1rem;
+		gap: var(--space-xxs) 0.5625rem;
+		padding: var(--space-xxs) 0.75rem;
 		border-bottom: 1px solid var(--divider);
 		background: color-mix(in srgb, var(--run-tone) 7%, var(--page));
 		font-size: var(--text-s);
@@ -85,7 +85,7 @@
 	.status {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 		color: var(--run-tone);
 		font-weight: var(--font-semibold);
 	}
@@ -138,7 +138,7 @@
 
 	.back {
 		min-height: 2rem;
-		padding: 0.25rem 0.75rem;
+		padding: 0.1875rem 0.5625rem;
 		border: 1px solid var(--divider);
 		border-radius: var(--radius-xs);
 		background: var(--page);

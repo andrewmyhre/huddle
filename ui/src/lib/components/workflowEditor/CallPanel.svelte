@@ -113,14 +113,14 @@
 <style>
 	.call {
 		display: grid;
-		gap: 0.5rem;
+		gap: 0.375rem;
 	}
 
 	.called {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: baseline;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 	}
 
 	.called-name {
@@ -133,9 +133,9 @@
 	}
 
 	.action {
-		padding: 0 0.375rem;
+		padding: 0 var(--space-xxs);
 		border: 0;
-		border-radius: 999px;
+		border-radius: var(--radius-xs);
 		background: transparent;
 		color: var(--call-accent, var(--wf-foreach));
 		font: inherit;
@@ -161,7 +161,7 @@
 		display: grid;
 		gap: 0.125rem;
 		margin: 0;
-		padding: 0 0 0 1rem;
+		padding: 0 0 0 0.75rem;
 		color: var(--tone-amber);
 	}
 

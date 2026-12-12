@@ -233,7 +233,7 @@
 <style>
 	.empty {
 		margin: 0;
-		padding: 0.5rem;
+		padding: 0.375rem;
 		color: var(--ink-dim);
 		font-size: var(--text-s);
 	}
@@ -241,15 +241,15 @@
 	.tree {
 		display: flex;
 		flex-direction: column;
-		padding: 0.25rem;
+		padding: 0.1875rem;
 	}
 
 	.item {
 		display: flex;
 		align-items: center;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 		min-height: 1.625rem;
-		padding-right: 0.5rem;
+		padding-right: 0.375rem;
 		border-radius: var(--radius-xs);
 		font-size: var(--text-s);
 		cursor: pointer;
@@ -266,7 +266,7 @@
 	}
 
 	.item.cur {
-		background: color-mix(in srgb, var(--accent) 12%, transparent);
+		background: color-mix(in srgb, var(--accent) 9%, transparent);
 		box-shadow: inset 2px 0 0 var(--accent);
 		font-weight: var(--font-semibold);
 	}
@@ -294,7 +294,7 @@
 
 	.count {
 		color: var(--ink-dim);
-		font-size: 0.7rem;
+		font-size: 0.6875rem;
 		font-variant-numeric: tabular-nums;
 	}
 
@@ -312,7 +312,7 @@
 		border: 0;
 		background: none;
 		color: var(--ink-dim);
-		font-size: 0.7rem;
+		font-size: 0.6875rem;
 		cursor: pointer;
 	}
 

@@ -419,12 +419,12 @@
 		box-sizing: border-box;
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		width: 18rem;
 		max-width: 100%;
 		min-width: 0;
 		min-height: 0;
-		padding: 0.25rem 0.5rem 0.5rem;
+		padding: 0.1875rem 0.375rem 0.375rem;
 		overflow: auto;
 		background: var(--surface-raised);
 		color: var(--ink);
@@ -441,13 +441,13 @@
 	.panel-head {
 		display: flex;
 		align-items: center;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 	}
 
 	/* IMM-3209: a phone's pill: one short line, and a tap anywhere on it expands it. */
 	.inputs-panel.pill {
 		min-width: 0;
-		padding: 0.25rem 0.5rem;
+		padding: 0.1875rem 0.375rem;
 	}
 
 	.pill .panel-head {
@@ -499,7 +499,7 @@
 
 	.list {
 		display: grid;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -532,7 +532,7 @@
 	.line {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-width: 0;
 	}
 
@@ -562,7 +562,7 @@
 		box-sizing: border-box;
 		min-width: 0;
 		margin: 0;
-		padding: 0.1rem 0.25rem;
+		padding: 0.1rem 0.1875rem;
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -577,7 +577,7 @@
 	}
 
 	.text {
-		padding: 0.1rem 0.25rem;
+		padding: 0.1rem 0.1875rem;
 		overflow-wrap: anywhere;
 	}
 
@@ -689,7 +689,7 @@
 
 	.ghost {
 		align-self: flex-start;
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 1px dashed transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -709,16 +709,16 @@
 	/* IMM-3234: the variables, under the inputs: names in the inputs' monospace, in the variable colour. */
 	.variables {
 		display: grid;
-		gap: 0.25rem;
-		margin-top: 0.25rem;
-		padding-top: 0.375rem;
+		gap: 0.1875rem;
+		margin-top: 0.1875rem;
+		padding-top: var(--space-xxs);
 		border-top: 1px solid var(--divider);
 	}
 
 	.vars-head {
 		display: flex;
 		align-items: center;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 	}
 
 	.input-name.var-name {
@@ -728,7 +728,7 @@
 	.var-source {
 		justify-self: start;
 		margin: 0;
-		padding: 0.05rem 0.25rem;
+		padding: 0.05rem 0.1875rem;
 		border: 1px solid transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
@@ -749,7 +749,7 @@
 
 	.var-scope {
 		margin: 0;
-		padding: 0 0.25rem;
+		padding: 0 0.1875rem;
 	}
 
 	@media (pointer: coarse) {

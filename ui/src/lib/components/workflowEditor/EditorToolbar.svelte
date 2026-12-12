@@ -136,7 +136,7 @@
 	.toolbar {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.1875rem;
 		min-width: 0;
 		font-size: var(--text-s);
 	}
@@ -171,7 +171,7 @@
 	.save-status {
 		flex: 1 1 auto;
 		min-width: 0;
-		margin: 0 0 0 0.25rem;
+		margin: 0 0 0 0.1875rem;
 		color: var(--ink-dim);
 		overflow-wrap: anywhere;
 	}
@@ -182,7 +182,7 @@
 
 	.retry {
 		flex: none;
-		margin-left: 0.25rem;
+		margin-left: 0.1875rem;
 	}
 
 	.tool[aria-expanded='true'] {

@@ -52,7 +52,7 @@
 <style>
 	.picker {
 		display: grid;
-		gap: 0.375rem;
+		gap: var(--space-xxs);
 	}
 
 	.dim {
@@ -63,7 +63,7 @@
 	.search {
 		box-sizing: border-box;
 		width: 100%;
-		padding: 0.25rem 0.5rem;
+		padding: 0.1875rem 0.375rem;
 		border: 1px solid var(--border);
 		border-radius: var(--radius-xs);
 		background: var(--page);
@@ -85,7 +85,7 @@
 		box-sizing: border-box;
 		width: 100%;
 		min-height: 2rem;
-		padding: 0.25rem 0.5rem;
+		padding: 0.1875rem 0.375rem;
 		border: 0;
 		border-radius: var(--radius-xs);
 		background: transparent;
