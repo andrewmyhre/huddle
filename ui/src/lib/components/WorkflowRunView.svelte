@@ -15,8 +15,8 @@
 	 * One run (IMM-3036): its status, the inputs it was given, and each step execution in the order it ran, with
 	 * the answer chosen, the structured output (collapsed JSON) and a link to the step's own session. While the run
 	 * is pending or running the view re-reads it every few seconds, stops once it is final and stops on destroy.
-	 * The run's graph (IMM-3174) is drawn from its snapshot with each step's state and the path taken; the executions
-	 * list stays below it. Cancel (confirmed) is for someone who may run workflows.
+	 * The run's graph (IMM-3174, on the new editor's graph by IMM-3248) is drawn from its snapshot with each step's
+	 * state and the path taken; the executions list stays below it. Cancel (confirmed) is for someone who may run workflows.
 	 */
 	let {
 		projectID,
@@ -219,7 +219,7 @@
 		{/if}
 		{#if (run.snapshot?.steps ?? []).length > 0}
 			<h3>Graph</h3>
-			<WorkflowRunGraph {run} {runHref} />
+			<WorkflowRunGraph {run} {runHref} read={(id) => reg.get(id)} {pollMs} />
 		{/if}
 		<h3>Steps</h3>
 		{#if (run.steps ?? []).length === 0}
