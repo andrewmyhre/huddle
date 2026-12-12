@@ -231,7 +231,7 @@ export const ITEM = '{{item}}';
 
 export const MAX_CONCURRENCY = 4;
 
-export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach' | 'repeat'>>;
+export type RowChange = Partial<Pick<Row, 'mode' | 'waitFor' | 'forEach' | 'repeat' | 'joinYield'>>;
 
 export const modeOf = (r: Row): GroupMode => r.mode ?? 'parallel';
 export const waitForOf = (r: Row): WaitFor => r.waitFor ?? 'all_succeed';
@@ -355,6 +355,13 @@ export function steps(flow: Flow): StepNode[] {
 	return allRows(flow.rows).flatMap((r) => r.steps);
 }
 
+/**
+ * IMM-3225 (ADR 0006 3.6): the editor id of the Workflow step a call-form for-each's body is loaded as, by the
+ * for-each's row id. It is no server step, so `Ids.steps` has no entry for it: while it is all the body holds, a save
+ * writes it back as the for-each's own `call_workflow_id` and `input_map` (asCallForm).
+ */
+export const callKey = (rowId: string) => `${rowId}:call`;
+
 function nextId(flow: Flow, prefix: 'row' | 'step'): string {
 	// IMM-3224: ids are unique at every depth.
 	const ids = prefix === 'row' ? allRows(flow.rows).map((r) => r.id) : steps(flow).map((s) => s.id);
@@ -386,7 +393,10 @@ export function openBody(flow: Flow, scope: Scope): Flow {
 	if (scope === null) return flow;
 	const fe = allRows(flow.rows).find((r) => r.id === scope)?.forEach;
 	if (!fe?.workflowId || bodyOf(fe).length > 0) return flow;
-	const step: StepNode = { id: nextId(flow, 'step'), title: freeTitle(flow, 'Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: fe.workflowId, inputMap: fe.inputMap, yield: true };
+	// IMM-3228: named callKey (when free) like the call step a load makes, so a save writes it in the IMM-3226 order.
+	const key = callKey(scope);
+	const id = steps(flow).some((s) => s.id === key) ? nextId(flow, 'step') : key;
+	const step: StepNode = { id, title: freeTitle(flow, 'Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: fe.workflowId, inputMap: fe.inputMap, yield: true };
 	return updateRow(flow, scope, { forEach: { ...fe, workflowId: null, inputMap: {}, body: [{ id: nextId(flow, 'row'), steps: [step] }] } });
 }
 

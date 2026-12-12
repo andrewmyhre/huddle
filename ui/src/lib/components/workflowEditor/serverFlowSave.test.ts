@@ -20,6 +20,7 @@ import {
 	setYield,
 	steps as stepsOf,
 	unyieldCall,
+	updateRow,
 	updateStep,
 	type Flow,
 	type Row,
@@ -733,6 +734,42 @@ describe('yield (IMM-3222, ADR 0006 3.5)', () => {
 			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' }
 		]);
 		expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false });
+	});
+
+	it('turns Yield off on a call form made and saved this session (no reload) in the IMM-3226 order: the call held at every write', async () => {
+		const server = workflowStepsServer([source()], [], [], { workflows: [W] });
+		const st = open(server);
+		let f = addForEach(st.flow, 'a', 'saved-a-items');
+		const fe = lastRow(f, null).id;
+		f = updateRow(f, fe, { forEach: { ...lastRow(f, null).forEach!, workflowId: W, inputMap: { issue: '{{item}}' } } });
+		edit(st, f);
+		await saveAndReload(server, st);
+		edit(st, unyieldCall(st.flow, fe));
+		const body = bodyOf(lastRow(st.flow, null).forEach!);
+		expect(body[0].steps.map((s) => [s.id, s.yield])).toEqual([[callKey(fe), undefined]]);
+		// After every write some server step holds the call: the for-each, or the call step made from it.
+		const holders: string[][] = [];
+		const steps = new Proxy(server.steps, {
+			get: (t, k) => {
+				const fn = Reflect.get(t, k);
+				if (typeof fn !== 'function') return fn;
+				return async (...args: unknown[]) => {
+					const out = await fn.apply(t, args);
+					holders.push(server.state().steps.filter((x) => x.call_workflow_id === W).map((x) => x.kind));
+					return out;
+				};
+			}
+		});
+		const ops = plan(st);
+		expect(ops.slice(0, 3)).toEqual([
+			{ op: 'create', stepId: callKey(fe), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
+			{ op: 'patch', stepId: fe, body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
+			{ op: 'parent', stepId: callKey(fe), parent: fe }
+		]);
+		await applyPlan(ops, st.saved, st.ids, steps, server.links, undefined, server.groups);
+		expect(holders.length).toBeGreaterThan(0);
+		for (const h of holders) expect(h.length).toBeGreaterThan(0);
+		expect(server.state().steps.find((x) => x.kind === 'sub_workflow')).toMatchObject({ call_workflow_id: W, parent_step_id: st.ids.steps.get(fe), yield: false });
 	});
 });
 

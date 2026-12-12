@@ -743,13 +743,13 @@
 		font-size: var(--text-s);
 	}
 
-	/* IMM-3230: the gate's kind over its title: its glyph and Approval, in the gate colour. */
 	/* IMM-3228: the yield mark of a prompt step, above its title. */
 	.yield-line {
 		margin: 0;
 		padding: 0 0.375rem;
 	}
 
+	/* IMM-3230: the gate's kind over its title: its glyph and Approval, in the gate colour. */
 	.kind {
 		display: flex;
 		align-items: center;

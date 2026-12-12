@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { allRows, bodyOf, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type Then, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
 import { inputMapProblem } from './inputMap';
 
@@ -95,12 +95,8 @@ const isCardKind = (s: WorkflowStep) => kindOf(s) === 'prompt' || kindOf(s) === 
 /** IMM-3225: the for-each whose body holds a step, or null at the top level. */
 const parentOf = (s: WorkflowStep) => s.parent_step_id ?? null;
 
-/**
- * IMM-3225 (ADR 0006 3.6): the editor id of the Workflow step a call-form for-each's body is loaded as, by the
- * for-each's row id. It is no server step, so `Ids.steps` has no entry for it: while it is all the body holds, a save
- * writes it back as the for-each's own `call_workflow_id` and `input_map` (asCallForm).
- */
-export const callKey = (rowId: string) => `${rowId}:call`;
+// IMM-3225: callKey lives in flow.ts (IMM-3228: openBody names the call step with it too).
+export { callKey };
 
 /** IMM-3225: why a workflow whose top level the editor can't draw is read-only, as the page has always said. */
 export const TOP_REASON = "This workflow has parts the new editor can't show yet.";

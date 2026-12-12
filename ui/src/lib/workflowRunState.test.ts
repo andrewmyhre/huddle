@@ -225,6 +225,13 @@ describe('child runs, items, branches and joins (IMM-3181)', () => {
 		expect(call.steps.each.items!.yields).toBeUndefined();
 	});
 
+	it('keeps the yields count of an output over the cap, its entries’ outputs dropped and truncated set (IMM-3228)', () => {
+		const output = { answer: 'Any', output: { count: 2, finished: 2, failed: 0, skipped: 0, truncated: true, yields: [{ item_index: 0, step: 'plan' }, { item_index: 0, step: 'build' }, { item_index: 1, step: 'plan' }] } };
+		const g = deriveRunGraph(r('running', [ex('each', 'finished', { id: 'e-each', step_kind: 'for_each', output })], [child('c1', 'e-each', 'finished', 0), child('c2', 'e-each', 'finished', 1)]));
+		expect(g.steps.each.items!.yields).toBe(3);
+		expect(g.steps.each.items!.total).toBe(2);
+	});
+
 	it('finishes a for-each over no items', () => {
 		const g = deriveRunGraph(r('running', [ex('each', 'finished', { id: 'e-each', step_kind: 'for_each', output: { answer: 'Any', output: { count: 0, items: [] } } })]));
 		expect([g.steps.each.items!.complete, g.steps.each.items!.total]).toEqual([true, 0]);

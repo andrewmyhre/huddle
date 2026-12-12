@@ -3731,13 +3731,13 @@ describe('workflow editor page: the yield toggle (IMM-3228)', () => {
 		localStorage.clear();
 	});
 
-	/** Find, then a for-each over its items whose body is Plan and Build (or the call form of Fix one issue), then Ship. */
-	function setup(callForm = false) {
+	/** Find, then a for-each over its items whose body is Plan and Build (or the call form of Fix one issue, or nothing), then Ship. */
+	function setup(callForm = false, empty = false) {
 		const fe = step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: callForm ? W : null, input_map: callForm ? { item: '{{item}}' } : {} } as Partial<WorkflowStep>);
-		const body = callForm ? [] : [step('plan', 'Plan', 2, { parent_step_id: 'fe' } as Partial<WorkflowStep>), step('build', 'Build', 3, { parent_step_id: 'fe' } as Partial<WorkflowStep>)];
+		const body = callForm || empty ? [] : [step('plan', 'Plan', 2, { parent_step_id: 'fe' } as Partial<WorkflowStep>), step('build', 'Build', 3, { parent_step_id: 'fe' } as Partial<WorkflowStep>)];
 		const server = workflowStepsServer(
 			[step('find', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>), fe, ...body, step('ship', 'Ship', 4)],
-			[link('l1', 'find', 'fe'), link('l2', 'fe', 'ship'), ...(callForm ? [] : [link('l3', 'plan', 'build')])],
+			[link('l1', 'find', 'fe'), link('l2', 'fe', 'ship'), ...(callForm || empty ? [] : [link('l3', 'plan', 'build')])],
 			[],
 			{ workflows: [W] }
 		);
@@ -3809,5 +3809,35 @@ describe('workflow editor page: the yield toggle (IMM-3228)', () => {
 		await saved();
 		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { item: '{{item}}' } });
 		expect(screen.getByTestId('call-card')).toBeTruthy();
+	});
+
+	it('turns a call form picked and saved this session into a body in the IMM-3226 order, saying so, and Yield back on folds it back', async () => {
+		const server = setup(false, true);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fix one issue' }));
+		await waitFor(() => expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W }));
+		await saved();
+		server.calls.length = 0;
+		// No reload: the call form is the editor's own, not one loaded as a one-step body.
+		const card = await screen.findByTestId('call-card');
+		await fireEvent.click(within(card).getByRole('button', { name: 'Yield Workflow step' }));
+		await waitFor(() => expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false, call_workflow_id: W }));
+		await saved();
+		// The call step is made first, carrying the call, before the for-each's call is cleared, then moved in.
+		expect(server.calls.slice(0, 3).map((c) => [c[0], c[1] === 'fe' ? 'fe' : 'call'])).toEqual([
+			['create', 'call'],
+			['patch', 'fe'],
+			['patch', 'call']
+		]);
+		expect(server.calls[1][2]).toMatchObject({ call_workflow_id: null });
+		expect(screen.queryByTestId('call-card')).toBeNull();
+		expect(screen.getByTestId('call-form-note').textContent).toContain('saves as a body step');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Yield Workflow step' }));
+		await waitFor(() => expect(server.state().steps.some((s) => s.kind === 'sub_workflow')).toBe(false));
+		await saved();
+		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W });
+		expect(screen.getByTestId('call-card')).toBeTruthy();
+		expect(screen.queryByTestId('call-form-note')).toBeNull();
 	});
 });

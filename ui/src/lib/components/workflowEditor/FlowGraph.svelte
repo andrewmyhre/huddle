@@ -702,7 +702,7 @@
 					{@render rowGrip(row)}
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" disabled={readonly} title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
 					<!-- IMM-3193: a sequential group has no fan-in, so it drops the rule. -->
-					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" disabled={readonly} title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined })}>→</button>
+					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" disabled={readonly} title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined, joinYield: undefined })}>→</button>
 					{#if scope !== null && mode === 'parallel'}
 						<!-- IMM-3228: in a body, a parallel group's join may yield its branch summary. -->
 						{#if !readonly && onrowyield}
@@ -1306,7 +1306,6 @@
 		text-decoration-thickness: 2px;
 	}
 
-	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */
 	/* IMM-3228: what a for-each body yields; dim when nothing does, so its output will be empty. */
 	.fe-yields {
 		max-width: 18rem;
@@ -1321,6 +1320,7 @@
 		font-weight: normal;
 	}
 
+	/* A parallel group's fan-in: the rule on its bottom edge, where the line leaves it. */
 	.join-label {
 		position: absolute;
 		bottom: 0;

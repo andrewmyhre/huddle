@@ -179,6 +179,11 @@
 		.add-answer {
 			min-height: var(--touch, 44px);
 		}
+
+		/* IMM-3228: clear of the toolbar, whose Yield toggle grows to the touch size: grip and delete (1.75rem each), the toggle, the gaps and the inset. */
+		.kind {
+			padding-right: calc(3.5rem + var(--touch, 44px) + 0.75rem);
+		}
 	}
 
 	.card.empty {
