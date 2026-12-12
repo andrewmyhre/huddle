@@ -1269,7 +1269,7 @@
 		{#if exportError}<p class="leave-error" role="alert" data-testid="export-error">{exportError}</p>{/if}
 	</header>
 	{#if view.kind === 'ready' && !view.editable}
-		<!-- IMM-3247: why it is read-only in plain words, and Export YAML (the classic editor is being retired, IMM-3231). -->
+		<!-- IMM-3247: why it is read-only in plain words, and Export YAML. -->
 		<p class="notice" role="note" data-testid="readonly-notice">
 			{#if view.groupsFailed}The workflow's step groups couldn't be read, so it's shown read-only: without them a save can't tell its groups apart. Reload to try again.
 			{:else}{view.reasons?.length ? view.reasons.join(' ') : "This workflow has parts the new editor can't show yet."} It's shown read-only.{/if}
