@@ -66,10 +66,10 @@
 		/** IMM-3238: the step's id, which keys each outcome's route (branches.ts routeKey). */
 		stepId?: string;
 		/**
-		 * IMM-3234: the promote toggle: each field's name, why it may not be a variable ('' when it may), and why none of
-		 * the step's may ('' unless it yields). No toggle when unset.
+		 * IMM-3234: the promote toggle: each field's name, why it may not be a variable ('' when it may), why none of
+		 * the step's may ('' unless it yields), and whether a field has been saved. No toggle when unset.
 		 */
-		variables?: { name: (fieldId: string) => string; problem: (fieldId: string) => string; blocked: string };
+		variables?: { name: (fieldId: string) => string; problem: (fieldId: string) => string; blocked: string; saved?: (fieldId: string) => boolean };
 	} = $props();
 
 	/** IMM-3234: a promotion just refused, with the server's words, shown under its field until the next edit. */
@@ -285,9 +285,12 @@
 		change(mapFields((fs) => fs.map((x) => (x.id !== id ? x : x.variable ? withoutVariable(x) : { ...x, variable: true })), base));
 	}
 
+	/** IMM-3234: a field no longer a variable; one never saved drops its pinned name too, so it follows its label again. */
 	const withoutVariable = (f: OutputFieldDraft): OutputFieldDraft => {
 		const { variable: _variable, ...rest } = f;
-		return rest;
+		if (variables?.saved?.(f.id)) return rest;
+		const { name: _name, ...unpinned } = rest;
+		return unpinned;
 	};
 
 	function retype(id: string, type: OutputType) {
@@ -619,20 +622,27 @@
 
 	/* IMM-3234: a promoted field's {{name}}, and its toggle, in the variable colour. */
 	.var-mark {
-		color: var(--wf-variable, var(--tone-purple));
+		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
 		font-family: var(--font-mono);
 		font-size: 0.85em;
 		white-space: nowrap;
 	}
 
 	.tool.variable[aria-pressed='true'] {
-		background: color-mix(in srgb, var(--wf-variable, var(--tone-purple)) 18%, transparent);
-		color: var(--wf-variable, var(--tone-purple));
+		background: color-mix(in srgb, var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue))) 18%, transparent);
+		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
 	}
 
 	.tool.variable[aria-disabled='true'] {
 		color: var(--ink-dim);
 		cursor: not-allowed;
+	}
+
+	@media (pointer: coarse) {
+		.tool.variable {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	.tool.foreach {

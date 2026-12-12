@@ -1598,6 +1598,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		// Fields naming a new answer wait for its id: a second patch after this one (IMM-3197).
 		const split = fieldsChange && out.pending.length > 0;
 		if (fieldsChange && !split) body.output_fields = out.fields;
+		// IMM-3234: a split step giving up a variable gives it up in its first write (its saved fields, unpromoted where the
+		// second write no longer promotes them), so a step taking it over in the same save is not refused.
+		const stillPromoted = new Set(out.fields.filter((f) => f.variable).map((f) => f.name));
+		const givenUp = (f: OutputField) => f.variable === true && !stillPromoted.has(f.name);
+		if (split && left.some(givenUp)) body.output_fields = left.map((f) => (givenUp(f) ? (({ variable: _variable, ...g }) => g)(f) : f));
 		// IMM-3234: a step leaving its body promotes only once it no longer yields, which its move would clear later.
 		if (fieldsChange && before.yield && !wantYield(it) && out.fields.some((f) => f.variable)) body.yield = false;
 		// Until the second write lands the server holds answers and the step's shared fields: journal what it will do to them.
@@ -1749,15 +1754,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		links.push(...writes);
 	}
 
-	// IMM-3234: a patch that stops promoting a name goes before the others, so a step taking that name over is not refused.
-	const frees = (p: Patch) => {
-		const was = byServerId.get(ids.steps.get(p.stepId) ?? '');
-		const now = p.body.output_fields;
-		return !!was && !!now && fieldsOf(was).some((f) => f.variable && !now.some((g) => g.variable && g.name === f.name));
-	};
-	const byVariable = [...patches.filter(frees), ...patches.filter((p) => !frees(p))];
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(byVariable, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
+		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
 	};
 }
 
@@ -1780,10 +1778,31 @@ export function hiddenName(prefix: string, label: string, n: number): string {
  * name it takes is free; what is left is a cycle (a swap, say), broken by first
  * giving one step a temporary name no step holds, which frees its old name.
  * Removed steps are gone by then, so their names are free.
+ *
+ * IMM-3234: variable names are unique across the workflow's steps too, so a patch whose fields promote a name another
+ * kept step still promotes waits the same way, until that step's patch gives it up. A patch held back by a step name
+ * that frees a variable writes its fields (and yield) first, so the step taking the variable over is not held behind
+ * it. A cycle of variables (two steps swapping names) is broken by first writing one step's fields with the names it
+ * takes left unpromoted, which frees the ones it gives up. A plan the server would refuse whatever the order (two
+ * steps promoting one name) is written as it is, so the server says why. The in-between writes are not journalled: a
+ * page that dies between them leaves a variable unpromoted until the next save (docs/workflows.md, Variables).
  */
 function renameOrder(patches: Patch[], saved: Saved, kept: Set<string>, ids: Ids, wanted: Map<string, string>): Op[] {
 	// Lower-cased name to the server step holding it, as the patches so far leave it.
 	const held = new Map(saved.steps.filter((s) => kept.has(s.id)).map((s) => [s.name.toLowerCase(), s.id]));
+	// IMM-3234: each variable name to the server step promoting it, as the patches so far leave it.
+	const promotedBy = (fs: OutputField[] | undefined) => (fs ?? []).filter((f) => f.variable).map((f) => f.name);
+	const vars = new Map(saved.steps.filter((s) => kept.has(s.id)).flatMap((s) => promotedBy(fieldsOf(s)).map((n) => [n, s.id] as const)));
+	const blocked = (p: Patch, serverId: string) => promotedBy(p.body.output_fields).filter((n) => (vars.get(n) ?? serverId) !== serverId);
+	const frees = (p: Patch, serverId: string) => !!p.body.output_fields && [...vars].some(([n, id]) => id === serverId && !promotedBy(p.body.output_fields).includes(n));
+	const promote = (serverId: string, fields: OutputField[] | undefined) => {
+		if (!fields) return;
+		for (const [n, id] of [...vars]) if (id === serverId) vars.delete(n);
+		for (const n of promotedBy(fields)) vars.set(n, serverId);
+	};
+	const fieldsPart = (b: Body): Body => ({ output_fields: b.output_fields, ...(b.yield !== undefined ? { yield: b.yield } : {}) });
+	const unpromoted = new Set<string>();
+	let rounds = 0;
 	const free = (name: string, serverId: string) => (held.get(name.toLowerCase()) ?? serverId) === serverId;
 	const rename = (serverId: string, from: string, to: string) => {
 		if (held.get(from.toLowerCase()) === serverId) held.delete(from.toLowerCase());
@@ -1794,9 +1813,21 @@ function renameOrder(patches: Patch[], saved: Saved, kept: Set<string>, ids: Ids
 	let pending = patches;
 	while (pending.length > 0) {
 		const left: typeof pending = [];
+		let wrote = false;
 		for (const p of pending) {
 			const serverId = ids.steps.get(p.stepId)!;
-			if (p.body.name !== undefined && !free(p.body.name, serverId)) {
+			const nameFree = p.body.name === undefined || free(p.body.name, serverId);
+			const varsFree = blocked(p, serverId).length === 0;
+			if (!nameFree && varsFree && frees(p, serverId)) {
+				// IMM-3234: its fields first, freeing a variable; its name (and the rest) when the name is free.
+				const { output_fields: _fields, yield: _yield, ...rest } = p.body;
+				out.push({ op: 'patch', stepId: p.stepId, body: fieldsPart(p.body), fieldNames: p.fieldNames });
+				promote(serverId, p.body.output_fields);
+				wrote = true;
+				left.push({ ...p, body: rest, fieldNames: [] });
+				continue;
+			}
+			if (!nameFree || !varsFree) {
 				left.push(p);
 				continue;
 			}
@@ -1804,9 +1835,32 @@ function renameOrder(patches: Patch[], saved: Saved, kept: Set<string>, ids: Ids
 				rename(serverId, current.get(serverId)!, p.body.name);
 				current.set(serverId, p.body.name);
 			}
+			promote(serverId, p.body.output_fields);
 			out.push(p);
+			wrote = true;
 		}
-		if (left.length === pending.length) {
+		if (!wrote) {
+			// IMM-3234: a cycle of variables: one step's fields go first with the names it takes not yet promoted, which
+			// frees those it gives up (once a step); its whole patch follows when they are free.
+			const sid = (p: Patch) => ids.steps.get(p.stepId)!;
+			const v = left.find((p) => !unpromoted.has(p.stepId) && blocked(p, sid(p)).length > 0 && frees(p, sid(p)));
+			if (v) {
+				const wait = new Set(blocked(v, sid(v)));
+				const fields = v.body.output_fields!.map((f) => (wait.has(f.name) ? (({ variable: _variable, ...g }) => g)(f) : f));
+				unpromoted.add(v.stepId);
+				out.push({ op: 'patch', stepId: v.stepId, body: fieldsPart({ ...v.body, output_fields: fields }), fieldNames: v.fieldNames });
+				promote(sid(v), fields);
+				pending = left;
+				continue;
+			}
+			// A variable no order frees (two steps promoting one name): written as it is, so the server says why.
+			const stuck = left.find((p) => blocked(p, sid(p)).length > 0 && (p.body.name === undefined || free(p.body.name, sid(p))));
+			if (stuck || ++rounds > patches.length * 3) {
+				out.push(...left);
+				break;
+			}
+		}
+		if (!wrote) {
 			// A cycle: park the first step on a temporary name, cut to the server's limit and unique ignoring case.
 			const p = left[0];
 			const serverId = ids.steps.get(p.stepId)!;

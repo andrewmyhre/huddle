@@ -4,6 +4,8 @@
 		name: string;
 		/** The promoting step's editor id, and its title. */
 		stepId: string;
+		/** IMM-3234: the promoted field's editor id, which keys the row (a name may clash while being edited). */
+		fieldId: string;
 		step: string;
 		/** The field's label. */
 		field: string;
@@ -365,13 +367,13 @@
 				<p class="empty">No variables. Make a step’s output a variable to read it in later steps as {`{{name}}`}.</p>
 			{:else if collapsed}
 				<ul class="list compact" aria-label="Workflow variables">
-					{#each variables as v (v.name)}
+					{#each variables as v (v.fieldId)}
 						<li class="input" data-testid="variable-row"><span class="name input-name var-name text">{v.name}</span></li>
 					{/each}
 				</ul>
 			{:else}
 				<ul class="list" aria-label="Workflow variables">
-					{#each variables as v (v.name)}
+					{#each variables as v (v.fieldId)}
 						<li class="input" data-testid="variable-row">
 							<div class="line"><span class="name input-name var-name text">{v.name}</span></div>
 							<button type="button" class="var-source" aria-label="Show step {v.step}, where {v.name} comes from" onclick={() => onlocate?.(v.stepId)}>
@@ -697,7 +699,7 @@
 	}
 
 	.input-name.var-name {
-		color: var(--wf-variable, var(--tone-purple));
+		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
 	}
 
 	.var-source {
@@ -717,7 +719,7 @@
 
 	.var-source:hover,
 	.var-source:focus-visible {
-		border-color: color-mix(in srgb, var(--wf-variable, var(--tone-purple)) 60%, transparent);
+		border-color: color-mix(in srgb, var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue))) 60%, transparent);
 		color: var(--ink);
 		outline: none;
 	}
@@ -725,6 +727,13 @@
 	.var-scope {
 		margin: 0;
 		padding: 0 0.25rem;
+	}
+
+	@media (pointer: coarse) {
+		.var-source {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	.ghost:disabled {

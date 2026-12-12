@@ -313,9 +313,9 @@
 							: allVariables.has(token)
 								? `Variable ${token} is set by a step that does not run before this one`
 								: `No input is called ${token}`;
-	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). */
+	/** IMM-3200: a red chip's reason as text, not only in `title`, for a screen reader (visually hidden). IMM-3234: and a variable chip's, so it is not told apart by colour alone. */
 	const chipReason = (kind: PlaceholderKind, token: string) =>
-		kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : allVariables.has(token) ? '(a variable this step can’t read)' : '(not an input)') : '';
+		kind === 'variable' ? '(variable)' : kind === 'invalid' ? '(not an input name)' : kind === 'unknown' ? (token.startsWith('steps.') ? '(not an earlier step’s value)' : allVariables.has(token) ? '(a variable this step can’t read)' : '(not an input)') : '';
 	/** Each invalid token once, with the name it can become. */
 	const fixes = $derived([...new Map(parts.flatMap((p) => ('raw' in p && p.kind === 'invalid' && slugName(p.token) !== '' ? [[p.token, slugName(p.token)] as const] : []))).entries()]);
 	/**
@@ -405,7 +405,8 @@
 			? {
 					name: (id: string) => fieldNames(step, savedName).get(id) ?? '',
 					problem: (id: string) => help.variableProblem!(step.id, fieldNames(step, savedName).get(id) ?? ''),
-					blocked: step.yield ? PROMOTE_YIELD_HINT : ''
+					blocked: step.yield ? PROMOTE_YIELD_HINT : '',
+					saved: (id: string) => savedName(id) !== undefined
 				}
 			: undefined
 	);
@@ -1138,10 +1139,13 @@
 		color: var(--wf-step, var(--tone-blue));
 	}
 
-	/* IMM-3234: a workflow variable: purple, so it reads apart from an input (green) and a step's value (blue). */
+	/* IMM-3234: a workflow variable: indigo, so it reads apart from an input (green) and a step's value (blue), and a
+	   dotted underline, so it does not rely on colour alone. */
 	.chip.variable {
-		background: color-mix(in srgb, var(--wf-variable, var(--tone-purple)) 14%, transparent);
-		color: var(--wf-variable, var(--tone-purple));
+		text-decoration: underline dotted;
+		text-underline-offset: 0.2em;
+		background: color-mix(in srgb, var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue))) 14%, transparent);
+		color: var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
 	}
 
 	.chip.bad {

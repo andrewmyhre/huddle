@@ -1,7 +1,7 @@
 import { availableValues, itemValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputType, type Row, type Scope } from './flow';
+import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowEntry, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputType, type Row, type Scope } from './flow';
 import { asCallForm, slugOf } from './serverFlow';
 import { fieldNames as pinnedNames, variablesOf } from './variables';
 
@@ -215,14 +215,21 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 	};
 	// IMM-3224: its own scope first, then each scope around it out to the top level.
 	const scope: Scope = scopeOfStep(flow, stepId) ?? null;
-	walk(rowsIn(flow.rows, scope) ?? flow.rows, null);
+	const own = rowsIn(flow.rows, scope) ?? flow.rows;
+	walk(own, null);
+	// IMM-3234: and the steps a loop brings back round to it (or to the for-each holding it), for variables only.
+	const looped = loopedRows(own, own.findIndex((r) => r.steps.some((x) => x.id === stepId)));
 	for (let s: Scope = scope; s !== null; ) {
 		const outer: Scope = scopeOfRow(flow, s) ?? null;
-		walk(rowsIn(flow.rows, outer) ?? [], s);
+		const rows = rowsIn(flow.rows, outer) ?? [];
+		walk(rows, s);
+		const holder = s;
+		looped.push(...loopedRows(rows, rows.findIndex((r) => r.id === holder)));
 		s = outer;
 	}
-	// IMM-3234: the variables of the steps before it, offered as `{{name}}` after the inputs (and the item).
-	const earlier = new Set(before);
+	// IMM-3234: the variables of the steps before it, offered as `{{name}}` after the inputs (and the item). As the
+	// server's variable_not_upstream: a step a loop leads back from (a Repeat's, or one with a loop-back then) is upstream.
+	const earlier = new Set([...before, ...looped]);
 	const variables = variablesOf(flow, savedName)
 		.filter((v) => earlier.has(v.stepId))
 		.map((v): ValueOption => ({ path: v.name, group: VARIABLES_GROUP, label: `${v.label} (from ${v.stepTitle})`, type: SERVER_TYPE[v.type], source: 'variable' }));
@@ -249,6 +256,37 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 	const field = source && fieldNames.get(source.field.id);
 	const listPath = source && field ? `steps.${slugOf(source.step.title.trim() || UNTITLED)}.output.${field}` : '';
 	return [...options.filter(isInput), ...itemValues(options, listPath), ...shown, ...options.filter((o) => !isInput(o))];
+}
+
+/**
+ * IMM-3234: the steps (and for-each rows) of one scope's rows that a loop leads back round to row `at`: each loop is a
+ * span of rows (a Repeat's own row; a loop-back then from its row back to its target's), spans sharing a row join, and
+ * every row of the span holding `at` reaches it along the links, `at`'s own steps included. As the server's
+ * reachability (variableWarnings), which follows the loop's links; a forward jump or an End that skips a row is not
+ * taken into account, as stepValues does not for the rows before it either.
+ */
+function loopedRows(rows: Row[], at: number): string[] {
+	if (at < 0) return [];
+	const spans: [number, number][] = [];
+	rows.forEach((r, i) => {
+		if (r.repeat !== undefined) spans.push([i, i]);
+		for (const s of r.steps)
+			for (const t of [s.then, ...s.outcomes.map((o) => o.then)]) {
+				const target = t !== undefined && typeof t !== 'string' && 'loop' in t ? t.loop : null;
+				const to = target === null ? -1 : rows.findIndex((x) => rowEntry(x) === target);
+				if (to >= 0 && to <= i) spans.push([to, i]);
+			}
+	});
+	spans.sort((a, b) => a[0] - b[0]);
+	let lo = -1;
+	let hi = -1;
+	for (const [a, b] of spans) {
+		if (lo >= 0 && a <= hi) hi = Math.max(hi, b);
+		else if (lo >= 0 && lo <= at && at <= hi) break;
+		else [lo, hi] = [a, b];
+	}
+	if (lo < 0 || at < lo || at > hi) return [];
+	return rows.slice(lo, hi + 1).flatMap((r) => (r.forEach ? [r.id] : r.steps.map((s) => s.id)));
 }
 
 /** IMM-3234: the group the `{{` list and the pickers put workflow variables under. */

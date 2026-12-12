@@ -69,8 +69,8 @@
 	 * run, switches when another step's stream is opened, and closes on Close, Esc or loading another workflow.
 	 * IMM-3234: a step's output field may be promoted to a workflow variable, read as {{name}} by the steps after it. The
 	 * panel lists the variables under the inputs (a click finds the step); a promoted field renamed renames the variable
-	 * and rewrites {{old}} in the same edit; a {{name}} of a variable never creates an input; and a save that frees a
-	 * variable's name for an input writes the steps before the inputs.
+	 * and rewrites {{old}} in the same edit; a {{name}} of a variable never creates an input; and a save writes the
+	 * inputs that take a name a saved step still promotes after the steps, the other inputs before them.
 	 */
 	type View =
 		| { kind: 'loading' }
@@ -479,22 +479,25 @@
 		let done = () => {};
 		inflight = new Promise((r) => (done = r));
 		try {
-			const writeInputs = async (a: NonNullable<typeof api>) => {
+			const writeInputs = async (a: NonNullable<typeof api>, these: typeof list) => {
 				// IMM-3199: journalled first, so a page that dies between the two writes finishes the prompts on reload.
 				if (sent.length > 0) a.renames.write(sent);
 				try {
-					await a.inputs(list);
+					await a.inputs(these);
 				} catch (e) {
 					throw new SaveFailed(`The inputs were not saved. ${workflowErrorText(e, 'change')}`);
 				}
-				savedInputs = list;
+				savedInputs = these;
 			};
-			// IMM-3234: an input taking the name a saved step still promotes waits for the steps, which free it.
+			// IMM-3234: an input taking the name a saved step still promotes waits for the steps, which free it; the
+			// other inputs go first, so an input given up (removed or renamed) frees its name for a step promoting it.
+			// Not journalled: a page that dies between the writes leaves the inputs taking a name off until the next save.
 			const promoted = new Set(saved.steps.flatMap((st) => (st.output_fields ?? []).filter((f) => f.variable).map((f) => f.name)));
-			const inputsLast = inputsChanged && ops.length > 0 && list.some((i) => promoted.has(i.name) && !savedInputs.some((x) => x.name === i.name));
-			if (inputsChanged && !inputsLast) await writeInputs(api);
+			const early = ops.length > 0 ? list.filter((i) => !promoted.has(i.name) || savedInputs.some((x) => x.name === i.name)) : list;
+			const inputsLast = inputsChanged && early.length < list.length;
+			if (inputsChanged && (!inputsLast || JSON.stringify(early) !== JSON.stringify(savedInputs))) await writeInputs(api, early);
 			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
-			if (inputsLast) await writeInputs(api);
+			if (inputsLast) await writeInputs(api, list);
 			if (paused !== null) {
 				dirty = true;
 				status = { kind: 'paused', message: paused };
@@ -765,7 +768,7 @@
 			const record = saved.steps.find((st) => st.id === ids.steps.get(v.stepId));
 			const stored = ids.fields.get(v.fieldId);
 			const description = (record?.output_fields ?? []).find((f) => f.name === stored)?.description ?? '';
-			return { name: v.name, stepId: v.stepId, step: v.stepTitle, field: v.label, description, forEach: v.forEach };
+			return { name: v.name, stepId: v.stepId, fieldId: v.fieldId, step: v.stepTitle, field: v.label, description, forEach: v.forEach };
 		})
 	);
 
@@ -1151,7 +1154,7 @@
 
 	/* IMM-3234: the step a variable's row in the panel points at, outlined for a moment. */
 	.graph-area :global([data-step-id][data-located]) {
-		outline: 2px solid var(--wf-variable, var(--tone-purple));
+		outline: 2px solid var(--wf-variable, color-mix(in srgb, var(--tone-purple) 50%, var(--tone-blue)));
 		outline-offset: 2px;
 		border-radius: var(--radius-xs);
 	}

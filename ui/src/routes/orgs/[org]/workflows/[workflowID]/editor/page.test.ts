@@ -4013,6 +4013,79 @@ describe('workflow editor page: workflow variables (IMM-3234)', () => {
 		expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue']);
 	});
 
+	/**
+	 * The first step write waits until the returned release, then fails, so the edits made meanwhile save together with
+	 * the first in the one save that follows.
+	 */
+	function holdFirstPatch(server: ReturnType<typeof setup>) {
+		let release = () => {};
+		const gate = new Promise<void>((r) => (release = r));
+		let first = true;
+		stepsMock.mockReturnValue({
+			...server.steps,
+			patch: async (id: string, body: Parameters<typeof server.steps.patch>[1]) => {
+				if (!first) return server.steps.patch(id, body);
+				first = false;
+				await gate;
+				throw new ApiError(500, 'PATCH');
+			}
+		} as typeof server.steps);
+		return () => release();
+	}
+	const panel = () => screen.findByRole('complementary', { name: 'Inputs' });
+	async function typeName(textbox: HTMLElement, value: string) {
+		await fireEvent.input(textbox, { target: { value } });
+		await fireEvent.keyDown(textbox, { key: 'Enter' });
+	}
+	const issue = { name: 'issue', label: 'Issue', required: true, description: '' };
+
+	it('un-promoting x and adding input x in one save writes the step before the inputs', async () => {
+		const server = setup({ promoted: true });
+		const release = holdFirstPatch(server);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		const side = await panel();
+		await fireEvent.click(within(side).getByRole('button', { name: 'Add an input' }));
+		await typeName(await within(side).findByRole('textbox', { name: 'Input name' }), 'summary');
+		release();
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'summary']));
+		await saved();
+		expect(server.calls).toEqual([
+			['patch', 'a', { output_fields: [summary] }],
+			['workflow', { inputs: [issue, { name: 'summary', label: 'Summary', required: true, description: '' }] }]
+		]);
+	});
+
+	it('an input swap with a promotion swap in one save: the inputs giving a name up, the step, then the input taking one', async () => {
+		const gist = { name: 'gist', label: 'Gist', type: 'text', description: '' } as const;
+		const server = workflowStepsServer(
+			[step('a', 'Plan', 0, { output_fields: [{ ...summary, variable: true }, gist] }), step('b', 'Ship', 1)],
+			[link('l1', 'a', 'b')],
+			[],
+			{ workflow: { ...declared, inputs: [issue, { name: 'gist', label: 'Gist', required: true, description: '' }] } as unknown as Workflow }
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		const release = holdFirstPatch(server as ReturnType<typeof setup>);
+		render(Page);
+		// Summary stops being a variable, input gist becomes summary, and Gist becomes a variable.
+		await fireEvent.click(await screen.findByRole('button', { name: 'Make Summary a variable' }));
+		const side = await panel();
+		await fireEvent.click(within(side).getByRole('button', { name: 'Edit input name: gist' }));
+		await typeName(within(side).getByRole('textbox', { name: 'Input name' }), 'summary');
+		await fireEvent.click(screen.getByRole('button', { name: 'Make Gist a variable' }));
+		release();
+		await waitFor(() => expect((server.state().workflow?.inputs ?? []).map((i) => i.name)).toEqual(['issue', 'summary']));
+		await saved();
+		expect(server.calls).toEqual([
+			['workflow', { inputs: [issue] }],
+			['patch', 'a', { output_fields: [summary, { ...gist, variable: true }] }],
+			['workflow', { inputs: [issue, { name: 'summary', label: 'Summary', required: true, description: '' }] }]
+		]);
+	});
+
 	it('finds the variable’s step from its row in the panel', async () => {
 		setup({ promoted: true });
 		render(Page);
