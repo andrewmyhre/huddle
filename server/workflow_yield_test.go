@@ -266,16 +266,27 @@ func TestYieldRestartReadsEarlierEntries(t *testing.T) {
 	}
 }
 
-// The call form keeps its items and has no yields.
+// The call form keeps its items and has no yields: the full stored output,
+// its items with their runs, answers and outputs and the counts (IMM-3241).
 func TestYieldCallFormKeepsItems(t *testing.T) {
 	t.Parallel()
 	f := newNoticeFix(t, splitWith([]string{"a", "b"}, answers(nil)))
 	top, _ := forEachFlow(1)
 	id := f.insertSnap(top, nil, RunPending)
 	f.run(id)
-	o := f.eachOutput(id, 1).Output
-	if len(o.Items) != 2 || o.Yields != nil {
-		t.Fatalf("output = %+v", o)
+	kids := f.itemsOf(id)
+	if len(kids) != 2 {
+		t.Fatalf("%d children", len(kids))
+	}
+	want := fmt.Sprintf(`{"answer":"Any","output":{"count":2,"failed":0,"finished":2,"items":[`+
+		`{"index":0,"run_id":%q,"status":"finished","answer":"Any","output":{"note":"n-Ok"}},`+
+		`{"index":1,"run_id":%q,"status":"finished","answer":"Any","output":{"note":"n-Ok"}}],"skipped":0}}`,
+		uuidString(kids[0].ID), uuidString(kids[1].ID))
+	f.store.mu.Lock()
+	got := string(f.store.steps[id][1].Output)
+	f.store.mu.Unlock()
+	if got != want {
+		t.Fatalf("output\n got %s\nwant %s", got, want)
 	}
 }
 

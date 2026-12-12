@@ -1940,10 +1940,10 @@ export async function applyPlan(
 				case 'parent': {
 					// IMM-3226: a move to another scope; the server drops the links it leaves across scopes, and so does `saved`.
 					const step = await stepsApi.patch(serverId(o.stepId), {
-					parent_step_id: o.parent === null ? null : serverId(o.parent),
-					...(o.ungroup ? { group_id: null } : {}),
-					...(o.yield !== undefined ? { yield: o.yield } : {})
-				});
+						parent_step_id: o.parent === null ? null : serverId(o.parent),
+						...(o.ungroup ? { group_id: null } : {}),
+						...(o.yield !== undefined ? { yield: o.yield } : {})
+					});
 					replace(step);
 					const scope = new Map(saved.steps.map((s) => [s.id, s.parent_step_id ?? null]));
 					saved.links = saved.links.filter((l) => l.to_step_id === null || scope.get(l.from_step_id) === scope.get(l.to_step_id));

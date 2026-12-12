@@ -111,6 +111,7 @@ steps:
 | `body_step_ref` | no | a template outside a body names a body step (resolves empty) |
 | `item_outside_body` | no | `{{item...}}` in a top-level template |
 | `deep_body` | no | bodies nest deeper than 4 (the depth cap) |
+| `read_before_run` | no | a body template names a body step that hides a same-named outer step and has not run yet (resolves empty; added by IMM-3241) |
 
 `not_a_list` and `unknown_field` also check an `item.<path>` list path against a declared `object_list`. The start route refuses the blocking warnings in every scope of every workflow in the called set.
 

@@ -994,7 +994,11 @@ type Querier interface {
 	ListBlockedSubjects(ctx context.Context) ([]string, error)
 	// The runs a run's sub-workflow steps started, in the order they began, without
 	// their snapshots (IMM-3166). Served by workflow_runs_parent. item is a body
-	// child's item (IMM-3220); the handler cuts it for the list.
+	// child's item (IMM-3220), cut here to 500 characters so a list of up to 200
+	// children does not read 64 KiB items (IMM-3241): a string item as its cut
+	// text, any other item whose text is longer as its text cut, as a JSON string.
+	// An item whose text fits is left whole, so the handler writes it as compact
+	// JSON as before (jsonb's text is never shorter than the compact form).
 	ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error)
 	// IMM-3193: the child runs one execution started (a sub_workflow's one, a
 	// for_each's items), to cancel with a branch a first join released without.
